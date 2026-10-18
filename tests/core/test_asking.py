@@ -8,7 +8,14 @@ from pydantic import BaseModel
 
 from ppma.core.asking import PREAMBLE, Asks, Cost, instructions, json_block, now_block, text_block
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
-from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest, JsonShape, TextShape
+from ppma.hyper_agent.ports.ask import (
+    AskAnswer,
+    AskRequest,
+    Attachment,
+    ContextBlock,
+    JsonShape,
+    TextShape,
+)
 from ppma.hyper_agent.ports.errors import AnswerShapeError
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
@@ -112,3 +119,38 @@ async def test_text_ask() -> None:
     text, _ = await Asks(agent, clock=_clock).text("converse.reply", "Reply.", "hi?")
     assert text == "hello"
     assert isinstance(agent.requests[-1].shape, TextShape)
+
+
+@pytest.mark.anyio
+async def test_labelled_asks_stamp_nested_content_without_downgrading_explicit_labels() -> None:
+    agent = FakeAgent({"ingest.gate": {"verdict": "digest"}}, clock=_clock)
+    asks = Asks(agent, clock=_clock).labelled({"general"})
+    await asks.json(
+        "ingest.gate",
+        "Decide.",
+        "noise?",
+        Verdict,
+        context=(
+            now_block(NOW),
+            ContextBlock("SECRET", "sensitive", sensitivity=frozenset({"health"})),
+        ),
+        attachments=(
+            Attachment("public.txt", "text/plain", data=b"public"),
+            Attachment(
+                "private.pdf",
+                "application/pdf",
+                uri="file:///private/document.pdf",
+                sensitivity=frozenset({"financial"}),
+            ),
+        ),
+    )
+    request = agent.requests[-1]
+    assert request.sensitivity == frozenset({"general"})
+    assert [block.sensitivity for block in request.context] == [
+        frozenset({"general"}),
+        frozenset({"health"}),
+    ]
+    assert [item.sensitivity for item in request.attachments] == [
+        frozenset({"general"}),
+        frozenset({"financial"}),
+    ]
