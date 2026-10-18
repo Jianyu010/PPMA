@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import base64
+import json
 import time
+import zlib
 import urllib.error
 import urllib.request
 from email.message import Message
@@ -57,6 +60,29 @@ def _review(
     return {"user": {"login": author}, "body": body, "submitted_at": at}
 
 
+def _findings_review(*open_ids: str, closed_ids: tuple[str, ...] = ()) -> dict[str, Any]:
+    review = _review()
+    findings = [{"id": fid, "status": "open"} for fid in open_ids]
+    findings += [{"id": fid, "status": "answered"} for fid in closed_ids]
+    state = base64.b64encode(zlib.compress(json.dumps({"findings": findings}).encode())).decode()
+    review["body"] += f"\n<!-- opencode-review:state={state} -->"
+    return review
+
+
+def _thread(fid: str, *, resolved: bool = False, author: str = "github-actions[bot]",
+            replies: list[dict[str, str]] | None = None) -> dict[str, Any]:
+    return {
+        "resolved": resolved,
+        "author": author,
+        "body": f"Finding <!-- opencode-review:finding={fid} -->",
+        "replies": replies or [],
+    }
+
+
+def _comment(body: str, *, author: str = "dev", at: str = "2026-10-17T08:06:00Z") -> dict[str, Any]:
+    return {"body": body, "user": {"login": author}, "created_at": at}
+
+
 @pytest.fixture(autouse=True)
 def _no_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
     """The re-judge pause (and the mergeable wait) take no real time in tests."""
@@ -76,12 +102,14 @@ class FakeGitHub(GitHub):
             "labels": [],
             "head": {"sha": SHA},
             "base": {"sha": OLD},
+            "user": {"login": "dev"},
         }
         self.changed = ["src/ppma/core/x.py"]
         self.runs = list(GREEN)
         self.review_list = [_review()]
         self.produced = [dict(RUN)]
         self.thread_list: list[dict[str, Any]] = []
+        self.discussion_list: list[dict[str, Any]] = []
         self.heads = [7]
         self.posted: list[tuple[str, str, str]] = []
         self.base_changed = ""
@@ -127,6 +155,9 @@ class FakeGitHub(GitHub):
 
     def threads(self, number: int) -> list[dict[str, Any]]:
         return self.thread_list
+
+    def issue_comments(self, number: int, since: str) -> list[dict[str, Any]]:
+        return self.discussion_list
 
     def open_pulls_with_head(self, sha: str) -> list[int]:
         return self.heads
@@ -196,6 +227,94 @@ def test_a_look_alike_review_does_not_count() -> None:
     gh = FakeGitHub()
     gh.produced = [{**RUN, "conclusion": "failure"}]
     assert _state(gh) == "pending"
+
+
+def test_green_verdict_with_unanswered_suggestions_stays_pending() -> None:
+    gh = FakeGitHub()
+    gh.review_list = [_findings_review("F1", "F2")]
+    assert _state(gh) == "pending"
+    assert "F1, F2" in gh.posted[-1][2]
+
+
+def test_inline_suggestion_resolved_or_answered_by_author_passes() -> None:
+    for thread in (
+        _thread("F1", resolved=True),
+        _thread("F1", replies=[{"author": "dev", "body": "Fixed in follow-up"}]),
+        _thread("F1", replies=[{"author": "o", "body": "Not applicable because ..."}]),
+    ):
+        gh = FakeGitHub()
+        gh.review_list = [_findings_review("F1")]
+        gh.thread_list = [thread]
+        assert _state(gh) == "success"
+
+
+def test_untrusted_thread_or_reply_cannot_clear_a_finding() -> None:
+    for thread in (
+        _thread("F1", author="attacker", resolved=False),
+        _thread("F1", replies=[{"author": "attacker", "body": "fixed"}]),
+        _thread("F9", resolved=True),
+    ):
+        gh = FakeGitHub()
+        gh.review_list = [_findings_review("F1")]
+        gh.thread_list = [thread]
+        assert "F1" in _reason(gh)
+
+
+def test_unanchored_suggestion_requires_explicit_eligible_conversation_reply() -> None:
+    gh = FakeGitHub()
+    gh.review_list = [_findings_review("F2")]
+    gh.discussion_list = [_comment("F2: This is covered by test X, no code change.")]
+    assert _state(gh) == "success"
+
+    for comment in (
+        _comment("F2: ignored", author="outsider"),
+        _comment("F2: ignored", at="2026-10-17T08:04:00Z"),
+        _comment("Looks good; F2 fixed."),
+        _comment("F2: ", author="dev"),
+    ):
+        gh = FakeGitHub()
+        gh.review_list = [_findings_review("F2")]
+        gh.discussion_list = [comment]
+        assert "F2" in _reason(gh)
+
+
+def test_all_open_findings_need_acknowledgment_not_just_one() -> None:
+    gh = FakeGitHub()
+    gh.review_list = [_findings_review("F1", "F2", closed_ids=("F3",))]
+    gh.thread_list = [_thread("F1", resolved=True)]
+    assert "F2" in _reason(gh)
+    assert "F1" not in gh.posted[-1][2]
+    gh = FakeGitHub()
+    gh.review_list = [_findings_review("F1", closed_ids=("F2",))]
+    gh.thread_list = [_thread("F1", resolved=True)]
+    assert _state(gh) == "success"
+
+
+def test_invalid_or_legacy_unstructured_findings_do_not_bypass_the_gate() -> None:
+    gh = FakeGitHub()
+    review = _review()
+    review["body"] += "\n<!-- opencode-review:state=invalid! -->\nNew findings: 1 suggestion"
+    gh.review_list = [review]
+    assert "ledger is missing or invalid" in _reason(gh)
+
+    gh = FakeGitHub()
+    review = _review()
+    review["body"] += "\nNew findings: 1 medium (0 must-fix, 1 suggestion)"
+    gh.review_list = [review]
+    assert "ledger is missing or invalid" in _reason(gh)
+
+
+def test_sweep_rechecks_unanswered_findings_after_a_reply() -> None:
+    gh = FakeGitHub()
+    gh.review_list = [_findings_review("F1")]
+    gh.gates[SHA] = AUTO_SUCCESS
+    sweep(gh, REQUIRED, "run")
+    assert gh.posted[-1][1] == "pending"
+    gh.posted.clear()
+    gh.gates[SHA] = "automatic route: 1 unanswered OpenCode finding(s)"
+    gh.discussion_list = [_comment("F1: Not needed, API contract already covers it.")]
+    sweep(gh, REQUIRED, "run")
+    assert gh.posted[-1][1] == "success"
 
 
 def test_an_unresolved_codex_p0_or_p1_keeps_it_pending() -> None:
