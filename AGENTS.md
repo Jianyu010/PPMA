@@ -647,8 +647,8 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   (#629). No contract change.
 - 2026-10-18 — **The desktop app announces the inbox (#629, ADR-0038 point 4)**: the desktop
   app reads `/_local/feed` as the owner every 5 s (`desktop/inbox.js`) and shows each new open
-  question or delivered notice once as a PPMA notification (the newest item seen per space is kept
-  in `~/.local/share/ppma-desktop/inbox-seen.json`, so a restart repeats nothing); a click opens
+  question or delivered notice once as a PPMA notification (the ids of the items listed are kept per
+  space in `~/.local/share/ppma-desktop/inbox-seen.json`, so a restart repeats nothing); a click opens
   the window at that card. A notification never answers: the feed owns the one
   answer per command. This replaces the `notify` connector (#548; removed in #650). No contract
   change.
