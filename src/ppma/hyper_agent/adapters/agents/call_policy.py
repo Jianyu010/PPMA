@@ -5,12 +5,12 @@ dropped connection) is retried with exponential backoff, up to ``CallPolicy.max_
 other failure, ``BudgetExhaustedError`` included, is raised at once (``is_transient``). Adapters do
 not retry on their own, so this is the only place one engine call is tried again.
 
-Bounds: the entire retry sequence (including backoff and shape re-asks) shares one
-``AskBudget.max_seconds`` wall-clock limit and the optional absolute ``deadline``.
-Each attempt receives the remaining time; cost/token limits remain adapter-enforced.
+Bounds: when an absolute ``deadline`` is supplied it bounds the retry sequence,
+while ``AskBudget.max_seconds`` remains the per-attempt cap. Without a deadline,
+``AskBudget.max_seconds`` bounds the entire sequence, including backoff and re-asks.
+Each attempt receives at most the remaining time; token/cost limits remain adapter-enforced.
 No retry starts when the backoff would consume the remaining time. ``ask`` forwards
-no reply deltas, so a retry never repeats
-output a caller already saw. The lane's trigger-level retry (two attempts for a live agent) is
+no reply deltas, so a retry never repeats output a caller already saw. The lane's trigger-level retry (two attempts for a live agent) is
 only for outages longer than this policy's waits.
 
 An answer after a retry adds the engine calls of the failed attempts to ``calls`` (each failure's
@@ -29,7 +29,14 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
-from ppma.hyper_agent.ports import AskAnswer, AskRequest, InferenceError, TransientInferenceError, is_transient
+from ppma.hyper_agent.ports import (
+    AskAnswer,
+    AskRequest,
+    BudgetExhaustedError,
+    InferenceError,
+    TransientInferenceError,
+    is_transient,
+)
 
 if TYPE_CHECKING:
     from ppma.hyper_agent.ports import Agent
@@ -88,36 +95,51 @@ class CallPolicyAgent:
     async def ask(self, request: AskRequest) -> AskAnswer:
         """Bound the entire retry sequence by one wall-clock budget and deadline."""
         loop = asyncio.get_running_loop()
-        limit = request.budget.max_seconds
-        if request.deadline is not None:
-            limit = min(limit, (request.deadline - self._clock()).total_seconds())
-        if limit <= 0:
-            raise TransientInferenceError("ask time budget exhausted")
+        limit = (
+            (request.deadline - self._clock()).total_seconds()
+            if request.deadline is not None
+            else request.budget.max_seconds
+        )
+        if limit <= 0 or request.budget.max_seconds <= 0:
+            raise BudgetExhaustedError("ask time budget exhausted")
 
         expires = loop.time() + limit
         timeout_scope = asyncio.timeout_at(expires)
+        failed_calls = 0
+        in_flight = False
         try:
             async with timeout_scope:
                 attempt = 1
-                failed_calls = 0
                 while True:
                     remaining = expires - loop.time()
                     if remaining <= 0:
-                        raise TransientInferenceError("ask time budget exhausted")
+                        error = BudgetExhaustedError("ask time budget exhausted")
+                        error.calls = failed_calls
+                        raise error
                     # The adapter receives the *remaining* wall budget, not a fresh
                     # full budget on every attempt (including its shape re-ask).
                     bounded = replace(
                         request,
-                        budget=replace(request.budget, max_seconds=remaining),
+                        budget=replace(
+                            request.budget,
+                            max_seconds=min(request.budget.max_seconds, remaining),
+                        ),
                     )
                     try:
+                        in_flight = True
                         answer = await self._inner.ask(bounded)
+                        in_flight = False
                     except Exception as exc:
+                        in_flight = False
                         if not is_transient(exc) or attempt >= self._policy.max_attempts:
+                            if isinstance(exc, InferenceError):
+                                exc.calls += failed_calls
                             raise
                         failed_calls += exc.calls if isinstance(exc, InferenceError) else 1
                         delay = self._policy.delay(attempt)
                         if delay >= expires - loop.time() or not self._fits(request, delay):
+                            if isinstance(exc, InferenceError):
+                                exc.calls += failed_calls - exc.calls
                             raise
                         _LOG.warning(
                             "ask task=%s transient failure (attempt %d/%d), retrying in %.2fs: %s",
@@ -136,7 +158,9 @@ class CallPolicyAgent:
         except TimeoutError as exc:
             if not timeout_scope.expired():
                 raise  # Preserve a bare adapter TimeoutError as permanent.
-            raise TransientInferenceError("ask time budget exhausted") from exc
+            error = BudgetExhaustedError("ask time budget exhausted")
+            error.calls = failed_calls + int(in_flight)
+            raise error from exc
 
     def _fits(self, request: AskRequest, delay: float) -> bool:
         """Whether a retry after delay still starts before the absolute deadline."""
