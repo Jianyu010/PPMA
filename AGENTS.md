@@ -609,6 +609,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `ppma_bridge.sdk.dialogs` (`DesktopAsker`, `osascript` fallback); the connectors' copies are gone.
   `Confirmation`/`Question` carry `decision_id` and `space`. notify retires once the inbox lands
   (#629). No contract change.
+- 2026-10-18 — **The ppma-gate hook is in the repo (#624)**: `tools/ci/gate-job-started` is the
+  job-started hook of the `ppma-gate` runners (it admits only named workflows at `refs/heads/main`
+  and contracts releases). A workflow that moves onto `ppma-gate` must be listed there, and the file
+  installed on hp-laptop (`~/ppma-ci/gate-job-started`, then `install-ci-runner` or `install -m 755`
+  into each `ppma-gate-*` state dir's `home/.ppma-ci/job-started.sh`); `tests/ci/test_gate_hook_allowlist.py`
+  fails `make check` when one is missing. Before this, `pr-status` was refused and stalled the gate.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`

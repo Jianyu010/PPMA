@@ -88,8 +88,10 @@ def _watched(work: Coroutine[Any, Any, None], name: str) -> asyncio.Task[None]:
     return task
 
 
-READY_TIMEOUT = 10.0
-"""Seconds the pairing may take to advertise before startup fails."""
+READY_TIMEOUT = 60.0
+"""Seconds the pairing may take to advertise before startup fails: generous for a loaded machine
+(macOS's Calendar prompt comes before startup, so it never counts here), still a clear failure
+for a pairing that will never be ready."""
 
 
 async def until_ready(
@@ -103,6 +105,7 @@ async def until_ready(
         )
     finally:
         waiting.cancel()
+        await asyncio.gather(waiting, return_exceptions=True)
     if ready.is_set():
         return
     if pairing in done:
