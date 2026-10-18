@@ -91,8 +91,9 @@ async def ingest_chunk(
         else:
             # Jurisdiction can only act on extracted evidence in a history chunk.
             # Empty/invalid records cannot justify a new entry or a pattern.
-            # Unlike single-event jurisdiction, the batch task has no unplaced
-            # response check, so this saves one paid ask without losing it.
+            # Unlike single-event jurisdiction, batch has no unplaced check.
+            # This also intentionally forgoes possible deviation commentary
+            # that a model might produce without recognized evidence.
             answer = JurisdictionAnswer()
     except PermanentInferenceError as exc:
         return skipped(f"{stage}: {exc}", basis=basis, cost=cost)
@@ -123,7 +124,9 @@ async def ingest_chunk(
         *(f"deviation: {line}" for line in answer.deviations),
     ]
     if not extracted.records:
-        notes.append("batch jurisdiction omitted: no valid extracted records")
+        notes.append(
+            "batch jurisdiction omitted: no valid extracted records; no deviations inferred"
+        )
     return await runner.finish(
         surfaces,
         registered,
