@@ -87,6 +87,7 @@ async def test_a_request_is_a_user_request_from_the_inbox(tmp_path: Path) -> Non
         b"{}",
         b'{"text": " \\ufeff\\u200b "}',
         b'{"text": "\\u2063\\u180e\\u0007"}',
+        b'{"text": "\\u3164\\uffa0\\u034f\\u2800"}',
     ],
 )
 async def test_an_empty_request_is_refused(tmp_path: Path, body: bytes) -> None:

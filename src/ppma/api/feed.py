@@ -26,9 +26,17 @@ from ppma_contracts.standard import UiAskResult, UserRequestPayload
 FEED_REFRESH_SECONDS = 2.0
 
 
+BLANK_GLYPHS = frozenset("\u115f\u1160\u3164\uffa0\u2800")
+"""Letters and symbols by category that draw nothing (Hangul fillers, the blank Braille cell)."""
+
+
 def _readable(text: str) -> bool:
-    """Whether ``text`` holds a character to read: not only spaces, controls or format marks."""
-    return any(not c.isspace() and not unicodedata.category(c).startswith("C") for c in text)
+    """Whether ``text`` holds a character to read: a letter, number, punctuation or symbol.
+
+    Spaces, controls, format characters and lone combining marks are not; nor are the few
+    letters and symbols that render blank.
+    """
+    return any(unicodedata.category(c)[0] in "LNPS" and c not in BLANK_GLYPHS for c in text)
 
 
 class _Snapshot:
