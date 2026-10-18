@@ -172,6 +172,16 @@ Jurisdiction:
 
 Same answer shape as 3.
 
+**Zero-valid-record fast path (#677):** A completed batch extract with no retained, valid
+records does not ask `ingest.batch_jurisdiction`: there are no recognized records to
+bind a memory operation or pattern to. The chunk and its event skeleton nodes are still
+recorded, filtered-record notes survive, and the decision accounts for the single
+extract call. A chunk with any valid record still asks both stages. Single-event
+jurisdiction is unchanged, since its `unplaced` answer can identify an earlier
+PPMA action even when extraction returns no records. This is an input-conditional
+saving of one inference call per zero-record history chunk, not a claimed
+across-the-board reduction in model usage.
+
 ## 5. Commander (`command.decide`)
 
 Context: `NOW`, `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_WORK`, `TOOLS`, `GUIDE`.

@@ -148,3 +148,71 @@ async def test_a_failed_chunk_stage_is_skipped() -> None:
     )
     assert proposal.skipped == "ingest.batch_extract: boom"
     assert proposal.deltas == ()
+
+
+@pytest.mark.parametrize(
+    ("records", "discarded"),
+    [
+        ([], None),
+        (
+            [{"event_id": EVENT, "category": "unknown-category", "text": "no", "data": {}}],
+            "dropped record of unknown category",
+        ),
+        (
+            [
+                {
+                    "event_id": "01J0000000000000000000ZZ99",
+                    "category": "fact",
+                    "text": "wrong event",
+                    "data": {},
+                }
+            ],
+            "dropped record of an event not in the chunk",
+        ),
+    ],
+)
+async def test_empty_valid_batch_extract_avoids_jurisdiction_ask(
+    records: list[dict[str, Any]], discarded: str | None
+) -> None:
+    """#677: no retained batch evidence needs no second model call."""
+    ingestor, agent, _ = build(
+        {
+            "ingest.batch_extract": {"records": records},
+            "ingest.batch_jurisdiction": PermanentInferenceError(
+                "jurisdiction must not be invoked"
+            ),
+        }
+    )
+    proposal = await ingestor.ingest_chunk(
+        SPACE, _history(), import_id=IMPORT, decision_id=DECISION
+    )
+
+    assert tasks(agent) == ["ingest.batch_extract"]
+    assert proposal.cost.calls == 1  # Before: 2 calls even with zero valid records.
+    assert proposal.skipped is None
+    assert proposal.changed == ()
+    assert proposal.wake is None
+    assert keys(proposal, "surface/entries/") == []
+    assert keys(proposal, "surface/wake/") == []
+    assert len(keys(proposal, "skeleton/nodes/")) == 4  # 3 events + 1 decision.
+    assert "batch jurisdiction omitted: no valid extracted records" in proposal.rationale
+    assert discarded is None or discarded in proposal.rationale
+    assert ("import", IMPORT) in {(ref.kind, ref.ref) for ref in proposal.basis}
+
+
+async def test_a_batch_with_recognized_evidence_keeps_both_model_stages() -> None:
+    """#677: the shortcut cannot drop jurisdiction for genuine records."""
+    ingestor, agent, _ = build(
+        {
+            "ingest.batch_extract": {
+                "records": [{"event_id": EVENT, "category": "fact", "text": "a fact", "data": {}}]
+            },
+            "ingest.batch_jurisdiction": {"apply": []},
+        }
+    )
+    proposal = await ingestor.ingest_chunk(
+        SPACE, _history(), import_id=IMPORT, decision_id=DECISION
+    )
+    assert tasks(agent) == ["ingest.batch_extract", "ingest.batch_jurisdiction"]
+    assert proposal.cost.calls == 2
+    assert proposal.skipped is None
