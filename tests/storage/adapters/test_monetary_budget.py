@@ -172,8 +172,7 @@ def test_legacy_null_terminal_cost_keeps_reservation_liability(
             try:
                 connection.execute("PRAGMA ignore_check_constraints = ON")
                 connection.execute(
-                    "UPDATE budget_reservations SET status = ?, actual = NULL "
-                    "WHERE attempt_id = ?",
+                    "UPDATE budget_reservations SET status = ?, actual = NULL WHERE attempt_id = ?",
                     (legacy_status, "old"),
                 )
                 connection.commit()
