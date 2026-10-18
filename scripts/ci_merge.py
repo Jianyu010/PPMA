@@ -293,18 +293,20 @@ def _reason(exc: urllib.error.HTTPError) -> str:
 
 
 def hold_label_exists(gh: GitHub) -> bool:
-    """Whether the repository has the label that stops the merger (``HOLD``).
+    """Whether the repository has a label that stops the merger (``HOLD`` or its legacy name).
 
-    Without it nobody can hold a PR, so a green one would merge whatever a person intended (#615).
+    With none, nobody can hold a PR, so a green one would merge whatever a person intended (#615).
     Only a 404 means "missing"; any other error is raised.
     """
-    try:
-        gh.call("GET", f"/labels/{urllib.parse.quote(HOLD, safe='')}")
-    except urllib.error.HTTPError as exc:
-        if exc.code == 404:
-            return False
-        raise
-    return True
+    for name in (HOLD, *sorted(HOLD_NAMES - {HOLD})):
+        try:
+            gh.call("GET", f"/labels/{urllib.parse.quote(name, safe='')}")
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                continue
+            raise
+        return True
+    return False
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -318,7 +320,9 @@ def main(argv: list[str] | None = None) -> int:
     merge_token = os.environ.get("MERGE_WITH_TOKEN") == "true"
     required = [c for c in os.environ.get("REQUIRED_CHECKS", "check").split(",") if c]
     if not hold_label_exists(gh):
-        print(f"::error::the repository has no `{HOLD}` label: merging is stopped (#615)")
+        print(
+            f"::error::the repository has no `{HOLD}` (or legacy) label: merging is stopped (#615)"
+        )
         return 1
     reader = os.environ.get("CHECKS_TOKEN")
     checks = GitHub(gh.repo, reader) if reader else gh

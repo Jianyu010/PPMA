@@ -246,7 +246,7 @@ def test_a_missing_hold_label_stops_the_run(
     monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
     monkeypatch.setenv("GITHUB_TOKEN", "t")
     assert ci_merge.main([]) == 1
-    assert "no `pr/hold` label" in capsys.readouterr().out
+    assert "no `pr/hold` label (or legacy)" in capsys.readouterr().out
     assert gh.writes == []
 
 
@@ -321,13 +321,14 @@ def test_a_merged_release_pr_dispatches_the_ppma_release() -> None:
     ]
 
 
-def _label_gh(status: int | None) -> GitHub:
+def _label_gh(status: int | None, *, legacy_only: bool = False) -> GitHub:
     class Gh(GitHub):
         def call(self, method: str, path: str, body: Any = None) -> Any:
-            assert (method, path) == ("GET", "/labels/pr%2Fhold")
-            if status is not None:
-                raise urllib.error.HTTPError(path, status, "x", Message(), io.BytesIO(b""))
-            return {"name": HOLD}
+            assert method == "GET"
+            code = 404 if legacy_only and path == "/labels/pr%2Fhold" else status
+            if code is not None:
+                raise urllib.error.HTTPError(path, code, "x", Message(), io.BytesIO(b""))
+            return {"name": path}
 
     return Gh("o/r", "t")
 
@@ -335,6 +336,7 @@ def _label_gh(status: int | None) -> GitHub:
 def test_the_hold_label_check_reads_the_label_the_merger_stops_on() -> None:
     assert ci_merge.hold_label_exists(_label_gh(None)) is True
     assert ci_merge.hold_label_exists(_label_gh(404)) is False
+    assert ci_merge.hold_label_exists(_label_gh(None, legacy_only=True)) is True
     with pytest.raises(urllib.error.HTTPError):
         ci_merge.hold_label_exists(_label_gh(500))
 
