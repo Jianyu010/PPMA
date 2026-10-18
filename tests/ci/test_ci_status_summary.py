@@ -1,0 +1,246 @@
+"""The nightly status summary of AGENTS.md §2 (scripts/ci_status_summary.py, #731)."""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import urllib.error
+from datetime import date
+from email.message import Message
+from typing import Any
+
+import pytest
+
+from scripts.ci_gate import GitHub
+from scripts.ci_status_summary import (
+    BRANCH,
+    LOG,
+    SUMMARY_LABEL,
+    Repo,
+    fold,
+    main,
+    model_summary,
+    open_pr,
+    pending,
+    summary_entry,
+    titles,
+)
+
+DAY = date(2026, 10, 19)
+
+
+def agents(*entries: str) -> str:
+    body = "\n\n".join(entries)
+    top = "# AGENTS.md\n\n## 1. What\n\nText.\n\n## 2. Status (keep updated)\n\nIntro."
+    return f"{top}\n\n{body}\n\n## 3. Read\n\nMore.\n"
+
+
+def entry(day: str, title: str, more: str = "") -> str:
+    text = f"- {day} — **{title}**: body line one\n  body line two."
+    return f"{text} {more}" if more else text
+
+
+def summary(day: str, text: str = "old summary.") -> str:
+    return f"- {day} — **{SUMMARY_LABEL}** (1 change, in `{LOG}`): {text}"
+
+
+def status(text: str) -> str:
+    return text.split("## 2. ")[1].split("## 3. ")[0]
+
+
+def test_pending_lists_dated_entries_that_no_summary_holds() -> None:
+    text = agents(
+        entry("2026-10-18", "A (#1)"),
+        summary("2026-10-17"),
+        "- Undated note.",
+        entry("2026-10-16", "B (#2)"),
+    )
+    assert [e.split("**")[1] for e in pending(text)] == ["A (#1)", "B (#2)"]
+    assert [e.split("**")[1] for e in pending(text, "2026-10-16")] == ["B (#2)"]
+
+
+def test_fold_puts_one_summary_on_top_and_moves_the_entries_verbatim() -> None:
+    a = entry("2026-10-18", "A (#1)")
+    b = entry("2026-10-17", "B (#2)")
+    text = agents(a, "- Undated note.", b, summary("2026-10-16"))
+    result = fold(text, None, DAY, "Two things happened.")
+    section = status(result.agents)
+    assert result.folded == 2
+    assert section.index(f"- 2026-10-19 — **{SUMMARY_LABEL}** (2 changes") < section.index(
+        "Undated"
+    )
+    assert "A (#1)" not in section
+    assert "B (#2)" not in section
+    assert "- 2026-10-16 — **Since" in section
+    assert result.log.index(b) < result.log.index(a)  # oldest first
+    assert result.log.startswith("# Status log\n")
+    assert result.agents.endswith("## 3. Read\n\nMore.\n")
+    assert "\n\n\n" not in result.agents
+
+
+def test_fold_keeps_the_newest_summaries() -> None:
+    old = [summary(f"2026-10-{d:02d}", f"summary {d}.") for d in range(1, 13)]
+    text = agents(entry("2026-10-18", "New (#9)"), *old)
+    section = status(fold(text, None, DAY, "New.", keep=10).agents)
+    assert section.count(f"**{SUMMARY_LABEL}**") == 10
+    assert "summary 12." in section
+    assert "summary 4." in section
+    assert "summary 3." not in section
+    assert "summary 1." not in section
+
+
+def test_fold_adds_to_the_log_in_date_order() -> None:
+    first = fold(agents(entry("2026-10-15", "Early (#1)")), None, DAY, "One.")
+    later = fold(
+        agents(entry("2026-10-18", "Late (#3)"), entry("2026-10-14", "Earliest (#2)")),
+        first.log,
+        DAY,
+        "Two.",
+    )
+    order = [line.split("**")[1] for line in later.log.splitlines() if line.startswith("- ")]
+    assert order == ["Earliest (#2)", "Early (#1)", "Late (#3)"]
+
+
+def test_fold_with_nothing_pending_changes_nothing() -> None:
+    text = agents(summary("2026-10-18"), "- Undated note.")
+    result = fold(text, "log", DAY, "unused")
+    assert (result.agents, result.log, result.folded) == (text, "log", 0)
+
+
+def test_summary_entry_wraps_at_the_file_width() -> None:
+    lines = summary_entry(DAY, "word " * 80, ["a", "b", "c"])
+    assert lines[0].startswith(f"- 2026-10-19 — **{SUMMARY_LABEL}** (3 changes")
+    assert all(len(line) <= 100 for line in lines)
+    assert all(line.startswith("  ") for line in lines[1:])
+
+
+def test_titles_lists_the_bold_titles() -> None:
+    assert (
+        titles([entry("2026-10-18", "A (#1)"), entry("2026-10-18", "B (#2)")]) == "A (#1); B (#2)."
+    )
+
+
+def test_model_failure_falls_back_to_titles(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*_: Any, **__: Any) -> Any:
+        raise urllib.error.URLError("down")
+
+    monkeypatch.setattr("urllib.request.urlopen", refuse)
+    summarize = model_summary("http://127.0.0.1:9/v1", "m", None)
+    assert summarize([entry("2026-10-18", "A (#1)")]) == "A (#1)."
+
+
+def test_model_answer_is_used(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+
+    def answer(request: Any, timeout: float) -> Any:
+        seen["body"] = json.loads(request.data)
+        reply = {"choices": [{"message": {"content": " A changed (#1). "}}]}
+        return io.BytesIO(json.dumps(reply).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", answer)
+    summarize = model_summary("http://gw/v1", "model-x", "key")
+    assert summarize([entry("2026-10-18", "A (#1)")]) == "A changed (#1)."
+    assert seen["body"]["model"] == "model-x"
+    assert "A (#1)" in seen["body"]["messages"][0]["content"]
+
+
+class FakeGitHub(GitHub):
+    """Canned main head and files; records every write."""
+
+    def __init__(self, files: dict[str, str], pulls: list[dict[str, Any]] | None = None) -> None:
+        super().__init__("Jianyu010/PPMA", "token")
+        self.contents = files
+        self.large: set[str] = set()
+        self.pulls = pulls or []
+        self.writes: list[tuple[str, str, Any]] = []
+
+    def encoded(self, name: str) -> dict[str, str]:
+        return {
+            "content": base64.b64encode(self.contents[name].encode()).decode(),
+            "encoding": "base64",
+        }
+
+    def call(self, method: str, path: str, body: Any = None) -> Any:
+        if method != "GET":
+            self.writes.append((method, path, body))
+            if method == "PATCH" and path.startswith("/git/refs/heads/"):
+                raise urllib.error.HTTPError(path, 422, "no ref", Message(), io.BytesIO(b""))
+            if path in ("/git/blobs", "/git/trees", "/git/commits"):
+                return {"sha": f"new-{path.rsplit('/', 1)[1]}"}
+            if path == "/pulls":
+                return {"number": 900}
+            return {}
+        if path == "/git/ref/heads/main":
+            return {"object": {"sha": "head"}}
+        if path == "/git/commits/head":
+            return {"tree": {"sha": "tree"}}
+        if path.startswith("/contents/"):
+            name = path.removeprefix("/contents/").split("?ref=")[0]
+            if name not in self.contents:
+                raise urllib.error.HTTPError(path, 404, "missing", Message(), io.BytesIO(b""))
+            if name in self.large:  # past 1 MiB: no content, only the blob's sha
+                return {"content": "", "encoding": "none", "sha": f"blob-{name}"}
+            return self.encoded(name)
+        if path.startswith("/git/blobs/blob-"):
+            return self.encoded(path.removeprefix("/git/blobs/blob-"))
+        if path.startswith("/pulls?"):
+            return self.pulls
+        raise AssertionError(path)
+
+
+def written(gh: FakeGitHub) -> list[str]:
+    return [body["content"] for method, path, body in gh.writes if path == "/git/blobs"]
+
+
+def test_open_pr_commits_both_files_and_opens_the_pr() -> None:
+    gh = FakeGitHub({"AGENTS.md": agents(entry("2026-10-18", "A (#1)"))})
+    out = open_pr(Repo(gh), DAY, lambda entries: "Summed.")
+    assert out == "pr: #900 folds 1 entries"
+    agents_md, log = written(gh)
+    assert "Summed." in agents_md
+    assert "A (#1)" in log
+    assert ("POST", "/git/refs", {"ref": f"refs/heads/{BRANCH}", "sha": "new-commits"}) in gh.writes
+    pull = next(body for method, path, body in gh.writes if path == "/pulls")
+    assert pull["head"] == BRANCH
+    assert "Part of #731" in pull["body"]
+
+
+def test_open_pr_updates_an_open_pr() -> None:
+    mine = {"number": 7, "head": {"ref": BRANCH, "repo": {"full_name": "Jianyu010/PPMA"}}}
+    gh = FakeGitHub({"AGENTS.md": agents(entry("2026-10-18", "A (#1)"))}, [mine])
+    assert open_pr(Repo(gh), DAY, lambda e: "S.") == "pr: #7 folds 1 entries (updated)"
+    assert any(m == "PATCH" and p == "/pulls/7" for m, p, _ in gh.writes)
+
+
+def test_open_pr_with_nothing_to_fold_closes_a_stale_pr() -> None:
+    mine = {"number": 7, "head": {"ref": BRANCH, "repo": {"full_name": "Jianyu010/PPMA"}}}
+    gh = FakeGitHub({"AGENTS.md": agents(summary("2026-10-18"))}, [mine])
+    assert open_pr(Repo(gh), DAY, lambda e: "unused") == "pr: nothing to fold; closed #7"
+    assert gh.writes == [("PATCH", "/pulls/7", {"state": "closed"})]
+
+
+def test_a_log_past_the_contents_limit_is_read_from_its_blob() -> None:
+    """The contents API sends no content past 1 MiB; the log must not be read as empty."""
+    log = "# Status log\n\nIntro.\n\n" + entry("2026-10-01", "Kept (#5)") + "\n"
+    gh = FakeGitHub({"AGENTS.md": agents(entry("2026-10-18", "A (#1)")), LOG: log})
+    gh.large.add(LOG)
+    open_pr(Repo(gh), DAY, lambda e: "S.")
+    new_log = written(gh)[1]
+    assert "Kept (#5)" in new_log
+    assert "A (#1)" in new_log
+
+
+def test_main_reports_network_and_config_errors(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    assert main(["pr"]) == 1
+    assert "::error::pr: KeyError" in capsys.readouterr().err
+
+
+def test_the_summary_takes_the_newest_folded_entry_date() -> None:
+    """The nightly runs after midnight: its own date would be the next day's."""
+    text = agents(entry("2026-10-17", "A (#1)"), entry("2026-10-18", "B (#2)"))
+    section = status(fold(text, None, None, "S.").agents)
+    assert f"- 2026-10-18 — **{SUMMARY_LABEL}**" in section

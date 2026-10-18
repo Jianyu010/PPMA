@@ -22,6 +22,12 @@
 #   and model, under the same switch (ADR-0021 Amendment 4 point 3, #527). They run whether or not
 #   the soak passed. LIVE_MAX_CALLS [60] caps each test's engine calls. A failure's summary goes
 #   into the issue below. A green nightly (every job) makes `main`'s commit a release candidate.
+# - status-summary: folds the AGENTS.md §2 entries added since the last summary into one entry,
+#   through a PR from `status-summary/nightly` (scripts/ci_status_summary.py, #731). One model call
+#   through the soak's gateway (SOAK_LLM_BASE_URL; STATUS_MODEL, else SOAK_MODEL, else the script's
+#   default); a failed call lists the entries' titles instead. Opened with PPMA_MERGE_TOKEN so the
+#   PR's workflows run. Runs whether or not the soak is on, and never fails the night (it is not
+#   part of a release candidate's proof).
 # - report: one `source/nightly` issue, opened or updated on failure, closed on green
 #   (scripts/ci_nightly.py).
 # The fixture scenario takes were removed with the fixture backend (#278).
@@ -192,6 +198,41 @@ jobs:
             echo "LIVE_SUMMARY_END"
           } >> "$GITHUB_OUTPUT"
           exit "$status"
+
+  status-summary:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: [self-hosted, ppma-gate] # main's code only (#342); the gateway is on this box
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - name: Fetch main's scripts (contents API, not git)
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.sha }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/status/scripts"
+          for f in ci_gate.py ci_status_summary.py; do
+            curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
+              -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
+              -o "$RUNNER_TEMP/status/scripts/$f" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/$f?ref=$REF"
+          done
+
+      - name: Fold the day's status entries into one summary PR
+        working-directory: ${{ runner.temp }}/status
+        env:
+          GITHUB_TOKEN: ${{ secrets.PPMA_MERGE_TOKEN }}
+          PPMA_LLM_BASE_URL: ${{ vars.SOAK_LLM_BASE_URL || 'http://127.0.0.1:18081/v1' }}
+          PPMA_LLM_MODEL: ${{ vars.STATUS_MODEL || vars.SOAK_MODEL }}
+        run: |
+          if [ -z "$GITHUB_TOKEN" ]; then
+            echo "::error::PPMA_MERGE_TOKEN is not set: a PR opened with the workflow's token starts no workflows"
+            exit 1
+          fi
+          python3 -m scripts.ci_status_summary pr
 
   report:
     needs: [check, soak, live]
