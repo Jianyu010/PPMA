@@ -371,7 +371,7 @@ async def test_snapshot_window_is_an_option(tmp_path: Path) -> None:
     upstream.receive("month", "Within a month", received_at=upstream.now - timedelta(days=20))
     messages: dict[str, Any] = {}
     runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
-    connector.api.window_days = 7
+    connector.api = GmailAPI(connector.api.http, window_days=7)
     try:
         assert await connector.sync()
         await runtime.deliver_outbox()
@@ -388,6 +388,21 @@ def test_invalid_snapshot_options_are_refused(options: dict[str, Any]) -> None:
     http = GoogleHTTP("https://gmail.googleapis.com/gmail/v1", Tokens(), api_path="/gmail/v1")
     with pytest.raises(ValueError, match=r"options|window_days"):
         definition().build(None, http, options)  # type: ignore[arg-type]  # refused before use
+
+
+@pytest.mark.parametrize("days", [0, -5, 3651, True, "30"])
+def test_api_refuses_an_invalid_window(days: Any) -> None:
+    http = GoogleHTTP("https://gmail.googleapis.com/gmail/v1", Tokens(), api_path="/gmail/v1")
+    with pytest.raises(ValueError, match="window_days"):
+        GmailAPI(http, window_days=days)
+
+
+def test_fake_window_includes_its_boundary() -> None:
+    upstream = FakeGmail()
+    upstream.receive("edge", "At the cutoff", received_at=upstream.now - timedelta(days=1))
+    matches = upstream._query("newer_than:1d")
+    assert matches is not None
+    assert matches(upstream.records["edge"])
 
 
 def test_snapshot_window_defaults_to_thirty_days() -> None:
