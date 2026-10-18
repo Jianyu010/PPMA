@@ -65,17 +65,28 @@ def _labels(stamped: frozenset[str] | None) -> frozenset[str]:
 
 
 def request_labels(request: AskRequest) -> frozenset[str]:
-    """Union the request stamp with all block/attachment stamps.
+    """Return labels without allowing explicitly stamped constituents to be downgraded.
 
-    An explicit request stamp cannot downgrade a more sensitive attachment or
-    context block. Missing nested stamps fail closed as all sensitive labels.
+    The Core's request-level stamp represents the union of its inputs. Existing
+    callers may omit per-block stamps after setting this aggregate label, so an
+    unstamped *constituent* must not override a stamped request. However, any
+    explicitly stamped block/attachment can only add restrictions, never remove
+    those in the request-level stamp. Without an outer stamp, missing constituent
+    labels remain unknown and fail closed.
     """
-    found: set[str] = set(_labels(request.sensitivity))
-    if request.sensitivity is None and (request.context or request.attachments):
-        # A request with labelled constituents can inherit their labels.
-        found.clear()
+    if request.sensitivity is not None:
+        found = set(request.sensitivity)
+        for block in request.context:
+            if block.sensitivity is not None:
+                found.update(block.sensitivity)
+        for attachment in request.attachments:
+            if attachment.sensitivity is not None:
+                found.update(attachment.sensitivity)
+        return frozenset(found)
+
+    found: set[str] = set()
     for block in request.context:
-        found |= _labels(block.sensitivity)
+        found.update(_labels(block.sensitivity))
     for attachment in request.attachments:
-        found |= _labels(attachment.sensitivity)
-    return frozenset(found)
+        found.update(_labels(attachment.sensitivity))
+    return frozenset(found) if request.context or request.attachments else SENSITIVE
