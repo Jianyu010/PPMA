@@ -227,6 +227,46 @@ async def test_cli_verified_result_is_not_overwritten_by_auth_status_poll(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("kind", "failure"),
+    [
+        ("claude-code", "claude is not logged in"),
+        ("codex", "codex is not logged in"),
+        ("opencode", "No authenticated opencode provider"),
+    ],
+)
+async def test_explicit_cli_logout_revokes_previous_success_and_recovers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: Kind, failure: str
+) -> None:
+    """A completed CLI answer cannot keep the health badge green after logout (#376)."""
+    from ppma.bootstrap import engine_runtime
+
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(
+        manager,
+        "_build",
+        lambda value, secret: ReplyAgent(value["kind"]) if value["kind"] else None,
+    )
+    monkeypatch.setattr(engine_runtime, "HEALTH_INTERVAL", 0.0)
+    manager.update("main", EngineUpdate(kind=kind))
+    assert (await manager.test("main")).status == "works"
+
+    # Unlike an inconclusive probe timeout, auth revocation is definitive.
+    monkeypatch.setattr(
+        engine_runtime, "_cli_ready", lambda current, hidden: (False, failure)
+    )
+    disconnected = (await manager.refresh_health())[0]
+    assert disconnected.status == "failing"
+    assert disconnected.detail == failure
+
+    # A restored login is detected automatically without another paid inference.
+    monkeypatch.setattr(engine_runtime, "_cli_ready", lambda current, hidden: (True, None))
+    recovered = (await manager.refresh_health())[0]
+    assert recovered.status == "works"
+    assert recovered.detail is None
+
+
+@pytest.mark.anyio
 async def test_in_flight_cli_readiness_cannot_undo_concurrent_successful_test(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
