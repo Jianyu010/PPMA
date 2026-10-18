@@ -575,6 +575,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `intake_resume` timer runs the normal intake with the picture attached as `files://`. A silent
   read never wakes the Commander, also not in the start-up catch-up. Contract: binary
   `resources.read` content is base64 in `text` (documented, no shape change).
+- 2026-10-18 — **CLI agents get the system proxy (#581)**: the `claude`, `codex` and `opencode`
+  CLIs use only a proxy their environment names. PPMA.app started from the Dock gets launchd's
+  environment, which names none, so on a network that needs the macOS system proxy every
+  `claude-code` ask failed with `403 Request not allowed` until the app was restarted from a shell.
+  `_subprocess.child_env` now names the system proxy (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` with
+  loopback) when PPMA's environment names none; a proxy set in the environment is kept.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`

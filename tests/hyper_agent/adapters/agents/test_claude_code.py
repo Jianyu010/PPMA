@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from ppma.hyper_agent.adapters.agents._sandbox import SandboxUnavailable
+from ppma.hyper_agent.adapters.agents._subprocess import SystemProxies
 from ppma.hyper_agent.adapters.agents.claude_code import (
     SCRUBBED_ENV,
     ClaudeCodeAgent,
@@ -172,6 +173,16 @@ def test_env_is_scrubbed_and_cwd_is_a_private_temp_dir() -> None:
     assert invocation.env["HOME"] == "/h"
     assert not invocation.cwd.exists()
     assert scrub_env({"CLAUDECODE": "1", "X": "y"}) == {"X": "y"}
+
+
+def test_the_system_proxy_reaches_the_cli_when_ppma_names_none() -> None:
+    # #581: the CLI reads no system proxy; without one, a network that needs it answers 403.
+    runner = StubRunner([_ok(_result(text="fine"))])
+    proxies = SystemProxies(http="http://127.0.0.1:7897", https="http://127.0.0.1:7897")
+    asyncio.run(_agent(runner, proxies=lambda: proxies).ask(_request(TextShape())))
+    (invocation,) = runner.invocations
+    assert invocation.env["HTTPS_PROXY"] == "http://127.0.0.1:7897"
+    assert invocation.env["HTTP_PROXY"] == "http://127.0.0.1:7897"
 
 
 def test_the_owner_token_never_reaches_an_agent_process() -> None:
