@@ -1,7 +1,7 @@
 """The user's timezone (#668): the setting, its precedence, and local times for the model."""
 
 from datetime import UTC, datetime
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
 import pytest
 
@@ -76,6 +76,8 @@ def test_instruction_names_the_zone_and_its_offset() -> None:
 
 @pytest.mark.parametrize("name", ["GMT", "Etc/GMT", "Etc/GMT+0", "Greenwich", "UTC"])
 def test_zero_offset_aliases_count_as_utc(name: str) -> None:
+    if name not in available_timezones():
+        pytest.skip(f"this host's tz database has no {name}")  # e.g. no backward links
     assert user_zone.is_utc(ZoneInfo(name))
 
 
