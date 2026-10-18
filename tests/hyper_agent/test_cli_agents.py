@@ -215,5 +215,6 @@ def test_cli_rejects_oversized_answer_and_missing_codex_completion() -> None:
     ).encode()
     with pytest.raises(PermanentInferenceError, match="exceeds size limit"):
         parse_events("opencode", oversized)
+    incomplete = b'{"type":"item.completed","item":{"type":"agent_message","text":"OK"}}'
     with pytest.raises(PermanentInferenceError, match="no completed model answer"):
-        parse_events("codex", b'{"type":"item.completed","item":{"type":"agent_message","text":"OK"}}')
+        parse_events("codex", incomplete)
