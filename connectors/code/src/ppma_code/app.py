@@ -17,6 +17,7 @@ from ppma_bridge.sdk import (
     AppRuntime,
     Clock,
     Confirmation,
+    ImportItem,
     SystemClock,
     ToolCall,
     accept,
@@ -37,13 +38,7 @@ from ppma_code.changes import Change
 from ppma_code.manifest import APP, MANIFEST
 from ppma_code.sensor import Sensor
 from ppma_code.tools import Tools
-from ppma_contracts.standard import (
-    IMPORT_FINISHED,
-    IMPORT_STARTED,
-    ImportFinishedPayload,
-    ImportStartedPayload,
-    UiNotifyArgs,
-)
+from ppma_contracts.standard import UiNotifyArgs
 
 logger = logging.getLogger(__name__)
 
@@ -195,35 +190,21 @@ class CodeApp:
     ) -> None:
         """Queue the changes (one import session when ``first``) and save the sensor state."""
         with self.runtime.transaction() as conn:
-            session = self.runtime.new_id(now) if first else None
-            if session is not None:
-                started = ImportStartedPayload(
-                    import_id=session, source="Git and GitHub history", expected=len(changes)
+            if first:
+                items = [
+                    ImportItem(
+                        type=change.type, payload=change.payload, occurred_at=change.occurred_at
+                    )
+                    for change in changes
+                ]
+                self.runtime.queue_import(
+                    conn, "Git and GitHub history", items, import_id=self.runtime.new_id(now)
                 )
-                self.runtime.queue_event(
-                    conn,
-                    IMPORT_STARTED,
-                    started.model_dump(mode="json"),
-                    occurred_at=now,
-                    correlation_id=session,
-                )
-            for change in changes:
-                self.runtime.queue_event(
-                    conn,
-                    change.type,
-                    change.payload,
-                    occurred_at=change.occurred_at,
-                    correlation_id=session,
-                )
-            if session is not None:
-                finished = ImportFinishedPayload(import_id=session, count=len(changes))
-                self.runtime.queue_event(
-                    conn,
-                    IMPORT_FINISHED,
-                    finished.model_dump(mode="json"),
-                    occurred_at=now,
-                    correlation_id=session,
-                )
+            else:
+                for change in changes:
+                    self.runtime.queue_event(
+                        conn, change.type, change.payload, occurred_at=change.occurred_at
+                    )
             adopt()
             _write(conn, SENSOR_KEY, json.dumps(self.sensor.dump()))
             _write(conn, FIRST_KEY, "false")

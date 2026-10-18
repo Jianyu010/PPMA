@@ -90,6 +90,10 @@ async def test_first_link_imports_history_as_one_session(ppma: FakePpma, tmp_pat
     ]
     session = ppma.posted[0]["payload"]["import_id"]
     assert {m["correlation_id"] for m in ppma.posted} == {session}
+    assert ppma.posted[0]["payload"]["source"] == "calendar and reminders history"
+    assert ppma.posted[0]["payload"]["expected"] == 2
+    assert ppma.posted[-1]["payload"] == {"import_id": session, "count": 2}
+    assert ppma.batch_sizes == [4]  # the SDK delivers the whole session in one POST
     assert ppma.posted[1]["occurred_at"].startswith("2026-10-09")  # creation time, not now
 
 

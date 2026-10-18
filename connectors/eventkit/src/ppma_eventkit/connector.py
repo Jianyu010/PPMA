@@ -21,7 +21,7 @@ import httpx
 from ppma_bridge.client import ContractClient, StreamFrame
 from ppma_bridge.client.client import STREAM_READ_TIMEOUT
 from ppma_bridge.client.sse import parse_sse
-from ppma_bridge.sdk import AppRuntime, CommandState, accept, reject
+from ppma_bridge.sdk import AppRuntime, CommandState, ImportItem, accept, reject
 from ppma_bridge.sdk.dialogs import (
     ALLOW,
     DONT_ALLOW,
@@ -35,12 +35,6 @@ from ppma_bridge.sdk.dialogs import (
 from ppma_bridge.sdk.pairing import Connection, NativePairing
 
 from ppma_contracts.envelope import Kind, Message, Source
-from ppma_contracts.standard import (
-    IMPORT_FINISHED,
-    IMPORT_STARTED,
-    ImportFinishedPayload,
-    ImportStartedPayload,
-)
 from ppma_eventkit import tools
 from ppma_eventkit.local_state import (
     Legacy,
@@ -270,38 +264,15 @@ class Connector:
             save_state(conn, self.state)
         logger.info("Linked to another PPMA (%s); importing history again.", ppma_url)
 
-    def _queue(
-        self, conn: sqlite3.Connection, changes: list[Change], now: datetime, session: str | None
-    ) -> None:
-        """Queue the changes as events in the caller's transaction, one import session first."""
+    def _queue(self, conn: sqlite3.Connection, changes: list[Change], session: str | None) -> None:
+        """Queue the changes in the caller's transaction; history as one SDK import session."""
         if session is not None:
-            started = ImportStartedPayload(
-                import_id=session,
-                source="calendar and reminders history",
-                expected=len(changes),
-            )
-            finished = ImportFinishedPayload(import_id=session, count=len(changes))
-            self.runtime.queue_event(
-                conn,
-                IMPORT_STARTED,
-                started.model_dump(mode="json"),
-                occurred_at=now,
-                correlation_id=session,
-            )
-            for change in changes:
-                self.runtime.queue_event(
-                    conn,
-                    change.type,
-                    change.payload,
-                    occurred_at=change.occurred_at,
-                    correlation_id=session,
-                )
-            self.runtime.queue_event(
-                conn,
-                IMPORT_FINISHED,
-                finished.model_dump(mode="json"),
-                occurred_at=now,
-                correlation_id=session,
+            items = [
+                ImportItem(type=change.type, payload=change.payload, occurred_at=change.occurred_at)
+                for change in changes
+            ]
+            self.runtime.queue_import(
+                conn, "calendar and reminders history", items, import_id=session
             )
             return
         for change in changes:
@@ -344,7 +315,7 @@ class Connector:
                 return 0
             session = self.runtime.new_id(now) if first else None
             with self.runtime.transaction() as conn:
-                self._queue(conn, changes, now, session)
+                self._queue(conn, changes, session)
                 self.state.snapshot = current
                 self.state.imported = True
                 save_state(conn, self.state)
