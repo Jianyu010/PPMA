@@ -65,11 +65,15 @@ def _labels(stamped: frozenset[str] | None) -> frozenset[str]:
 
 
 def request_labels(request: AskRequest) -> frozenset[str]:
-    """What ``request`` carries: its own stamp when the Core set one, else the union of its
-    blocks' and attachments' stamps, an unstamped one counting as every sensitive label."""
-    if request.sensitivity is not None:
-        return request.sensitivity
-    found: set[str] = set()
+    """Union the request stamp with all block/attachment stamps.
+
+    An explicit request stamp cannot downgrade a more sensitive attachment or
+    context block. Missing nested stamps fail closed as all sensitive labels.
+    """
+    found: set[str] = set(_labels(request.sensitivity))
+    if request.sensitivity is None and (request.context or request.attachments):
+        # A request with labelled constituents can inherit their labels.
+        found.clear()
     for block in request.context:
         found |= _labels(block.sensitivity)
     for attachment in request.attachments:
