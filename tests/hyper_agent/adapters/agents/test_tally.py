@@ -218,6 +218,34 @@ def test_the_cap_refuses_attempts_past_max_calls() -> None:
     assert snapshot["live"]["calls"] == 2
 
 
+def test_trust_refusal_does_not_spend_call_cap() -> None:
+    """#157: an unsent trust refusal must not consume the take's engine-call budget."""
+    cap = CallCap(1)
+    engine = FakeAgent({"ingest.gate": {"verdict": "noise"}}, clock=lambda: FIXED_TIME)
+    refused = CappedAgent(ClearedAgent(engine, EngineTrust.of(TrustLevel.CLOUD)), cap)
+    with pytest.raises(NotClearedError) as raised:
+        asyncio.run(refused.ask(_request()))
+    assert raised.value.calls == 0
+    assert engine.requests == []
+    assert cap.render() == {"max_calls": 1, "sent": 0, "refused": 0}
+
+    # A genuinely sent request still uses the original allowance.
+    answer = asyncio.run(CappedAgent(engine, cap).ask(_request()))
+    assert answer.calls == 1
+    assert len(engine.requests) == 1
+    assert cap.render() == {"max_calls": 1, "sent": 1, "refused": 0}
+
+
+def test_call_cap_preflight_exhaustion_reports_zero_calls() -> None:
+    """Rejecting a would-be call after the cap is spent must not count as a sent call."""
+    cap = CallCap(0)
+    agent = CappedAgent(_Costly(), cap)
+    with pytest.raises(BudgetExhaustedError) as raised:
+        asyncio.run(agent.ask(_request()))
+    assert raised.value.calls == 0
+    assert cap.render() == {"max_calls": 0, "sent": 0, "refused": 1}
+
+
 def test_failed_attempts_and_retries_count_against_the_cap() -> None:
     """Under the call policy every retry is an attempt; a night that keeps failing still stops."""
     from ppma.hyper_agent.adapters.agents.call_policy import CallPolicy, CallPolicyAgent

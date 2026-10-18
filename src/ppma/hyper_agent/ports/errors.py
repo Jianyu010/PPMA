@@ -48,6 +48,8 @@ class NotClearedError(PermanentInferenceError):
     ADR-0028 decision 5), so the home screen can tell the owner what was set aside (#530).
     """
 
+    calls: int = 0  # Trust refusal is preflight: no engine call was sent.
+
     def __init__(
         self,
         message: str,
