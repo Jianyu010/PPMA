@@ -112,9 +112,7 @@ def test_explicit_budget_refusal_is_not_a_generic_failure(tmp_path: Path, calls:
 
 def test_budget_refusal_survives_the_dispatch_worker(tmp_path: Path) -> None:
     """The worker must not turn a typed budget refusal back into FAILED/TIMED_OUT."""
-    agent = FakeAgent(
-        {"mission.run": BudgetExhaustedError("max tokens reached")}, clock=_clock
-    )
+    agent = FakeAgent({"mission.run": BudgetExhaustedError("max tokens reached")}, clock=_clock)
     harness = AskHarness(agent, clock=_clock)
     envelope = replace(_envelope(tmp_path), deadline=None)
     result = asyncio.run(run_dispatch(harness, envelope))
