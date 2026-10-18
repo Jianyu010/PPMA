@@ -1047,7 +1047,9 @@ def test_cli_model_discovery_only_parses_bounded_opencode_model_ids(
 
     commands: list[tuple[str, ...]] = []
 
-    def harmless_cli(command: tuple[str, ...], hidden: object, **kwargs: object) -> tuple[str, ...]:
+    def harmless_cli(
+        command: tuple[str, ...], hidden: object, **kwargs: object
+    ) -> tuple[str, ...]:
         commands.append(command)
         # A local Python fixture generates bytes; no actual model CLI or network is invoked.
         code = f"import sys;sys.stdout.buffer.write(bytes.fromhex('{output.hex()}'))"
