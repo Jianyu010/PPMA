@@ -78,6 +78,8 @@ def test_eligible_small_bug_and_measured_perf() -> None:
         (["type/security"], "type-out-of-policy"),
         (["type/ci"], "type-out-of-policy"),
         (["type/docs"], "type-out-of-policy"),
+        (["source/invented"], "source-out-of-policy"),
+        (["area/invented"], "area-out-of-policy"),
         (["agent/human-only"], "human-only-veto"),
         (["status/triage"], "lifecycle-hold"),
         (["status/blocked"], "lifecycle-hold"),
