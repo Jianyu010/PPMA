@@ -257,6 +257,8 @@ def add_usage(first: Usage, second: Usage) -> Usage:
         input_tokens=first.input_tokens + second.input_tokens,
         output_tokens=first.output_tokens + second.output_tokens,
         cost_usd=first.cost_usd + second.cost_usd,
+        # Re-ask cost is known only if every physical attempt reports it.
+        cost_known=first.cost_known and second.cost_known,
     )
 
 
