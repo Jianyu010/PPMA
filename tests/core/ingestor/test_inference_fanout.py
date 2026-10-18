@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from ppma.core.facade.events import skip_gate as route_skip_gate
 from tests.core.ingestor.helpers import (
     DECISION,
     SPACE,
@@ -120,7 +121,12 @@ async def test_single_event_fanout_budget(
 
 async def test_user_request_skips_gate_but_never_jurisdiction() -> None:
     ingestor, agent, _ = build({"ingest.extract": extract(), "ingest.jurisdiction": jurisdiction()})
-    proposal = await ingestor.ingest(SPACE, user_request(), skip_gate=True, decision_id=DECISION)
+    user = user_request()
+    assert route_skip_gate(user) is True
+    assert route_skip_gate(message()) is False
+    proposal = await ingestor.ingest(
+        SPACE, user, skip_gate=route_skip_gate(user), decision_id=DECISION
+    )
     assert tasks(agent) == ["ingest.extract", "ingest.jurisdiction"]
     assert proposal.cost.calls == 2
     assert proposal.skipped is None
