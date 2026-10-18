@@ -739,6 +739,8 @@ class Committer:
                         "space": space,
                         "first_commit_at": self._clock().isoformat(),
                         "history_version": 1,
+                        # Stream records are kept from the space's first event (#609): no backfill.
+                        "streams_version": 1,
                     },
                 ),
             ),

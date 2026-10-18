@@ -6,7 +6,7 @@ import pytest
 
 from ppma.core.facade.streams import MIGRATION, backfill
 from ppma.core.liveness import STREAM_STATUS
-from ppma.core.records import stream_key
+from ppma.core.records import SYSTEM_SPACE, space_key, stream_key
 from ppma.storage.adapters.memory import InMemoryEventLedger, InMemoryStateStore
 from ppma.storage.ports.read import CommitProvenance
 from ppma.storage.ports.write import StateChange
@@ -59,12 +59,23 @@ async def test_each_apps_latest_status_is_filled_once() -> None:
 
 
 @pytest.mark.anyio
-async def test_a_held_record_is_kept_and_nothing_to_fill_commits_nothing() -> None:
+async def test_a_held_record_is_kept_and_the_space_is_marked_once() -> None:
     ledger = await _ledger(_status("calendar", "ok", T0), _status("x", "ok", T0, source="x"))
     state = InMemoryStateStore()
     provenance = CommitProvenance(actor="test", trigger="t", decision_id=None, basis=(), at=T1)
     held = {"state": "disconnected", "since": T1.isoformat()}
     await state.commit(SPACE, [StateChange(stream_key("calendar"), held)], provenance)
 
+    assert [d.key for d in await backfill(state, ledger, SPACE)] == [MIGRATION]
+    assert [d.key for d in await backfill(state, await _ledger(), SPACE)] == [MIGRATION]
+
+
+@pytest.mark.anyio
+async def test_a_space_registered_with_stream_records_is_never_scanned() -> None:
+    ledger = await _ledger(_status("calendar", "ok", T0))
+    state = InMemoryStateStore()
+    provenance = CommitProvenance(actor="test", trigger="t", decision_id=None, basis=(), at=T1)
+    registration = {"space": SPACE, "history_version": 1, "streams_version": 1}
+    await state.commit(SYSTEM_SPACE, [StateChange(space_key(SPACE), registration)], provenance)
+
     assert await backfill(state, ledger, SPACE) == ()
-    assert await backfill(state, await _ledger(), SPACE) == ()

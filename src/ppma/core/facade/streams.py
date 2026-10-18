@@ -4,15 +4,16 @@
 space whose ledger already held such statuses before this record existed has none, and the
 Runtime's liveness observer records only transitions, so an app that stayed connected across
 the upgrade would be read as never connected. ``backfill`` fills those records from the ledger,
-at start and with no model call, and marks the space so it never scans it again. A space with
-nothing to fill commits nothing (a restart commits nothing, ADR-0031 point 4).
+at start and with no model call, and marks the space so it never scans it again. A space
+registered with ``streams_version`` 1 (every space registered since) has kept its records from
+its first event and is never scanned.
 """
 
 import logging
 
 from ppma.core.decisions import Delta
 from ppma.core.liveness import STREAM_STATUS, StreamStatus
-from ppma.core.records import STREAMS_PREFIX, stream_key
+from ppma.core.records import STREAMS_PREFIX, SYSTEM_SPACE, space_key, stream_key
 from ppma.storage.ports.read import EventLedgerReader, StateReader
 from ppma_contracts.envelope import Message
 
@@ -40,8 +41,12 @@ def stream_delta(status: StreamStatus) -> Delta:
 
 
 async def backfill(state: StateReader, ledger: EventLedgerReader, space: str) -> tuple[Delta, ...]:
-    """The stream records ``space``'s ledger implies that it lacks, plus the marker; empty when
-    the space is marked or lacks none. A record already held is newer than the history: kept."""
+    """The stream records ``space``'s ledger implies that it lacks, plus the marker (even when it
+    lacks none, so the scan runs once); empty when the space is marked or was registered with
+    ``streams_version`` 1. A record already held is newer than the history: kept."""
+    registration = await state.get(SYSTEM_SPACE, space_key(space))
+    if registration is not None and registration.value.get("streams_version") == 1:
+        return ()
     if await state.get(space, MIGRATION) is not None:
         return ()
     held = {record.key for record in await state.list(space, prefix=STREAMS_PREFIX)}
@@ -62,4 +67,4 @@ async def backfill(state: StateReader, ledger: EventLedgerReader, space: str) ->
         for app, status in sorted(latest.items())
         if stream_key(app) not in held
     )
-    return (*missing, Delta(MIGRATION, {"complete": True})) if missing else ()
+    return (*missing, Delta(MIGRATION, {"complete": True}))
