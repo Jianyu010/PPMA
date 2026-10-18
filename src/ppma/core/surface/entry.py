@@ -1,16 +1,27 @@
-"""Entries: the one thing PPMA holds, in the shape it is stored (spec §4).
+"""Entries: the Core's working values (spec §4).
 
 Frozen Pydantic models because entries are state values: ``model_dump(mode="json")`` and
 ``model_validate`` round-trip them. Every timestamp is a timezone-aware UTC ``datetime``; a naive
 value is rejected at the boundary. The evidence list is the one part of an entry that never
-leaves the Core (spec §14 rule 6): ``render`` shows only its count.
+leaves the Core (spec §14 rule 6): ``render`` shows only its count. The Committer stores
+replicas out of line (#294); loaded entries carry the total count and no historical replicas.
 """
 
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
+
+from ppma_contracts.flow import Sensitivity
 
 
 def ensure_utc(value: datetime) -> datetime:
@@ -75,6 +86,16 @@ class EventSource(_Frozen):
 
     app: str | None = None
     type: str | None = None
+    owner_label: Sensitivity | None = None
+    """An exact-import owner pin, authenticated by the Core, never supplied by an extractor."""
+
+    @model_serializer(mode="wrap")
+    def serialize_source(self, handler: SerializerFunctionWrapHandler) -> dict[str, str | None]:
+        """Keep the old provenance shape when no owner pin exists (supports Pydantic 2.9)."""
+        value: dict[str, str | None] = handler(self)
+        if self.owner_label is None:
+            value.pop("owner_label", None)
+        return value
 
 
 UNKNOWN_SOURCE = EventSource()
@@ -141,10 +162,19 @@ class Entry(_Frozen):
     lifecycle: Lifecycle = Lifecycle()
     times: Times
     evidence: tuple[Evidence, ...] = ()
+    evidence_count: int = Field(default=0, ge=0)
+    """Total replicas, including those stored out of line; ``evidence`` holds pending replicas."""
     unplaced: Unplaced | None = None
     shaped_by: tuple[EventSource, ...] | None = None
     """The events that created, changed or evidenced the entry (ADR-0033); ``None`` on an entry
     stored before the field existed (unknown). Kept inside the Core, like the evidence."""
+
+    @model_validator(mode="after")
+    def legacy_evidence_count(self) -> Self:
+        """Old inline entries and freshly constructed entries derive their count from replicas."""
+        if "evidence_count" not in self.model_fields_set:
+            object.__setattr__(self, "evidence_count", len(self.evidence))
+        return self
 
     @property
     def is_unplaced(self) -> bool:

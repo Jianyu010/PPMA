@@ -1,11 +1,11 @@
 """What the connector senses: local reflogs and GitHub, as one list of changes per report.
 
-``observe(first)`` returns the changes and an ``adopt`` callback; the runtime saves the outbox and
-calls ``adopt`` in the same step, so a change is reported once (the App SDK's contract, #409).
-The first report is history: the last 30 days of each reflog and of the GitHub items involving
-the user. After that, new reflog lines (a new worktree's log is read from its start) and the items
-GitHub says were updated, plus a check refresh of the user's own open pull requests, whose CI
-results change without touching ``updated_at``.
+``observe(first)`` returns the changes and an ``adopt`` callback; ``app.py`` saves the sensor state
+and calls ``adopt`` in one step, so a change is reported once (this connector's own contract, not
+the App SDK's). The first report is history: the last 30 days of each reflog and of the GitHub
+items involving the user. After that, new reflog lines (a new worktree's log is read from its
+start) and the items GitHub says were updated, plus a check refresh of the user's own open pull
+requests, whose CI results change without touching ``updated_at``.
 """
 
 import asyncio

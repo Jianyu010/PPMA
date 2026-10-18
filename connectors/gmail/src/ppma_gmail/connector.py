@@ -5,6 +5,7 @@ import json
 import uuid
 from typing import Any
 
+from ppma_bridge.connector_specs import IncompleteSync
 from ppma_bridge.google.http import ProviderError
 from ppma_bridge.sdk import AppRuntime
 from ppma_bridge.sync import read_value, stable_id, write_value
@@ -168,7 +169,7 @@ class GmailConnector:
                 unresolved = conn.execute("SELECT 1 FROM gmail_pending LIMIT 1").fetchone()
             if unresolved:
                 # Availability remains degraded even though healthy mail can continue.
-                raise ProviderError(502, "Gmail has unreadable messages queued for retry.")
+                raise IncompleteSync("Gmail has unreadable messages queued for retry.")
             return True
 
     async def _pages(self, cursor: str | None) -> None:

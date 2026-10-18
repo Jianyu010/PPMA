@@ -11,7 +11,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from ppma.core import records
-from ppma.core.skeleton.links import node_key
+from ppma.core.skeleton.links import node_key, node_links
 from ppma.core.skeleton.nodes import (
     CAUSED,
     PLUGIN_REF_PREFIX,
@@ -70,7 +70,11 @@ async def explain(state: StateReader, space: str, decision_id: str) -> Explanati
     if node_record is None:
         return explanation
     node = Node.model_validate(node_record.value)
-    hops = [_Hop(link, await _linked(state, space, link)) for link in _ordered(node.links)]
+    links = await node_links(state, space, decision_id, (link.model_dump() for link in node.links))
+    hops = [
+        _Hop(link, await _linked(state, space, link))
+        for link in _ordered(tuple(SkeletonLink.model_validate(item) for item in links))
+    ]
     steps = [ExplainStep(kind=hop.kind, ref=hop.link.to, summary=hop.summary) for hop in hops]
     return explanation.model_copy(update={"summary": _paragraph(node, hops), "steps": steps})
 

@@ -401,6 +401,12 @@ calls two ports:
 | `Agent.ask` | `AskRequest` (task, instructions, question, labelled context blocks, attachments, tools, budget, an answer shape: text, JSON schema or closed options) → `AskAnswer` (text, JSON or option probabilities; `calibrated`; provenance; usage; calls) | `fake` (scriptable per task; every test), headless Claude Code (`claude -p`), OpenAI-compatible (`llm_client`), record/replay (cassette), a routing table by task and media class |
 | `Harness.run` | DispatchEnvelope → DispatchResult | `AskHarness`: one `mission.run` ask of the configured agent; `WorkspaceHarness`: the same ask of a tool-using agent made for the mission's workspace (#164) |
 
+Claude Code stdout is consumed as JSON events arrive (#388): only the final answer and Read
+metadata survive parsing. The runner drains stdout and stderr concurrently, retains at most
+64 KiB of each for diagnostics, and drops an event over 32 MiB with a warning rather than
+growing without bound, so a dropped event never costs the answer. Timeout, cancellation or a
+parser failure terminates the child tree.
+
 An agent that runs as a child process (headless Claude Code) runs inside an OS sandbox
 (`adapters/agents/_sandbox.py`: macOS `sandbox-exec`; Linux `bwrap` with its own PID and user
 namespaces, nested ones disabled) that hides PPMA's config dir, where the owner token lives

@@ -46,11 +46,13 @@ def test_gate_jobs_fetch_main_scripts_without_git() -> None:
         source = (WORKFLOWS / name).read_text(encoding="utf-8")
         assert "actions/checkout" not in source
         assert source.count("Fetch main's gate scripts (contents API, not git)") == jobs
-        assert source.count("curl -fsSL --connect-timeout 10 --max-time 30 --retry 5") == jobs
+        # at most 55 s a file (#513 review F2), so the merger's two files fit its 2-minute step
+        fetch = "curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 "
+        assert source.count(fetch + "--retry-max-time 55") == jobs
         assert "/contents/scripts/$f?ref=$REF" in source
     queue = (WORKFLOWS / "gate-queue.yml").read_text(encoding="utf-8")
-    # main's rules, never the dispatching ref's
-    assert queue.count("REF: ${{ github.event.repository.default_branch }}") == 3
+    # main's rules, at one commit: ci_gate.py and ci_merge.py from one tree (#513 review)
+    assert queue.count("REF: ${{ github.sha }}") == 3
     assert "for f in ci_gate.py ci_merge.py; do" in queue
     assert "working-directory: ${{ runner.temp }}/gate" in queue
 
@@ -72,5 +74,8 @@ def test_queue_jobs_start_only_on_runs_that_can_change_a_gate() -> None:
     assert "group: merge-queue\n      cancel-in-progress: false" in merge
     # the merger wakes on a PR's success or review, a Gate run, or main moving; not on any run
     assert "github.event.workflow_run.name == 'Gate'" in merge
+    # a draft's all-skipped Gate run wakes no merger (#513 review F3)
+    gate_ran = "workflow_run.name == 'Gate' && github.event.workflow_run.conclusion != 'skipped'"
+    assert gate_ran in merge
     main_moved = "workflow_run.name == 'CI' && github.event.workflow_run.event == 'push'"
     assert main_moved in merge

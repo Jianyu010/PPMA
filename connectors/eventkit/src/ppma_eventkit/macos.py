@@ -84,16 +84,25 @@ class EventKitStore:
     """Calendar and Reminders through one ``EKEventStore``; calls are serialized by the caller."""
 
     def __init__(self, *, create: bool = True) -> None:
-        """Ask for access; find PPMA's calendar and list, creating them only if ``create``."""
-        self.ek = EventKit.EKEventStore.alloc().init()
-        for kind in (EVENTS, REMINDERS):
-            self._access(kind)
-        self.calendar = self._own(EVENTS) if create else self._find(EVENTS)
-        self.list = self._own(REMINDERS) if create else self._find(REMINDERS)
+        """Ask for access; find PPMA's calendar and list, creating them only if ``create``.
 
-    def _access(self, kind: int) -> None:
+        The connector (``create``) needs both kinds of access and raises ``AccessDenied``
+        without one. ``--check`` (not ``create``) goes on with what it was given, so its report
+        can say which access is missing.
+        """
+        self.ek = EventKit.EKEventStore.alloc().init()
+        self.granted = {kind: self._access(kind, required=create) for kind in (EVENTS, REMINDERS)}
+        if create:
+            self.calendar = self._own(EVENTS)
+            self.list = self._own(REMINDERS)
+        else:
+            self.calendar = self._find(EVENTS) if self.granted[EVENTS] else None
+            self.list = self._find(REMINDERS) if self.granted[REMINDERS] else None
+
+    def _access(self, kind: int, *, required: bool = True) -> bool:
+        """Whether this process has full access to ``kind``, asking once; raise if ``required``."""
         if EventKit.EKEventStore.authorizationStatusForEntityType_(kind) == FULL_ACCESS:
-            return
+            return True
         if kind == EVENTS and hasattr(self.ek, "requestFullAccessToEventsWithCompletion_"):
             granted = _wait(self.ek.requestFullAccessToEventsWithCompletion_, ACCESS_WAIT)[0]
         elif kind == REMINDERS and hasattr(self.ek, "requestFullAccessToRemindersWithCompletion_"):
@@ -102,11 +111,12 @@ class EventKitStore:
             granted = _wait(lambda done: self.ek.requestAccessToEntityType_completion_(kind, done))[
                 0
             ]
-        if not granted:
+        if not granted and required:
             what = "calendars" if kind == EVENTS else "reminders"
             raise AccessDenied(
                 f"Give this app full access to {what} in System Settings → Privacy & Security."
             )
+        return bool(granted)
 
     def _find(self, kind: int) -> Any:
         """The writable calendar (or list) named ``PPMA``, or ``None``."""
@@ -183,18 +193,19 @@ class EventKitStore:
     def check(self, start: datetime, end: datetime) -> dict[str, object]:
         """Counts only, for ``ppma-eventkit --check``: what this process can see. Writes nothing."""
         status = EventKit.EKEventStore.authorizationStatusForEntityType_
+        events, reminders = self.granted[EVENTS], self.granted[REMINDERS]
         lists = [
             ListInfo(str(c.calendarIdentifier()), str(c.title()))
             for c in self.ek.calendarsForEntityType_(REMINDERS) or []
         ]
         return check_report(
             access={"calendars": int(status(EVENTS)), "reminders": int(status(REMINDERS))},
-            calendars=len(list(self.ek.calendarsForEntityType_(EVENTS) or [])),
-            events=len(self.events(start, end)),
-            lists=lists,
-            reminders=self.reminders(start),
-            ppma_calendar=self.calendar is not None,
-            ppma_list=self.list is not None,
+            calendars=len(list(self.ek.calendarsForEntityType_(EVENTS) or [])) if events else None,
+            events=len(self.events(start, end)) if events else None,
+            lists=lists if reminders else None,
+            reminders=self.reminders(start) if reminders else None,
+            ppma_calendar=(self.calendar is not None) if events else None,
+            ppma_list=(self.list is not None) if reminders else None,
         )
 
     def events(self, start: datetime, end: datetime) -> list[Event]:

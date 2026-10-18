@@ -88,6 +88,11 @@ class StubRunner:
         item = self.outcomes.pop(0)
         if isinstance(item, BaseException):
             raise item
+        if invocation.stdout_line is not None:
+            for line in item.stdout.splitlines():
+                invocation.stdout_line(line)
+            # A real stream keeps a diagnostic tail and counts the events it dropped.
+            return CompletedRun(item.returncode, b"", item.stderr, item.dropped_events)
         return item
 
 
@@ -511,6 +516,52 @@ def test_the_cli_streams_its_transcript_so_tool_use_is_visible() -> None:
     argv = list(runner.invocations[0].argv)
     assert argv[argv.index("--output-format") + 1] == "stream-json"
     assert "--verbose" in argv
+
+
+def test_streamed_events_supply_the_answer_not_the_diagnostic_tail() -> None:
+    class Streaming(StubRunner):
+        async def __call__(self, invocation: Invocation) -> CompletedRun:
+            assert invocation.stdout_line is not None
+            photo = str(invocation.cwd / "0-lunch.jpg")
+            for line in _stream(
+                _read("t1", photo), _tool_result("t1"), result=_result(text="seen")
+            ).splitlines():
+                invocation.stdout_line(line)
+            # A tail may contain a different complete result. It must never be parsed again.
+            return CompletedRun(0, _result(text="wrong"), b"")
+
+    answer = asyncio.run(_agent(Streaming([])).ask(_photo_request()))
+    assert answer.text == "seen"
+    assert answer.provenance.opened == ("lunch.jpg",)
+    assert answer.usage.input_tokens == 1110
+
+
+def test_an_event_past_the_stdout_cap_does_not_fail_the_ask(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """#514 review: a dropped oversized event is a warning, not the end of an answer — the
+    #372 rule the other adapters keep (an oversized body never fails the whole ask)."""
+    runner = StubRunner([CompletedRun(0, _stream(result=_result(text="seen")), b"", 1)])
+    with caplog.at_level("WARNING", logger="ppma.hyper_agent.adapters.agents.claude_code"):
+        answer = asyncio.run(_agent(runner).ask(_request(TextShape())))
+    assert answer.text == "seen"
+    assert "dropped 1 event(s) past the 32 MiB stdout cap" in caplog.text
+
+
+def test_a_streamed_pretty_printed_result_is_still_read() -> None:
+    """#514 review: a runner whose result is one JSON document over several lines still
+    answers, as the buffered path always did. Only the retained tail holds it."""
+    document = json.dumps(json.loads(_result(text="ok")), indent=2).encode("utf-8")
+
+    class _Pretty(StubRunner):
+        async def __call__(self, invocation: Invocation) -> CompletedRun:
+            assert invocation.stdout_line is not None
+            for line in document.splitlines():
+                invocation.stdout_line(line)
+            return CompletedRun(0, document, b"")
+
+    answer = asyncio.run(_agent(_Pretty([])).ask(_request(TextShape())))
+    assert answer.text == "ok"
 
 
 def test_the_provenance_names_the_attachments_the_agent_opened() -> None:

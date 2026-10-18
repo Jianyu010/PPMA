@@ -25,6 +25,7 @@ from scripts.ci_release import (
     publish,
     pull_titles,
     release_day,
+    set_lock_version,
     set_version,
 )
 from scripts.ci_upgrade import Result
@@ -59,6 +60,8 @@ def test_a_release_is_owed_until_the_changelog_has_one_on_or_after_its_day() -> 
     assert owed(date(2026, 10, 26), late) is None
     assert owed(date(2026, 11, 6), late) == date(2026, 11, 6)  # a late release keeps the cadence
     assert owed(date(2026, 10, 19), "", force=True) == date(2026, 10, 19)
+    # A forced run on a day that already has its release owes nothing (#532 review F1).
+    assert owed(date(2026, 10, 26), late, force=True) is None
 
 
 def test_versions_bump_the_minor_of_the_newest_tag() -> None:
@@ -70,6 +73,33 @@ def test_only_the_project_version_is_set() -> None:
     bumped = set_version(PYPROJECT, "0.1.0")
     assert project_version(bumped) == "0.1.0"
     assert 'version = "9.9.9"' in bumped
+
+
+def test_the_version_is_read_only_inside_the_project_table() -> None:
+    # #532 review F2: a later table's version is never taken for the project's.
+    dynamic = '[project]\nname = "ppma"\ndynamic = ["version"]\n\n[tool.x]\nversion = "9.9.9"\n'
+    with pytest.raises(ValueError, match="has no version"):
+        project_version(dynamic)
+    with pytest.raises(ValueError, match="has no version"):
+        set_version(dynamic, "0.1.0")
+
+
+LOCK = (
+    'version = 1\n\n[[package]]\nname = "pkg"\nversion = "1.0.0"\n\n'
+    '[[package]]\nname = "ppma"\nversion = "0.0.0"\nsource = { editable = "." }\n'
+    'dependencies = [\n    { name = "pkg" },\n]\n\n[[package]]\nname = "ppma-contracts"\n'
+    'version = "0.6.0"\n'
+)
+
+
+def test_the_lock_records_the_release_version() -> None:
+    # #528 review: uv records the root's version, so `uv lock --check` refuses a bump without it.
+    bumped = set_lock_version(LOCK, "0.1.0")
+    assert '[[package]]\nname = "ppma"\nversion = "0.1.0"\n' in bumped
+    assert 'name = "pkg"\nversion = "1.0.0"' in bumped
+    assert 'name = "ppma-contracts"\nversion = "0.6.0"' in bumped
+    with pytest.raises(ValueError, match="has no version"):
+        set_lock_version('[[package]]\nname = "pkg"\nversion = "1.0.0"\n', "0.1.0")
 
 
 def test_sections_go_above_the_newest_and_notes_read_them_back() -> None:
@@ -90,6 +120,21 @@ def test_pull_titles_read_merge_commits_and_squash_merges() -> None:
         {"commit": {"message": "wip on a branch"}, "parents": [{}]},
     ]
     assert pull_titles(commits) == [(12, "fix(core): a thing"), (493, "ci(nightly): soak")]
+
+
+def test_pull_titles_leave_out_the_previous_release_pr() -> None:
+    # #532 review F3: the tag is on the release PR's head, so its merge is still compared.
+    commits: list[dict[str, Any]] = [
+        {
+            "commit": {
+                "message": "Merge pull request #40 from o/release-pr/ppma-v0.1.0\n\n"
+                "chore(release): ppma-v0.1.0"
+            }
+        },
+        {"commit": {"message": "chore(release): ppma-v0.1.0 (#41)"}, "parents": [{}]},
+        {"commit": {"message": "Merge pull request #42 from o/b\n\nfeat: y"}},
+    ]
+    assert pull_titles(commits) == [(42, "feat: y")]
 
 
 def test_a_nightly_proves_only_when_the_soak_and_the_live_tests_ran() -> None:
@@ -125,6 +170,10 @@ class FakeGitHub(GitHub):
         self.open = pulls or []
         self.closed = closed or []
         self.parents = parents or {}
+        self.compare_status = "ahead"
+        self.compared: list[dict[str, Any]] = [
+            {"commit": {"message": "feat: x (#7)"}, "parents": [{}]}
+        ]
         self.writes: list[tuple[str, str, Any]] = []
 
     def call(self, method: str, path: str, body: Any = None) -> Any:
@@ -156,9 +205,12 @@ class FakeGitHub(GitHub):
         if path.startswith("/actions/runs/"):
             return {"jobs": self.runs[int(path.split("/")[3])][1]}
         if path.startswith("/compare/"):
+            if "page=" not in path:
+                return {"status": self.compare_status, "commits": self.compared[:1]}
+            page = int(path.rsplit("page=", 1)[1])
             return {
-                "status": "ahead",
-                "commits": [{"commit": {"message": "feat: x (#7)"}, "parents": [{}]}],
+                "status": self.compare_status,
+                "commits": self.compared[(page - 1) * 100 : page * 100],
             }
         if path.startswith("/git/commits/"):
             sha = path.rsplit("/", 1)[1]
@@ -178,6 +230,7 @@ class FakeGitHub(GitHub):
 
 
 FRIDAY = date(2026, 10, 23)
+OURS = {"full_name": "o/r"}
 ASKED: list[tuple[str | None, str, str]] = []
 
 
@@ -226,7 +279,8 @@ def test_prepare_does_nothing_when_nothing_is_owed_or_a_person_said_ready() -> N
     done = {**_files(), ("CHANGELOG.md", "main"): "## 0.1.0 — 2026-10-23\n"}
     gh = FakeGitHub(runs=[("c" * 40, PROOF)], files=done)
     assert "nothing owed" in _prepare(gh, date(2026, 10, 30))
-    ready = {"number": 5, "labels": [{"name": LABEL}], "head": {"ref": "release-pr/x"}}
+    head = {"ref": "release-pr/x", "repo": OURS}
+    ready = {"number": 5, "labels": [{"name": LABEL}], "head": head}
     gh = FakeGitHub(runs=[("c" * 40, PROOF)], files=_files(), pulls=[ready])
     assert "left as it is" in _prepare(gh, FRIDAY)
     assert gh.writes == []
@@ -236,13 +290,57 @@ def test_prepare_leaves_a_release_pr_already_on_the_candidate() -> None:
     open_pull = {
         "number": 5,
         "labels": [],
-        "head": {"ref": "release-pr/ppma-v0.1.0", "sha": "h" * 40},
+        "head": {"ref": "release-pr/ppma-v0.1.0", "sha": "h" * 40, "repo": OURS},
     }
     gh = FakeGitHub(
         runs=[("c" * 40, PROOF)], files=_files(), pulls=[open_pull], parents={"h" * 40: ["c" * 40]}
     )
     assert "already on" in _prepare(gh, FRIDAY)
     assert gh.writes == []
+
+
+def test_a_forks_release_named_branch_is_not_the_release_pr() -> None:
+    # #532 review: only this repository's release-pr/ branch is the bot's PR.
+    fork = {
+        "number": 6,
+        "labels": [],
+        "head": {"ref": "release-pr/ppma-v0.1.0", "sha": "h" * 40, "repo": {"full_name": "x/r"}},
+    }
+    gh = FakeGitHub(
+        runs=[("c" * 40, PROOF)], files=_files(), pulls=[fork], parents={"h" * 40: ["c" * 40]}
+    )
+    assert Release(gh).open_release_pull() is None
+    assert "#900 releases ppma-v0.1.0" in _prepare(gh, FRIDAY)
+    assert ("PATCH", "/pulls/6") not in [(m, p) for m, p, _ in gh.writes]
+
+
+def test_the_release_commit_bumps_the_lock_too() -> None:
+    files = {**_files(), ("uv.lock", "c" * 40): LOCK}
+    gh = FakeGitHub(runs=[("c" * 40, PROOF)], files=files)
+    _prepare(gh, FRIDAY)
+    tree = next(body for _, p, body in gh.writes if p == "/git/trees")
+    paths = [entry["path"] for entry in tree["tree"]]
+    assert paths == ["pyproject.toml", "CHANGELOG.md", "uv.lock"]
+    blobs = [body["content"] for _, p, body in gh.writes if p == "/git/blobs"]
+    assert 'name = "ppma"\nversion = "0.1.0"' in blobs[2]
+
+
+def test_release_notes_page_past_250_commits() -> None:
+    # #532 review: an unpaged comparison stops at 250 commits.
+    gh = _second()
+    gh.compared = [
+        {"commit": {"message": f"feat: n{i} (#{i})"}, "parents": [{}]} for i in range(1, 301)
+    ]
+    assert len(Release(gh).commits_since("t" * 40, "c" * 40) or []) == 300
+
+
+def test_a_candidate_behind_the_tag_opens_the_owed_issue() -> None:
+    # #532 review: every nightly since the release failed; the release is still owed.
+    gh = _second()
+    gh.compare_status = "behind"
+    assert "adds nothing to ppma-v0.1.0; opened the issue" in _prepare(gh, date(2026, 11, 6))
+    assert [(m, p) for m, p, _ in gh.writes] == [("POST", "/issues")]
+    assert "adds nothing to `ppma-v0.1.0`" in gh.writes[0][2]["body"]
 
 
 def test_prepare_opens_an_issue_with_no_proved_candidate() -> None:
@@ -307,7 +405,7 @@ def test_a_failed_upgrade_test_opens_the_issue_and_no_pr() -> None:
     open_pull = {
         "number": 5,
         "labels": [],
-        "head": {"ref": "release-pr/ppma-v0.2.0", "sha": "h" * 40},
+        "head": {"ref": "release-pr/ppma-v0.2.0", "sha": "h" * 40, "repo": OURS},
     }
     gh = _second()
     gh.open = [open_pull]

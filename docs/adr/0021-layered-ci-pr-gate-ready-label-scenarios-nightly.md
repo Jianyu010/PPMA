@@ -445,6 +445,15 @@ the end, to review the evidence and merge one PR. A release nobody merges blocks
   app; the tray shows the version and channel (with the commit off stable) and *Update* re-runs
   that copy, detached, for the same channel. The app does not poll for newer versions; updating is
   the person's click. An install made before channels updates from `main`, which it was on.
+- **Review follow-ups (the reviews of #528, #529 and #532).** The release commit also sets the
+  root package's version in `uv.lock` (uv records it, so a bump of `pyproject.toml` alone fails
+  `uv lock --check`); it touches three files, not two. The release PR is a `release-pr/` branch
+  of this repository (a fork's same-named branch is ignored). Release notes page through the
+  comparison (an unpaged one stops at 250 commits) and leave out the previous release PR. A
+  candidate that adds nothing to the newest tag (every nightly since it failed) opens the
+  "release owed" issue. A forced run on a day that already has a dated section owes nothing.
+  `prepare` runs after a failed `publish`. Backports (point 5) are not built yet: when they are,
+  the merger needs a path for PRs into `release/X.Y` (it merges into `main` only).
 
 ## Amendment 5 (Proposed 2026-10-18, #523)
 

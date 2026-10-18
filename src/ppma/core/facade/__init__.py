@@ -22,7 +22,7 @@ from ppma.core.commander.plan_timers import PLAN_END, PLAN_STEP
 from ppma.core.commit import Applied, Committer, emitted_id
 from ppma.core.core import Handled, Ingested, ResumedDispatch
 from ppma.core.credentials import Credentials, Issued, Revoked
-from ppma.core.decisions import ActivationDecision, BasisRef
+from ppma.core.decisions import ActivationDecision, BasisRef, Delta
 from ppma.core.expiry import ExpiryPolicy
 from ppma.core.facade.catch_up import CatchUp
 from ppma.core.facade.commits import Commit, decision
@@ -33,6 +33,7 @@ from ppma.core.facade.reads import INTAKE_RESUME, IntakeReads
 from ppma.core.facade.recovery import Recovery
 from ppma.core.facade.timers import Timers
 from ppma.core.facade.wake import Wake
+from ppma.core.history import legacy_deltas
 from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.plugins.records import PluginKind, plugin_key
 from ppma.core.plugins.registry import PluginRegistry
@@ -183,6 +184,7 @@ class EpistemicCore:
             for record in await self._state.list(SYSTEM_SPACE, prefix=SPACES_PREFIX)
         ]
         for space in spaces:
+            await self._externalise_history(space)
             await self._imports.restore(space)
             self._resumed.extend(await self._recovery.resume_dispatches(space))
         for seed in self._plugins:
@@ -193,6 +195,30 @@ class EpistemicCore:
         for space in spaces:
             await self._catch_up.run(space)
             await self._imports.resume_interrupted(space)
+
+    async def _externalise_history(self, space: str) -> None:
+        """Upgrade legacy inline history atomically, before recovery reads surfaces (#294)."""
+        marker = "migrations/core-history-v1"
+        registration = await self._state.get(SYSTEM_SPACE, f"{SPACES_PREFIX}{space}")
+        if registration is not None and registration.value.get("history_version") == 1:
+            return
+        if await self._state.get(space, marker) is not None:
+            return
+        decision_id = self._ids()
+
+        async def build(version: int) -> ActivationDecision:
+            return decision(
+                decision_id,
+                rationale="move inline evidence and skeleton links to independent history records",
+                basis=(BasisRef("migration", "core-history-v1"),),
+                deltas=(
+                    *await legacy_deltas(self._state, space),
+                    Delta(marker, {"complete": True}),
+                ),
+                expected_version=version,
+            )
+
+        await self._commit.apply(space, build, trigger="migration:core-history-v1")
 
     async def _seed(self, seed: PluginSeed) -> None:
         stored = await self._state.get(SYSTEM_SPACE, plugin_key(PluginKind(seed.kind), seed.name))
@@ -247,6 +273,11 @@ class EpistemicCore:
     ) -> LabelSetting:
         """Set the label ``event_type`` carries in ``space`` (owner only)."""
         return await self._flows.set_label(space, event_type, sensitivity)
+
+    async def label_import(
+        self, space: str, messages: Sequence[Message], sensitivity: Sensitivity
+    ) -> None:
+        await self._flows.label_import(space, messages, sensitivity)
 
     async def register_plugin(
         self, kind: str, name: str, body: Mapping[str, Any], *, registered_by: str

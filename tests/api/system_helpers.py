@@ -283,8 +283,17 @@ async def ledger_of_type(app: FastAPI, type_: str, space: str = SPACE) -> list[M
 
 
 async def records(app: FastAPI, prefix: str, space: str = SPACE) -> dict[str, dict[str, Any]]:
-    """The state records under ``prefix``, by key."""
-    return {r.key: dict(r.value) for r in await state_of(app).list(space, prefix=prefix)}
+    """Logical records for behavior assertions, with cold history hydrated when requested.
+
+    Storage-layout tests read the StateReader directly instead of this helper.
+    """
+    from ppma.core.history import inline_history
+
+    state = state_of(app)
+    if prefix in ("surface/entries/", "skeleton/nodes/"):
+        snapshot = inline_history(await state.list(space))
+        return {r.key: dict(r.value) for r in snapshot if r.key.startswith(prefix)}
+    return {r.key: dict(r.value) for r in await state.list(space, prefix=prefix)}
 
 
 async def work_settled(app: FastAPI, work_id: str, space: str = SPACE) -> dict[str, Any]:
