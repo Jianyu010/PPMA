@@ -79,7 +79,9 @@ Alternatives considered:
    that does run PPMA under its own account may also report `ppma` directly.
 
 4. **Scope: work that carries a holder, nothing else.** Rule 15 binds only to commitments that
-   carry an app-reported holder. A dispatch or command PPMA decides for itself that binds no such
+   carry an app-reported holder. An app that adopts `app.holder` reports every open piece of work
+   it wants gated, `holder: none` included: work it never reports has no holder and is not gated,
+   exactly as before this ADR. A dispatch or command PPMA decides for itself that binds no such
    commitment (a check, a lookup, a summary, a follow-up on its own earlier work) is outside it:
    confidence and the execution policy decide, as today, with no extra ask.
 
@@ -89,16 +91,24 @@ Alternatives considered:
 
    | Holder | Outcome |
    |---|---|
-   | `ppma` | allowed |
-   | `user` or `other`, `hard` | withheld as unmet, with the holder named (not a failure) |
-   | `user`, `soft` | withheld until the user answers a `ui.ask` ("you seem to be on X: shall PPMA take it?"); a yes counts as a hand-over (point 7) |
-   | `none` or `unknown` | allowed through a claim (point 6) when `take_open` (point 7) or `offered` allows it; otherwise withheld |
+   | `ppma` (any strength) | allowed |
+   | `user`, `hard` | withheld as unmet, with the holder named (not a failure); after a hand-over, allowed through a claim |
+   | `user`, `soft` | withheld until the user answers a `ui.ask` ("you seem to be on X: shall PPMA take it?"); after a hand-over (a yes included), allowed through a claim |
+   | `other`, `hard` | withheld as unmet, with the holder named; a hand-over does not change it (the user cannot give away someone else's work; the app settles a reassignment) |
+   | `other`, `soft` | allowed through a claim, as `none`: someone's recent activity is not a hold, and the claim's re-read settles a real one |
+   | `none` or `unknown` | allowed through a claim (point 6) when `take_open` (point 7) allows it, or after a hand-over; otherwise withheld |
+
+   A **hand-over** is the user giving this work to PPMA: `offered: true` in the app, a
+   `user.request` naming it, or a yes to rule 15's ask. It applies under either policy and is
+   recorded on the commitment's holder record.
 
    The claim is the careful gate, and it is an ordinary command: its calibrated confidence
    against the app's threshold for the claim tool decides whether it runs or the user is asked.
    The Core forces an ask only for the `soft` row, where the user is probably already on it.
 
-   `ui.*` commands and tools with `effect: none` are never checked: telling, asking and reading
+   Commands whose tool declares `holding: claim` or `holding: release` (point 6) are the
+   mechanism of this rule and are never checked by it; they are issued only on an allowed path
+   above. `ui.*` commands and tools with `effect: none` are never checked: telling, asking and reading
    are always allowed. A hold is recorded (a `holder_hold` basis ref, readable through `explain`)
    but adds no Core notice: someone else doing their own work is not news, and whether to tell
    the user stays the Commander's call, as for any feed item.
@@ -116,7 +126,12 @@ Alternatives considered:
    claim won and answers the outcome. An app with no `claim` tool gets an internal claim only
    (holder `ppma` committed by the Core), and the user is told the work was taken.
    When PPMA's work on a commitment ends `failed` or `cancelled`, or the Commander drops it, the
-   Core issues the app's `release` tool (if any) and sets the holder back to `none`.
+   Core issues the app's `release` tool and sets the holder back to `none`. The Core records the
+   claim command's id as released, so a later `app.holder` caused by that claim no longer reads
+   as `ppma` (point 3) but as the `holder` the app reports, or `none` when the app reports
+   `ppma`. An app that declares a `claim` tool should declare a `release` tool; when it has
+   none, the app still shows PPMA's claim, and the Core tells the user once that it let go of
+   the work so the claim can be removed by hand.
 
 7. **Taking open work is a per-app policy of the space.** `take_open` is `false` (delegate) or
    `true` (teammate), set by the owner on an owner-only route, per app in a space:
