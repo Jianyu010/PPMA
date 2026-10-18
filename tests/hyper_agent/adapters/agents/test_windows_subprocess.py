@@ -100,7 +100,16 @@ def test_windows_launcher_never_implicitly_disables_sandbox() -> None:
     assert "if (-not $AllowUnsandboxedCli)" in content
     assert '$env:PPMA_AGENT_SANDBOX = "off"' in content
     assert "finally {" in content
-    assert "Run '$binary login'" in content
+    assert "CLI auth status failed" in content
+    assert 'Join-Path $HOME ".local\\bin\\claude.exe"' in content
+    assert "npm uninstall -g @anthropic-ai/claude-code" in content
+    assert content.index("$oldPath = $env:Path") < content.index("try {")
+    assert "$env:Path = $oldPath" in content
+    assert "Get-Command $binaryName -All" in content
+    assert '$resolved.CommandType -notin @("Application", "ExternalScript")' in content
+    # The unsandboxed opt-in must precede both preflight and server invocation.
+    assert content.index("if (-not $AllowUnsandboxedCli)") < content.index("try {")
+    assert content.index('$env:PPMA_AGENT_SANDBOX = "off"') > content.index("auth status failed")
 
 
 @pytest.mark.parametrize(
