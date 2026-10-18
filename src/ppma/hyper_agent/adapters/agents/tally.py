@@ -64,11 +64,11 @@ class CallCap:
         # A take runs on one event loop. Every admitted attempt can spend one
         # additional shape re-ask; reserve it before any asynchronous engine I/O.
         self._pending_reasks = 0
-        # Track same-task nested wrappers, even through trust/tally forwarding agents.
-        # Compare task identity so child tasks inheriting context still pay separately.
-        self._active_task: ContextVar[asyncio.Task[Any] | None] = ContextVar(
-            "ppma_call_cap_active_task", default=None
-        )
+        # Mark one logical request forwarded through nested pass-through wrappers.
+        # A changed request or child task must still undergo its own admission.
+        self._active_call: ContextVar[
+            tuple[asyncio.Task[Any] | None, AskRequest] | None
+        ] = ContextVar("ppma_call_cap_active_request", default=None)
 
     def admit(self) -> None:
         """Count one attempt about to be sent; raise ``BudgetExhaustedError`` once spent."""
@@ -108,12 +108,12 @@ class CappedAgent:
     async def ask(self, request: AskRequest) -> AskAnswer:
         """Reserve an attempt, then reconcile its actual calls (including zero-call refusal)."""
         current = asyncio.current_task()
-        # Reentrant wrappers around the same logical attempt may be separated by
-        # trust, tally or policy adapters. Charge the cap once per task and let
-        # the outer wrapper reconcile the aggregate answer.calls on completion.
-        if current is not None and self._cap._active_task.get() is current:
+        # Reentrant wrappers forwarding the same request via trust/tally are one
+        # logical invocation. A retry using a replaced request is NOT exempt.
+        active = self._cap._active_call.get()
+        if current is not None and active is not None and active[0] is current and active[1] is request:
             return await self._inner.ask(request)
-        token = self._cap._active_task.set(current)
+        token = self._cap._active_call.set((current, request))
         try:
             # Admission/reconciliation never await on the take's event loop, so
             # actual engine I/O may overlap with other independently capped tasks.
@@ -131,7 +131,7 @@ class CappedAgent:
             self._cap.charge(answer.calls - 1)
             return answer
         finally:
-            self._cap._active_task.reset(token)
+            self._cap._active_call.reset(token)
 
 
 @dataclass(slots=True)
