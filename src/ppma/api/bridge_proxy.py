@@ -201,7 +201,7 @@ DOWNLOAD_TIMEOUT_S = 120.0
 ADD_REFUSED = {
     404: "This install does not ship that connector.",
     409: "This connector can't be added to this PPMA; its listing says why.",
-    502: "The downloaded connector did not verify against this release, so it was not added.",
+    424: "The downloaded connector did not verify against this release, so it was not added.",
     503: "PPMA could not download this connector now; try again later.",
 }
 REMOVE_REFUSED = {

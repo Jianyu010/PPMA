@@ -217,15 +217,16 @@ class Installer:
             listed, path = self.downloads.fetch(app)
         except Unavailable as exc:
             logger.warning("Connector %s was not downloaded: %s", app, exc)
-            raise BridgeError(str(exc), 502 if exc.state == "unverified" else 503) from exc
+            # 424, not 502: PPMA's proxy says 502 when the bridge itself is unreachable.
+            raise BridgeError(str(exc), 424 if exc.state == "unverified" else 503) from exc
         try:
             offer = _read_wheel(path, source="download")
         except (OSError, ValueError, zipfile.BadZipFile) as exc:
             path.unlink(missing_ok=True)
-            raise BridgeError(f"The downloaded wheel is not a connector ({exc}).", 502) from exc
+            raise BridgeError(f"The downloaded wheel is not a connector ({exc}).", 424) from exc
         if (offer.app, offer.version) != (listed.app, listed.version):
             path.unlink(missing_ok=True)
-            raise BridgeError("The downloaded wheel is not the connector its index names.", 502)
+            raise BridgeError("The downloaded wheel is not the connector its index names.", 424)
         return offer
 
     def remove(self, app: str) -> None:
@@ -240,13 +241,14 @@ class Installer:
             shutil.rmtree(target, ignore_errors=True)
         importlib.invalidate_caches()
 
-    def reconcile(self) -> None:
+    def reconcile(self, *, remote: bool = True) -> None:
         """On start: bring every added connector to the wheel this version offers, then activate.
 
         A connector this version no longer ships keeps the copy it has; one whose unpacked copy
         went missing is unpacked again. A downloaded copy built for another PPMA version is
         replaced from this version's release (or a shipped wheel); until that works it stays on
-        disk, not activated. Directories nothing added are removed.
+        disk, not activated. Directories nothing added are removed. ``remote=False`` asks
+        GitHub nothing (the start, before the bridge is announced); a later pass downloads.
         """
         with self.lock:
             state = self.installed()
@@ -255,6 +257,8 @@ class Installer:
                 offer = offered.get(app)
                 present = (self.site / app).is_dir()
                 if offer is None and (self.stale(held) or (not present and held.ppma)):
+                    if not remote:
+                        continue
                     try:
                         offer = self._download(app) if app in self.downloadable() else None
                     except BridgeError as exc:

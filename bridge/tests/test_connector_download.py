@@ -41,6 +41,8 @@ class FakeRelease:
     tag: str
     assets: dict[str, bytes] = field(default_factory=dict)
     private: bool = False
+    readers: tuple[str, ...] = ("t",)
+    """Tokens that can read a private repository; any other sees a 404 everywhere."""
     seen: list[httpx.Request] = field(default_factory=list)
 
     def publish(
@@ -81,8 +83,11 @@ class FakeRelease:
         def handle(request: httpx.Request) -> httpx.Response:
             self.seen.append(request)
             url = str(request.url)
-            if self.private and "authorization" not in request.headers:
+            token = request.headers.get("authorization", "").removeprefix("Bearer ")
+            if self.private and token not in self.readers:
                 return httpx.Response(404)
+            if url == f"{API}/repos/{REPOSITORY}":
+                return httpx.Response(200, json={"full_name": REPOSITORY})
             if url == f"{API}/repos/{REPOSITORY}/releases/tags/{self.tag}":
                 rows = [{"name": name, "id": ids[name]} for name in self.assets]
                 return httpx.Response(200, json={"tag_name": self.tag, "assets": rows})
@@ -176,7 +181,7 @@ def test_a_wheel_that_does_not_match_its_sha256_is_refused(tmp_path: Path) -> No
     assert [row.app for row in added.listing()] == ["alpha"]
     with pytest.raises(BridgeError) as refused:
         added.install("alpha")
-    assert refused.value.status == 502
+    assert refused.value.status == 424
     assert "sha256" in str(refused.value)
     assert added.installed() == {}
     assert "alpha" not in names()
@@ -218,7 +223,7 @@ def test_a_wheel_other_than_its_index_entry_is_refused(tmp_path: Path) -> None:
     release.assets[SIGNATURE] = SIGNER.sign(release.assets[INDEX])
     with pytest.raises(BridgeError) as refused:
         installer(tmp_path, release).install("alpha")
-    assert refused.value.status == 502
+    assert refused.value.status == 424
 
 
 @pytest.mark.usefixtures("isolated")
@@ -238,8 +243,11 @@ def test_without_access_or_release_downloads_say_why(tmp_path: Path) -> None:
     private.publish([wheel(tmp_path / "built", "alpha")], ppma="1.2.0")
     assert downloads(tmp_path, private, token=None).status().state == "no_access"
     assert downloads(tmp_path, private).status().state == "available"
+    # A token that cannot read the private repository sees a 404 too: that is access, not absence.
+    assert downloads(tmp_path, private, token="stale").status().state == "no_access"
     missing = FakeRelease("ppma-v9.9.9")
     assert downloads(tmp_path, missing).status().state == "no_release"
+    assert downloads(tmp_path, missing, token=None).status().state == "no_release"
     rolling = Downloads(tmp_path, installed="1.2.0", tag=None)
     assert rolling.status().state == "rolling"
     assert rolling.offered() == {}
@@ -270,6 +278,10 @@ def test_an_upgrade_replaces_a_downloaded_copy_or_keeps_it_inactive(tmp_path: Pa
     empty = FakeRelease("ppma-v1.3.0")
     empty.publish([], ppma="1.3.0")
     waiting = installer(tmp_path, empty, installed="1.3.0")
+    # The start asks GitHub nothing; the background pass after it does.
+    waiting.reconcile(remote=False)
+    assert empty.seen == []
+    assert "alpha" in waiting.installed()
     waiting.reconcile()
     [row] = waiting.listing()
     assert row.installed
@@ -310,3 +322,30 @@ async def test_routes_report_download_state_and_add_a_downloaded_connector(
         added = await client.post("/connectors/alpha", headers=headers)
         assert added.status_code == 201
         assert added.json()["installed"] is True
+
+
+@pytest.mark.usefixtures("isolated")
+def test_an_index_naming_an_invalid_app_id_is_refused(tmp_path: Path) -> None:
+    release = FakeRelease("ppma-v1.2.0")
+    release.publish([wheel(tmp_path / "built", "alpha")], ppma="1.2.0")
+    index = json.loads(release.assets[INDEX])
+    index["connectors"][0]["app"] = "google-calendar"
+    release.assets[INDEX] = json.dumps(index).encode()
+    release.assets[SIGNATURE] = SIGNER.sign(release.assets[INDEX])
+    added = installer(tmp_path, release)
+    assert added.listing() == []
+    assert added.downloads is not None
+    assert added.downloads.status().state == "unverified"
+
+
+def test_a_download_stops_at_its_time_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ppma_bridge import connector_download
+
+    release = FakeRelease("ppma-v1.2.0")
+    release.publish([wheel(tmp_path / "built", "alpha")], ppma="1.2.0")
+    monkeypatch.setattr(connector_download, "FETCH_BUDGET_S", -1.0)
+    got = downloads(tmp_path, release)
+    assert got.status().state == "offline"
+    assert release.seen == []

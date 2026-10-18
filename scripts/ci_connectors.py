@@ -5,7 +5,8 @@ code, a ``ppma-gate`` runner, which never runs PR code), from the fetched script
 
     uv run --no-project --with 'cryptography>=44' python -m scripts.ci_connectors
 
-For the newest ``ppma-vX.Y.Z`` release that has no ``connectors.json`` yet, it fetches the tag's
+For each of the newest ``REPAIR`` ``ppma-vX.Y.Z`` releases that has no ``connectors.json`` yet
+(so one whose run failed is redone on a later run, also after a newer release), it fetches the tag's
 tree as an API tarball (git to github.com stalls on hp-laptop, #518), builds the wheel of every
 connector that declares a ``ppma.connectors`` entry point, and attaches to the release:
 
@@ -30,6 +31,7 @@ import configparser
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -51,6 +53,12 @@ INDEX = "connectors.json"
 SIGNATURE = "connectors.json.sig"
 KEY_ENV = "PPMA_CONNECTOR_SIGNING_KEY"
 ENTRY_POINTS = f'[project.entry-points."{GROUP}"]'
+PUBLIC_KEY = "chWHnXRMM/rsoq1eQlLi1JFiXbe69XmzbSzoCmLuM6A="
+"""The key the Bridge ships (``ppma_bridge.connector_download.PUBLIC_KEY``; a test keeps them
+equal). A secret that does not match it would sign an index every Bridge refuses."""
+APP_ID = re.compile(r"^[a-z][a-z0-9]*$")
+"""The contract's app id (``ppma_contracts.base.APP_ID_PATTERN``); a Bridge refuses any other."""
+REPAIR = 5
 
 
 def connector_dirs(tree: Path) -> list[Path]:
@@ -64,10 +72,17 @@ def connector_dirs(tree: Path) -> list[Path]:
 
 def build_wheels(tree: Path, out: Path) -> list[Path]:
     """Build each connector's wheel into ``out``, as ``install.sh`` does for shipped ones."""
+    # The build backend never sees the signing key.
+    env = {k: v for k, v in os.environ.items() if k != KEY_ENV}
     for project in connector_dirs(tree):
         command = ["uv", "build", "--quiet", "--wheel", "--python", "3.12", "--out-dir", str(out)]
         done = subprocess.run(
-            [*command, str(project)], capture_output=True, text=True, timeout=600, check=False
+            [*command, str(project)],
+            capture_output=True,
+            text=True,
+            timeout=600,
+            check=False,
+            env=env,
         )
         if done.returncode != 0:
             raise ValueError(
@@ -96,6 +111,8 @@ def describe(path: Path, ppma: str) -> dict[str, Any]:
         apps = list(points[GROUP]) if points.has_section(GROUP) else []
         if len(apps) != 1:
             raise ValueError(f"{path.name}: declares {len(apps)} {GROUP} entry points, not one")
+    if not APP_ID.fullmatch(apps[0]):
+        raise ValueError(f"{path.name}: {apps[0]!r} is not an app id")
     return {
         "app": apps[0],
         "version": metadata["Version"],
@@ -118,12 +135,20 @@ def index_bytes(tag: str, ppma: str, entries: list[dict[str, Any]]) -> bytes:
     return (json.dumps(body, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
 
-def sign(key: str, data: bytes) -> bytes:
-    """The raw Ed25519 signature of ``data`` with the base64 raw private ``key``."""
+def sign(key: str, data: bytes, public: str = PUBLIC_KEY) -> bytes:
+    """The raw Ed25519 signature of ``data`` with the base64 raw private ``key``.
+
+    Refused unless the key's public half is ``public``, the one the Bridge ships.
+    """
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
     raw = base64.b64decode(key.strip(), validate=True)
-    return Ed25519PrivateKey.from_private_bytes(raw).sign(data)
+    private = Ed25519PrivateKey.from_private_bytes(raw)
+    derived = private.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    if base64.b64encode(derived).decode() != public:
+        raise ValueError(f"{KEY_ENV} does not match the public key the Bridge ships")
+    return private.sign(data)
 
 
 class Assets:
@@ -132,9 +157,10 @@ class Assets:
     def __init__(self, gh: GitHub) -> None:
         self.gh = gh
 
-    def newest_tag(self) -> str | None:
+    def newest_tags(self, count: int = REPAIR) -> list[str]:
+        """The newest ``count`` release tags, newest first."""
         versions = released(list(Release(self.gh).tags()))
-        return TAG_PREFIX + _text(versions[-1]) if versions else None
+        return [TAG_PREFIX + _text(v) for v in reversed(versions[-count:])]
 
     def release(self, tag: str) -> dict[str, Any] | None:
         try:
@@ -160,18 +186,36 @@ class Assets:
             response.read()
 
 
-def attach(
+def attach_all(
     assets: Assets,
     key: str,
     *,
     tree_of: Callable[[str, Path], Path],
     build: Callable[[Path, Path], list[Path]] = build_wheels,
     dry_run: bool = False,
+    public: str = PUBLIC_KEY,
+) -> list[str]:
+    """Attach signed connectors to each recent release that has none; returns what it did."""
+    tags = assets.newest_tags()
+    if not tags:
+        return ["connectors: no release yet"]
+    return [
+        attach(assets, key, tag, tree_of=tree_of, build=build, dry_run=dry_run, public=public)
+        for tag in tags
+    ]
+
+
+def attach(
+    assets: Assets,
+    key: str,
+    tag: str,
+    *,
+    tree_of: Callable[[str, Path], Path],
+    build: Callable[[Path, Path], list[Path]] = build_wheels,
+    dry_run: bool = False,
+    public: str = PUBLIC_KEY,
 ) -> str:
-    """Attach signed connectors to the newest release that has none; returns what it did."""
-    tag = assets.newest_tag()
-    if tag is None:
-        return "connectors: no release yet"
+    """Attach signed connectors to ``tag``'s release unless it has them; returns what it did."""
     release = assets.release(tag)
     if release is None:
         return f"connectors: {tag} has no GitHub Release yet"
@@ -184,7 +228,7 @@ def attach(
         wheels = build(tree, Path(work) / "wheels")
         entries = [describe(path, version) for path in wheels]
         index = index_bytes(tag, version, entries)
-        signature = sign(key, index)
+        signature = sign(key, index, public)
         if dry_run:
             return f"connectors: would attach {len(wheels)} to {tag}"
         uploads = [(path.name, path.read_bytes()) for path in wheels]
@@ -202,7 +246,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ci_connectors", description="signed connector assets")
     parser.add_argument("--dry-run", action="store_true", help="build and sign, upload nothing")
     args = parser.parse_args(argv)
-    key = os.environ.get(KEY_ENV, "").strip()
+    # Out of the environment before anything runs: subprocesses (the builds) never inherit it.
+    key = os.environ.pop(KEY_ENV, "").strip()
     if not key:
         print(f"::warning::connectors: {KEY_ENV} is not set; no connectors attached")
         return 0
@@ -212,7 +257,8 @@ def main(argv: list[str] | None = None) -> int:
         return ci_upgrade.fetch(gh.repo, gh.token, tag, dest, api=API)
 
     try:
-        print(attach(Assets(gh), key, tree_of=tree_of, dry_run=args.dry_run))
+        for line in attach_all(Assets(gh), key, tree_of=tree_of, dry_run=args.dry_run):
+            print(line)
     except (ValueError, urllib.error.HTTPError, ci_upgrade.UpgradeError) as exc:
         print(f"::error::connectors: {exc}", file=sys.stderr)
         return 1

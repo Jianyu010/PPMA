@@ -155,13 +155,20 @@ async def test_connector_downloads_report_their_state_and_name_download_refusals
     def respond(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/connectors/downloads":
             return httpx.Response(200, json={"state": "no_access", "release": "ppma-v1.2.0"})
-        status = 502 if request.url.path.endswith("/bad") else 503
+        if request.url.path.endswith("/down"):
+            raise httpx.ConnectError("bridge restarting")
+        status = 424 if request.url.path.endswith("/bad") else 503
         return httpx.Response(status, json={"detail": "daemon text with a token"})
 
     proxy = BridgeProxy(endpoint, transport=httpx.MockTransport(respond))
     state = await proxy.connector_downloads()
     assert (state.state, state.release) == ("no_access", "ppma-v1.2.0")
-    for app, status, words in (("bad", 502, "did not verify"), ("gone", 503, "could not download")):
+    # An unreachable bridge is the proxy's own 502, never a failed verification.
+    with pytest.raises(BridgeError) as down:
+        await proxy.add_connector("down")
+    assert down.value.status == 502
+    assert "verify" not in str(down.value)
+    for app, status, words in (("bad", 424, "did not verify"), ("gone", 503, "could not download")):
         with pytest.raises(BridgeError) as refused:
             await proxy.add_connector(app)
         assert refused.value.status == status

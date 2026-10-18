@@ -33,9 +33,9 @@ from pathlib import Path
 from typing import Literal
 
 import httpx
-from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from pydantic import BaseModel, ValidationError
+
+from ppma_contracts.base import AppId
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +52,9 @@ RECORD = Path(sys.prefix) / "share" / "ppma" / "install.json"
 
 MAX_INDEX = 256 * 1024
 MAX_WHEEL = 20 * 1024 * 1024
-TIMEOUT = httpx.Timeout(15.0, read=60.0)
+TIMEOUT = httpx.Timeout(15.0, read=30.0)
+FETCH_BUDGET_S = 90.0
+"""All of one download (index, signature, wheel) ends within this, inside PPMA's 120 s proxy."""
 FRESH_S = 600.0
 """How long a verified index (or a failure, a tenth of it) is reused before asking again."""
 
@@ -71,7 +73,7 @@ class DownloadStatus(BaseModel):
 class Listed(BaseModel):
     """One connector in a release's signed index."""
 
-    app: str
+    app: AppId
     version: str
     wheel: str
     sha256: str
@@ -152,6 +154,16 @@ class GitHubRelease:
         self.token = token
         self.transport = transport
         self._assets: dict[str, int] | None = None
+        self.deadline: float | None = None
+        """``time.monotonic()`` after which no request starts and no download keeps reading."""
+
+    def _left(self) -> httpx.Timeout:
+        if self.deadline is None:
+            return TIMEOUT
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise Unavailable("offline", "GitHub took too long")
+        return httpx.Timeout(min(15.0, left), read=min(30.0, left))
 
     def _client(self) -> httpx.Client:
         headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
@@ -159,7 +171,7 @@ class GitHubRelease:
             headers["Authorization"] = f"Bearer {self.token}"
         # httpx drops Authorization when a redirect leaves api.github.com (the asset store).
         return httpx.Client(
-            headers=headers, timeout=TIMEOUT, follow_redirects=True, transport=self.transport
+            headers=headers, timeout=self._left(), follow_redirects=True, transport=self.transport
         )
 
     def assets(self) -> dict[str, int]:
@@ -167,11 +179,16 @@ class GitHubRelease:
             try:
                 with self._client() as client:
                     response = client.get(f"{API}/repos/{REPOSITORY}/releases/tags/{self.tag}")
+                    # GitHub hides a private repository behind a 404 too, with no token or a token
+                    # that cannot read it: only a repository that answers has no such release.
+                    visible = response.status_code != 404 or (
+                        client.get(f"{API}/repos/{REPOSITORY}").status_code == 200
+                    )
             except httpx.HTTPError as exc:
                 raise Unavailable("offline", f"GitHub is unreachable ({exc})") from exc
+            if response.status_code == 404 and visible:
+                raise Unavailable("no_release", f"no release {self.tag}")
             if response.status_code in (401, 403, 404):
-                if response.status_code == 404 and self.token:
-                    raise Unavailable("no_release", f"no release {self.tag}")
                 raise Unavailable("no_access", f"cannot read release {self.tag}")
             if response.status_code != 200:
                 raise Unavailable("offline", f"GitHub answered {response.status_code}")
@@ -197,6 +214,8 @@ class GitHubRelease:
                     raise Unavailable("offline", f"{name}: GitHub answered {got.status_code}")
                 for chunk in got.iter_bytes():
                     data.extend(chunk)
+                    if self.deadline is not None and time.monotonic() > self.deadline:
+                        raise Unavailable("offline", f"{name}: GitHub took too long")
                     if len(data) > limit:
                         raise Unavailable("unverified", f"{name} is larger than {limit} bytes")
         except httpx.HTTPError as exc:
@@ -208,6 +227,10 @@ def verify_index(
     data: bytes, signature: bytes, *, tag: str, installed: str, key: str
 ) -> ReleaseIndex:
     """The index, only if it is signed by ``key`` and made for exactly this release."""
+    # Imported here: only a download needs it (the host extra has it, #423).
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
     try:
         Ed25519PublicKey.from_public_bytes(base64.b64decode(key, validate=True)).verify(
             signature, data
@@ -277,7 +300,7 @@ class Downloads:
             return {}
         return {row.app: row for row in index.connectors if row.ppma == self.installed}
 
-    def _load(self, *, fresh: bool = False) -> _Cached:
+    def _load(self, *, fresh: bool = False, deadline: float | None = None) -> _Cached:
         with self._lock:
             cached = self._cached
             now = time.monotonic()
@@ -286,7 +309,7 @@ class Downloads:
                 if now - cached.at < ttl:
                     return cached
             try:
-                index = self._fetch_index()
+                index = self._fetch_index(deadline or now + FETCH_BUDGET_S)
                 cached = _Cached(now, index, DownloadStatus(state="available", release=self.tag))
             except Unavailable as exc:
                 if exc.state != "rolling":
@@ -297,8 +320,9 @@ class Downloads:
             self._cached = cached
             return cached
 
-    def _fetch_index(self) -> ReleaseIndex:
+    def _fetch_index(self, deadline: float) -> ReleaseIndex:
         release = self.release()
+        release.deadline = deadline
         if self.tag is None or self.installed is None:
             raise Unavailable("rolling", "this install is not a release")
         data = release.asset(INDEX, MAX_INDEX)
@@ -307,7 +331,8 @@ class Downloads:
 
     def fetch(self, app: str) -> tuple[Listed, Path]:
         """Download ``app``'s wheel into ``<directory>/downloads/``; only a verified one stays."""
-        cached = self._load(fresh=True)
+        deadline = time.monotonic() + FETCH_BUDGET_S
+        cached = self._load(fresh=True, deadline=deadline)
         if cached.index is None:
             raise Unavailable(cached.status.state, "connector downloads are unavailable")
         listed = self.offered().get(app)
@@ -315,7 +340,9 @@ class Downloads:
             raise Unavailable("no_release", f"release {self.tag} offers no {app}")
         if not WHEEL_NAME.fullmatch(listed.wheel):
             raise Unavailable("unverified", f"the index names an unsafe wheel ({listed.wheel})")
-        data = self.release().asset(listed.wheel, MAX_WHEEL)
+        release = self.release()
+        release.deadline = deadline
+        data = release.asset(listed.wheel, MAX_WHEEL)
         if hashlib.sha256(data).hexdigest() != listed.sha256.lower():
             raise Unavailable("unverified", f"{listed.wheel} does not match its signed sha256")
         target = self.directory / "downloads" / listed.wheel

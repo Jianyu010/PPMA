@@ -741,7 +741,9 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   (repository + version); while the repository is private it uses `gh`'s token if one is logged
   in. *Add a connector* marks downloadable ones and says why downloads are unavailable
   (`GET /_local/connectors/downloads`). A downloaded copy runs only on the PPMA version it was
-  built for: after an upgrade the bridge replaces it from the new release, or keeps it inactive.
+  built for: after an upgrade the bridge replaces it from the new release (in the background, once
+  it is serving), or keeps it inactive. Each run repairs the newest 5 releases without an index,
+  and refuses a signing key whose public half is not the one the bridge ships.
 - 2026-10-18 — **A connector's account is connected from the GUI (#543, part 3)**: an added
   connector shows *Connect account* in *Link your apps*. The owner chooses the Google Desktop
   OAuth client JSON (owner: the owner supplies it; the bridge keeps it in its vault as
