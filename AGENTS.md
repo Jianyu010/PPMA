@@ -742,6 +742,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   comments (`path`, `line`, review; these move `updated_at`, not the comment count), at most 20 per
   item and poll, 2000 characters each. `pr_status` lists assignees and review text. Still
   `personal` (ADR-0033). State saved before has no assignees and reports no change for them.
+- 2026-10-19 — **Who holds the work (ADR-0039 accepted, owner; #718)**: apps report who holds a
+  piece of their work (`app.holder`: `user`, `ppma`, `other`, `none`, `unknown`; `hard` or
+  `soft`), tools may be tagged `holding: claim | release`, and a manifest says how PPMA appears
+  (`acts_as`). Contract part (#732) is additive; the Core's rule 15, claims and the `take_open`
+  policy (#733), the `code` connector (#734) and the GUI (#735) follow. PPMA's self-set tasks
+  bind no holder and stay ungated.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`

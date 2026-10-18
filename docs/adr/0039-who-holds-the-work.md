@@ -1,6 +1,6 @@
 # ADR-0039: Who holds the work: holders on commitments, claims, and taking open work
 
-- Status: Proposed
+- Status: Accepted (owner, 2026-10-19)
 - Date: 2026-10-18
 
 ## Context
