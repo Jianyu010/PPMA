@@ -102,15 +102,23 @@ def _cli_ready(kind: str, hidden: Path) -> tuple[bool, str | None]:
         )
     except (OSError, subprocess.TimeoutExpired, SandboxUnavailable):
         return False, "CLI login check unavailable or timed out"
-    if result.returncode != 0:
-        return False, f"{command[0]} is not logged in"
     if kind == "claude-code":
+        # A structured logged-out status is definitive even when the CLI
+        # exits non-zero. A non-zero code alone might be a transient failure.
         try:
             status = json.loads(result.stdout)
         except ValueError:
             status = {}
         if isinstance(status, dict) and status.get("loggedIn") is False:
             return False, "claude is not logged in"
+    if result.returncode != 0:
+        # Codex has an explicit local "Not logged in" status. Do not treat
+        # errors loading configuration or running the CLI as that verdict.
+        if kind == "codex" and (
+            result.stdout.strip() == b"Not logged in" or result.stderr.strip() == b"Not logged in"
+        ):
+            return False, "codex is not logged in"
+        return False, "CLI login check unavailable or failed"
     if kind == "opencode":
         # Empty credentials are not a usable login. Never show credential output.
         listed = result.stdout.decode("utf-8", errors="replace").strip()
