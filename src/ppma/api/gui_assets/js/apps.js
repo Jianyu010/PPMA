@@ -79,6 +79,8 @@ export function renderApps(root) {
     // Who may take open work (ADR-0039): the space's HoldingPolicy, and the last save's message.
     holding: null,
     holdingMessage: null,
+    // The pin on its way, { app, take_open }, shown checked until the Core answers.
+    holdingPending: null,
   };
   let disposed = false;
   let pollBusy = false;
@@ -765,30 +767,42 @@ export function renderApps(root) {
       acts_as: null,
     };
 
+  // While a pin is on its way, the radios show the owner's pick, not the value it replaces.
+  // Afterwards the policy is read again, so the page shows what the Core holds whatever the PUT
+  // answered; a failed pin falls back to the policy as it was.
   const setTakeOpen = async (link, takeOpen) => {
     state.busy = true;
+    state.holdingPending = { app: link.app_id, take_open: takeOpen };
     state.holdingMessage = null;
     draw();
     let message;
     try {
-      const setting = await holding.setTakeOpen(link.app_id, takeOpen);
-      if (state.holding) {
-        const others = state.holding.apps.filter((row) => row.app !== setting.app);
-        state.holding = { ...state.holding, apps: [...others, { ...holdingOf(setting.app), ...setting }] };
-      }
-      const chosen = TAKE_OPEN.find((option) => option.value === setting.take_open);
+      await holding.setTakeOpen(link.app_id, takeOpen);
+      const chosen = TAKE_OPEN.find((option) => option.value === takeOpen);
       message = { tone: "ok", text: `${chosen.saved} ${link.name}.` };
     } catch (error) {
       message = { tone: "error", text: describe(error) };
     }
+    let policy = null;
+    try {
+      policy = await holding.get();
+    } catch {
+      // Keep the policy as last read; the message above already says how the pin went.
+    }
     state.busy = false;
-    if (stillSelected(link.app_id)) state.holdingMessage = message;
+    state.holdingPending = null;
+    if (stillSelected(link.app_id)) {
+      if (policy) state.holding = policy;
+      state.holdingMessage = message;
+    }
     draw();
   };
 
   const holdingSection = (link) => {
     if (!state.holding && !state.holdingMessage) return null;
     const row = holdingOf(link.app_id);
+    const pending = state.holdingPending?.app === link.app_id ? state.holdingPending.take_open : null;
+    const shown = pending ?? row.take_open;
     const acts = ACTS_AS[row.acts_as];
     const live = sources.holding.mode === "live";
     return h(
@@ -805,7 +819,7 @@ export function renderApps(root) {
               type: "radio",
               name: `take-open-${link.app_id}`,
               value: String(option.value),
-              checked: row.take_open === option.value,
+              checked: shown === option.value,
               disabled: state.busy || !live,
               onchange: () => setTakeOpen(link, option.value),
             }),

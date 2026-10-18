@@ -335,6 +335,27 @@ UserZone { zone, source: pinned | detected | default, detected, detected_at, pin
 `default` is the host's zone (`TZ`, else `/etc/localtime`; `bootstrap.host_zone`), UTC when
 neither names one.
 
+### 3.8 Who holds the work — the Core's take_open policy (#735, ADR-0039)
+
+*Link your apps* → an app's details → *Work in this app*. The north contract's owner routes
+(docs/contract.md §8), space `me`, with the owner token as the bearer, like Privacy's flow routes.
+An app the policy does not list (no manifest yet) shows `default_take_open`, unpinned, and no
+`acts_as` line. The page reads the policy again after a pin, so it shows what the Core holds.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/v0/spaces/me/holding` | — | `HoldingPolicy` (the area's probe) |
+| PUT | `/v0/spaces/me/holding/{app}` | `{take_open: boolean}` | `TakeOpenSetting` (now pinned) |
+
+```text
+HoldingPolicy   { space, default_take_open: boolean, apps: TakeOpenSetting[] }
+TakeOpenSetting { app, take_open: boolean, pinned: boolean, set_at, acts_as: user | own_account | null }
+```
+
+`take_open: true` is a teammate (*Take open work*), `false` a delegate (*Only what I hand
+over*); `acts_as` reads "PPMA acts as you" or "PPMA acts as its own account". Preview shows the
+choice disabled and sends nothing.
+
 ## 4. Not in v0
 
 Native OS notifications for urgent cards (#285 follow-up), editing a statement in "What PPMA knows",
