@@ -163,6 +163,12 @@ const PROBE = { probe: true };
 export const engines = {
   list: () => live("engines", () => call("GET", "/_local/engines"), preview.engines.list, PROBE),
   health: () => live("engines", () => call("GET", "/_local/engines/health"), preview.engines.list),
+  models: (kind) => {
+    if (sources.engines.mode !== "live") {
+      throw new PpmaError(503, "Connect PPMA before listing available CLI models.");
+    }
+    return call("GET", `/_local/engines/models?kind=${encodeURIComponent(kind)}`);
+  },
   // Engine settings are security-sensitive and must never claim to save or test
   // against an in-memory preview. Retry discovery when the backend comes online.
   update: async (slot, change) => {
