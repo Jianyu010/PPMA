@@ -293,6 +293,7 @@ def test_settled_overages_beyond_sqlite_int64_sum_stay_queryable() -> None:
                     daily=MAX_MICRO_USD,
                     limit=MAX_MICRO_USD,
                 )
+            for attempt in ("a", "b"):
                 await ledger.settle(attempt, actual=MAX_MICRO_USD)
             daily = await ledger.daily("s1", at=NOW)
             dispatch = await ledger.dispatch("d1")
