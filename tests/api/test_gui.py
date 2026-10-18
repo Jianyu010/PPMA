@@ -987,6 +987,7 @@ def test_usage_warning_handles_inflight_threshold_changes_and_timeout() -> None:
         "total": 4,
     }
 
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
 def test_untouched_model_refreshes_without_overlapping_backend_reads() -> None:
     """#687 review: reflect external changes, never dispatch parallel settings reloads."""
@@ -1077,7 +1078,6 @@ def test_untouched_model_refreshes_without_overlapping_backend_reads() -> None:
     }
 
 
-
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
 def test_cancelled_inference_status_is_not_classified_as_disconnected() -> None:
     """#687: a caller's explicit cancellation remains AbortError."""
@@ -1108,5 +1108,3 @@ def test_cancelled_inference_status_is_not_classified_as_disconnected() -> None:
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {"name": "AbortError", "message": "caller cancelled"}
-
-
