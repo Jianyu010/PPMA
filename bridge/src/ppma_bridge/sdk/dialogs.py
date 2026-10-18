@@ -14,11 +14,11 @@ and three question shapes. There are three askers:
 - :class:`NullAsker` is used off macOS or with ``--no-dialogs``: notifications are logged and every
   question is left unanswered.
 
-A question returns the chosen label (or typed text), :data:`LATER` when the person chose *Ask me
-later* (keep it pending and show it again after :data:`LATER_SECONDS`; :class:`Snooze` keeps that),
-``None`` when the person closed it, or raises :class:`NoAnswer` when it timed out or could not be
-shown, so a caller never mistakes silence for a refusal. Tests use a ``FakeAsker``; none of this
-touches the network beyond loopback.
+A question returns the chosen label (or typed text), the marker :data:`LATER` when the person
+chose *Ask me later* (keep it pending and show it again after :data:`LATER_SECONDS`;
+:class:`Snooze` keeps that), ``None`` when the person closed it, or raises :class:`NoAnswer` when
+it timed out or could not be shown, so a caller never mistakes silence for a refusal. Tests use a
+``FakeAsker``; none of this touches the network beyond loopback.
 """
 
 from __future__ import annotations
@@ -49,7 +49,15 @@ KIND_TITLES: dict[str, str] = {
 }
 """The window title for each kind: short enough never to be cropped (#621)."""
 
-LATER = "Ask me later"
+LATER_LABEL = "Ask me later"
+"""The button that puts a question off."""
+
+LATER_LABELS = (LATER_LABEL, "Not now", "Ask again later")
+"""Its wordings, first free one used: a real choice may already be worded like the first."""
+
+LATER = "\x00ppma:later"
+"""What a question returns when it was put off: a marker no label or typed answer can equal, so a
+real choice worded "Ask me later" is still an answer."""
 """A choice every question offers: close it for now; it is shown again later (silence)."""
 
 LATER_EFFECT = "Nothing happens now. You are asked again in 10 minutes, until the request runs out."
@@ -285,13 +293,14 @@ class DesktopAsker:
         why: Why | None,
         app: str | None,
     ) -> str | None:
+        later = _later_label(choices)
         body = {
             "kind": kind,
             "heading": heading,
             "prompt": prompt,
             "choices": [asdict(choice) for choice in choices],
             "free_text": free_text,
-            "later": asdict(Choice(LATER, LATER_EFFECT)),
+            "later": asdict(Choice(later, LATER_EFFECT)) if later else None,
             "why": asdict(why) if why is not None else None,
             "app": app,
             "timeout_s": max(1, math.ceil(timeout_s)),
@@ -480,11 +489,14 @@ class MacAsker:
         labels = [choice.label for choice in choices]
         if len(labels) >= MAX_BUTTONS:
             return await self.pick(heading, prompt, choices, timeout_s, kind=kind, why=why)
-        labels.append(LATER)
+        later = _later_label(choices)
         argv = self.choose_argv(
-            KIND_TITLES[kind], dialog_text(heading, prompt, why), labels, timeout_s
+            KIND_TITLES[kind],
+            dialog_text(heading, prompt, why),
+            [*labels, later] if later else labels,
+            timeout_s,
         )
-        return await self._run(argv, timeout_s)
+        return _put_off(await self._run(argv, timeout_s), later)
 
     async def text(
         self,
@@ -512,12 +524,14 @@ class MacAsker:
         app: str | None = None,
     ) -> str | None:
         """Show a ``choose from list`` dialog, *Ask me later* last; ``None`` when closed."""
+        later = _later_label(choices)
+        labels = [c.label for c in choices]
         argv = self.pick_argv(
             KIND_TITLES[kind],
             dialog_text(heading, prompt, why),
-            [*(c.label for c in choices), LATER],
+            [*labels, later] if later else labels,
         )
-        return await self._run(argv, timeout_s)
+        return _put_off(await self._run(argv, timeout_s), later)
 
     async def _run(self, argv: list[str], timeout_s: float) -> str | None:
         """Run a dialog, read the answer.
@@ -629,6 +643,17 @@ class NullAsker:
     ) -> str | None:
         """Show no list dialog: nobody can answer here."""
         raise NoAnswer("no dialogs here")
+
+
+def _later_label(choices: Sequence[Choice]) -> str | None:
+    """The *Ask me later* button's label: the first wording no real choice has, else ``None``."""
+    taken = {c.label for c in choices}
+    return next((label for label in LATER_LABELS if label not in taken), None)
+
+
+def _put_off(answer: str | None, later: str | None) -> str | None:
+    """The :data:`LATER` marker for the *Ask me later* button; any other answer as it is."""
+    return LATER if later is not None and answer == later else answer
 
 
 def mac_asker() -> Asker:

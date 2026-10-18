@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from scripts import ci_gate
 from scripts.ci_gate import (
     AUTO_SUCCESS,
     BASE_CHANGED,
@@ -56,6 +57,12 @@ def _review(
     return {"user": {"login": author}, "body": body, "submitted_at": at}
 
 
+@pytest.fixture(autouse=True)
+def _no_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The re-judge pause (and the mergeable wait) take no real time in tests."""
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+
+
 class FakeGitHub(GitHub):
     """Canned PR state for the automatic route; records statuses."""
 
@@ -85,6 +92,7 @@ class FakeGitHub(GitHub):
         self.later: dict[str, Any] = {}
         self.roles = {"owner": "admin"}
         self.labeler = "owner"
+        self.recovers_after = 0
         self.later_from = 2  # 1 the judged read, 2 the read before the write, 3 the one after it
 
     def call(self, method: str, path: str, body: Any = None) -> Any:
@@ -99,6 +107,8 @@ class FakeGitHub(GitHub):
         self.reads += 1
         if self.retarget_to and self.reads > 1:  # retargeted after the first read
             return {**self.pr, "base": {**self.pr["base"], "ref": self.retarget_to}}
+        if self.recovers_after and self.reads >= self.recovers_after + 2:
+            return self.pr  # GitHub finished recomputing
         if self.later and self.reads >= self.later_from:  # changed after an earlier read
             return {**self.pr, **self.later}
         return self.pr
@@ -372,13 +382,38 @@ def test_a_change_that_lands_after_the_success_write_is_repaired() -> None:
         {"draft": True},
         {"labels": [{"name": HOLD}]},
         {"mergeable": False},
-        {"mergeable": None},
     ):
         gh = FakeGitHub()
         gh.later, gh.later_from = later, 3
         auto(gh, 7, REQUIRED, "run")
         assert [state for _, state, _ in gh.posted] == ["success", "pending"], later
         assert CHANGED in gh.posted[-1][2]
+
+
+def test_recomputed_mergeability_is_judged_again_instead_of_left_pending() -> None:
+    """A base move makes `mergeable` null after the write; no event ends that (seen on #636)."""
+    gh = FakeGitHub()
+    gh.later, gh.later_from = {"mergeable": None}, 3
+    gh.recovers_after = 2  # the fourth read (the re-judgement's) sees it computed again
+    auto(gh, 7, REQUIRED, "run")
+    assert [state for _, state, _ in gh.posted] == ["success", "pending", "success"]
+
+
+def test_mergeability_that_stays_unknown_gives_up_after_the_re_judgements() -> None:
+    gh = FakeGitHub()
+    gh.later, gh.later_from = {"mergeable": None}, 3
+    auto(gh, 7, REQUIRED, "run")
+    states = [state for _, state, _ in gh.posted]
+    assert states[-1] == "pending"
+    assert "merges cleanly" in gh.posted[-1][2]  # fail closed, with the reason
+    assert len(states) <= 2 * (ci_gate.REJUDGES + 1)
+
+
+def test_a_sweep_never_re_judges() -> None:
+    gh = FakeGitHub()
+    gh.later, gh.later_from = {"mergeable": None}, 3
+    auto(gh, 7, REQUIRED, "run", wait=False)
+    assert [state for _, state, _ in gh.posted] == ["success", "pending"]
 
 
 class _OutOfTimeAfterWrite(FakeGitHub):

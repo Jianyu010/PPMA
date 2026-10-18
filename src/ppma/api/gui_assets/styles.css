@@ -127,6 +127,9 @@ button, input, select { font: inherit; color: inherit; }
 .card-title { margin: 10px 0 2px; font-size: 17px; font-weight: 600; line-height: 1.35; }
 .card-body { margin: 4px 0 0; color: var(--muted); white-space: pre-line; }
 .card-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.request-box { margin: 0 0 24px; }
+.request-row { display: flex; gap: 8px; }
+.request-row .input { flex: 1; min-width: 0; }
 .free-text { display: flex; gap: 8px; flex: 1 1 100%; }
 .free-text .input { flex: 1; }
 .card-answer { display: flex; align-items: center; gap: 6px; margin: 12px 0 0; font-size: 14px; color: var(--accent); }
