@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Job-started hook of a `ppma-gate` runner (ACTIONS_RUNNER_HOOK_JOB_STARTED; PPMA#342).
+# A runner label only routes jobs: any workflow file, a PR's included, can ask for
+# `[self-hosted, ppma-gate]`. This hook is the boundary. It admits only the workflows that
+# run main's own code (the gate, the nightly report, PR/issue labelling and the stable release, from main) and contracts releases
+# (release-contracts.yml at a `contracts-v*` tag), and it starts every job with an empty
+# workspace, so nothing carries over between jobs.
+set -euo pipefail
+repo=Jianyu010/PPMA
+ref=${GITHUB_WORKFLOW_REF:-}
+case $ref in
+  "$repo/.github/workflows/gate.yml@refs/heads/main" | \
+  "$repo/.github/workflows/gate-queue.yml@refs/heads/main" | \
+  "$repo/.github/workflows/nightly.yml@refs/heads/main" | \
+  "$repo/.github/workflows/pr-status.yml@refs/heads/main" | \
+  "$repo/.github/workflows/label-lint.yml@refs/heads/main" | \
+  "$repo/.github/workflows/auto-label.yml@refs/heads/main" | \
+  "$repo/.github/workflows/release-ppma.yml@refs/heads/main" | \
+  "$repo/.github/workflows/release-contracts.yml@refs/tags/contracts-v"*) ;;
+  *)
+    echo "::error::ppma-gate runners run only main's gate, gate queue, nightly, labelling and release workflows and contracts releases; refused '${ref:-<none>}'"
+    exit 1 ;;
+esac
+ws=${GITHUB_WORKSPACE:-}
+if [[ $ws == /home/jump/actions-runner/_work/* && -d $ws ]]; then
+  find "$ws" -mindepth 1 -delete
+fi
+echo "ppma-gate: admitted $ref"
