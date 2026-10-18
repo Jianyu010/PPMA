@@ -56,7 +56,7 @@ def build(
         tasks: list[asyncio.Task[None]] = []
         try:
             tasks.append(_watched(pairing.run(), "eventkit-pairing"))
-            await pairing.ready.wait()
+            await until_ready(pairing.ready, tasks[0])
             tasks.append(_watched(connector.run(), "eventkit-connector"))
             yield
         finally:
@@ -88,6 +88,29 @@ def _watched(work: Coroutine[Any, Any, None], name: str) -> asyncio.Task[None]:
     task = asyncio.create_task(work, name=name)
     task.add_done_callback(done)
     return task
+
+
+READY_TIMEOUT = 10.0
+"""Seconds the pairing may take to advertise before startup fails."""
+
+
+async def until_ready(
+    ready: asyncio.Event, pairing: asyncio.Task[None], timeout: float = READY_TIMEOUT
+) -> None:
+    """Wait for the pairing to be ready; fail startup if it stops first or takes too long."""
+    waiting = asyncio.create_task(ready.wait())
+    try:
+        done, _ = await asyncio.wait(
+            {waiting, pairing}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED
+        )
+    finally:
+        waiting.cancel()
+    if ready.is_set():
+        return
+    if pairing in done:
+        error = None if pairing.cancelled() else pairing.exception()
+        raise RuntimeError("the pairing stopped before it was ready") from error
+    raise TimeoutError(f"the pairing was not ready within {timeout:.0f} s")
 
 
 def check(store: Store) -> dict[str, object]:
