@@ -115,7 +115,7 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
             {kind:"event",ref:"2",note:"same"},
           ],
         });
-        if (/^\/_local\/feed\/cache-\d+\/why$/.test(url)) {
+        if (/^\\/_local\\/feed\\/cache-\\d+\\/why$/.test(url)) {
           const id = url.split("/")[3];
           whyCalls.set(id, (whyCalls.get(id) ?? 0) + 1);
           return Response.json({rationale:"Cache reason", basis:[]});
