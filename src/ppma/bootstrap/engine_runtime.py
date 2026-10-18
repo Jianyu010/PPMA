@@ -102,28 +102,32 @@ def _cli_ready(kind: str, hidden: Path) -> tuple[bool, str | None]:
         )
     except (OSError, subprocess.TimeoutExpired, SandboxUnavailable):
         return False, "CLI login check unavailable or timed out"
+    # Only a standalone status line is definitive. A substring match would
+    # misread an error such as "could not determine if not logged in".
+    logged_out_line = any(
+        line.strip().lower().rstrip(b".!") == b"not logged in"
+        for stream in (result.stdout, result.stderr)
+        for line in stream.splitlines()
+    )
     if kind == "claude-code":
-        # A structured logged-out status is definitive even when the CLI
-        # exits non-zero. A non-zero code alone might be a transient failure.
+        # Claude also offers machine-readable login status.
         try:
             status = json.loads(result.stdout)
-        except ValueError:
+        except (ValueError, UnicodeDecodeError):
             status = {}
-        if isinstance(status, dict) and status.get("loggedIn") is False:
+        if (isinstance(status, dict) and status.get("loggedIn") is False) or logged_out_line:
             return False, "claude is not logged in"
-    if result.returncode != 0:
-        # Codex has an explicit local "Not logged in" status. Do not treat
-        # errors loading configuration or running the CLI as that verdict.
-        if kind == "codex" and (
-            result.stdout.strip() == b"Not logged in" or result.stderr.strip() == b"Not logged in"
-        ):
-            return False, "codex is not logged in"
-        return False, "CLI login check unavailable or failed"
+    if kind == "codex" and logged_out_line:
+        return False, "codex is not logged in"
     if kind == "opencode":
-        # Empty credentials are not a usable login. Never show credential output.
+        # A positive no-credentials listing is definitive even with a nonzero
+        # exit. A nonzero exit with *no listing* could instead be a CLI error.
         listed = result.stdout.decode("utf-8", errors="replace").strip()
-        if not listed or "0 credentials" in listed.lower() or "no credentials" in listed.lower():
+        empty = "0 credentials" in listed.lower() or "no credentials" in listed.lower()
+        if empty or (result.returncode == 0 and not listed):
             return False, "No authenticated opencode provider"
+    if result.returncode != 0:
+        return False, "CLI login check unavailable or failed"
     return True, None
 
 
