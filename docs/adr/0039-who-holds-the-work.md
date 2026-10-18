@@ -70,8 +70,8 @@ Alternatives considered:
    (identity hint gains `work`) and sets its `holder` record (holder, strength, who, offered,
    until, the event's id), the Core's own `held_since` (when the Core first saw the current
    `(holder, who, strength)`, or the app's earlier `since`; a report with the same triple keeps
-   it, a different one resets it, so a refresh is never a new hold, whatever the app sends, and
-   the same holder moving from `soft` to `hard` is one) and, apart from the app's facts, the Core's own `handover` (what handed
+   it, a different one resets it, so a refresh is never a new hold, whatever the app sends,
+   while the same holder moving from `soft` to `hard` is a new hold and resets it) and, apart from the app's facts, the Core's own `handover` (what handed
    the work to PPMA, point 5: the `user.request` or answer id, or the `offered` event's). `closed: true` retires the entry. The holder is Core state: the
    extractor cannot set or change it, and it is rendered on the surface with the commitment, so
    the Commander sees it. `unknown`, and a `soft` hold past its `until`, read as `unknown`.
