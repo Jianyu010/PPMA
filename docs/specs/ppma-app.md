@@ -161,8 +161,8 @@ the same shapes later.
 ```text
 ImportFormat { format_id, label, extensions: string[], description }
 ImportJob    { import_id, file_name, format_id, status: queued | importing | done | failed,
-               detail, events: int | null, created_at, finished_at,
-               can_read_again: bool }   # done/failed with parts that could not be read
+               detail, reasons: string[], events: int | null, created_at, finished_at,
+               can_read_again: bool }   # see "Read again" below
 ```
 
 - **One upload is one import.** The picker takes several files at once (`multiple`); they go up in
@@ -185,6 +185,19 @@ ImportJob    { import_id, file_name, format_id, status: queued | importing | don
 - Status: `queued` (recorded, not chunked yet), `importing` (`detail`: "reading part N of M"),
   `done` (`events` files read; `detail` how many entries carry evidence from them), `failed`
   (`detail` says why). A finished import is listed after a restart and never runs again.
+  `detail` is plain words for the owner (#611): "PPMA learned N things from these files" counts
+  the entries this import touched (other events and imports add their own to *What PPMA knows*),
+  and the parts PPMA's agent did not read are named with why ("PPMA's agent (openai) may not see
+  health or personal details, so PPMA skipped part 1 of 1 of these files. Nothing was sent.").
+  `reasons` keeps the Core's own failure text (the GUI shows it on hover).
+- **Read again** (#530, #611): `can_read_again` is true for a `done` or `failed` import with parts
+  that could not be read and kept files, unless a later import holds the same files (the same
+  set of kept `files://` URIs) or reads it again (the server notes each read-again it posts, so
+  the offer moves before the new session is even recorded). So reading again moves the offer to
+  the new import at once, and it is offered again only if that read fails too; a read-again that
+  ended before it was split into parts leaves the offer on the import it read. The files are
+  looked up only while some import offers. The home card hides a row as soon as *Read again* is pressed and shows a one-line
+  status; a failed request brings the row back.
 - Refused before anything is posted: a file PPMA can't read (`415`), a file over 20 MB, more
   than 98 files or an upload over 100 MB (`413`). The `detail` names the file. Uploads to one
   space run one at a time, so two import sessions never interleave.

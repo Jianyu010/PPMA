@@ -137,7 +137,7 @@ export function renderImport(root) {
           ago(job.finished_at ?? job.created_at),
           job.sensitivity ? ` · ${job.sensitivity}` : " · sensitivity not specified",
         ),
-        job.detail && h("span", { class: "job-detail" }, job.detail),
+        job.detail && h("span", { class: "job-detail", title: (job.reasons ?? []).join("\n") }, job.detail),
         // #530: parts that couldn't be read (an engine refused them) can be read again.
         job.can_read_again &&
           h(
