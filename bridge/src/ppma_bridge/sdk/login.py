@@ -1,0 +1,156 @@
+"""Keep a standalone app running at login: one per-user macOS LaunchAgent per app (PPMA#627).
+
+A standalone connector (eventkit, code) is its own process, not hosted by the bridge, so nothing
+starts it after a restart. This module writes ``~/Library/LaunchAgents/<label>.plist`` and loads
+it into the user's GUI session (``launchctl bootstrap gui/<uid>``), so launchd starts the app at
+login and again whenever it stops. It names no app: each connector builds its own ``LoginAgent``.
+
+Everything that touches the system goes through a ``Runner`` (default: run the command), so the
+plist and the commands are tested offline. macOS only; another system raises ``LoginError``.
+"""
+
+from __future__ import annotations
+
+import os
+import plistlib
+import subprocess
+import sys
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+
+Runner = Callable[[Sequence[str]], int]
+"""Runs one command and returns its exit status."""
+
+LAUNCHCTL = "/bin/launchctl"
+
+PROXY_VARIABLES = (
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "https_proxy",
+    "http_proxy",
+    "all_proxy",
+    "no_proxy",
+)
+"""Kept from the installing shell: launchd's environment names no proxy (compare PPMA#581)."""
+
+
+class LoginError(RuntimeError):
+    """The login agent could not be installed or removed."""
+
+
+@dataclass(frozen=True)
+class LoginAgent:
+    """One app's LaunchAgent: what launchd runs, where its output goes, how it restarts."""
+
+    label: str
+    arguments: tuple[str, ...]
+    log: Path
+    environment: Mapping[str, str] = field(default_factory=dict)
+    throttle_seconds: int = 30
+    """Least time between two starts, so an app that exits at once does not spin."""
+    associated_bundle: str | None = None
+    """The app bundle this agent belongs to (System Settings → Login Items shows its name)."""
+
+    def plist(self) -> bytes:
+        """The LaunchAgent property list: run at load, restart whenever it stops."""
+        info: dict[str, object] = {
+            "Label": self.label,
+            "ProgramArguments": list(self.arguments),
+            "RunAtLoad": True,
+            "KeepAlive": True,
+            "ThrottleInterval": self.throttle_seconds,
+            "ProcessType": "Background",
+            "StandardOutPath": str(self.log),
+            "StandardErrorPath": str(self.log),
+        }
+        if self.environment:
+            info["EnvironmentVariables"] = dict(self.environment)
+        if self.associated_bundle:
+            info["AssociatedBundleIdentifiers"] = [self.associated_bundle]
+        return plistlib.dumps(info)
+
+
+def agent_path(label: str, home: Path | None = None) -> Path:
+    """Where ``label``'s plist lives: ``~/Library/LaunchAgents/<label>.plist``."""
+    return (home or Path.home()) / "Library" / "LaunchAgents" / f"{label}.plist"
+
+
+def installed(label: str, home: Path | None = None) -> bool:
+    """Whether ``label`` has a LaunchAgent plist (it then starts at the next login)."""
+    return agent_path(label, home).exists()
+
+
+def unload_command(label: str, uid: int) -> list[str]:
+    """Stop the agent and forget it for this session (exits nonzero when it was not loaded)."""
+    return [LAUNCHCTL, "bootout", f"gui/{uid}/{label}"]
+
+
+def load_command(path: Path, uid: int) -> list[str]:
+    """Load the agent into the user's GUI session; with ``RunAtLoad`` it starts at once."""
+    return [LAUNCHCTL, "bootstrap", f"gui/{uid}", str(path)]
+
+
+def proxy_environment(env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """The proxy variables of ``env`` (default: this process), to hand to the agent."""
+    values = os.environ if env is None else env
+    return {name: values[name] for name in PROXY_VARIABLES if values.get(name)}
+
+
+def run_command(argv: Sequence[str]) -> int:
+    """The default ``Runner``: run ``argv``, keep its output off ours, return its status."""
+    return subprocess.run(list(argv), check=False, capture_output=True).returncode
+
+
+def install(
+    agent: LoginAgent,
+    *,
+    home: Path | None = None,
+    uid: int | None = None,
+    run: Runner = run_command,
+    platform: str | None = None,
+) -> Path:
+    """Write ``agent``'s plist and (re)load it, which (re)starts the app now and at each login.
+
+    An agent already loaded is unloaded first, so this also restarts the app on new code.
+    """
+    _require_macos(platform or sys.platform)
+    user = os.getuid() if uid is None else uid
+    path = agent_path(agent.label, home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    agent.log.parent.mkdir(parents=True, exist_ok=True)
+    run(unload_command(agent.label, user))
+    partial = path.with_suffix(".plist.partial")
+    partial.write_bytes(agent.plist())
+    partial.chmod(0o644)
+    partial.replace(path)
+    status = run(load_command(path, user))
+    if status != 0:
+        raise LoginError(f"launchctl could not load {path} (exit {status})")
+    return path
+
+
+def remove(
+    label: str,
+    *,
+    home: Path | None = None,
+    uid: int | None = None,
+    run: Runner = run_command,
+    platform: str | None = None,
+) -> bool:
+    """Stop ``label``'s agent and delete its plist; ``False`` when there was none."""
+    _require_macos(platform or sys.platform)
+    user = os.getuid() if uid is None else uid
+    path = agent_path(label, home)
+    run(unload_command(label, user))
+    if not path.exists():
+        return False
+    path.unlink()
+    return True
+
+
+def _require_macos(platform: str) -> None:
+    if platform != "darwin":
+        raise LoginError("starting at login is built for macOS only (launchd)")

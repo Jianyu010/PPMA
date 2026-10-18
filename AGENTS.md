@@ -21,6 +21,14 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-18 — **Standalone connectors install and start at login (part of #627, ADR-0037
+  Proposed)**: `PPMA_CONNECTORS="eventkit code" sh scripts/install.sh` installs each connector
+  marked `[tool.ppma-connector] kind = "standalone"` as its own `uv tool`
+  (`scripts/install-connectors.sh`), and upgrades installed ones on every re-run. Core `ppma`
+  depends on none of them. `ppma-<name> --login on|off|refresh` writes and loads a per-user
+  LaunchAgent (`ppma_bridge.sdk.login`). eventkit's agent runs `open -W` on its bundle, so the
+  macOS grant still applies. code's agent runs its saved repos. Connector data and links stay in
+  their own data directories.
 - 2026-10-18 — **Merger checks its stop label (#615)**: `ci_merge.py` fails the run (`::error::`,
   no merge) when the repository has no `pr/hold` label, and a test keeps `LABELING.md` listing it.
 - 2026-10-18 — **Auto-label new issues (#616)**: `auto-label.yml` (on `issues: opened`, or by hand
