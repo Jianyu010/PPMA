@@ -22,6 +22,8 @@ MAX_TEXT = 2000
 """Characters of a comment's or review's text kept; the rest is cut and marked ``truncated``."""
 MAX_COMMENTS = 20
 """New comments reported per item and poll (the newest)."""
+MAX_COMMENT_PAGES = 2
+"""Pages read per comment list and poll (100 each); the ``since`` window rarely fills one."""
 
 
 class GitHubError(Exception):
@@ -170,16 +172,21 @@ class GitHub:
             **base,
         )
 
-    async def comments(self, item: Item, after: str) -> list[dict[str, Any]]:
-        """Comments written on ``item`` after ``after`` (ISO time), oldest first: issue
-        comments, and on a pull request also its line comments (``kind: review_comment``).
-        At most ``MAX_COMMENTS`` (the newest), each text cut to ``MAX_TEXT``."""
-        paths = [(f"/repos/{item.repo}/issues/{item.number}/comments", "comment")]
-        if item.kind == "pr":
+    async def comments(
+        self, item: Item, after: str, *, conversation: bool, lines: bool
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Comments written on ``item`` after ``after`` (ISO time), oldest first: its
+        conversation comments, and with ``lines`` a pull request's line comments
+        (``kind: review_comment``). The newest ``MAX_COMMENTS``, each text cut to ``MAX_TEXT``,
+        and how many were read in all."""
+        paths = []
+        if conversation:
+            paths.append((f"/repos/{item.repo}/issues/{item.number}/comments", "comment"))
+        if lines and item.kind == "pr":
             paths.append((f"/repos/{item.repo}/pulls/{item.number}/comments", "review_comment"))
         found: list[dict[str, Any]] = []
         for path, kind in paths:
-            for page in range(1, MAX_PAGES + 1):
+            for page in range(1, MAX_COMMENT_PAGES + 1):
                 batch = await self._call(
                     "GET", path, params={"since": after, "per_page": 100, "page": page}
                 )
@@ -187,7 +194,7 @@ class GitHub:
                 if len(batch) < 100:
                     break
         found.sort(key=lambda c: (c["created_at"], c["id"]))
-        return found[-MAX_COMMENTS:]
+        return found[-MAX_COMMENTS:], len(found)
 
     async def checks(self, repo: str, sha: str) -> tuple[str | None, tuple[str, ...]]:
         """``passing``, ``failing``, ``pending`` or ``None`` (no checks), and the failing names."""

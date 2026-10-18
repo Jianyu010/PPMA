@@ -194,13 +194,23 @@ class Sensor:
         new_since = None if first else _iso(since)
         for key, item in fresh.items():
             before = None if first else items.get(key)
-            comments = None
-            if before is not None and _may_have_comments(before, item):
+            comments: list[dict[str, Any]] = []
+            read = 0
+            conversation, lines = _may_have_comments(before, item)
+            if conversation or lines:
                 try:
-                    comments = await self.github.comments(item, before.updated_at)
-                except GitHubError as exc:  # the count still goes out
-                    logger.info("Comments of %s not read this poll (%s).", key, exc)
-            changes += compare(before, item, login, now, new_since=new_since, comments=comments)
+                    comments, read = await self.github.comments(
+                        item,
+                        before.updated_at if before else "",
+                        conversation=conversation,
+                        lines=lines,
+                    )
+                except GitHubError as exc:  # nothing adopted: the next poll reads them again
+                    logger.warning("GitHub poll failed (%s); trying again next time.", exc)
+                    raise
+            changes += compare(
+                before, item, login, now, new_since=new_since, comments=comments, read=read
+            )
             items[key] = item
         # a closed item is kept a while (to see a reopen as one) and then forgotten
         gone = _iso(now - CLOSED_HISTORY)
@@ -208,10 +218,13 @@ class Sensor:
         return changes, items
 
 
-def _may_have_comments(before: Item, after: Item) -> bool:
-    """Whether to read new comments: the issue comment count grew, or a pull request moved
-    (a line comment moves ``updated_at`` but not the count)."""
-    return after.comments > before.comments or (
+def _may_have_comments(before: Item | None, after: Item) -> tuple[bool, bool]:
+    """Which comments to read: the conversation's when its count grew, a pull request's line
+    comments when it moved (a line comment moves ``updated_at`` but not the count). None for an
+    item seen for the first time (history)."""
+    if before is None:
+        return False, False
+    return after.comments > before.comments, (
         after.kind == "pr" and after.updated_at != before.updated_at
     )
 

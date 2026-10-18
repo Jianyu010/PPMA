@@ -70,6 +70,7 @@ class FakeGitHub:
         self.writes: list[tuple[str, str, Any]] = []
         self.next_id = 100
         self.fail_delete = False
+        self.fail_comments = False
 
     def hit(
         self,
@@ -147,6 +148,8 @@ class FakeGitHub:
             ]
             return httpx.Response(200, json={"items": hits})
         if method == "GET" and len(parts) == 6 and parts[5] == "comments":
+            if self.fail_comments:
+                return httpx.Response(502)
             since = request.url.params.get("since", "")
             listed = self.comments.get((parts[3], int(parts[4])), [])
             found = [c for c in listed if c["updated_at"] > since]

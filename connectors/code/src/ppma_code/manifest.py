@@ -89,7 +89,7 @@ ITEM = _object(
         "review_id": _N,
         "body": {**_S, "description": "The review's own text."},
         "truncated": _TRUNCATED,
-        "new_comments": _N,
+        "new_comments": {**_N, "description": "How many new comments (at least)."},
         "comments": {
             "type": "array",
             "items": COMMENT,

@@ -49,13 +49,14 @@ def compare(
     *,
     new_since: str | None = None,
     comments: list[dict[str, Any]] | None = None,
+    read: int = 0,
 ) -> list[Change]:
     """What changed from ``before`` (``None``: never seen) to ``after``.
 
     An item seen for the first time is ``*_opened`` only when it is open and was created at or
     after ``new_since`` (ISO time; ``None`` for history); otherwise ``*_updated``. ``comments``
-    are the ones written since ``before`` (``GitHub.comments``); without them a grown comment
-    count is reported as a count.
+    are the newest of the ``read`` comments written since ``before`` (``GitHub.comments``);
+    ``new_comments`` is the larger of ``read`` and the growth of the comment count.
     """
     kind = after.kind
     out: list[Change] = []
@@ -106,10 +107,11 @@ def compare(
             add("checks_failed", failing=list(after.failing))
         elif after.checks == "passing":
             add("checks_passed")
+    count = max(read, after.comments - before.comments)
     if comments:
-        add("commented", new_comments=len(comments), comments=comments)
-    elif after.comments > before.comments:
-        add("commented", new_comments=after.comments - before.comments)
+        add("commented", new_comments=count, comments=comments)
+    elif count > 0:
+        add("commented", new_comments=count)
     return out
 
 

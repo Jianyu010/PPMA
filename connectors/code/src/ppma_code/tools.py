@@ -117,8 +117,10 @@ class Tools:
         return {
             **payload(item, login),
             "failing": list(item.failing),
-            "reviews": [
-                {"reviewer": r, "state": s, "body": text(bodies.get(i))[0]}
-                for i, r, s in item.reviews
-            ],
+            "reviews": [_review(r, s, bodies.get(i)) for i, r, s in item.reviews],
         }
+
+
+def _review(reviewer: str, state: str, raw: str | None) -> dict[str, Any]:
+    body, truncated = text(raw)
+    return {"reviewer": reviewer, "state": state, "body": body, "truncated": truncated}

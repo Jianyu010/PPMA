@@ -289,4 +289,29 @@ async def test_pr_status_lists_assignees_and_review_text(github: Any) -> None:
     github.reviews[7].append(review)
     _, result = await Tools(github.client()).run("pr_status", {"repo": "o/r", "number": 7})
     assert (result["assignees"], result["assigned_to_me"]) == ([ME], True)
-    assert result["reviews"] == [{"reviewer": "bob", "state": "APPROVED", "body": "LGTM"}]
+    assert result["reviews"] == [
+        {"reviewer": "bob", "state": "APPROVED", "body": "LGTM", "truncated": False}
+    ]
+
+
+def test_new_comments_counts_more_than_the_text_kept() -> None:
+    shown = [{"id": i} for i in range(20)]
+    (change,) = compare(pr(), pr(comments=25), ME, NOW, comments=shown, read=20)
+    assert (change.payload["new_comments"], len(change.payload["comments"])) == (25, 20)
+
+
+@pytest.mark.anyio
+async def test_a_failed_comment_read_is_read_again_next_poll(github: Any) -> None:
+    github.hit(7)
+    watch = Sensor([], github.client(), lambda: NOW)
+    _, adopt = await watch.observe(first=True)
+    adopt()
+    later = "2026-10-19T09:00:00Z"
+    github.comment(7, "Off by one here.", at=later, line=12)  # count unchanged
+    github.hit(7, updated=later)
+    github.fail_comments = True
+    with pytest.raises(GitHubError):
+        await watch.observe(first=False)
+    github.fail_comments = False
+    changes, _ = await watch.observe(first=False)
+    assert [c["body"] for c in changes[0].payload["comments"]] == ["Off by one here."]
