@@ -214,8 +214,7 @@ def test_legacy_inconsistent_rows_report_same_liability_as_admission(
             try:
                 connection.execute("PRAGMA ignore_check_constraints = ON")
                 connection.execute(
-                    "UPDATE budget_reservations SET status = ?, actual = ? "
-                    "WHERE attempt_id = ?",
+                    "UPDATE budget_reservations SET status = ?, actual = ? WHERE attempt_id = ?",
                     (legacy_status, legacy_actual, "old"),
                 )
                 connection.commit()
