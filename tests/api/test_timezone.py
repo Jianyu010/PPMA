@@ -56,8 +56,9 @@ async def test_detected_then_pinned_then_automatic(tmp_path: Path) -> None:
 async def test_unknown_zones_are_422(tmp_path: Path) -> None:
     async with v0.v0_backend(tmp_path, _agent()) as app:
         for method, path in (("POST", "/_local/timezone/detected"), ("PUT", "/_local/timezone")):
-            response = await _call(app, method, path, {"zone": "Mars/Olympus"})
-            assert response.status == 422, response.body
+            for name in ("Mars/Olympus", ""):
+                response = await _call(app, method, path, {"zone": name})
+                assert response.status == 422, response.body
         assert (await _call(app, "GET", "/_local/timezone")).json()["source"] == "default"
 
 

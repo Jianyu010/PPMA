@@ -8,7 +8,7 @@ Loopback and owner only, like every ``/_local`` route, in the PPMA app's space (
 - ``POST /_local/timezone/detected`` ``{zone}`` — the zone the app's page found
   (``Intl.DateTimeFormat().resolvedOptions().timeZone``), sent on every load, so PPMA follows
   the user when they travel. A zone already held commits nothing; a pinned zone still wins.
-- ``PUT /_local/timezone`` ``{zone}`` — pin a zone; ``{zone: null}`` goes back to automatic.
+- ``PUT /_local/timezone`` ``{zone}`` — pin a zone; only ``{zone: null}`` goes back to automatic.
 
 An unknown IANA name is a 422; nothing is committed.
 """
@@ -37,7 +37,7 @@ class PinnedZone(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    zone: str | None = Field(default=None, max_length=64)
+    zone: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 def _core(request: Request) -> Core:
@@ -63,7 +63,7 @@ def timezone_router(dependencies: Sequence[Depends]) -> APIRouter:
     @router.put("/_local/timezone")
     async def pin(body: PinnedZone, request: Request) -> dict[str, Any]:
         try:
-            setting = await _core(request).pin_timezone(LOCAL_SPACE, body.zone or None)
+            setting = await _core(request).pin_timezone(LOCAL_SPACE, body.zone)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=f"Unknown timezone {body.zone!r}.") from exc
         return setting.as_json()
