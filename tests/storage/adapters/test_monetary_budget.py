@@ -155,7 +155,10 @@ def test_sqlite_rejects_terminal_rows_with_unknown_actual(tmp_path: Path, termin
     asyncio.run(scenario())
 
 
-def test_legacy_null_terminal_cost_keeps_reservation_liability(tmp_path: Path) -> None:
+@pytest.mark.parametrize("legacy_status", ["settled", "unsent"])
+def test_legacy_null_terminal_cost_keeps_reservation_liability(
+    tmp_path: Path, legacy_status: str
+) -> None:
     """A historical weak CHECK must not crash admission or grant a free allowance."""
     import sqlite3
 
@@ -169,8 +172,9 @@ def test_legacy_null_terminal_cost_keeps_reservation_liability(tmp_path: Path) -
             try:
                 connection.execute("PRAGMA ignore_check_constraints = ON")
                 connection.execute(
-                    "UPDATE budget_reservations SET status = 'settled', actual = NULL "
-                    "WHERE attempt_id = 'old'"
+                    "UPDATE budget_reservations SET status = ?, actual = NULL "
+                    "WHERE attempt_id = ?",
+                    (legacy_status, "old"),
                 )
                 connection.commit()
             finally:
@@ -182,7 +186,12 @@ def test_legacy_null_terminal_cost_keeps_reservation_liability(tmp_path: Path) -
                 await _reserve(ledger, "over", amount=1)
             reported = await ledger.daily("s1", at=NOW)
             assert reported is not None
-            assert (reported.settled, reported.pending, reported.available) == (60, 40, 0)
+            assert (reported.unknown, reported.pending, reported.settled, reported.available) == (
+                60,
+                40,
+                0,
+                0,
+            )
 
     asyncio.run(scenario())
 
