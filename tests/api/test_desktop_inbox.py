@@ -84,6 +84,23 @@ def test_what_is_there_at_the_first_look_is_not_news(tmp_path: Path) -> None:
     assert stat.S_IMODE(seen.parent.stat().st_mode) == 0o700
 
 
+def test_a_first_look_at_an_empty_feed_still_counts(tmp_path: Path) -> None:
+    # OpenCode F1: a fresh install's first notice must be announced.
+    seen = tmp_path / "inbox-seen.json"
+    shown = _watch(seen, [None, [], [_item(1)]])
+    assert [n if isinstance(n, str) else n["title"] for n in shown] == [
+        "tick 0",
+        "tick 1",
+        "tick 2",
+        "Notice 1",
+    ]
+    # Remembered across a restart too.
+    seen.unlink()
+    _watch(seen, [[]])
+    shown = _watch(seen, [[_item(2)]])
+    assert [n if isinstance(n, str) else n["title"] for n in shown] == ["tick 0", "Notice 2"]
+
+
 def test_a_restart_announces_nothing_twice(tmp_path: Path) -> None:
     seen = tmp_path / "inbox-seen.json"
     _watch(seen, [[_item(1)], [_item(1), _item(2)]])

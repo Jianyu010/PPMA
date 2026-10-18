@@ -35,15 +35,19 @@ function announceable(item) {
   return (item.kind === "notification" || item.kind === "brief") && item.status === "delivered";
 }
 
+/** The mark of a look that found the feed empty: every later item is newer than it. */
+const EMPTY = Object.freeze({ created_at: "", id: "" });
+
 /**
  * The items newer than `mark` worth a notification, oldest first, and the new mark (the newest
- * item in the list, announced or not). With no mark yet, nothing is fresh.
+ * item in the list, announced or not). With no mark yet (never looked), nothing is fresh; a first
+ * look at an empty feed still leaves a mark, so the first item after it is news.
  */
 function freshItems(items, mark) {
   const list = (Array.isArray(items) ? items : []).filter(
     (item) => item && typeof item === "object" && typeof item.id === "string" && item.id,
   );
-  let newest = mark;
+  let newest = mark ?? (list.length === 0 ? EMPTY : null);
   for (const item of list) {
     if (!newest || newer(item, newest)) newest = { created_at: key(item)[0], id: item.id };
   }
