@@ -618,72 +618,74 @@ class EngineManager:
                 self._cli_verified[slot] = ok
                 self._cli_observation_id[slot] += 1
 
-    async def refresh_health(self) -> list[EngineView]:
-        """Refresh per-slot readiness, at most once a second without inference calls.
+    async def _probe_slot(self, slot: Slot) -> None:
+        """Probe a single engine without erasing newer inference or hot-swap evidence."""
+        with self._guard:
+            config = dict(self._config[slot])
+            chosen = self.agent.selected(slot)
+            old = self._last_health[slot]
+            observed_id = self._cli_observation_id[slot]
+        if config["kind"] is None or chosen is None:
+            return
+        now = time.monotonic()
+        if old and now - old < HEALTH_INTERVAL:
+            return
+        with self._guard:
+            if self.agent.selected(slot) is chosen and self._cli_verified[slot] is None:
+                self._status[slot] = "untested"
+        result: tuple[bool, str | None]
+        try:
+            if config["kind"] == "openai":
+                try:
+                    key = await asyncio.to_thread(self._secrets.get, slot)
+                except RuntimeError:
+                    result = (False, "OS keychain is unavailable")
+                else:
+                    result = await asyncio.to_thread(
+                        _model_ready, config["base_url"], config["model"], key
+                    )
+            else:
+                result = await asyncio.to_thread(
+                    _cli_ready, config["kind"], self.path.parent
+                )
+        except Exception:
+            result = (False, "Readiness probe failed")
+        with self._guard:
+            if self.agent.selected(slot) is not chosen:
+                return
+            if config["kind"] != "openai":
+                # A newer real result always wins over an old in-flight poll.
+                if observed_id != self._cli_observation_id[slot]:
+                    return
+                verified = self._cli_verified[slot]
+                # A successful login probe can recover a previous failed
+                # ask. An explicit logout or removed executable invalidates
+                # previous success; only inconclusive probe failures must
+                # not override a completed model call (#376, #536).
+                reason = result[1] or ""
+                revoked = (
+                    reason.endswith(" CLI is not installed")
+                    or reason.endswith(" is not logged in")
+                    or reason == "No authenticated opencode provider"
+                )
+                if verified is not None and not result[0] and not revoked:
+                    self._last_health[slot] = time.monotonic()
+                    return
+                if (verified is False and result[0]) or revoked:
+                    self._cli_verified[slot] = None
+            self._status[slot] = "works" if result[0] else "failing"
+            self._detail[slot] = result[1]
+            self._last_health[slot] = time.monotonic()
 
-        Multiple browser polls share one in-flight probe. Each result is bound to
-        the exact selected adapter, so an old response cannot override a hot swap.
+    async def refresh_health(self) -> list[EngineView]:
+        """Coalesce browser polls and refresh independent engine slots concurrently.
+
+        Each slot keeps its original stale-result and CLI verification guards.
         """
         if self._health_lock.locked():
             return self.views()
         async with self._health_lock:
-            for slot in SLOTS:
-                with self._guard:
-                    config = dict(self._config[slot])
-                    chosen = self.agent.selected(slot)
-                    old = self._last_health[slot]
-                    observed_id = self._cli_observation_id[slot]
-                if config["kind"] is None or chosen is None:
-                    continue
-                now = time.monotonic()
-                if old and now - old < HEALTH_INTERVAL:
-                    continue
-                with self._guard:
-                    if self.agent.selected(slot) is chosen and self._cli_verified[slot] is None:
-                        self._status[slot] = "untested"
-                result: tuple[bool, str | None]
-                try:
-                    if config["kind"] == "openai":
-                        try:
-                            key = await asyncio.to_thread(self._secrets.get, slot)
-                        except RuntimeError:
-                            result = (False, "OS keychain is unavailable")
-                        else:
-                            result = await asyncio.to_thread(
-                                _model_ready, config["base_url"], config["model"], key
-                            )
-                    else:
-                        result = await asyncio.to_thread(
-                            _cli_ready, config["kind"], self.path.parent
-                        )
-                except Exception:
-                    result = (False, "Readiness probe failed")
-                with self._guard:
-                    if self.agent.selected(slot) is not chosen:
-                        continue
-                    if config["kind"] != "openai":
-                        # A newer real result always wins over an old in-flight poll.
-                        if observed_id != self._cli_observation_id[slot]:
-                            continue
-                        verified = self._cli_verified[slot]
-                        # A successful login probe can recover a previous failed
-                        # ask. An explicit logout or removed executable invalidates
-                        # previous success; only inconclusive probe failures must
-                        # not override a completed model call (#376, #536).
-                        reason = result[1] or ""
-                        revoked = (
-                            reason.endswith(" CLI is not installed")
-                            or reason.endswith(" is not logged in")
-                            or reason == "No authenticated opencode provider"
-                        )
-                        if verified is not None and not result[0] and not revoked:
-                            self._last_health[slot] = time.monotonic()
-                            continue
-                        if (verified is False and result[0]) or revoked:
-                            self._cli_verified[slot] = None
-                    self._status[slot] = "works" if result[0] else "failing"
-                    self._detail[slot] = result[1]
-                    self._last_health[slot] = time.monotonic()
+            await asyncio.gather(*(self._probe_slot(slot) for slot in SLOTS))
             return self.views()
 
     @staticmethod
