@@ -73,6 +73,19 @@ its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   (`acts_as`). Contract part (#732) is additive; the Core's rule 15, claims and the `take_open`
   policy (#733), the `code` connector (#734) and the GUI (#735) follow. PPMA's self-set tasks
   bind no holder and stay ungated.
+- 2026-10-19 — **Rule 15: PPMA does not do work someone else holds (#733, ADR-0039)**: an
+  `app.holder` report sets the holder record (`Entry.hold`) of the source app's `commitment`
+  for that `work` URI with no model call (`core/ingestor/holding.py`; only the Core or the
+  entry's own app sets it; `work` identifies a commitment alone). A report caused by PPMA's claim
+  reads as `ppma`, a released claim's does not. The Commander (`core/commander/holding.py`)
+  withholds an effect bound to work the user or someone else holds (`holder_hold` basis ref, no
+  notice), asks once about a user's soft hold, and claims open or handed-over work first through
+  the app's `holding: claim` tool, holding the effect until the claim's outcome; no claim tool:
+  an internal claim and a notice. A failed or cancelled dispatch releases its work. Owner-only
+  `GET /v0/spaces/{space}/holding` and `PUT …/holding/{app}` read and pin `take_open` (teammate
+  by default, delegate when pinned off); contract additive (Unreleased). Self-set work that binds
+  no held commitment is not checked. The decide framing says to bind held work in `about`, so a
+  cassette recorded before misses.
 
 - 2026-10-18 — **Since the last nightly** (38 changes, in `docs/status-log.md`): Stable releases
   (ADR-0021 Amendment 4): `ppma-vX.Y.Z` every other Friday from 2026-10-23 through

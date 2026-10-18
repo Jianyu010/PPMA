@@ -592,6 +592,33 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     user told PPMA" left out) become one: the lasting one, else the first, is kept. The
     jurisdiction framing for the user's words says the same (prompts doc §3).
     A `ui.*` command to an app the waking event came in is not checked (ADR-0033 Amendment 1).
+15. **PPMA does not do work someone else holds** (ADR-0039, #733). An `app.holder` report is
+    intake with no model call: it finds or creates the source app's `commitment` whose `work`
+    URI it names (origin `app`; the `work` hint identifies alone) and sets its holder record
+    (`Entry.hold`: holder, strength, who, offered, until, the report's id, the Core's
+    `held_since` keyed on `(holder, who, strength)`, the hand-over, PPMA's claim and released
+    claims); `closed` retires it. Only the Core or the entry's own app sets a holder
+    (`set_holder`, no verb names it), so no model answer can. A report whose `causation_id`
+    names PPMA's claim in force reads as `ppma`; a released claim's does not. In the Commander
+    (`commander/holding.py`), a command, dispatch or plan effect step bound to a held commitment
+    (`about`, `premises`, or its `work` URI in args, goal or context) is checked: `ppma` passes;
+    `user` hard and `other` hard are withheld with the holder named; `user` soft is withheld and
+    asked once (`ui.ask`, a yes is a hand-over); `other` soft, `none` and `unknown` pass through
+    a claim when the app's `take_open` allows it (teammate, the default; the owner pins it per
+    app on `/v0/spaces/{space}/holding/{app}`) or after a hand-over. A hand-over (`offered`, a
+    `user.request` naming the work's URI or title, a yes) ends on a newer hard hold PPMA did not
+    cause, a close or a release; `other` hard ignores it. Through a claim: the Core issues the
+    app's `holding: claim` tool (`{work}`) and withholds the effect until the outcome, which
+    wakes the Commander; `executed` makes PPMA the holder, `rejected`/`failed` leaves the work
+    unstarted until the app reports again. An app with no claim tool gets an internal claim
+    and the user is told. A dispatch on held work that ends other than `completed` releases it
+    (the app's `holding: release` tool, else the user is told once); a release only ever ends
+    PPMA's own hold. A plan's effect step is checked again when it fires, and held unless PPMA
+    holds the work then (firing can neither claim nor ask). A work URI binds only itself, never
+    a longer URI it prefixes. The Core's ask or notice goes to the PPMA inbox in the owner's
+    space, else to the work's app only if that app shows it. Claims, releases, `ui.*`
+    and queries are never checked; a hold is a `holder_hold` basis ref, never a notice. Work
+    that binds no held commitment (PPMA's own checks, lookups, summaries) is not checked.
 
 ## 15. Concurrency, ordering, failures
 

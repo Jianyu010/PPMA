@@ -61,6 +61,7 @@ from ppma_contracts.flow import (
     LabelSetting,
     Sensitivity,
 )
+from ppma_contracts.holding import HoldingPolicy, TakeOpenRequest, TakeOpenSetting
 from ppma_contracts.http import ROUTES
 from ppma_contracts.ingest import IngestResult, MessageBatch
 from ppma_contracts.manifest import AppManifest, ManifestReceipt
@@ -165,9 +166,12 @@ OWNER_ONLY = frozenset(
         "get_flow_policy",
         "set_clearance",
         "set_flow_label",
+        "get_holding_policy",
+        "set_take_open",
     }
 )
-"""Routes only the owner may call in strict mode (ADR-0030 decisions 2, 5; flow: ADR-0033)."""
+"""Routes only the owner may call in strict mode (ADR-0030 decisions 2, 5; flow: ADR-0033;
+holding: ADR-0039)."""
 
 
 # ------------------------------------------------------------------ handlers
@@ -405,6 +409,19 @@ async def set_flow_label(
     return await core.set_flow_label(space, type, body.sensitivity)
 
 
+async def get_holding_policy(
+    space: str, core: Annotated[Core, Depends(_get_core)]
+) -> HoldingPolicy:
+    return await core.holding_policy(space)
+
+
+async def set_take_open(
+    space: str, app: str, body: TakeOpenRequest, core: Annotated[Core, Depends(_get_core)]
+) -> TakeOpenSetting:
+    _check_app_id(app)
+    return await core.set_take_open(space, app, body.take_open)
+
+
 HANDLERS: dict[str, Callable[..., Any]] = {
     "put_manifest": put_manifest,
     "issue_app_token": issue_app_token,
@@ -420,6 +437,8 @@ HANDLERS: dict[str, Callable[..., Any]] = {
     "get_flow_policy": get_flow_policy,
     "set_clearance": set_clearance,
     "set_flow_label": set_flow_label,
+    "get_holding_policy": get_holding_policy,
+    "set_take_open": set_take_open,
 }
 
 

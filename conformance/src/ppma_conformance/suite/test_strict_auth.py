@@ -105,6 +105,12 @@ def test_an_app_token_cannot_read_or_change_the_flow_policy(
     )
 
 
+def test_an_app_token_cannot_read_or_pin_take_open(app_client: ConformanceClient) -> None:
+    space = new_space()
+    _error("get_holding_policy", app_client.get_holding_policy(space), 403, FORBIDDEN)
+    _error("set_take_open", app_client.set_take_open(space, APP, True), 403, FORBIDDEN)
+
+
 def test_an_app_token_cannot_mint_or_revoke(app_client: ConformanceClient) -> None:
     _error("issue_app_token", app_client.issue_app_token(APP), 403, FORBIDDEN)
     _error("revoke_app_token", app_client.revoke_app_token(APP), 403, FORBIDDEN)
