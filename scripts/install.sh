@@ -23,8 +23,12 @@
 #   PPMA_REPO=<repo>     owner/name on GitHub (default: Jianyu010/PPMA)
 #   PPMA_PORT=<port>     loopback port PPMA listens on (default: 8765)
 #   PPMA_NO_OPEN=1       don't open PPMA at the end
+#   PPMA_CONNECTORS="eventkit code"
+#                        also install these standalone connectors, each as its own tool, started
+#                        at login on macOS (#627, ADR-0037). Installed ones upgrade on every re-run.
 # Flags:
-#   --uninstall          remove the app and the `ppma` command; keeps ~/.config/ppma and your data
+#   --uninstall          remove the app, the `ppma` command and standalone connectors; keeps
+#                        ~/.config/ppma and your data (also each connector's data and link)
 #   --print-ref          print the channel and the ref it would install, then stop (no install)
 #
 # Re-running upgrades in place, within the channel. Your data and settings are never touched.
@@ -73,6 +77,15 @@ if [ "${1:-}" = "--uninstall" ]; then
   fi
   rm -rf "$APP_DIR"
   if command -v uv >/dev/null 2>&1; then
+    # Standalone connectors (#627): stop each one's login agent, then remove its tool.
+    for dist in $(uv tool list 2>/dev/null | sed -n 's/^\(ppma-connector-[a-z0-9-]*\) v.*/\1/p'); do
+      name="${dist#ppma-connector-}"
+      say "Removing the $name connector (its data and link are kept)"
+      if [ "$PLATFORM" = darwin ] && [ -x "$(uv tool dir --bin)/ppma-$name" ]; then
+        "$(uv tool dir --bin)/ppma-$name" --login off || warn "could not stop the $name connector"
+      fi
+      uv tool uninstall "$dist" >/dev/null 2>&1 || warn "could not remove $dist"
+    done
     say "Removing the ppma command"
     uv tool uninstall ppma >/dev/null 2>&1 || true
   fi
@@ -228,6 +241,13 @@ with open(path, "w", encoding="utf-8") as out:
     json.dump(record, out, indent=2)
     out.write("\n")
 RECORD
+
+# Standalone connectors (#627, ADR-0037): asked for with PPMA_CONNECTORS, or already installed
+# (then upgraded with ppma, so they keep speaking its SDK). Each is its own tool; ppma needs none.
+if [ -f "$SRC/scripts/install-connectors.sh" ]; then
+  sh "$SRC/scripts/install-connectors.sh" "$SRC" "$WORK/wheels" ||
+    warn "standalone connectors were not installed; PPMA itself is"
+fi
 
 # ------------------------------------------------------------------ 3. desktop app
 

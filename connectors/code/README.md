@@ -17,6 +17,22 @@ With none saved and none given, the connector exits with a clear message. Then o
 every issue or pull request involving the user as one import session; after that it polls every
 `--poll` seconds (default 60).
 
+To keep it running, install it with PPMA and turn on starting at login:
+
+```bash
+PPMA_CONNECTORS=code sh scripts/install.sh            # its own tool, upgraded with PPMA
+gh auth token | ppma-code --set-token
+ppma-code --repo ~/code/proj --login on               # save the repos, serve them at every login
+ppma-code --login off                                 # stop; no longer start at login
+```
+
+`--login on` writes a LaunchAgent (`~/Library/LaunchAgents/com.ppma.connector.code.login.plist`)
+that runs the connector on the saved repos and restarts it whenever it stops. It hands on the
+shell's proxy variables, and its log is `~/Library/Logs/ppma-code.log`. It refuses when no repo is
+saved. `--login refresh` restarts the connector only when the agent is on. An install or update of
+PPMA upgrades an installed connector and refreshes it (ADR-0037). The data directory, the token
+and the link are never touched. macOS only for now.
+
 Without a token the connector runs local-only (reflogs only); GitHub is `None` and the draft tools
 report that a token is missing. `PPMA_CODE_GITHUB_TOKEN` overrides the keyring (tests and a live
 check). `--forget-token` deletes the saved token. The token is never written to a file and never

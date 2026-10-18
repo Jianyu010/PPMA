@@ -132,6 +132,40 @@ def build(
     return app
 
 
+def login_command(args: argparse.Namespace, data_dir: Path) -> None:
+    """``--login on|off|refresh``: serve the saved repositories at every login (#627).
+
+    ``on`` installs the LaunchAgent and (re)starts the connector; ``refresh`` does the same only
+    when the agent is already installed (an upgrade uses it); ``off`` stops it and removes the
+    agent. The data directory, the saved token and the link are untouched either way.
+    """
+    from ppma_bridge.sdk.login import LoginError, installed
+
+    from ppma_code import login
+
+    try:
+        if args.login == "off":
+            removed = login.turn_off()
+            print("Stopped; it no longer starts at login." if removed else "It was not on.")
+            return
+        if args.login == "refresh" and not installed(login.LABEL):
+            print("Not set to start at login; nothing to refresh.")
+            return
+        log = login.LOG.expanduser()
+        agent = login.agent(
+            Path(sys.executable),
+            port=args.port,
+            data_dir=data_dir,
+            poll=args.poll,
+            no_dialogs=args.no_dialogs,
+            log=log,
+        )
+        login.turn_on(agent, data_dir)
+    except LoginError as error:
+        sys.exit(f"Could not set the connector to start at login: {error}")
+    print(f"Started; it serves the saved repositories at every login. Log: {log}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="ppma-code", description=__doc__)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
@@ -146,7 +180,15 @@ def main() -> None:
     parser.add_argument(
         "--check", action="store_true", help="print what can be seen (counts only), create nothing"
     )
+    parser.add_argument(
+        "--login",
+        choices=["on", "off", "refresh"],
+        help="on: serve the saved repos at every login (macOS LaunchAgent); "
+        "off: stop and no longer start; refresh: restart it if it is on",
+    )
     args = parser.parse_args()
+    if args.login and args.check:
+        parser.error("--login and --check do not go together")
 
     if args.set_token:
         token = sys.stdin.readline().strip()
@@ -171,6 +213,9 @@ def main() -> None:
             config.save_repos(data_dir, repos)
     else:
         repos = config.load_repos(data_dir)
+    if args.login:
+        login_command(args, data_dir)
+        return
     if not repos and not args.check:
         sys.exit("No repositories configured: pass --repo PATH (repeatable).")
 
