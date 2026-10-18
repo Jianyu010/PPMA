@@ -316,6 +316,14 @@ async def test_explicit_cli_logout_revokes_previous_success_and_recovers(
         ("opencode", 0, b"100 credentials", b"", (True, None)),
         (
             "opencode",
+            0,
+            b"Credentials file\n\xe2\x80\x94 0 credentials\n",
+            b"",
+            (False, "No authenticated opencode provider"),
+        ),
+        ("opencode", 0, b"\xe2\x80\x94 10 credentials", b"", (True, None)),
+        (
+            "opencode",
             1,
             b"error: no credentials file found",
             b"",
