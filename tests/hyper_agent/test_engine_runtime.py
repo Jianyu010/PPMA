@@ -24,7 +24,7 @@ from ppma.hyper_agent.ports.ask import (
     TextShape,
 )
 from ppma.hyper_agent.ports.errors import PermanentInferenceError
-from ppma.hyper_agent.ports.settings import EngineUpdate, Kind
+from ppma.hyper_agent.ports.settings import EngineUpdate, Kind, Slot
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
 
@@ -1244,9 +1244,7 @@ async def test_health_slots_probe_concurrently_without_waiting_for_main(
     from ppma.bootstrap import engine_runtime
 
     manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
-    monkeypatch.setattr(
-        manager, "_build", lambda value, secret: ReplyAgent(value["model"])
-    )
+    monkeypatch.setattr(manager, "_build", lambda value, secret: ReplyAgent(value["model"]))
     main_entered = threading.Event()
     release_main = threading.Event()
     system1_finished = threading.Event()
@@ -1261,7 +1259,11 @@ async def test_health_slots_probe_concurrently_without_waiting_for_main(
         return True, None
 
     monkeypatch.setattr(engine_runtime, "_model_ready", probe)
-    for slot, model in (("main", "main-model"), ("system1", "fast-model")):
+    configured_slots: tuple[tuple[Slot, str], ...] = (
+        ("main", "main-model"),
+        ("system1", "fast-model"),
+    )
+    for slot, model in configured_slots:
         manager.update(
             slot,
             EngineUpdate(kind="openai", base_url="https://models.test/v1", model=model),
