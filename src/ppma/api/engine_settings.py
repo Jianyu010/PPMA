@@ -17,6 +17,7 @@ from ppma.hyper_agent.ports.settings import (
     EngineSettings,
     EngineUpdate,
     EngineView,
+    Kind,
     Slot,
     TrustUpdate,
 )
@@ -99,6 +100,12 @@ def router_for(manager: EngineSettings, *, setup_token: str) -> APIRouter:
     def list_engines(response: Response) -> list[EngineView]:
         response.headers["Cache-Control"] = "no-store"
         return manager.views()
+
+    @router.get("/_local/engines/models")
+    async def available_models(kind: Kind, response: Response) -> dict[str, list[str] | str]:
+        """Explicit, non-generating discovery; never infer from untrusted model names."""
+        response.headers["Cache-Control"] = "no-store"
+        return await manager.discover_models(kind)
 
     @router.get("/_local/engines/health", response_model=list[EngineView])
     async def engine_health(response: Response) -> list[EngineView]:

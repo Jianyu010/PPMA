@@ -42,7 +42,7 @@ from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
 from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.ports.ask import Agent, AskBudget, AskRequest, TextShape
-from ppma.hyper_agent.ports.settings import EngineUpdate, EngineView, Slot, TrustUpdate
+from ppma.hyper_agent.ports.settings import EngineUpdate, EngineView, Kind, Slot, TrustUpdate
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 
 SLOTS: tuple[Slot, ...] = ("main", "system1")
@@ -81,6 +81,58 @@ def _model_ready(base_url: str, model: str, secret: str | None) -> tuple[bool, s
         return (True, None) if model in ids else (False, "Configured model not listed")
     except (OSError, ValueError, TypeError):
         return False, "Model discovery unreachable (use Test connection)"
+
+
+def _cli_models(kind: str, hidden: Path) -> tuple[list[str], str]:
+    """Read a CLI's non-generating model catalog, when a safe command exists.
+
+    Only OpenCode currently has a documented noninteractive listing. Do not
+    synthesize model choices for other CLIs or start an inference session.
+    """
+    if kind != "opencode":
+        return [], "This CLI has no supported noninteractive model listing; enter its model ID."
+
+    if shutil.which("opencode") is None:
+        return [], "opencode CLI is not installed"
+
+    try:
+        argv = sandboxed(("opencode", "models"), (hidden,), environ=os.environ)
+        # Stream to a temporary file, not capture_output=True, so a verbose CLI
+        # cannot cause unbounded Python memory allocation.
+        with tempfile.TemporaryFile(mode="w+b") as output_file:
+            result = subprocess.run(
+                windows_cli_argv(argv),
+                stdin=subprocess.DEVNULL,
+                stdout=output_file,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=HEALTH_CLI_TIMEOUT,
+                env=child_env(os.environ),
+            )
+            output_file.seek(0)
+            output = output_file.read(65_537)
+    except (OSError, subprocess.TimeoutExpired, SandboxUnavailable):
+        return [], "Model listing unavailable or timed out"
+
+    # This is a display-only hint, not proof that the account can use a model.
+    # Never publish diagnostics or unbounded CLI output (it can contain secrets).
+    if result.returncode != 0:
+        return [], "Model listing failed; enter the model ID manually"
+    if len(output) > 65_536:
+        return [], "Model listing exceeded the safe response limit"
+    names: list[str] = []
+    for raw in output.decode("utf-8", errors="replace").splitlines():
+        name = raw.strip()
+        if name not in names and re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}/[A-Za-z0-9][A-Za-z0-9_./:-]{0,159}",
+            name,
+        ):
+            names.append(name)
+        if len(names) >= 100:
+            break
+    if not names:
+        return [], "No usable model IDs were listed; enter one manually"
+    return names, "CLI-reported models (not account-entitlement or price verification)"
 
 
 def _cli_ready(kind: str, hidden: Path) -> tuple[bool, str | None]:
@@ -425,6 +477,11 @@ class EngineManager:
     def views(self) -> list[EngineView]:
         with self._guard:
             return [self._view(slot) for slot in SLOTS]
+
+    async def discover_models(self, kind: Kind) -> dict[str, list[str] | str]:
+        """Bounded, read-only discovery; never changes saved engine or its trust."""
+        models, detail = await asyncio.to_thread(_cli_models, kind, self.path.parent)
+        return {"models": models, "detail": detail}
 
     def update(self, slot: Slot, change: EngineUpdate) -> EngineView:
         # FastAPI executes this synchronous PUT in a worker thread. Serialize

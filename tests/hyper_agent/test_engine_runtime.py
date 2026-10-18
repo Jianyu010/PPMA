@@ -2,8 +2,11 @@
 
 import asyncio
 import json
+import shutil
+import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import BinaryIO, cast
 
 import pytest
 from fastapi import FastAPI
@@ -1022,3 +1025,114 @@ def test_unsaved_probe_api_is_owner_only_and_never_leaks_credentials(
         assert "synthetic-credential" not in str(manager.views())
         assert client.get("/_local/engines").json()[0]["kind"] is None
         assert not manager.path.exists()
+
+
+@pytest.mark.parametrize(
+    ("output", "expected"),
+    [
+        (b"anthropic/claude-sonnet\nopenai/gpt-6\n", ["anthropic/claude-sonnet", "openai/gpt-6"]),
+        (b"openai/gpt-6\nopenai/gpt-6\nerror: secret=ignore\n", ["openai/gpt-6"]),
+        (b"\x1b[31mred\nmalformed\n", []),
+        (b"x" * 65_537, []),
+    ],
+)
+def test_cli_model_discovery_only_parses_bounded_opencode_model_ids(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    output: bytes,
+    expected: list[str],
+) -> None:
+    """#677: never display arbitrary diagnostics as selectable models."""
+    from ppma.bootstrap import engine_runtime
+
+    commands: list[tuple[str, ...]] = []
+
+    def run(argv: tuple[str, ...], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        commands.append(tuple(argv))
+        assert kwargs["timeout"] == engine_runtime.HEALTH_CLI_TIMEOUT
+        assert kwargs["stdin"] == subprocess.DEVNULL
+        assert kwargs["stderr"] == subprocess.DEVNULL
+        assert cast(BinaryIO, kwargs["stdout"]).write(output) == len(output)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(shutil, "which", lambda _: "/usr/bin/opencode")
+    monkeypatch.setattr(engine_runtime, "sandboxed", lambda cmd, hidden, **kw: tuple(cmd))
+    monkeypatch.setattr(engine_runtime, "windows_cli_argv", lambda argv: tuple(argv))
+    monkeypatch.setattr(subprocess, "run", run)
+    models, detail = engine_runtime._cli_models("opencode", tmp_path)
+    assert models == expected
+    assert len(commands) == 1
+    assert commands[0] == ("opencode", "models")
+    assert "private" not in detail
+
+
+def test_cli_model_discovery_never_guesses_unlisted_providers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Neither Claude nor Codex starts a model session to discover choices."""
+    from ppma.bootstrap import engine_runtime
+
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *args, **kwargs: pytest.fail("model inference must not run"),
+    )
+    for kind in ("claude-code", "codex", "openai"):
+        models, detail = engine_runtime._cli_models(kind, tmp_path)
+        assert models == []
+        assert "noninteractive" in detail
+
+
+def test_cli_model_discovery_fails_closed_without_sandbox_or_on_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ppma.bootstrap import engine_runtime
+    from ppma.hyper_agent.adapters.agents._sandbox import SandboxUnavailable
+
+    monkeypatch.setattr(shutil, "which", lambda _: "/usr/bin/opencode")
+
+    def refuse(*args: object, **kwargs: object) -> tuple[str, ...]:
+        raise SandboxUnavailable("refuse")
+
+    monkeypatch.setattr(engine_runtime, "sandboxed", refuse)
+    assert engine_runtime._cli_models("opencode", tmp_path)[0] == []
+
+    monkeypatch.setattr(engine_runtime, "sandboxed", lambda cmd, hidden, **kw: tuple(cmd))
+
+    def timeout(*args: object, **kwargs: object) -> object:
+        raise subprocess.TimeoutExpired(cmd="opencode", timeout=5)
+
+    monkeypatch.setattr(subprocess, "run", timeout)
+    models, detail = engine_runtime._cli_models("opencode", tmp_path)
+    assert models == []
+    assert "timed out" in detail
+
+
+def test_model_discovery_route_is_owner_only_and_non_mutating(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Local model enumeration must not alter engine settings or auth pins."""
+    from ppma.bootstrap import engine_runtime
+
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(
+        engine_runtime,
+        "_cli_models",
+        lambda kind, hidden: (["anthropic/claude-sonnet"], "CLI models only"),
+    )
+    app = FastAPI()
+    app.include_router(router_for(manager, setup_token=manager.setup_token))
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 12345)) as client:
+        route = "/_local/engines/models?kind=opencode"
+        assert client.get(route).status_code == 401
+        client.headers.update({"X-PPMA-Setup-Token": manager.setup_token})
+        assert client.get(route, headers={"origin": "https://evil.invalid"}).status_code == 403
+        response = client.get(route)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json() == {
+            "models": ["anthropic/claude-sonnet"],
+            "detail": "CLI models only",
+        }
+        assert client.get("/_local/engines/models?kind=unknown").status_code == 422
+        assert manager.views()[0].kind is None
