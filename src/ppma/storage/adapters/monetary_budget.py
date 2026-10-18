@@ -145,8 +145,13 @@ def _balance(
     conn: sqlite3.Connection, where: str, params: tuple[str, ...], ceiling: int
 ) -> BudgetBalance:
     rows = conn.execute(
-        "SELECT CASE WHEN status IN ('settled', 'unsent') AND actual IS NULL "
-        "THEN 'unknown' ELSE status END, "
+        # Classify every charged row into a reported liability bucket.  A
+        # legacy/foreign unsent row with nonzero actual is not a verified refund;
+        # pending/unknown rows with an unexpected actual still charge reserved.
+        "SELECT CASE WHEN status = 'pending' AND actual IS NULL THEN 'pending' "
+        "WHEN status = 'settled' AND actual IS NOT NULL THEN 'settled' "
+        "WHEN status = 'unsent' AND actual = 0 THEN 'unsent' "
+        "ELSE 'unknown' END, "
         "CASE WHEN status IN ('pending', 'unknown') OR actual IS NULL "
         "THEN reserved ELSE actual END "
         "FROM budget_reservations WHERE " + where,

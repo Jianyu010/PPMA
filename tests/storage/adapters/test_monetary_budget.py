@@ -196,6 +196,49 @@ def test_legacy_null_terminal_cost_keeps_reservation_liability(
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    ("legacy_status", "legacy_actual", "charged"),
+    [("unsent", 25, 25), ("pending", 5, 60), ("unknown", 5, 60)],
+)
+def test_legacy_inconsistent_rows_report_same_liability_as_admission(
+    tmp_path: Path, legacy_status: str, legacy_actual: int, charged: int
+) -> None:
+    """Corrupt/old rows must not make read-only headroom exceed actual admission."""
+    import sqlite3
+
+    path = tmp_path / "ppma.sqlite"
+
+    async def scenario() -> None:
+        async with SqliteMonetaryBudget(path) as ledger:
+            await _reserve(ledger, "old", amount=60)
+            connection = sqlite3.connect(path)
+            try:
+                connection.execute("PRAGMA ignore_check_constraints = ON")
+                connection.execute(
+                    "UPDATE budget_reservations SET status = ?, actual = ? "
+                    "WHERE attempt_id = ?",
+                    (legacy_status, legacy_actual, "old"),
+                )
+                connection.commit()
+            finally:
+                connection.close()
+            # _used() charges actual for a legacy nonzero unsent row, but
+            # reserved for pending/unknown even when actual was filled in.
+            await _reserve(ledger, "next", amount=100 - charged)
+            with pytest.raises(MonetaryBudgetExhausted):
+                await _reserve(ledger, "over", amount=1)
+            for balance in (await ledger.daily("s1", at=NOW), await ledger.dispatch("d1")):
+                assert balance is not None
+                assert (balance.unknown, balance.pending, balance.settled, balance.available) == (
+                    charged,
+                    100 - charged,
+                    0,
+                    0,
+                )
+
+    asyncio.run(scenario())
+
+
 def test_known_zero_cost_egress_settles_without_claiming_unsent(tmp_path: Path) -> None:
     """A free provider response was sent; it must not be mislabeled as never sent."""
     path = tmp_path / "ppma.sqlite"
