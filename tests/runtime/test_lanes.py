@@ -380,9 +380,7 @@ async def test_surface_wake_queue_log_uses_none_sentinel(
     lane = Lane("interactive", BACKGROUND, 1, handler)
     await lane.start()
     try:
-        wake = SurfaceChangedTrigger(
-            "s1", ("surface/wake/1",), _NOW, 1, ("private-source",)
-        )
+        wake = SurfaceChangedTrigger("s1", ("surface/wake/1",), _NOW, 1, ("private-source",))
         with caplog.at_level(logging.INFO, logger="ppma.runtime.lanes"):
             await lane.submit(LaneItem(wake))
     finally:
