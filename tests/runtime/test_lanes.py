@@ -145,6 +145,7 @@ async def test_background_lane_does_not_log_fast_queue_drains(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("ppma.runtime.lanes.monotonic", lambda: 1.0)
+
     async def handler(
         trigger: Trigger,
         profile: Profile,
