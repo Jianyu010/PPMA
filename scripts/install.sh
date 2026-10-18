@@ -34,6 +34,8 @@
 # Re-running upgrades in place, within the channel. Your data and settings are never touched.
 # desktop.json records the channel, ref, version and exact commit installed (a rolling install
 # is told apart by its commit), and the desktop app's tray re-runs this script for its channel.
+# Once it has the source, this script hands over to that source's own installer when it differs
+# (#659), so a step added to the installer applies on the first update that brings it.
 
 set -eu
 
@@ -96,6 +98,14 @@ fi
 
 # ------------------------------------------------------------------ channel -> ref
 
+# The hand-over's state (#659) is this run's only: kept in shell variables and taken out of the
+# environment, so the app this run opens (and its tray's next update) never inherits it.
+HANDED_OVER="${PPMA_HANDED_OVER:-}"
+HANDOVER_SRC="${PPMA_HANDOVER_SRC:-}"
+HANDOVER_CHANNEL="${PPMA_HANDOVER_CHANNEL:-}"
+HANDOVER_REF="${PPMA_HANDOVER_REF:-}"
+unset PPMA_HANDED_OVER PPMA_HANDOVER_SRC PPMA_HANDOVER_CHANNEL PPMA_HANDOVER_REF
+
 # The ppma-v* tag names on GitHub, one per line, with the access the clone below uses (gh, then
 # git over https, then git over ssh, while the repo is private). Fails when none can read it.
 remote_tags() {
@@ -117,7 +127,16 @@ newest_stable() {
     sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1 | sed 's/^/ppma-v/'
 }
 
-if [ -n "${PPMA_SOURCE:-}" ]; then
+if [ -n "$HANDOVER_SRC" ]; then
+  # Handed over by the installer that fetched this source (#659): its channel and ref stand.
+  CHANNEL="$HANDOVER_CHANNEL"
+  REF="$HANDOVER_REF"
+  case "$CHANNEL" in
+    stable | main | ref) [ -n "$REF" ] || die "handed over without a ref (channel $CHANNEL)" ;;
+    source) ;;
+    *) die "handed over with an unknown channel '$CHANNEL'" ;;
+  esac
+elif [ -n "${PPMA_SOURCE:-}" ]; then
   CHANNEL=source
   REF=""
 elif [ -n "${PPMA_REF:-}" ]; then
@@ -144,28 +163,14 @@ if [ "${1:-}" = "--print-ref" ]; then
   exit 0
 fi
 
-need curl
-need unzip
-
-# ------------------------------------------------------------------ 1. uv
-
-if ! command -v uv >/dev/null 2>&1; then
-  if [ -x "$HOME/.local/bin/uv" ]; then
-    PATH="$HOME/.local/bin:$PATH"
-  else
-    say "Installing uv (Python package manager)"
-    curl -LsSf https://astral.sh/uv/install.sh | env UV_NO_MODIFY_PATH=1 sh >/dev/null
-    PATH="$HOME/.local/bin:$PATH"
-  fi
-fi
-command -v uv >/dev/null 2>&1 || die "uv could not be installed"
-
-# ------------------------------------------------------------------ 2. ppma
+# ------------------------------------------------------------------ 1. fetch PPMA
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT INT TERM
 
-if [ -n "${PPMA_SOURCE:-}" ]; then
+if [ -n "$HANDOVER_SRC" ]; then
+  SRC="$HANDOVER_SRC"
+elif [ -n "${PPMA_SOURCE:-}" ]; then
   SRC="$(cd "$PPMA_SOURCE" && pwd)"
   say "Using PPMA from $SRC"
 else
@@ -181,7 +186,51 @@ else
       die "couldn't fetch $REPO. While the repo is private you need GitHub access: 'gh auth login' or an ssh key."
   fi
 fi
+
+# Hand over to the installer of the version being installed (#659). The tray's Update runs the
+# installer the installed version came with (on stdin, so it is no file to compare): without this,
+# a step added since (such as the standalone connectors, #639) would be skipped for one update.
+# The hand-over reuses this source, channel and ref (nothing is resolved or fetched again) and
+# happens at most once. An installer that does not know the hand-over (an older pinned ref) would
+# resolve and fetch again, so this one carries on instead: one that does not name it is never run
+# (a very old one may not know --print-ref either), and one that does must say, with --print-ref,
+# that it would install exactly what it is handed.
+NEXT="$SRC/scripts/install.sh"
+takes_hand_over() {
+  grep -q 'PPMA_HANDOVER_SRC' "$NEXT" || return 1
+  would="$(PPMA_HANDED_OVER=1 PPMA_HANDOVER_SRC="$SRC" PPMA_HANDOVER_CHANNEL="$CHANNEL" \
+    PPMA_HANDOVER_REF="$REF" sh "$NEXT" --print-ref 2>/dev/null)" || return 1
+  [ "$would" = "$CHANNEL $REF" ]
+}
+if [ -z "$HANDED_OVER" ] && [ -f "$NEXT" ] && ! { [ -f "$0" ] && cmp -s "$0" "$NEXT"; } &&
+  takes_hand_over; then
+  say "Handing over to the installer of the version being installed"
+  status=0
+  PPMA_HANDED_OVER=1 PPMA_HANDOVER_SRC="$SRC" PPMA_HANDOVER_CHANNEL="$CHANNEL" \
+    PPMA_HANDOVER_REF="$REF" sh "$NEXT" "$@" || status=$?
+  exit "$status"
+fi
 [ -f "$SRC/desktop/main.js" ] || die "$SRC has no desktop/ shell (is PPMA_REF older than the desktop app?)"
+
+need curl
+need unzip
+
+# ------------------------------------------------------------------ 2. uv
+
+# After the hand-over, so the installer being installed owns its prerequisites too (#659).
+if ! command -v uv >/dev/null 2>&1; then
+  if [ -x "$HOME/.local/bin/uv" ]; then
+    PATH="$HOME/.local/bin:$PATH"
+  else
+    say "Installing uv (Python package manager)"
+    curl -LsSf https://astral.sh/uv/install.sh | env UV_NO_MODIFY_PATH=1 sh >/dev/null
+    PATH="$HOME/.local/bin:$PATH"
+  fi
+fi
+command -v uv >/dev/null 2>&1 || die "uv could not be installed"
+
+# ------------------------------------------------------------------ 3. ppma
+
 # What exactly is installed: a rolling install is told apart by its commit (ADR-0021 Amendment 4).
 COMMIT="$(git -C "$SRC" rev-parse HEAD 2>/dev/null || true)"
 VERSION="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' "$SRC/pyproject.toml" | head -n 1)"
@@ -249,7 +298,7 @@ if [ -f "$SRC/scripts/install-connectors.sh" ]; then
     warn "standalone connectors were not installed; PPMA itself is"
 fi
 
-# ------------------------------------------------------------------ 3. desktop app
+# ------------------------------------------------------------------ 4. desktop app
 
 ZIP="electron-v$ELECTRON_VERSION-$PLATFORM-$EARCH.zip"
 BASE="https://github.com/electron/electron/releases/download/v$ELECTRON_VERSION"
@@ -275,9 +324,9 @@ unzip -q "$CACHE_DIR/$ZIP" -d "$WORK/electron"
 copy_shell() { # $1 = resources dir
   rm -rf "$1/app" "$1/default_app.asar"
   mkdir -p "$1/app"
-  # Every module by glob, not by name: the tray's update runs the installer of the version being
-  # replaced, which must still copy a module the fetched main.js requires (and a pinned older ref
-  # lacks the newer ones).
+  # Every module by glob, not by name: an installer from before the hand-over (#659) still runs
+  # its own steps on an update, and must still copy a module the fetched main.js requires (and a
+  # pinned older ref lacks the newer ones).
   cp "$SRC/desktop/package.json" "$SRC/desktop"/*.js "$SRC/desktop"/trayTemplate*.png "$1/app/"
   # The installer itself, so the app can update within its channel (tray -> Update PPMA).
   if [ -f "$SRC/scripts/install.sh" ]; then cp "$SRC/scripts/install.sh" "$1/app/install.sh"; fi
@@ -331,7 +380,7 @@ StartupWMClass=PPMA
 EOF
 fi
 
-# ------------------------------------------------------------------ 4. config + open
+# ------------------------------------------------------------------ 5. config + open
 
 mkdir -p "$CONFIG_DIR"
 chmod 700 "$CONFIG_DIR"
