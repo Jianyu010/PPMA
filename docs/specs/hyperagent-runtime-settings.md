@@ -194,7 +194,8 @@ displays a warning when the model is blank. The user can enter an exact model
 ID manually, or press **Find available models**. The owner-only,
 read-only `GET /_local/engines/models?kind=opencode` calls `opencode models`
 in the same protected CLI sandbox used by login checks, with a 5-second
-timeout, filtered output, and no inference prompt. Suggestions are not proof
+timeout, a 64 KiB + 1 bounded pipe read (terminate on overflow), filtered
+output, and no inference prompt. The CLI cannot fill an unbounded spool file. Suggestions are not proof
 of subscription entitlement or pricing. Choosing a suggestion only changes
 the draft: **Save** applies it, **Test connection** may spend model tokens.
 
