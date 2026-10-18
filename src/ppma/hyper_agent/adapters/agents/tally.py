@@ -27,8 +27,10 @@ may be conservatively refused even if final usage proves smaller. A cancelled/un
 in-flight ask retains its reservation because actual egress cannot be confirmed.
 """
 
+import asyncio
 from collections import deque
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -62,12 +64,17 @@ class CallCap:
         # A take runs on one event loop. Every admitted attempt can spend one
         # additional shape re-ask; reserve it before any asynchronous engine I/O.
         self._pending_reasks = 0
+        # Track same-task nested wrappers, even through trust/tally forwarding agents.
+        # Compare task identity so child tasks inheriting context still pay separately.
+        self._active_task: ContextVar[asyncio.Task[Any] | None] = ContextVar(
+            "ppma_call_cap_active_task", default=None
+        )
 
     def admit(self) -> None:
         """Count one attempt about to be sent; raise ``BudgetExhaustedError`` once spent."""
         if self.sent + self._pending_reasks >= self.max_calls:
             self.refused += 1
-            state = "reserved by in-flight attempts" if self.sent < self.max_calls else "spent"
+            state = "reserved by in-flight attempts" if self._pending_reasks else "spent"
             error = BudgetExhaustedError(
                 f"the take's cap of {self.max_calls} model calls is {state}; nothing was sent"
             )
@@ -92,9 +99,6 @@ class CappedAgent:
     def __init__(self, inner: Agent, cap: CallCap) -> None:
         self._inner = inner
         self._cap = cap
-        # TallyAgent.over() can receive an already-capped mission agent.
-        # Do not reserve or charge the same physical invocation twice.
-        self._already_capped = isinstance(inner, CappedAgent) and inner._cap is cap
 
     @property
     def name(self) -> str:
@@ -103,25 +107,31 @@ class CappedAgent:
 
     async def ask(self, request: AskRequest) -> AskAnswer:
         """Reserve an attempt, then reconcile its actual calls (including zero-call refusal)."""
-        # A duplicate wrapper with the same cap delegates to the existing guard.
-        if self._already_capped:
+        current = asyncio.current_task()
+        # Reentrant wrappers around the same logical attempt may be separated by
+        # trust, tally or policy adapters. Charge the cap once per task and let
+        # the outer wrapper reconcile the aggregate answer.calls on completion.
+        if current is not None and self._cap._active_task.get() is current:
             return await self._inner.ask(request)
-        # admit() and charge() do not await: within one take's event loop each
-        # updates reservations atomically, while engine calls may run concurrently.
-        self._cap.admit()
+        token = self._cap._active_task.set(current)
         try:
-            answer = await self._inner.ask(request)
-        except ReplayMiss:
-            # Replay misses are known zero-egress even though they aren't InferenceError.
-            self._cap.charge(-1)
-            raise
-        except InferenceError as exc:
-            self._cap.charge(exc.calls - 1)
-            raise
-        # Cancellation/unknown failures leave their pending reservation intact:
-        # the adapter cannot prove whether a second model call was issued.
-        self._cap.charge(answer.calls - 1)
-        return answer
+            # Admission/reconciliation never await on the take's event loop, so
+            # actual engine I/O may overlap with other independently capped tasks.
+            self._cap.admit()
+            try:
+                answer = await self._inner.ask(request)
+            except ReplayMiss:
+                # Replay misses are known zero-egress, unlike an unknown failure.
+                self._cap.charge(-1)
+                raise
+            except InferenceError as exc:
+                self._cap.charge(exc.calls - 1)
+                raise
+            # Cancellation/unknown failures keep their possible re-ask reservation.
+            self._cap.charge(answer.calls - 1)
+            return answer
+        finally:
+            self._cap._active_task.reset(token)
 
 
 @dataclass(slots=True)
