@@ -97,13 +97,20 @@ def _cli_models(kind: str, hidden: Path) -> tuple[list[str], str]:
 
     try:
         argv = sandboxed(("opencode", "models"), (hidden,), environ=os.environ)
-        result = subprocess.run(
-            windows_cli_argv(argv),
-            capture_output=True,
-            check=False,
-            timeout=HEALTH_CLI_TIMEOUT,
-            env=child_env(os.environ),
-        )
+        # Stream to a temporary file, not capture_output=True, so a verbose CLI
+        # cannot cause unbounded Python memory allocation.
+        with tempfile.TemporaryFile(mode="w+b") as output_file:
+            result = subprocess.run(
+                windows_cli_argv(argv),
+                stdin=subprocess.DEVNULL,
+                stdout=output_file,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=HEALTH_CLI_TIMEOUT,
+                env=child_env(os.environ),
+            )
+            output_file.seek(0)
+            output = output_file.read(65_537)
     except (OSError, subprocess.TimeoutExpired, SandboxUnavailable):
         return [], "Model listing unavailable or timed out"
 
@@ -111,10 +118,10 @@ def _cli_models(kind: str, hidden: Path) -> tuple[list[str], str]:
     # Never publish diagnostics or unbounded CLI output (it can contain secrets).
     if result.returncode != 0:
         return [], "Model listing failed; enter the model ID manually"
-    if len(result.stdout) > 65_536:
+    if len(output) > 65_536:
         return [], "Model listing exceeded the safe response limit"
     names: list[str] = []
-    for raw in result.stdout.decode("utf-8", errors="replace").splitlines():
+    for raw in output.decode("utf-8", errors="replace").splitlines():
         name = raw.strip()
         if name not in names and re.fullmatch(
             r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}/[A-Za-z0-9][A-Za-z0-9_./:-]{0,159}",
