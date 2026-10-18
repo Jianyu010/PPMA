@@ -14,6 +14,7 @@ never follows the slot to another. Local is never inferred from an address.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import importlib
 import json
@@ -113,21 +114,16 @@ def _cli_models(kind: str, hidden: Path) -> tuple[list[str], str]:
 
     def stop_child() -> None:
         """Stop a child without ever waiting indefinitely for the final reap."""
-        try:
+        with contextlib.suppress(OSError):
             child.terminate()
-        except OSError:
-            pass  # Already gone.
         try:
             child.wait(timeout=1)
         except subprocess.TimeoutExpired:
-            try:
+            with contextlib.suppress(OSError):
                 child.kill()
-            except OSError:
-                pass
-            try:
+            # Fail closed; do not strand the request thread.
+            with contextlib.suppress(subprocess.TimeoutExpired):
                 child.wait(timeout=1)
-            except subprocess.TimeoutExpired:
-                pass  # Fail closed; do not strand the request thread.
 
     def read_limited() -> None:
         stream = child.stdout
@@ -140,14 +136,12 @@ def _cli_models(kind: str, hidden: Path) -> tuple[list[str], str]:
                         overflow.set()
                         # A CLI may ignore a closed pipe; explicitly stop it
                         # instead of waiting for the full health timeout.
-                        try:
+                        with contextlib.suppress(OSError):
                             child.terminate()
-                        except OSError:
-                            pass
                         return
                     output.extend(chunk)
         except (OSError, ValueError):
-            pass  # Parent may have closed the pipe during timed-out cleanup.
+            return  # An unavailable pipe cannot yield a usable catalog.
 
     reader = threading.Thread(target=read_limited, daemon=True)
     reader.start()
