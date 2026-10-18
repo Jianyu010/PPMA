@@ -230,7 +230,7 @@ async def test_page_reads_are_bounded_concurrent_and_committed_in_provider_order
 
 
 @pytest.mark.anyio
-async def test_throttled_page_stops_queued_reads_without_committing_partial_state(
+async def test_throttled_page_stops_queued_reads_and_commits_nothing_unread(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     upstream = FakeGmail(page_size=100)
@@ -262,6 +262,45 @@ async def test_throttled_page_stops_queued_reads_without_committing_partial_stat
             assert conn.execute("SELECT count(*) FROM gmail_seen").fetchone()[0] == 0
         await runtime.deliver_outbox()
         assert messages == {}
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_throttled_page_keeps_the_mail_read_before_it_and_then_finishes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#747: a rate limit mid-page keeps the in-order prefix it read, so each poll advances."""
+    upstream = FakeGmail(page_size=100)
+    messages: dict[str, Any] = {}
+    for number in range(20):
+        upstream.receive(f"mail{number}", "Synthetic throttling test")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    original = connector.api.get
+    order: list[str] = []
+    throttle = True
+
+    async def limited(identifier: str) -> dict[str, Any]:
+        order.append(identifier)
+        if throttle and len(order) > 5:
+            raise ProviderError(429, "Synthetic rate limit")
+        return await original(identifier)
+
+    monkeypatch.setattr(connector.api, "get", limited)
+    try:
+        with pytest.raises(ProviderError):
+            await connector.sync()
+        with runtime.transaction() as conn:
+            assert read_value(conn, "gmail/cursor") is None
+            assert conn.execute("SELECT count(*) FROM gmail_seen").fetchone()[0] == 5
+        first = order[:5]
+        throttle = False
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        received = [message["payload"]["upstream_id"] for message in messages.values()]
+        assert received[:5] == first
+        assert len(received) == len(set(received)) == 20
     finally:
         runtime.close()
         await client.aclose()
