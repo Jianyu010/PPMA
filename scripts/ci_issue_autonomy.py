@@ -31,9 +31,6 @@ ALLOWED_AREAS = frozenset({
 })
 ALLOWED_PRIORITIES = ("priority/high", "priority/medium", "priority/low")
 DENIED_AREAS = frozenset({"area/core", "area/contracts", "area/bridge", "area/storage"})
-STOP_STATUSES = frozenset(
-    {"status/triage", "status/claimed", "status/blocked", "status/needs-info"}
-)
 REQUIRED_SECTIONS = ("scope", "acceptance criteria", "test plan")
 MAX_PAGES = 5  # at most 500 opted-in issues per morning; excess require manual review
 
@@ -79,7 +76,7 @@ def assess(issue: dict[str, Any]) -> Decision:
         reject("missing-maintainer-opt-in")
     if "agent/human-only" in names:
         reject("human-only-veto")
-    if names & STOP_STATUSES:
+    if any(name.startswith("status/") for name in names):
         reject("lifecycle-hold")
     if "blocker" in names:
         reject("release-blocker")
