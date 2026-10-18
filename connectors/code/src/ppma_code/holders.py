@@ -4,11 +4,12 @@ The mapping, first match wins (the ADR's example table):
 
 - closed or merged: ``closed: true``;
 - assigned to the user: ``user``, ``hard``; to someone else: ``other``, ``hard``, ``who``;
+- PPMA's own account assigned (an issue or a pull request): ``ppma``, ``hard``, with the claim
+  command as ``causation_id`` when PPMA's claim assigned it;
 - a pull request with no assignee: its author holds it (``user``, ``other`` or ``ppma``);
 - an open pull request that closes the issue: its author, as above;
-- PPMA's own claim (``status/claimed`` with the user's token, PPMA's account assigned with an
-  acting one): ``user`` or ``ppma``, ``hard``, with the claim command as ``causation_id``;
-- PPMA's account assigned with no claim on record: ``ppma``, ``hard``;
+- PPMA's own claim with the user's token (``status/claimed``): ``user``, ``hard``, with the
+  claim command as ``causation_id``;
 - ``status/claimed``: ``user``, ``hard``;
 - a local branch or worktree named for it, or a comment of the user, in the last 24 h:
   ``user``, ``soft``, ``until`` 24 h after it;
@@ -97,6 +98,9 @@ def holder(
         return {**base, "holder": "user"}, None
     if others:
         return {**base, "holder": "other", "who": ", ".join(others)}, None
+    if acting is not None and acting in assignees:  # PPMA's own account, on a PR too
+        cause = claim.command if claim is not None and claim.via == "assign" else None
+        return {**base, "holder": "ppma"}, cause
     if item.kind == "pr":
         return _person(base, item.author, login, acting), None
     closers = sorted({author for _, author in item.closing})
@@ -106,12 +110,9 @@ def holder(
         theirs = [a for a in closers if a != acting]
         if theirs:
             return {**base, "holder": "other", "who": ", ".join(theirs)}, None
-    if claim is not None and claim.via == "assign" and acting in assignees:
-        return {**base, "holder": "ppma"}, claim.command
+        return {**base, "holder": "ppma"}, None  # only PPMA's own pull requests close it
     if claim is not None and claim.via == "label" and CLAIMED in item.labels:
         return {**base, "holder": "user"}, claim.command  # the Core reads it as PPMA's
-    if acting is not None and acting in assignees:
-        return {**base, "holder": "ppma"}, None
     if CLAIMED in item.labels:
         return {**base, "holder": "user"}, None
     last = max(activity, item.mine_at)

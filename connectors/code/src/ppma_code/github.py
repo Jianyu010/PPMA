@@ -108,6 +108,25 @@ class GitHub:
             )
         return response.json() if response.content else None
 
+    async def newest(self, path: str, pages: int) -> list[dict[str, Any]]:
+        """The newest ``pages`` pages (100 each) of a list GitHub gives oldest first, oldest
+        first: the first page tells, by its ``Link: rel="last"``, how many there are."""
+        params = {"per_page": 100}
+        try:
+            first = await self._http.get(path, params={**params, "page": 1})
+        except httpx.HTTPError as exc:
+            raise GitHubError(f"GitHub is unreachable ({type(exc).__name__}).") from exc
+        if first.status_code >= 400:
+            raise GitHubError(
+                f"GitHub refused GET {path} ({first.status_code}).", status=first.status_code
+            )
+        last_url = first.links.get("last", {}).get("url")
+        last = int(httpx.URL(last_url).params.get("page", "1")) if last_url else 1
+        out: list[dict[str, Any]] = [] if last > pages else list(first.json())
+        for page in range(max(2, last - pages + 1), last + 1):
+            out += await self._call("GET", path, params={**params, "page": page})
+        return out
+
     async def call(self, method: str, path: str, **kwargs: Any) -> Any:
         """One REST call (for ``claiming.py``); raises :class:`GitHubError`."""
         return await self._call(method, path, **kwargs)

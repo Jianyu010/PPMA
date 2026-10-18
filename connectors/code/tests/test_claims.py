@@ -12,6 +12,7 @@ from ppma_bridge.sdk import AppRuntime, ManualClock
 from ppma_bridge.sdk.dialogs import NullAsker
 
 from ppma_code.app import CodeApp
+from ppma_code.github import GitHubError
 from ppma_code.holders import CLAIMED
 from ppma_code.main import check
 from ppma_code.manifest import APP, MANIFEST, manifest
@@ -147,7 +148,7 @@ async def test_an_earlier_assignment_or_label_wins_the_race(github: Any) -> None
 
     github.race = labelled
     status, reason = await tools.run("claim_issue", {"repo": "o/r", "number": 9}, "cmd2")
-    assert (status, reason) == ("rejected", f"someone ({CLAIMED}) claimed o/r#9 first.")
+    assert (status, reason) == ("rejected", f"bob ({CLAIMED}) claimed o/r#9 first.")
     assert labels(github, 9) == [CLAIMED]  # the winner's label stays
 
 
@@ -196,6 +197,43 @@ async def test_held_closed_or_pull_requests_are_never_claimed(
     assert status == "rejected"
     assert why in reason
     assert [w for w in github.writes if w[0] in {"comment", "label", "assign"}] == []
+
+
+@pytest.mark.anyio
+async def test_a_failed_label_write_leaves_no_marker_to_beat_a_later_claim(github: Any) -> None:
+    github.hit(8, pr=False, author="alice")
+    github.fail_label = True
+    tools = Tools(github.client())
+    with pytest.raises(GitHubError):
+        await tools.run("claim_issue", ISSUE, "cmd1")
+    assert markers(github) == []  # the marker comment is deleted again
+    github.fail_label = False
+    assert (await tools.run("claim_issue", ISSUE, "cmd2"))[0] == "executed"
+
+
+@pytest.mark.anyio
+async def test_the_race_is_read_from_the_newest_pages_of_a_busy_issue(github: Any) -> None:
+    github.hit(8, pr=False, author="alice")
+    for n in range(650):  # older than PPMA's claim, past five pages
+        github.event(8, "labeled", "2026-10-01T00:00:00Z", label=f"x{n}")
+        github.comment(8, f"chat {n}", at="2026-10-01T00:00:00Z")
+    status, _ = await Tools(github.client()).run("claim_issue", ISSUE, "cmd1")
+    assert status == "executed"
+
+
+@pytest.mark.anyio
+async def test_a_rivals_label_in_the_same_second_loses_ppma_the_tie(github: Any) -> None:
+    github.hit(8, pr=False, author="alice")
+
+    def labelled(_: str) -> None:  # the rival's label lands first; PPMA's own is a no-op
+        hit = next(h for h in github.hits if h["number"] == 8)
+        hit["labels"].append({"name": CLAIMED})
+        github.event(8, "labeled", github.now, actor="lin", label=CLAIMED)
+
+    github.race = labelled
+    status, reason = await Tools(github.client()).run("claim_issue", ISSUE, "cmd1")
+    assert status == "rejected"
+    assert reason == f"lin ({CLAIMED}) claimed o/r#8 first."
 
 
 @pytest.mark.anyio

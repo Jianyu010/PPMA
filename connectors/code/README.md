@@ -94,10 +94,10 @@ Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma
   |---|---|
   | assigned to the user | `user`, `hard` |
   | assigned to someone else | `other`, `hard`, `who` |
-  | a pull request with no assignee | its author: `user`, or `other` with `who` |
+  | PPMA's own account assigned (an issue or a pull request) | `ppma`, `hard`; `causation_id` = the claim command when its claim assigned it |
+  | a pull request with no assignee | its author: `user`, `ppma`, or `other` with `who` |
   | an open pull request that closes the issue (read every poll) | its author, as above |
-  | PPMA's own claim | `user` (the user's token) or `ppma` (its own account), `hard`, `causation_id` = the claim command |
-  | PPMA's account assigned, no claim of its own on record | `ppma`, `hard` |
+  | PPMA's own claim with the user's token | `user`, `hard`, `causation_id` = the claim command |
   | `status/claimed` | `user`, `hard` |
   | a local branch or worktree named for the issue (`fix/734-x`, `734-x`, `issue-734`) moved in the reflog, or a comment of the user, in the last 24 h | `user`, `soft`, `until` 24 h after it |
   | none of these | `none` |
@@ -111,9 +111,10 @@ Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma
     a closed issue, a pull request, one assigned to anyone or already labelled `status/claimed`.
     With the user's token it comments "PPMA is working on this issue." with a hidden marker
     (`<!-- ppma-claim command=<id> -->`) and adds `status/claimed`; with PPMA's own account it
-    assigns that account. Then it reads the issue again (assignees, events, comments): the
-    earliest claim wins (another marker comment, an assignment, or a `status/claimed` label added
-    before PPMA's; a tie goes against PPMA). A lost claim is undone (its comment deleted, its
+    assigns that account; a failed write undoes what it wrote first. Then it reads the issue
+    again (assignees, and the newest five pages of events and comments): the earliest claim wins
+    (another marker comment, an assignment, or a `status/claimed` label someone else added, or
+    added before PPMA's comment; a tie goes against PPMA). A lost claim is undone (its comment deleted, its
     assignment removed; a winner's label stays) and the command fails, naming who was first
     (`failed` until the App SDK reports refusals, #551). Claiming an issue PPMA holds is a no-op.
   - `release_claim` (`holding: release`, threshold 0.5) removes only PPMA's claim: its marker

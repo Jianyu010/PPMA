@@ -8,6 +8,7 @@ PPMA's claim, if it lost, is undone (its comment deleted, its assignment removed
 is refused, naming who was first. ``release_claim`` removes only PPMA's own claim.
 """
 
+import logging
 import re
 from collections.abc import Awaitable
 from typing import Any
@@ -19,7 +20,10 @@ from ppma_code.holders import CLAIMED, Claim
 MARKER = "<!-- ppma-claim command={command} -->"
 _MARKER = re.compile(r"<!--\s*ppma-claim command=(\S+)\s*-->")
 MAX_PAGES = 5
-"""Pages (100 each) of comments and of issue events read to settle a race."""
+"""The newest pages (100 each) of comments and of issue events read to settle a race; both
+list oldest first, and PPMA's own claim is among the newest."""
+
+logger = logging.getLogger(__name__)
 
 
 class Refused(Exception):
@@ -56,20 +60,42 @@ class Claimer:
             raise Refused(f"{repo}#{number} is claimed already ({CLAIMED}).")
         base = f"/repos/{repo}/issues/{number}"
         if self.acting is not None:
-            await self.acting.call(
-                "POST", f"{base}/assignees", json={"assignees": [self.acting_login]}
-            )
             mine = Claim(command, "assign")
+            await self._written(
+                repo,
+                number,
+                mine,
+                self.acting.call(
+                    "POST", f"{base}/assignees", json={"assignees": [self.acting_login]}
+                ),
+            )
         else:
             body = f"PPMA is working on this issue.\n\n{MARKER.format(command=command)}"
             comment = await self.github.call("POST", f"{base}/comments", json={"body": body})
             mine = Claim(command, "label", int(comment["id"]))
-            await self.github.call("POST", f"{base}/labels", json={"labels": [CLAIMED]})
+            await self._written(
+                repo,
+                number,
+                mine,
+                self.github.call("POST", f"{base}/labels", json={"labels": [CLAIMED]}),
+            )
         lost = await self._lost(repo, number, mine)
         if lost is not None:
             await self._undo(repo, number, mine)
             raise Refused(lost)
         return mine
+
+    async def _written(self, repo: str, number: int, mine: Claim, write: Awaitable[Any]) -> None:
+        """Run the claim's (last) write; when it fails, undo what was written before raising,
+        so no marker of a claim nobody holds is left to beat every later claim."""
+        try:
+            await write
+        except GitHubError:
+            try:
+                await self._undo(repo, number, mine)
+            except GitHubError as exc:  # the first failure is the one to report
+                logger.warning("Could not undo a failed claim on %s#%s (%s).", repo, number, exc)
+            raise
 
     async def release(self, repo: str, number: int, held: Claim | None) -> None:
         """Remove PPMA's own claim (what is already gone is fine); raise :class:`Refused` when
@@ -106,8 +132,8 @@ class Claimer:
         """
         hit = await self.github.issue(repo, number)
         assignees = {str(a["login"]) for a in hit.get("assignees") or ()}
-        events = await self._pages(f"/repos/{repo}/issues/{number}/events")
-        comments = await self._pages(f"/repos/{repo}/issues/{number}/comments")
+        events = await self.github.newest(f"/repos/{repo}/issues/{number}/events", MAX_PAGES)
+        comments = await self.github.newest(f"/repos/{repo}/issues/{number}/comments", MAX_PAGES)
         claims: list[tuple[str, str]] = []  # (when, who), PPMA's own excluded
         ours = ""
         for comment in comments:
@@ -121,7 +147,7 @@ class Claimer:
                 author = (comment.get("user") or {}).get("login", "someone")
                 claims.append((when, f"another PPMA ({author})"))
         assigned: dict[str, str] = {}
-        labelled = ""
+        labelled: list[tuple[str, str]] = []  # (when, by whom) of each status/claimed label
         for event in events:
             when = str(event.get("created_at", ""))
             if event.get("event") == "assigned":
@@ -130,7 +156,7 @@ class Claimer:
                 event.get("event") == "labeled"
                 and (event.get("label") or {}).get("name") == CLAIMED
             ):
-                labelled = when
+                labelled.append((when, str((event.get("actor") or {}).get("login", ""))))
         for who in assignees:
             if mine.via == "assign" and who == self.acting_login:
                 ours = assigned.get(who, "")
@@ -140,8 +166,12 @@ class Claimer:
             return f"GitHub did not assign PPMA's account to {repo}#{number} (no access?)."
         if not ours:
             return f"PPMA's claim on {repo}#{number} is not on the issue."
-        if CLAIMED in labels(hit) and labelled and (mine.via == "assign" or labelled < ours):
-            claims.append((labelled, f"someone ({CLAIMED})"))
+        login = await self.github.me()
+        for when, actor in labelled if CLAIMED in labels(hit) else ():
+            # PPMA's own label (the user's token, right after its comment) is no rival; any
+            # other actor's label, or one before PPMA's comment, is, and a tie loses
+            if mine.via == "assign" or actor != login or when < ours:
+                claims.append((when, f"{actor or 'someone'} ({CLAIMED})"))
         earlier = sorted(c for c in claims if c[0] <= ours)
         return f"{earlier[0][1]} claimed {repo}#{number} first." if earlier else None
 
@@ -157,15 +187,6 @@ class Claimer:
             await _gone_ok(
                 self.github.call("DELETE", f"/repos/{repo}/issues/comments/{mine.comment}")
             )
-
-    async def _pages(self, path: str) -> list[dict[str, Any]]:
-        out: list[dict[str, Any]] = []
-        for page in range(1, MAX_PAGES + 1):
-            batch = await self.github.call("GET", path, params={"per_page": 100, "page": page})
-            out += batch
-            if len(batch) < 100:
-                break
-        return out
 
 
 async def _gone_ok(call: Awaitable[Any]) -> None:

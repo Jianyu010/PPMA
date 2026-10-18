@@ -61,6 +61,13 @@ def test_a_pull_request_is_its_authors() -> None:
 def test_an_open_pull_request_that_closes_the_issue_holds_it() -> None:
     assert who(held(issue(closing=((9, "bob"),)))[0]) == ("other", "hard", "bob")
     assert who(held(issue(closing=((9, ME),)))[0]) == ("user", "hard", None)
+    ours = held(issue(closing=((9, BOT),)), acting=BOT)[0]
+    assert who(ours) == ("ppma", "hard", None)
+
+
+def test_ppmas_account_assigned_to_a_pull_request_is_ppmas() -> None:
+    payload, cause = held(issue(kind="pr", author="bob", assignees=(BOT,)), acting=BOT)
+    assert (who(payload), cause) == (("ppma", "hard", None), None)
 
 
 def test_ppmas_claim_carries_its_command() -> None:

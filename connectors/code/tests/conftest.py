@@ -83,6 +83,7 @@ class FakeGitHub:
         """Issue → its events (``assigned``, ``labeled``), as GitHub lists them."""
         self.now = "2026-10-19T09:00:05Z"
         """GitHub's time for a write."""
+        self.fail_label = False
         self.race: Any = None
         """Called with the write after each claim write: a competitor acting meanwhile."""
 
@@ -149,9 +150,9 @@ class FakeGitHub:
         self.next_id += 1
         self.comments.setdefault((where, number), []).append(raw)
 
-    def event(self, number: int, kind: str, at: str, **fields: Any) -> None:
-        """An issue event: ``assigned`` (``assignee``) or ``labeled`` (``label``)."""
-        raw: dict[str, Any] = {"event": kind, "created_at": at}
+    def event(self, number: int, kind: str, at: str, *, actor: str = "bob", **fields: Any) -> None:
+        """An issue event: ``assigned`` (``assignee``) or ``labeled`` (``label``), by ``actor``."""
+        raw: dict[str, Any] = {"event": kind, "created_at": at, "actor": {"login": actor}}
         if "assignee" in fields:
             raw["assignee"] = {"login": fields["assignee"]}
         if "label" in fields:
@@ -185,10 +186,12 @@ class FakeGitHub:
             return httpx.Response(201, json=created)
         hit = self._issue(number)
         if parts[5] == "labels" and method == "POST":
+            if self.fail_label:
+                return httpx.Response(502)
             for name in body["labels"]:
                 if name not in [x["name"] for x in hit["labels"]]:
                     hit["labels"].append({"name": name})
-                    self.event(number, "labeled", self.now, label=name)
+                    self.event(number, "labeled", self.now, actor=who, label=name)
             self.writes.append(("label", str(number), body["labels"]))
             self._raced("label")
             return httpx.Response(200, json=hit["labels"])
@@ -204,7 +207,7 @@ class FakeGitHub:
                 for name in names:
                     if name not in have:
                         hit["assignees"].append({"login": name})
-                        self.event(number, "assigned", self.now, assignee=name)
+                        self.event(number, "assigned", self.now, actor=who, assignee=name)
                 self.writes.append(("assign", str(number), names))
                 self._raced("assign")
             else:
@@ -212,9 +215,7 @@ class FakeGitHub:
                 self.writes.append(("unassign", str(number), names))
             return httpx.Response(201, json=hit)
         if parts[5] == "events" and method == "GET":
-            page = int(request.url.params.get("page", "1"))
-            listed = self.events.get(number, [])[(page - 1) * 100 : page * 100]
-            return httpx.Response(200, json=listed)
+            return _paged(request, self.events.get(number, []))
         return None
 
     def _raced(self, write: str) -> None:
@@ -247,6 +248,8 @@ class FakeGitHub:
             since = request.url.params.get("since", "")
             listed = self.comments.get((parts[3], int(parts[4])), [])
             found = [c for c in listed if c["updated_at"] > since]
+            if "page" in request.url.params and not since:
+                return _paged(request, found)
             return httpx.Response(200, json=found)
         if method == "GET" and len(parts) == 5 and parts[3] == "issues":
             self.fetched.append(int(parts[4]))
@@ -308,6 +311,16 @@ class FakeGitHub:
     def client(self, token: str = "token") -> GitHub:
         """The user's client; ``token="acting"`` is PPMA's own account (``BOT``)."""
         return GitHub(token, transport=httpx.MockTransport(self.handler))
+
+
+def _paged(request: httpx.Request, listed: list[dict[str, Any]]) -> httpx.Response:
+    """One page of 100, with GitHub's ``Link: rel="last"`` when there is more than one."""
+    page = int(request.url.params.get("page", "1"))
+    pages = max(1, -(-len(listed) // 100))
+    headers = {}
+    if pages > 1:
+        headers["Link"] = f'<{request.url.copy_merge_params({"page": pages})}>; rel="last"'
+    return httpx.Response(200, json=listed[(page - 1) * 100 : page * 100], headers=headers)
 
 
 @pytest.fixture
