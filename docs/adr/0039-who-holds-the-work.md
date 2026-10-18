@@ -60,6 +60,7 @@ Alternatives considered:
    | `offered` | the user handed this work to PPMA in the app (`true`/`false`), default `false` |
    | `closed` | the work is finished or abandoned, default `false` |
    | `until` | for `soft`: when the signal lapses, optional |
+   | `since` | when the current hold began (the assignment, the claim), optional; a refresh of an unchanged hold repeats it |
 
    The app maps its domain onto these values; the Core never learns the domain. The authenticated
    source app is authoritative only for its own `work` URIs.
@@ -103,10 +104,16 @@ Alternatives considered:
    `user.request` naming it, or a yes to rule 15's ask. It applies under either policy and is
    recorded as the holder record's `handover` (point 2). Each `app.holder` states the work's whole
    current state, so a hand-over from `offered` lasts only while the app keeps reporting
-   `offered: true`. One from the user's words or answer is not cleared by a routine holder
-   refresh; it ends when the user takes it back in words, or when the app reports a new `hard`
-   hold by the user or someone else that PPMA's claim did not cause (the user took it back in
-   the app). Every hand-over ends when the commitment is closed or PPMA releases the work.
+   `offered: true`. One from a `user.request` or an answer is not cleared by a routine holder
+   refresh. It ends on a typed fact only:
+   - the app reports a `hard` hold whose `since` is after the hand-over and that PPMA's claim did
+     not cause (the user, or someone else, took the work in the app); a refresh of the hold the
+     hand-over was given over repeats its old `since` and changes nothing;
+   - the commitment is closed, or PPMA releases the work (point 6).
+
+   The user's words reach the Commander, which may decide to release (an ordinary `release`
+   command, so a typed fact again). A model can thus only narrow PPMA's permission, never widen
+   it or end it by a guess at the holder record.
 
    The claim is the careful gate, and it is an ordinary command: its calibrated confidence
    against the app's threshold for the claim tool decides whether it runs or the user is asked.
