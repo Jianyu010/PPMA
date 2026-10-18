@@ -205,6 +205,21 @@ def test_add_usage_sums() -> None:
     assert (total.input_tokens, total.output_tokens, total.cost_usd) == (11, 22, 0.75)
 
 
+def test_add_usage_preserves_observed_zero_only_when_all_attempts_known() -> None:
+    reported_zero = Usage(cost_usd=0.0, cost_known=True)
+    reported_charge = Usage(cost_usd=0.02, cost_known=True)
+    missing = Usage(cost_usd=0.0)
+
+    fully_reported = add_usage(reported_zero, reported_charge)
+    assert fully_reported.cost_usd == 0.02
+    assert fully_reported.cost_known
+
+    partly_unreported = add_usage(reported_charge, missing)
+    assert partly_unreported.cost_usd == 0.02
+    assert not partly_unreported.cost_known
+    assert not add_usage(missing, reported_zero).cost_known
+
+
 def test_answer_with_reask_first_answer_good() -> None:
     calls: list[ReAsk | None] = []
 
