@@ -13,7 +13,8 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
   const reasons = new Map(); // id -> Promise<Explanation>, so redraws don't refetch
   const drafts = new Map(); // id -> free-text answer being typed, so redraws don't lose it
   const submitting = new Map(); // id -> { answer, state }, held until the outcome reaches the feed
-  const confirmed = new Map(); // id -> terminal answer; older snapshots cannot reopen it
+  const confirmed = new Map(); // bounded terminal states; older snapshots cannot reopen them
+  const reinserted = new Set(); // cards absent on wire, briefly retained during submission
   const answerTimers = new Map(); // id -> bounded wait for the asynchronous command outcome
   const errors = new Map(); // id -> why the last answer/dismiss failed
   let shown = null; // the item list last drawn, as JSON
@@ -285,25 +286,33 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
     answerTimers.delete(id);
   };
 
-  // The entire HTTP request AND the subsequent outcome must be bounded: a hung POST must not
-  // leave a question unanswerable. A late HTTP reply cannot rewrite a newer attempt's state.
-  const beginPending = (id, state, answer = null) => {
-    if (submitting.has(id) || confirmed.has(id)) return null;
-    errors.delete(id);
-    const pending = { answer, state };
-    submitting.set(id, pending);
+  // Bound the HTTP send and the later outcome confirmation separately. A timed-out HTTP request
+  // may still finish at the server: never retry automatically, and ignore late responses.
+  const armPendingTimeout = (id, pending, milliseconds) => {
+    if (answerTimers.has(id)) window.clearTimeout(answerTimers.get(id));
     const timer = window.setTimeout(() => {
       if (submitting.get(id) !== pending) return;
       clearSubmitting(id);
-      if (answer) drafts.set(id, answer.answer);
-      errors.set(id, state === "dismissing"
+      // The backend stopped listing this item: do not turn a temporary retained card into
+      // fresh answer/dismiss controls when the optimistic wait expires.
+      if (reinserted.delete(id)) items = items.filter((item) => item.id !== id);
+      if (pending.answer) drafts.set(id, pending.answer.answer);
+      errors.set(id, pending.state === "dismissing" || pending.state === "dismissed"
         ? "Could not confirm dismissal. Check before trying again."
         : pending.state === "accepted"
           ? "PPMA accepted your reply but has not confirmed it. Check before sending again."
           : "Reply status unknown. Check before sending again.");
       draw();
-    }, 30000);
+    }, milliseconds);
     answerTimers.set(id, timer);
+  };
+
+  const beginPending = (id, state, answer = null) => {
+    if (submitting.has(id) || confirmed.has(id)) return null;
+    errors.delete(id);
+    const pending = { answer, state };
+    submitting.set(id, pending);
+    armPendingTimeout(id, pending, 30000);
     draw();
     return pending;
   };
@@ -316,6 +325,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
       if (submitting.get(id) !== pending) return; // timed out or a terminal frame arrived
       drafts.delete(id);
       pending.state = "accepted";
+      armPendingTimeout(id, pending, 90000);
     } catch (error) {
       if (submitting.get(id) !== pending) return;
       clearSubmitting(id);
@@ -332,6 +342,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
       await feed.dismiss(id);
       if (submitting.get(id) !== pending) return;
       pending.state = "dismissed";
+      armPendingTimeout(id, pending, 90000);
     } catch (error) {
       if (submitting.get(id) !== pending) return;
       clearSubmitting(id);
@@ -374,17 +385,25 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
     // A temporarily missing item is not evidence that the submission failed.
     for (const item of next) {
       if (item.kind !== "question" || item.status === "pending") continue;
+      confirmed.delete(item.id); // refresh order for bounded retention
       confirmed.set(item.id, item);
+      // Feed retains ~200 cards. Bounded history protects recent stale frames without a leak.
+      if (confirmed.size > 250) confirmed.delete(confirmed.keys().next().value);
+      reinserted.delete(item.id);
       errors.delete(item.id);
       drafts.delete(item.id);
       clearSubmitting(item.id);
     }
     const displayed = next.map((item) =>
       item.status === "pending" && confirmed.has(item.id) ? confirmed.get(item.id) : item);
+    for (const item of next) reinserted.delete(item.id);
     for (const id of submitting.keys()) {
       if (!displayed.some((item) => item.id === id)) {
         const previous = items.find((item) => item.id === id);
-        if (previous) displayed.push(previous);
+        if (previous) {
+          displayed.push(previous);
+          reinserted.add(id);
+        }
       }
     }
     items = displayed;
