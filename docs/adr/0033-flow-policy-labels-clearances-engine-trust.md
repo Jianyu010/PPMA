@@ -2,7 +2,7 @@
 
 - Status: Accepted (owner, 2026-10-17)
 - Amended: 2026-10-17 (Amendment 1, accepted by the owner, #428: `ui.*` back to the event's app);
-  2026-10-18 (Amendment 2, proposed, #609: `ui.*` to the PPMA app's own inbox)
+  2026-10-18 (Amendment 2, accepted by the owner, #609: `ui.*` to the PPMA app's own inbox)
 - Date: 2026-10-17
 - Issues: #178 (green light for real personal data), #137 phase 3 (flow policy), #159 (engine
   trust levels), #164 (missions outside PPMA's process)
@@ -159,7 +159,7 @@ the Core's canned notice. Rejected: exempting every `ui.*` (any linked app could
 channel for sensitive details), no change (the user never hears the model on a default space),
 and an owner-chosen UI app (a new owner setting; can come later if real use asks for it).
 
-## Amendment 2 (Proposed 2026-10-18, #609)
+## Amendment 2 (Accepted 2026-10-18, owner, #609)
 
 **Context.** With #599 the PPMA app is an app itself: `inbox`, served by the PPMA process and
 read only by the owner, through loopback, owner-only routes (ADR-0030). A live check (Claude
