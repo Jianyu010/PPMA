@@ -1,12 +1,12 @@
 """Issue #289: offline coverage for engine settings, hot swapping and the local API."""
 
 import asyncio
+import io
 import json
 import shutil
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import BinaryIO, cast
 
 import pytest
 from fastapi import FastAPI
@@ -1047,18 +1047,23 @@ def test_cli_model_discovery_only_parses_bounded_opencode_model_ids(
 
     commands: list[tuple[str, ...]] = []
 
-    def run(argv: tuple[str, ...], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
-        commands.append(tuple(argv))
-        assert kwargs["timeout"] == engine_runtime.HEALTH_CLI_TIMEOUT
-        assert kwargs["stdin"] == subprocess.DEVNULL
-        assert kwargs["stderr"] == subprocess.DEVNULL
-        assert cast(BinaryIO, kwargs["stdout"]).write(output) == len(output)
-        return subprocess.CompletedProcess(argv, 0)
+    class StubProcess:
+        def __init__(self, argv: tuple[str, ...], **kwargs: object) -> None:
+            commands.append(tuple(argv))
+            assert kwargs["stdin"] == subprocess.DEVNULL
+            assert kwargs["stdout"] == subprocess.PIPE
+            assert kwargs["stderr"] == subprocess.DEVNULL
+            self.stdout = io.BytesIO(output)
+            self.returncode = 0
+
+        def wait(self, timeout: float) -> int:
+            assert timeout == engine_runtime.HEALTH_CLI_TIMEOUT
+            return self.returncode
 
     monkeypatch.setattr(shutil, "which", lambda _: "/usr/bin/opencode")
     monkeypatch.setattr(engine_runtime, "sandboxed", lambda cmd, hidden, **kw: tuple(cmd))
     monkeypatch.setattr(engine_runtime, "windows_cli_argv", lambda argv: tuple(argv))
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "Popen", StubProcess)
     models, detail = engine_runtime._cli_models("opencode", tmp_path)
     assert models == expected
     assert len(commands) == 1
@@ -1099,10 +1104,21 @@ def test_cli_model_discovery_fails_closed_without_sandbox_or_on_timeout(
 
     monkeypatch.setattr(engine_runtime, "sandboxed", lambda cmd, hidden, **kw: tuple(cmd))
 
-    def timeout(*args: object, **kwargs: object) -> object:
-        raise subprocess.TimeoutExpired(cmd="opencode", timeout=5)
+    class HungProcess:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            self.stdout = io.BytesIO(b"")
+            self.returncode: int | None = None
+            self.stopped = False
 
-    monkeypatch.setattr(subprocess, "run", timeout)
+        def wait(self, timeout: float | None = None) -> int:
+            if not self.stopped:
+                raise subprocess.TimeoutExpired(cmd="opencode", timeout=5)
+            return -15
+
+        def terminate(self) -> None:
+            self.stopped = True
+
+    monkeypatch.setattr(subprocess, "Popen", HungProcess)
     models, detail = engine_runtime._cli_models("opencode", tmp_path)
     assert models == []
     assert "timed out" in detail
