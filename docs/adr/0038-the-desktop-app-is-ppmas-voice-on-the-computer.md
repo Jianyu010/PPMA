@@ -48,8 +48,8 @@ OS surface, or to keep it as a standalone app.
    announces new inbox items as PPMA notifications that open the item. A notification never
    answers a question itself. Until #607/#612 merge, notify stays and uses the shared asker.
    **Done (#629, 2026-10-18):** `desktop/inbox.js` reads `/_local/feed` as the owner every 5 s
-   and announces each new open question or delivered notice once (the newest item seen is kept
-   per space in `~/.local/share/ppma-desktop/inbox-seen.json`, so a restart repeats nothing); a
+   and announces each new open question or delivered notice once (the ids of the items listed are
+   kept per space in `~/.local/share/ppma-desktop/inbox-seen.json`, so a restart repeats nothing); a
    click opens PPMA at that item. `connectors/notify` is removed in #650.
 5. **App-side confirmations stay the app's.** When an app's execution policy says "ask", the app
    asks (ARCHITECTURE.md, the execution policy is app-side). A connector without a window of its

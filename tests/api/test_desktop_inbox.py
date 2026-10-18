@@ -79,7 +79,7 @@ def test_what_is_there_at_the_first_look_is_not_news(tmp_path: Path) -> None:
     assert [n["title"] for n in shown[2:]] == ["Notice 3"]
     assert shown[2]["itemId"] == _item(3)["id"]
     saved = json.loads(seen.read_text())
-    assert saved == {"spaces": {"me": {"created_at": _item(3)["created_at"], "id": _item(3)["id"]}}}
+    assert saved == {"spaces": {"me": {"ids": [_item(n)["id"] for n in (1, 2, 3)]}}}
     assert stat.S_IMODE(seen.stat().st_mode) == 0o600
     assert stat.S_IMODE(seen.parent.stat().st_mode) == 0o700
 
@@ -99,6 +99,22 @@ def test_a_first_look_at_an_empty_feed_still_counts(tmp_path: Path) -> None:
     _watch(seen, [[]])
     shown = _watch(seen, [[_item(2)]])
     assert [n if isinstance(n, str) else n["title"] for n in shown] == ["tick 0", "Notice 2"]
+
+
+def test_a_notice_listed_after_a_newer_item_is_still_news(tmp_path: Path) -> None:
+    # OpenCode F4: a notice joins the feed once its app reports it delivered, which can be after
+    # a newer item (a question is listed at once).
+    seen = tmp_path / "inbox-seen.json"
+    late = _item(2, title="Late notice")
+    question = _item(3, kind="question", status="pending", title="Question")
+    shown = _watch(seen, [[_item(1)], [_item(1), question], [_item(1), late, question]])
+    assert [n if isinstance(n, str) else n["title"] for n in shown] == [
+        "tick 0",
+        "tick 1",
+        "Question",
+        "tick 2",
+        "Late notice",
+    ]
 
 
 def test_a_restart_announces_nothing_twice(tmp_path: Path) -> None:
