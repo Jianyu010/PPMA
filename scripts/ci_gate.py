@@ -400,7 +400,9 @@ def _open_findings(body: str) -> set[str] | None:
             fid = finding.get("id")
             if not isinstance(fid, str) or not re.fullmatch(r"F[1-9][0-9]*", fid):
                 return None
-            if finding.get("status") == "open":
+            if finding.get("status") not in {"open", "fixed", "answered", "dismissed", "gone"}:
+                return None
+            if finding["status"] == "open":
                 ids.add(fid)
         return ids
     except (ValueError, KeyError, TypeError, zlib.error, binascii.Error):
@@ -408,7 +410,8 @@ def _open_findings(body: str) -> set[str] | None:
 
 
 def review_finding_problems(
-    gh: GitHub, pull: dict[str, Any], reviews: list[dict[str, Any]]
+    gh: GitHub, pull: dict[str, Any], reviews: list[dict[str, Any]],
+    threads: list[dict[str, Any]],
 ) -> list[str]:
     """Require an explicit answer or resolved thread for every open OpenCode finding.
 
@@ -435,7 +438,7 @@ def review_finding_problems(
     author = str((pull.get("user") or {}).get("login") or "").lower()
     actors = {author, gh.repo.split("/")[0].lower()} - {""}
     answered: set[str] = set()
-    for thread in gh.threads(number):
+    for thread in threads:
         if str(thread.get("author") or "").lower() not in {
             REVIEW_AUTHOR.lower(), "github-actions"
         }:
@@ -458,7 +461,7 @@ def review_finding_problems(
                 continue
             if str(comment.get("created_at") or "") < since:
                 continue
-            answered.update(FINDING_REPLY.findall(str(comment.get("body") or "")))
+            answered.update(fid.upper() for fid in FINDING_REPLY.findall(str(comment.get("body") or "")))
     missing = sorted(outstanding - answered, key=lambda fid: int(fid[1:]))
     return (
         [f"{len(missing)} unanswered OpenCode finding(s): {', '.join(missing[:8])}; "
@@ -522,9 +525,10 @@ def auto_problems(gh: GitHub, pull: dict[str, Any], required: list[str]) -> list
     reviews = gh.reviews(number)
     review_issues = review_problems(sha, reviews, gh.review_runs(sha), since)
     problems += review_issues
+    threads = gh.threads(number)
     if not review_issues:
-        problems += review_finding_problems(gh, pull, reviews)
-    problems += codex_problems(gh.threads(number))
+        problems += review_finding_problems(gh, pull, reviews, threads)
+    problems += codex_problems(threads)
     return problems
 
 
