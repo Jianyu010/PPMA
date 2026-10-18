@@ -633,6 +633,8 @@ def test_cli_model_choice_round_trips_from_editor_to_engine_settings() -> None:
         replaceChildren() { this.children = []; }
         closest() { return null; }
         querySelector(query) {
+          if (query === '[data-engine-refresh]')
+            return this.flatten().find(n => n.attrs["data-engine-refresh"] === "") ?? null;
           const key = query.match(/data-engine-(test|status|detail|message)/)?.[0];
           const slot = query.match(/main|system1/)?.[0];
           return this.flatten().find(n => n.attrs[key] === slot) ?? null;
@@ -812,6 +814,8 @@ def test_model_draft_survives_actual_settings_refresh() -> None:
         replaceChildren() { this.children = []; }
         closest() { return null; }
         querySelector(query) {
+          if (query === '[data-engine-refresh]')
+            return this.flatten().find(n => n.attrs["data-engine-refresh"] === "") ?? null;
           const key = query.match(/data-engine-(test|status|detail|message)/)?.[0];
           const slot = query.match(/main|system1/)?.[0];
           return this.flatten().find(n => n.attrs[key] === slot) ?? null;
@@ -982,3 +986,94 @@ def test_usage_warning_handles_inflight_threshold_changes_and_timeout() -> None:
         "timedOut": True,
         "total": 4,
     }
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_untouched_model_refreshes_without_overlapping_backend_reads() -> None:
+    """#687 review: reflect external changes, never dispatch parallel settings reloads."""
+    model = (ASSETS / "js" / "model.js").as_uri()
+    client = (ASSETS / "js" / "client.js").as_uri()
+    script = """
+      class TestNode {
+        constructor(tag, text = null) {
+          this.tag = tag; this.text = text; this.children = [];
+          this.events = {}; this.attrs = {}; this.isConnected = true;
+        }
+        setAttribute(k, v) { this.attrs[k] = v; }
+        addEventListener(k, fn) { this.events[k] = fn; }
+        append(child) { this.children.push(child); }
+        replaceChildren() { this.children = []; }
+        closest() { return null; }
+        querySelector(q) {
+          if (q === '[data-engine-refresh]')
+            return this.flatten().find(n => n.attrs["data-engine-refresh"] === "") ?? null;
+          const key = q.match(/data-engine-(test|status|detail|message)/)?.[0];
+          const slot = q.match(/main|system1/)?.[0];
+          return key ? this.flatten().find(n => n.attrs[key] === slot) ?? null : null;
+        }
+        flatten() { return [this, ...this.children.flatMap(n =>
+          typeof n.flatten === "function" ? n.flatten() : [])]; }
+        set textContent(v) { this.text = v; this.children = []; }
+        get textContent() { return this.text ?? this.children.map(c => c.textContent).join(""); }
+      }
+      globalThis.Node = TestNode;
+      globalThis.document = {createElement: tag => new TestNode(tag),
+        createTextNode: text => new TestNode("text", text)};
+      globalThis.window = {location:{search:""},
+        setInterval: () => 1, clearInterval: () => {}};
+      let serverModel = "server-old", gets = 0;
+      const pending = [];
+      globalThis.fetch = (url, options) => {
+        if (url !== "/_local/engines" || options.method !== "GET")
+          throw new Error("unexpected request " + url);
+        gets++;
+        const snapshot = serverModel;
+        return new Promise(resolve => pending.push(() => resolve(new Response(
+          JSON.stringify([
+            {slot:"main",kind:"claude-code",model:snapshot,status:"works"},
+            {slot:"system1",kind:null,status:"not_configured"},
+          ]), {status:200}))));
+      };
+      const {setSetupToken} = await import(__CLIENT__);
+      setSetupToken("owner");
+      const {renderModel} = await import(__MODEL__);
+      const root = new TestNode("root");
+      const settle = () => new Promise(r => setImmediate(r));
+      renderModel(root);
+      pending.shift()();
+      await settle();
+      const find = (tag, filter) => root.flatten().find(n => n.tag === tag && filter(n));
+      const before = find("input", n => n.attrs.name === "model").attrs.value;
+      serverModel = "server-new";
+      const reload = find("button", n => n.attrs["data-engine-refresh"] === "");
+      reload.events.click();
+      const disabledDuring = reload.disabled === true;
+      reload.events.click(); // simulated rapid repeat, handler must refuse
+      const coalesced = gets === 2 && pending.length === 1;
+      pending.shift()();
+      await settle();
+      const after = find("input", n => n.attrs.name === "model").attrs.value;
+      const status = find("span", n => n.attrs["data-engine-status"] === "main");
+      console.log(JSON.stringify({before,after,coalesced,disabledDuring,
+        reenabled:find("button", n => n.attrs["data-engine-refresh"] === "").disabled === false,
+        clean:status.textContent !== "Not saved",gets}));
+    """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "before": "server-old",
+        "after": "server-new",
+        "coalesced": True,
+        "disabledDuring": True,
+        "reenabled": True,
+        "clean": True,
+        "gets": 2,
+    }
+
+
