@@ -51,6 +51,7 @@ const STATUS_TEXT = {
 export function renderModel(root) {
   const state = { loaded: false, main: null, system1: null, s1Enabled: false, busy: null, message: null };
   let loading = false;
+  let modelLookup = { kind: null, models: [], detail: null, loading: false };
 
   const load = async () => {
     if (loading) return false;
@@ -183,6 +184,62 @@ export function renderModel(root) {
         "Failed calls may be missing; totals reset on PPMA restart."),
     );
 
+  const discoverCliModels = async (kind) => {
+    if (!["claude-code", "codex", "opencode"].includes(kind) || modelLookup.loading) return;
+    modelLookup = { kind, models: [], detail: null, loading: true };
+    draw();
+    try {
+      const result = await engines.models(kind);
+      if (form.main.kind !== kind) return; // An old request cannot change a new provider's form.
+      modelLookup = {
+        kind, models: Array.isArray(result.models) ? result.models : [],
+        detail: typeof result.detail === "string" ? result.detail : null, loading: false,
+      };
+    } catch {
+      if (form.main.kind !== kind) return;
+      modelLookup = {
+        kind, models: [], detail: "Model listing unavailable; enter a model ID manually.",
+        loading: false,
+      };
+    } finally {
+      if (form.main.kind === kind) {
+        modelLookup.loading = false;
+        draw();
+      }
+    }
+  };
+
+  const cliModelDiscovery = (slot, kind) => {
+    if (slot !== "main") return null;
+    const current = modelLookup.kind === kind ? modelLookup : null;
+    return h("div", {},
+      h("button", {
+        type: "button", class: "btn", "data-model-discovery": "",
+        disabled: state.busy !== null || Boolean(current?.loading) || sources.engines.mode !== "live",
+        onclick: () => discoverCliModels(kind),
+      }, current?.loading ? "Finding models…" : "Find available models"),
+      current?.models.length
+        ? h("label", { class: "field" },
+          h("span", { class: "field-label" }, "Select a CLI-reported model"),
+          h("select", {
+            class: "input", "data-detected-models": "",
+            onchange: (event) => {
+              const choice = event.target.value;
+              if (!current.models.includes(choice)) return;
+              form.main.model = choice;
+              form.main.editedModel = true;
+              draw();
+            },
+          }, h("option", { value: "" }, "Choose from detected models…"),
+          current.models.map((name) => h("option", { value: name }, name))))
+        : null,
+      current?.detail ? h("p", { class: "hint", role: "status" }, current.detail) : null,
+      h("p", { class: "hint" },
+        "Listing uses the installed CLI without a model prompt. " +
+        "It does not confirm subscription access or price; manual model entry remains available."),
+    );
+  };
+
   const previewNote = () =>
     h(
       "p",
@@ -244,6 +301,7 @@ export function renderModel(root) {
       : meta.cli
         ? [
             field(slot, "model", "CLI model (optional)", "text", "Enter a model name", view.model),
+            cliModelDiscovery(slot, kind),
             h("p", { class: "hint" },
               "Choose an explicit model to control cost. Leaving this blank uses the CLI's default, which may be expensive."),
           ]
