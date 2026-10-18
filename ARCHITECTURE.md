@@ -190,8 +190,11 @@ The persistent, doorbell-triggered daemon.
   pass the app-message doorbell.
 - **Router** — sorts recorded messages into lanes by kind; no model call (whether an event matters
   is the Ingestor's gate, ADR-0026). `user.*` events are never triaged away: a user is waiting, so
-  they go to the `interactive` lane; an app event recorded during an open import session goes to
-  no lane (batch intake reads it from the ledger when the session closes).
+  they go to the `interactive` lane. The built-in inbox's human `ui.ask` answers and dismissals
+  (`command.outcome` with `path: asked` and `status: executed` or `dismissed`) also use
+  `interactive`; its automatic, expired and failed outcomes still use `background`.
+  An app event recorded during an open import session goes to no lane (batch intake reads it
+  from the ledger when the session closes).
 - **Lanes** — separate queues, each with its own concurrency and budget profile: `interactive`,
   `background`, `dispatches`. Queueing policy lives here, never in the Core (ADR-0009).
 - **Trigger failures** — a lane retries a *transient* south-port failure (`TransientInferenceError`:
