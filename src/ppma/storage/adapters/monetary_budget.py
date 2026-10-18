@@ -134,7 +134,7 @@ def _used(conn: sqlite3.Connection, where: str, params: tuple[str, ...]) -> int:
     # exceed int64 even though each recorded amount is a valid SQLite INTEGER.
     # Accumulate in Python's unbounded integers to preserve exact accounting.
     rows = conn.execute(
-        "SELECT CASE WHEN status IN ('pending', 'unknown') "
+        "SELECT CASE WHEN status IN ('pending', 'unknown') OR actual IS NULL "
         "THEN reserved ELSE actual END FROM budget_reservations WHERE " + where,
         params,
     )
