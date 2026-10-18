@@ -24,6 +24,9 @@ from ppma_contracts.standard import UiAskResult, UserRequestPayload
 
 FEED_REFRESH_SECONDS = 2.0
 
+INVISIBLE = "\u200b\u200c\u200d\u2060\ufeff"
+"""Characters ``str.strip`` keeps that still leave a request with nothing to read."""
+
 
 class _Snapshot:
     """The feed's items, read and serialised once per refresh window for every client.
@@ -156,9 +159,10 @@ def feed_router(
     async def request(body: UserRequestPayload) -> dict[str, Any]:
         if inbox is None:
             raise HTTPException(status_code=409, detail="This server has no PPMA inbox.")
-        if not body.text.strip():
+        text = body.text.strip().strip(INVISIBLE).strip()
+        if not text:
             raise HTTPException(status_code=422, detail="Say what PPMA should do.")
-        message = await inbox.request(body.model_copy(update={"text": body.text.strip()}))
+        message = await inbox.request(body.model_copy(update={"text": text}))
         return {"id": message.id, "text": message.payload["text"]}
 
     return router
