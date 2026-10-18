@@ -131,5 +131,11 @@ class GoogleAuth:
                 updated.require_scope(self.scope)
                 self.vault.put(self.account, updated.stored())
                 return updated.access_token.get_secret_value()
+            except httpx.TransportError as exc:
+                raise AuthorizationError(
+                    "PPMA could not reach Google (oauth2.googleapis.com) to refresh access. If"
+                    " your network needs a proxy, turn on the system proxy or set"
+                    " PPMA_GOOGLE_PROXY."
+                ) from exc
             except (httpx.HTTPError, ValueError, KeyError, TypeError, VaultError) as exc:
                 raise AuthorizationError("Google authorization could not be refreshed.") from exc
