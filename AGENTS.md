@@ -21,6 +21,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-19 — **No `ui.*` to an app that cannot show it (#738)**: three `ui.ask` to the `code`
+  connector (`came_in: code`) came back `rejected` and the user never saw them: `code` handles
+  only `ui.notify`. The manifest gains `ui_commands` (optional; absent means every `ui.*`), which
+  the App SDK fills from the `ui.*` handlers the app registered. TOOLS lists it, and a `ui.*` the
+  target does not list is unmet with a reason that names `inbox`; the decide framing says to send
+  it there. Contracts: additive (`contracts/CHANGELOG.md` Unreleased).
 - 2026-10-18 — **Google connectors use the system proxy (#709, part of #658)**: with
   `PPMA_GOOGLE_PROXY` unset, the bridge sends its calls to Google's official hosts (sign-in code
   exchange, token refresh, the gmail/gcal APIs) through the macOS system proxy, as #581 does for
