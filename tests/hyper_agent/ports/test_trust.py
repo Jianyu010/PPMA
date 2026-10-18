@@ -34,9 +34,9 @@ def test_request_stamp_cannot_downgrade_explicitly_sensitive_context() -> None:
     block = ContextBlock("EVENT", "{}", sensitivity=frozenset({"health"}))
     assert request_labels(_request(context=(block,), sensitivity=frozenset())) == {"health"}
     unlabeled = ContextBlock("NOW", "1")
-    assert request_labels(_request(context=(unlabeled,), sensitivity=frozenset({"general"}))) == {
-        "general"
-    }
+    assert request_labels(_request(context=(unlabeled,), sensitivity=frozenset({"general"}))) == (
+        SENSITIVE | {"general"}
+    )
     # With no outer stamp, the same constituent is unknown and fails closed.
     assert request_labels(_request(context=(unlabeled,))) == SENSITIVE
 
