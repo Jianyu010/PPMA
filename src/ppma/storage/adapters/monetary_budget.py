@@ -14,7 +14,7 @@ import os
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 from ppma.storage.adapters._sqlite_common import SqliteStoreBase, utc
 
@@ -102,7 +102,7 @@ def _name(value: str, field: str) -> str:
     return value
 
 
-def _reservation(row: tuple[object, ...]) -> MoneyReservation:
+def _reservation(row: tuple[Any, ...]) -> MoneyReservation:
     return MoneyReservation(
         attempt_id=str(row[0]), dispatch_id=str(row[1]), space=str(row[2]),
         utc_day=str(row[3]), reserved=int(row[4]),
@@ -126,7 +126,7 @@ def _used(conn: sqlite3.Connection, where: str, params: tuple[str, ...]) -> int:
         "THEN reserved ELSE actual END), 0) FROM budget_reservations WHERE " + where,
         params,
     ).fetchone()
-    return int(row[0])
+    return int(row[0]) if row is not None else 0
 
 
 def _balance(conn: sqlite3.Connection, where: str, params: tuple[str, ...], ceiling: int
