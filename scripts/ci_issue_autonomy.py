@@ -213,6 +213,7 @@ def render_markdown(issues: list[dict[str, Any]], repo: str, max_results: int) -
     for issue in selected:
         num = issue["number"]
         title = str(issue.get("title") or "")[:140]
+        title = re.sub(r"https?://\\S+|www\\.\\S+", "", title)
         title = html.escape(" ".join(title.split()).replace("@", "(at)"), quote=True)
         title = re.sub(r"[\[\]!*()]", " ", title)
         title = title.replace("|", "&#124;").replace(chr(96), "&#96;")
@@ -220,8 +221,7 @@ def render_markdown(issues: list[dict[str, Any]], repo: str, max_results: int) -
         priority = next(n for n in ALLOWED_PRIORITIES if n in labels)
         size = "size/s" if "size/s" in labels else "size/m"
         rows.append(
-            f"| [#{num}](https://github.com/{repo}/issues/{num}) | {title} "
-            f"| {priority} | {size} |"
+            f"| [#{num}](https://github.com/{repo}/issues/{num}) | {title} | {priority} | {size} |"
         )
     rows.append("")
     return "\n".join(rows)
@@ -248,8 +248,7 @@ def main(argv: list[str] | None = None) -> int:
         selected = candidates(issues)[: args.max_results]
         if args.format == "json":
             compact = [
-                {"number": item["number"], "title": item.get("title", "")}
-                for item in selected
+                {"number": item["number"], "title": item.get("title", "")} for item in selected
             ]
             print(json.dumps(compact))
         else:
