@@ -131,7 +131,7 @@ def test_json_shape_runs_the_cli_with_the_prompt_on_stdin() -> None:
     assert answer.text is None
     assert answer.calls == 1
     assert answer.calibrated is False
-    assert answer.usage == Usage(input_tokens=1110, output_tokens=7, cost_usd=0.005)
+    assert answer.usage == Usage(input_tokens=1110, output_tokens=7, cost_usd=0.005, cost_known=True)
     assert answer.provenance.adapter == "claude_code"
     assert answer.provenance.model == "claude-sonnet-4-5"
     assert answer.provenance.request_id == "sess-1"
@@ -221,7 +221,7 @@ def test_null_structured_output_falls_back_to_the_text_and_reasks_once() -> None
     answer = asyncio.run(_agent(runner).ask(_request()))
     assert answer.json == {"verdict": "noise"}
     assert answer.calls == 2
-    assert answer.usage == Usage(input_tokens=2220, output_tokens=14, cost_usd=0.01)
+    assert answer.usage == Usage(input_tokens=2220, output_tokens=14, cost_usd=0.01, cost_known=True)
     assert answer.provenance.request_id == "s2"
     second = runner.invocations[1].stdin.decode("utf-8")
     assert "### PREVIOUS ANSWER\nnot json\n\n" in second
@@ -600,7 +600,7 @@ def test_the_provenance_names_the_attachments_the_agent_opened() -> None:
     answer = asyncio.run(_agent(runner).ask(_photo_request()))
     assert answer.text == "a plate of salmon"
     assert answer.provenance.opened == ("lunch.jpg",)
-    assert answer.usage == Usage(input_tokens=1110, output_tokens=7, cost_usd=0.005)
+    assert answer.usage == Usage(input_tokens=1110, output_tokens=7, cost_usd=0.005, cost_known=True)
 
 
 def test_an_unopened_picture_is_logged_and_recorded(caplog: pytest.LogCaptureFixture) -> None:
@@ -747,3 +747,35 @@ def test_the_users_own_cli_configuration_is_kept() -> None:
         "MCP_TIMEOUT": "5000",
     }
     assert scrub_env(kept) == kept
+
+@pytest.mark.parametrize(
+    ("raw", "known", "amount"),
+    [
+        (0, True, 0.0),
+        (0.015, True, 0.015),
+        (None, False, 0.0),
+        ("0.02", False, 0.0),
+        (-0.01, False, 0.0),
+        (True, False, 0.0),
+        (float("nan"), False, 0.0),
+        (float("inf"), False, 0.0),
+    ],
+)
+def test_claude_cost_provenance_does_not_turn_missing_cost_into_free_call(
+    raw: object, known: bool, amount: float
+) -> None:
+    from ppma.hyper_agent.adapters.agents.claude_code import _usage
+
+    usage = _usage({"total_cost_usd": raw, "usage": {"input_tokens": 7}})
+    assert usage.input_tokens == 7
+    assert usage.cost_usd == amount
+    assert usage.cost_known is known
+
+
+def test_claude_cost_provenance_is_unknown_when_absent() -> None:
+    from ppma.hyper_agent.adapters.agents.claude_code import _usage
+
+    usage = _usage({"usage": {"output_tokens": 2}})
+    assert usage.output_tokens == 2
+    assert usage.cost_usd == 0.0
+    assert not usage.cost_known
