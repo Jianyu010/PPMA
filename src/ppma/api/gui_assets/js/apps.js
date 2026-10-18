@@ -164,9 +164,6 @@ export function renderApps(root) {
     const added = offers.filter((o) => o.installed && !linked.has(o.app));
     const read = await Promise.all(added.map((o) => connectors.account(o.app).catch(() => null)));
     // A read that failed keeps the status it had, so a sign-in under way keeps its row and link.
-    added.forEach((o, i) => {
-      if (read[i]) accountMisses[o.app] = 0;
-    });
     state.accounts = Object.fromEntries(
       added.map((o, i) => [o.app, read[i] ?? state.accounts[o.app]]).filter(([, a]) => a),
     );
@@ -178,10 +175,6 @@ export function renderApps(root) {
   let accountTimer = null;
   let accountRounds = 0;
   let accountBusy = false;
-  // Reads of an account's status that failed in a row; past the bound its sign-in is shown as
-  // lost instead of being read every 1.5 s against a bridge that no longer answers.
-  const accountMisses = {};
-  const MAX_ACCOUNT_MISSES = 8;
   const watchAccounts = () => {
     if (accountTimer !== null) return;
     accountRounds = 0;
@@ -212,18 +205,8 @@ export function renderApps(root) {
     for (const account of pending) {
       try {
         state.accounts[account.app] = await connectors.account(account.app);
-        accountMisses[account.app] = 0;
       } catch {
-        // Keep the status it had; the next round reads it again, up to a bound.
-        accountMisses[account.app] = (accountMisses[account.app] ?? 0) + 1;
-        if (accountMisses[account.app] >= MAX_ACCOUNT_MISSES) {
-          state.accounts[account.app] = {
-            ...account,
-            state: "failed",
-            url: null,
-            detail: "PPMA can't reach the bridge to check this sign-in. Close Link your apps and open it again.",
-          };
-        }
+        // Keep the status it had; the next round reads it again.
       }
     }
     if (pending.some((a) => state.accounts[a.app]?.state === "connected")) {
