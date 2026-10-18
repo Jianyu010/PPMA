@@ -1,6 +1,7 @@
 """Tests for ``CallPolicyAgent``: the one retry level for an engine call (ADR-0028 §6, #157)."""
 
 import asyncio
+import selectors
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -181,6 +182,37 @@ def test_answer_with_reask_marks_a_failed_reask_with_two_calls() -> None:
     assert info.value.calls == 2
 
 
+class _VirtualTimeSelector(selectors.DefaultSelector):
+    """Polls without blocking; a wait the loop would block for moves virtual time instead."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.now = 0.0
+
+    def select(self, timeout: float | None = None) -> list[tuple[selectors.SelectorKey, int]]:
+        events = super().select(0)
+        if not events and timeout is not None and timeout > 0:
+            self.now += timeout
+        elif not events and timeout is None:
+            raise RuntimeError("virtual-time loop would block forever")
+        return events
+
+
+class _VirtualTimeLoop(asyncio.SelectorEventLoop):
+    """An event loop whose ``time()`` only moves when every task waits on a timer.
+
+    ``asyncio.sleep`` and ``asyncio.timeout_at`` then follow a test's scripted timeline exactly,
+    however busy the machine is, so wall-budget tests assert outcomes instead of margins.
+    """
+
+    def __init__(self) -> None:
+        self._virtual = _VirtualTimeSelector()
+        super().__init__(self._virtual)
+
+    def time(self) -> float:
+        return self._virtual.now
+
+
 def test_retries_share_one_wall_budget_without_absolute_deadline() -> None:
     """A short ask budget must not multiply across transient retries."""
 
@@ -206,16 +238,16 @@ def test_retries_share_one_wall_budget_without_absolute_deadline() -> None:
         )
         request = replace(_request(), budget=AskBudget(max_seconds=0.065))
         start = asyncio.get_running_loop().time()
+        # 0-25 ms attempt 1 fails, 10 ms backoff, 35-60 ms attempt 2 gets the 30 ms left and
+        # fails; a 10 ms backoff no longer fits the 5 ms left, so the 503 is raised.
         with pytest.raises(TransientInferenceError):
             await agent.ask(request)
         elapsed = asyncio.get_running_loop().time() - start
-        assert elapsed < 0.16
-        assert inner.calls <= 3
-        assert inner.seen_budgets[0] <= 0.065
-        if len(inner.seen_budgets) > 1:
-            assert inner.seen_budgets[1] < inner.seen_budgets[0]
+        assert elapsed == pytest.approx(0.06)
+        assert inner.calls == 2
+        assert inner.seen_budgets == pytest.approx([0.065, 0.03])
 
-    asyncio.run(scenario())
+    asyncio.run(scenario(), loop_factory=_VirtualTimeLoop)
 
 
 def test_inflight_attempt_is_cancelled_at_global_budget() -> None:

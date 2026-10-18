@@ -10,8 +10,10 @@ that succeeded, so the answer's provenance names the attachments the model actua
 runs with no tools (``Read`` only when files are attached), no session persistence, no
 settings, no MCP servers and no skills, in a private temporary directory, with a host Claude
 Code session's variables scrubbed (``CLAUDECODE`` and every ``CLAUDE*`` but the user's own CLI
-configuration, #586) so it also works from inside one and never holds the host's token.
-``--bare`` is deliberately not passed: it drops the login.
+configuration, #586) so it also works from inside one and never holds the host's messaging
+token, and with the macOS system proxy named in its environment when PPMA's names none
+(``_subprocess.child_env``; the CLI reads no system proxy, #581). ``--bare`` is deliberately not
+passed: it drops the login.
 The child runs inside an OS sandbox (``_sandbox.sandboxed``) that hides ``hidden`` (bootstrap passes
 PPMA's config dir, which holds the owner token); with no sandbox available the ask fails
 permanently rather than run unsandboxed.
@@ -67,8 +69,11 @@ from ppma.hyper_agent.adapters.agents._subprocess import (
     CompletedRun,
     Invocation,
     Runner,
+    SystemProxies,
+    child_env,
     run_subprocess,
     scrub_env,
+    system_proxies,
 )
 from ppma.hyper_agent.ports import (
     AskAnswer,
@@ -120,6 +125,7 @@ class ClaudeCodeAgent:
         files: FileResolver | None = None,
         sandbox: Sandboxer = sandboxed,
         tools: Sequence[str] = (),
+        proxies: Callable[[], SystemProxies] = system_proxies,
     ) -> None:
         self._model = model
         self._command = command
@@ -132,6 +138,7 @@ class ClaudeCodeAgent:
         self._hidden = tuple(hidden)
         self._sandbox = sandbox
         self._tools = tuple(tools)
+        self._proxies = proxies
 
     @property
     def hidden(self) -> tuple[Path, ...]:
@@ -161,7 +168,7 @@ class ClaudeCodeAgent:
                 )
             except SandboxUnavailable as exc:
                 raise PermanentInferenceError(f"claude code task={request.task}: {exc}") from exc
-            env = scrub_env(environ)
+            env = child_env(environ, system_proxies=self._proxies)
             opened: set[int] = set()  # over both calls: a re-ask need not open the file again
 
             async def call(reask: ReAsk | None) -> RawAnswer:

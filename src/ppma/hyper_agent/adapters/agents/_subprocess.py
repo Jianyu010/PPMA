@@ -61,7 +61,11 @@ KEPT_CLAUDE_ENV = (
     "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
     "CLAUDE_CODE_GIT_BASH_PATH",
 )
-"""The user's own configuration of the CLI (login, provider, certificates, Windows shell)."""
+"""The user's own configuration of the CLI (login, provider, certificates, Windows shell).
+
+``CLAUDE_CODE_OAUTH_TOKEN`` is the CLI's headless login (``claude setup-token``): without it a
+child on such an install cannot authenticate. A desktop Code host does not export it (it
+refreshes auth over its messaging socket, which is dropped)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -298,3 +302,67 @@ def scrub_env(environ: Mapping[str, str]) -> dict[str, str]:
         return not folded.startswith(prefix) or folded in kept
 
     return {key: value for key, value in environ.items() if allowed(key)}
+
+
+PROXY_ENV = ("http_proxy", "https_proxy", "all_proxy")
+"""Variables that name a proxy (any case); one present means the environment chose already."""
+
+LOOPBACK = ("localhost", "127.0.0.1", "::1")
+"""Always in a filled ``NO_PROXY``: PPMA's own API on loopback never goes through the proxy."""
+
+
+@dataclass(frozen=True, slots=True)
+class SystemProxies:
+    """The OS proxy settings: a proxy URL per scheme and the hosts that bypass it."""
+
+    http: str | None = None
+    https: str | None = None
+    exceptions: tuple[str, ...] = ()
+
+
+def system_proxies() -> SystemProxies:
+    """The macOS system proxy (System Settings → Network → Proxies), read as ``urllib`` reads it.
+
+    Elsewhere a proxy lives only in the environment, so there is nothing to add.
+    """
+    if sys.platform != "darwin":
+        return SystemProxies()
+    import urllib.request
+
+    # Defined only on macOS, so typeshed leaves it out.
+    found: dict[str, str] = getattr(urllib.request, "getproxies_macosx_sysconf")()  # noqa: B009
+    exceptions: tuple[str, ...] = ()
+    try:
+        import _scproxy  # type: ignore[import-not-found]  # CPython's macOS-only helper
+
+        exceptions = tuple(str(host) for host in _scproxy._get_proxy_settings()["exceptions"])
+    except (ImportError, KeyError, TypeError, OSError):
+        pass
+    return SystemProxies(http=found.get("http"), https=found.get("https"), exceptions=exceptions)
+
+
+def child_env(
+    environ: Mapping[str, str],
+    *,
+    system_proxies: Callable[[], SystemProxies] = system_proxies,
+) -> dict[str, str]:
+    """A CLI agent's environment: ``scrub_env``, plus the system proxy when none is named.
+
+    The CLIs use only a proxy their environment names. An app started from the Dock gets
+    launchd's environment, which names none, so on a network that needs the system proxy every
+    ask failed (``403 Request not allowed``, #581). A proxy the environment names is kept.
+    """
+    env = scrub_env(environ)
+    if any(key.casefold() in PROXY_ENV for key in env):
+        return env
+    found = system_proxies()
+    https = found.https or found.http
+    http = found.http or found.https
+    if https is None or http is None:
+        return env
+    env["HTTPS_PROXY"] = https
+    env["HTTP_PROXY"] = http
+    if not any(key.casefold() == "no_proxy" for key in env):
+        hosts = [*LOOPBACK, *(host for host in found.exceptions if host != "<local>")]
+        env["NO_PROXY"] = ",".join(dict.fromkeys(hosts))
+    return env
