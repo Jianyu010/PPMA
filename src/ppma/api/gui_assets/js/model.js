@@ -52,6 +52,7 @@ export function renderModel(root) {
   const state = { loaded: false, main: null, system1: null, s1Enabled: false, busy: null, message: null };
   let loading = false;
   let modelLookup = { kind: null, models: [], detail: null, loading: false };
+  let modelRequest = 0;
 
   const load = async () => {
     if (loading) return false;
@@ -185,24 +186,26 @@ export function renderModel(root) {
     );
 
   const discoverCliModels = async (kind) => {
-    if (!["claude-code", "codex", "opencode"].includes(kind) || modelLookup.loading) return;
+    if (!["claude-code", "codex", "opencode"].includes(kind) ||
+        (modelLookup.kind === kind && modelLookup.loading)) return;
+    const requestId = ++modelRequest;
     modelLookup = { kind, models: [], detail: null, loading: true };
     draw();
     try {
       const result = await engines.models(kind);
-      if (form.main.kind !== kind) return; // An old request cannot change a new provider's form.
+      if (requestId !== modelRequest || form.main.kind !== kind) return; // An old request cannot change a new provider's form.
       modelLookup = {
         kind, models: Array.isArray(result.models) ? result.models : [],
         detail: typeof result.detail === "string" ? result.detail : null, loading: false,
       };
     } catch {
-      if (form.main.kind !== kind) return;
+      if (requestId !== modelRequest || form.main.kind !== kind) return;
       modelLookup = {
         kind, models: [], detail: "Model listing unavailable; enter a model ID manually.",
         loading: false,
       };
     } finally {
-      if (form.main.kind === kind) {
+      if (requestId === modelRequest && form.main.kind === kind) {
         modelLookup.loading = false;
         draw();
       }
