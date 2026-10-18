@@ -9,7 +9,7 @@ The Core never depends on prompt formats, CLI flags or model names: those live b
 
 import json
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
@@ -66,6 +66,30 @@ def text_block(label: str, text: str) -> ContextBlock:
 def now_block(now: datetime) -> ContextBlock:
     """The ``NOW`` block: the current time as ISO 8601 UTC."""
     return ContextBlock(label="NOW", content=json.dumps(now.isoformat()))
+
+
+def _stamp_context(
+    blocks: Sequence[ContextBlock], labels: frozenset[str] | None
+) -> tuple[ContextBlock, ...]:
+    """Carry the already-aggregated Core labels onto otherwise unstamped blocks."""
+    return tuple(
+        replace(block, sensitivity=labels)
+        if labels is not None and block.sensitivity is None
+        else block
+        for block in blocks
+    )
+
+
+def _stamp_attachments(
+    attachments: Sequence[Attachment], labels: frozenset[str] | None
+) -> tuple[Attachment, ...]:
+    """Keep original attachment labels; stamp only missing labels from the Core."""
+    return tuple(
+        replace(item, sensitivity=labels)
+        if labels is not None and item.sensitivity is None
+        else item
+        for item in attachments
+    )
 
 
 def _json_default(value: Any) -> Any:
@@ -180,8 +204,8 @@ class Asks:
             instructions=instructions(framing),
             question=question,
             shape=JsonShape(schema=model.model_json_schema()),
-            context=tuple(context),
-            attachments=tuple(attachments),
+            context=_stamp_context(context, self._sensitivity),
+            attachments=_stamp_attachments(attachments, self._sensitivity),
             tools=tuple(tools),
             budget=budget,
             deadline=deadline,
@@ -209,7 +233,7 @@ class Asks:
             instructions=instructions(framing),
             question=question,
             shape=TextShape(),
-            context=tuple(context),
+            context=_stamp_context(context, self._sensitivity),
             budget=budget,
             sensitivity=self._sensitivity,
         )
