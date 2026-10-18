@@ -21,6 +21,14 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-19 — **Everything PPMA tells the user is in the feed; every question is asked in the
+  inbox (#738, ADR-0038 Amendment 1 Proposed)**: the home feed lists every `ui.notify` and
+  `ui.deliver_brief` PPMA issued to an app with a user once issued, whatever the app and its
+  answer. `FeedItem` gains `app`, and `records.FEED_APPS` is gone. In space `me` the Core issues
+  every `ui.ask` to `inbox` whatever target the model named, so the feed can take its answer.
+  The desktop watcher does not announce a notice to a connector again, since the connector
+  already showed it through `/v1/notify`. The question window from the feed and the answer sync
+  come in the follow-up desktop PR. No contract change.
 - 2026-10-19 — **No `ui.*` to an app that cannot show it (#738)**: three `ui.ask` to the `code`
   connector (`came_in: code`) came back `rejected` and the user never saw them: `code` handles
   only `ui.notify`. The manifest gains `ui_commands` (optional; absent means every `ui.*`), which

@@ -167,12 +167,10 @@ class Views:
         return found
 
     async def feed_items(self, space: str, *, now: datetime | None = None) -> list[dict[str, Any]]:
-        """The PPMA app's home feed (``core.feed``): delivered notices and the inbox's questions.
-
-        Issued is not delivered. A matching executed outcome proves that the destination
-        accepted the command, without trusting unauthenticated remote App feed contents or
-        manufacturing user-visible messages. An answered question's answer is read from its
-        ``command.outcome`` on the ledger.
+        """The PPMA app's home feed (``core.feed``): every notice PPMA issued for the user and
+        the inbox's questions (#738). Only PPMA's own command records are read, never an app's
+        feed contents. An answered question's answer is read from its ``command.outcome`` on
+        the ledger.
         """
         commands = await self._state.list(space, prefix="commands/")
         labels = {

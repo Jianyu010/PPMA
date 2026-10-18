@@ -197,6 +197,20 @@ def test_only_open_questions_and_delivered_notices_are_announced(tmp_path: Path)
     assert warning["kind"] == "attention"
 
 
+def test_a_notice_another_app_shows_itself_is_not_announced_again(tmp_path: Path) -> None:
+    """#738: the feed lists a ``ui.notify`` to ``code`` too, and ``code`` already shows it as a
+    PPMA notification (``/v1/notify``), so the feed's copy is not announced a second time."""
+    seen = tmp_path / "inbox-seen.json"
+    later = [
+        _item(2, title="From code", app="code"),
+        _item(3, title="From PPMA", app="inbox"),
+        _item(4, title="From the suite", app="megaentrance"),
+        _item(5, title="No app named"),
+    ]
+    shown = _watch(seen, [[_item(1)], [_item(1), *later]])
+    assert [n["title"] for n in shown[2:]] == ["From PPMA", "From the suite", "No app named"]
+
+
 def test_many_new_items_at_once_are_summed_up(tmp_path: Path) -> None:
     seen = tmp_path / "inbox-seen.json"
     many = [_item(n) for n in range(2, 12)]

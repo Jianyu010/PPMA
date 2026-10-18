@@ -1,4 +1,4 @@
-"""Local PPMA Feed is an owner-only read projection of executed UI commands."""
+"""Local PPMA Feed is an owner-only read projection of the ``ui.*`` PPMA issued for the user."""
 
 import asyncio
 from datetime import UTC, datetime
@@ -45,7 +45,7 @@ def outcome(id_: str, status: str) -> StateChange:
 
 
 @pytest.mark.anyio
-async def test_feed_renders_only_confirmed_notification_outcomes(
+async def test_feed_renders_every_notice_to_the_user_once_issued(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("PPMA_OWNER_TOKEN", OWNER)
@@ -81,7 +81,9 @@ async def test_feed_renders_only_confirmed_notification_outcomes(
         result = await helpers.request(app, "GET", "/_local/feed", headers=AUTH)
         assert result.status == 200
         items = result.json()
-        assert {item["id"] for item in items} == {"ok", "brief"}
+        # #738: issued is shown, whatever app it went to and whatever it answered
+        assert {item["id"] for item in items} == {"ok", "brief", "not-yet", "failed", "other"}
+        assert next(item for item in items if item["id"] == "other")["app"] == "diet"
         assert all(item["status"] == "delivered" for item in items)
         assert all(item["decision_id"] is not None for item in items)
         assert next(item for item in items if item["id"] == "ok")["body"] == (

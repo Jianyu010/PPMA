@@ -33,9 +33,14 @@ const byFeedOrder = (a, b) => {
   return x[0] === y[0] ? (x[1] < y[1] ? -1 : x[1] > y[1] ? 1 : 0) : x[0] < y[0] ? -1 : 1;
 };
 
+// Apps whose notices only the feed shows. Any other app's notice (a connector's) is in the feed
+// too (#738), but the connector already showed it as a PPMA notification through notices.js.
+const FEED_ONLY_APPS = ["inbox", "megaentrance"];
+
 /** Is this item something to tell the person about: an open question, or a delivered notice? */
 function announceable(item) {
   if (item.kind === "question") return item.status === "pending";
+  if (typeof item.app === "string" && !FEED_ONLY_APPS.includes(item.app)) return false;
   return (item.kind === "notification" || item.kind === "brief") && item.status === "delivered";
 }
 

@@ -33,6 +33,11 @@ they are (ADR-0033 amendment 1).
 A plan's effect steps are checked the same way at install; a dispatch carries its flow's sources
 to the mission (the engine check is HyperAgent's).
 
+Questions in the owner's space (#738): every ``ui.ask`` there is issued to the PPMA app's own
+``inbox``, whatever app the model named: the feed is the one place that can take its answer
+(one answer per command), and the desktop app shows it as a notification and in its question
+window. Before, asks to ``came_in`` apps that cannot ask (``code``) came back rejected, unseen.
+
 Asks in a row (#494): a ``ui.ask`` decided on the answer to a ``ui.ask`` counts one more than the
 longest such chain that woke the Commander. Past ``MAX_ASKS_IN_ROW`` it is withheld as unmet: an
 answer that does not settle the question is not asked again without bound (each round costs an
@@ -50,6 +55,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from ppma.core import records
 from ppma.core.asking import Cost
 from ppma.core.commander import asked
 from ppma.core.commander.answers import CommandAnswer, CommanderAnswer, DispatchAnswer
@@ -236,6 +242,7 @@ class _Assembly:
         ``fixed_text`` marks a Core command whose text the Core composed and cleared itself (the
         rule 2 acknowledgement, the rule 12 notice): rule 13 is not applied again.
         """
+        answered = self._ask_in_inbox(answered)
         reason = check_command(answered.target, answered.type, answered.args, self._view.manifests)
         ref = f"{answered.target}.{answered.type}"
         to_user = answered.type.startswith(UI_PREFIX)
@@ -275,6 +282,18 @@ class _Assembly:
             )
         )
         return True
+
+    def _ask_in_inbox(self, answered: CommandAnswer) -> CommandAnswer:
+        """A ``ui.ask`` in the owner's space goes to ``inbox``, where the feed answers it (#738)."""
+        if (
+            answered.type != UI_ASK
+            or answered.target == records.INBOX_APP
+            or self._view.space != records.OWNER_SPACE
+            or records.INBOX_APP not in self._view.manifests
+        ):
+            return answered
+        logger.info("ui.ask for %r issued to %r (#738)", answered.target, records.INBOX_APP)
+        return answered.model_copy(update={"target": records.INBOX_APP})
 
     def _asked_before(self, answered: CommandAnswer) -> str | None:
         """Why a new ``ui.ask`` repeats one the user left unanswered, or ``None`` (#690)."""

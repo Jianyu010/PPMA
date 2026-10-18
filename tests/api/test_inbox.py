@@ -292,3 +292,18 @@ async def test_a_notice_whose_handling_fails_once_is_retried(
         await v0.wait_for(lambda: _outcomes(app))
         assert failures == 1
         assert await _outcomes(app) == [{"status": "executed", "path": "auto"}]
+
+
+@pytest.mark.anyio
+async def test_a_question_to_another_app_is_asked_in_the_inbox(tmp_path: Path) -> None:
+    """#738: three asks to `code` (`came_in`) came back rejected and the user never saw them.
+    In the owner's space every `ui.ask` is issued to `inbox`, the one place that can take its
+    answer, and so it is in the feed."""
+    agent = _agent(lambda: _ask() | {"target": "notes"})
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await _saved(app)
+        question = await v0.wait_for(lambda: _question(app))
+        assert question["title"] == "Which Saturday?"
+        assert question["app"] == INBOX_APP
+        issued = [m for m in await v0.ledger_messages(app, space=LOCAL_SPACE) if m.type == UI_ASK]
+        assert [m.target for m in issued] == [INBOX_APP]
