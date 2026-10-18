@@ -77,7 +77,7 @@ def test_general_and_cleared_labels_go_through_and_the_name_is_the_engines() -> 
     ],
 )
 def test_explicit_general_stamp_cannot_override_nested_sensitive_labels(
-    extra: dict[str, object],
+    extra: dict[str, Any],
 ) -> None:
     """The Core's underspecified union must never declassify nested material."""
     engine = FakeAgent({"ingest.extract": "ok"})
