@@ -340,7 +340,8 @@ neither names one.
 *Link your apps* → an app's details → *Work in this app*. The north contract's owner routes
 (docs/contract.md §8), space `me`, with the owner token as the bearer, like Privacy's flow routes.
 An app the policy does not list (no manifest yet) shows `default_take_open`, unpinned, and no
-`acts_as` line. The page reads the policy again after a pin, so it shows what the Core holds.
+`acts_as` line. Once the Core accepts a pin, the row shows that choice as pinned (`set_at` from
+the answer when it carries one).
 
 | Method | Path | Body | Returns |
 |---|---|---|---|

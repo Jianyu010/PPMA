@@ -759,7 +759,7 @@ export function renderApps(root) {
 
   // An app the Core has no manifest for yet takes the space's default and says nothing of acts_as.
   const holdingOf = (appId) =>
-    state.holding?.apps.find((row) => row.app === appId) ?? {
+    state.holding?.apps?.find((row) => row.app === appId) ?? {
       app: appId,
       take_open: state.holding?.default_take_open ?? true,
       pinned: false,
@@ -767,9 +767,10 @@ export function renderApps(root) {
       acts_as: null,
     };
 
-  // While a pin is on its way, the radios show the owner's pick, not the value it replaces.
-  // Afterwards the policy is read again, so the page shows what the Core holds whatever the PUT
-  // answered; a failed pin falls back to the policy as it was.
+  // While a pin is on its way, the radios show the owner's pick, not the value it replaces. Once
+  // the Core accepts it, the row becomes that pick, pinned: only `set_at` is taken from the answer
+  // (when it has one), so an answer of another shape never reads as a failed save. A refused pin
+  // leaves the row as it was.
   const setTakeOpen = async (link, takeOpen) => {
     state.busy = true;
     state.holdingPending = { app: link.app_id, take_open: takeOpen };
@@ -777,24 +778,20 @@ export function renderApps(root) {
     draw();
     let message;
     try {
-      await holding.setTakeOpen(link.app_id, takeOpen);
+      const answer = await holding.setTakeOpen(link.app_id, takeOpen);
+      const setAt = typeof answer?.set_at === "string" ? answer.set_at : new Date().toISOString();
+      const row = { ...holdingOf(link.app_id), take_open: takeOpen, pinned: true, set_at: setAt };
+      const policy = state.holding ?? { space: "me", default_take_open: true, apps: [] };
+      const others = (policy.apps ?? []).filter((item) => item.app !== link.app_id);
+      state.holding = { ...policy, apps: [...others, row] };
       const chosen = TAKE_OPEN.find((option) => option.value === takeOpen);
       message = { tone: "ok", text: `${chosen.saved} ${link.name}.` };
     } catch (error) {
       message = { tone: "error", text: describe(error) };
     }
-    let policy = null;
-    try {
-      policy = await holding.get();
-    } catch {
-      // Keep the policy as last read; the message above already says how the pin went.
-    }
     state.busy = false;
     state.holdingPending = null;
-    if (stillSelected(link.app_id)) {
-      if (policy) state.holding = policy;
-      state.holdingMessage = message;
-    }
+    if (stillSelected(link.app_id)) state.holdingMessage = message;
     draw();
   };
 
