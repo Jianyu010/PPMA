@@ -19,6 +19,7 @@ from scripts.ci_status_summary import (
     SUMMARY_LABEL,
     Repo,
     fold,
+    main,
     model_summary,
     open_pr,
     pending,
@@ -150,8 +151,15 @@ class FakeGitHub(GitHub):
     def __init__(self, files: dict[str, str], pulls: list[dict[str, Any]] | None = None) -> None:
         super().__init__("Jianyu010/PPMA", "token")
         self.contents = files
+        self.large: set[str] = set()
         self.pulls = pulls or []
         self.writes: list[tuple[str, str, Any]] = []
+
+    def encoded(self, name: str) -> dict[str, str]:
+        return {
+            "content": base64.b64encode(self.contents[name].encode()).decode(),
+            "encoding": "base64",
+        }
 
     def call(self, method: str, path: str, body: Any = None) -> Any:
         if method != "GET":
@@ -171,7 +179,11 @@ class FakeGitHub(GitHub):
             name = path.removeprefix("/contents/").split("?ref=")[0]
             if name not in self.contents:
                 raise urllib.error.HTTPError(path, 404, "missing", Message(), io.BytesIO(b""))
-            return {"content": base64.b64encode(self.contents[name].encode()).decode()}
+            if name in self.large:  # past 1 MiB: no content, only the blob's sha
+                return {"content": "", "encoding": "none", "sha": f"blob-{name}"}
+            return self.encoded(name)
+        if path.startswith("/git/blobs/blob-"):
+            return self.encoded(path.removeprefix("/git/blobs/blob-"))
         if path.startswith("/pulls?"):
             return self.pulls
         raise AssertionError(path)
@@ -206,3 +218,22 @@ def test_open_pr_with_nothing_to_fold_closes_a_stale_pr() -> None:
     gh = FakeGitHub({"AGENTS.md": agents(summary("2026-10-18"))}, [mine])
     assert open_pr(Repo(gh), DAY, lambda e: "unused") == "pr: nothing to fold; closed #7"
     assert gh.writes == [("PATCH", "/pulls/7", {"state": "closed"})]
+
+
+def test_a_log_past_the_contents_limit_is_read_from_its_blob() -> None:
+    """The contents API sends no content past 1 MiB; the log must not be read as empty."""
+    log = "# Status log\n\nIntro.\n\n" + entry("2026-10-01", "Kept (#5)") + "\n"
+    gh = FakeGitHub({"AGENTS.md": agents(entry("2026-10-18", "A (#1)")), LOG: log})
+    gh.large.add(LOG)
+    open_pr(Repo(gh), DAY, lambda e: "S.")
+    new_log = written(gh)[1]
+    assert "Kept (#5)" in new_log
+    assert "A (#1)" in new_log
+
+
+def test_main_reports_network_and_config_errors(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    assert main(["pr"]) == 1
+    assert "::error::pr: KeyError" in capsys.readouterr().err

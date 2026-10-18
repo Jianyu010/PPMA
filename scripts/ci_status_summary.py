@@ -247,6 +247,11 @@ class Repo:
             if exc.code == 404:
                 return None
             raise
+        if data.get("encoding") != "base64":
+            # Past 1 MiB the contents API sends no content ("encoding": "none"); the blob has it.
+            data = self.gh.call("GET", f"/git/blobs/{data['sha']}")
+        if data.get("encoding") != "base64":
+            raise ValueError(f"{path} at {ref}: no base64 content ({data.get('encoding')!r})")
         return base64.b64decode(data["content"]).decode("utf-8")
 
     def commit(self, parent: str, files: dict[str, str], message: str) -> str:
@@ -336,22 +341,22 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "local":
             log = Path(LOG)
-            agents = Path(AGENTS).read_text()
+            agents = Path(AGENTS).read_text(encoding="utf-8")
             entries = pending(agents, args.on)
             if not entries:
                 print("local: nothing to fold")
                 return 0
             text = args.text or summarize(entries)
-            old = log.read_text() if log.exists() else None
+            old = log.read_text(encoding="utf-8") if log.exists() else None
             result = fold(agents, old, day, text, args.keep, args.on)
-            Path(AGENTS).write_text(result.agents)
-            log.write_text(result.log)
+            Path(AGENTS).write_text(result.agents, encoding="utf-8")
+            log.write_text(result.log, encoding="utf-8")
             print(f"local: folded {result.folded} entries")
         else:
             gh = GitHub(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
             print(open_pr(Repo(gh), day, summarize, args.keep, dry_run=args.dry_run))
-    except (ValueError, urllib.error.HTTPError) as exc:
-        print(f"::error::{args.command}: {exc}", file=sys.stderr)
+    except (ValueError, KeyError, OSError) as exc:  # OSError: HTTPError, URLError, timeouts
+        print(f"::error::{args.command}: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
     return 0
 
