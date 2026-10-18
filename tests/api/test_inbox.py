@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 
+from ppma.api import inbox as inbox_module
 from ppma.api.local import LOCAL_SPACE
 from ppma.core.records import INBOX_APP
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
@@ -179,3 +180,107 @@ async def test_a_notice_is_not_answered_twice_after_a_restart(tmp_path: Path) ->
     async with v0.v0_backend(tmp_path, agent) as app:
         assert await app.state.runtime.settle(10.0)
         assert len(await _outcomes(app)) == 1
+
+
+@pytest.mark.anyio
+async def test_the_inbox_app_id_is_reserved(tmp_path: Path) -> None:
+    """No linked app can claim ``inbox``: its manifest and tokens are PPMA's own (Codex P1)."""
+    claimed = AppManifest(app=INBOX_APP, version="1.0.0", display_name="Inbox")
+    async with v0.v0_backend(tmp_path, _agent(_ask)) as app:
+        manifest = await helpers.request(
+            app,
+            "PUT",
+            f"/v0/apps/{INBOX_APP}/manifest",
+            headers={**helpers.AUTH, **helpers.JSON_HEADERS},
+            body=helpers.json_body(claimed),
+        )
+        assert manifest.status == 403, manifest.body
+        token = await helpers.request(
+            app,
+            "POST",
+            f"/v0/apps/{INBOX_APP}/token",
+            headers={**helpers.AUTH, **helpers.JSON_HEADERS},
+            body=b"{}",
+        )
+        assert token.status == 403, token.body
+
+
+@pytest.mark.anyio
+async def test_a_token_an_earlier_inbox_app_held_is_revoked_on_start(tmp_path: Path) -> None:
+    async with v0.v0_backend(tmp_path, _agent(_ask)) as app:
+        issued = await app.state.core.issue_app_token(INBOX_APP, revoke_previous=False)
+        assert await app.state.core.app_for_token(issued.token) == INBOX_APP
+    async with v0.v0_backend(tmp_path, _agent(_ask)) as app:
+        assert await app.state.core.app_for_token(issued.token) is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"answer": "Sat 31 Oct", "option_index": 5}',
+        b'{"answer": "Sat 24 Oct", "option_index": 1}',
+    ],
+)
+async def test_an_answer_that_does_not_fit_the_question_is_refused(
+    tmp_path: Path, body: bytes
+) -> None:
+    async with v0.v0_backend(tmp_path, _agent(_ask)) as app:
+        await _saved(app)
+        question = await v0.wait_for(lambda: _question(app))
+        response = await helpers.request(
+            app,
+            "POST",
+            f"/_local/feed/{question['id']}/answer",
+            headers={**helpers.AUTH, **helpers.JSON_HEADERS},
+            body=body,
+        )
+        assert response.status == 422, response.body
+        assert await _question(app) is not None  # still open
+        assert await _outcomes(app) == []
+
+
+@pytest.mark.anyio
+async def test_free_text_is_refused_when_the_question_allows_none(tmp_path: Path) -> None:
+    def closed() -> dict[str, Any]:
+        command = _ask()
+        command["args"]["allow_free_text"] = False
+        return command
+
+    async with v0.v0_backend(tmp_path, _agent(closed)) as app:
+        await _saved(app)
+        question = await v0.wait_for(lambda: _question(app))
+        response = await helpers.request(
+            app,
+            "POST",
+            f"/_local/feed/{question['id']}/answer",
+            headers={**helpers.AUTH, **helpers.JSON_HEADERS},
+            body=b'{"answer": "Sunday instead"}',
+        )
+        assert response.status == 422, response.body
+
+
+@pytest.mark.anyio
+async def test_a_notice_whose_handling_fails_once_is_retried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A transient failure does not consume the command: the stream retries it (Codex P2)."""
+    monkeypatch.setattr(inbox_module, "RETRY_DELAYS", (0.01, 0.01))
+    agent = _agent(lambda: v0.notify([], target=INBOX_APP, title="Tennis noted"))
+    async with v0.v0_backend(tmp_path, agent) as app:
+        views = app.state.views
+        real = views.has_outcome
+        failures = 0
+
+        async def flaky(space: str, command_id: str) -> bool:
+            nonlocal failures
+            if failures == 0:
+                failures += 1
+                raise OSError("state store hiccup")
+            return bool(await real(space, command_id))
+
+        monkeypatch.setattr(views, "has_outcome", flaky)
+        await _saved(app)
+        await v0.wait_for(lambda: _outcomes(app))
+        assert failures == 1
+        assert await _outcomes(app) == [{"status": "executed", "path": "auto"}]

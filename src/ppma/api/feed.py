@@ -15,7 +15,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.params import Depends
 from fastapi.responses import StreamingResponse
 
-from ppma.api.inbox import Inbox, NotOpen
+from ppma.api.inbox import Inbox, NotOpen, UnfitAnswer
 from ppma.api.local import LOCAL_SPACE
 from ppma.core.views import Views
 from ppma_contracts.standard import UiAskResult
@@ -124,6 +124,7 @@ def feed_router(
         item = await _item(item_id)
         if inbox is None or item["kind"] != "question" or item["status"] != "pending":
             raise HTTPException(status_code=409, detail="This item takes no answer.")
+        await inbox.wait_open(item_id)  # listed before the follower reached it (a restart)
         return inbox
 
     @router.post("/_local/feed/{item_id}/answer", status_code=202)
@@ -132,6 +133,8 @@ def feed_router(
             await (await _closing(item_id)).answer(item_id, body)
         except NotOpen as exc:
             raise HTTPException(status_code=409, detail="This question is closed.") from exc
+        except UnfitAnswer as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         return await _item(item_id)
 
     @router.post("/_local/feed/{item_id}/dismiss", status_code=202)
