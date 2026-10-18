@@ -40,8 +40,11 @@ globalThis.fetch = async (path, init) => {
   else if (path.endsWith("/again")) {
     if (mode === "fails") return new Response(JSON.stringify({ detail: "disk full" }),
       { status: 500 });
-    // "superseded": the server hands the offer to the new import; "stale": it still lists it.
-    listed = mode === "stale" ? [job, fresh] : [{ ...job, can_read_again: false }, fresh];
+    // "superseded": the server hands the offer to the new import; "stale": it still lists it;
+    // "ended": the new import ended with no files, so the server offers the old one again.
+    listed = mode === "stale" ? [job, fresh]
+      : mode === "ended" ? [job, { ...fresh, status: "failed" }]
+      : [{ ...job, can_read_again: false }, fresh];
     body = fresh;
   }
   return new Response(JSON.stringify(body), { status: path.endsWith("/again") ? 202 : 200 });
@@ -114,6 +117,12 @@ def test_a_read_again_row_stays_away_while_the_server_still_lists_it() -> None:
     assert str(_run(["financial", "health", "personal"], "stale")["after"]) == (
         "Reading diet-history.json again."
     )
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_a_read_again_that_ended_brings_back_what_the_server_still_offers() -> None:
+    after = str(_run(["financial", "health", "personal"], "ended")["after"])
+    assert "Read this import again?" in after
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")

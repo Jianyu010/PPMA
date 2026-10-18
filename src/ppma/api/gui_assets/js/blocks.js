@@ -22,8 +22,9 @@ export function renderBlocks(root, { openPrivacy }) {
   let jobs = [];
   let message = null;
   let shown = null;
-  // Imports read again from here: hidden until the server stops offering them (#611).
-  const sent = new Set();
+  // Imports read again from here → the new import (null until posted): hidden until the server
+  // stops offering them, or the new import ends and the server still offers the old one (#611).
+  const sent = new Map();
   let statusTimer = null;
 
   const refresh = async () => {
@@ -32,7 +33,10 @@ export function renderBlocks(root, { openPrivacy }) {
     if (e.status === "fulfilled") views = e.value.filter((view) => view.kind);
     if (j.status === "fulfilled") {
       jobs = j.value;
-      for (const id of sent) if (!jobs.some((job) => job.import_id === id && job.can_read_again)) sent.delete(id);
+      const ended = (id) => jobs.some((job) => job.import_id === id && (job.status === "done" || job.status === "failed"));
+      for (const [id, next] of sent) {
+        if (!jobs.some((job) => job.import_id === id && job.can_read_again) || (next && ended(next))) sent.delete(id);
+      }
     }
     const json = JSON.stringify([refused, views.map((v) => [v.slot, v.cleared]), jobs.map((x) => [x.import_id, x.can_read_again])]);
     if (json !== shown) {
@@ -134,11 +138,12 @@ export function renderBlocks(root, { openPrivacy }) {
   };
 
   const readAgain = async (job) => {
-    sent.add(job.import_id);
+    sent.set(job.import_id, null);
     say("ok", `Reading ${job.file_name} again.`);
     draw();
     try {
-      await imports.again(job.import_id);
+      const posted = await imports.again(job.import_id);
+      if (sent.has(job.import_id)) sent.set(job.import_id, posted?.import_id ?? null);
     } catch (error) {
       sent.delete(job.import_id);
       say("error", `Couldn't read ${job.file_name} again: ${String(error?.message ?? error)}`);
