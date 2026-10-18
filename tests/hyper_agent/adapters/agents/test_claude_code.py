@@ -766,6 +766,7 @@ def test_the_users_own_cli_configuration_is_kept() -> None:
         (True, False, 0.0),
         (float("nan"), False, 0.0),
         (float("inf"), False, 0.0),
+        (10**400, False, 0.0),
     ],
 )
 def test_claude_cost_provenance_does_not_turn_missing_cost_into_free_call(
