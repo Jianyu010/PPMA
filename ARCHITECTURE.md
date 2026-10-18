@@ -197,6 +197,11 @@ The persistent, doorbell-triggered daemon.
   from the ledger when the session closes).
 - **Lanes** — separate queues, each with its own concurrency and budget profile: `interactive`,
   `background`, `dispatches`. Queueing policy lives here, never in the Core (ADR-0009).
+  For #688 diagnosis, dequeue emits `lane dequeued` at INFO for all `interactive` work and
+  background/dispatch work that waited at least one second. The log includes lane, trigger
+  class, its opaque trigger id (when available) and monotonic `wait_s`, without message text,
+  payloads or prompt content. This distinguishes worker-queue delay from Core activity and
+  `core ask completed` wall time; it does not alter priorities or record durable state.
 - **Trigger failures** — a lane retries a *transient* south-port failure (`TransientInferenceError`:
   timeout, 429, dropped connection) with bounded exponential backoff measured on **wall time**
   (`retry_sleep`), never the domain sleeper a test may freeze; an attempt that already forwarded a reply delta is
