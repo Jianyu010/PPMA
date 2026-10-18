@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
 from scripts import ci_issue_autonomy as queue
 
 
@@ -66,7 +65,7 @@ def test_eligible_small_bug_and_measured_perf() -> None:
         body=PERF,
     )
     assert queue.assess(perf).eligible
-    assert queue.assess(issue(labels=names(issue()) + ["type/perf"], body=BUG + PERF)).eligible
+    assert queue.assess(issue(labels=[*names(issue()), "type/perf"], body=BUG + PERF)).eligible
 
 
 @pytest.mark.parametrize(
@@ -96,7 +95,7 @@ def test_eligible_small_bug_and_measured_perf() -> None:
     ],
 )
 def test_disqualifying_label_is_not_overridden(extra: list[str], reason: str) -> None:
-    assert_rejected(issue(labels=names(issue()) + extra), reason)
+    assert_rejected(issue(labels=[*names(issue()), *extra]), reason)
 
 
 @pytest.mark.parametrize(
@@ -122,9 +121,9 @@ def test_unknown_priority_and_area_or_duplicate_labels_fail_closed() -> None:
     ):
         labels = names(issue())
         axis = target.split("/")[0]
-        labels = [n for n in labels if not n.startswith(axis + "/")] + [target]
+        labels = [*[n for n in labels if not n.startswith(axis + "/")], target]
         assert_rejected(issue(labels=labels), reason)
-    assert_rejected(issue(labels=names(issue()) + ["priority/medium"]), "duplicate-priority")
+    assert_rejected(issue(labels=[*names(issue()), "priority/medium"]), "duplicate-priority")
 
 
 def test_issue_is_not_open_or_is_a_pr_or_assigned() -> None:
@@ -154,7 +153,7 @@ def test_prompt_injection_and_contradictory_labels_never_grant_authority() -> No
     missing = [n for n in names(issue()) if n != "agent/ok"]
     assert_rejected(issue(labels=missing, body=text), "missing-maintainer-opt-in")
     assert_rejected(
-        issue(labels=names(issue()) + ["agent/human-only"], body=text), "human-only-veto"
+        issue(labels=[*names(issue()), "agent/human-only"], body=text), "human-only-veto"
     )
 
 
