@@ -364,3 +364,30 @@ def test_coalesced_surface_wake_never_inherits_a_single_request_token() -> None:
     # additional pending wake records after this trigger was submitted.
     assert _trigger_token(single) is None
     assert _trigger_token(multiple) is None
+
+
+@pytest.mark.anyio
+async def test_surface_wake_queue_log_uses_none_sentinel(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def handler(
+        trigger: Trigger,
+        profile: Profile,
+        on_delta: Callable[[str], Awaitable[None]] | None,
+    ) -> Handled:
+        return _handled("ok")
+
+    lane = Lane("interactive", BACKGROUND, 1, handler)
+    await lane.start()
+    try:
+        wake = SurfaceChangedTrigger(
+            "s1", ("surface/wake/1",), _NOW, 1, ("private-source",)
+        )
+        with caplog.at_level(logging.INFO, logger="ppma.runtime.lanes"):
+            await lane.submit(LaneItem(wake))
+    finally:
+        await lane.stop()
+
+    lines = [r.getMessage() for r in caplog.records if r.name == "ppma.runtime.lanes"]
+    assert any("trigger=SurfaceChangedTrigger token=none wait_s=" in line for line in lines)
+    assert not any("private-source" in line for line in lines)
