@@ -9,9 +9,9 @@ Bounds: when an absolute ``deadline`` is supplied it bounds the retry sequence,
 while ``AskBudget.max_seconds`` remains the per-attempt cap. Without a deadline,
 ``AskBudget.max_seconds`` bounds the entire sequence, including backoff and re-asks.
 Each attempt receives at most the remaining time; token/cost limits remain adapter-enforced.
-No retry starts when the backoff would consume the remaining time. ``ask`` forwards
-no reply deltas, so a retry never repeats output a caller already saw. The lane's trigger-level retry (two attempts for a live agent) is
-only for outages longer than this policy's waits.
+No retry starts when the backoff would consume the remaining time. ``ask`` forwards no reply
+deltas, so a retry never repeats output a caller already saw. The lane's trigger-level retry
+(two attempts for a live agent) is only for outages longer than this policy's waits.
 
 An answer after a retry adds the engine calls of the failed attempts to ``calls`` (each failure's
 ``InferenceError.calls``: 1, or 2 when the adapter's one re-ask was the call that failed), so a
@@ -34,7 +34,6 @@ from ppma.hyper_agent.ports import (
     AskRequest,
     BudgetExhaustedError,
     InferenceError,
-    TransientInferenceError,
     is_transient,
 )
 
@@ -101,7 +100,9 @@ class CallPolicyAgent:
             else request.budget.max_seconds
         )
         if limit <= 0 or request.budget.max_seconds <= 0:
-            raise BudgetExhaustedError("ask time budget exhausted")
+            error = BudgetExhaustedError("ask time budget exhausted")
+            error.calls = 0  # No adapter invocation was attempted.
+            raise error
 
         expires = loop.time() + limit
         timeout_scope = asyncio.timeout_at(expires)
