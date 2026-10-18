@@ -2,12 +2,15 @@
 
 The Core decides whether to send ``ui.*``; this lists what the feed apps confirmed
 (``core.feed``) and the PPMA app's own questions. Answers and dismissals go to the ``inbox``
-app (``api.inbox``, #599), which reports them as ``command.outcome`` like any app.
+app (``api.inbox``, #599), which reports them as ``command.outcome`` like any app. The request
+box (``POST /_local/requests``, #653) has the same app post the owner's text as a
+``user.request``.
 """
 
 import asyncio
 import json
 import time
+import unicodedata
 from collections.abc import AsyncIterator, Sequence
 from typing import Any, cast
 
@@ -18,9 +21,22 @@ from fastapi.responses import StreamingResponse
 from ppma.api.inbox import Inbox, NotOpen, UnfitAnswer
 from ppma.api.local import LOCAL_SPACE
 from ppma.core.views import Views
-from ppma_contracts.standard import UiAskResult
+from ppma_contracts.standard import UiAskResult, UserRequestPayload
 
 FEED_REFRESH_SECONDS = 2.0
+
+
+BLANK_GLYPHS = frozenset("\u115f\u1160\u3164\uffa0\u2800")
+"""Letters and symbols by category that draw nothing (Hangul fillers, the blank Braille cell)."""
+
+
+def _readable(text: str) -> bool:
+    """Whether ``text`` holds a character to read: a letter, number, punctuation or symbol.
+
+    Spaces, controls, format characters and lone combining marks are not; nor are the few
+    letters and symbols that render blank.
+    """
+    return any(unicodedata.category(c)[0] in "LNPS" and c not in BLANK_GLYPHS for c in text)
 
 
 class _Snapshot:
@@ -149,5 +165,15 @@ def feed_router(
         except NotOpen as exc:
             raise HTTPException(status_code=409, detail="This question is closed.") from exc
         return item | {"status": "dismissed"}
+
+    @router.post("/_local/requests", status_code=202)
+    async def request(body: UserRequestPayload) -> dict[str, Any]:
+        if inbox is None:
+            raise HTTPException(status_code=409, detail="This server has no PPMA inbox.")
+        text = body.text.strip()
+        if not _readable(text):
+            raise HTTPException(status_code=422, detail="Say what PPMA should do.")
+        message = await inbox.request(body.model_copy(update={"text": text}))
+        return {"id": message.id, "text": message.payload["text"]}
 
     return router

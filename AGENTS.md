@@ -31,6 +31,13 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   when its `--print-ref` says it would install exactly what it is handed (an older pinned ref's is
   not); the hand-over state never reaches the app it opens. An installer from before #659 still
   runs one update with its own steps.
+- 2026-10-18 — **The owner asks PPMA from its own app (#653)**: the home has a request box.
+  Owner-only, loopback `POST /_local/requests` (`{text}`, 422 when blank) has the built-in `inbox`
+  app post the text as a `user.request` in space `me` through the doorbell, so the Commander wakes
+  with `came_in: inbox` and its acknowledgement and replies land in the feed. Before, a personal
+  install with only real connectors could not send a request at all (the owner token may not post
+  events, `converse` only answers). No Commander, Runtime or contract change; converse stays
+  answer-only (ADR-0020).
 - 2026-10-18 — **The automatic gate re-judges recomputed mergeability (#654)**: when the only
   change `auto` finds after a judgement is GitHub recomputing `mergeable` (a base move; no event
   ends that, and the 15-minute sweep can run hours apart), it waits 30 s and judges again, up to
