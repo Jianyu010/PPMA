@@ -50,8 +50,9 @@ class Router:
 
     ``user.*`` events and the inbox's human answers or dismissals go to the interactive lane;
     other standard types (``command.outcome``, ``import.*``, …) to the background lane; an app
-    event recorded during an open import session goes to **no lane** (record only: batch intake reads it from the ledger when
-    the session closes, plan §9.1); every other app event to the background lane.
+    event recorded during an open import session goes to **no lane** (record only: batch intake
+    reads it from the ledger when the session closes, plan §9.1); every other app event goes to
+    the background lane.
 
     The doorbell routes a whole batch before it records any of it, so the Core's flag lags the
     batch: the router follows the session markers it routes (an ``import.started`` opens, the
