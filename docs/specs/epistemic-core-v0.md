@@ -611,8 +611,12 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     app's `holding: claim` tool (`{work}`) and withholds the effect until the outcome, which
     wakes the Commander; `executed` makes PPMA the holder, `rejected`/`failed` leaves the work
     unstarted until the app reports again. An app with no claim tool gets an internal claim
-    and the user is told. A dispatch on held work that ends `failed` or `cancelled` releases it
-    (the app's `holding: release` tool, else the user is told once). Claims, releases, `ui.*`
+    and the user is told. A dispatch on held work that ends other than `completed` releases it
+    (the app's `holding: release` tool, else the user is told once); a release only ever ends
+    PPMA's own hold. A plan's effect step is checked again when it fires, and held unless PPMA
+    holds the work then (firing can neither claim nor ask). A work URI binds only itself, never
+    a longer URI it prefixes. The Core's ask or notice goes to the PPMA inbox in the owner's
+    space, else to the work's app only if that app shows it. Claims, releases, `ui.*`
     and queries are never checked; a hold is a `holder_hold` basis ref, never a notice. Work
     that binds no held commitment (PPMA's own checks, lookups, summaries) is not checked.
 

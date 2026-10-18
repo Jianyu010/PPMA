@@ -25,6 +25,7 @@ never checked. A hold is a ``holder_hold`` basis ref, never a Core notice. Work 
 that binds no held commitment is not touched: it runs exactly as before this rule.
 """
 
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -50,8 +51,9 @@ ASK_OPTIONS = ("Yes, PPMA takes it", "No, leave it to me")
 """Rule 15's ask lists yes first (``ingestor.holding.YES_OPTION``)."""
 CLAIM_CONFIDENCE = 0.5
 """A dispatch's or plan's claim: the uncalibrated default; the app's threshold decides."""
-ENDED = frozenset({"failed", "cancelled"})
-"""How a dispatch ends that releases the work it held."""
+ENDED = frozenset({"failed", "stopped", "budget_exceeded", "cancelled"})
+"""How a dispatch ends that releases the work it held: every mission outcome but ``completed``
+(``DispatchOutcome``), and a cancelled run."""
 
 type ChangeKind = Literal["claim", "internal", "release", "ask"]
 
@@ -94,9 +96,23 @@ def strings(value: Any) -> Iterable[str]:
             yield from strings(item)
 
 
+def names(work: str, text: str) -> bool:
+    """Whether ``text`` names ``work``: the URI, not followed by more of a longer one
+    (``…/issues/7`` is not named by ``…/issues/70`` or ``…/issues/7/files``)."""
+    return re.search(re.escape(work) + r"(?![\w/-])", text) is not None
+
+
 def tell_target(space: str, app: str) -> str:
     """Where the Core tells the user about work: the PPMA inbox in the owner's space."""
     return INBOX_APP if space == OWNER_SPACE else app
+
+
+def can_tell(space: str, app: str, type_: str, manifests: Mapping[str, AppManifest]) -> bool:
+    """Whether ``tell_target`` shows ``type_``: the inbox always; an app only if it takes it."""
+    if space == OWNER_SPACE:
+        return True
+    manifest = manifests.get(app)
+    return manifest is not None and manifest.takes_ui(type_)
 
 
 @dataclass
@@ -134,7 +150,7 @@ class Rule15:
         text = list(strings(list(texts)))
         for entry_id, entry in held.items():
             assert entry.hold is not None
-            if entry_id not in found and any(entry.hold.work in item for item in text):
+            if entry_id not in found and any(names(entry.hold.work, item) for item in text):
                 found.append(entry_id)
         return found
 
@@ -169,6 +185,10 @@ class Rule15:
         if holder == "user" and not handed:
             if hold.strength == "hard":
                 return self._hold(entry_id, "is held by the user; PPMA does not do it for them")
+            if not can_tell(self.space, app, "ui.ask", self.manifests):
+                return self._hold(
+                    entry_id, f"looks like the user is on it, and {app} cannot ask them"
+                )
             if hold.asked is None and hold.asked_for != hold.held_since:
                 self._want_ask(entry_id, app)
                 return self._hold(
@@ -259,7 +279,11 @@ class Rule15:
         return [
             entry_id
             for entry_id in bound
-            if (entry := self.entries[entry_id]).hold is not None and entry.source_app == target
+            if (hold := (entry := self.entries[entry_id]).hold) is not None
+            and entry.source_app == target
+            # only PPMA's own hold: a release never erases the user's or someone else's
+            and hold.holder == "ppma"
+            and hold.claim is not None
         ]
 
     def claimed_by(self, target: str, type_: str, bound: Iterable[str]) -> list[str]:
@@ -271,6 +295,22 @@ class Rule15:
             for entry_id in bound
             if (entry := self.entries[entry_id]).hold is not None and entry.source_app == target
         ]
+
+
+def fire_hold(
+    rule: Rule15, about: Iterable[str], target: str, type_: str, args: Mapping[str, Any]
+) -> str | None:
+    """Rule 15 for a plan's effect step as it fires, with no model call: the reason it is held,
+    or ``None``. Firing can neither claim nor ask, so a step whose work PPMA does not hold now
+    (it would need a claim, an internal claim or the user's answer) is held for a decision."""
+    if rule.exempt(target, type_):
+        return None
+    bound = rule.bound(about, (dict(args),))
+    reason = rule.check(bound, confidence=CLAIM_CONFIDENCE)
+    if reason is None and (rule.wanted or rule.internal):
+        reason = "withheld by core rule 15: the work must be claimed first; decide again"
+        rule.refs.extend(BasisRef(HOLD_REF, entry_id, reason) for entry_id in rule.internal)
+    return reason
 
 
 def no_release_notice(entry: Entry) -> str:
@@ -294,6 +334,7 @@ __all__ = [
     "HoldChange",
     "Rule15",
     "Wanted",
+    "fire_hold",
     "no_release_notice",
     "taken_notice",
     "tell_target",

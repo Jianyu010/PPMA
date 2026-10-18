@@ -64,6 +64,7 @@ from ppma.core.commander.holding import (
     HoldChange,
     Rule15,
     Wanted,
+    can_tell,
     no_release_notice,
     taken_notice,
     tell_target,
@@ -476,6 +477,9 @@ class _Assembly:
 
     def _tell(self, entry_id: str, title: str, body: str) -> None:
         app = self._view.entries[entry_id].source_app or ""
+        if not can_tell(self._view.space, app, UI_NOTIFY, self._view.manifests):
+            self.notes.append(f"rule 15: {app} cannot show the user: {body}")
+            return
         self.command(
             CommandAnswer(
                 target=tell_target(self._view.space, app),
