@@ -97,29 +97,52 @@ def _cli_models(kind: str, hidden: Path) -> tuple[list[str], str]:
 
     try:
         argv = sandboxed(("opencode", "models"), (hidden,), environ=os.environ)
-        # Stream to a temporary file, not capture_output=True, so a verbose CLI
-        # cannot cause unbounded Python memory allocation.
-        with tempfile.TemporaryFile(mode="w+b") as output_file:
-            result = subprocess.run(
-                windows_cli_argv(argv),
-                stdin=subprocess.DEVNULL,
-                stdout=output_file,
-                stderr=subprocess.DEVNULL,
-                check=False,
-                timeout=HEALTH_CLI_TIMEOUT,
-                env=child_env(os.environ),
-            )
-            output_file.seek(0)
-            output = output_file.read(65_537)
+        # Pipe backpressure caps both memory and disk use. Reading only
+        # 64 KiB + 1 means a noisy CLI is killed rather than spooled to disk.
+        process = subprocess.Popen(
+            windows_cli_argv(argv),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=child_env(os.environ),
+        )
+        timed_out = threading.Event()
+
+        def expire() -> None:
+            if process.poll() is None:
+                timed_out.set()
+                try:
+                    process.kill()
+                except OSError:
+                    pass  # Already exited during the watchdog race.
+
+        watchdog = threading.Timer(HEALTH_CLI_TIMEOUT, expire)
+        watchdog.daemon = True
+        watchdog.start()
+        try:
+            assert process.stdout is not None
+            output = process.stdout.read(65_537)
+            if len(output) > 65_536 and process.poll() is None:
+                process.kill()
+            returncode = process.wait(timeout=1)
+        finally:
+            watchdog.cancel()
+            if process.stdout is not None:
+                process.stdout.close()
+            if process.poll() is None:
+                process.kill()
+                process.wait()
     except (OSError, subprocess.TimeoutExpired, SandboxUnavailable):
         return [], "Model listing unavailable or timed out"
 
     # This is a display-only hint, not proof that the account can use a model.
     # Never publish diagnostics or unbounded CLI output (it can contain secrets).
-    if result.returncode != 0:
-        return [], "Model listing failed; enter the model ID manually"
+    if timed_out.is_set():
+        return [], "Model listing unavailable or timed out"
     if len(output) > 65_536:
         return [], "Model listing exceeded the safe response limit"
+    if returncode != 0:
+        return [], "Model listing failed; enter the model ID manually"
     names: list[str] = []
     for raw in output.decode("utf-8", errors="replace").splitlines():
         name = raw.strip()
