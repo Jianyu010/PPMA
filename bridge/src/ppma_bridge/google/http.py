@@ -1,6 +1,7 @@
 """Token-bearing transport restricted to Google or a loopback fake upstream."""
 
 import json
+import re
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
@@ -22,6 +23,48 @@ class ProviderError(Exception):
     def __init__(self, status: int, reason: str) -> None:
         super().__init__(reason)
         self.status = status
+
+
+SERVICES = {
+    "gmail.googleapis.com": "Gmail API",
+    "calendar-json.googleapis.com": "Google Calendar API",
+}
+"""APIs a connector calls, by the service name Google's error metadata gives."""
+
+DISABLED_REASONS = frozenset({"SERVICE_DISABLED", "accessNotConfigured"})
+
+
+class ServiceDisabledError(AuthorizationError):
+    """The API is off in the OAuth client's Cloud project: no sign-in can help, enabling it does.
+
+    The message is built from fixed text, an allowlisted service and a numeric project id; no
+    other part of Google's response leaves this module.
+    """
+
+
+def service_disabled(content: bytes) -> ServiceDisabledError | None:
+    """The actionable reason of a 403 that says the API is not enabled, else ``None``."""
+    try:
+        error = json.loads(content).get("error", {})
+        details = [d for d in error.get("details", []) if isinstance(d, dict)]
+        reasons = {d.get("reason") for d in details} | {
+            e.get("reason") for e in error.get("errors", []) if isinstance(e, dict)
+        }
+    except (ValueError, AttributeError, TypeError):
+        return None
+    if not reasons & DISABLED_REASONS:
+        return None
+    metadata: dict[str, Any] = next(
+        (d["metadata"] for d in details if isinstance(d.get("metadata"), dict)), {}
+    )
+    api = SERVICES.get(str(metadata.get("service", "")), "the connector's Google API")
+    project = re.fullmatch(r"projects/(\d{1,20})", str(metadata.get("consumer", "")))
+    where = f"Google Cloud project {project.group(1)}" if project else "your Google Cloud project"
+    return ServiceDisabledError(
+        f"The {api} is not enabled in {where}, the one your OAuth client belongs to. Enable it"
+        " in Google Cloud Console (APIs & Services → Library); PPMA tries again on its own, a"
+        " few minutes after."
+    )
 
 
 class GoogleHTTP:
@@ -92,6 +135,8 @@ class GoogleHTTP:
                             content.extend(chunk)
                     if response.status_code != 401:
                         break
+            if response.status_code == 403 and (disabled := service_disabled(bytes(content))):
+                raise disabled
             if response.status_code in {401, 403}:
                 raise AuthorizationError(
                     "Google access was denied; check authorization and account permissions."

@@ -21,6 +21,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-19 — **A Google API left off says so (#741)**: a 403 `SERVICE_DISABLED` (or
+  `accessNotConfigured`) from Gmail or Calendar raises `ServiceDisabledError`, whose text names
+  the API and the Cloud project to enable it in (fixed text; only an allowlisted service and a
+  numeric project id come from the response). A hosted connector's status now carries the safe
+  reason of any `AuthorizationError` instead of always "needs renewed consent", which sent users
+  to sign in again when only enabling the API could help. No contract change.
 - 2026-10-18 — **Google connectors use the system proxy (#709, part of #658)**: with
   `PPMA_GOOGLE_PROXY` unset, the bridge sends its calls to Google's official hosts (sign-in code
   exchange, token refresh, the gmail/gcal APIs) through the macOS system proxy, as #581 does for
