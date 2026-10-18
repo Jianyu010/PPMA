@@ -100,7 +100,7 @@ function headersFor(body) {
   return headers;
 }
 
-async function call(method, path, body) {
+async function call(method, path, body, { signal } = {}) {
   let response;
   try {
     response = await fetch(path, {
@@ -108,6 +108,7 @@ async function call(method, path, body) {
       headers: headersFor(body),
       body: body === undefined || body instanceof FormData ? body : JSON.stringify(body),
       cache: "no-store",
+      signal,
     });
   } catch {
     throw new Missing("PPMA is not reachable");
@@ -194,7 +195,7 @@ export const engines = {
 // The existing owner-only local status route reports completed live calls and tokens.
 // Reading it costs no model tokens and changes no Core state.
 export const inference = {
-  tally: async () => (await call("GET", "/_local/status?space=me"))?.inference ?? null,
+  tally: async (signal) => (await call("GET", "/_local/status?space=me", undefined, { signal }))?.inference ?? null,
 };
 
 // ------------------------------------------------------------------ flow policy (Core, ADR-0033)
