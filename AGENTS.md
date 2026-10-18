@@ -28,7 +28,8 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   shows its times in that zone with the offset, and the instructions say to write times for the
   user in it (`core.asking.in_user_zone`; UTC requests are unchanged). Owner-only loopback
   `GET`/`PUT /_local/timezone`, `POST /_local/timezone/detected`; the GUI shows times in the
-  pinned zone, else the browser's. Missions' own `NOW` stays UTC for now. No contract change.
+  pinned zone, else the browser's. Missions' own `NOW` stays UTC for now. A cassette recorded
+  before this change misses outside UTC: re-record it. No contract change.
 - 2026-10-18 — **A mission that produced its deliverable completes (#693)**: `mission.run` no
   longer offers the dispatch's app commands as callable `tools` (a mission cannot call them,
   invariant 4); they are an `EFFECTS` block to propose under `proposed.commands`, and the framing

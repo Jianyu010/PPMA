@@ -50,7 +50,10 @@ context blocks to that zone with its offset (`2026-10-18T11:56:00+00:00` →
 > shown in it. Write any time meant for the user in Asia/Shanghai local time, never in UTC, and
 > keep the offset in times you return in JSON.
 
-In UTC nothing changes. Times the model returns keep their offset and are read back as UTC.
+In UTC (or a zero-offset alias such as `GMT`) nothing changes. Times the model returns keep their
+offset and are read back as UTC. Replay keys on the exact request, so a cassette recorded before
+#668 still replays in UTC but misses for a space in another zone (the host's included, when the app
+has not reported one): re-record it.
 
 ## 1. Gate (`ingest.gate`)
 

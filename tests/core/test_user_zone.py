@@ -1,7 +1,7 @@
 """The user's timezone (#668): the setting, its precedence, and local times for the model."""
 
 from datetime import UTC, datetime
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pytest
 
@@ -72,3 +72,20 @@ def test_instruction_names_the_zone_and_its_offset() -> None:
     assert "Asia/Shanghai" in text
     assert "UTC+08:00" in text
     assert "never in UTC" in text
+
+
+@pytest.mark.parametrize("name", ["GMT", "Etc/GMT", "Etc/GMT+0", "Greenwich", "UTC"])
+def test_zero_offset_aliases_count_as_utc(name: str) -> None:
+    assert user_zone.is_utc(ZoneInfo(name))
+
+
+def test_a_host_without_a_tz_database_falls_back_to_plain_utc(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def missing(name: str) -> ZoneInfo:
+        raise ZoneInfoNotFoundError(name)
+
+    monkeypatch.setattr(user_zone, "ZoneInfo", missing)
+    tz = read(None, "UTC").info()
+    assert tz is UTC
+    assert user_zone.is_utc(tz)

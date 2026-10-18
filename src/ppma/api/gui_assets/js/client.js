@@ -300,8 +300,14 @@ export const timezone = {
   /** Report the zone this page runs in; the answer is the zone PPMA now writes in. */
   detected: (zone) =>
     live("timezone", () => call("POST", "/_local/timezone/detected", { zone }), () => previewZone(zone), PROBE),
-  /** Pin `zone`, or `null` for automatic. */
-  pin: (zone) => live("timezone", () => call("PUT", "/_local/timezone", { zone }), () => previewZone()),
+  /** Pin `zone`, or `null` for automatic. Needs the live route: preview saves nothing. */
+  pin: async (zone) => {
+    if (sources.timezone.mode !== "live") await timezone.get();
+    if (sources.timezone.mode !== "live") {
+      throw new PpmaError(503, "PPMA is not connected, so nothing was saved. Open PPMA from its desktop app and retry.");
+    }
+    return call("PUT", "/_local/timezone", { zone });
+  },
 };
 
 // ------------------------------------------------------------------ apps (bridge, #290)

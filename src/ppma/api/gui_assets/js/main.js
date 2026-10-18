@@ -16,6 +16,7 @@ import { renderTimezone, reportZone } from "./timezone.js";
 import { renderUsageWarning } from "./usage.js";
 
 const FIRST_LIST_WAIT_MS = 3000;
+const ZONE_WAIT_MS = 1500;
 
 const PAGES = {
   knows: { title: "What PPMA knows", eyebrow: "About you", render: renderKnows },
@@ -42,8 +43,9 @@ async function boot() {
     }
   }
 
-  // Tell PPMA the zone this computer is in (#668): it follows the user when they travel.
-  reportZone();
+  // Tell PPMA the zone this computer is in (#668): it follows the user when they travel. Wait
+  // briefly, so the first paint already shows a pinned zone; never longer than a moment.
+  await Promise.race([reportZone(), new Promise((resolve) => setTimeout(resolve, ZONE_WAIT_MS))]);
 
   const app = document.getElementById("app");
   const feedRoot = h("main", { class: "feed", id: "feed" });

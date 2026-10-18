@@ -83,7 +83,15 @@ let displayZone;
 
 /** Show times in `zone` (an IANA name); null goes back to the browser's own zone. */
 export function setDisplayZone(zone) {
-  displayZone = zone || undefined;
+  displayZone = undefined;
+  if (!zone) return;
+  try {
+    // A zone PPMA knows may be one this browser's ICU does not: keep the browser's then.
+    new Intl.DateTimeFormat(undefined, { timeZone: zone });
+    displayZone = zone;
+  } catch {
+    displayZone = undefined;
+  }
 }
 
 /** `Intl` date options in the zone the page shows times in. */

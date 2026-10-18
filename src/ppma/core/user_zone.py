@@ -18,7 +18,7 @@ import re
 from collections.abc import Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, tzinfo
 from functools import cache
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
@@ -29,7 +29,7 @@ TIMEZONE_KEY = "settings/timezone"
 """The space's timezone record: ``{detected, detected_at, pinned, pinned_at}`` (zones are IANA
 names, ``None`` when not set)."""
 
-USER_ZONE: ContextVar[ZoneInfo | None] = ContextVar("ppma_user_zone", default=None)
+USER_ZONE: ContextVar[tzinfo | None] = ContextVar("ppma_user_zone", default=None)
 """The zone of the space the current trigger runs in, or ``None`` (times stay UTC)."""
 
 Source = Literal["pinned", "detected", "default"]
@@ -66,9 +66,12 @@ class UserZone:
     pinned: str | None = None
     pinned_at: str | None = None
 
-    def info(self) -> ZoneInfo:
-        """The resolved zone."""
-        return ZoneInfo(self.zone)
+    def info(self) -> tzinfo:
+        """The resolved zone; plain UTC on a host with no tz database (nothing to look up)."""
+        try:
+            return ZoneInfo(self.zone)
+        except (ZoneInfoNotFoundError, ValueError):
+            return UTC
 
     def as_json(self) -> dict[str, Any]:
         """What the owner's route returns."""
@@ -132,13 +135,13 @@ def pinned_delta(value: Mapping[str, Any] | None, name: str | None, *, at: datet
     )
 
 
-def offset(tz: ZoneInfo, at: datetime) -> str:
+def offset(tz: tzinfo, at: datetime) -> str:
     """``+08:00``: the zone's UTC offset at ``at``."""
     stamp = at.astimezone(tz).isoformat()
     return "+00:00" if stamp.endswith("Z") else stamp[-6:]
 
 
-def localise(text: str, tz: ZoneInfo) -> str:
+def localise(text: str, tz: tzinfo) -> str:
     """``text`` with every ISO 8601 instant in it written in ``tz``, offset kept (the same
     instant; ``2026-10-18T11:56:00+00:00`` → ``2026-10-18T19:56:00+08:00``). Text without one,
     and times without an offset, are left as they are."""
@@ -154,7 +157,7 @@ def localise(text: str, tz: ZoneInfo) -> str:
     return _INSTANT.sub(local, text)
 
 
-def instruction(tz: ZoneInfo, now: datetime) -> str:
+def instruction(tz: tzinfo, now: datetime) -> str:
     """What the model is told about the user's zone (appended to every request's instructions)."""
     name = getattr(tz, "key", None) or str(tz)
     return (
@@ -164,11 +167,16 @@ def instruction(tz: ZoneInfo, now: datetime) -> str:
     )
 
 
-def is_utc(tz: ZoneInfo | None) -> bool:
-    """Whether ``tz`` is UTC itself (requests then stay exactly as before)."""
-    return tz is None or getattr(tz, "key", None) in _UTC_NAMES
+def is_utc(tz: tzinfo | None) -> bool:
+    """Whether ``tz`` is UTC itself or one of its zero-offset aliases (requests then stay exactly
+    as before)."""
+    return tz is None or tz is UTC or getattr(tz, "key", None) in _UTC_NAMES
 
 
 _UTC_NAMES = frozenset(
-    {"UTC", "UCT", "Universal", "Zulu", "Etc/UTC", "Etc/UCT", "Etc/Universal", "Etc/Zulu"}
+    {
+        *("UTC", "UCT", "Universal", "Zulu", "Etc/UTC", "Etc/UCT", "Etc/Universal", "Etc/Zulu"),
+        *("GMT", "GMT0", "GMT+0", "GMT-0", "Greenwich"),
+        *("Etc/GMT", "Etc/GMT0", "Etc/GMT+0", "Etc/GMT-0", "Etc/Greenwich"),
+    }
 )
