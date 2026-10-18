@@ -285,6 +285,13 @@ async def test_explicit_cli_logout_revokes_previous_success_and_recovers(
         ("codex", 0, b"Not logged in\n", b"", (False, "codex is not logged in")),
         (
             "codex",
+            0,
+            b"Error: Not logged in - run codex login",
+            b"",
+            (False, "codex is not logged in"),
+        ),
+        (
+            "codex",
             1,
             b"",
             b"Error checking login status: unreadable config",
@@ -305,6 +312,8 @@ async def test_explicit_cli_logout_revokes_previous_success_and_recovers(
             (False, "CLI login check unavailable or failed"),
         ),
         ("codex", 0, b"Logged in using ChatGPT", b"", (True, None)),
+        ("opencode", 0, b"10 credentials", b"", (True, None)),
+        ("opencode", 0, b"", b"", (False, "CLI login check unavailable or failed")),
     ],
 )
 def test_cli_login_status_only_claims_logout_from_explicit_evidence(
