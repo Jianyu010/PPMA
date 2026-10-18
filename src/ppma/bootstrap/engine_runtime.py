@@ -158,15 +158,10 @@ def _cli_models(kind: str, hidden: Path) -> tuple[list[str], str]:
         timed_out = True
         stop_child()
     finally:
+        # A descendant may keep the pipe open after the parent exits. Never
+        # close a BufferedReader's raw fd behind its back: its later close()
+        # could then close an unrelated fd recycled by another worker thread.
         reader.join(timeout=1)
-        if reader.is_alive() and child.stdout is not None:
-            # Descendants can retain the write end after their parent exits.
-            # Close our raw descriptor, then reject any incomplete catalog.
-            try:
-                os.close(child.stdout.fileno())
-            except (OSError, ValueError):
-                pass
-            reader.join(timeout=0.1)
 
     if reader.is_alive():
         return [], "Model listing incomplete; enter the model ID manually"
