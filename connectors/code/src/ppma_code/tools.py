@@ -8,9 +8,10 @@ reads. ``claim_issue`` and ``release_claim`` take an issue for PPMA and give it 
 policy before any of these runs.
 """
 
+import re
 from typing import Any, Literal
 
-from pydantic import Field, ValidationError
+from pydantic import Field, ValidationError, model_validator
 
 from ppma_code.changes import payload
 from ppma_code.claiming import Claimer, Refused
@@ -37,7 +38,24 @@ class DraftComment(OnPr):
 
 
 class OnIssue(OnPr):
-    """An issue (the claim tools refuse a pull request)."""
+    """An issue (the claim tools refuse a pull request), named by its work URI as the Core
+    sends it (``{"work": "code://github/o/r/issues/7"}``, contract §5) or by repo and number."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _from_work(cls, raw: Any) -> Any:
+        if not isinstance(raw, dict) or raw.get("work") is None:
+            return raw
+        found = _WORK.match(str(raw["work"]))
+        if found is None:
+            raise ValueError("work must be code://github/<owner>/<repo>/issues/<number>")
+        repo, number = found["repo"], int(found["number"])
+        if raw.get("repo", repo) != repo or raw.get("number", number) != number:
+            raise ValueError("work names another issue than repo and number")
+        return {**raw, "repo": repo, "number": number}
+
+
+_WORK = re.compile(r"^code://github/(?P<repo>[\w.-]+/[\w.-]+)/issues/(?P<number>[1-9]\d*)$")
 
 
 class Tools:

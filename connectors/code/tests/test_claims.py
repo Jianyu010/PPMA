@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import jsonschema
 import pytest
 from ppma_bridge.client import ContractClient
 from ppma_bridge.sdk import AppRuntime, ManualClock
@@ -200,6 +201,28 @@ async def test_held_closed_or_pull_requests_are_never_claimed(
 
 
 @pytest.mark.anyio
+async def test_the_cores_args_name_the_work_uri(github: Any) -> None:
+    github.hit(8, pr=False, author="alice")
+    tools = Tools(github.client())
+    work = {"work": "code://github/o/r/issues/8"}
+    status, result = await tools.run("claim_issue", work, "cmd1")
+    assert (status, result["work"]) == ("executed", work["work"])
+    assert (await tools.run("release_claim", work))[0] == "executed"
+    for bad in (
+        {"work": "code://github/o/r/pulls/8"},
+        {"work": "code://github/o/r/issues/8", "number": 9},
+        {},
+    ):
+        assert (await tools.run("claim_issue", bad, "cmd2"))[0] == "rejected"
+    schema = MANIFEST.tool("code.claim_issue")
+    assert schema is not None
+    validate = jsonschema.Draft202012Validator(schema.input_schema)
+    assert validate.is_valid(work)
+    assert validate.is_valid(ISSUE)
+    assert not validate.is_valid({})
+
+
+@pytest.mark.anyio
 async def test_a_failed_label_write_leaves_no_marker_to_beat_a_later_claim(github: Any) -> None:
     github.hit(8, pr=False, author="alice")
     github.fail_label = True
@@ -296,7 +319,7 @@ def claim_command(confidence: float, number: int = 8) -> Message:
         confidence=confidence,
         rationale="test",
         decision_id=new_ulid(NOW),
-        payload={"repo": "o/r", "number": number},
+        payload={"work": f"code://github/o/r/issues/{number}"},  # as the Core sends it
     )
 
 

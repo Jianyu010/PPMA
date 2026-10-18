@@ -107,6 +107,8 @@ Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma
   comments are seen from the second poll on (history reads no comments), and a branch counts
   for the repository its `origin` (else any GitHub remote, else its folder name) names.
 - **Claims an issue, or gives it back** — its only writes others see (ADR-0039 point 6):
+  - Both take the issue as `{"work": "code://github/<owner>/<repo>/issues/<n>"}`, the URI of
+    its `app.holder` (as the Core sends it, contract §5), or as `repo` and `number`.
   - `claim_issue` (`holding: claim`, threshold 0.8, so a less confident claim is asked) refuses
     a closed issue, a pull request, one assigned to anyone or already labelled `status/claimed`.
     With the user's token it comments "PPMA is working on this issue." with a hidden marker

@@ -168,11 +168,15 @@ def _tool(
     threshold: float,
     reversible: bool = True,
     holding: ToolHolding | None = None,
+    any_of: list[list[str]] | None = None,
 ) -> ToolDecl:
+    schema = _object(properties, required)
+    if any_of:
+        schema["anyOf"] = [{"required": names} for names in any_of]
     return ToolDecl(
         name=f"{APP}.{name}",
         description=description,
-        input_schema=_object(properties, required),
+        input_schema=schema,
         effect=effect,
         reversible=reversible,
         default_threshold=threshold,
@@ -181,6 +185,14 @@ def _tool(
 
 
 _PR = {"repo": _REPO, "number": _N}
+_WORK = {
+    "work": {
+        "type": "string",
+        "pattern": r"^code://github/[\w.-]+/[\w.-]+/issues/[1-9][0-9]*$",
+        "description": "The issue's work URI, as in app.holder (or give repo and number).",
+    },
+    **_PR,
+}
 MANIFEST = AppManifest(
     app=APP,
     version=VERSION,
@@ -225,20 +237,22 @@ MANIFEST = AppManifest(
             "Take an open issue for PPMA, so nobody else starts on it: with the user's token a "
             "comment saying PPMA works on it and the status/claimed label, with PPMA's own "
             "account an assignment. The earliest claim wins; a later one is refused.",
-            _PR,
-            ["repo", "number"],
+            _WORK,
+            [],
             ToolEffect.EXTERNAL,
             threshold=0.8,
             holding=ToolHolding.CLAIM,
+            any_of=[["work"], ["repo", "number"]],
         ),
         _tool(
             "release_claim",
             "Give back an issue PPMA claimed: remove only PPMA's own claim.",
-            _PR,
-            ["repo", "number"],
+            _WORK,
+            [],
             ToolEffect.EXTERNAL,
             threshold=0.5,
             holding=ToolHolding.RELEASE,
+            any_of=[["work"], ["repo", "number"]],
         ),
     ),
 )
