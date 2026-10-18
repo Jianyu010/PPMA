@@ -11,6 +11,7 @@ from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports import (
     AnswerShapeError,
     AskAnswer,
+    AskBudget,
     AskRequest,
     BudgetExhaustedError,
     ContextBlock,
@@ -178,3 +179,54 @@ def test_answer_with_reask_marks_a_failed_reask_with_two_calls() -> None:
     with pytest.raises(TransientInferenceError) as info:
         asyncio.run(answer_with_reask(_request(), call))
     assert info.value.calls == 2
+
+
+def test_retries_share_one_wall_budget_without_absolute_deadline() -> None:
+    """A short ask budget must not multiply across transient retries."""
+    async def scenario() -> None:
+        class SlowTransient:
+            name = "slow"
+
+            def __init__(self) -> None:
+                self.calls = 0
+                self.seen_budgets: list[float] = []
+
+            async def ask(self, request: AskRequest) -> AskAnswer:
+                self.calls += 1
+                self.seen_budgets.append(request.budget.max_seconds)
+                await asyncio.sleep(0.025)
+                raise TransientInferenceError("503")
+
+        inner = SlowTransient()
+        agent = CallPolicyAgent(
+            inner, clock=lambda: NOW,
+            policy=CallPolicy(max_attempts=5, base_delay=0.01, max_delay=0.01),
+        )
+        request = replace(_request(), budget=AskBudget(max_seconds=0.065))
+        start = asyncio.get_running_loop().time()
+        with pytest.raises(TransientInferenceError):
+            await agent.ask(request)
+        elapsed = asyncio.get_running_loop().time() - start
+        assert elapsed < 0.16
+        assert inner.calls <= 3
+        assert inner.seen_budgets[0] <= 0.065
+        if len(inner.seen_budgets) > 1:
+            assert inner.seen_budgets[1] < inner.seen_budgets[0]
+
+    asyncio.run(scenario())
+
+
+def test_inflight_attempt_is_cancelled_at_global_budget() -> None:
+    async def scenario() -> None:
+        class Hanging:
+            name = "hanging"
+
+            async def ask(self, request: AskRequest) -> AskAnswer:
+                await asyncio.sleep(1)
+                raise AssertionError("unreachable")
+
+        agent = CallPolicyAgent(Hanging(), clock=lambda: NOW)
+        with pytest.raises(TransientInferenceError, match="budget exhausted"):
+            await agent.ask(replace(_request(), budget=AskBudget(max_seconds=0.02)))
+
+    asyncio.run(scenario())
