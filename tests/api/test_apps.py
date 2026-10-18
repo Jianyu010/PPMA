@@ -361,7 +361,7 @@ async def test_account_routes_start_a_sign_in_and_read_its_status() -> None:
 
     def respond(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/connectors/gcal/account"
-        if request.method == "GET":
+        if request.method in ("GET", "DELETE"):
             return httpx.Response(200, json=status)
         return httpx.Response(202, json={**status, "state": "waiting", "account": "personal"})
 
@@ -391,6 +391,12 @@ async def test_account_routes_start_a_sign_in_and_read_its_status() -> None:
         body=json.dumps({"account": "personal", "test_account": False}).encode(),
     )
     assert undeclared.status == 422
+    # A sign-in Google refused never calls back; the owner cancels it (#658).
+    cancelled = await helpers.request(
+        app, "DELETE", "/_local/connectors/gcal/account", headers=local
+    )
+    assert cancelled.status == 200
+    assert cancelled.json()["state"] == "none"
 
 
 @pytest.mark.anyio

@@ -215,10 +215,16 @@ export const connectors = {
   connect: async (app, request) => {
     if (!request.client && !previewClient) throw new Error("Choose the OAuth client file Google offers for a Desktop app (a .json file).");
     if (request.client) previewClient = true;
-    ACCOUNTS[app] = { state: "waiting", account: request.account };
+    const waiting = { state: "waiting", account: request.account };
+    ACCOUNTS[app] = waiting;
     setTimeout(() => {
-      ACCOUNTS[app] = { state: "connected", account: request.account };
+      // A cancelled sign-in stays cancelled.
+      if (ACCOUNTS[app] === waiting) ACCOUNTS[app] = { state: "connected", account: request.account };
     }, 3000);
+    return clone(accountStatus(app));
+  },
+  cancel: async (app) => {
+    if (ACCOUNTS[app].state === "waiting") ACCOUNTS[app] = { state: "none", account: null };
     return clone(accountStatus(app));
   },
 };

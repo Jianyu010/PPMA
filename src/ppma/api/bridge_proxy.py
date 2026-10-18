@@ -214,6 +214,18 @@ class BridgeProxy:
         except ValueError as exc:
             raise BridgeError("Bridge returned an invalid account status.") from exc
 
+    async def cancel_account(self, app_id: str) -> AccountStatus:
+        try:
+            return _signin_page(
+                AccountStatus.model_validate(
+                    await self._request("DELETE", f"/connectors/{app_id}/account")
+                )
+            )
+        except BridgeError as exc:
+            raise _said(exc, ACCOUNT_REFUSED) from exc
+        except ValueError as exc:
+            raise BridgeError("Bridge returned an invalid account status.") from exc
+
 
 def _signin_page(status: AccountStatus) -> AccountStatus:
     """The GUI links only Google's own sign-in page, never another address the daemon names."""
@@ -238,8 +250,7 @@ ADD_REFUSED = {
 REMOVE_REFUSED = {
     404: "That connector was not added here.",
     409: "Unlink this connector before removing it.",
-    423: "A sign-in to this connector is still running. Finish it in your browser, or wait about"
-    " three minutes for it to time out, then remove the connector.",
+    423: "A sign-in to this connector is still running. Cancel it, then remove the connector.",
 }
 
 ACCOUNT_REFUSED = {

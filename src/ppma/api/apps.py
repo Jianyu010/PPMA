@@ -45,6 +45,7 @@ class Connectors(Protocol):
     async def remove_connector(self, app_id: str) -> None: ...
     async def account(self, app_id: str) -> AccountStatus: ...
     async def connect_account(self, app_id: str, request: AccountRequest) -> AccountStatus: ...
+    async def cancel_account(self, app_id: str) -> AccountStatus: ...
 
 
 @runtime_checkable
@@ -192,6 +193,14 @@ def apps_router(
             # The bridge opens Google's sign-in in the system browser and keeps the tokens.
             try:
                 return await connectors.connect_account(app_id, body)
+            except BridgeError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
+
+        @router.delete("/_local/connectors/{app_id}/account")
+        async def cancel(app_id: AppId) -> AccountStatus:
+            # Stops a sign-in Google refused and will never call back from (#658).
+            try:
+                return await connectors.cancel_account(app_id)
             except BridgeError as exc:
                 raise HTTPException(exc.status, str(exc)) from exc
 

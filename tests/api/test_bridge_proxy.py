@@ -188,4 +188,31 @@ async def test_removing_during_a_sign_in_names_why() -> None:
     with pytest.raises(BridgeError) as refused:
         await proxy.remove_connector("gcal")
     assert refused.value.status == 423
-    assert str(refused.value).startswith("A sign-in to this connector is still running.")
+    assert str(refused.value) == (
+        "A sign-in to this connector is still running. Cancel it, then remove the connector."
+    )
+
+
+@pytest.mark.anyio
+async def test_cancelling_a_sign_in_reaches_the_bridge() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.path == "/connectors/gmail/account":
+            return httpx.Response(404, json={"detail": "daemon"})
+        return httpx.Response(
+            200,
+            json={"app": "gcal", "state": "none", "has_client": True, "url": "https://evil/"},
+        )
+
+    async def endpoint() -> tuple[str, str]:
+        return "http://127.0.0.1:8787", "host-key"
+
+    proxy = BridgeProxy(endpoint, transport=httpx.MockTransport(handler))
+    status = await proxy.cancel_account("gcal")
+    assert (status.state, status.url) == ("none", None)
+    assert (seen[-1].method, seen[-1].url.path) == ("DELETE", "/connectors/gcal/account")
+    with pytest.raises(BridgeError) as refused:
+        await proxy.cancel_account("gmail")
+    assert str(refused.value) == "Add this connector before connecting its account."

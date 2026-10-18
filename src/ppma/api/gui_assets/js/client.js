@@ -353,6 +353,13 @@ export const connectors = {
       () => call("POST", `/_local/connectors/${encodeURIComponent(app)}/account`, request),
       () => preview.connectors.connect(app, request),
     ),
+  /** Stops a sign-in under way (#658): Google never calls back after refusing an account. */
+  cancel: (app) =>
+    live(
+      "apps",
+      () => call("DELETE", `/_local/connectors/${encodeURIComponent(app)}/account`),
+      () => preview.connectors.cancel(app),
+    ),
 };
 
 // ------------------------------------------------------------------ imports (bridge, #345)

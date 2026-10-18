@@ -165,4 +165,10 @@ def create_host(
             response.headers["Cache-Control"] = "no-store"
             return await signin.connect(app_id, body)
 
+        @app.delete("/connectors/{app_id}/account")
+        async def cancel(app_id: AppId, response: Response) -> AccountStatus:
+            # Stops a running sign-in (#658); the account connected before, if any, stays.
+            response.headers["Cache-Control"] = "no-store"
+            return await signin.cancel(app_id)
+
     return app
