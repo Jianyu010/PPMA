@@ -3,6 +3,8 @@
 from datetime import datetime
 from typing import Any, Literal
 
+from pydantic import Field
+
 from ppma_contracts.base import AppId, ContractModel
 from ppma_contracts.manifest import AppManifest
 
@@ -103,3 +105,26 @@ class ConnectorOffer(BridgeModel):
     installed_version: str | None = None
     compatible: bool
     reason: str | None = None
+
+
+class AccountRequest(BridgeModel):
+    """Connect a connector's account from the GUI, as ``ppma-bridge connect`` does (#543).
+
+    ``client`` is the Google Desktop OAuth client JSON the owner chose; without it the client
+    kept from an earlier connect is used.
+    """
+
+    account: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,47}$")
+    test_account: Literal[True]
+    client: dict[str, Any] | None = None
+
+
+class AccountStatus(BridgeModel):
+    """Where connecting a connector's account stands; never a token or a client secret."""
+
+    app: AppId
+    state: Literal["none", "waiting", "connected", "failed"]
+    account: str | None = None
+    has_client: bool = False
+    url: str | None = None
+    detail: str | None = None

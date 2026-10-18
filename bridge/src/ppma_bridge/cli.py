@@ -55,6 +55,7 @@ async def serve(
     import uvicorn
     from filelock import FileLock
 
+    from ppma_bridge.accounts import Accounts
     from ppma_bridge.catalog import Catalog
     from ppma_bridge.connector_install import Installer
 
@@ -72,6 +73,7 @@ async def serve(
             old = LinkStore(legacy)
             service.store.save(old.links)
             service.store.links = old.links
+        accounts = Accounts(directory)
         listener = _listen(port)
         try:
             if announce:
@@ -80,7 +82,7 @@ async def serve(
                 _announce(listener, announce)
             server = uvicorn.Server(
                 uvicorn.Config(
-                    create_host(service, key, installer=installer),
+                    create_host(service, key, installer=installer, accounts=accounts),
                     log_level="warning",
                     access_log=False,
                 )
@@ -116,6 +118,7 @@ async def serve(
             finally:
                 connectors.cancel()
                 await asyncio.gather(connectors, return_exceptions=True)
+                await accounts.close()
                 if watcher is not None:
                     watcher.cancel()
                     await asyncio.gather(watcher, return_exceptions=True)

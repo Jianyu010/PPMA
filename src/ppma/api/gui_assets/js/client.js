@@ -298,8 +298,11 @@ export const apps = {
 //
 // ConnectorOffer { app, distribution, version, description, installed, installed_version,
 //                  compatible: boolean, reason }
+// AccountStatus  { app, state: "none"|"waiting"|"connected"|"failed", account, has_client, url,
+//                  detail }
 // The connectors this install ships. Adding one installs it in the bridge; it then shows up among
-// the apps to link once its account is connected.
+// the apps to link once its account is connected. Connecting starts Google's sign-in in the system
+// browser and returns at once; the status says when it is done.
 
 export const connectors = {
   list: () => live("apps", () => call("GET", "/_local/connectors"), preview.connectors.list),
@@ -314,6 +317,19 @@ export const connectors = {
       "apps",
       () => call("DELETE", `/_local/connectors/${encodeURIComponent(app)}`),
       () => preview.connectors.remove(app),
+    ),
+  account: (app) =>
+    live(
+      "apps",
+      () => call("GET", `/_local/connectors/${encodeURIComponent(app)}/account`),
+      () => preview.connectors.account(app),
+    ),
+  /** { account, test_account: true, client: <the Desktop OAuth client JSON> | null } */
+  connect: (app, request) =>
+    live(
+      "apps",
+      () => call("POST", `/_local/connectors/${encodeURIComponent(app)}/account`, request),
+      () => preview.connectors.connect(app, request),
     ),
 };
 
