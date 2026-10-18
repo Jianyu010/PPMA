@@ -367,7 +367,9 @@ class SqliteMonetaryBudget(SqliteStoreBase):
             row = conn.execute(
                 "SELECT ceiling FROM budget_dispatches WHERE dispatch_id = ?", (key,)
             ).fetchone()
-            return _balance(conn, "dispatch_id = ?", (key,), int(row[0])) if row is not None else None
+            if row is None:
+                return None
+            return _balance(conn, "dispatch_id = ?", (key,), int(row[0]))
 
         finally:
             if conn.in_transaction:
