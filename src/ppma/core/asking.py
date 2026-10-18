@@ -203,7 +203,8 @@ class Asks:
             )
             raise
         logger.info(
-            "core ask completed task=%s wall_s=%.3f calls=%d input_tokens=%d output_tokens=%d token=%s",
+            "core ask completed task=%s wall_s=%.3f calls=%d "
+            "input_tokens=%d output_tokens=%d token=%s",
             request.task,
             time.monotonic() - started,
             answer.calls,
