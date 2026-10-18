@@ -537,16 +537,19 @@ class EngineManager:
                             continue
                         verified = self._cli_verified[slot]
                         # A successful login probe can recover a previous failed
-                        # ask; a missing executable can invalidate previous success.
-                        # Other auth probes are not equivalent to model inference
-                        # and must not override that stronger evidence.
-                        missing = result[1] is not None and result[1].endswith(
-                            " CLI is not installed"
+                        # ask. An explicit logout or removed executable invalidates
+                        # previous success; only inconclusive probe failures must
+                        # not override a completed model call (#376, #536).
+                        reason = result[1] or ""
+                        revoked = (
+                            reason.endswith(" CLI is not installed")
+                            or reason.endswith(" is not logged in")
+                            or reason == "No authenticated opencode provider"
                         )
-                        if verified is not None and not result[0] and not missing:
+                        if verified is not None and not result[0] and not revoked:
                             self._last_health[slot] = time.monotonic()
                             continue
-                        if (verified is False and result[0]) or missing:
+                        if (verified is False and result[0]) or revoked:
                             self._cli_verified[slot] = None
                     self._status[slot] = "works" if result[0] else "failing"
                     self._detail[slot] = result[1]
