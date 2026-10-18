@@ -354,7 +354,8 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
         n.textContent.includes("Delayed warning") &&
         n.textContent.includes("has not confirmed")),
         "F17: a later omitted card retains its accessible uncertainty notice");
-      upstream = [{...ask6, status:"answered", answer:{answer:"Needs confirmation", option_index:null}}];
+      upstream = [{...ask6, status:"answered",
+        answer:{answer:"Needs confirmation", option_index:null}}];
       streamController.enqueue(new TextEncoder().encode(
         "data: " + JSON.stringify(upstream) + "\\n\\n"));
       await flush(); await flush();
