@@ -12,6 +12,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
   const openWhy = new Set();
   const reasons = new Map(); // id -> Promise<Explanation>, so redraws don't refetch
   const drafts = new Map(); // id -> free-text answer being typed, so redraws don't lose it
+  const submitting = new Map(); // id -> { answer, state }, held until the outcome reaches the feed
   const errors = new Map(); // id -> why the last answer/dismiss failed
   let shown = null; // the item list last drawn, as JSON
   let wanted = null; // the item a desktop notification's click asked to see (#629)
@@ -19,12 +20,16 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
 
   const draw = () => {
     // Keep the caret in a free-text answer across a redraw.
-    const focused = document.activeElement?.dataset?.draft ?? null;
+    const active = document.activeElement;
+    const focused = active?.dataset?.draft ?? null;
+    const selection = typeof active?.selectionStart === "number"
+      ? [active.selectionStart, active.selectionEnd] : null;
     fill(root, header(), requestBox(), notice, body()); // notice: what PPMA set aside (#530), kept across redraws
+    for (const field of root.querySelectorAll(".free-text textarea")) sizeReply(field);
     if (focused) {
-      const input = root.querySelector(`input[data-draft="${CSS.escape(focused)}"]`);
+      const input = root.querySelector(`[data-draft="${CSS.escape(focused)}"]`);
       input?.focus();
-      input?.setSelectionRange(input.value.length, input.value.length);
+      if (input && selection) input.setSelectionRange(...selection);
     }
     if (wanted !== null) {
       const target = root.querySelector(`[data-item="${CSS.escape(wanted)}"]`);
@@ -174,7 +179,17 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
       ),
       h("h3", { class: "card-title" }, item.title),
       item.body && h("p", { class: "card-body" }, item.body),
-      item.kind === "question" && item.status === "pending" && questionActions(item),
+      item.kind === "question" && item.status === "pending" &&
+        (submitting.has(item.id)
+          ? h(
+              "p",
+              { class: "card-answer muted", "aria-live": "polite", "aria-busy": submitting.get(item.id).state === "sending" ? "true" : "false" },
+              submitting.get(item.id).state === "sending"
+                ? "Sending your reply… "
+                : "Reply submitted. Awaiting confirmation… ",
+              submitting.get(item.id).answer.answer,
+            )
+          : questionActions(item)),
       item.kind === "request" &&
         h(
           "p",
@@ -203,7 +218,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
             "Why?",
           ),
         item.kind === "question" &&
-          item.status === "pending" &&
+          item.status === "pending" && !submitting.has(item.id) &&
           h("button", { class: "link-btn", type: "button", onclick: () => act(item.id, () => feed.dismiss(item.id)) }, "Dismiss"),
       ),
       openWhy.has(item.id) && whyPanel(item),
@@ -212,21 +227,19 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
 
   const questionActions = (item) => {
     const input = item.allow_free_text
-      ? h("input", {
+      ? h("textarea", {
           class: "input",
-          type: "text",
+          rows: "2",
           placeholder: "Or answer in your own words",
           "aria-label": "Your answer",
-          value: drafts.get(item.id) ?? "",
           dataset: { draft: item.id },
-          oninput: (event) => drafts.set(item.id, event.target.value),
-        })
+          oninput: (event) => {
+            drafts.set(item.id, event.target.value);
+            sizeReply(event.target);
+          },
+        }, drafts.get(item.id) ?? "")
       : null;
-    const send = (answer) =>
-      act(item.id, async () => {
-        await feed.answer(item.id, answer);
-        drafts.delete(item.id);
-      });
+    const send = (answer) => submitAnswer(item.id, answer);
     return h(
       "div",
       { class: "card-actions" },
@@ -254,19 +267,44 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
     );
   };
 
+  const sizeReply = (field) => {
+    field.style.height = "auto";
+    field.style.height = `${Math.min(field.scrollHeight, 180)}px`;
+  };
+
+  // A 202 accepts the answer before the outcome is written. Keep the submitted value visible
+  // while a stale feed snapshot still says "pending"; never send it a second time (#686).
+  const submitAnswer = async (id, answer) => {
+    if (submitting.has(id)) return;
+    errors.delete(id);
+    submitting.set(id, { answer, state: "sending" });
+    draw();
+    try {
+      await feed.answer(id, answer);
+      drafts.delete(id);
+      submitting.set(id, { answer, state: "accepted" });
+    } catch (error) {
+      submitting.delete(id);
+      errors.set(id, `Not sent: ${error?.message ?? error}`);
+    }
+    draw();
+    await refresh();
+  };
+
   const whyPanel = (item) => {
     const panel = h("div", { class: "why" }, h("p", { class: "muted" }, "Loading the reasons…"));
     if (!reasons.has(item.id)) reasons.set(item.id, feed.why(item.id));
     reasons
       .get(item.id)
       .then((explanation) => {
-        fill(panel, 
+        const basis = distinctBasis(explanation.basis);
+        fill(panel,
           h("p", { class: "why-rationale" }, explanation.rationale),
-          explanation.basis?.length > 0 &&
+          basis.length > 0 &&
             h(
               "ul",
               { class: "why-basis" },
-              explanation.basis.map((b) => h("li", {}, h("span", { class: "basis-kind" }, b.kind), b.note ?? b.ref)),
+              basis.map((b) => h("li", {}, h("span", { class: "basis-kind" }, b.kind), b.note ?? b.ref)),
             ),
         );
       })
@@ -293,6 +331,11 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
     const json = JSON.stringify(next);
     if (!force && json === shown) return; // a poll with no news: leave the page alone
     shown = json;
+    // A successful answer is accepted before the durable outcome arrives; the next server read
+    // may still show a pending question. Clear the local pending state only at a terminal state.
+    for (const id of submitting.keys()) {
+      if (!next.some((item) => item.id === id && item.status === "pending")) submitting.delete(id);
+    }
     items = next;
     draw();
   };
@@ -313,4 +356,15 @@ function labelFor(item) {
   if (item.kind === "brief") return "Brief";
   if (item.kind === "request") return "You asked";
   return "Notice";
+}
+
+/** De-duplicate only identical displayed evidence; never erase provenance or merge distinct refs. */
+export function distinctBasis(basis = []) {
+  const seen = new Set();
+  return (basis ?? []).filter((entry) => {
+    const key = JSON.stringify([entry.kind, entry.ref, entry.note]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
