@@ -166,9 +166,11 @@ FeedItem { id, kind: notification | question | brief | request, title, body,
   A question's free-text answer uses a growing multiline field (#686). On Send, the GUI
   immediately shows the submitted text as sending and disables resubmission/dismissal;
   after the 202 response it reports accepted but awaits the recorded outcome. An observed
-  answer cannot revert to pending from a stale snapshot. If no outcome arrives within 30 s,
-  the draft returns with a warning to check before retrying; no automatic second send occurs.
-  If sending fails, the draft also remains editable.
+  terminal answer, dismissal or expiry cannot revert to pending from a stale snapshot.
+  The entire reply/dismiss submission and outcome wait has a 30 s bound (including a stuck POST);
+  an unconfirmed reply restores its draft with a check-before-retrying warning, never auto-resends,
+  and a later terminal outcome clears the warning. Dismiss is also guarded against double-clicks.
+  If sending fails, the draft remains editable.
 - The GUI reads the stream with `fetch` (not `EventSource`, which can't send headers), so the
   `X-PPMA-Setup-Token` header goes along like on every other route. Heartbeat comments are fine.
   If the stream drops, the GUI polls `GET /_local/feed` every 5 s and reconnects.
