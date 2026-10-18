@@ -206,6 +206,12 @@ read-only, non-generating request: it never calls a provider. When the tally's
 the configured threshold, a warning appears above the home screen with the
 count and an **Adjust warning** shortcut to model settings.
 
+The status request has a five-second cancellation deadline. Turning warnings
+off immediately removes the banner and aborts any in-flight read; changing the
+threshold during a read applies the new level without waiting for the next
+periodic poll. Use **Refresh saved settings** in the model sheet to reload
+provider configuration without discarding unsaved model edits.
+
 The model settings sheet offers **Off**, 10k, 20k (default), 50k and 100k
 tokens. This is a browser-local UI preference; a second browser can have
 another threshold. Missing/malformed/unreachable inference data never claims
