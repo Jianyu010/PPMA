@@ -351,10 +351,10 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
       await flush(); await flush();
       rejectMissingAnswer(new Error("offline"));
       await flush(); await flush();
-      assert.ok(root.textContent.includes("Not sent: PPMA is not reachable"),
+      assert.ok(root.textContent.includes("Not sent: offline"),
         "F14: the failed send warning survives a follow-up empty read");
       assert.ok(root.flatten().some(n => n.attrs.role === "alert" &&
-        n.textContent.includes("Not sent: PPMA is not reachable")));
+        n.textContent.includes("Not sent: offline")));
 
       // F15: evicting an orphan notice also evicts its unreachable error entry.
       for (let i = 0; i < 22; i++) {
