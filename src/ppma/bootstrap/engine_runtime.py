@@ -113,21 +113,26 @@ def _cli_ready(kind: str, hidden: Path) -> tuple[bool, str | None]:
     if kind == "claude-code":
         # Warnings may precede the JSON status; parse complete JSON or one
         # JSON line without inferring a logout from an arbitrary error.
-        for payload in (result.stdout, *result.stdout.splitlines()):
-            try:
-                status = json.loads(payload)
-            except (ValueError, UnicodeDecodeError):
-                continue
-            if isinstance(status, dict) and status.get("loggedIn") is False:
-                return False, "claude is not logged in"
+        for stream in (result.stdout, result.stderr):
+            for payload in (stream, *stream.splitlines()):
+                try:
+                    status = json.loads(payload)
+                except (ValueError, UnicodeDecodeError):
+                    continue
+                if isinstance(status, dict) and status.get("loggedIn") is False:
+                    return False, "claude is not logged in"
         if logged_out_line:
             return False, "claude is not logged in"
     if kind == "codex" and logged_out_line:
         return False, "codex is not logged in"
     if kind == "opencode":
         listed = result.stdout.decode("utf-8", errors="replace").strip().lower()
-        # Word boundaries prevent "10 credentials" from matching "0 credentials".
-        if re.search(r"\b(?:0|no) credentials\b", listed):
+        # Only a complete, affirmative no-credentials status counts: neither
+        # "10 credentials" nor "error: no credentials file found" is a logout.
+        if any(
+            re.fullmatch(r"(?:0|no) credentials[.!]?", line.strip())
+            for line in listed.splitlines()
+        ):
             return False, "No authenticated opencode provider"
         if not listed:
             # Empty stdout is inconclusive, even when the exit code is zero.
