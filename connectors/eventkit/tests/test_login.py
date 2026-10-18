@@ -31,6 +31,8 @@ class Recorder:
         if tool == "pgrep":
             self.alive -= 1
             return 0 if self.alive >= 0 else 1
+        if argv[1] == "print":
+            return 113  # launchd: the label is not loaded (any more)
         return 0
 
     def names(self) -> list[str]:
@@ -87,6 +89,7 @@ def test_turn_on_stops_the_old_connector_then_writes_the_bundle_and_loads_it(
         "pgrep -f",
         "pgrep -f",
         "launchctl bootout",
+        "launchctl print",
         "launchctl bootstrap",
     ]
     assert run.commands[-1] == ["/bin/launchctl", "bootstrap", "gui/501", str(path)]

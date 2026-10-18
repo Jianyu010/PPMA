@@ -16,7 +16,7 @@ class Recorder:
 
     def __call__(self, argv: Sequence[str]) -> int:
         self.commands.append(list(argv))
-        return 0
+        return 113 if argv[1:2] == ["print"] else 0  # launchd: the label is gone
 
 
 def _agent(tmp_path: Path, *, no_dialogs: bool = False) -> LoginAgent:

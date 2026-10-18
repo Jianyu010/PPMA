@@ -28,9 +28,15 @@ LAUNCHCTL = "/bin/launchctl"
 STILL_UNLOADING = 5
 """``bootstrap``'s exit (EIO) while launchd is still stopping a job ``bootout`` just removed."""
 
-LOAD_ATTEMPTS = 20
+UNLOAD_WAIT_SECONDS = 30.0
+"""How long a reload waits for the job ``bootout`` removed to be gone: past launchd's default
+``ExitTimeOut`` (20 s), after which it SIGKILLs a job that does not stop."""
+
+UNLOAD_POLL_SECONDS = 0.25
+
+LOAD_ATTEMPTS = 4
 LOAD_RETRY_SECONDS = 0.5
-"""How long a reload waits for the old job to be gone: 20 tries, 0.5 s apart (about 10 s)."""
+"""A last few tries when ``bootstrap`` still says 5; a 5 that stays is reported, not waited on."""
 
 PROXY_VARIABLES = (
     "HTTPS_PROXY",
@@ -96,6 +102,11 @@ def unload_command(label: str, uid: int) -> list[str]:
     return [LAUNCHCTL, "bootout", f"gui/{uid}/{label}"]
 
 
+def loaded_command(label: str, uid: int) -> list[str]:
+    """Exit 0 while ``label`` is still loaded in the user's GUI session."""
+    return [LAUNCHCTL, "print", f"gui/{uid}/{label}"]
+
+
 def load_command(path: Path, uid: int) -> list[str]:
     """Load the agent into the user's GUI session; with ``RunAtLoad`` it starts at once."""
     return [LAUNCHCTL, "bootstrap", f"gui/{uid}", str(path)]
@@ -125,15 +136,18 @@ def install(
 
     An agent already loaded is unloaded first, so this also restarts the app on new code.
     ``bootout`` returns while launchd is still stopping a running job, and a ``bootstrap`` of the
-    same label in that window fails with 5, which left no agent at all (PPMA#672): the load is
-    tried again until the old job is gone.
+    same label in that window fails with 5, which left no agent at all (PPMA#672). So after a
+    ``bootout`` that removed a job, the load waits until ``launchctl print`` no longer finds the
+    label (at most ``UNLOAD_WAIT_SECONDS``), and a 5 is still tried a few more times. A
+    ``bootout`` that removed nothing waits for nothing, so a 5 that cannot clear fails quickly.
     """
     _require_macos(platform or sys.platform)
     user = os.getuid() if uid is None else uid
     path = agent_path(agent.label, home)
     path.parent.mkdir(parents=True, exist_ok=True)
     agent.log.parent.mkdir(parents=True, exist_ok=True)
-    run(unload_command(agent.label, user))
+    if run(unload_command(agent.label, user)) == 0:
+        _wait_until_unloaded(agent.label, user, run, sleep)
     partial = path.with_suffix(".plist.partial")
     partial.write_bytes(agent.plist())
     partial.chmod(0o644)
@@ -147,6 +161,14 @@ def install(
     if status != 0:
         raise LoginError(f"launchctl could not load {path} (exit {status})")
     return path
+
+
+def _wait_until_unloaded(label: str, uid: int, run: Runner, sleep: Callable[[float], None]) -> None:
+    """Poll until launchd has finished removing ``label`` (bounded; the load decides then)."""
+    waited = 0.0
+    while waited < UNLOAD_WAIT_SECONDS and run(loaded_command(label, uid)) == 0:
+        sleep(UNLOAD_POLL_SECONDS)
+        waited += UNLOAD_POLL_SECONDS
 
 
 def remove(
