@@ -350,7 +350,7 @@ def pr_body(candidate: Candidate, version: str, body: str, upgraded: ci_upgrade.
         f"Releases `{TAG_PREFIX}{version}` (ADR-0021 Amendment 4). The head is the candidate "
         f"`{candidate.sha[:12]}` plus one commit that sets the version and dates the CHANGELOG.\n"
         f"It merges once `merge-gate` is green (tier 1 and a clean review; ADR-0021 Amendment 6), "
-        f"and the release job then tags this head. `{LABEL}` keeps it on this candidate; `hold` "
+        f"and the release job then tags this head. `{LABEL}` keeps it on this candidate; `pr/hold` "
         f"stops it.\n\n### Evidence\n\nNightly run {candidate.run_url} ({candidate.run_at}), with "
         f"the soak and the live tests run:\n\n{jobs}\n\n{upgraded.evidence()}\n\n"
         f"### Changes\n\n{body}"

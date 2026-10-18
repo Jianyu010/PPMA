@@ -13,14 +13,14 @@
 # - auto: the automatic route (ADR-0021 Amendment 3 point 1, #440). When a tier-1 run succeeds or
 #   the OpenCode review finishes, `merge-gate` goes green with no label if tier 1 passed and main's
 #   review of that head is clean (and no Codex P0/P1 is open); otherwise it stays pending. gate.yml
-#   re-evaluates it on a `hold` change or a draft conversion; a manual dispatch from main with the
+#   re-evaluates it on a `pr/hold` change or a draft conversion; a manual dispatch from main with the
 #   PR number does too, and a 15-minute sweep re-checks the PRs it posted (late Codex threads). A
 #   newer auto run for the same head replaces an older one.
 # - merge: the merger (ADR-0021 Amendment 5, #523; scripts/ci_merge.py). After any run that can
 #   turn a gate green (a successful tier-1 run or a finished review of a PR, a Gate run such as a
 #   `ready` label), after CI on a push to main, and on the 15-minute sweep, it merges every open PR
 #   whose `merge-gate` is green, oldest first, whether or not it is up to date with main (a branch is
-#   never updated; a semantic break shows up in the nightly). Drafts and `hold` are skipped; what
+#   never updated; a semantic break shows up in the nightly). Drafts and `pr/hold` are skipped; what
 #   a PR changes does not matter (ADR-0021 Amendment 6); a PR that conflicts with main is told so
 #   once per head. With the PPMA_MERGE_TOKEN secret it merges as the owner (workflow changes
 #   allowed, push workflows start); without it, with the workflow token. The repository variable MERGER=dry-run makes it only print its steps.

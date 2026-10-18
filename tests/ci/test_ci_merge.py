@@ -249,7 +249,7 @@ def test_the_newest_gate_status_wins() -> None:
 @pytest.mark.parametrize(
     ("pull", "why"),
     [
-        (_api_pull(5, labels=(HOLD,)), "`hold` added"),
+        (_api_pull(5, labels=(HOLD,)), "`pr/hold` added"),
         (_api_pull(5, draft=True), "a draft now"),
         (_api_pull(5, gate="pending"), "`merge-gate` is pending now"),
         (_api_pull(5, state="closed"), "no longer open"),

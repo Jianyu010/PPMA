@@ -33,12 +33,12 @@ the gate green while it runs, fails or is cancelled.
 ``auto`` (ADR-0021 Amendment 3 point 1, #440) is the second route to a green ``merge-gate``, with no
 label: it posts success when tier 1 passed on the head, the OpenCode review of that head reports no
 blocking findings, no unresolved Codex thread carries a P0 or P1, and the PR is open to the route
-(not a draft, no ``hold`` label; every path is open to it, CI, ADRs and AGENTS.md §4 included,
+(not a draft, no ``pr/hold`` label; every path is open to it, CI, ADRs and AGENTS.md §4 included,
 ADR-0021 Amendment 6). A review counts
 only when ``github-actions[bot]`` posted it with the head's marker while a successful
 ``pull_request_target`` run of main's ``opencode-review.yml`` for that head was running. Anything
 missing keeps the gate pending (fail closed); ``ready`` stays the route a person can always take.
-It runs when a tier-1 run or the review finishes (``workflow_run``), when ``hold`` changes or the
+It runs when a tier-1 run or the review finishes (``workflow_run``), when ``pr/hold`` changes or the
 PR becomes or stops being a draft, on a manual dispatch from ``main``, and every 15 minutes over
 the PRs it posted (``--all``), which is how a Codex thread opened or resolved later is seen. A base
 change makes the earlier tier 1 and review stale until a new push, so ``guard`` sets the gate of a
@@ -66,7 +66,9 @@ import urllib.request
 from typing import Any
 
 LABEL = "ready"
-HOLD = "hold"
+HOLD = "pr/hold"
+# The pre-#598 name still holds for a transition, so a PR held before the rename stays held.
+HOLD_NAMES = frozenset({HOLD, "hold"})
 CONTEXT = "merge-gate"
 WAITING = "waiting for tier 1 and the AI review on this commit"
 REVIEW_WORKFLOW = "opencode-review.yml"
@@ -378,7 +380,7 @@ def auto_problems(gh: GitHub, pull: dict[str, Any], required: list[str]) -> list
         return ["the PR is not open"]
     if pull.get("draft"):
         return ["the PR is a draft"]
-    if HOLD in labels:
+    if HOLD_NAMES & set(labels):
         return [f"the PR is on `{HOLD}`"]
     if pull.get("mergeable") is False:
         return ["the PR conflicts with its base"]
@@ -447,7 +449,7 @@ def _changed(now: dict[str, Any], judged: dict[str, Any]) -> bool:
         or now.get("state", "open") != "open"
         or now.get("draft")
         or now.get("mergeable") is not True  # a conflict, or GitHub recomputing after a base move
-        or {LABEL, HOLD} & labels
+        or {LABEL, *HOLD_NAMES} & labels
     )
 
 
@@ -599,7 +601,7 @@ def guard(gh: GitHub, event: dict[str, Any], required: list[str], run_url: str) 
         auto(gh, number, required, run_url)
         return False
     label = (event.get("label") or {}).get("name")
-    if label == HOLD and action in ("labeled", "unlabeled") and LABEL not in labels:
+    if label in HOLD_NAMES and action in ("labeled", "unlabeled") and LABEL not in labels:
         auto(gh, number, required, run_url)
         return False
     if label != LABEL:

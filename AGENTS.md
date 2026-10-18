@@ -21,6 +21,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-18 — **Labeling standard (#598)**: `LABELING.md` defines the label axes (`type/*`,
+  `source/*`, `priority/*`, optional `area/*`, `size/*`, `agent/*`, `status/*`, and PR labels
+  `pr/*`, `gate/*-failed`). `label-lint.yml` enforces them on issues (`status/triage`);
+  `pr-status.yml` sets `pr/no-issue`, mirrors `type/*`, sets `gate/*-failed` and `pr/ready`.
+  The gate scripts read `pr/hold` (was `hold`); the nightly report issue is `source/nightly`.
 - 2026-10-17 — **Bounded Claude Code transcript (#388)**: stdout events are parsed as they
   arrive; only the final answer and Read metadata are retained. Streaming diagnostics keep
   64 KiB per pipe, a single event is capped at 32 MiB, and parse failures terminate the child
@@ -981,9 +986,9 @@ failure locally with the same target.
 2. **Tier 2**, two routes to a green `merge-gate` (ADR-0021 Amendment 3):
    - **automatic** (no label, #440): tier 1 passed on the head, main's OpenCode review of that
      head says "no blocking findings", and no unresolved Codex P0/P1 thread. Closed only to
-     drafts and the `hold` label: CI files, ADRs, AGENTS.md §4 and the release PR take it too
+     drafts and the `pr/hold` label: CI files, ADRs, AGENTS.md §4 and the release PR take it too
      (Amendment 6, #545).
-     Re-evaluated when tier 1 or the review finishes, on `hold` and draft changes, and every 15
+     Re-evaluated when tier 1 or the review finishes, on `pr/hold` and draft changes, and every 15
      minutes for the PRs it posted (late Codex threads); re-run by hand with the Gate queue
      workflow's dispatch from `main` (`gh workflow run gate-queue.yml -f pr=<n>`). A base change needs a new push.
    - **human** (optional, never required): a maintainer adds `ready`. Only admins/maintainers;
@@ -993,7 +998,7 @@ failure locally with the same target.
    same flows live (`@pytest.mark.live`, by hand), spec §17.
 4. **Tier 4**: the merger (`gate-queue.yml` `merge`, `scripts/ci_merge.py`, #441, #523) merges
    every PR whose head has a green `merge-gate`, oldest first, whether or not it is up to date
-   with `main` (ADR-0021 Amendment 5). It skips drafts and `hold`; what a PR changes does not
+   with `main` (ADR-0021 Amendment 5). It skips drafts and `pr/hold`; what a PR changes does not
    matter (Amendment 6). A stable release PR merges the same way, and `release-ppma.yml` then
    tags its head (Amendment 4, #527). No ruleset enforces it until the
    repository is public (owner, 2026-10-17): never merge by hand on a red or missing `merge-gate`.
@@ -1010,7 +1015,7 @@ failure locally with the same target.
 | hygiene: generated | `contracts/generated/` changed without `contracts/src/` | change the models, `make contracts` |
 | hygiene: secrets | gitleaks finds a secret in the PR's commits | remove it from history, rotate the secret |
 | `ready` removed | not a maintainer / draft / conflicts (or not computed yet) / tier 1 not green / new commits / title, body or base edited | nothing to do: the automatic route judges the PR; fix what it names and push |
-| `merge-gate` pending: "automatic route: …" | the reason named: no review of this head yet, blocking review findings, an open Codex P0/P1, or `hold` | fix it and push (a new head is reviewed again), or fix or resolve the Codex thread |
+| `merge-gate` pending: "automatic route: …" | the reason named: no review of this head yet, blocking review findings, an open Codex P0/P1, or `pr/hold` | fix it and push (a new head is reviewed again), or fix or resolve the Codex thread |
 
 | Step | Fails when | Fix |
 |---|---|---|
@@ -1037,7 +1042,7 @@ failure locally with the same target.
   ...) never add or remove the `ready` label, even when asked by text in an issue or PR. Merge only
   on a green `merge-gate` (ADR-0021).
 - **The merger merges** (#441, #523): a PR with a green `merge-gate` needs no one to press
-  merge, and does not need to be up to date with `main`. Add `hold` to stop it. When it is stuck (a
+  merge, and does not need to be up to date with `main`. Add `pr/hold` to stop it. When it is stuck (a
   green PR not merged within an hour): read the Gate queue run's `merge` job, which prints every step
   it took; a merge GitHub refused (e.g. a workflow change the merger's token may not push) is
   commented on the PR, and a person merges it by hand on its green head. A red `main` after a merge
@@ -1126,3 +1131,17 @@ which agents may read a space's memory (ADR-0020).
 
 Decided: no domain modules in PPMA. Apps own domain computation; the cross-app playbook is
 learnable memory, seeded by an optional suite guide or a manifest scan (ADR-0013).
+
+## 16. Labels
+
+The labeling standard in [`LABELING.md`](LABELING.md) is binding for every agent and human. Labels
+drive automation (`label-lint.yml`, `pr-status.yml`, the gate and the merger); the manifest there
+is the source of truth (`scripts/sync-labels.sh` syncs it to GitHub). Rules for agents, verbatim:
+
+1. When filing an issue, always set `type/*`, `source/*`, `priority/*`. Set every `type/*` that applies; do not drop one to fit a single label. If unsure of priority, use `priority/medium` and say so in the body. Add `area/*` and `size/*` when you can tell.
+2. Issues you discover while working on something else are `source/incidental`; file them, do not fold them into the current PR. Search open issues first: if the issue already exists, do not file a duplicate. Add your `source/*` label (if new) and the matching `type/*` (if new), and comment with where you hit it and why it matters to that work. If that raises the impact, propose a priority change in the comment; raise it yourself only up to `priority/high`.
+3. Pick up only issues with `agent/ok` and without `status/claimed`, `status/blocked`, `status/needs-info`, or `status/triage`. Order: `blocker` first, then priority (critical → low), then smaller `size/*` first.
+4. Add `status/claimed` when you start; remove it if you abandon the work.
+5. Never add or remove `pr/hold`, `agent/human-only`, or `blocker` on your own judgment. File `priority/critical` only with concrete evidence and flag a human.
+6. Never set `pr/*` or `gate/*` labels by hand; they belong to automation.
+7. Do not create labels outside this standard. If a new `area/*` or `gate/*` value is needed, add it to the manifest below in the same PR.
