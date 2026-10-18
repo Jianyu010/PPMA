@@ -11,6 +11,15 @@
       ],
       "title": "ToolEffect",
       "type": "string"
+    },
+    "ToolHolding": {
+      "description": "A tool's part in who holds a piece of work (ADR-0039 point 6).",
+      "enum": [
+        "claim",
+        "release"
+      ],
+      "title": "ToolHolding",
+      "type": "string"
     }
   },
   "description": "A tool the app implements; its shape mirrors MCP's Tool.\n\nThe MCP bridge derives tool annotations from ``effect`` and ``reversible``:\n``readOnlyHint = (effect == none)``;\n``destructiveHint = (effect == delete) or (effect == update and not reversible)``;\n``openWorldHint = (effect == external)``; ``idempotentHint`` is not derived.",
@@ -32,6 +41,18 @@
     "effect": {
       "$ref": "#/$defs/ToolEffect",
       "description": "PPMA extension: the tool's side effect. MCP bridge sets readOnlyHint = (effect == none); destructiveHint = (effect == delete) or (effect == update and not reversible); openWorldHint = (effect == external); idempotentHint is not derived."
+    },
+    "holding": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ToolHolding"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "PPMA extension: ``claim`` takes a piece of work for PPMA, ``release`` gives it up (ADR-0039 point 6). The app settles a race and answers ``rejected`` when the claim lost; its args name the work's URI."
     },
     "input_schema": {
       "additionalProperties": true,

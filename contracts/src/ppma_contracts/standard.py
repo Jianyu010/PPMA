@@ -36,6 +36,66 @@ class AppStatusPayload(ContractModel):
     since: UtcDatetime
 
 
+class Holder(StrEnum):
+    """Who holds a piece of an app's work (docs/contract.md §4, ADR-0039 point 1).
+
+    The app maps its own notions (an assignee, a claim label, a reply already sent) onto these.
+    ``ppma`` is PPMA's own account in the app; a hold PPMA's claim command caused is attributed
+    to PPMA by ``causation_id`` whatever this field says (ADR-0039 point 3).
+    """
+
+    USER = "user"
+    PPMA = "ppma"
+    OTHER = "other"
+    NONE = "none"
+    UNKNOWN = "unknown"
+
+
+class HoldStrength(StrEnum):
+    """``hard``: formally held (assigned, claimed). ``soft``: recent activity only."""
+
+    HARD = "hard"
+    SOFT = "soft"
+
+
+class AppHolderPayload(ContractModel):
+    """Who holds one piece of the app's work, as the app sees it now (ADR-0039 point 1).
+
+    Each report states the work's whole current state. An app that adopts ``app.holder`` reports
+    every open piece of work it wants gated, ``holder: none`` included; work it never reports is
+    not gated. The authenticated source app is authoritative only for its own ``work`` URIs.
+    """
+
+    work: NonEmptyStr = Field(
+        description="The work's URI in the app, e.g. ``code://github/owner/repo/issues/718``."
+    )
+    title: str | None = Field(default=None, description="Human-readable title of the work.")
+    holder: Holder
+    strength: HoldStrength = HoldStrength.HARD
+    who: str | None = Field(
+        default=None, description="For ``holder: other``: a display name, kept as a fact."
+    )
+    offered: bool = Field(
+        default=False, description="The user handed this work to PPMA in the app."
+    )
+    closed: bool = Field(default=False, description="The work is finished or abandoned.")
+    until: UtcDatetime | None = Field(
+        default=None, description="For ``strength: soft``: when the signal lapses."
+    )
+    since: UtcDatetime | None = Field(
+        default=None,
+        description="When the current hold began in the app; informational (ADR-0039 point 2).",
+    )
+
+    @model_validator(mode="after")
+    def _check_holder_fields(self) -> Self:
+        if self.who is not None and self.holder != Holder.OTHER:
+            raise ValueError("who is only for holder 'other'")
+        if self.until is not None and self.strength != HoldStrength.SOFT:
+            raise ValueError("until is only for strength 'soft'")
+        return self
+
+
 class OutcomeStatus(StrEnum):
     """How a command turned out (docs/contract.md §4)."""
 
@@ -240,6 +300,7 @@ class ResourcesReadResult(ContractModel):
 
 
 APP_STATUS = "app.status"
+APP_HOLDER = "app.holder"
 COMMAND_OUTCOME = "command.outcome"
 USER_CORRECTION = "user.correction"
 USER_REQUEST = "user.request"
@@ -279,6 +340,7 @@ class StandardType:
 STANDARD_TYPES: Mapping[str, StandardType] = MappingProxyType(
     {
         APP_STATUS: StandardType(APP_STATUS, Kind.EVENT, Direction.APP_TO_PPMA, AppStatusPayload),
+        APP_HOLDER: StandardType(APP_HOLDER, Kind.EVENT, Direction.APP_TO_PPMA, AppHolderPayload),
         COMMAND_OUTCOME: StandardType(
             COMMAND_OUTCOME, Kind.EVENT, Direction.APP_TO_PPMA, CommandOutcomePayload
         ),
