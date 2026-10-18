@@ -96,7 +96,8 @@ def test_idempotent_reopen_and_conflicting_duplicate(tmp_path: Path) -> None:
         async with SqliteMonetaryBudget(path) as ledger:
             first = await _reserve(ledger, "a")
             assert first.status == "settled" and first.actual == 30
-            assert (await ledger.daily("s1", at=NOW)).available == 70
+            balance = await ledger.daily("s1", at=NOW)
+            assert balance is not None and balance.available == 70
             with pytest.raises(MonetaryBudgetConflict):
                 await _reserve(ledger, "a", amount=20)
             with pytest.raises(MonetaryBudgetConflict):
@@ -175,8 +176,10 @@ def test_spaces_isolated_and_zero_charge_proof() -> None:
             await _reserve(ledger, "b", space="s2", dispatch="d2", amount=100)
             assert (await ledger.release_unsent("a")).actual == 0
             assert (await ledger.release_unsent("a")).status == "unsent"
-            assert (await ledger.daily("s1", at=NOW)).available == 100
-            assert (await ledger.daily("s2", at=NOW)).available == 0
+            balance = await ledger.daily("s1", at=NOW)
+            assert balance is not None and balance.available == 100
+            balance = await ledger.daily("s2", at=NOW)
+            assert balance is not None and balance.available == 0
     asyncio.run(scenario())
 
 
@@ -216,28 +219,40 @@ def test_cross_process_or_thread_sqlite_lock_serializes(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
-def _reserve_in_process(path: str, attempt_id: str) -> str:
-    async def worker() -> str:
-        async with SqliteMonetaryBudget(path) as ledger:
-            try:
-                await _reserve(ledger, attempt_id, amount=70)
-            except MonetaryBudgetExhausted:
-                return "refused"
-            return "admitted"
-    return asyncio.run(worker())
-
-
 def test_independent_os_processes_cannot_double_reserve(tmp_path: Path) -> None:
-    """SQLite BEGIN IMMEDIATE protects even separate Python interpreters/workers."""
-    from concurrent.futures import ProcessPoolExecutor
-    from multiprocessing import get_context
+    """Two interpreters race the same SQLite budget without pickling test functions."""
+    import subprocess
+    import sys
 
     path = str(tmp_path / "ppma.sqlite")
-    with ProcessPoolExecutor(max_workers=2, mp_context=get_context("spawn")) as pool:
-        futures = [pool.submit(_reserve_in_process, path, attempt) for attempt in ("a", "b")]
-        statuses = [f.result(timeout=20) for f in futures]
-    assert sorted(statuses) == ["admitted", "refused"]
-
+    script = """
+import asyncio
+import sys
+from datetime import UTC, datetime
+from ppma.storage.adapters.monetary_budget import SqliteMonetaryBudget, MonetaryBudgetExhausted
+async def main():
+    async with SqliteMonetaryBudget(sys.argv[1]) as ledger:
+        try:
+            await ledger.reserve('s1', 'd1', sys.argv[2], at=datetime(2026, 10, 18, 23, 59,
+                tzinfo=UTC), daily_ceiling=100, dispatch_ceiling=100, amount=70)
+        except MonetaryBudgetExhausted:
+            print('refused')
+        else:
+            print('admitted')
+asyncio.run(main())
+"""
+    children = [
+        subprocess.Popen(
+            [sys.executable, "-c", script, path, attempt],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for attempt in ("a", "b")
+    ]
+    outputs = [child.communicate(timeout=20) for child in children]
+    assert all(child.returncode == 0 for child in children), outputs
+    assert sorted(stdout.strip() for stdout, _ in outputs) == ["admitted", "refused"]
 
 def test_sqlite_lock_cancellation_does_not_drop_reservation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -270,5 +285,6 @@ def test_sqlite_lock_cancellation_does_not_drop_reservation(
         async with SqliteMonetaryBudget(path) as recovered:
             attempt = await recovered.get("a")
             assert attempt is not None and attempt.status == "pending"
-            assert (await recovered.daily("s1", at=NOW)).available == 10
+            balance = await recovered.daily("s1", at=NOW)
+            assert balance is not None and balance.available == 10
     asyncio.run(scenario())
