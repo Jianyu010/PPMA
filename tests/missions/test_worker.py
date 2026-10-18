@@ -199,7 +199,7 @@ def test_run_dispatch_drops_missing_artifact(tmp_path: Path) -> None:
 
 
 def test_run_dispatch_cost_over_budget_is_budget_exceeded(tmp_path: Path) -> None:
-    harness: Harness = StubHarness(_result(usage=Usage(cost_usd=0.5)))
+    harness: Harness = StubHarness(_result(usage=Usage(cost_usd=0.5, cost_known=True)))
     envelope = _envelope(tmp_path, budget=Budget(max_wall_seconds=60, max_cost_usd=0.1))
     result = asyncio.run(run_dispatch(harness, envelope))
     assert result.outcome is DispatchOutcome.BUDGET_EXCEEDED
@@ -207,15 +207,51 @@ def test_run_dispatch_cost_over_budget_is_budget_exceeded(tmp_path: Path) -> Non
     assert result.report == "done"  # retained as diagnosis, not an accepted brief
     assert result.artifacts == ()
     assert result.proposed_delta is None
-    assert result.usage == Usage(cost_usd=0.5)
+    assert result.usage == Usage(cost_usd=0.5, cost_known=True)
     assert result.provenance.adapter == "stub"
 
 
 def test_run_dispatch_cost_at_budget_completes(tmp_path: Path) -> None:
-    harness: Harness = StubHarness(_result(usage=Usage(cost_usd=0.1)))
+    harness: Harness = StubHarness(_result(usage=Usage(cost_usd=0.1, cost_known=True)))
     envelope = _envelope(tmp_path, budget=Budget(max_wall_seconds=60, max_cost_usd=0.1))
     result = asyncio.run(run_dispatch(harness, envelope))
     assert result.outcome is DispatchOutcome.COMPLETED
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        Usage(),
+        Usage(input_tokens=5, cost_usd=0.0),
+        Usage(input_tokens=5, cost_usd=0.01),
+        Usage(cost_usd=float("nan"), cost_known=True),
+        Usage(cost_usd=float("inf"), cost_known=True),
+        Usage(cost_usd=-0.01, cost_known=True),
+    ],
+)
+def test_run_dispatch_unknown_or_invalid_cost_cannot_authorize_completion(
+    tmp_path: Path, usage: Usage
+) -> None:
+    """Postflight guard discards proposed effects; it does not claim a hard cap."""
+    from dataclasses import replace
+
+    candidate = replace(_result(usage=usage), proposed_delta={"commands": [{"type": "send"}]})
+    envelope = _envelope(tmp_path, budget=Budget(max_wall_seconds=60, max_cost_usd=0.1))
+    result = asyncio.run(run_dispatch(StubHarness(candidate), envelope))
+    assert result.outcome is DispatchOutcome.BUDGET_EXCEEDED
+    assert "cost budget unverified" in result.log
+    assert result.report == "done"
+    assert result.proposed_delta is None
+    assert result.artifacts == ()
+    assert result.usage == usage
+
+
+def test_run_dispatch_reported_zero_cost_meets_budget(tmp_path: Path) -> None:
+    usage = Usage(cost_usd=0.0, cost_known=True)
+    envelope = _envelope(tmp_path, budget=Budget(max_wall_seconds=60, max_cost_usd=0.0))
+    result = asyncio.run(run_dispatch(StubHarness(_result(usage=usage)), envelope))
+    assert result.outcome is DispatchOutcome.COMPLETED
+    assert result.usage.cost_known
 
 
 def test_run_dispatch_tokens_over_budget_is_budget_exceeded(tmp_path: Path) -> None:
@@ -231,11 +267,11 @@ def test_run_dispatch_tokens_over_budget_is_budget_exceeded(tmp_path: Path) -> N
 def test_run_dispatch_budget_exceeded_preserves_usage_and_provenance(tmp_path: Path) -> None:
     at = datetime(2026, 10, 9, 12, 0, 0, tzinfo=UTC)
     provenance = ModelProvenance(adapter="stub", model="sonnet", at=at, request_id="req-1")
-    harness: Harness = StubHarness(_result(usage=Usage(cost_usd=0.5), provenance=provenance))
+    harness: Harness = StubHarness(_result(usage=Usage(cost_usd=0.5, cost_known=True), provenance=provenance))
     envelope = _envelope(tmp_path, budget=Budget(max_wall_seconds=60, max_cost_usd=0.1))
     result = asyncio.run(run_dispatch(harness, envelope))
     assert result.outcome is DispatchOutcome.BUDGET_EXCEEDED
-    assert result.usage == Usage(cost_usd=0.5)
+    assert result.usage == Usage(cost_usd=0.5, cost_known=True)
     assert result.provenance == provenance
     assert result.evidence == ("e1",)
     assert result.report == "done"
