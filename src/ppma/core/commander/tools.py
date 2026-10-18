@@ -159,9 +159,15 @@ def check_command(
     ):
         if type_.startswith("ui.") and not manifest.takes_ui(type_):
             # it would reject it and the user would never see it (#738)
+            inbox = manifests.get(records.INBOX_APP)
+            where = (
+                f"send '{type_}' to `inbox`, PPMA's own app"
+                if target != records.INBOX_APP and inbox is not None and inbox.takes_ui(type_)
+                else f"send '{type_}' to an app whose TOOLS entry takes it"
+            )
             return (
                 f"app '{target}' does not take '{type_}' (its `ui_commands` list what it "
-                f"shows); send '{type_}' to `inbox`, PPMA's own app"
+                f"shows); {where}"
             )
         try:
             standard.payload_model.model_validate(dict(args))
@@ -173,6 +179,28 @@ def check_command(
     if manifest.tool(type_) is None:
         return f"app '{target}' does not declare tool '{type_}'"
     return None
+
+
+def user_target(target: str, type_: str, manifests: Mapping[str, AppManifest], space: str) -> str:
+    """Where a command for the user goes in ``space`` (#738): in the owner's space a ``ui.ask``
+    goes to ``inbox``, where the feed takes its one answer, and so does any ``ui.*`` its target
+    does not take; anything else keeps its target. Only for a registered target, and only when
+    ``inbox`` is there and takes it."""
+    inbox = manifests.get(records.INBOX_APP)
+    if (
+        not type_.startswith("ui.")
+        or target == records.INBOX_APP
+        or space != records.OWNER_SPACE
+        or inbox is None
+        or not inbox.takes_ui(type_)
+    ):
+        return target
+    named = manifests.get(target)
+    if named is None:
+        return target  # not an app: check_command says so, so the next wake can fix it (#428)
+    if type_ == UI_ASK or not named.takes_ui(type_):
+        return records.INBOX_APP
+    return target
 
 
 def _is_command(type_: str) -> bool:

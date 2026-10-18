@@ -2,7 +2,7 @@
 // green connected, orange disconnected, red not supported. Linking and liveness are the bridge's
 // job (#290); this page only shows them.
 
-import { apps, connectors, PpmaError, sources } from "./client.js";
+import { apps, connectors, holding, PpmaError, sources } from "./client.js";
 import { ago, fill, h, icon } from "./dom.js";
 
 const STATUS = {
@@ -30,6 +30,18 @@ const DOWNLOAD_NOTE = {
   offline: "Downloading connectors is unavailable right now: GitHub can't be reached.",
   unverified: "Downloads are turned away: this release's connector list did not verify.",
 };
+
+// How PPMA's writes appear in an app (its manifest's acts_as, ADR-0039 point 7).
+const ACTS_AS = {
+  user: { label: "PPMA acts as you", hint: "What PPMA does there shows under your name." },
+  own_account: { label: "PPMA acts as its own account", hint: "What PPMA does there shows under PPMA's own account, not yours." },
+};
+
+// Whether PPMA may take work nobody holds in an app (take_open, ADR-0039 point 7).
+const TAKE_OPEN = [
+  { value: true, label: "Take open work", hint: "Like a teammate: PPMA may pick up work nobody holds yet.", saved: "PPMA may now take open work in" },
+  { value: false, label: "Only what I hand over", hint: "Like a delegate: PPMA works only on what you hand over to it.", saved: "PPMA now works only on what you hand over in" },
+];
 
 const SOURCE_LABEL = { this_machine: "On this computer", network: "On your network", bridge: "Bridge connector" };
 
@@ -64,6 +76,11 @@ export function renderApps(root) {
     folders: null,
     folderDraft: "",
     folderMessage: null,
+    // Who may take open work (ADR-0039): the space's HoldingPolicy, and the last save's message.
+    holding: null,
+    holdingMessage: null,
+    // The pin on its way, { app, take_open }, shown checked until the Core answers.
+    holdingPending: null,
   };
   let disposed = false;
   let pollBusy = false;
@@ -141,8 +158,10 @@ export function renderApps(root) {
                 state.folders = null;
                 state.folderMessage = null;
                 state.folderDraft = "";
+                state.holdingMessage = null;
                 draw();
                 loadFolders(link.app_id);
+                loadHolding(link.app_id);
               },
             },
             h("span", { class: "tile-mark", "aria-hidden": "true" }, initials(link.name)),
@@ -686,6 +705,7 @@ export function renderApps(root) {
         fact("Last heard from", link.last_seen_at ? ago(link.last_seen_at) : "never", { dataset: { appLastSeen: "" } }),
         fact("Linked", link.linked_at ? ago(link.linked_at) : "—"),
       ),
+      holdingSection(link),
       folderSection(link),
       state.message && h("p", { class: "message error" }, state.message),
       h(
@@ -718,6 +738,103 @@ export function renderApps(root) {
           "Unlink",
         ),
       ),
+    );
+  };
+
+  // ---------------------------------------------------------------- who holds the work (#735)
+
+  const loadHolding = async (appId) => {
+    let policy = null;
+    let message = null;
+    try {
+      policy = await holding.get();
+    } catch (error) {
+      message = { tone: "error", text: describe(error) };
+    }
+    if (!stillSelected(appId)) return;
+    state.holding = policy;
+    if (message) state.holdingMessage = message;
+    draw();
+  };
+
+  // An app the Core has no manifest for yet takes the space's default and says nothing of acts_as.
+  const holdingOf = (appId) =>
+    state.holding?.apps?.find((row) => row.app === appId) ?? {
+      app: appId,
+      take_open: state.holding?.default_take_open ?? true,
+      pinned: false,
+      set_at: null,
+      acts_as: null,
+    };
+
+  // While a pin is on its way, the radios show the owner's pick, not the value it replaces. Once
+  // the Core accepts it, the row becomes that pick, pinned: only `set_at` is taken from the answer
+  // (when it has one), so an answer of another shape never reads as a failed save. A refused pin
+  // leaves the row as it was.
+  const setTakeOpen = async (link, takeOpen) => {
+    state.busy = true;
+    state.holdingPending = { app: link.app_id, take_open: takeOpen };
+    state.holdingMessage = null;
+    draw();
+    let message;
+    try {
+      const answer = await holding.setTakeOpen(link.app_id, takeOpen);
+      const setAt = typeof answer?.set_at === "string" ? answer.set_at : new Date().toISOString();
+      const row = { ...holdingOf(link.app_id), take_open: takeOpen, pinned: true, set_at: setAt };
+      const policy = state.holding ?? { space: "me", default_take_open: true, apps: [] };
+      const others = (policy.apps ?? []).filter((item) => item.app !== link.app_id);
+      state.holding = { ...policy, apps: [...others, row] };
+      const chosen = TAKE_OPEN.find((option) => option.value === takeOpen);
+      message = { tone: "ok", text: `${chosen.saved} ${link.name}.` };
+    } catch (error) {
+      message = { tone: "error", text: describe(error) };
+    }
+    state.busy = false;
+    state.holdingPending = null;
+    if (stillSelected(link.app_id)) state.holdingMessage = message;
+    draw();
+  };
+
+  const holdingSection = (link) => {
+    if (!state.holding && !state.holdingMessage) return null;
+    const row = holdingOf(link.app_id);
+    const pending = state.holdingPending?.app === link.app_id ? state.holdingPending.take_open : null;
+    const shown = pending ?? row.take_open;
+    const acts = ACTS_AS[row.acts_as];
+    const live = sources.holding.mode === "live";
+    return h(
+      "section",
+      { class: "holding", "data-holding": link.app_id },
+      h("h4", { class: "sub-title" }, "Work in this app"),
+      acts && h("p", { class: "detail-line", "data-acts-as": row.acts_as }, h("strong", {}, acts.label), ". ", acts.hint),
+      state.holding &&
+        TAKE_OPEN.map((option) =>
+          h(
+            "label",
+            { class: "choice", "data-take-open": String(option.value) },
+            h("input", {
+              type: "radio",
+              name: `take-open-${link.app_id}`,
+              value: String(option.value),
+              checked: shown === option.value,
+              disabled: state.busy || !live,
+              onchange: () => setTakeOpen(link, option.value),
+            }),
+            h("span", {}, h("span", { class: "choice-label" }, option.label), h("span", { class: "hint" }, option.hint)),
+          ),
+        ),
+      state.holding &&
+        h(
+          "p",
+          { class: "hint", "data-take-open-source": row.pinned ? "pinned" : "default" },
+          row.pinned
+            ? `Your choice${row.set_at ? `, set ${ago(row.set_at)}` : ""}. PPMA never changes it on its own.`
+            : "PPMA's default. Pick one to make it your choice.",
+        ),
+      state.holding &&
+        !live &&
+        h("p", { class: "note" }, h("strong", {}, "Preview. "), "PPMA isn't connected (", sources.holding.reason, "), so this can't be changed."),
+      state.holdingMessage && h("p", { class: `message ${state.holdingMessage.tone}`, "data-holding-message": "" }, state.holdingMessage.text),
     );
   };
 

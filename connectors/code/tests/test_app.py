@@ -58,12 +58,16 @@ class FakeAsker:
     def __init__(self, answer: str | Exception | None = None) -> None:
         self.answer = answer
         self.notified: list[tuple[str, str, str]] = []
+        self.refs: list[Any] = []
         self.shown: list[tuple[str, str, list[str], float]] = []
         self.whys: list[Why | None] = []
         self.choices: list[list[Choice]] = []
 
-    async def notify(self, title: str, body: str, *, kind: str = "update", app: Any = None) -> None:
+    async def notify(
+        self, title: str, body: str, *, kind: str = "update", app: Any = None, ref: Any = None
+    ) -> None:
         self.notified.append((title, body, kind))
+        self.refs.append(ref)
 
     async def choose(
         self,
@@ -153,12 +157,17 @@ async def test_first_poll_is_one_import_session_then_only_changes(
     try:
         assert await app.poll_once() >= 1
         await runtime.deliver_outbox()
-        assert north.types()[0] == "import.started"
-        assert north.types()[-1] == "import.finished"
-        session = next(iter(north.messages.values()))["correlation_id"]
+        holders = [m for m in north.messages.values() if m["type"] == "app.holder"]
+        assert [m["payload"]["work"] for m in holders] == ["code://github/o/r/pulls/7"]
+        assert holders[0]["correlation_id"] is None  # a plain event after the session
+        imported_session = [m for m in north.messages.values() if m["type"] != "app.holder"]
+        assert imported_session[0]["type"] == "import.started"
+        assert imported_session[-1]["type"] == "import.finished"
+        assert list(north.messages.values())[-1]["type"] == "app.holder"
+        session = imported_session[0]["correlation_id"]
         assert session
-        assert {message["correlation_id"] for message in north.messages.values()} == {session}
-        markers = list(north.messages.values())
+        assert {message["correlation_id"] for message in imported_session} == {session}
+        markers = imported_session
         imported = len(markers) - 2
         assert markers[0]["payload"]["source"] == "Git and GitHub history"
         assert markers[0]["payload"]["expected"] == imported
@@ -176,9 +185,9 @@ async def test_first_poll_is_one_import_session_then_only_changes(
             updated="2026-10-19T09:00:00Z",
             created="2026-10-19T09:00:00Z",
         )
-        assert await app.poll_once() == 1
+        assert await app.poll_once() == 2
         await runtime.deliver_outbox()
-        assert north.types() == ["code.issue_opened"]
+        assert north.types() == ["code.issue_opened", "app.holder"]
         assert next(iter(north.messages.values()))["correlation_id"] is None
     finally:
         await close(runtime, client)
@@ -249,8 +258,8 @@ async def test_a_failed_commit_puts_the_sensor_back(
         assert await app.poll_once() >= 1  # the same changes are reported now
         await runtime.deliver_outbox()
         assert north.types()[0] == "import.started"
-        assert north.types()[-1] == "import.finished"
-        assert len(north.types()) >= 3
+        assert north.types()[-2:] == ["import.finished", "app.holder"]
+        assert len(north.types()) >= 4
     finally:
         await close(runtime, client)
 
@@ -540,3 +549,18 @@ async def test_an_unreadable_frame_is_skipped_and_the_stream_moves_on(
             await close(runtime, runtime_client)
     finally:
         await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_notice_names_its_command(tmp_path: Path) -> None:
+    """#738: the PPMA feed lists this command too; the desktop app shows one notification per
+    command id, so the connector hands it over."""
+    asker = FakeAsker()
+    _, client, runtime, _ = build(tmp_path, asker=asker)
+    try:
+        note = command("ui.notify", {"title": "PR merged", "body": "#740"})
+        await runtime._handle_command(note)
+        assert asker.notified == [("PR merged", "#740", "update")]
+        assert asker.refs == [note.id]
+    finally:
+        await close(runtime, client)

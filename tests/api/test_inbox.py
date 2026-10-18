@@ -7,7 +7,7 @@ the one ingestion path, and an answer wakes the Commander like any app's answer.
 """
 
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -292,3 +292,71 @@ async def test_a_notice_whose_handling_fails_once_is_retried(
         await v0.wait_for(lambda: _outcomes(app))
         assert failures == 1
         assert await _outcomes(app) == [{"status": "executed", "path": "auto"}]
+
+
+@pytest.mark.anyio
+async def test_a_question_to_another_app_is_asked_in_the_inbox(tmp_path: Path) -> None:
+    """#738: three asks to `code` (`came_in`) came back rejected and the user never saw them.
+    In the owner's space every `ui.ask` is issued to `inbox`, the one place that can take its
+    answer, and so it is in the feed."""
+    agent = _agent(lambda: _ask() | {"target": "notes"})
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await _saved(app)
+        question = await v0.wait_for(lambda: _question(app))
+        assert question["title"] == "Which Saturday?"
+        assert question["app"] == INBOX_APP
+        issued = [m for m in await v0.ledger_messages(app, space=LOCAL_SPACE) if m.type == UI_ASK]
+        assert [m.target for m in issued] == [INBOX_APP]
+
+
+@pytest.mark.anyio
+async def test_a_plan_step_question_is_asked_in_the_inbox_too(tmp_path: Path) -> None:
+    """#738 review: a ``ui.ask`` installed as a plan step is routed like one issued now."""
+    due = datetime.now(UTC) + timedelta(hours=1)
+    step = {
+        "step_id": "s1",
+        "kind": "effect",
+        "at": due.isoformat(),
+        "command": {"target": "notes", "type": UI_ASK, "args": {"question": "Still on?"}},
+    }
+    plan = {"op": "install", "plan_id": "p1", "about": [], "ends": None, "steps": [step]}
+    calls = 0
+
+    def answer(request: AskRequest) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        return v0.decide(plans=[plan]) if calls == 1 else v0.SILENT_DECIDE
+
+    agent = FakeAgent({"ingest.extract": v0.extract_title, DECIDE: answer}, clock=v0.utcnow)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await _saved(app)
+
+        async def installed() -> dict[str, Any] | None:
+            plans = await v0.records(app, "surface/plans/", LOCAL_SPACE)
+            return plans.get("surface/plans/p1")
+
+        stored = await v0.wait_for(installed)
+        assert [s["command"]["target"] for s in stored["steps"]] == [INBOX_APP]
+
+
+@pytest.mark.anyio
+async def test_a_request_answered_by_a_question_in_the_inbox_gets_no_second_notice(
+    tmp_path: Path,
+) -> None:
+    """#738 review: the question meant for the requesting app went to the inbox; rule 2 still
+    counts the request as answered, so no "received" notice is added to the app."""
+    agent = _agent(lambda: _ask() | {"target": "notes"})
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, NOTES)
+        request = v0.event(
+            "user.request", payload={"text": "which Saturday for tennis?"}, space=LOCAL_SPACE
+        )
+        await v0.post(app, request, space=LOCAL_SPACE)
+        await v0.wait_for(lambda: _question(app))
+        assert await app.state.runtime.settle(10.0)
+        issued = [
+            (m.target, m.type)
+            for m in await v0.ledger_messages(app, space=LOCAL_SPACE)
+            if m.kind.value == "command"
+        ]
+        assert issued == [(INBOX_APP, UI_ASK)]

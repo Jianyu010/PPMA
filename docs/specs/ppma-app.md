@@ -16,7 +16,7 @@ these routes answer with these shapes, and the GUI works with no GUI change.**
 | **Feed** (home) | opening PPMA | PPMA's notices, questions and briefs, newest first, questions that need you on top. Answer, dismiss, "Why?". Under the greeting, a request box (*Ask PPMA to do something…*, #653): the text goes in as a `user.request` from the PPMA app, and PPMA's acknowledgement and replies come back as cards. Empty state on day one: "PPMA is listening" + *Link your apps*. Once an app is linked (#480), the home splits: left, the listening dot with each linked app floating around it on a line (dashed and flowing when connected, red with a cross when not; a new app grows out of the dot, an unlinked one sinks into it, the rest glide to new places); right, the feed. Below 900 px the orbit stacks above the feed; reduced motion keeps the apps still. Under the greeting, *PPMA set some things aside* (#530) shows while an engine is still not cleared for a label it refused (`/_local/status` `flow.refused.recent`: the tally's last 50 refusals with task, engine, level and missing labels), with *Choose what it may see* (Privacy, at the engines); once cleared, it offers *Read again* for imports with `can_read_again`. |
 | **What PPMA knows** | ☰ (top-left) | Read-only (#480): *What you told PPMA* (`about_me` statements with origin `user`), *What PPMA has worked out* (origin `app`, tagged "From your apps", and `inferred`, tagged "Noticed", each with a confidence bar), *Work at hand* (dispatches queued/running/reviewing) and *Work done* (the last 10 finished). Owner routes `GET /v0/spaces/me/memory/views[/about_me]` and `GET /v0/spaces/me/dispatches`. |
 | **Configure your model** | gear (bottom-left) → first item | Main agent: *Claude Code*, *Codex*, *opencode* (logged-in local CLIs) or *API: URL + API key* (+ model). Save, Test connection, status light. Checkbox *Include a System-1 model* → its own URL + key + model. |
-| **Link your apps** | gear → second item | Gray dashed `+` tile. `+` lists compatible apps by name (this computer, network, bridge connectors); a description that is only event types reads as words ("Tells PPMA when: event added, …"). Linking by address is folded away as *Can't find your app? Link it by address (for developers)* (#478). Each linked app is a tile with a light: 🟢 connected, 🟠 disconnected, 🔴 not supported. Tile → details, Unlink. |
+| **Link your apps** | gear → second item | Gray dashed `+` tile. `+` lists compatible apps by name (this computer, network, bridge connectors); a description that is only event types reads as words ("Tells PPMA when: event added, …"). Linking by address is folded away as *Can't find your app? Link it by address (for developers)* (#478). Each linked app is a tile with a light: 🟢 connected, 🟠 disconnected, 🔴 not supported. Tile → details, Unlink. The details' *Work in this app* (ADR-0039 point 7, #735) says how PPMA appears there, from the manifest's `acts_as` (*PPMA acts as you* / *PPMA acts as its own account*; nothing when the Core has no manifest), and whether PPMA may take work nobody holds: *Take open work* (teammate, `take_open: true`) or *Only what I hand over* (delegate), marked as PPMA's default or the owner's choice. Read from owner-only `GET /v0/spaces/me/holding`; a choice is pinned at once with `PUT /v0/spaces/me/holding/{app}`. Preview shows the choice disabled and saves nothing. |
 | **Privacy** | gear → third item | A warning when the setup silently blocks PPMA (an engine not cleared for labels the linked apps' events carry; apps that declare no sensitivity). *Questions for you*: each pending flow as an ask-once question ("Allow health details in Calendar?" *Allow fully* / *Never*). *What each app may receive*: a grid, one row per app, columns Health / Financial / Personal, each cell *Ask me* / *Allowed* / *Never*, with "N held" where flows wait (#480). *What kind of information each event is*: every registered event type, grouped by app, with its kind (the app's, or the owner's choice; undeclared reads "Not said: all three"). *What your AI engines may see*: per configured engine, its trust level and cleared labels. |
 | **Import** | gear → fourth item | A dashed drop zone (or *choose a file*) and the formats PPMA reads (calendar, spreadsheet, notes, PPMA backup), then past imports with status (queued / importing / done / failed) and how many facts came in. |
 | **Backup and export** | gear → fifth item | *Export*: *Export as zip* downloads the space, with a plain warning that the zip is not encrypted. *Automatic backup*: the last run (when, worked or failed and why, which copy stands), the location, and whether it is on the same disk as PPMA's data; in the desktop app, *Move to another disk…*. How to restore (`ppma restore`). |
@@ -126,7 +126,7 @@ mega-entrance feed (`apps/megaentrance/ui/src/api.ts`).
 | POST | `/_local/requests` | `{text}` (`UserRequestPayload`) | `{id, text}` (202; 422 if `text` is empty or blank) |
 
 ```text
-FeedItem { id, kind: notification | question | brief | request | answer, title, body,
+FeedItem { id, app, kind: notification | question | brief | request | answer, title, body,
            status: pending | answered | dismissed | expired | delivered | working | done | failed,
            severity: info | warning | critical, decision_id, created_at,
            options: string[] | null, allow_free_text, link, answer: {answer, option_index} | null }
@@ -163,11 +163,13 @@ FeedItem { id, kind: notification | question | brief | request | answer, title, 
   Commander's, on the `user.request`, so the model spends no command on "received" and rule 2's
   Core notice to the inbox is gone. This is the owner's way to ask PPMA, and to ask it to act
   when no linked app takes requests (a personal install with only real connectors).
-- The feed (`core/feed.py`) lists notices and briefs to `megaentrance` once executed and to
-  `inbox` once issued (the inbox shows every notice it gets; its report waits on the space's
-  ingest lock, #688; another outcome hides it again),
+- The feed (`core/feed.py`) lists every notice and brief PPMA issued for the user once issued,
+  whatever app it went to and whatever that app answers (#738; `app` names it; never the
+  importer, which has no user),
   and the inbox's questions with their state. It is read from the Core's records, never from the
-  app. Which app a `ui.*` goes to is the Commander's choice, and rule 13 (flow policy) applies to
+  app. Which app a notice goes to is the Commander's choice; in space `me` every `ui.ask` goes to
+  `inbox`, the one place that can take its answer, and so does any `ui.*` its target does not
+  take (#738; plan steps too). Rule 13 (flow policy) applies to
   `inbox` like any app: a notice about labelled information needs a clearance for `inbox`.
 - In the GUI, *Why?* displays each identical `(kind, ref, note)` basis once (#683);
   evidence with distinct references remains visible and the persisted decision is unchanged.
@@ -186,10 +188,16 @@ FeedItem { id, kind: notification | question | brief | request | answer, title, 
   If the stream drops, the GUI polls `GET /_local/feed` every 5 s and reconnects.
 - The desktop app announces the feed (ADR-0038 point 4, #629; `desktop/inbox.js`): it reads
   `GET /_local/feed` as the owner every 5 s and shows each new pending question or delivered
-  notice once as a PPMA notification (the first look announces nothing; the ids seen are
+  notice once as a PPMA notification. A connector's notice is in the feed too, and the connector
+  shows it through `desktop/notices.js` with its command id. Both paths claim that id, so it is
+  shown once (#738) (the first look announces nothing; the ids seen are
   kept per space, so a restart repeats nothing and a notice delivered late is still news; more than three at once become two and "N more").
   A click opens the window and tells the page the item's id over IPC (`ppmaShell.onOpenItem`), and
   the feed scrolls to that card. The notification never answers: the feed is the one place a question is answered.
+  A new open question also opens the question window (ADR-0038 Amendment 1). The window's answer
+  is posted to `/_local/feed/{id}/answer` as the owner, and a question answered, dismissed or
+  expired in the feed closes its window. *Ask me later* keeps the item open and opens the window
+  again in 10 minutes; closing the window is silence.
   This replaces the `notify` connector (#548), which #650 removes.
 
 ### 3.4 Imports — built into PPMA (#345, #354)
@@ -346,6 +354,28 @@ UserZone { zone, source: pinned | detected | default, detected, detected_at, pin
 
 `default` is the host's zone (`TZ`, else `/etc/localtime`; `bootstrap.host_zone`), UTC when
 neither names one.
+
+### 3.8 Who holds the work — the Core's take_open policy (#735, ADR-0039)
+
+*Link your apps* → an app's details → *Work in this app*. The north contract's owner routes
+(docs/contract.md §8), space `me`, with the owner token as the bearer, like Privacy's flow routes.
+An app the policy does not list (no manifest yet) shows `default_take_open`, unpinned, and no
+`acts_as` line. Once the Core accepts a pin, the row shows that choice as pinned (`set_at` from
+the answer when it carries one).
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/v0/spaces/me/holding` | — | `HoldingPolicy` (the area's probe) |
+| PUT | `/v0/spaces/me/holding/{app}` | `{take_open: boolean}` | `TakeOpenSetting` (now pinned) |
+
+```text
+HoldingPolicy   { space, default_take_open: boolean, apps: TakeOpenSetting[] }
+TakeOpenSetting { app, take_open: boolean, pinned: boolean, set_at, acts_as: user | own_account | null }
+```
+
+`take_open: true` is a teammate (*Take open work*), `false` a delegate (*Only what I hand
+over*); `acts_as` reads "PPMA acts as you" or "PPMA acts as its own account". Preview shows the
+choice disabled and sends nothing.
 
 ## 4. Not in v0
 

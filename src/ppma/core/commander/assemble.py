@@ -32,6 +32,13 @@ they are (ADR-0033 amendment 1).
 A plan's effect steps are checked the same way at install; a dispatch carries its flow's sources
 to the mission (the engine check is HyperAgent's).
 
+Commands for the user in the owner's space (#738, ``tools.user_target``): every ``ui.ask`` there
+is issued to the PPMA app's own ``inbox``, whatever app the model named, and so is any ``ui.*``
+its target does not take (its ``ui_commands``); plan steps are routed the same way. The feed is
+the one place that can take a question's answer (one answer per command), and the desktop app
+shows it as a notification and in its question window. Before, asks to ``came_in`` apps that
+cannot ask (``code``) came back rejected, unseen.
+
 Rule 15 (ADR-0039): an effect bound to a ``commitment`` someone else holds is withheld as unmet
 with the holder named (a ``holder_hold`` basis ref, no Core notice); work nobody holds, or work
 handed to PPMA, is claimed first when the app has a claim tool, and the Core adds the claim, rule
@@ -57,7 +64,12 @@ from datetime import datetime, timedelta
 
 from ppma.core.asking import Cost
 from ppma.core.commander import asked
-from ppma.core.commander.answers import CommandAnswer, CommanderAnswer, DispatchAnswer
+from ppma.core.commander.answers import (
+    CommandAnswer,
+    CommanderAnswer,
+    DispatchAnswer,
+    PlanOpAnswer,
+)
 from ppma.core.commander.call import SpaceView, entry_key
 from ppma.core.commander.holding import (
     CLAIM_CONFIDENCE,
@@ -72,7 +84,7 @@ from ppma.core.commander.holding import (
 from ppma.core.commander.plan_ops import validate_op
 from ppma.core.commander.plans import PlanOp
 from ppma.core.commander.proposal import CommandProposal
-from ppma.core.commander.tools import awaits_answer, check_command
+from ppma.core.commander.tools import awaits_answer, check_command, user_target
 from ppma.core.commander.wakes import WokeBy
 from ppma.core.commander.work import WorkRecord, answer_sources
 from ppma.core.decisions import BasisRef, CommandDraft, DispatchRequest
@@ -131,6 +143,9 @@ class _Assembly:
         self.woken_unplaced = tuple(ref for ref in woke_by.plain_refs if ref in self.unplaced)
         self.told: set[str] = set()
         """Unplaced entries an issued ``ui.*`` command names in ``about`` or ``premises``."""
+        self.told_for: set[str] = set()
+        """Apps an issued ``ui.*`` was meant for but went to ``inbox`` instead (#738): rule 2
+        counts the request's app as answered."""
         self.flow_pending: list[tuple[str, str, str]] = []
         self.woke_entries = self._entry_ids(
             (
@@ -257,6 +272,8 @@ class _Assembly:
         ``fixed_text`` marks a Core command whose text the Core composed and cleared itself (the
         rule 2 acknowledgement, the rule 12 notice): rule 13 is not applied again.
         """
+        meant_for = answered.target
+        answered = self._for_user(answered)
         reason = check_command(answered.target, answered.type, answered.args, self._view.manifests)
         ref = f"{answered.target}.{answered.type}"
         to_user = answered.type.startswith(UI_PREFIX)
@@ -285,6 +302,8 @@ class _Assembly:
         if to_user:
             named = (*answered.about, *answered.premises)
             self.told.update(entry_id for entry_id in named if entry_id in self.unplaced)
+            if meant_for != answered.target:
+                self.told_for.add(meant_for)
         self.commands.append(
             CommandDraft(
                 target=answered.target,
@@ -304,6 +323,30 @@ class _Assembly:
         for entry_id in self.rule15.released_by(answered.target, answered.type, bound):
             self.holds.append(HoldChange(entry_id, "release", index))
         return True
+
+    def _for_user(self, answered: CommandAnswer) -> CommandAnswer:
+        """A ``ui.*`` in the owner's space goes where the user can see and answer it (#738)."""
+        target = user_target(answered.target, answered.type, self._view.manifests, self._view.space)
+        if target == answered.target:
+            return answered
+        logger.info("%s for %r issued to %r (#738)", answered.type, answered.target, target)
+        return answered.model_copy(update={"target": target})
+
+    def _steps_for_user(self, item: PlanOpAnswer) -> PlanOpAnswer:
+        """The plan's effect steps routed like a command (``_for_user``, #738)."""
+        steps = []
+        for step in item.steps:
+            command = step.command
+            if command is not None:
+                target = user_target(
+                    command.target, command.type, self._view.manifests, self._view.space
+                )
+                if target != command.target:
+                    step = step.model_copy(
+                        update={"command": command.model_copy(update={"target": target})}
+                    )
+            steps.append(step)
+        return item.model_copy(update={"steps": steps})
 
     def _asked_before(self, answered: CommandAnswer) -> str | None:
         """Why a new ``ui.ask`` repeats one the user left unanswered, or ``None`` (#690)."""
@@ -392,7 +435,10 @@ class _Assembly:
         ops: list[PlanOp] = []
         for item in answered.plans:
             op, unmet = validate_op(
-                item, self._view.manifests, now=self._settings.now, ids=self._settings.ids
+                self._steps_for_user(item),
+                self._view.manifests,
+                now=self._settings.now,
+                ids=self._settings.ids,
             )
             for ref in unmet:
                 self.unmet.append(f"{ref.ref}: {ref.note}")
@@ -501,7 +547,9 @@ class _Assembly:
             self.miss(UI_NOTIFY, f"rule 2: the {USER_REQUEST} wake names no requesting app")
             return
         for app in apps:
-            if any(d.target == app and d.type.startswith("ui.") for d in self.commands):
+            if app in self.told_for or any(
+                d.target == app and d.type.startswith("ui.") for d in self.commands
+            ):
                 continue
             if flow_check.to_owner(app, UI_NOTIFY, self._view.space):
                 # The inbox showed the request when it came (#695) and answered it from memory

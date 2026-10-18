@@ -32,64 +32,18 @@ its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   identical explanation evidence while showing distinct refs, uses a growing multiline answer
   with guarded sends and dismissals, preserves errors when a timed-out card leaves the stream,
   and does not turn a chosen option into a free-text retry. No backend contract change.
-- 2026-10-19 — **Gmail's first import reads 30 days (#749)**: the full snapshot's list query
-  adds `newer_than:30d` (connector option `window_days`, 1–3650), so linking Gmail no longer turns
-  the whole mailbox into `gmail.message_received` events and model calls (#677). The history
-  cursor is unchanged: mail added after the snapshot arrives through `history.list` whatever its
-  date, and a resync after history expiry reads only the window. eventkit reads 30 days back;
-  gcal still reads the whole calendar. FakeGmail honours `-in:` and `newer_than:Nd` against its
-  own `now`. No contract change.
-- 2026-10-19 — **A Google API left off says so (#741)**: a 403 `SERVICE_DISABLED` (or
-  `accessNotConfigured`) from Gmail or Calendar raises `ServiceDisabledError`, whose text names
-  the API and the Cloud project to enable it in (fixed text; only an allowlisted service and a
-  numeric project id come from the response). A hosted connector's status now carries the safe
-  reason of any `AuthorizationError` instead of always "needs renewed consent", which sent users
-  to sign in again when only enabling the API could help. No contract change.
-
-- 2026-10-19 — **No `ui.*` to an app that cannot show it (#738)**: three `ui.ask` to the `code`
-  connector (`came_in: code`) came back `rejected` and the user never saw them: `code` handles
-  only `ui.notify`. The manifest gains `ui_commands` (optional; absent means every `ui.*`), which
-  the App SDK fills from the `ui.*` handlers the app registered. TOOLS lists it, and a `ui.*` the
-  target does not list is unmet with a reason that names `inbox`; the decide framing says to send
-  it there. Contracts: additive (`contracts/CHANGELOG.md` Unreleased).
-- 2026-10-19 — **A Google rate limit is a throttle, not a sign-in (#747)**: Google answers its
-  per-user rate limit with a 403 (`RATE_LIMIT_EXCEEDED`, `rateLimitExceeded`,
-  `userRateLimitExceeded`) as well as a 429. `GoogleHTTP` now raises those as
-  `ProviderError(429)`, so the link is `degraded` ("Google is rate-limiting this account") and
-  backs off, instead of `disconnected` "needs renewed consent". A throttled Gmail page keeps the
-  mail it read in order before the throttle. Before, it dropped the whole page and re-read the
-  same burst every poll, so a first import stalled for good (the owner's stopped at 300
-  messages). No contract change.
-- 2026-10-18 — **The request box answers first from memory (#662, ADR-0040 accepted by the owner)**: each
-  request is also asked as a converse turn (interactive lane, no ingest lock, one model call over
-  the external surface, a framing for the box), and the reply lands as an `answer` item under it
-  with *Why?* (the converse decision, now with `cost` and `model` refs). The `user.request` is
-  recorded and acted on as before; rule 2's Core notice to the inbox is gone (the answer is it).
-  ☰ *Work at hand* lists requests PPMA is still taking in; a request no intake took in turns
-  `failed`. The receipt's progress reads the event's skeleton node and the pending wakes instead
-  of every decision, and a request posted during a feed read is no longer lost to that window's
-  cache (#720 review). Also lands #720's second commit, which missed its merge: an import's close
-  lets a waiting user in between chunks. No contract change.
-
-- 2026-10-19 — **Who holds the work (ADR-0039 accepted, owner; #718)**: apps report who holds a
-  piece of their work (`app.holder`: `user`, `ppma`, `other`, `none`, `unknown`; `hard` or
-  `soft`), tools may be tagged `holding: claim | release`, and a manifest says how PPMA appears
-  (`acts_as`). Contract part (#732) is additive; the Core's rule 15, claims and the `take_open`
-  policy (#733), the `code` connector (#734) and the GUI (#735) follow. PPMA's self-set tasks
-  bind no holder and stay ungated.
-- 2026-10-19 — **Rule 15: PPMA does not do work someone else holds (#733, ADR-0039)**: an
-  `app.holder` report sets the holder record (`Entry.hold`) of the source app's `commitment`
-  for that `work` URI with no model call (`core/ingestor/holding.py`; only the Core or the
-  entry's own app sets it; `work` identifies a commitment alone). A report caused by PPMA's claim
-  reads as `ppma`, a released claim's does not. The Commander (`core/commander/holding.py`)
-  withholds an effect bound to work the user or someone else holds (`holder_hold` basis ref, no
-  notice), asks once about a user's soft hold, and claims open or handed-over work first through
-  the app's `holding: claim` tool, holding the effect until the claim's outcome; no claim tool:
-  an internal claim and a notice. A failed or cancelled dispatch releases its work. Owner-only
-  `GET /v0/spaces/{space}/holding` and `PUT …/holding/{app}` read and pin `take_open` (teammate
-  by default, delegate when pinned off); contract additive (Unreleased). Self-set work that binds
-  no held commitment is not checked. The decide framing says to bind held work in `about`, so a
-  cassette recorded before misses.
+- 2026-10-19 — **Since the last nightly** (11 changes, in `docs/status-log.md`): ADR-0039
+  (#718/#733/#735) lands: manifests carry `acts_as` and `ui_commands`; apps report `app.holder`;
+  tools tag `holding: claim|release`. Rule 15 in `core/ingestor/holding.py` and
+  `core/commander/holding.py` blocks work others hold. Owner-only `GET /v0/spaces/{space}/holding`
+  and `PUT …/holding/{app}` pin `take_open`; the GUI’s *Work in this app* reads `GET
+  /v0/spaces/me/holding`. `connectors/code` reports holders and adds
+  `code.claim_issue`/`code.release_claim`; `--set-acting-token` sets `acts_as: own_account` (#734).
+  Gmail’s first import now adds `newer_than:30d` (`window_days` 1–3650) (#749). Feed #738 syncs
+  question windows with `/_local/feed/{id}/answer` and `Asker.notify(ref=)`, lists every
+  `ui.notify`/`ui.deliver_brief` (`FeedItem.app`), routes space `me` `ui.ask` to `inbox`. Google 403
+  `SERVICE_DISABLED` raises `ServiceDisabledError`; rate limits raise `ProviderError(429)`
+  (#741/#747). Request box #662 answers from memory.
 
 - 2026-10-18 — **Since the last nightly** (38 changes, in `docs/status-log.md`): Stable releases
   (ADR-0021 Amendment 4): `ppma-vX.Y.Z` every other Friday from 2026-10-23 through
@@ -164,14 +118,6 @@ its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
 - 2026-10-10 — **Since the last nightly** (1 change, in `docs/status-log.md`): `ARCHITECTURE.md`
   moved to the repository root as the maintained architecture document.
-
-- 2026-10-09 — **Since the last nightly** (5 changes, in `docs/status-log.md`): North contract v0
-  exists as Pydantic models with exported OpenAPI and JSON Schemas in `contracts/`, released as
-  `contracts-vX.Y.Z` tags; `ppma serve --profile fake` serves it through API → Runtime → Epistemic
-  Core → commit, and `make check` runs the conformance suite against it. Silence (ADR-0011): every
-  command carries `expires_at`, and app silence is recorded as `no_outcome`; ingress rules run
-  before anything is recorded. Boundaries: one repo per app suite (ADR-0012), apps are domain
-  specialists and the playbook is memory (ADR-0013), "job" is "dispatch" (ADR-0014).
 
 ## 3. Read before working
 

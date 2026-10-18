@@ -152,11 +152,19 @@ class Asker(Protocol):
 
     ``heading`` is the whole matter (never cropped: it is shown in the body, not the title bar);
     ``prompt`` the details. A question returns the answer, or ``None`` when the person closed it;
-    it raises :class:`NoAnswer` when it timed out or cannot be shown here.
+    it raises :class:`NoAnswer` when it timed out or cannot be shown here. A notification's
+    ``ref`` is the command id it is for: the PPMA feed lists that command too, so the desktop
+    app shows one notification per ``ref`` (#738).
     """
 
     async def notify(
-        self, title: str, body: str, *, kind: Kind = "update", app: str | None = None
+        self,
+        title: str,
+        body: str,
+        *,
+        kind: Kind = "update",
+        app: str | None = None,
+        ref: str | None = None,
     ) -> None: ...
 
     async def choose(
@@ -232,14 +240,19 @@ class DesktopAsker:
         self._transport = transport
 
     async def notify(
-        self, title: str, body: str, *, kind: Kind = "update", app: str | None = None
+        self,
+        title: str,
+        body: str,
+        *,
+        kind: Kind = "update",
+        app: str | None = None,
+        ref: str | None = None,
     ) -> None:
         """A PPMA notification; clicking it opens PPMA."""
-        sent = await self._post(
-            "/v1/notify", {"title": title, "body": body, "kind": kind, "app": app}, 10.0
-        )
+        notice = {"title": title, "body": body, "kind": kind, "app": app}
+        sent = await self._post("/v1/notify", notice | ({"ref": ref} if ref else {}), 10.0)
         if sent is None:
-            await self._fallback.notify(title, body, kind=kind, app=app)
+            await self._fallback.notify(title, body, kind=kind, app=app, ref=ref)
 
     async def choose(
         self,
@@ -465,7 +478,13 @@ class MacAsker:
         return [OSASCRIPT, "-e", PICK_SCRIPT, title, prompt, *options]
 
     async def notify(
-        self, title: str, body: str, *, kind: Kind = "update", app: str | None = None
+        self,
+        title: str,
+        body: str,
+        *,
+        kind: Kind = "update",
+        app: str | None = None,
+        ref: str | None = None,
     ) -> None:
         """Show a notification; never blocks the connector on it."""
         await self._spawn(self.notify_argv(title, body, kind), timeout_s=NOTIFY_TIMEOUT)
@@ -598,7 +617,13 @@ class NullAsker:
     """Off macOS or with ``--no-dialogs``: log notifications; no question can be shown."""
 
     async def notify(
-        self, title: str, body: str, *, kind: Kind = "update", app: str | None = None
+        self,
+        title: str,
+        body: str,
+        *,
+        kind: Kind = "update",
+        app: str | None = None,
+        ref: str | None = None,
     ) -> None:
         """Log a notification that would have been shown."""
         LOG.info("Notification (%s): %s — %s", kind, title, body)

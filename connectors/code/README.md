@@ -50,13 +50,22 @@ saved. `--login refresh` restarts the connector only when the agent is on. An in
 PPMA upgrades an installed connector and refreshes it (ADR-0037). The data directory, the token
 and the link are never touched. macOS only for now.
 
-Without a token the connector runs local-only (reflogs only); GitHub is `None` and the draft tools
+Without a token the connector runs local-only (reflogs only); GitHub is `None` and the tools
 report that a token is missing. `PPMA_CODE_GITHUB_TOKEN` overrides the keyring (tests and a live
 check). `--forget-token` deletes the saved token. The token is never written to a file and never
 logged.
 
+**PPMA's own GitHub account (optional, #126).** `gh auth token | ppma-code --set-acting-token`
+(run while logged in as that account) keeps a second token in the keyring (account
+`github-acting`; `PPMA_CODE_ACTING_TOKEN` overrides it, `--forget-acting-token` deletes it). When
+its login differs from the user's, PPMA claims issues by assigning that account and the manifest
+says `acts_as: own_account`; otherwise (none set, the same login, or GitHub unreachable at start)
+it is `acts_as: user` and claims are a marked comment and a label made with the user's token.
+Restart the connector after setting it.
+
 `--check` prints a counts-only report and exits, creating nothing: repos and reflogs found, whether
-a token is set, and — when one is — the GitHub login and how many items involve the user.
+a token is set, and — when one is — the GitHub login, how many items involve the user, and how
+PPMA appears there (`acts_as`, and `ppma_account` with an acting token).
 
 Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma-suite/code`),
 `--no-dialogs` (log notifications and never ask; the default off a Mac).
@@ -75,7 +84,48 @@ Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma
   (#717). Comments that cannot be read hold the item back for up to five polls, then it goes out
   as `commented` with `unread` and the conversation's count. The user's own open pull requests also get their checks refreshed each poll,
   since CI results do not move `updated_at`.
-- **Acts as drafts only** — the three tools:
+- **Reports who holds each piece of work** (ADR-0039): after every poll, an `app.holder` event
+  for each open issue or pull request it watches (those involving the user), `none` included,
+  whenever its holder changes; one with `closed: true` when a reported item closes or merges.
+  The work is `code://github/<owner>/<repo>/issues/<n>` (`…/pulls/<n>` for a pull request).
+  First match wins:
+
+  | GitHub | `app.holder` |
+  |---|---|
+  | assigned to the user | `user`, `hard` |
+  | assigned to someone else | `other`, `hard`, `who` |
+  | PPMA's own account assigned (an issue or a pull request) | `ppma`, `hard`; `causation_id` = the claim command when its claim assigned it |
+  | a pull request with no assignee | its author: `user`, `ppma`, or `other` with `who` |
+  | an open pull request that closes an unassigned issue (read when the issue moves, and every 5 minutes) | its author, as above |
+  | PPMA's own claim with the user's token | `user`, `hard`, `causation_id` = the claim command |
+  | `status/claimed` | `user`, `hard` |
+  | a local branch or worktree named for the issue (`fix/734-x`, `734-x`, `issue-734`) moved in the reflog, or a comment of the user, in the last 24 h | `user`, `soft`, `until` 24 h after it |
+  | none of these | `none` |
+
+  Label `agent/ok` sets `offered: true`. A hold PPMA's claim did not make (the user, or someone
+  else, assigned) carries no `causation_id`, so PPMA never mistakes it for its own. The user's
+  comments (not PPMA's claim comments) are seen from the second poll on (history reads no
+  comments), and a branch counts
+  for the repository its `origin` (else any GitHub remote, else its folder name) names.
+- **Claims an issue, or gives it back** — its only writes others see (ADR-0039 point 6):
+  - Both take the issue as `{"work": "code://github/<owner>/<repo>/issues/<n>"}`, the URI of
+    its `app.holder` (as the Core sends it, contract §5), or as `repo` and `number`.
+  - `claim_issue` (`holding: claim`, threshold 0.8, so a less confident claim is asked) refuses
+    a closed issue, a pull request, one assigned to anyone or already labelled `status/claimed`.
+    With the user's token it comments "PPMA is working on this issue." with a hidden marker
+    (`<!-- ppma-claim command=<id> -->`) and adds `status/claimed`; with PPMA's own account it
+    assigns that account (already assigned: that is the claim); a failure while it writes or reads
+    back undoes the whole claim and fails. Then it reads the issue
+    again (assignees, and the newest five pages of events and comments): the earliest claim wins
+    (another marker comment, an assignment, or a `status/claimed` label someone else added, or
+    added before PPMA's comment; a tie goes against PPMA). A lost claim is undone (its comment deleted, its
+    assignment removed; a winner's label stays) and the command fails, naming who was first
+    (`failed` until the App SDK reports refusals, #551). Claiming an issue PPMA holds is a no-op.
+  - `release_claim` (`holding: release`, threshold 0.5) removes only PPMA's claim: its marker
+    comment and the label (kept when someone is assigned, whose claim it may be), or its
+    account's assignment. Which claims are PPMA's is saved state (`Tools.dump`/`load`), since
+    GitHub shows them as the user's.
+- **Drafts** — the other three tools:
   - `draft_review_comment` (threshold 0.5) writes into a pending review the connector created
     (GitHub shows it to no one else until the user submits it). If the user already has their own
     pending review on that pull request, it refuses rather than touch it. A line comment is on the
@@ -83,7 +133,8 @@ Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma
   - `discard_draft_review` (threshold 0.7) deletes only a review it created.
   - `pr_status` (effect `none`) reads a pull request's state, head, checks and reviews.
   Which pending reviews are its own is saved state (`Tools.dump`/`load`), since GitHub shows them as
-  the user's. Nothing is ever submitted, sent, merged, labelled or closed.
+  the user's. Apart from a claim, nothing is ever submitted, sent, merged, labelled, assigned,
+  commented or closed.
 - **Asked commands:** below a tool's threshold the App SDK holds the command and the connector
   asks you in PPMA's question window when the PPMA app is running (ADR-0038: the whole request, *Why?*, what each button does), else a macOS dialog ("PPMA wants to: …", *Allow* / *Don't allow* / *Ask me later*).
   Allow executes it, Don't allow rejects it, *Ask me later* shows it again in ten minutes, and a
@@ -93,12 +144,14 @@ Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma
 
 | Module | Job |
 |---|---|
-| `manifest.py` | events, the three tools, thresholds (0.5 draft, 0.7 discard), `personal` labels |
+| `manifest.py` | events, the tools, thresholds (0.5 draft, 0.7 discard, 0.8 claim), `acts_as`, `personal` labels |
 | `reflog.py` | find a repo's worktree logs, read new lines once (inode + offset), classify them |
 | `github.py` | the REST calls (search, PR, reviews, checks, comments, pending review) |
 | `changes.py` | two views of an item → events (pure) |
+| `holders.py` | an item's view → its `app.holder` payload, reported on change (pure) |
+| `claiming.py` | claim and release an issue, and settle the race |
 | `sensor.py` | `observe(first)` → changes + `adopt`, the connector's own sensing contract |
-| `tools.py` | the draft tools and the own-review rule |
+| `tools.py` | the tools, the own-review rule and PPMA's own claims |
 | `app.py` | `CodeApp`: register the tools, poll and queue events, show confirmations |
 | `pairing.py` | the App SDK pairing, skipping one unreadable stream frame (#550) |
 | `repos.py` | the watched repositories as `/_ppma/folders` on the pairing port, and reloading them |

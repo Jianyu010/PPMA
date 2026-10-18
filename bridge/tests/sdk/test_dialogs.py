@@ -229,7 +229,9 @@ class Recorder:
     def __init__(self) -> None:
         self.calls: list[tuple[str, Any]] = []
 
-    async def notify(self, title: str, body: str, *, kind: str = "update", app: Any = None) -> None:
+    async def notify(
+        self, title: str, body: str, *, kind: str = "update", app: Any = None, ref: Any = None
+    ) -> None:
         self.calls.append(("notify", (title, body, kind)))
 
     async def choose(

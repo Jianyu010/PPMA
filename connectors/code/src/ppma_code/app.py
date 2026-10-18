@@ -3,8 +3,10 @@
 ``app.py`` owns what the SDK cannot: the polling loop that turns :class:`~ppma_code.sensor.Sensor`
 changes into queued events, one import session on the first report, and the confirmation loop that
 shows an asked command once and forwards the answer. :meth:`CodeApp.set_repos` changes the
-watched repositories while it runs (#663). It registers the three tools on the App SDK's
-runtime, which owns policy, expiry, the outbox and the single ``command.outcome`` per command.
+watched repositories while it runs (#663). After each poll it reports who holds each open item
+(``app.holder``, ADR-0039), with PPMA's claim command as ``causation_id`` on the holds its claims
+made. It registers the tools on the App SDK's runtime, which owns policy, expiry, the outbox and
+the single ``command.outcome`` per command.
 """
 
 import asyncio
@@ -99,6 +101,11 @@ class CodeApp:
         runtime.tool(f"{APP}.draft_review_comment")(self.draft_review_comment)
         runtime.tool(f"{APP}.discard_draft_review")(self.discard_draft_review)
         runtime.tool(f"{APP}.pr_status")(self.pr_status)
+        runtime.tool(f"{APP}.claim_issue")(self.claim_issue)
+        runtime.tool(f"{APP}.release_claim")(self.release_claim)
+        if tools is not None:
+            sensor.claims = lambda: tools.claims
+            sensor.acting = tools.acting_login
         runtime.standard("ui.notify")(self.notify)
 
     # ---------------------------------------------------------------- durable state
@@ -145,22 +152,34 @@ class CodeApp:
     async def pr_status(self, call: ToolCall) -> Any:
         return await self._run_tool(call)
 
+    async def claim_issue(self, call: ToolCall) -> Any:
+        return await self._run_tool(call)
+
+    async def release_claim(self, call: ToolCall) -> Any:
+        return await self._run_tool(call)
+
     async def _run_tool(self, call: ToolCall) -> Any:
         if self.tools is None:
             raise Rejected("No GitHub token is set; run `ppma-code --set-token`.")
         name = call.tool.removeprefix(f"{APP}.")
-        status, result = await self.tools.run(name, call.args)
+        status, result = await self.tools.run(name, call.args, call.command_id)
         if status == "rejected":
             # TODO(#551): rejected once the SDK supports it
             raise Rejected(str(result))
-        if name in {"draft_review_comment", "discard_draft_review"}:
+        if name in {"draft_review_comment", "discard_draft_review", "claim_issue", "release_claim"}:
             with self.runtime.transaction() as conn:
                 _write(conn, TOOLS_KEY, json.dumps(self.tools.dump()))
         return result
 
     async def notify(self, call: ToolCall) -> dict[str, bool]:
         args = UiNotifyArgs.model_validate(call.args)
-        await self.asker.notify(args.title, args.body, kind=severity_kind(args.severity), app=APP)
+        await self.asker.notify(
+            args.title,
+            args.body,
+            kind=severity_kind(args.severity),
+            app=APP,
+            ref=call.command_id,  # the feed lists this command too: shown once (#738)
+        )
         return {"shown": True}
 
     # ---------------------------------------------------------------- sensing
@@ -200,19 +219,20 @@ class CodeApp:
             return 0
         before = self.sensor.dump()
         try:
-            self._commit(first, now, changes, adopt)
+            holders = self._commit(first, now, changes, adopt)
         except BaseException:
             # The transaction rolled back, so nothing was queued: put the sensor back where the
             # saved state is, or the next poll would start after changes PPMA never received.
             self.sensor.load(before)
             raise
         self.first = False
-        return len(changes)
+        return len(changes) + holders
 
     def _commit(
         self, first: bool, now: datetime, changes: list[Change], adopt: Callable[[], None]
-    ) -> None:
-        """Queue the changes (one import session when ``first``) and save the sensor state."""
+    ) -> int:
+        """Queue the changes (one import session when ``first``), then the holder changes as
+        plain events, and save the sensor state; return how many holder changes there were."""
         with self.runtime.transaction() as conn:
             if first:
                 items = [
@@ -230,8 +250,18 @@ class CodeApp:
                         conn, change.type, change.payload, occurred_at=change.occurred_at
                     )
             adopt()
+            holders = self.sensor.report_holders(now)
+            for change in holders:
+                self.runtime.queue_event(
+                    conn,
+                    change.type,
+                    change.payload,
+                    occurred_at=change.occurred_at,
+                    causation_id=change.causation_id,
+                )
             _write(conn, SENSOR_KEY, json.dumps(self.sensor.dump()))
             _write(conn, FIRST_KEY, "false")
+        return len(holders)
 
     async def poll_loop(self, pairing: Any) -> None:
         """Poll on the world clock until cancelled; a failure never loses the saved state."""

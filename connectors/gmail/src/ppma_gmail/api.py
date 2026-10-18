@@ -13,6 +13,8 @@ class GmailAPI:
     """Only GET profile, message listing, message reads and incremental history."""
 
     def __init__(self, http: GoogleHTTP, *, window_days: int = WINDOW_DAYS) -> None:
+        if type(window_days) is not int or not 1 <= window_days <= 3650:
+            raise ValueError("window_days must be a whole number of days from 1 to 3650")
         self.http, self.window_days = http, window_days
 
     @property

@@ -527,6 +527,10 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .detail-head { display: flex; align-items: center; gap: 14px; margin-top: 10px; }
 .detail-head .sub-title { margin: 0 0 2px; }
 .detail-line { color: var(--muted); }
+.holding { margin: 0 0 22px; }
+.holding .choice { padding: 6px 0; }
+.holding [data-take-open-source] { margin: 6px 0 0; }
+.holding .message, .holding .note { margin-top: 10px; }
 .folders { margin: 0 0 22px; }
 .folder-list { list-style: none; margin: 8px 0; padding: 0; }
 .folder-list li { justify-content: space-between; min-width: 0; }
