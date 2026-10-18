@@ -24,7 +24,7 @@ from ppma.hyper_agent.ports.ask import (
     TextShape,
 )
 from ppma.hyper_agent.ports.errors import PermanentInferenceError
-from ppma.hyper_agent.ports.settings import EngineUpdate, Kind
+from ppma.hyper_agent.ports.settings import EngineUpdate, Kind, Slot
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
 
@@ -1232,3 +1232,96 @@ def test_cli_model_discovery_bounded_kill_and_incomplete_reader(
     models, detail = engine_runtime._cli_models("opencode", tmp_path)
     assert models == []
     assert "incomplete" in detail
+
+
+@pytest.mark.anyio
+async def test_health_slots_probe_concurrently_without_waiting_for_main(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slow main probe must not hold up the independent System-1 probe."""
+    import threading
+
+    from ppma.bootstrap import engine_runtime
+
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(manager, "_build", lambda value, secret: ReplyAgent(value["model"]))
+    main_entered = threading.Event()
+    release_main = threading.Event()
+    system1_finished = threading.Event()
+
+    def probe(url: str, model: str, key: str | None) -> tuple[bool, str | None]:
+        if model == "main-model":
+            main_entered.set()
+            if not release_main.wait(3):
+                return False, "main timed out"
+        else:
+            system1_finished.set()
+        return True, None
+
+    monkeypatch.setattr(engine_runtime, "_model_ready", probe)
+    configured_slots: tuple[tuple[Slot, str], ...] = (
+        ("main", "main-model"),
+        ("system1", "fast-model"),
+    )
+    for slot, model in configured_slots:
+        manager.update(
+            slot,
+            EngineUpdate(kind="openai", base_url="https://models.test/v1", model=model),
+        )
+
+    pending = asyncio.create_task(manager.refresh_health())
+    try:
+        assert await asyncio.to_thread(main_entered.wait, 3)
+        assert await asyncio.to_thread(system1_finished.wait, 1)
+        assert not pending.done()
+    finally:
+        release_main.set()
+        await pending
+    assert all(view.status == "works" for view in manager.views())
+
+
+@pytest.mark.anyio
+async def test_parallel_health_keeps_new_cli_success_after_stale_auth_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An in-flight CLI login check must not erase a newer real response (#376, #418)."""
+    from ppma.bootstrap import engine_runtime
+
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(
+        manager, "_build", lambda value, secret: ReplyAgent(value["kind"] or "unused")
+    )
+    manager.update("main", EngineUpdate(kind="claude-code"))
+    manager.update(
+        "system1",
+        EngineUpdate(kind="openai", base_url="https://models.test/v1", model="fast"),
+    )
+    entered, release, system1_finished = (
+        threading.Event(),
+        threading.Event(),
+        threading.Event(),
+    )
+
+    def stale_auth(kind: str, hidden: Path) -> tuple[bool, str | None]:
+        entered.set()
+        if not release.wait(3):
+            return False, "timed out"
+        return False, "CLI login check unavailable or failed"
+
+    def fast_probe(url: str, model: str, key: str | None) -> tuple[bool, str | None]:
+        system1_finished.set()
+        return True, None
+
+    monkeypatch.setattr(engine_runtime, "_cli_ready", stale_auth)
+    monkeypatch.setattr(engine_runtime, "_model_ready", fast_probe)
+    pending = asyncio.create_task(manager.refresh_health())
+    try:
+        assert await asyncio.to_thread(entered.wait, 3)
+        assert await asyncio.to_thread(system1_finished.wait, 1)
+        assert (await manager.test("main")).status == "works"
+    finally:
+        release.set()
+        await asyncio.wait_for(pending, 5)
+    assert manager.views()[0].status == "works"
+    assert manager.views()[0].detail is None
+    assert manager.views()[1].status == "works"
