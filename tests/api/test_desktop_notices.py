@@ -156,8 +156,10 @@ def test_why_reads_the_explanation_then_the_rationale() -> None:
 SERVER = """
 const n = require(%(notices)s);
 const shown = [];
+const claimed = new Set(["01KALREADYSHOWNBYTHEFEED0"]);
 n.startNotices({
   discovery: %(discovery)s,
+  claim: (id) => (claimed.has(id) ? false : (claimed.add(id), true)),
   notify: async (x) => { shown.push(x); return true; },
   ask: (q, signal) => new Promise((resolve) => {
     if (q.heading === "later") return resolve({ status: "later" });
@@ -216,6 +218,10 @@ def test_the_sdk_asker_and_the_desktop_app_agree(
 
     async def run() -> list[str | None]:
         await asker.notify("Request received", "PPMA noted it.", kind="update", app="notify")
+        # #738: one notification per command id, whether the feed or the connector came first
+        await asker.notify("Feed first", "", app="code", ref="01KALREADYSHOWNBYTHEFEED0")
+        await asker.notify("Code first", "", app="code", ref="01KNEWCOMMANDFROMCODE0000")
+        await asker.notify("Code again", "", app="code", ref="01KNEWCOMMANDFROMCODE0000")
         return [
             await asker.choose(ASK["heading"], ASK["prompt"], choices, 30, why=why, app="code"),
             await asker.choose("later", "", choices, 30),
@@ -225,7 +231,14 @@ def test_the_sdk_asker_and_the_desktop_app_agree(
     assert asyncio.run(run()) == ["Edit first", LATER, "typed"]
     shown = json.loads(_stop(process).strip().splitlines()[-1])
     assert shown == [
-        {"title": "Request received", "body": "PPMA noted it.", "kind": "update", "app": "notify"}
+        {"title": "Request received", "body": "PPMA noted it.", "kind": "update", "app": "notify"},
+        {
+            "title": "Code first",
+            "body": "",
+            "kind": "update",
+            "app": "code",
+            "ref": "01KNEWCOMMANDFROMCODE0000",
+        },
     ]
     assert not discovery.exists()  # removed on quit, so connectors fall back
 

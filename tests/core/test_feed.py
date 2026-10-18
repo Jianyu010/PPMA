@@ -44,19 +44,32 @@ def test_a_malformed_expiry_does_not_break_the_feed() -> None:
     assert [item["status"] for item in items] == ["pending", "expired"]  # naive reads as UTC
 
 
-def test_an_inbox_notice_shows_once_issued_unless_its_outcome_says_otherwise() -> None:
-    """#688: the inbox is the feed and shows every notice it gets, so waiting for its outcome
-    (recorded behind the space's ingest lock) only delays PPMA's reply. Another app's notice
-    still needs its ``executed`` outcome: issued is not delivered there."""
+def test_every_notice_to_the_user_shows_once_issued_whatever_its_app() -> None:
+    """#738 (owner): anything PPMA tells the user shows in the feed, whichever app it went to,
+    and whatever that app answered: a ``ui.notify`` to ``code`` reached only a desktop banner.
+    The importer has no user, so nothing to it is the user's. Each item names its app."""
     commands: list[tuple[Mapping[str, Any], datetime]] = [
         (_command("now", UI_NOTIFY, NOW), NOW),
-        (_command("shown", UI_NOTIFY, NOW), NOW),
         (_command("refused", UI_NOTIFY, NOW), NOW),
-        (_command("elsewhere", UI_NOTIFY, NOW, target="megaentrance"), NOW),
+        (_command("code", UI_NOTIFY, NOW, target="code"), NOW),
+        (_command("suite", UI_NOTIFY, NOW, target="megaentrance"), NOW),
+        (_command("files", UI_NOTIFY, NOW, target=records.IMPORTER_APP), NOW),
     ]
-    labels = {"shown": {"status": "executed"}, "refused": {"status": "rejected"}}
+    labels = {"refused": {"status": "rejected"}, "code": {"status": "executed"}}
     items = feed.feed_items(commands, labels, {}, NOW)
-    assert [(item["id"], item["status"]) for item in items] == [
-        ("now", "delivered"),
-        ("shown", "delivered"),
+    assert [(item["id"], item["status"], item["app"]) for item in items] == [
+        ("code", "delivered", "code"),
+        ("now", "delivered", records.INBOX_APP),
+        ("refused", "delivered", records.INBOX_APP),
+        ("suite", "delivered", "megaentrance"),
     ]
+
+
+def test_only_a_question_to_the_inbox_is_listed() -> None:
+    """The feed answers a question as ``inbox``; one that went to another app before #738 has an
+    answer only that app can give, so the feed cannot offer it."""
+    commands: list[tuple[Mapping[str, Any], datetime]] = [
+        (_command("mine", UI_ASK, NOW), NOW),
+        (_command("theirs", UI_ASK, NOW, target="code"), NOW),
+    ]
+    assert [item["id"] for item in feed.feed_items(commands, {}, {}, NOW)] == ["mine"]

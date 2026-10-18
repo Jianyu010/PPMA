@@ -65,9 +65,9 @@ async def test_an_import_never_asks_the_importer(tmp_path: Path) -> None:
         assert "files" not in v0.block(request, "WOKE_BY").get("came_in", [])
         tools = {item["app"]: item for item in v0.block(request, "TOOLS")["apps"]}
         assert tools["files"]["no_user"] is True
-        # the ask is unmet with its reason, never issued (it would wait 24 h for its expiry)
-        assert await _asks(app, space=LOCAL_SPACE) == []
-        assert await _on_record(app, "no user in front of it", space=LOCAL_SPACE)
+        # never to the importer (it would wait 24 h for its expiry): in the owner's space every
+        # ask goes to the inbox (#738)
+        assert [a["target"] for a in await _asks(app, space=LOCAL_SPACE)] == ["inbox"]
 
 
 @pytest.mark.anyio

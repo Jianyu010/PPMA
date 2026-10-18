@@ -1,14 +1,14 @@
 """The PPMA app's home feed: issued ``ui.*`` commands as ``FeedItem``s (ppma-app.md §3.3).
 
 Pure: ``Views.feed_items`` reads the command records, their outcome labels and the answers of
-answered questions, and this turns them into items. A notification or brief to one of the
-``records.FEED_APPS`` is listed once its app reported it ``executed`` (issued is not delivered),
-except that one to the PPMA app's own ``inbox`` is listed once issued: the inbox is the feed and
-shows every notice it gets, and its report waits on the space's ingest lock, behind whatever
-intake holds it (#688). It is hidden again if another outcome comes back.
-A ``ui.ask`` is listed only when it went to the PPMA app's own ``inbox`` (#599), the one place
-the GUI can answer it: ``pending`` until its outcome, then ``answered``, ``dismissed`` or
-``expired`` (any other outcome, app silence, or no answer by ``expires_at``).
+answered questions, and this turns them into items. Anything PPMA tells the user is in the feed,
+whichever app it went to (#738, owner: "anything ... should be displayed in the PPMA panel"): a
+notification or brief to any app with a user (not ``records.NO_USER_APPS``) is listed once issued,
+whatever its app answers, since the feed is PPMA's own record of what it told the user. Each item
+names its ``app``. A ``ui.ask`` is listed only when it went to the PPMA app's own ``inbox``
+(#599), the one place the GUI can answer it, and in the owner's space every ``ui.ask`` goes there
+(#738): ``pending`` until its outcome, then ``answered``, ``dismissed`` or ``expired`` (any other
+outcome, app silence, or no answer by ``expires_at``).
 
 A ``request`` item is the owner's own request from the request box (#653), shown at once (#695):
 ``working`` until PPMA has decided on it, then ``done`` (``failed`` if no intake could take it in).
@@ -59,6 +59,7 @@ def request_item(
     return {
         "id": request_id,
         "kind": "request",
+        "app": records.INBOX_APP,
         "decision_id": None,
         "created_at": created_at.isoformat(),
         "title": "Received",
@@ -80,6 +81,7 @@ def answer_item(
     return {
         "id": f"{request_id}.answer",
         "kind": "answer",
+        "app": records.INBOX_APP,
         "decision_id": decision_id,
         "created_at": created_at.isoformat(),
         "title": "PPMA",
@@ -110,13 +112,15 @@ def _item(
     args = value.get("args")
     if not isinstance(command_id, str) or not isinstance(args, Mapping):
         return None
-    if value.get("target") not in records.FEED_APPS:
+    target = value.get("target")
+    if not isinstance(target, str) or target in records.NO_USER_APPS:
         return None
     status = labels.get(command_id, {}).get("status")
     created = value.get("issued_at")
     decision = value.get("decision_id")
     base: dict[str, Any] = {
         "id": command_id,
+        "app": target,
         "decision_id": decision if isinstance(decision, str) else None,
         "created_at": created if isinstance(created, str) else updated_at.isoformat(),
         "options": None,
@@ -126,7 +130,7 @@ def _item(
     }
     if kind == UI_ASK:
         return _question(base, value, args, status, answers.get(command_id), now)
-    if kind not in (UI_NOTIFY, UI_DELIVER_BRIEF) or not _shown(value, status):
+    if kind not in (UI_NOTIFY, UI_DELIVER_BRIEF):
         return None
     title = args.get("title")
     body = args.get("body") if kind == UI_NOTIFY else args.get("body_markdown")
@@ -142,12 +146,6 @@ def _item(
         "severity": severity if severity in ("info", "warning", "critical") else "info",
         "link": link if isinstance(link, str) else None,
     }
-
-
-def _shown(value: Mapping[str, Any], status: Any) -> bool:
-    """Whether a notice or brief reached its feed: its app reported it ``executed``, or it went
-    to the inbox, which shows every one it gets, and no other outcome came back (#688)."""
-    return status == "executed" or (status is None and value.get("target") == records.INBOX_APP)
 
 
 def _question(

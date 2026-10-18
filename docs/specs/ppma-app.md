@@ -126,7 +126,7 @@ mega-entrance feed (`apps/megaentrance/ui/src/api.ts`).
 | POST | `/_local/requests` | `{text}` (`UserRequestPayload`) | `{id, text}` (202; 422 if `text` is empty or blank) |
 
 ```text
-FeedItem { id, kind: notification | question | brief | request | answer, title, body,
+FeedItem { id, app, kind: notification | question | brief | request | answer, title, body,
            status: pending | answered | dismissed | expired | delivered | working | done | failed,
            severity: info | warning | critical, decision_id, created_at,
            options: string[] | null, allow_free_text, link, answer: {answer, option_index} | null }
@@ -163,21 +163,29 @@ FeedItem { id, kind: notification | question | brief | request | answer, title, 
   Commander's, on the `user.request`, so the model spends no command on "received" and rule 2's
   Core notice to the inbox is gone. This is the owner's way to ask PPMA, and to ask it to act
   when no linked app takes requests (a personal install with only real connectors).
-- The feed (`core/feed.py`) lists notices and briefs to `megaentrance` once executed and to
-  `inbox` once issued (the inbox shows every notice it gets; its report waits on the space's
-  ingest lock, #688; another outcome hides it again),
+- The feed (`core/feed.py`) lists every notice and brief PPMA issued for the user once issued,
+  whatever app it went to and whatever that app answers (#738; `app` names it; never the
+  importer, which has no user),
   and the inbox's questions with their state. It is read from the Core's records, never from the
-  app. Which app a `ui.*` goes to is the Commander's choice, and rule 13 (flow policy) applies to
+  app. Which app a notice goes to is the Commander's choice; in space `me` every `ui.ask` goes to
+  `inbox`, the one place that can take its answer, and so does any `ui.*` its target does not
+  take (#738; plan steps too). Rule 13 (flow policy) applies to
   `inbox` like any app: a notice about labelled information needs a clearance for `inbox`.
 - The GUI reads the stream with `fetch` (not `EventSource`, which can't send headers), so the
   `X-PPMA-Setup-Token` header goes along like on every other route. Heartbeat comments are fine.
   If the stream drops, the GUI polls `GET /_local/feed` every 5 s and reconnects.
 - The desktop app announces the feed (ADR-0038 point 4, #629; `desktop/inbox.js`): it reads
   `GET /_local/feed` as the owner every 5 s and shows each new pending question or delivered
-  notice once as a PPMA notification (the first look announces nothing; the ids seen are
+  notice once as a PPMA notification. A connector's notice is in the feed too, and the connector
+  shows it through `desktop/notices.js` with its command id. Both paths claim that id, so it is
+  shown once (#738) (the first look announces nothing; the ids seen are
   kept per space, so a restart repeats nothing and a notice delivered late is still news; more than three at once become two and "N more").
   A click opens the window and tells the page the item's id over IPC (`ppmaShell.onOpenItem`), and
   the feed scrolls to that card. The notification never answers: the feed is the one place a question is answered.
+  A new open question also opens the question window (ADR-0038 Amendment 1). The window's answer
+  is posted to `/_local/feed/{id}/answer` as the owner, and a question answered, dismissed or
+  expired in the feed closes its window. *Ask me later* keeps the item open and opens the window
+  again in 10 minutes; closing the window is silence.
   This replaces the `notify` connector (#548), which #650 removes.
 
 ### 3.4 Imports — built into PPMA (#345, #354)

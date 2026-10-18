@@ -3,7 +3,7 @@
 import asyncio
 import json
 
-from ppma.core.commander.tools import check_command, load_manifests, render_tools
+from ppma.core.commander.tools import check_command, load_manifests, render_tools, user_target
 from ppma.storage.adapters.memory import InMemoryStateStore
 from ppma_contracts.manifest import AppManifest
 from tests.core.commander.helpers import (
@@ -142,5 +142,34 @@ def test_an_app_that_lists_its_ui_commands_takes_no_other() -> None:
     reason = check_command("code", "ui.ask", {"question": "Merge it?"}, manifests)
     assert reason is not None
     assert "does not take 'ui.ask'" in reason
-    assert "`inbox`" in reason
+    assert "`inbox`" not in reason  # no inbox here: never point at an app that is not there
+    assert "an app whose TOOLS entry takes it" in reason
     assert check_command(SHELL, "ui.ask", {"question": "Merge it?"}, manifests) is None
+
+    inbox = AppManifest(app="inbox", version="1", display_name="PPMA")
+    with_inbox = {**manifests, "inbox": inbox}
+    reason = check_command("code", "ui.ask", {"question": "Merge it?"}, with_inbox)
+    assert reason is not None
+    assert "send 'ui.ask' to `inbox`" in reason
+    # an inbox that does not take it is never offered as the way out
+    narrow = {**manifests, "inbox": inbox.model_copy(update={"ui_commands": ("ui.notify",)})}
+    reason = check_command("inbox", "ui.ask", {"question": "Merge it?"}, narrow)
+    assert reason is not None
+    assert "`inbox`" not in reason
+
+
+def test_a_command_for_the_user_in_the_owner_space_goes_where_it_can_be_shown() -> None:
+    """#738: in space ``me`` a question goes to the inbox (the feed takes its one answer), and
+    so does a ``ui.*`` its target does not take; elsewhere, and for effects, nothing moves."""
+    code = AppManifest(app="code", version="1", display_name="Code", ui_commands=("ui.notify",))
+    inbox = AppManifest(app="inbox", version="1", display_name="PPMA")
+    manifests = {**MANIFESTS, "code": code, "inbox": inbox}
+    assert user_target("code", "ui.ask", manifests, "me") == "inbox"
+    assert user_target(SHELL, "ui.ask", manifests, "me") == "inbox"
+    assert user_target("code", "ui.deliver_brief", manifests, "me") == "inbox"
+    assert user_target("code", "ui.notify", manifests, "me") == "code"
+    assert user_target(HEALTH, RECORD_ECG, manifests, "me") == HEALTH
+    assert user_target("code", "ui.ask", manifests, "s1") == "code"
+    assert user_target("code", "ui.ask", MANIFESTS | {"code": code}, "me") == "code"  # no inbox
+    narrow = {**manifests, "inbox": inbox.model_copy(update={"ui_commands": ("ui.notify",)})}
+    assert user_target("code", "ui.ask", narrow, "me") == "code"
