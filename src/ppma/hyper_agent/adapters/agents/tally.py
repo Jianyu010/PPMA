@@ -59,14 +59,16 @@ class CallCap:
         """Count one attempt about to be sent; raise ``BudgetExhaustedError`` once spent."""
         if self.sent >= self.max_calls:
             self.refused += 1
-            raise BudgetExhaustedError(
+            error = BudgetExhaustedError(
                 f"the take's cap of {self.max_calls} model calls is spent; nothing was sent"
             )
+            error.calls = 0
+            raise error
         self.sent += 1
 
     def charge(self, calls: int) -> None:
-        """Count ``calls`` more engine calls an admitted attempt already made (a re-ask)."""
-        self.sent += max(calls, 0)
+        """Reconcile an admitted attempt with actual calls, including unsent refusals."""
+        self.sent = max(0, self.sent + calls)
 
     def render(self) -> dict[str, int]:
         """JSON-ready: the cap, the attempts sent and the attempts refused."""
@@ -86,7 +88,7 @@ class CappedAgent:
         return self._inner.name
 
     async def ask(self, request: AskRequest) -> AskAnswer:
-        """Admit the attempt, ask the wrapped agent, then count any re-ask it made."""
+        """Reserve an attempt, then reconcile its actual calls (including zero-call refusal)."""
         self._cap.admit()
         try:
             answer = await self._inner.ask(request)
