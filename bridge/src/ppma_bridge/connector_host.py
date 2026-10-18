@@ -168,7 +168,12 @@ class HostedConnector:
                     self._status("disconnected", str(exc))
                     delay = max(30.0, self.spec.poll_interval)
                 except ProviderError as exc:
-                    self._status("degraded", f"Upstream sync unavailable (HTTP {exc.status}).")
+                    self._status(
+                        "degraded",
+                        "Google is rate-limiting this account; PPMA slows down and tries again."
+                        if exc.status == 429
+                        else f"Upstream sync unavailable (HTTP {exc.status}).",
+                    )
                     backoff = min(max(5.0, backoff * 2), 300)
                     delay = backoff
                 except Exception:

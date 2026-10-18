@@ -28,6 +28,13 @@ one **Since the last nightly** entry, through a PR, and moves them verbatim to
 `docs/status-log.md`; the ten newest summaries stay here. Each entry describes what was true on
 its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-19 — **Gmail's first import reads 30 days (#749)**: the full snapshot's list query
+  adds `newer_than:30d` (connector option `window_days`, 1–3650), so linking Gmail no longer turns
+  the whole mailbox into `gmail.message_received` events and model calls (#677). The history
+  cursor is unchanged: mail added after the snapshot arrives through `history.list` whatever its
+  date, and a resync after history expiry reads only the window. eventkit reads 30 days back;
+  gcal still reads the whole calendar. FakeGmail honours `-in:` and `newer_than:Nd` against its
+  own `now`. No contract change.
 - 2026-10-19 — **A Google API left off says so (#741)**: a 403 `SERVICE_DISABLED` (or
   `accessNotConfigured`) from Gmail or Calendar raises `ServiceDisabledError`, whose text names
   the API and the Cloud project to enable it in (fixed text; only an allowlisted service and a
@@ -41,7 +48,14 @@ its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   the App SDK fills from the `ui.*` handlers the app registered. TOOLS lists it, and a `ui.*` the
   target does not list is unmet with a reason that names `inbox`; the decide framing says to send
   it there. Contracts: additive (`contracts/CHANGELOG.md` Unreleased).
-
+- 2026-10-19 — **A Google rate limit is a throttle, not a sign-in (#747)**: Google answers its
+  per-user rate limit with a 403 (`RATE_LIMIT_EXCEEDED`, `rateLimitExceeded`,
+  `userRateLimitExceeded`) as well as a 429. `GoogleHTTP` now raises those as
+  `ProviderError(429)`, so the link is `degraded` ("Google is rate-limiting this account") and
+  backs off, instead of `disconnected` "needs renewed consent". A throttled Gmail page keeps the
+  mail it read in order before the throttle. Before, it dropped the whole page and re-read the
+  same burst every poll, so a first import stalled for good (the owner's stopped at 300
+  messages). No contract change.
 - 2026-10-18 — **The request box answers first from memory (#662, ADR-0040 accepted by the owner)**: each
   request is also asked as a converse turn (interactive lane, no ingest lock, one model call over
   the external surface, a framing for the box), and the reply lands as an `answer` item under it
@@ -59,6 +73,19 @@ its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   (`acts_as`). Contract part (#732) is additive; the Core's rule 15, claims and the `take_open`
   policy (#733), the `code` connector (#734) and the GUI (#735) follow. PPMA's self-set tasks
   bind no holder and stay ungated.
+- 2026-10-19 — **Rule 15: PPMA does not do work someone else holds (#733, ADR-0039)**: an
+  `app.holder` report sets the holder record (`Entry.hold`) of the source app's `commitment`
+  for that `work` URI with no model call (`core/ingestor/holding.py`; only the Core or the
+  entry's own app sets it; `work` identifies a commitment alone). A report caused by PPMA's claim
+  reads as `ppma`, a released claim's does not. The Commander (`core/commander/holding.py`)
+  withholds an effect bound to work the user or someone else holds (`holder_hold` basis ref, no
+  notice), asks once about a user's soft hold, and claims open or handed-over work first through
+  the app's `holding: claim` tool, holding the effect until the claim's outcome; no claim tool:
+  an internal claim and a notice. A failed or cancelled dispatch releases its work. Owner-only
+  `GET /v0/spaces/{space}/holding` and `PUT …/holding/{app}` read and pin `take_open` (teammate
+  by default, delegate when pinned off); contract additive (Unreleased). Self-set work that binds
+  no held commitment is not checked. The decide framing says to bind held work in `about`, so a
+  cassette recorded before misses.
 - 2026-10-19 — **The code connector reports holders and claims issues (#734, ADR-0039)**:
   after each poll `connectors/code` sends an `app.holder` per open watched issue or PR on change
   (assignee, a PR's author or an open PR that closes it, `status/claimed`, a local branch named
