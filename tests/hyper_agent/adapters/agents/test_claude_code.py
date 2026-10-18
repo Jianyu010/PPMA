@@ -714,3 +714,36 @@ def test_a_mission_agent_gets_its_tools_pre_approved_in_its_workspace(tmp_path: 
     assert argv[argv.index("--allowedTools") + 1] == "Read,Write"
     assert argv[argv.index("--add-dir") + 1] == str(tmp_path)
     assert runner.invocations[0].cwd == tmp_path
+
+
+def test_a_host_sessions_variables_never_reach_an_agent_process() -> None:
+    # #586: a sidecar started from a Claude Code session inherits its variables, among them a
+    # messaging token for the host and a flag saying a host refreshes auth.
+    host = {
+        "CLAUDE_CODE_MESSAGING_SOCKET": "/tmp/host.sock",
+        "CLAUDE_CODE_MESSAGING_TOKEN": "secret",
+        "CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH": "1",
+        "CLAUDE_CODE_OAUTH_SCOPES": "user:inference",
+        "CLAUDE_CODE_HOST_SESSION_ID": "h",
+        "CLAUDE_CODE_SESSION_ID": "s",
+        "CLAUDE_CODE_CHILD_SESSION": "1",
+        "CLAUDE_AGENT_SDK_VERSION": "0.9",
+        "CLAUDE_PID": "42",
+        "CLAUDE_EFFORT": "low",
+        "AI_AGENT": "claude-code",
+        "MCP_CONNECTION_NONBLOCKING": "true",
+        "MCP_SERVER_CONNECTION_BATCH_SIZE": "8",
+        "X": "y",
+    }
+    assert scrub_env(host) == {"X": "y"}
+
+
+def test_the_users_own_cli_configuration_is_kept() -> None:
+    kept = {
+        "CLAUDE_CONFIG_DIR": "/h/.claude-work",
+        "CLAUDE_CODE_OAUTH_TOKEN": "user-token",
+        "CLAUDE_CODE_USE_BEDROCK": "1",
+        "ANTHROPIC_BASE_URL": "https://gateway.example",
+        "MCP_TIMEOUT": "5000",
+    }
+    assert scrub_env(kept) == kept

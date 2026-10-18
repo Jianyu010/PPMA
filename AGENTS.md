@@ -581,6 +581,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `claude-code` ask failed with `403 Request not allowed` until the app was restarted from a shell.
   `_subprocess.child_env` now names the system proxy (`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` with
   loopback) when PPMA's environment names none; a proxy set in the environment is kept.
+- 2026-10-18 — **Agents never inherit a host Claude Code session (#586)**: `scrub_env` drops
+  every `CLAUDE*` variable except the user's own CLI configuration (`KEPT_CLAUDE_ENV`:
+  `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_OAUTH_TOKEN`, provider switches, client certificates, the
+  Windows shell path), plus `AI_AGENT` and the host's MCP knobs. Before, a sidecar started from a
+  desktop Code session handed every `claude -p` child the host's messaging token and its
+  "host refreshes auth" flag. `ANTHROPIC_*` stays (user configuration).
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
