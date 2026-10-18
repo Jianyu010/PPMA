@@ -52,6 +52,41 @@ async def test_standard_types_route_to_background_even_during_an_import(type_: s
         assert core.asked == []  # only a finish is matched against the Core's open session
 
 
+@pytest.mark.parametrize(
+    ("status", "path", "expected"),
+    [
+        ("executed", "asked", "interactive"),
+        ("dismissed", "asked", "interactive"),
+        ("executed", "auto", "background"),
+        ("expired", "asked", "background"),
+        ("failed", "asked", "background"),
+    ],
+)
+@pytest.mark.anyio
+async def test_inbox_human_outcomes_do_not_wait_in_background_lane(
+    status: str, path: str, expected: str
+) -> None:
+    core = _ImportSessions({"s1"})
+    router = Router(core)
+    outcome = helpers.event(
+        "s1", "command.outcome", app="inbox", payload={"status": status, "path": path}
+    )
+
+    assert await router.route(outcome) == expected
+    assert core.asked == []
+
+
+@pytest.mark.anyio
+async def test_other_apps_asked_outcomes_still_follow_background_lane() -> None:
+    router = Router(_ImportSessions())
+    outcome = helpers.event(
+        "s1", "command.outcome", app="calendar",
+        payload={"status": "executed", "path": "asked"},
+    )
+
+    assert await router.route(outcome) == "background"
+
+
 @pytest.mark.anyio
 async def test_an_import_item_is_held_by_an_open_session_like_an_app_event() -> None:
     """#354: a file posted as ``import.item`` is a member of its session, read by batch intake."""
