@@ -130,6 +130,28 @@ def test_an_item_that_leaves_and_comes_back_is_not_news_again(tmp_path: Path) ->
     ]
 
 
+def test_a_feed_longer_than_the_cap_is_announced_once() -> None:
+    # Codex P2 / OpenCode F1 on #667: every listed id is kept, only departed ones are capped.
+    out = _node(
+        """
+        const many = Array.from({length: i.MAX_SEEN + 5}, (_, k) => ({
+          id: `q${String(k).padStart(5, "0")}`, kind: "question", status: "pending",
+          created_at: "2026-10-18T10:00:00+00:00", title: `Q${k}`,
+        }));
+        const first = i.freshItems(many, []);
+        const second = i.freshItems(many, first.seen);
+        const gone = i.freshItems([], second.seen);
+        const old = Array.from({length: i.MAX_SEEN + 5}, (_, k) => `old${k}`);
+        const capped = i.freshItems([], old);
+        console.log(JSON.stringify([
+          first.fresh.length, second.fresh.length, second.seen.length,
+          gone.seen.length, capped.seen.length, capped.seen[0],
+        ]));
+        """
+    )
+    assert out == [1005, 0, 1005, 1000, 1000, "old5"]
+
+
 def test_a_restart_announces_nothing_twice(tmp_path: Path) -> None:
     seen = tmp_path / "inbox-seen.json"
     _watch(seen, [[_item(1)], [_item(1), _item(2)]])
