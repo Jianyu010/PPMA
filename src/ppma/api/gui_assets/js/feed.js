@@ -320,10 +320,11 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
     const timer = window.setTimeout(() => {
       if (submitting.get(id) !== pending) return;
       clearSubmitting(id);
-      // The backend stopped listing this item: do not turn a temporary retained card into
-      // fresh answer/dismiss controls when the optimistic wait expires.
+      // Keep the uncertainty warning if a still-visible card disappears in a later snapshot.
+      // The detached notice is shown only after the card leaves the Feed (F17).
+      rememberDetached(id);
+      // A reinserted ghost card must not become actionable again once the wait expires.
       if (reinserted.delete(id)) {
-        rememberDetached(id);
         items = items.filter((item) => item.id !== id);
       }
       // An option click has an option_index, not a free-text draft (F12).
@@ -343,6 +344,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
   const beginPending = (id, state, answer = null) => {
     if (submitting.has(id) || confirmed.has(id)) return null;
     errors.delete(id);
+    detached.delete(id); // a deliberate new submission supersedes its earlier warning
     const pending = { answer, state };
     submitting.set(id, pending);
     armPendingTimeout(id, pending, 30000);
@@ -391,9 +393,13 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
 
   const whyPanel = (item) => {
     const panel = h("div", { class: "why" }, h("p", { class: "muted" }, "Loading the reasons…"));
-    if (!reasons.has(item.id)) reasons.set(item.id, feed.why(item.id));
-    reasons
-      .get(item.id)
+    if (!reasons.has(item.id)) {
+      reasons.set(item.id, feed.why(item.id));
+      // A long-lived desktop session may inspect thousands of items: bound the cache (F18).
+      if (reasons.size > 250) reasons.delete(reasons.keys().next().value);
+    }
+    const promise = reasons.get(item.id);
+    promise
       .then((explanation) => {
         const basis = distinctBasis(explanation.basis);
         // Preserve distinct provenance: rows with matching visible notes must show their refs.
@@ -418,7 +424,8 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
         );
       })
       .catch((error) => {
-        reasons.delete(item.id);
+        // A slow rejected promise must not evict a newer request for the same item.
+        if (reasons.get(item.id) === promise) reasons.delete(item.id);
         fill(panel, h("p", { class: "error" }, String(error.message ?? error)));
       });
     return panel;
@@ -447,7 +454,9 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
       item.status === "pending" && confirmed.has(item.id) ? confirmed.get(item.id) : item);
     for (const item of next) {
       reinserted.delete(item.id);
-      detached.delete(item.id); // any visible wire item can now show its own error
+      // A still-visible card displays its own error; keep detached metadata until a
+      // terminal state or deliberate retry, so a later missing frame can show a notice.
+      if (!errors.has(item.id)) detached.delete(item.id);
     }
     for (const id of submitting.keys()) {
       if (!displayed.some((item) => item.id === id)) {

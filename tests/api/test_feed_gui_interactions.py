@@ -105,6 +105,7 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
       let upstream = [question], posts = 0, postResolve, streamController;
       let sentBody, stuckPosts = 0, dismissPosts = 0, dismissResolve;
       const optionBodies = [];
+      const whyCalls = new Map();
       let rejectMissingAnswer;
       globalThis.fetch = async (url, options) => {
         if (url === "/_local/feed") return Response.json(upstream);
@@ -114,6 +115,11 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
             {kind:"event",ref:"2",note:"same"},
           ],
         });
+        if (/^\/_local\/feed\/cache-\d+\/why$/.test(url)) {
+          const id = url.split("/")[3];
+          whyCalls.set(id, (whyCalls.get(id) ?? 0) + 1);
+          return Response.json({rationale:"Cache reason", basis:[]});
+        }
         if (url === "/_local/feed/events") {
           return new Response(new ReadableStream({
             start(controller) { streamController = controller; },
@@ -319,6 +325,42 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
         {answer:"Approve", option_index:0}, {answer:"Approve", option_index:0},
       ], "F12: a deliberate option retry keeps its original option_index");
 
+      // F17: an accepted but unconfirmed reply times out while still on the wire.
+      // Repeated visible snapshots must not lose the warning once the card leaves later.
+      const ask6 = {...question, id:"ask-6", title:"Delayed warning"};
+      upstream = [ask6];
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify(upstream) + "\\n\\n"));
+      await flush(); await flush();
+      const draft6 = find("textarea");
+      assert.ok(draft6);
+      draft6.value = "Needs confirmation";
+      draft6.events.input({target:draft6});
+      find("form", "free-text").events.submit({preventDefault() {}});
+      await flush(); await flush();
+      assert.equal(timerDelays.at(-1), 90000, "accepted reply starts outcome timer");
+      [...timers.values()].at(-1)();
+      assert.ok(root.textContent.includes("has not confirmed"),
+        "F17: uncertainty is visible on a still-listed card");
+      const extra = {...question, id:"extra-keep", kind:"notification", status:"done"};
+      upstream = [ask6, extra];
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify(upstream) + "\\n\\n"));
+      await flush(); await flush();
+      upstream = [];
+      streamController.enqueue(new TextEncoder().encode("data: []\\n\\n"));
+      await flush(); await flush();
+      assert.ok(root.flatten().some(n => n.attrs.role === "alert" &&
+        n.textContent.includes("Delayed warning") &&
+        n.textContent.includes("has not confirmed")),
+        "F17: a later omitted card retains its accessible uncertainty notice");
+      upstream = [{...ask6, status:"answered", answer:{answer:"Needs confirmation", option_index:null}}];
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify(upstream) + "\\n\\n"));
+      await flush(); await flush();
+      assert.ok(!root.textContent.includes("has not confirmed"),
+        "F17: a delayed terminal outcome clears the orphaned warning");
+
       // F10: recent terminal statuses stay protected but the cache cannot grow unbounded.
       const terminal = Array.from({length:260}, (_, i) => ({
         ...question, id:`closed-${i}`, status:"answered",
@@ -386,6 +428,32 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
       assert.ok(firstCard);
       assert.ok(!firstCard.textContent.includes("Could not confirm dismissal"),
         "F15: the evicted item must not resurrect an orphaned error");
+      // F18: only 250 Why? requests are retained by the client-side cache.
+      for (let i = 0; i < 252; i++) {
+        const item = {...question, id:`cache-${i}`};
+        upstream = [item];
+        streamController.enqueue(new TextEncoder().encode(
+          "data: " + JSON.stringify(upstream) + "\\n\\n"));
+        await flush(); await flush();
+        const whyButton = root.flatten().find(n => n.tag === "button" &&
+          n.textContent === "Why?");
+        assert.ok(whyButton);
+        whyButton.events.click();
+        await flush();
+        whyButton.events.click();
+      }
+      assert.equal(whyCalls.get("cache-0"), 1);
+      upstream = [{...question, id:"cache-0"}];
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify(upstream) + "\\n\\n"));
+      await flush(); await flush();
+      const again = root.flatten().find(n => n.tag === "button" &&
+        n.textContent === "Why?");
+      again.events.click();
+      await flush();
+      assert.equal(whyCalls.get("cache-0"), 2,
+        "F18: an evicted explanation is fetched again, not cached without bound");
+
       app.dispose();
       streamController.close();
       console.log("ok");
