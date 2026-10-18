@@ -1,8 +1,9 @@
 // What PPMA knows (#480 point 4): what you told PPMA, what it worked out (and what your apps
 // reported), and the work it has at hand and has done. Read-only: the about_me memory view and the
-// dispatches, both owner routes of the north contract.
+// dispatches, both owner routes of the north contract, and the owner's requests PPMA is still on
+// (the feed's working "request" items, #662).
 
-import { memory, sources } from "./client.js";
+import { feed, memory, sources } from "./client.js";
 import { ago, fill, h } from "./dom.js";
 
 const OPEN = new Set(["queued", "running", "reviewing"]);
@@ -13,20 +14,24 @@ const STATUS_TEXT = {
   completed: "Done",
   failed: "Didn't work out",
   cancelled: "Stopped",
+  request: "Taking it in",
 };
 const DONE_SHOWN = 10;
 
 export function renderKnows(root) {
-  const state = { loaded: false, statements: [], dispatches: [], error: null };
+  const state = { loaded: false, statements: [], dispatches: [], requests: [], error: null };
 
   // Each read keeps its own result: one failing never hides what the other found.
   const load = async () => {
-    const [view, dispatches] = await Promise.allSettled([memory.aboutMe(), memory.dispatches()]);
+    const [view, dispatches, items] = await Promise.allSettled([memory.aboutMe(), memory.dispatches(), feed.list()]);
     const errors = [];
     if (view.status === "fulfilled") state.statements = view.value.statements ?? [];
     else errors.push(`Couldn't read what PPMA knows: ${view.reason?.message ?? view.reason}`);
     if (dispatches.status === "fulfilled") state.dispatches = dispatches.value ?? [];
     else errors.push(`Couldn't read PPMA's work: ${dispatches.reason?.message ?? dispatches.reason}`);
+    // The owner's requests PPMA is still on (#662): shown as work until PPMA has decided on them.
+    if (items.status === "fulfilled") state.requests = (items.value ?? []).filter((i) => i.kind === "request" && i.status === "working");
+    else errors.push(`Couldn't read your requests: ${items.reason?.message ?? items.reason}`);
     state.error = errors.length ? errors.join(" ") : null;
     state.loaded = true;
     draw();
@@ -39,7 +44,10 @@ export function renderKnows(root) {
     }
     const told = state.statements.filter((s) => s.origin === "user");
     const learned = state.statements.filter((s) => s.origin !== "user");
-    const atHand = state.dispatches.filter((d) => OPEN.has(d.status));
+    const atHand = [
+      ...state.requests.map((r) => ({ title: `You asked: ${r.body}`, summary: null, status: "request", updated_at: r.created_at })),
+      ...state.dispatches.filter((d) => OPEN.has(d.status)),
+    ];
     const done = state.dispatches
       .filter((d) => !OPEN.has(d.status))
       .sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)))
