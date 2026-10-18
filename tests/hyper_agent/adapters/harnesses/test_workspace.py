@@ -22,8 +22,8 @@ from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.harnesses.ask import FRAMING
 from ppma.hyper_agent.adapters.harnesses.workspace import WorkspaceHarness
 from ppma.hyper_agent.ports import Budget, DispatchEnvelope, DispatchOutcome
-from ppma.hyper_agent.ports.errors import BudgetExhaustedError
 from ppma.hyper_agent.ports.ask import Agent
+from ppma.hyper_agent.ports.errors import BudgetExhaustedError
 from ppma.missions.worker import run_dispatch
 
 NOW = datetime(2026, 10, 17, 9, 0, tzinfo=UTC)
