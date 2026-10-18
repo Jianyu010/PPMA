@@ -280,8 +280,9 @@ async def answer_with_reask(request: AskRequest, call: Call) -> AskAnswer:
 
     ``call(None)`` is the first model call; ``call(ReAsk(...))`` the second, which the adapter
     turns into "the same request plus the previous answer and the §9 text". Usage is summed over
-    both calls and the provenance is the last call's. A re-ask that fails raises with
-    ``calls = 2`` on the error.
+    both calls and the provenance is the last call's. A failing raw re-ask reports calls for
+    *that invocation only*; its error propagates with ``calls = 1 + failed.calls`` to include
+    the first reply, without inventing an egress for a rejected repair.
     """
     first = await call(None)
     try:
@@ -290,7 +291,7 @@ async def answer_with_reask(request: AskRequest, call: Call) -> AskAnswer:
         try:
             second = await call(ReAsk(previous=first.text, text=reask_text(str(exc))))
         except InferenceError as failed:
-            failed.calls = 2  # the first call was made too (the call policy counts both)
+            failed.calls += 1  # Account for the first reply; the failed re-ask may have sent 0.
             raise
         try:
             parsed = parse_shape(request, second.text, structured=second.structured)
