@@ -84,6 +84,7 @@ def test_eligible_small_bug_and_measured_perf() -> None:
         (["status/blocked"], "lifecycle-hold"),
         (["status/claimed"], "lifecycle-hold"),
         (["status/needs-info"], "lifecycle-hold"),
+        (["status/unknown"], "lifecycle-hold"),
         (["priority/critical"], "priority-out-of-policy"),
         (["blocker"], "release-blocker"),
         (["area/core"], "area-must-be-specific"),
