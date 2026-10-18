@@ -1032,6 +1032,7 @@ def test_unsaved_probe_api_is_owner_only_and_never_leaks_credentials(
         (b"anthropic/claude-sonnet\nopenai/gpt-6\n", ["anthropic/claude-sonnet", "openai/gpt-6"]),
         (b"openai/gpt-6\nopenai/gpt-6\nerror: secret=ignore\n", ["openai/gpt-6"]),
         (b"\x1b[31mred\nmalformed\n", []),
+        (b"x" * 65_537, []),
     ],
 )
 def test_cli_model_discovery_only_parses_bounded_opencode_model_ids(
@@ -1048,8 +1049,10 @@ def test_cli_model_discovery_only_parses_bounded_opencode_model_ids(
     def run(argv: tuple[str, ...], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
         commands.append(tuple(argv))
         assert kwargs["timeout"] == engine_runtime.HEALTH_CLI_TIMEOUT
-        assert kwargs["capture_output"] is True
-        return subprocess.CompletedProcess(argv, 0, output, b"private stderr ignored")
+        assert kwargs["stdin"] == subprocess.DEVNULL
+        assert kwargs["stderr"] == subprocess.DEVNULL
+        assert kwargs["stdout"].write(output) == len(output)
+        return subprocess.CompletedProcess(argv, 0)
 
     monkeypatch.setattr(shutil, "which", lambda _: "/usr/bin/opencode")
     monkeypatch.setattr(engine_runtime, "sandboxed", lambda cmd, hidden, **kw: tuple(cmd))
