@@ -20,6 +20,7 @@ from ppma_bridge.sdk.dialogs import (
     CHOOSE_SCRIPT,
     KIND_TITLES,
     LATER,
+    LATER_LABEL,
     NOTIFY_SCRIPT,
     NOTIFY_SUBTITLE_SCRIPT,
     PICK_SCRIPT,
@@ -116,14 +117,14 @@ async def test_a_mac_question_is_titled_by_its_kind_and_offers_ask_me_later(
 
     async def run(self: MacAsker, argv: list[str], timeout_s: float) -> str | None:
         seen.append(argv)
-        return LATER
+        return LATER_LABEL
 
     monkeypatch.setattr(MacAsker, "_run", run)
     answer = await MacAsker().choose("Delete the review?", "number: 617", YES_NO, 60.0)
     assert answer == LATER
     assert seen[0][3] == KIND_TITLES["decision"]
     assert seen[0][4].startswith("Delete the review?")
-    assert seen[0][-3:] == ["Yes", "No", LATER]
+    assert seen[0][-3:] == ["Yes", "No", LATER_LABEL]
 
 
 async def test_more_than_three_choices_become_a_list_on_the_mac(
@@ -139,7 +140,7 @@ async def test_more_than_three_choices_become_a_list_on_the_mac(
     choices = [Choice(label) for label in "abcd"]
     assert await MacAsker().choose("Which?", "", choices, 60.0) == "c"
     assert seen[0][2] == PICK_SCRIPT
-    assert seen[0][-5:] == ["a", "b", "c", "d", LATER]
+    assert seen[0][-5:] == ["a", "b", "c", "d", LATER_LABEL]
 
 
 async def test_three_choices_fill_the_buttons_so_a_list_keeps_ask_me_later(
@@ -150,13 +151,13 @@ async def test_three_choices_fill_the_buttons_so_a_list_keeps_ask_me_later(
 
     async def run(self: MacAsker, argv: list[str], timeout_s: float) -> str | None:
         seen.append(argv)
-        return LATER
+        return LATER_LABEL
 
     monkeypatch.setattr(MacAsker, "_run", run)
     choices = [Choice(label) for label in "abc"]
     assert await MacAsker().choose("Which?", "", choices, 60.0) == LATER
     assert seen[0][2] == PICK_SCRIPT
-    assert seen[0][-4:] == ["a", "b", "c", LATER]
+    assert seen[0][-4:] == ["a", "b", "c", LATER_LABEL]
 
 
 async def test_null_asker_logs_and_can_ask_nothing() -> None:
@@ -300,7 +301,7 @@ async def test_a_question_carries_every_choice_its_effect_and_why(tmp_path: Path
     assert [c["label"] for c in body["choices"]] == ["Allow", "Don't allow", "Edit"]
     assert body["choices"][0]["effect"] == "Deletes it"
     assert body["why"] == {"space": "me", "decision_id": why.decision_id, "rationale": "live check"}
-    assert body["later"]["label"] == LATER
+    assert body["later"]["label"] == LATER_LABEL
     assert body["timeout_s"] == 30
 
 
@@ -349,3 +350,25 @@ async def test_a_dialog_that_could_not_be_shown_is_no_answer_not_a_dismissal() -
     code = "import sys; sys.stderr.write('execution error: Not authorized (-1743)'); sys.exit(1)"
     with pytest.raises(NoAnswer):
         await MacAsker()._run(_script(code), 5.0)
+
+
+async def test_a_real_choice_worded_ask_me_later_is_an_answer_not_a_snooze(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Review F4: the snooze is a marker, not the button's wording.
+    seen: list[list[str]] = []
+
+    async def run(self: MacAsker, argv: list[str], timeout_s: float) -> str | None:
+        seen.append(argv)
+        return LATER_LABEL
+
+    monkeypatch.setattr(MacAsker, "_run", run)
+    choices = [Choice(LATER_LABEL), Choice("Now")]
+    assert await MacAsker().choose("When?", "", choices, 60.0) == LATER_LABEL
+    assert seen[0][-2:] == [LATER_LABEL, "Now"]  # no second "Ask me later" button
+    assert LATER != LATER_LABEL
+
+
+async def test_a_typed_answer_that_reads_ask_me_later_is_an_answer(tmp_path: Path) -> None:
+    asker, _, _ = _desktop(tmp_path, {"status": "answered", "answer": LATER_LABEL})
+    assert await asker.text("When?", "", 5.0) == LATER_LABEL
