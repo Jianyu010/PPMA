@@ -614,14 +614,14 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   desktop Code session handed every `claude -p` child the host's messaging token and its
   "host refreshes auth" flag. `ANTHROPIC_*` stays (user configuration).
 - 2026-10-18 — **PPMA's own notifications and question windows (#614, #621, ADR-0038
-  accepted)**: connectors hand notifications and questions to the desktop app (`desktop/notices.js`,
+  Proposed)**: connectors hand notifications and questions to the desktop app (`desktop/notices.js`,
   loopback, bearer token in `~/.local/share/ppma-desktop/notices.json`), so they are PPMA's and
   a click opens PPMA, not Script Editor. A question window is titled by its kind and holds the
   whole request, *Why?* (the decision's `explain`), a button per choice that says what it does on
   hover, and *Ask me later* (shown again in 10 minutes). The one `Asker` is
   `ppma_bridge.sdk.dialogs` (`DesktopAsker`, `osascript` fallback); the connectors' copies are gone.
-  `Confirmation`/`Question` carry `decision_id` and `space`. notify is retired
-  (#629, below). No contract change.
+  `Confirmation`/`Question` carry `decision_id` and `space`. notify retires once the inbox lands
+  (#629). No contract change.
 - 2026-10-18 — **The ppma-gate hook is in the repo (#624)**: `tools/ci/gate-job-started` is the
   job-started hook of the `ppma-gate` runners (it admits only named workflows at `refs/heads/main`
   and contracts releases). A workflow that moves onto `ppma-gate` must be listed there, and the file

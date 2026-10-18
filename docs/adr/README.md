@@ -43,4 +43,4 @@ Format: copy `template.md`, next number, kebab-case title.
 | [0035](0035-personal-data-at-rest.md) | Personal data at rest: backup and export first; the rest when PPMA grows | Accepted |
 | [0036](0036-intake-reads-app-resources.md) | Intake reads an event's app resources before asking the model | Accepted |
 | [0037](0037-standalone-connectors-install-and-login.md) | Standalone connectors: installed on request, kept running by a LaunchAgent | Proposed |
-| [0038](0038-the-desktop-app-is-ppmas-voice-on-the-computer.md) | The desktop app is PPMA's voice on the computer; notify retires | Accepted |
+| [0038](0038-the-desktop-app-is-ppmas-voice-on-the-computer.md) | The desktop app is PPMA's voice on the computer; notify retires | Proposed |
