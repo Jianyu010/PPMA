@@ -141,19 +141,30 @@ class MissionHarness:
     def _request(self, envelope: DispatchEnvelope) -> AskRequest:
         now = self._clock()
         context = [
-            ContextBlock("NOW", json.dumps(now.isoformat())),
-            ContextBlock("GOAL", json.dumps(envelope.goal)),
+            ContextBlock("NOW", json.dumps(now.isoformat()), sensitivity=envelope.sensitivity),
+            ContextBlock("GOAL", json.dumps(envelope.goal), sensitivity=envelope.sensitivity),
             ContextBlock(
                 "CONTEXT",
                 json.dumps({item.ref: item.content for item in envelope.context}, sort_keys=True),
+                sensitivity=envelope.sensitivity,
             ),
         ]
         if envelope.completion_criteria:
             context.append(
-                ContextBlock("COMPLETION", json.dumps(list(envelope.completion_criteria)))
+                ContextBlock(
+                    "COMPLETION",
+                    json.dumps(list(envelope.completion_criteria)),
+                    sensitivity=envelope.sensitivity,
+                )
             )
         if envelope.deadline is not None:
-            context.append(ContextBlock("DEADLINE", json.dumps(envelope.deadline.isoformat())))
+            context.append(
+                ContextBlock(
+                    "DEADLINE",
+                    json.dumps(envelope.deadline.isoformat()),
+                    sensitivity=envelope.sensitivity,
+                )
+            )
         tools = tuple(
             ToolSpec(name=tool, description="", schema={"type": "object"})
             for tool in envelope.tool_scope
