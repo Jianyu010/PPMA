@@ -21,6 +21,16 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-18 — **A question is disposable; the user's newer word replaces the older (#691,
+  spec §14 rule 14)**: "What you told PPMA" kept every question ("User asked: any actionable
+  items?"), so each later wake saw it and answered it again, like a recurring job. Now the
+  Core retires a request's rule 2 episode in the commit of the Commander decision on its wake
+  (`answered by decision <id>`; a plan bound to it, later evidence or a failed ask keep it). A
+  new entry from a `user.*` event that `contradicts` a held entry supersedes it (not an app's
+  own record; a situation never ends a lasting entry), and two new entries of one user event
+  that restate each other become one (`ingestor/user_words.py`). Jurisdiction of a `user.*`
+  event gets `USER_WORDS_ADDITION` in place of the responds question (prompts doc §3). No
+  contract change.
 - 2026-10-18 — **A mission that produced its deliverable completes (#693)**: `mission.run` no
   longer offers the dispatch's app commands as callable `tools` (a mission cannot call them,
   invariant 4); they are an `EFFECTS` block to propose under `proposed.commands`, and the framing
