@@ -66,6 +66,7 @@ nothing, so it never marks an engine as failing.
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/_local/engines` | Main/S1 settings and connection state |
+| GET | `/_local/engines/models?kind=…` | On-demand, no-inference CLI model suggestions (OpenCode) |
 | PUT | `/_local/engines/{slot}` | Save, replace or disconnect an engine |
 | PUT | `/_local/engines/{slot}/trust` | Pin what the slot's engine may see (#433) |
 | POST | `/_local/engines/{slot}/test` | Test the *saved* model and update its health |
@@ -189,12 +190,25 @@ an incompatible model name to the new CLI. Saving a model change hot-swaps the
 adapter for future requests, following the trust-pin invalidation rule above.
 
 The CLI default can consume an expensive subscription or usage budget. PPMA
-displays a warning when the model is blank; the owner should enter the exact
-model ID offered by their installed CLI and confirm **Test connection** (this
-test itself may use the model). No CLI model-list command is assumed portable:
-automatic discovery remains a separate #677 follow-up. This change does not
-claim cheaper prompts, reuse a Claude session across requests, or implement
-usage alarms / cross-request cache accounting. Those require separate,
+displays a warning when the model is blank. The user can enter an exact model
+ID manually, or press **Find available models**. The owner-only,
+read-only `GET /_local/engines/models?kind=opencode` calls `opencode models`
+in the same protected CLI sandbox used by login checks, with a 5-second
+timeout, filtered output, and no inference prompt. Suggestions are not proof
+of subscription entitlement or pricing. Choosing a suggestion only changes
+the draft: **Save** applies it, **Test connection** may spend model tokens.
+
+Claude Code and Codex do not yet expose a stable documented, noninteractive
+account-specific listing compatible with this interface; they explicitly
+fall back to manual entry rather than inventing an outdated or unauthorised
+list. CLI versions without the supported OpenCode command also fall back.
+The endpoint is owner-token and loopback/origin protected, returns no CLI
+stderr or credentials, does not modify settings or health, and is outside
+the North Contract. Discovery is user-triggered instead of recurring or
+running during one-second health polls.
+
+This does not implement cheaper prompts, shared Claude sessions, complete
+billing accounting, or cross-request cache management. Those require separate,
 bounded work that preserves per-request trust and context isolation.
 
 ### Token usage warning (#677 phase 2)
