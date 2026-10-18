@@ -392,7 +392,8 @@ def test_merge_recheck_failure_skips_only_affected_pr(
 
     monkeypatch.setattr(ci_merge, "still_mergeable", recheck)
     steps = [Step("merge", n, _sha(n), "green") for n in (5, 6)]
-    apply(gh, steps, "run", required=REQUIRED, dispatch_release=False)
+    with pytest.raises(RuntimeError, match=r"eligibility re-check failed for #5"):
+        apply(gh, steps, "run", required=REQUIRED, dispatch_release=False)
     assert [path for method, path, _ in gh.writes if method == "PUT"] == ["/pulls/6/merge"]
     assert "merge: #5 skipped (eligibility re-check failed:" in capsys.readouterr().out
 
@@ -407,7 +408,28 @@ def test_merge_recheck_does_not_treat_unknown_exceptions_as_success(
         raise AssertionError("API response shape changed")
 
     monkeypatch.setattr(ci_merge, "still_mergeable", broke)
-    apply(gh, [Step("merge", 5, _sha(5), "green")], "run", required=REQUIRED)
+    with pytest.raises(RuntimeError, match=r"eligibility re-check failed for #5"):
+        apply(gh, [Step("merge", 5, _sha(5), "green")], "run", required=REQUIRED)
+    assert gh.writes == []
+
+
+def test_global_auth_failure_never_looks_like_a_green_merge_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#670 F8: isolate each candidate, but fail the overall job after the sweep."""
+    gh = FakeGitHub([_api_pull(5), _api_pull(6)])
+
+    def forbidden(*args: Any, **kwargs: Any) -> None:
+        raise urllib.error.HTTPError("url", 403, "bad credentials", Message(), None)
+
+    monkeypatch.setattr(ci_merge, "still_mergeable", forbidden)
+    with pytest.raises(RuntimeError, match=r"eligibility re-check failed for #5, #6"):
+        apply(
+            gh,
+            [Step("merge", n, _sha(n), "green") for n in (5, 6)],
+            "run",
+            required=REQUIRED,
+        )
     assert gh.writes == []
 
 
