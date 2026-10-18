@@ -21,14 +21,29 @@ from typing import Any
 
 ALLOWED_TYPES = frozenset({"type/bug", "type/perf"})
 ALLOWED_SIZES = frozenset({"size/s", "size/m"})
-ALLOWED_SOURCES = frozenset({
-    "source/incidental", "source/planned", "source/review", "source/ci", "source/user",
-    "source/nightly", "source/weekly", "source/biweekly", "source/routine",
-})
-ALLOWED_AREAS = frozenset({
-    "area/api", "area/runtime", "area/missions", "area/hyper-agent",
-    "area/connectors", "area/desktop",
-})
+ALLOWED_SOURCES = frozenset(
+    {
+        "source/incidental",
+        "source/planned",
+        "source/review",
+        "source/ci",
+        "source/user",
+        "source/nightly",
+        "source/weekly",
+        "source/biweekly",
+        "source/routine",
+    }
+)
+ALLOWED_AREAS = frozenset(
+    {
+        "area/api",
+        "area/runtime",
+        "area/missions",
+        "area/hyper-agent",
+        "area/connectors",
+        "area/desktop",
+    }
+)
 ALLOWED_PRIORITIES = ("priority/high", "priority/medium", "priority/low")
 DENIED_AREAS = frozenset({"area/core", "area/contracts", "area/bridge", "area/storage"})
 REQUIRED_SECTIONS = ("scope", "acceptance criteria", "test plan")
