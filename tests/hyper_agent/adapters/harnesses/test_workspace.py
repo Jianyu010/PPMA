@@ -94,10 +94,12 @@ def test_a_file_outside_the_workspace_fails_the_mission(tmp_path: Path) -> None:
 
 
 _FAKE_CLAUDE = """#!/bin/sh
-(i=0; while :; do i=$((i+1)); echo $i > "$PWD/child"; sleep 0.05; done) &
-i=0; while :; do i=$((i+1)); echo $i > "$PWD/cli"; sleep 0.05; done
+beat() { echo $1 > "$PWD/$2.tmp" && mv "$PWD/$2.tmp" "$PWD/$2"; }
+(i=0; while :; do i=$((i+1)); beat $i child; sleep 0.05; done) &
+i=0; while :; do i=$((i+1)); beat $i cli; sleep 0.05; done
 """
-# The stand-in CLI and the process it started each count a heartbeat into the workspace. A pid
+# The stand-in CLI and the process it started each count a heartbeat into the workspace (written
+# whole, so a read never sees a half-written beat). A pid
 # would not do: a sandbox with its own PID namespace (Linux bwrap) writes pids this process
 # cannot see, and the kill is to be checked with the sandbox on.
 _HEARTBEATS = ("cli", "child")
@@ -126,12 +128,20 @@ def _beats(workspace: Path) -> tuple[str, ...]:
 
 
 async def _stopped(workspace: Path) -> bool:
-    """Whether both heartbeats stand still for 1 s (twenty beats), within about 5 s."""
-    for _ in range(5):
-        before = _beats(workspace)
+    """Whether both heartbeats stand still for two 1 s windows in a row, within about 6 s.
+
+    One still second could be a starved but living process; two in a row, while this test keeps
+    running, is the group gone.
+    """
+    still = 0
+    before = _beats(workspace)
+    for _ in range(6):
         await asyncio.sleep(1)
-        if _beats(workspace) == before:
+        now = _beats(workspace)
+        still = still + 1 if now == before else 0
+        if still == 2:
             return True
+        before = now
     return False
 
 
