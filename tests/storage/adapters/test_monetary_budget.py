@@ -20,12 +20,18 @@ NOW = datetime(2026, 10, 18, 23, 59, tzinfo=UTC)
 
 def _reserve(
     ledger: SqliteMonetaryBudget,
-    attempt: str, *,
-    space: str = "s1", dispatch: str = "d1", at: datetime = NOW,
-    daily: int = 100, limit: int = 100, amount: int = 60,
+    attempt: str,
+    *,
+    space: str = "s1",
+    dispatch: str = "d1",
+    at: datetime = NOW,
+    daily: int = 100,
+    limit: int = 100,
+    amount: int = 60,
 ) -> Coroutine[Any, Any, MoneyReservation]:
-    return ledger.reserve(space, dispatch, attempt, at=at, daily_ceiling=daily,
-                          dispatch_ceiling=limit, amount=amount)
+    return ledger.reserve(
+        space, dispatch, attempt, at=at, daily_ceiling=daily, dispatch_ceiling=limit, amount=amount
+    )
 
 
 def test_daily_race_between_two_dispatches_and_connections(tmp_path: Path) -> None:
@@ -42,6 +48,7 @@ def test_daily_race_between_two_dispatches_and_connections(tmp_path: Path) -> No
             balance = await first.daily("s1", at=NOW)
             assert balance is not None
             assert (balance.pending, balance.available) == (70, 30)
+
     asyncio.run(scenario())
 
 
@@ -58,6 +65,7 @@ def test_dispatch_race_across_two_connections(tmp_path: Path) -> None:
             balance = await first.dispatch("d1")
             assert balance is not None
             assert balance.pending == 60
+
     asyncio.run(scenario())
 
 
@@ -68,7 +76,8 @@ def test_release_and_second_reservation_are_atomic(tmp_path: Path) -> None:
             await _reserve(first, "a", amount=100)
             # Races may admit B after the refund, or refuse before it; never overspend.
             outcomes = await asyncio.gather(
-                first.release_unsent("a"), _reserve(second, "b", amount=100),
+                first.release_unsent("a"),
+                _reserve(second, "b", amount=100),
                 return_exceptions=True,
             )
             assert isinstance(outcomes[0], MoneyReservation)
@@ -84,6 +93,7 @@ def test_release_and_second_reservation_are_atomic(tmp_path: Path) -> None:
             again = await first.daily("s1", at=NOW)
             assert again is not None
             assert again.pending == 100
+
     asyncio.run(scenario())
 
 
@@ -108,6 +118,7 @@ def test_idempotent_reopen_and_conflicting_duplicate(tmp_path: Path) -> None:
                 await _reserve(ledger, "a", amount=20)
             with pytest.raises(MonetaryBudgetConflict):
                 await ledger.settle("a", actual=40)
+
     asyncio.run(seed())
     asyncio.run(reopen())
 
@@ -133,6 +144,7 @@ def test_cancellation_unknown_retains_liability_across_reopen(tmp_path: Path) ->
             balance = await ledger.daily("s1", at=NOW)
             assert balance is not None
             assert balance.available == 70
+
     asyncio.run(seed())
     asyncio.run(reopen())
 
@@ -150,6 +162,7 @@ def test_reject_conflicting_dispatch_owner_or_limits_without_mutation() -> None:
             balance = await ledger.daily("s1", at=NOW)
             assert balance is not None
             assert balance.pending == 60
+
     asyncio.run(scenario())
 
 
@@ -166,6 +179,7 @@ def test_utc_midnight_charges_original_day() -> None:
             assert (first.settled, first.available) == (35, 65)
             assert second is not None
             assert (second.pending, second.available) == (100, 0)
+
     asyncio.run(scenario())
 
 
@@ -179,6 +193,7 @@ def test_overage_is_recorded_and_further_admission_blocked() -> None:
             assert (balance.settled, balance.available) == (130, 0)
             with pytest.raises(MonetaryBudgetExhausted):
                 await _reserve(ledger, "b", dispatch="d2", amount=1)
+
     asyncio.run(scenario())
 
 
@@ -195,6 +210,7 @@ def test_spaces_isolated_and_zero_charge_proof() -> None:
             balance = await ledger.daily("s2", at=NOW)
             assert balance is not None
             assert balance.available == 0
+
     asyncio.run(scenario())
 
 
@@ -205,6 +221,7 @@ def test_invalid_amounts_fail_before_a_write(amount: object) -> None:
             with pytest.raises(ValueError, match="budget amounts"):
                 await _reserve(ledger, "a", amount=amount)  # type: ignore[arg-type]
             assert await ledger.daily("s1", at=NOW) is None
+
     asyncio.run(scenario())
 
 
@@ -214,11 +231,13 @@ def test_naive_datetime_fails_closed() -> None:
             with pytest.raises(ValueError, match="storage timestamps"):
                 await _reserve(ledger, "a", at=datetime(2026, 10, 18))
             assert await ledger.dispatch("d1") is None
+
     asyncio.run(scenario())
 
 
 def test_cross_process_or_thread_sqlite_lock_serializes(tmp_path: Path) -> None:
     """Two independent database connections cannot both admit against stale totals."""
+
     async def scenario() -> None:
         path = tmp_path / "ppma.sqlite"
         async with SqliteMonetaryBudget(path) as a, SqliteMonetaryBudget(path) as b:
@@ -232,6 +251,7 @@ def test_cross_process_or_thread_sqlite_lock_serializes(tmp_path: Path) -> None:
             balance = await b.daily("s1", at=NOW)
             assert balance is not None
             assert balance.pending == 100
+
     asyncio.run(scenario())
 
 
@@ -270,6 +290,7 @@ asyncio.run(main())
     assert all(child.returncode == 0 for child in children), outputs
     assert sorted(stdout.strip() for stdout, _ in outputs) == ["admitted", "refused"]
 
+
 def test_sqlite_lock_cancellation_does_not_drop_reservation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -305,4 +326,5 @@ def test_sqlite_lock_cancellation_does_not_drop_reservation(
             balance = await recovered.daily("s1", at=NOW)
             assert balance is not None
             assert balance.available == 10
+
     asyncio.run(scenario())
