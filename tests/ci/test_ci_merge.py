@@ -319,9 +319,9 @@ def test_merger_rechecks_a_late_unanswered_review_even_on_a_green_gate(
     review = {
         "user": {"login": "github-actions[bot]"},
         "body": (
-            f"### OpenCode review\\n\\n{REVIEW_CLEAN}"
-            f"\\n<!-- opencode-review:sha={sha} -->"
-            f"\\n<!-- opencode-review:state={marker} -->"
+            f"### OpenCode review\n\n{REVIEW_CLEAN}"
+            f"\n<!-- opencode-review:sha={sha} -->"
+            f"\n<!-- opencode-review:state={marker} -->"
         ),
         "submitted_at": "2026-10-17T08:05:00Z",
     }
