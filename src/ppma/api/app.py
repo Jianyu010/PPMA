@@ -34,6 +34,7 @@ from ppma.api.local import LocalState, local_router, loopback_only
 from ppma.api.sse import frame, with_heartbeats
 from ppma.core.commander.wakes import FLOW_CLEARED
 from ppma.core.core import Core
+from ppma.core.records import BUILT_IN_APPS
 from ppma.core.views import Views
 from ppma.hyper_agent.ports.settings import EngineSettings
 from ppma.runtime.ingress.doorbell import IngestRejected
@@ -177,6 +178,7 @@ async def put_manifest(
     core: Annotated[Core, Depends(_get_core)],
     principal: Caller,
 ) -> ManifestReceipt:
+    _check_not_built_in(app)
     if not (principal.is_owner or principal.may_act_as(app)):
         raise ApiError(403, FORBIDDEN, f"only the owner or app {app!r} may update its manifest")
     if body.app != app:
@@ -189,12 +191,18 @@ def _check_app_id(app: str) -> None:
         raise ApiError(422, VALIDATION, f"app id {app!r} does not match {APP_ID_PATTERN}")
 
 
+def _check_not_built_in(app: str) -> None:
+    if app in BUILT_IN_APPS:
+        raise ApiError(403, FORBIDDEN, f"app id {app!r} is PPMA's own; no linked app may use it")
+
+
 async def issue_app_token(
     app: str,
     body: AppTokenRequest,
     core: Annotated[Core, Depends(_get_core)],
 ) -> AppToken:
     _check_app_id(app)
+    _check_not_built_in(app)
     try:
         issued = await core.issue_app_token(app, revoke_previous=body.revoke_previous)
     except LookupError as exc:
@@ -493,7 +501,8 @@ def create_app(
         f"{set(HANDLERS) ^ {route.operation_id for route in ROUTES}}"
     )
 
-    inbox = Inbox(core, runtime, views) if local is not None else None
+    # Only where it runs: with no lifespan nothing would start it, and its answers would 409.
+    inbox = Inbox(core, runtime, views) if local is not None and lifespan is not None else None
     app = FastAPI(openapi_url=None, lifespan=_with_inbox(lifespan, inbox))
     app.state.runtime = runtime
     app.state.core = core

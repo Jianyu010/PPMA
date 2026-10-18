@@ -186,7 +186,7 @@ class Views:
                 continue
             answer = await self._ask_answer(space, str(label.get("outcome_id") or ""))
             if answer is not None:
-                answers[str(value["command_id"])] = answer
+                answers[str(value.get("command_id"))] = answer
         return feed_items(
             [(record.value, record.updated_at) for record in commands],
             labels,

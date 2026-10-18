@@ -9,14 +9,14 @@ the GUI can answer it: ``pending`` until its outcome, then ``answered``, ``dismi
 """
 
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from ppma.core import records
 from ppma_contracts.standard import UI_ASK, UI_DELIVER_BRIEF, UI_NOTIFY
 
 FEED_LIMIT = 200
-"""The newest items the feed keeps."""
+"""The newest items the feed keeps; an open question stays however old, so it can be answered."""
 
 _ANSWERED = ("executed", "modified")
 
@@ -34,7 +34,13 @@ def feed_items(
         item = _item(value, updated_at, labels, answers, now)
         if item is not None:
             items.append(item)
-    return sorted(items, key=lambda item: (item["created_at"], item["id"]))[-FEED_LIMIT:]
+    items.sort(key=lambda item: (item["created_at"], item["id"]))
+    kept = {id(item) for item in items[-FEED_LIMIT:]}
+    return [item for item in items if id(item) in kept or _open(item)]
+
+
+def _open(item: Mapping[str, Any]) -> bool:
+    return bool(item["kind"] == "question" and item["status"] == "pending")
 
 
 def _item(
@@ -96,9 +102,8 @@ def _question(
         return None
     options = args.get("options")
     if status is None:
-        expires = value.get("expires_at")
-        late = isinstance(expires, str) and datetime.fromisoformat(expires) <= now
-        state = "expired" if late else "pending"
+        expires = _instant(value.get("expires_at"))
+        state = "expired" if expires is not None and expires <= now else "pending"
     elif status in _ANSWERED:
         state = "answered"
     elif status == "dismissed":
@@ -115,3 +120,14 @@ def _question(
         "allow_free_text": args.get("allow_free_text", True) is not False,
         "answer": dict(answer) if state == "answered" and answer is not None else None,
     }
+
+
+def _instant(raw: Any) -> datetime | None:
+    """An ISO instant (naive reads as UTC, as the Core writes them), or ``None``."""
+    if not isinstance(raw, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)

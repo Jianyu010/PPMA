@@ -12,12 +12,18 @@ doorbell behind ``POST /v0/spaces/{space}/messages``, as ``inbox``). It **never 
 - anything else (``resources.read``, another app's tool) is ``rejected``: the inbox has nothing.
 
 What the feed shows is read back from the Core's records (``Views.feed_items``). The stream is
-read from the start on every server start; a command that already has an outcome is skipped.
+read from the start on every server start; a command that already has an outcome is skipped. A
+command whose handling fails is retried (``RETRY_DELAYS``) before the stream moves on, and a
+stream that fails is followed again from the last command handled.
+
+``inbox`` is a built-in app id (``records.BUILT_IN_APPS``): the API refuses its manifest and its
+tokens to every caller, and ``start`` revokes any token an earlier linked app of that name held.
 """
 
 import asyncio
 import contextlib
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -49,9 +55,22 @@ MANIFEST = AppManifest(app=INBOX_APP, version=PPMA_VERSION, display_name="PPMA")
 
 SHOWN = (UI_NOTIFY, UI_DELIVER_BRIEF)
 
+RETRY_DELAYS = (0.5, 1.0, 2.0, 4.0, 8.0)
+"""Seconds between attempts at one command before the inbox logs it and moves on."""
+
+FOLLOW_AGAIN_SECONDS = 5.0
+"""The wait before a failed stream is followed again."""
+
+OPEN_WAIT_SECONDS = 5.0
+"""How long an answer waits for a question the feed lists but the follower has not opened yet."""
+
 
 class NotOpen(LookupError):
     """No open question with that id: never asked here, already answered, or expired."""
+
+
+class UnfitAnswer(ValueError):
+    """An answer the question does not allow: an unknown option, or free text it refuses."""
 
 
 class Inbox:
@@ -67,9 +86,12 @@ class Inbox:
         self._open: dict[str, Message] = {}  # open questions by command id
         self._lock = asyncio.Lock()
         self._tasks: set[asyncio.Task[None]] = set()
+        self._seen = 0  # the last ledger seq the follower handled
+        self._expiries: dict[str, asyncio.Task[None]] = {}  # an open question's expiry wait
 
     async def start(self) -> None:
-        """Register the manifest and begin following the stream."""
+        """Take the ``inbox`` id back from any earlier app, register it, follow the stream."""
+        await self._core.revoke_app_tokens(INBOX_APP)
         await self._core.register_manifest(MANIFEST)
         self._spawn(self._follow())
 
@@ -80,9 +102,10 @@ class Inbox:
         await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks.clear()
         self._open.clear()
+        self._expiries.clear()
 
     async def answer(self, command_id: str, answer: UiAskResult) -> None:
-        """Report the user's answer to an open question."""
+        """Report the user's answer to an open question; ``UnfitAnswer`` if it does not fit."""
         await self._close(
             command_id,
             CommandOutcomePayload(
@@ -90,6 +113,7 @@ class Inbox:
                 path=OutcomePath.ASKED,
                 result=answer.model_dump(mode="json"),
             ),
+            check=lambda command: _check_answer(command, answer),
         )
 
     async def dismiss(self, command_id: str) -> None:
@@ -99,23 +123,52 @@ class Inbox:
             CommandOutcomePayload(status=OutcomeStatus.DISMISSED, path=OutcomePath.ASKED),
         )
 
+    async def wait_open(self, command_id: str, timeout: float = OPEN_WAIT_SECONDS) -> bool:
+        """Whether the question is open here, waiting while the follower may still reach it."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while command_id not in self._open:
+            if loop.time() >= deadline:
+                return False
+            await asyncio.sleep(0.05)
+        return True
+
     # ---------------------------------------------------------------- stream
 
-    def _spawn(self, work: Any) -> None:
+    def _spawn(self, work: Any) -> asyncio.Task[None]:
         task: asyncio.Task[None] = asyncio.create_task(work)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        return task
 
     async def _follow(self) -> None:
-        async for entry in self._runtime.delivery.stream(self._space, INBOX_APP):
-            if entry.message.kind is not Kind.COMMAND:
-                continue
+        while True:
             try:
-                await self._received(entry.message)
+                stream = self._runtime.delivery.stream(self._space, INBOX_APP, after=self._seen)
+                async for entry in stream:
+                    if entry.message.kind is Kind.COMMAND:
+                        await self._handle(entry.message)
+                    self._seen = entry.seq
+                return  # the Runtime closed delivery: the server is stopping
             except Exception:
-                logger.exception("inbox: could not handle command %s", entry.message.id)
+                logger.exception("inbox: the stream failed; following it again")
+            await asyncio.sleep(FOLLOW_AGAIN_SECONDS)
+
+    async def _handle(self, command: Message) -> None:
+        for delay in (*RETRY_DELAYS, None):
+            try:
+                await self._received(command)
+                return
+            except Exception:
+                if delay is None:
+                    logger.exception("inbox: could not handle command %s", command.id)
+                    return
+                logger.warning("inbox: command %s failed; again in %ss", command.id, delay)
+            await asyncio.sleep(delay)
 
     async def _received(self, command: Message) -> None:
+        if command.id in self._open:
+            return
         if await self._views.has_outcome(self._space, command.id):
             return  # answered before (a re-read after a restart)
         if command.type in SHOWN:
@@ -126,7 +179,8 @@ class Inbox:
         elif command.type == UI_ASK:
             self._open[command.id] = command
             if command.expires_at is not None:
-                self._spawn(self._expire_at(command.id, command.expires_at))
+                waiting = self._spawn(self._expire_at(command.id, command.expires_at))
+                self._expiries[command.id] = waiting
         else:
             await self._report(
                 command,
@@ -145,16 +199,28 @@ class Inbox:
                 CommandOutcomePayload(status=OutcomeStatus.EXPIRED, path=OutcomePath.ASKED),
             )
 
-    async def _close(self, command_id: str, outcome: CommandOutcomePayload) -> None:
+    async def _close(
+        self,
+        command_id: str,
+        outcome: CommandOutcomePayload,
+        *,
+        check: Callable[[Message], None] | None = None,
+    ) -> None:
         async with self._lock:
-            command = self._open.pop(command_id, None)
+            command = self._open.get(command_id)
             if command is None:
                 raise NotOpen(command_id)
+            if check is not None:
+                check(command)
+            del self._open[command_id]
             try:
                 await self._report(command, outcome)
             except BaseException:
                 self._open[command_id] = command  # not recorded: still open
                 raise
+            waiting = self._expiries.pop(command_id, None)
+            if waiting is not None and waiting is not asyncio.current_task():
+                waiting.cancel()  # closed before its deadline
 
     async def _report(self, command: Message, outcome: CommandOutcomePayload) -> None:
         message = Message(
@@ -171,3 +237,17 @@ class Inbox:
         await self._runtime.doorbell.ingest(
             self._space, MessageBatch(messages=[message]), source_app=INBOX_APP
         )
+
+
+def _check_answer(command: Message, answer: UiAskResult) -> None:
+    """Refuse an answer the ``ui.ask`` does not offer (tolerant of a malformed payload)."""
+    raw = command.payload.get("options")
+    options = [str(option) for option in raw] if isinstance(raw, list) else []
+    if answer.option_index is not None:
+        if not 0 <= answer.option_index < len(options):
+            raise UnfitAnswer(f"option {answer.option_index} is not one of the question's options")
+        if answer.answer != options[answer.option_index]:
+            raise UnfitAnswer("the answer differs from the option it names")
+        return
+    if command.payload.get("allow_free_text", True) is False and answer.answer not in options:
+        raise UnfitAnswer("this question takes one of its options only")
