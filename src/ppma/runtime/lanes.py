@@ -20,11 +20,19 @@ a live agent the lane then tries once more (``bootstrap.LLM_LANE_RETRY``).
 
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 
 from ppma.core.core import Handled
-from ppma.core.triggers import Profile, Trigger
+from ppma.core.triggers import (
+    DispatchResultTrigger,
+    EventTrigger,
+    Profile,
+    TimerTrigger,
+    Trigger,
+    UserMessageTrigger,
+)
 from ppma.hyper_agent.ports.errors import is_transient
 from ppma.runtime.timers.activation import Sleeper, default_sleep
 
@@ -73,6 +81,19 @@ def _retrieve_outcome(future: asyncio.Future[Handled]) -> None:
         future.exception()
 
 
+def _trigger_id(trigger: Trigger) -> str | None:
+    """Identify queued work without logging event content or model prompts."""
+    if isinstance(trigger, EventTrigger):
+        return trigger.message.id
+    if isinstance(trigger, UserMessageTrigger):
+        return trigger.turn_id
+    if isinstance(trigger, TimerTrigger):
+        return trigger.timer_id
+    if isinstance(trigger, DispatchResultTrigger):
+        return trigger.dispatch_id
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class LaneItem:
     """One queued unit of work: a trigger plus an optional streamed-reply callback."""
@@ -106,7 +127,7 @@ class Lane:
         self._sleep = retry_sleep
         self._on_retry = on_retry
         self._on_retry_end = on_retry_end
-        self._queue: asyncio.Queue[tuple[LaneItem, asyncio.Future[Handled]]] = asyncio.Queue()
+        self._queue: asyncio.Queue[tuple[LaneItem, asyncio.Future[Handled], float]] = asyncio.Queue()
         self._workers: list[asyncio.Task[None]] = []
         self._pending: set[asyncio.Future[Handled]] = set()
 
@@ -120,7 +141,7 @@ class Lane:
         future: asyncio.Future[Handled] = asyncio.get_running_loop().create_future()
         self._pending.add(future)
         future.add_done_callback(self._pending.discard)
-        self._queue.put_nowait((item, future))
+        self._queue.put_nowait((item, future, time.monotonic()))
         return future
 
     @property
@@ -190,8 +211,18 @@ class Lane:
 
     async def _worker(self) -> None:
         while True:
-            item, future = await self._queue.get()
+            item, future, queued_at = await self._queue.get()
             try:
+                wait_s = max(0.0, time.monotonic() - queued_at)
+                if self._name == "interactive" or wait_s >= 1.0:
+                    # No user text, prompts, payloads or exception messages in this diagnostic.
+                    logger.info(
+                        "lane dequeued lane=%s trigger=%s trigger_id=%s wait_s=%.3f",
+                        self._name,
+                        type(item.trigger).__name__,
+                        _trigger_id(item.trigger),
+                        wait_s,
+                    )
                 try:
                     result = await self._attempt(item)
                 except Exception as exc:
