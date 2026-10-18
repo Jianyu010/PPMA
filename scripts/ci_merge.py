@@ -43,6 +43,7 @@ import argparse
 import os
 import sys
 import urllib.error
+import urllib.parse
 from dataclasses import dataclass
 
 from scripts.ci_gate import (
@@ -291,6 +292,21 @@ def _reason(exc: urllib.error.HTTPError) -> str:
         return str(exc.reason)
 
 
+def hold_label_exists(gh: GitHub) -> bool:
+    """Whether the repository has the label that stops the merger (``HOLD``).
+
+    Without it nobody can hold a PR, so a green one would merge whatever a person intended (#615).
+    Only a 404 means "missing"; any other error is raised.
+    """
+    try:
+        gh.call("GET", f"/labels/{urllib.parse.quote(HOLD, safe='')}")
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return False
+        raise
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     """Entry point for the gate workflow's ``merge`` job."""
     parser = argparse.ArgumentParser(prog="ci_merge", description="merge green PRs, oldest first")
@@ -301,6 +317,9 @@ def main(argv: list[str] | None = None) -> int:
     run_url = f"{server}/{gh.repo}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"
     merge_token = os.environ.get("MERGE_WITH_TOKEN") == "true"
     required = [c for c in os.environ.get("REQUIRED_CHECKS", "check").split(",") if c]
+    if not hold_label_exists(gh):
+        print(f"::error::the repository has no `{HOLD}` label: merging is stopped (#615)")
+        return 1
     reader = os.environ.get("CHECKS_TOKEN")
     checks = GitHub(gh.repo, reader) if reader else gh
     steps = plan(facts(gh, required, checks))
