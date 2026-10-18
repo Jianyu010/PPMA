@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -227,10 +228,8 @@ async def test_cli_callback_error_remains_fatal_if_runner_swallows_it() -> None:
         assert call.stdout_line is not None
         # Custom runners are allowed, but must never turn bad JSONL into success.
         for line in (b"not JSONL", b'{"type":"text","part":{"text":"OK"}}'):
-            try:
+            with suppress(PermanentInferenceError):
                 call.stdout_line(line)
-            except PermanentInferenceError:
-                pass
         return CompletedRun(0, b"", b"")
 
     agent = CliAgent(
