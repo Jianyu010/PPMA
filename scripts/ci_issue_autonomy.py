@@ -213,7 +213,7 @@ def render_markdown(issues: list[dict[str, Any]], repo: str, max_results: int) -
     for issue in selected:
         num = issue["number"]
         title = str(issue.get("title") or "")[:140]
-        title = re.sub(r"https?://\\S+|www\\.\\S+", "", title)
+        title = re.sub(r"https?://\S+|www\.\S+", "", title)
         title = html.escape(" ".join(title.split()).replace("@", "(at)"), quote=True)
         title = re.sub(r"[\[\]!*()]", " ", title)
         title = title.replace("|", "&#124;").replace(chr(96), "&#96;")
