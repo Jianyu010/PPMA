@@ -23,6 +23,14 @@ GREEN = [
 REQUIRED = ["check", "hygiene"]
 
 
+@pytest.fixture(autouse=True)
+def autos(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Hand-offs to the automatic route (``auto`` is tested in test_ci_gate_auto.py)."""
+    calls: list[int] = []
+    monkeypatch.setattr("scripts.ci_gate.auto", lambda gh, number, *a, **k: calls.append(number))
+    return calls
+
+
 class FakeGitHub(GitHub):
     """Records every call; answers from canned state."""
 
@@ -78,12 +86,15 @@ def test_a_maintainer_on_a_green_pr_starts_the_scenario_gate() -> None:
     assert not gh.removed()
 
 
-def test_a_writer_cannot_add_ready() -> None:
+def test_a_writer_cannot_add_ready(autos: list[int]) -> None:
+    """A refused ``ready`` hands the PR back to the automatic route (Amendment 6)."""
     gh = FakeGitHub(role="write")
     assert guard(gh, _event("labeled", labels=(LABEL,)), REQUIRED, "run") is False
     assert gh.removed()
     assert "only a maintainer" in gh.comments()[0]
-    assert gh.statuses() == [("/statuses/abc1234def", "failure")]
+    assert "no label needed" in gh.comments()[0]
+    assert gh.statuses() == []
+    assert autos == [7]
 
 
 def test_ready_before_tier1_is_green_is_undone() -> None:
@@ -100,14 +111,17 @@ def test_a_conflicting_or_draft_pr_is_refused() -> None:
     assert any("conflicts" in p for p in problems)
 
 
-def test_ready_is_refused_while_mergeability_is_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ready_is_refused_while_mergeability_is_unknown(
+    monkeypatch: pytest.MonkeyPatch, autos: list[int]
+) -> None:
     monkeypatch.setattr("scripts.ci_gate.time.sleep", lambda _: None)
     gh = FakeGitHub(pull={"draft": False, "mergeable": None})
     assert guard(gh, _event("labeled", labels=(LABEL,)), REQUIRED, "run") is False
     assert sum(1 for m, p, _ in gh.calls if m == "GET" and p == "/pulls/7") == 6
     assert gh.removed()
     assert "has not finished checking" in gh.comments()[0]
-    assert gh.statuses() == [("/statuses/abc1234def", "failure")]
+    assert gh.statuses() == []
+    assert autos == [7]
 
 
 def test_a_new_pr_resets_a_green_gate_its_head_got_elsewhere() -> None:
@@ -147,12 +161,13 @@ def test_new_commits_without_ready_only_reset_the_gate() -> None:
     assert gh.comments() == []
 
 
-def test_other_labels_are_ignored_and_removing_ready_fails_the_gate() -> None:
+def test_other_labels_are_ignored_and_removing_ready_hands_back_to_auto(autos: list[int]) -> None:
     gh = FakeGitHub()
     assert guard(gh, _event("labeled", label="bug"), REQUIRED, "run") is False
     assert gh.calls == []
     guard(gh, _event("unlabeled"), REQUIRED, "run")
-    assert gh.statuses() == [("/statuses/abc1234def", "failure")]
+    assert gh.statuses() == []
+    assert autos == [7]
 
 
 def test_tier1_uses_the_latest_run_of_each_check() -> None:
@@ -161,15 +176,16 @@ def test_tier1_uses_the_latest_run_of_each_check() -> None:
     assert tier1_problems([GREEN[0]], REQUIRED) == ["`hygiene` has not run on this commit"]
 
 
-def test_finish_posts_success_only_for_the_current_head_with_ready() -> None:
+def test_finish_posts_success_only_for_the_current_head_with_ready(autos: list[int]) -> None:
     pr = {"head": {"sha": "abc1234def"}, "labels": [{"name": LABEL}]}
     gh = FakeGitHub(pull=pr)
     finish(gh, 7, "abc1234def", "success", "run", REQUIRED)
     assert gh.statuses()[-1] == ("/statuses/abc1234def", "success")
 
-    gh = FakeGitHub(pull={**pr, "labels": []})
+    gh = FakeGitHub(pull={**pr, "labels": []})  # `ready` removed: the automatic route decides
     finish(gh, 7, "abc1234def", "success", "run", REQUIRED)
-    assert gh.statuses()[-1] == ("/statuses/abc1234def", "failure")
+    assert gh.statuses() == []
+    assert autos == [7]
 
     gh = FakeGitHub(pull={**pr, "head": {"sha": "newer"}})
     finish(gh, 7, "abc1234def", "success", "run", REQUIRED)

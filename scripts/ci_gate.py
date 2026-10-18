@@ -16,9 +16,10 @@ REST API with the workflow's ``GITHUB_TOKEN``.
 - **``ready`` added**: accepted only when the person who added it is a maintainer (repository role
   ``admin`` or ``maintain``), the PR is not a draft, GitHub has computed that it merges into its
   base without conflicts, and every tier-1 check (``REQUIRED_CHECKS``) passed on the head commit.
-  Otherwise the label is removed, the reason is commented and ``merge-gate`` fails. Accepted:
-  ``merge-gate`` goes pending and the scenario gate starts;
-- **``ready`` removed**: ``merge-gate`` fails.
+  Otherwise the label is removed, the reason is commented and the automatic route judges the PR
+  (``auto``). Accepted: ``merge-gate`` goes pending and the scenario gate starts;
+- **``ready`` removed**: the automatic route judges the PR (``ready`` is optional, ADR-0021
+  Amendment 6).
 
 ``finish --result success|failure`` (after the scenario gate) posts ``merge-gate`` on the commit
 that ran, and only success when ``ready`` is still on, that commit is still the PR's head, every
@@ -67,7 +68,7 @@ from typing import Any
 LABEL = "ready"
 HOLD = "hold"
 CONTEXT = "merge-gate"
-WAITING = f"waiting for tier 1 and the review, or a maintainer's `{LABEL}`, on this commit"
+WAITING = "waiting for tier 1 and the AI review on this commit"
 REVIEW_WORKFLOW = "opencode-review.yml"
 REVIEW_AUTHOR = "github-actions[bot]"
 REVIEW_MARKER = re.compile(r"<!--\s*opencode-review:sha=([0-9a-f]{40})\s*-->")
@@ -327,7 +328,7 @@ def review_problems(
         return ["no OpenCode review of this commit yet"]
     latest = max(own, key=lambda r: str(r.get("submitted_at") or ""))
     if verdict(str(latest.get("body") or "")) != REVIEW_CLEAN:
-        return ["the OpenCode review of this commit has blocking findings"]
+        return ["the OpenCode review of this commit has blocking findings; fix them and push"]
     at = str(latest.get("submitted_at") or "")
     produced = any(
         run.get("event") == "pull_request_target"
@@ -363,7 +364,9 @@ def codex_problems(threads: list[dict[str, Any]]) -> list[str]:
         if not t["resolved"] and t["author"].startswith(CODEX) and CODEX_BLOCKING.search(t["body"])
     ]
     if open_findings:
-        return [f"{len(open_findings)} unresolved Codex P0/P1 thread(s)"]
+        return [
+            f"{len(open_findings)} unresolved Codex P0/P1 thread(s); fix and push, or resolve them"
+        ]
     return []
 
 
@@ -588,8 +591,8 @@ def guard(gh: GitHub, event: dict[str, Any], required: list[str], run_url: str) 
             )
             gh.comment(
                 number,
-                f"{what} since `{LABEL}`, so the label was removed. "
-                f"A maintainer re-adds `{LABEL}` after a look; that re-runs the scenario gate.",
+                f"{what} since `{LABEL}`, so the label was removed. The automatic route judges "
+                "the new head once tier 1 and the AI review are done; no label is needed.",
             )
         return False
     if action in ("converted_to_draft", "ready_for_review") and LABEL not in labels:
@@ -602,7 +605,7 @@ def guard(gh: GitHub, event: dict[str, Any], required: list[str], run_url: str) 
     if label != LABEL:
         return False
     if action == "unlabeled":
-        gh.status(sha, "failure", f"`{LABEL}` removed", run_url)
+        auto(gh, number, required, run_url)  # `ready` is optional: the automatic route takes over
         return False
     if action != "labeled":
         return False
@@ -614,9 +617,10 @@ def guard(gh: GitHub, event: dict[str, Any], required: list[str], run_url: str) 
             number,
             f"`{LABEL}` was removed (added by @{sender}):\n"
             + "\n".join(f"- {p}" for p in problems)
-            + f"\n\nFix that, then a maintainer adds `{LABEL}` again. [Gate run]({run_url})",
+            + "\n\nFix that and push; the automatic route merges the PR once tier 1 and the AI "
+            + f"review pass, no label needed. [Gate run]({run_url})",
         )
-        gh.status(sha, "failure", f"`{LABEL}` rejected: {problems[0]}", run_url)
+        auto(gh, number, required, run_url)
         return False
     gh.status(sha, "pending", "scenario gate running", run_url)
     return True
@@ -644,7 +648,7 @@ def finish(
     elif still_ready:
         gh.status(sha, "success", "reviewed, tier 1 and scenario gate passed", run_url)
     else:
-        gh.status(sha, "failure", f"scenario gate passed but `{LABEL}` was removed", run_url)
+        auto(gh, number, required, run_url)  # `ready` was removed: back to the automatic route
 
 
 def revoke(gh: GitHub, sha: str, workflow: str, conclusion: str, run_url: str) -> None:
@@ -652,14 +656,12 @@ def revoke(gh: GitHub, sha: str, workflow: str, conclusion: str, run_url: str) -
     if conclusion == "success":
         return
     if conclusion == "in_progress":
-        gh.status(
-            sha, "pending", f"{workflow} is running again; then a maintainer re-adds `{LABEL}`"
-        )
+        gh.status(sha, "pending", f"{workflow} is running again")
         return
     gh.status(
         sha,
         "failure",
-        f"{workflow} concluded {conclusion}; fix it, then a maintainer re-adds `{LABEL}`",
+        f"{workflow} concluded {conclusion}; fix it and push",
         run_url,
     )
 
