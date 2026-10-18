@@ -31,6 +31,13 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   that restate each other become one (`ingestor/user_words.py`). Jurisdiction of a `user.*`
   event gets `USER_WORDS_ADDITION` in place of the responds question (prompts doc §3). No
   contract change.
+- 2026-10-18 — **A mission that produced its deliverable completes (#693)**: `mission.run` no
+  longer offers the dispatch's app commands as callable `tools` (a mission cannot call them,
+  invariant 4); they are an `EFFECTS` block to propose under `proposed.commands`, and the framing
+  says `completed` means the goal's deliverable was produced, even when delivering it needs a
+  proposed command. Before, the agent looked for `ui.deliver_brief` among its functions, wrote
+  the brief anyway and answered `failed`, so *Work done* showed "Didn't work out". No contract
+  change.
 - 2026-10-18 — **Connect account says what Google needs, and a sign-in can be cancelled
   (part of #658)**: the form lists the Cloud Console steps in order (enable the connector's API;
   on Google Auth Platform → Audience keep Testing and add the address you sign in with under
