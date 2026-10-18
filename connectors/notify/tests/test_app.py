@@ -162,3 +162,16 @@ async def test_brief_is_saved_and_notified(harness: Any, command: Any) -> None:
     assert os.stat(path).st_mode & 0o777 == 0o600
     assert harness.asker.notifications == [("Weekly brief", "# Weekly brief", None)]
     assert harness.backend.outcome_posts()[-1]["payload"]["result"] == {"saved": name}
+
+
+async def test_a_settled_question_is_forgotten(harness: Any, command: Any) -> None:
+    cmd = command(UI_ASK, args={"question": "Tea?", "options": ["Yes", "No"]})
+    await harness.runtime._handle_command(cmd)
+
+    harness.asker.queue = ["Yes"]
+    await harness.app.step()
+    await harness.runtime.flush()
+    await harness.app.step()
+
+    assert harness.runtime.pending_questions() == []
+    assert harness.app._shown == set()

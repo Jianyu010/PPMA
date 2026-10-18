@@ -26,6 +26,9 @@ OSASCRIPT = "/usr/bin/osascript"
 GAVE_UP = 1001
 """The AppleScript error number a dialog raises when it gave up (timed out)."""
 
+USER_CANCELED = -128
+"""The AppleScript error number of a dialog the person closed (Cancel, Esc)."""
+
 NOTIFY_TIMEOUT = 10.0
 """Seconds a notification's ``osascript`` may run before it is killed."""
 
@@ -76,7 +79,7 @@ PICK_SCRIPT = """on run argv
     set end of theOptions to item i of argv
   end repeat
   set theResult to choose from list theOptions with title theTitle with prompt thePrompt
-  if theResult is false then error number -128
+  if theResult is false then error "User canceled." number -128
   return item 1 of theResult
 end run"""
 
@@ -151,7 +154,11 @@ class MacAsker:
         return await self._run(self.pick_argv(title, prompt, options), timeout_s)
 
     async def _run(self, argv: list[str], timeout_s: float) -> str | None:
-        """Run a dialog, read the answer; ``None`` if closed, :class:`NoAnswer` if it gave up."""
+        """Run a dialog, read the answer.
+
+        ``None`` only when the person closed it (error -128); :class:`NoAnswer` when it gave up,
+        could not be shown or failed otherwise, so a failure is never taken for a dismissal.
+        """
         try:
             process = await asyncio.create_subprocess_exec(
                 *argv,
@@ -169,10 +176,18 @@ class MacAsker:
             _kill(process)
             await process.communicate()
             raise NoAnswer("the dialog timed out") from None
+        except asyncio.CancelledError:
+            # Shutting down with a dialog open: close it rather than leave it on screen.
+            _kill(process)
+            await process.wait()
+            raise
         if process.returncode != 0:
+            if f"({USER_CANCELED})".encode() in err:
+                return None
             if f"({GAVE_UP})".encode() in err:
                 raise NoAnswer("the dialog timed out")
-            return None
+            LOG.error("A dialog could not be shown: %s", err.decode("utf-8", "replace").strip())
+            raise NoAnswer("the dialog could not be shown")
         return out.decode("utf-8", "replace").strip()
 
     async def _spawn(self, argv: list[str], timeout_s: float | None) -> None:
@@ -193,6 +208,10 @@ class MacAsker:
                 await asyncio.wait_for(process.wait(), timeout=timeout_s)
         except TimeoutError:
             _kill(process)
+        except asyncio.CancelledError:
+            _kill(process)
+            await process.wait()
+            raise
 
 
 class NullAsker:

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import os
 import sys
+from typing import Any
 
 import pytest
 from ppma_notify.dialogs import (
@@ -105,3 +108,25 @@ async def test_an_answer_is_returned() -> None:
 def test_dialogs_that_give_up_raise_the_gave_up_error() -> None:
     assert 'error "gave up" number 1001' in CHOOSE_SCRIPT
     assert 'error "gave up" number 1001' in TEXT_SCRIPT
+
+
+async def test_a_dialog_that_could_not_be_shown_is_no_answer_not_a_dismissal() -> None:
+    code = "import sys; sys.stderr.write('execution error: Not authorized (-1743)'); sys.exit(1)"
+    with pytest.raises(NoAnswer):
+        await MacAsker()._run(_script(code), 5.0)
+
+
+async def test_a_cancelled_dialog_kills_its_process(tmp_path: Any) -> None:
+    pid_file = tmp_path / "pid"
+    code = f"import os, time; open({str(pid_file)!r}, 'w').write(str(os.getpid())); time.sleep(30)"
+    task = asyncio.create_task(MacAsker()._run(_script(code), 30.0))
+    for _ in range(200):
+        if pid_file.exists() and pid_file.read_text():
+            break
+        await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    pid = int(pid_file.read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)

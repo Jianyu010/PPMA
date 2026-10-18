@@ -104,7 +104,10 @@ class NotifyApp:
     async def step(self) -> None:
         """Show each pending question once, one dialog at a time; expired ones are left alone."""
         async with self._dialog:
-            for question in self._runtime.pending_questions():
+            pending = self._runtime.pending_questions()
+            # Forget questions that are settled, so the set holds only what is still pending.
+            self._shown &= {question.command_id for question in pending}
+            for question in pending:
                 if question.command_id in self._shown:
                     continue
                 if self._expired(question):
