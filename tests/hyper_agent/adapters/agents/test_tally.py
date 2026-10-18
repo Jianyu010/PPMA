@@ -280,6 +280,39 @@ def test_concurrent_trust_refund_does_not_allow_two_shape_reasks_over_cap() -> N
     asyncio.run(scenario())
 
 
+
+def test_cancelled_capped_call_releases_lock_without_refunding_unknown_egress() -> None:
+    """A cancellation cannot strand the shared lock or make a possibly sent call free."""
+
+    async def scenario() -> None:
+        cap = CallCap(1)
+        started = asyncio.Event()
+
+        class Hanging:
+            name = "hanging"
+
+            async def ask(self, request: AskRequest) -> AskAnswer:
+                started.set()
+                await asyncio.Event().wait()
+                raise AssertionError("unreachable")
+
+        agent = CappedAgent(Hanging(), cap)
+        first = asyncio.create_task(agent.ask(_request("first")))
+        await started.wait()
+        second = asyncio.create_task(agent.ask(_request("second")))
+        await asyncio.sleep(0)
+        assert not second.done(), "a second attempt must wait for the cap reservation"
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        with pytest.raises(BudgetExhaustedError) as raised:
+            await second
+        assert raised.value.calls == 0
+        assert cap.render() == {"max_calls": 1, "sent": 1, "refused": 1}
+
+    asyncio.run(scenario())
+
+
 def test_call_cap_preflight_exhaustion_reports_zero_calls() -> None:
     """Rejecting a would-be call after the cap is spent must not count as a sent call."""
     cap = CallCap(0)
