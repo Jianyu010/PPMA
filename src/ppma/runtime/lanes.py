@@ -129,7 +129,8 @@ class Lane:
         self._sleep = retry_sleep
         self._on_retry = on_retry
         self._on_retry_end = on_retry_end
-        self._queue: asyncio.Queue[tuple[LaneItem, asyncio.Future[Handled], float]] = asyncio.Queue()
+        self._queue: asyncio.Queue[tuple[LaneItem, asyncio.Future[Handled], float]]
+        self._queue = asyncio.Queue()
         self._workers: list[asyncio.Task[None]] = []
         self._pending: set[asyncio.Future[Handled]] = set()
 
