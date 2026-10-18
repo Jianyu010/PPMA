@@ -331,7 +331,8 @@ async def test_a_held_item_that_cannot_be_fetched_never_stops_the_poll(github: A
     watch = Sensor([], github.client(), lambda: NOW + timedelta(hours=1))
     watch.since = NOW
     watch.unread = {"o/r#99": 1}  # gone: its fetch is a 404
-    watch.items["o/r#99"] = pr(number=99, updated_at="2026-10-01T00:00:00Z")
+    # closed long ago: kept only because it is held
+    watch.items["o/r#99"] = pr(number=99, state="closed", updated_at="2026-10-01T00:00:00Z")
     github.hit(8, pr=False, updated=(NOW + timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ"))
     changes, adopt = await watch.observe(first=False)
     adopt()
