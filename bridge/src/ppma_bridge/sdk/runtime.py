@@ -87,6 +87,9 @@ class Confirmation:
     args: dict[str, Any]
     rationale: str | None
     expires_at: datetime | None
+    decision_id: str | None = None
+    """The issuing decision, so a UI can offer "Why?" (``explain``, #621)."""
+    space: str | None = None
 
 
 @dataclass(frozen=True)
@@ -104,6 +107,7 @@ class Question:
     rationale: str | None
     expires_at: datetime | None
     decision_id: str | None
+    space: str | None = None
 
 
 class _Kind(StrEnum):
@@ -487,6 +491,8 @@ class AppRuntime:
                     args=dict(command.payload),
                     rationale=command.rationale,
                     expires_at=command.expires_at,
+                    decision_id=command.decision_id,
+                    space=command.space,
                 )
             )
         return confirmations
@@ -506,6 +512,7 @@ class AppRuntime:
                     rationale=command.rationale,
                     expires_at=command.expires_at,
                     decision_id=command.decision_id,
+                    space=command.space,
                 )
             )
         return questions

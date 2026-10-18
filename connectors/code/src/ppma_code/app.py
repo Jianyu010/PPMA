@@ -22,9 +22,18 @@ from ppma_bridge.sdk import (
     accept,
     reject,
 )
+from ppma_bridge.sdk.dialogs import (
+    ALLOW,
+    DONT_ALLOW,
+    LATER,
+    Asker,
+    NoAnswer,
+    Snooze,
+    confirm_question,
+    severity_kind,
+)
 
 from ppma_code.changes import Change
-from ppma_code.dialogs import Asker, NoAnswer
 from ppma_code.manifest import APP, MANIFEST
 from ppma_code.sensor import Sensor
 from ppma_code.tools import Tools
@@ -85,6 +94,7 @@ class CodeApp:
         self.clock = clock or SystemClock()
         self.poll_seconds = poll_seconds
         self._shown: set[str] = set()
+        self._later = Snooze()
         self._load()
         runtime.tool(f"{APP}.draft_review_comment")(self.draft_review_comment)
         runtime.tool(f"{APP}.discard_draft_review")(self.discard_draft_review)
@@ -135,7 +145,7 @@ class CodeApp:
 
     async def notify(self, call: ToolCall) -> dict[str, bool]:
         args = UiNotifyArgs.model_validate(call.args)
-        await self.asker.notify(args.title, args.body, subtitle=args.severity)
+        await self.asker.notify(args.title, args.body, kind=severity_kind(args.severity), app=APP)
         return {"shown": True}
 
     # ---------------------------------------------------------------- sensing
@@ -241,54 +251,63 @@ class CodeApp:
 
         Only a decision (Allow or Don't allow) settles a command. A dialog closed without a
         choice, timed out, not showable or failing in any other way leaves it asked, and it is
-        shown again on a later pass until the SDK expires it. Ids no longer pending are forgotten.
+        shown again on a later pass until the SDK expires it; *Ask me later* waits ten minutes
+        first. Ids no longer pending are forgotten.
         """
         pending = self.runtime.pending_confirmations()
-        self._shown &= {item.command_id for item in pending}
+        ids = {item.command_id for item in pending}
+        self._shown &= ids
+        self._later.keep(ids)
+        now = self.clock.now().timestamp()
         shown = 0
         for item in pending:
-            if item.command_id in self._shown:
+            if item.command_id in self._shown or not self._later.due(item.command_id, now):
                 continue
             self._shown.add(item.command_id)
             shown += 1
             try:
-                decided = await self._ask(item)
+                answer = await self._ask(item)
             except KeyError:
                 # It expired (or was answered elsewhere) while the dialog was open.
                 logger.info("Confirmation %s was no longer pending.", item.command_id)
                 continue
             except Exception:
                 logger.exception("Asking about %s failed; asking again later.", item.command_id)
-                decided = False
-            if not decided:
+                answer = None
+            if answer == LATER:
+                self._later.later(item.command_id, self.clock.now().timestamp())
+            if answer not in (ALLOW, DONT_ALLOW):
                 self._shown.discard(item.command_id)
         return shown
 
-    async def _ask(self, pending: Confirmation) -> bool:
-        """Show one confirmation; ``True`` when the person decided and the runtime has it."""
+    async def _ask(self, pending: Confirmation) -> str | None:
+        """Show one confirmation; the decision once the runtime has it, else what was answered."""
         tool = MANIFEST.tool(pending.tool)
-        description = tool.description if tool is not None else pending.tool
-        title = f"PPMA wants to: {description}"
-        lines = [f"{key}: {value}" for key, value in pending.args.items()]
-        if pending.rationale:
-            lines.append(f"Reason: {pending.rationale}")
+        question = confirm_question(
+            tool.description if tool is not None else pending.tool,
+            pending.args,
+            rationale=pending.rationale,
+            decision_id=pending.decision_id,
+            space=pending.space,
+        )
         try:
             answer = await self.asker.choose(
-                title,
-                "\n".join(lines),
-                ["Allow", "Don't allow"],
+                question.heading,
+                question.prompt,
+                question.choices,
                 self._seconds_left(pending.expires_at),
+                kind="decision",
+                why=question.why,
+                app=APP,
             )
         except NoAnswer:
             # Timed out (a dialog waits at most an hour) or no dialogs here: nobody answered.
-            return False
-        if answer == "Allow":
+            return None
+        if answer == ALLOW:
             await self.runtime.confirm(pending.command_id, accept)
-            return True
-        if answer == "Don't allow":
+        elif answer == DONT_ALLOW:
             await self.runtime.confirm(pending.command_id, reject)
-            return True
-        return False  # closed without a choice: silence is not a refusal
+        return answer  # closed without a choice: silence is not a refusal
 
     def _seconds_left(self, expires_at: datetime | None) -> float:
         if expires_at is None:

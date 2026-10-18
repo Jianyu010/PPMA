@@ -2,13 +2,14 @@
 
 :class:`NotifyApp` registers the three standard commands PPMA sends when no app can show them:
 
-- ``ui.notify`` (standard): show it through the :class:`~ppma_notify.dialogs.Asker` and report
+- ``ui.notify`` (standard): show it through the :class:`~ppma_bridge.sdk.dialogs.Asker` and report
   ``{"shown": true}``.
 - ``ui.ask`` (question): a loop takes each new pending question once, shows it (options become
   buttons when there are at most three, a list when there are more, a free-text field when there
-  are none), and answers with a ``UiAskResult``. A dialog the user closes is dismissed; one that
-  times out (dialogs wait at most an hour) or cannot be shown stays pending and is shown again on
-  a later pass, until the runtime records it as expired.
+  are none), and answers with a ``UiAskResult``. A dialog the user closes is dismissed; one put
+  off with *Ask me later* is shown again ten minutes later; one that times out (dialogs wait at
+  most an hour) or cannot be shown stays pending and is shown again on a later pass, until the
+  runtime records it as expired.
 - ``ui.deliver_brief`` (standard): write the brief as markdown under ``<data dir>/briefs/`` and
   notify with its title and first line. Nothing leaves the machine.
 
@@ -23,6 +24,7 @@ import os
 from pathlib import Path
 
 from ppma_bridge.sdk import AppRuntime, Clock, Question, ToolCall
+from ppma_bridge.sdk.dialogs import LATER, Asker, Choice, NoAnswer, Snooze, Why, severity_kind
 
 from ppma_contracts.standard import (
     UI_ASK,
@@ -33,14 +35,13 @@ from ppma_contracts.standard import (
     UiDeliverBriefArgs,
     UiNotifyArgs,
 )
-from ppma_notify.dialogs import Asker, NoAnswer
+from ppma_notify.manifest import APP
 
 LOG = logging.getLogger("ppma_notify.app")
 
 STEP_INTERVAL_S = 1.0
 MAX_ASK_TIMEOUT_S = 3600.0
 MAX_BUTTON_OPTIONS = 3
-DIALOG_TITLE = "PPMA"
 BRIEFS_DIR = "briefs"
 
 
@@ -64,6 +65,7 @@ class NotifyApp:
         self._data_dir = data_dir
         self._clock = clock
         self._shown: set[str] = set()
+        self._later = Snooze()
         self._dialog = asyncio.Lock()
         self._register()
 
@@ -76,7 +78,9 @@ class NotifyApp:
         @runtime.standard(UI_NOTIFY)
         async def _notify(call: ToolCall) -> dict[str, bool]:
             args = UiNotifyArgs.model_validate(call.args)
-            await self._asker.notify(args.title, args.body, subtitle=args.severity)
+            await self._asker.notify(
+                args.title, args.body, kind=severity_kind(args.severity), app=APP
+            )
             return {"shown": True}
 
         runtime.question(UI_ASK)(_no_execution_handler)
@@ -85,7 +89,7 @@ class NotifyApp:
         async def _deliver_brief(call: ToolCall) -> dict[str, str]:
             args = UiDeliverBriefArgs.model_validate(call.args)
             name = self._save_brief(call.command_id, args.body_markdown)
-            await self._asker.notify(args.title, _first_line(args.body_markdown))
+            await self._asker.notify(args.title, _first_line(args.body_markdown), app=APP)
             return {"saved": name}
 
     # ---------------------------------------------------------------- ask loop
@@ -106,9 +110,13 @@ class NotifyApp:
         async with self._dialog:
             pending = self._runtime.pending_questions()
             # Forget questions that are settled, so the set holds only what is still pending.
-            self._shown &= {question.command_id for question in pending}
+            ids = {question.command_id for question in pending}
+            self._shown &= ids
+            self._later.keep(ids)
             for question in pending:
                 if question.command_id in self._shown:
+                    continue
+                if not self._later.due(question.command_id, self._clock.now().timestamp()):
                     continue
                 if self._expired(question):
                     continue
@@ -123,7 +131,12 @@ class NotifyApp:
     async def _show(self, question: Question) -> None:
         """Ask one question and turn the answer into the command's outcome."""
         args = UiAskArgs.model_validate(question.args)
-        answer = await self._ask(args, self._timeout(question))
+        answer = await self._ask(args, self._timeout(question), question)
+        if answer == LATER:
+            # Put off: still pending; shown again once the snooze is over.
+            self._later.later(question.command_id, self._clock.now().timestamp())
+            self._shown.discard(question.command_id)
+            return
         if answer is None:
             # Closed by the user: record it as dismissed (the runtime makes a late one expired).
             await self._runtime.dismiss_question(question.command_id)
@@ -131,14 +144,19 @@ class NotifyApp:
         result = _result(args, answer)
         await self._runtime.answer(question.command_id, result.model_dump(mode="json"))
 
-    async def _ask(self, args: UiAskArgs, timeout_s: float) -> str | None:
-        """Show the question in the shape its options call for."""
-        prompt = args.question
+    async def _ask(self, args: UiAskArgs, timeout_s: float, question: Question) -> str | None:
+        """Show the question in the shape its options call for, with what PPMA based it on."""
+        why = Why(
+            space=question.space, decision_id=question.decision_id, rationale=question.rationale
+        )
         if not args.options:
-            return await self._asker.text(DIALOG_TITLE, prompt, timeout_s)
+            return await self._asker.text(args.question, "", timeout_s, why=why, app=APP)
+        choices = [Choice(option, f"Answers PPMA: {option}") for option in args.options]
         if len(args.options) <= MAX_BUTTON_OPTIONS:
-            return await self._asker.choose(DIALOG_TITLE, prompt, args.options, timeout_s)
-        return await self._asker.pick(DIALOG_TITLE, prompt, args.options, timeout_s)
+            return await self._asker.choose(
+                args.question, "", choices, timeout_s, kind="question", why=why, app=APP
+            )
+        return await self._asker.pick(args.question, "", choices, timeout_s, why=why, app=APP)
 
     # ---------------------------------------------------------------- helpers
 

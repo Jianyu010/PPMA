@@ -8,11 +8,11 @@ from typing import Any
 import httpx
 import pytest
 from ppma_bridge.client import ContractClient
+from ppma_bridge.sdk.dialogs import NoAnswer
 
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
 from ppma_eventkit.connector import EventKitClient
-from ppma_eventkit.dialogs import NoAnswer
 
 NOW = datetime(2026, 10, 19, 9, 0, tzinfo=UTC)
 
@@ -23,22 +23,22 @@ class FakeAsker:
     def __init__(self, answers: list[str | NoAnswer | None] | None = None) -> None:
         self.answers = list(answers or [])
         self.asked: list[tuple[str, str, list[str], float]] = []
-        self.notifications: list[tuple[str, str, str | None]] = []
+        self.notifications: list[tuple[str, str, str]] = []
 
-    async def notify(self, title: str, body: str, subtitle: str | None = None) -> None:
-        self.notifications.append((title, body, subtitle))
+    async def notify(self, title: str, body: str, *, kind: str = "update", app: Any = None) -> None:
+        self.notifications.append((title, body, kind))
 
     async def choose(
-        self, title: str, prompt: str, buttons: list[str], timeout_s: float
+        self, heading: str, prompt: str, choices: Any, timeout_s: float, **_: Any
     ) -> str | None:
-        self.asked.append((title, prompt, buttons, timeout_s))
+        self.asked.append((heading, prompt, [c.label for c in choices], timeout_s))
         return self._next()
 
-    async def text(self, title: str, prompt: str, timeout_s: float) -> str | None:
+    async def text(self, heading: str, prompt: str, timeout_s: float, **_: Any) -> str | None:
         return self._next()
 
     async def pick(
-        self, title: str, prompt: str, options: list[str], timeout_s: float
+        self, heading: str, prompt: str, choices: Any, timeout_s: float, **_: Any
     ) -> str | None:
         return self._next()
 

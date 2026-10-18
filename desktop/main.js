@@ -26,17 +26,23 @@
 //   "install" in desktop.json: the channel, ref, version and commit the installer put here; the
 //                 tray shows them and "Update" re-runs the bundled installer for that channel
 //                 (ADR-0021 Amendment 4 point 6; update.js)
+//
+// Connectors' notifications and questions (#614, #621, ADR-0037): while the app runs, notices.js
+// serves them on loopback; a notification is PPMA's own (clicking it opens PPMA) and a question
+// opens a PPMA window (askpage.js) whose "Why?" reads the decision's explanation as the owner.
 
 "use strict";
 
-const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, nativeImage, shell } = require("electron");
+const { app, BrowserWindow, Menu, Notification, Tray, dialog, ipcMain, nativeImage, shell } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 const { applyMove, backupFolder, checkMove, sameDisk, writeBackupDir } = require("./backup");
+const { askPage, explainText } = require("./askpage");
 const { rotatingLog } = require("./logfile");
+const { startNotices } = require("./notices");
 const { installInfo, updateEnv, updateLabel, versionLabel } = require("./update");
 const {
   authMode,
@@ -73,6 +79,7 @@ let refreshTray = () => {}; // rebuilds the tray menu once it exists
 let sidecar = null; // the PPMA process we started, if any
 let quitting = false;
 let stopping = null; // the sidecar's stop, once quitting started it
+let notices = null; // the loopback service connectors hand notifications and questions to
 
 function readConfig() {
   try {
@@ -470,6 +477,108 @@ ipcMain.handle("ppma:move-backup", async (event) => {
   }
 });
 
+// ------------------------------------------------------------------ connectors' notices (#614, #621)
+
+const shownNotes = new Set(); // a Notification nobody references is collected and loses its click
+
+/** Show a connector's notification as PPMA's own; clicking it opens PPMA. */
+function showNotice(notice) {
+  if (!Notification.isSupported()) return false;
+  const note = new Notification({
+    title: notice.title,
+    subtitle: notice.kind === "attention" ? "Needs your attention" : undefined,
+    body: notice.body,
+  });
+  shownNotes.add(note);
+  note.on("click", () => {
+    shownNotes.delete(note);
+    showWindow();
+  });
+  note.on("close", () => shownNotes.delete(note));
+  note.show();
+  return true;
+}
+
+const asking = new Map(); // webContents id -> { question, settle }
+
+/** Open a question window; resolves to {status, answer?} once the person acts or it closes. */
+function showAsk(question, signal) {
+  return new Promise((resolve) => {
+    const window = new BrowserWindow({
+      width: 560,
+      height: 480,
+      minWidth: 380,
+      minHeight: 300,
+      title: question.title,
+      show: false,
+      backgroundColor: "#f6f3ec",
+      webPreferences: {
+        preload: path.join(__dirname, "askpreload.js"),
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+      },
+    });
+    const id = window.webContents.id;
+    let settled = false;
+    const settle = (result) => {
+      if (settled) return;
+      settled = true;
+      asking.delete(id);
+      resolve(result);
+      if (!window.isDestroyed()) window.close();
+    };
+    asking.set(id, { question, settle });
+    signal.addEventListener("abort", () => settle({ status: "closed" }), { once: true });
+    window.on("closed", () => settle({ status: "closed" }));
+    window.webContents.on("will-navigate", (event) => event.preventDefault());
+    window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    window.once("ready-to-show", () => {
+      window.show();
+      window.focus();
+      app.focus({ steal: true });
+    });
+    window.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(askPage(question)));
+  });
+}
+
+ipcMain.on("ppma-ask:answer", (event, answer) => {
+  const open = asking.get(event.sender.id);
+  if (!open || !answer || typeof answer !== "object") return;
+  const { question, settle } = open;
+  if (answer.later === true) return settle({ status: "later" });
+  if (Number.isInteger(answer.choice) && question.choices[answer.choice]) {
+    return settle({ status: "answered", answer: question.choices[answer.choice].label });
+  }
+  if (question.freeText && typeof answer.text === "string" && answer.text.trim()) {
+    return settle({ status: "answered", answer: answer.text.trim().slice(0, 4000) });
+  }
+});
+
+/** Why the question was asked: PPMA's explanation of the decision, read as the owner. */
+ipcMain.handle("ppma-ask:why", async (event) => {
+  const open = asking.get(event.sender.id);
+  const why = open?.question.why;
+  if (!why) return explainText(null, null);
+  if (why.decision_id) {
+    const token = ownerToken(CONFIG_DIR, process.env);
+    const trusted = token && (process.env.PPMA_TRUST_ATTACHED === "1" || (await verifyAttachedOwner(ORIGIN, token)));
+    if (trusted) {
+      try {
+        const space = encodeURIComponent(why.space || "me");
+        const response = await fetch(`${ORIGIN}/v0/spaces/${space}/decisions/${why.decision_id}/explain`, {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(5000),
+        });
+        if (response.ok) return explainText(await response.json(), why.rationale);
+      } catch {
+        /* fall back to the one-line reason */
+      }
+    }
+  }
+  return explainText(null, why.rationale);
+});
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
@@ -479,6 +588,10 @@ if (!app.requestSingleInstanceLock()) {
   // Quit waits for the sidecar to stop (SIGKILL after a grace period), then quits for real.
   app.on("before-quit", (event) => {
     quitting = true;
+    if (notices) {
+      notices.close().catch(() => {});
+      notices = null;
+    }
     if (!sidecar) return;
     event.preventDefault();
     if (!stopping) {
@@ -494,6 +607,7 @@ if (!app.requestSingleInstanceLock()) {
   // An uninstall or logout sends SIGTERM: stop the sidecar and exit.
   process.on("SIGTERM", () => {
     quitting = true;
+    notices?.close().catch(() => {});
     stopping = stopping ?? stopSidecar(sidecar);
     stopping.then(() => app.exit(0));
   });
@@ -505,6 +619,12 @@ if (!app.requestSingleInstanceLock()) {
     if (!started.ok) {
       showStartError(started);
       return;
+    }
+    try {
+      notices = await startNotices({ notify: showNotice, ask: showAsk });
+    } catch (error) {
+      // Connectors then use macOS's own dialogs; PPMA itself is unaffected.
+      console.error(`Connector notices are off: ${error?.message ?? error}`);
     }
     // Started at login: stay in the tray. (Electron 44 dropped openAsHidden/wasOpenedAsHidden;
     // macOS reports wasOpenedAtLogin, Windows passes the --hidden arg we registered.)

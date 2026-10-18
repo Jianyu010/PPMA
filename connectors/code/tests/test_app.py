@@ -11,12 +11,12 @@ import pytest
 from keyring.backend import KeyringBackend
 from ppma_bridge.client import ContractClient
 from ppma_bridge.sdk import AppRuntime, ManualClock
+from ppma_bridge.sdk.dialogs import LATER, Choice, NoAnswer, Why
 from ppma_bridge.sdk.pairing import Connection
 
 from ppma_code import app as app_module
 from ppma_code import credentials
 from ppma_code.app import SENSOR_KEY, CodeApp
-from ppma_code.dialogs import NoAnswer
 from ppma_code.github import GitHub, GitHubError
 from ppma_code.manifest import APP, MANIFEST
 from ppma_code.pairing import Pairing, SkippingClient
@@ -57,25 +57,37 @@ class FakeAsker:
 
     def __init__(self, answer: str | Exception | None = None) -> None:
         self.answer = answer
-        self.notified: list[tuple[str, str, str | None]] = []
+        self.notified: list[tuple[str, str, str]] = []
         self.shown: list[tuple[str, str, list[str], float]] = []
+        self.whys: list[Why | None] = []
+        self.choices: list[list[Choice]] = []
 
-    async def notify(self, title: str, body: str, subtitle: str | None = None) -> None:
-        self.notified.append((title, body, subtitle))
+    async def notify(self, title: str, body: str, *, kind: str = "update", app: Any = None) -> None:
+        self.notified.append((title, body, kind))
 
     async def choose(
-        self, title: str, prompt: str, buttons: list[str], timeout_s: float
+        self,
+        heading: str,
+        prompt: str,
+        choices: Any,
+        timeout_s: float,
+        *,
+        kind: str = "decision",
+        why: Why | None = None,
+        app: Any = None,
     ) -> str | None:
-        self.shown.append((title, prompt, buttons, timeout_s))
+        self.shown.append((heading, prompt, [c.label for c in choices], timeout_s))
+        self.whys.append(why)
+        self.choices.append(list(choices))
         if isinstance(self.answer, Exception):
             raise self.answer
         return self.answer
 
-    async def text(self, title: str, prompt: str, timeout_s: float) -> str | None:
+    async def text(self, heading: str, prompt: str, timeout_s: float, **_: Any) -> str | None:
         return None
 
     async def pick(
-        self, title: str, prompt: str, options: list[str], timeout_s: float
+        self, heading: str, prompt: str, choices: Any, timeout_s: float, **_: Any
     ) -> str | None:
         return None
 
@@ -277,6 +289,35 @@ async def test_a_closed_or_failed_confirmation_is_shown_again(tmp_path: Path, gi
         assert status(runtime, low.id) == "executed"
         assert await app.confirm_pending() == 0
         assert app._shown == set()  # the answered id is forgotten
+    finally:
+        await close(runtime, client)
+
+
+@pytest.mark.anyio
+async def test_ask_me_later_waits_ten_minutes_and_the_question_says_why(
+    tmp_path: Path, github: Any
+) -> None:
+    # #621: the whole matter, every choice with its effect, and the decision to explain.
+    github.hit(7)
+    asker = FakeAsker(answer=LATER)
+    _, client, runtime, app = build(tmp_path, github=github.client(), asker=asker)
+    try:
+        low = command(
+            "code.draft_review_comment", {"repo": "o/r", "number": 7, "body": "x"}, confidence=0.4
+        )
+        await runtime._handle_command(low)
+        assert await app.confirm_pending() == 1
+        why = asker.whys[0]
+        assert why is not None
+        assert (why.decision_id, why.rationale, why.space) == (low.decision_id, "test", "me")
+        assert all(choice.effect for choice in asker.choices[0])
+        assert "repo: o/r" in asker.shown[0][1]
+        assert await app.confirm_pending() == 0  # put off
+        app.clock.advance(timedelta(minutes=10))  # type: ignore[attr-defined]  # ManualClock
+        asker.answer = "Allow"
+        assert await app.confirm_pending() == 1
+        await runtime.deliver_outbox()
+        assert status(runtime, low.id) == "executed"
     finally:
         await close(runtime, client)
 

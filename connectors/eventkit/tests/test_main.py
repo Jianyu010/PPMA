@@ -196,11 +196,11 @@ def test_install_app_refuses_fake(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_no_dialogs_uses_the_null_asker(monkeypatch: pytest.MonkeyPatch) -> None:
-    from ppma_eventkit.dialogs import MacAsker, NullAsker
+    from ppma_bridge.sdk.dialogs import DesktopAsker, NullAsker
 
     assert isinstance(main._asker(True), NullAsker)
     monkeypatch.setattr(sys, "platform", "darwin")
-    assert isinstance(main._asker(False), MacAsker)
+    assert isinstance(main._asker(False), DesktopAsker)
     assert isinstance(main._asker(True), NullAsker)
 
 

@@ -48,8 +48,9 @@ Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma
   Which pending reviews are its own is saved state (`Tools.dump`/`load`), since GitHub shows them as
   the user's. Nothing is ever submitted, sent, merged, labelled or closed.
 - **Asked commands:** below a tool's threshold the App SDK holds the command and the connector
-  shows a dialog ("PPMA wants to: …", *Allow* / *Don't allow*). Allow executes it, Don't allow
-  rejects it, and a closed dialog leaves it for the SDK to expire.
+  asks you in PPMA's question window when the PPMA app is running (ADR-0037: the whole request, *Why?*, what each button does), else a macOS dialog ("PPMA wants to: …", *Allow* / *Don't allow* / *Ask me later*).
+  Allow executes it, Don't allow rejects it, *Ask me later* shows it again in ten minutes, and a
+  closed window leaves it for the SDK to expire.
 
 ## How it is built
 
@@ -62,7 +63,6 @@ Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma
 | `sensor.py` | `observe(first)` → changes + `adopt`, the connector's own sensing contract |
 | `tools.py` | the draft tools and the own-review rule |
 | `app.py` | `CodeApp`: register the tools, poll and queue events, show confirmations |
-| `dialogs.py` | `Asker` (macOS `osascript`, or silent) |
 | `pairing.py` | the App SDK pairing, skipping one unreadable stream frame (#550) |
 | `credentials.py`, `config.py` | the keyring token, the saved repos, `main.py`'s CLI |
 

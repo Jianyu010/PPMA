@@ -600,6 +600,15 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   Windows shell path), plus `AI_AGENT` and the host's MCP knobs. Before, a sidecar started from a
   desktop Code session handed every `claude -p` child the host's messaging token and its
   "host refreshes auth" flag. `ANTHROPIC_*` stays (user configuration).
+- 2026-10-18 — **PPMA's own notifications and question windows (#614, #621, ADR-0037
+  Proposed)**: connectors hand notifications and questions to the desktop app (`desktop/notices.js`,
+  loopback, bearer token in `~/.local/share/ppma-desktop/notices.json`), so they are PPMA's and
+  a click opens PPMA, not Script Editor. A question window is titled by its kind and holds the
+  whole request, *Why?* (the decision's `explain`), a button per choice that says what it does on
+  hover, and *Ask me later* (shown again in 10 minutes). The one `Asker` is
+  `ppma_bridge.sdk.dialogs` (`DesktopAsker`, `osascript` fallback); the connectors' copies are gone.
+  `Confirmation`/`Question` carry `decision_id` and `space`. notify retires once the inbox lands
+  (#629). No contract change.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`

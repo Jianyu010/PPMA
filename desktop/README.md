@@ -11,6 +11,9 @@ A thin Electron window around the GUI PPMA serves at `/app/` (ADR-0027). The GUI
 | `update.js` | what is installed (`desktop.json` `install`) and the installer's environment for an update within its channel; plain node, tested by `tests/api/test_install_channels.py` |
 | `install.sh` | copied here by the installer, so the tray's *Update* re-runs it for the same channel (ADR-0021 Amendment 4 point 6) |
 | `backup.js` | moving the automatic backup (#464): the `ppma-backup` folder in the picked one, the checks, the `desktop.json` write, the same-disk test; plain node, tested by `tests/api/test_backup_page.py` |
+| `notices.js` | connectors' notifications and questions (ADR-0037, #614, #621): a loopback service on a random port with a bearer token, both in `~/.local/share/ppma-desktop/notices.json` (0600) while the app runs; plain node, tested by `tests/api/test_desktop_notices.py` |
+| `askpage.js` | the question window's page: the kind as the title, the whole matter, *Why?* (the decision's `explain`, read by the shell as the owner), one button per choice with what it does, *Ask me later*; tested by the same file |
+| `askpreload.js` | exposes `window.ppmaAsk` = `{ choose(i), text(v), later(), why() }` to a question window; nothing else |
 | `preload.js` | exposes `window.ppmaShell` = `{ platform, setupToken(), backupDisk(location), moveBackup() }` to the page; nothing else |
 | `icons.py` | draws `icon.png` and the tray template PNGs (stdlib only) |
 
