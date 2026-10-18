@@ -58,14 +58,16 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
           return this.text ?? this.children.map(c => c.textContent).join("");
         }
         get value() {
-          return this._value ?? (this.tag === "textarea" ? this.textContent : this.attrs.value ?? "");
+          return this._value ?? (this.tag === "textarea"
+            ? this.textContent : this.attrs.value ?? "");
         }
         set value(value) { this._value = value; }
         get scrollHeight() { return 70 + this.value.length; }
         focus() { document.activeElement = this; }
         setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
         querySelectorAll(query) {
-          if (query === ".free-text textarea") return this.flatten().filter(n => n.tag === "textarea");
+          if (query === ".free-text textarea")
+            return this.flatten().filter(n => n.tag === "textarea");
           throw Error("Unexpected selector: " + query);
         }
         querySelector(query) {
@@ -146,11 +148,13 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
 
       postResolve(Response.json({...question,status:"answered",answer:sentBody}, {status:202}));
       await flush(); await flush();
-      assert.ok(root.textContent.includes("Reply submitted"), "a stale pending read cannot restore the input");
+      assert.ok(root.textContent.includes("Reply submitted"),
+        "a stale pending read cannot restore the input");
       assert.equal(find("textarea"), undefined);
       upstream = [{...question,status:"answered",answer:sentBody}];
       assert.ok(streamController, "live feed stream connected");
-      streamController.enqueue(new TextEncoder().encode("data: " + JSON.stringify(upstream) + "\\n\\n"));
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify(upstream) + "\\n\\n"));
       await flush(); await flush();
       assert.ok(root.textContent.includes("You answered:"));
       assert.equal(find("textarea"), undefined);
