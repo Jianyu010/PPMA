@@ -2,8 +2,9 @@
 
 ``Wake.run`` reads the space's wake records, asks the Commander once, and commits the decision:
 calibrated commands with their open-work records and durable expiry timers, the dispatch, the
-plan deltas, the skeleton nodes, the deletion of the wake records it consumed, and the closing of
-the finished work it saw (``work.closed``, #377). Before the
+plan deltas, the skeleton nodes, the deletion of the wake records it consumed, the closing of
+the finished work it saw (``work.closed``, #377), and the retiring of the rule 2 episode of each
+``user.request`` it answered (rule 14, #691). Before the
 commit it re-reads the keys the Commander relied on; a key that changed reruns the ask (at most
 three times), any other newer version only rebuilds the deltas. A failed ask is recorded and the
 wake records are consumed, so a dead wake never loops.
@@ -24,7 +25,12 @@ from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, BasisRef, DecisionKind, Delta
 from ppma.core.facade.commits import Commit, decision, decision_kind
 from ppma.core.flow import state as flow_state
+from ppma.core.ingestor.applying import core_actor
+from ppma.core.ingestor.proposal import USER_REQUEST_WAKE, until_timer_key
+from ppma.core.ingestor.surfaces import entry_key
+from ppma.core.ingestor.user_words import answered_requests
 from ppma.core.records import SYSTEM_SPACE
+from ppma.core.skeleton.nodes import Node, entry_node
 from ppma.storage.ports.read import StateRecord
 
 logger = logging.getLogger(__name__)
@@ -223,10 +229,15 @@ class Wake:
                 dispatch_id=dispatch_id,
                 plans=plan_result.plans,
             )
+            answered = await self._answered(
+                space, wakes, proposal, decision_id=decision_id, trigger=trigger
+            )
+            deltas.extend(answered.deltas)
+            nodes = (*nodes, *answered.nodes)
             deltas.extend(await self._commit.nodes_deltas(space, nodes))
             return decision(
                 decision_id,
-                rationale=rationale,
+                rationale=f"{rationale}{answered.note}",
                 basis=basis,
                 deltas=deltas,
                 commands=issued.commands,
@@ -241,6 +252,47 @@ class Wake:
             confidences=issued.confidences,
             dispatch_id=dispatch_id,
             requested_by="ppma" if dispatch_id is not None else None,
+        )
+
+    async def _answered(
+        self,
+        space: str,
+        wakes: Sequence[StateRecord],
+        proposal: CommandProposal,
+        *,
+        decision_id: str,
+        trigger: str,
+    ) -> "_Answered":
+        """Rule 14 (#691): the request episodes this decision answered, retired by the Core.
+
+        The episodes are among the refs of the consumed ``user_request`` wake records (the entries
+        the request's intake changed); one a plan of this decision is bound to stays.
+        """
+        named = [
+            str(ref)
+            for record in wakes
+            if USER_REQUEST_WAKE in record.value.get("kinds", ())
+            for ref in record.value.get("refs", ())
+        ]
+        if not named:
+            return _Answered()
+        entries = await self._commit.entries(space)
+        keep = {entry_id for op in proposal.plans for entry_id in op.about}
+        actor = core_actor(trigger, at=self._commit.clock())
+        retired = answered_requests(entries, named, actor, decision_id=decision_id, keep=keep)
+        if not retired:
+            return _Answered()
+        deltas: list[Delta] = []
+        for entry in retired:
+            deltas.append(Delta(key=entry_key(entry.entry_id), value=entry.model_dump(mode="json")))
+            timer = await self._commit.state.get(space, until_timer_key(entry.entry_id))
+            if timer is not None and timer.value.get("status") == "pending":
+                deltas.append(Delta(key=timer.key, value={**timer.value, "status": "discarded"}))
+        ids = ", ".join(entry.entry_id for entry in retired)
+        return _Answered(
+            deltas=tuple(deltas),
+            nodes=tuple(entry_node(entry) for entry in retired),
+            note=f" — rule 14: answered, retired {ids}",
         )
 
     async def _record_failure(
@@ -273,6 +325,15 @@ class Wake:
             {"trigger": trigger, "reason": reason, "decision_id": decision_id},
         )
         return handled
+
+
+@dataclass(frozen=True, slots=True)
+class _Answered:
+    """What retiring the answered request episodes adds to a decision's commit."""
+
+    deltas: tuple[Delta, ...] = ()
+    nodes: tuple[Node, ...] = ()
+    note: str = ""
 
 
 def noop(decision_id: str, rationale: str, *, basis: Sequence[BasisRef] = ()) -> ActivationDecision:

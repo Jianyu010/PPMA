@@ -30,6 +30,16 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   `GET`/`PUT /_local/timezone`, `POST /_local/timezone/detected`; the GUI shows times in the
   pinned zone, else the browser's. Missions' own `NOW` stays UTC for now. A cassette recorded
   before this change misses outside UTC: re-record it. No contract change.
+- 2026-10-18 — **A question is disposable; the user's newer word replaces the older (#691,
+  spec §14 rule 14)**: "What you told PPMA" kept every question ("User asked: any actionable
+  items?"), so each later wake saw it and answered it again, like a recurring job. Now the
+  Core retires a request's rule 2 episode in the commit of the Commander decision on its wake
+  (`answered by decision <id>`; a plan bound to it, later evidence or a failed ask keep it). A
+  new entry from a `user.*` event that `contradicts` a held entry supersedes it (not an app's
+  own record; a situation never ends a lasting entry), and two new entries of one user event
+  that restate each other become one (`ingestor/user_words.py`). Jurisdiction of a `user.*`
+  event gets `USER_WORDS_ADDITION` in place of the responds question (prompts doc §3). No
+  contract change.
 - 2026-10-18 — **A mission that produced its deliverable completes (#693)**: `mission.run` no
   longer offers the dispatch's app commands as callable `tools` (a mission cannot call them,
   invariant 4); they are an `EFFECTS` block to propose under `proposed.commands`, and the framing
@@ -1189,6 +1199,8 @@ failure locally with the same target.
      hand (the refused-merge case above).
 - **Issue first, PR next.** New work starts as an issue; every PR links one (`Closes #n` or
   `Part of #n`).
+- **Assign before you work** (#712): an agent assigns the issue to its developer and adds
+  `status/claimed` before starting, and never starts an issue assigned to someone else (§16 rule 4).
 - Behavior change ⇒ update docs in the same PR: `docs/contract.md`, `ARCHITECTURE.md`,
   §2 Status here.
 - **Decisions:** anything that changes an invariant, a boundary, the contract's shape, or the stack
@@ -1263,7 +1275,7 @@ is the source of truth (`scripts/sync-labels.sh` syncs it to GitHub). Rules for 
 1. When filing an issue, always set `type/*`, `source/*`, `priority/*`. Set every `type/*` that applies; do not drop one to fit a single label. If unsure of priority, use `priority/medium` and say so in the body. Add `area/*` and `size/*` when you can tell.
 2. Issues you discover while working on something else are `source/incidental`; file them, do not fold them into the current PR. Search open issues first: if the issue already exists, do not file a duplicate. Add your `source/*` label (if new) and the matching `type/*` (if new), and comment with where you hit it and why it matters to that work. If that raises the impact, propose a priority change in the comment; raise it yourself only up to `priority/high`.
 3. For unattended pickup, require the current issue to pass `scripts/ci_issue_autonomy.py` (LABELING.md, #689), not merely `agent/ok`. Only small/medium `type/bug` or `type/perf` issues with evidence, a maintainer opt-in, and a safe area qualify. Never auto-pick up `blocker`, `priority/critical`, features, or sensitive core/contract/bridge/storage work. Recheck immediately before claiming. Supervised human delegation is a separate path.
-4. Add `status/claimed` when you start; remove it if you abandon the work.
+4. Before you start work on an issue, refetch it: if it is assigned to someone else, do not start; comment and leave it to them. Otherwise assign it to the developer you work for (the person whose account or session you act for) and add `status/claimed`, then refetch and confirm you are the only assignee. Remove both if you abandon the work. This keeps two developers from building the same issue and clashing at PRs (#712).
 5. Never add or remove `pr/hold`, `agent/human-only`, or `blocker` on your own judgment. File `priority/critical` only with concrete evidence and flag a human.
 6. Never set `pr/*` or `gate/*` labels by hand; they belong to automation.
 7. Do not create labels outside this standard. If a new `area/*` or `gate/*` value is needed, add it to the manifest below in the same PR.
