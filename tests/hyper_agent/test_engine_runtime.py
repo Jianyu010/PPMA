@@ -255,6 +255,23 @@ async def test_cli_verified_result_is_not_overwritten_by_auth_status_poll(
         ("claude-code", 1, b'{"loggedIn":false}', b"", (False, "claude is not logged in")),
         ("codex", 1, b"", b"Not logged in\n", (False, "codex is not logged in")),
         ("opencode", 0, b"", b"", (False, "No authenticated opencode provider")),
+        ("claude-code", 1, b"not logged in.\n", b"", (False, "claude is not logged in")),
+        (
+            "codex",
+            1,
+            b"warning: status output\nNOT LOGGED IN!\n",
+            b"",
+            (False, "codex is not logged in"),
+        ),
+        (
+            "codex",
+            1,
+            b"Error checking if not logged in",
+            b"",
+            (False, "CLI login check unavailable or failed"),
+        ),
+        ("opencode", 1, b"0 credentials", b"", (False, "No authenticated opencode provider")),
+        ("opencode", 1, b"no credentials", b"", (False, "No authenticated opencode provider")),
         ("codex", 0, b"", b"Logged in using ChatGPT", (True, None)),
     ],
 )
