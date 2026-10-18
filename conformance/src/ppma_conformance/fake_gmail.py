@@ -38,8 +38,9 @@ class FakeGmail:
         subject: str,
         *,
         labels: list[str] | None = None,
-        received_at: datetime = datetime(2026, 10, 17, tzinfo=UTC),
+        received_at: datetime | None = None,
     ) -> None:
+        received_at = received_at or self.now - timedelta(days=1)
         with self.lock:
             self.sequence += 1
             self.records[identifier] = {
@@ -132,7 +133,8 @@ class FakeGmail:
             if excluded.intersection(record.get("labelIds", [])):
                 return False
             received = datetime.fromtimestamp(int(record["internalDate"]) / 1000, UTC)
-            return since is None or received > since
+            # Gmail's newer_than:Nd includes mail received exactly N days ago.
+            return since is None or received >= since
 
         return matches
 
