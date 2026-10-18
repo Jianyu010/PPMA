@@ -3,7 +3,7 @@
 The answer's files become artifacts; the mission ask is the one ``AskHarness`` puts, with the
 workspace framing. A mission past its wall time is killed with everything it started: the agent
 here is ``ClaudeCodeAgent`` over a stand-in ``claude`` script (no real CLI, invariant 12) that
-starts a grandchild and sleeps.
+starts a grandchild, and both count heartbeats into the workspace.
 """
 
 import asyncio
@@ -94,10 +94,15 @@ def test_a_file_outside_the_workspace_fails_the_mission(tmp_path: Path) -> None:
 
 
 _FAKE_CLAUDE = """#!/bin/sh
-sleep 60 &
-echo $$ $! > "$PWD/pids"
-wait
+beat() { echo $1 > "$PWD/$2.tmp" && mv "$PWD/$2.tmp" "$PWD/$2"; }
+(i=0; while :; do i=$((i+1)); beat $i child; sleep 0.05; done) &
+i=0; while :; do i=$((i+1)); beat $i cli; sleep 0.05; done
 """
+# The stand-in CLI and the process it started each count a heartbeat into the workspace (written
+# whole, so a read never sees a half-written beat). A pid
+# would not do: a sandbox with its own PID namespace (Linux bwrap) writes pids this process
+# cannot see, and the kill is to be checked with the sandbox on.
+_HEARTBEATS = ("cli", "child")
 
 
 def _sandbox_for(workspace: Path):  # type: ignore[no-untyped-def]
@@ -118,11 +123,25 @@ def _sandbox_for(workspace: Path):  # type: ignore[no-untyped-def]
     return sandbox
 
 
-def _gone(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return True
+def _beats(workspace: Path) -> tuple[str, ...]:
+    return tuple((workspace / name).read_text() for name in _HEARTBEATS)
+
+
+async def _stopped(workspace: Path) -> bool:
+    """Whether both heartbeats stand still for two 1 s windows in a row, within about 6 s.
+
+    One still second could be a starved but living process; two in a row, while this test keeps
+    running, is the group gone.
+    """
+    still = 0
+    before = _beats(workspace)
+    for _ in range(6):
+        await asyncio.sleep(1)
+        now = _beats(workspace)
+        still = still + 1 if now == before else 0
+        if still == 2:
+            return True
+        before = now
     return False
 
 
@@ -132,7 +151,7 @@ async def test_a_mission_past_its_wall_time_is_killed_with_what_it_started(
 ) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    script = tmp_path / "bin" / "claude"
+    script = workspace / ".bin" / "claude"  # inside the sandbox: Linux bwrap hides the rest of /tmp
     script.parent.mkdir()
     script.write_text(_FAKE_CLAUDE)
     script.chmod(0o755)
@@ -149,13 +168,9 @@ async def test_a_mission_past_its_wall_time_is_killed_with_what_it_started(
         )
 
     harness = WorkspaceHarness(agent_for, clock=_clock)
-    result = await run_dispatch(harness, _envelope(workspace, seconds=1))
+    result = await run_dispatch(harness, _envelope(workspace, seconds=3))
 
     assert result.outcome is DispatchOutcome.TIMED_OUT
-    pids = [int(pid) for pid in (workspace / "pids").read_text().split()]
-    assert len(pids) == 2  # the stand-in CLI and the process it started
-    for _ in range(100):  # an orphan is reaped by init a moment after it dies
-        if all(_gone(pid) for pid in pids):
-            break
-        await asyncio.sleep(0.02)
-    assert all(_gone(pid) for pid in pids)
+    missing = [name for name in _HEARTBEATS if not (workspace / name).exists()]
+    assert not missing, f"the stand-in never beat ({missing}): killed before it started?"
+    assert await _stopped(workspace)  # the stand-in CLI and the process it started
