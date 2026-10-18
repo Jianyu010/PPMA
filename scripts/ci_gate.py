@@ -415,25 +415,36 @@ def auto(gh: GitHub, number: int, required: list[str], run_url: str, wait: bool 
     ``guard`` run starts after the write and posts over it. That is what keeps a run judging an
     old snapshot from restoring a gate that ``guard`` reset or the human route posted.
     """
+    for attempt in range(REJUDGES + 1 if wait else 1):
+        if attempt:
+            print(f"auto: #{number}: mergeability was being recomputed; judging again")
+            time.sleep(REJUDGE_DELAY_S)
+        if not _judge(gh, number, required, run_url, wait):
+            return
+
+
+def _judge(gh: GitHub, number: int, required: list[str], run_url: str, wait: bool) -> bool:
+    """One judgement of ``auto``; True when only GitHub recomputing ``mergeable`` stopped it."""
     pull = gh.pull(number, wait=wait)
     if LABEL in {label["name"] for label in pull.get("labels", [])}:
         print(f"auto: #{number} has `{LABEL}`; the human route posts the gate")
-        return
+        return False
     unknown = not wait and pull.get("mergeable") is None and pull.get("state", "open") == "open"
     problems = auto_problems(gh, {**pull, "mergeable": True} if unknown else pull, required)
     if not problems:
         if unknown:
             print(f"auto: #{number}: mergeable not computed yet; left for the next sweep")
-            return
-        if _changed(gh.pull(number, wait=False), pull):
+            return False
+        now = gh.pull(number, wait=False)
+        if _changed(now, pull):
             print(f"auto: #{number}: the PR changed while it was judged; nothing posted")
-            return
-        _post(gh, pull, "success", AUTO_SUCCESS, run_url, required)
-        return
+            return _recomputing(now, pull)
+        return _post(gh, pull, "success", AUTO_SUCCESS, run_url, required)
     if any("concluded" in p for p in problems):
         print(f"auto: #{number}: {problems[0]} (revoke has failed the gate)")
-        return
+        return False
     _post(gh, pull, "pending", f"{AUTO_PENDING}{problems[0]}", run_url, required)
+    return False
 
 
 CHANGED = "the PR changed while it was judged; the next event or sweep judges it again"
@@ -453,6 +464,16 @@ def _changed(now: dict[str, Any], judged: dict[str, Any]) -> bool:
     )
 
 
+def _recomputing(now: dict[str, Any], judged: dict[str, Any]) -> bool:
+    """Whether the only change since ``judged`` is GitHub recomputing ``mergeable`` (a base move).
+
+    Nothing else will wake the route for that: no event fires when the computation ends.
+    """
+    return bool(
+        now.get("mergeable") is None and _changed({**now, "mergeable": True}, judged) is False
+    )
+
+
 def _post(
     gh: GitHub,
     pull: dict[str, Any],
@@ -460,8 +481,11 @@ def _post(
     description: str,
     run_url: str,
     required: list[str],
-) -> None:
-    """Post the automatic route's gate, then re-read the PR and repair what changed meanwhile."""
+) -> bool:
+    """Post the automatic route's gate, then re-read the PR and repair what changed meanwhile.
+
+    True when the repair was only mergeability being recomputed: the caller judges again.
+    """
     number, sha = int(pull["number"]), pull["head"]["sha"]
     gh.status(sha, state, description, run_url)
     try:
@@ -482,9 +506,9 @@ def _post(
         # this PR's head has moved on, so its status still matters there.
         shared = f"head is also the head of open PR #{others[0]}"
         gh.status(sha, "pending", f"{AUTO_PENDING}{shared}", run_url)
-        return
+        return False
     if after["head"]["sha"] != sha:
-        return  # a new head has its own gate; this commit's status no longer matters
+        return False  # a new head has its own gate; this commit's status no longer matters
     if LABEL in {label["name"] for label in after.get("labels", [])}:
         # The human route took over meanwhile. Its guard either runs after this write and posts
         # over it, or already ran; reach the verdict guard reaches (who added the label, draft,
@@ -494,13 +518,18 @@ def _post(
         problems = ready_problems(role, after, gh.check_runs(sha), required)
         if problems:
             gh.status(sha, "pending", f"`{LABEL}` is being checked: {problems[0]}", run_url)
-            return
+            return False
         finish(gh, number, sha, "success", run_url, required)
-        return
+        return False
     if state == "success" and _changed(after, pull):
         gh.status(sha, "pending", f"{AUTO_PENDING}{CHANGED}", run_url)
+        return _recomputing(after, pull)
+    return False
 
 
+# A base move makes GitHub recompute `mergeable` for a while, and no event ends that: judge again.
+REJUDGES = 2
+REJUDGE_DELAY_S = 30.0
 AUTO_SUCCESS = "tier 1 passed and the AI review is clean (automatic)"
 AUTO_PENDING = "automatic route: "
 BASE_CHANGED = "the PR's base changed; push to run tier 1 again"

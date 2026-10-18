@@ -21,6 +21,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-18 — **The automatic gate re-judges recomputed mergeability (#654)**: when the only
+  change `auto` finds after a judgement is GitHub recomputing `mergeable` (a base move; no event
+  ends that, and the 15-minute sweep can run hours apart), it waits 30 s and judges again, up to
+  twice (`REJUDGES`); the sweep never does. A human change (draft, `pr/hold`, conflict) still
+  leaves the gate to its own event.
 - 2026-10-18 — **Standalone connectors install and start at login (part of #627, ADR-0037
   Proposed)**: `PPMA_CONNECTORS="eventkit code" sh scripts/install.sh` installs each connector
   marked `[tool.ppma-connector] kind = "standalone"` as its own `uv tool`
