@@ -178,6 +178,25 @@ requiring an exact `OK`; draft tests do not change saved runtime health. The
 one-second UI cadence never performs automatic paid inference.
 
 
+### Model cost: explicit CLI choice (part of #677)
+
+Settings → Configure your model now shows **CLI model (optional)** for Claude
+Code, Codex and opencode, in addition to the existing API model field. The saved
+model is restored in the editor and goes through `EngineUpdate.model` into the
+CLI's `--model` argument; whitespace-only choices mean "use the CLI default".
+Switching provider clears the old provider's model rather than silently passing
+an incompatible model name to the new CLI. Saving a model change hot-swaps the
+adapter for future requests, following the trust-pin invalidation rule above.
+
+The CLI default can consume an expensive subscription or usage budget. PPMA
+displays a warning when the model is blank; the owner should enter the exact
+model ID offered by their installed CLI and confirm **Test connection** (this
+test itself may use the model). No CLI model-list command is assumed portable:
+automatic discovery remains a separate #677 follow-up. This change does not
+claim cheaper prompts, reuse a Claude session across requests, or implement
+usage alarms / cross-request cache accounting. Those require separate,
+bounded work that preserves per-request trust and context isolation.
+
 ### Review follow-up: removing Main without a Disconnect button
 
 The Main provider selector includes **Not configured (remove saved model)**.

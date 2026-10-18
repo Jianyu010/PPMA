@@ -614,3 +614,85 @@ def test_unsaved_api_selection_hides_previous_cli_health_and_keeps_key_on_failed
     assert observed["puts"] == 1
     assert observed["allowHttp"] is False
     assert observed["httpDisabled"] is True
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_cli_model_choice_round_trips_from_editor_to_engine_settings() -> None:
+    """#677: changing a CLI kind clears its old model; editing persists the new one."""
+    model = (ASSETS / "js" / "model.js").as_uri()
+    client = (ASSETS / "js" / "client.js").as_uri()
+    script = """
+      class TestNode {
+        constructor(tag, text = null) {
+          this.tag = tag; this.text = text; this.children = [];
+          this.events = {}; this.attrs = {}; this.isConnected = true;
+        }
+        setAttribute(k, v) { this.attrs[k] = v; }
+        addEventListener(name, cb) { this.events[name] = cb; }
+        append(child) { this.children.push(child); }
+        replaceChildren() { this.children = []; }
+        closest() { return null; }
+        querySelector(query) {
+          const key = query.match(/data-engine-(test|status|detail|message)/)?.[0];
+          const slot = query.match(/main|system1/)?.[0];
+          return this.flatten().find(n => n.attrs[key] === slot) ?? null;
+        }
+        flatten() { return [this, ...this.children.flatMap(n =>
+          typeof n.flatten === "function" ? n.flatten() : [])]; }
+        set textContent(value) { this.text = value; this.children = []; }
+        get textContent() { return this.text ?? this.children.map(c => c.textContent).join(""); }
+      }
+      globalThis.Node = TestNode;
+      globalThis.document = {
+        createElement: tag => new TestNode(tag),
+        createTextNode: text => new TestNode("text", text),
+      };
+      globalThis.window = {
+        location: { search: "" },
+        setInterval: () => 1, clearInterval: () => {},
+      };
+      const initial = {slot:"main",kind:"claude-code",model:"previous-model",status:"works"};
+      const blank = {slot:"system1",kind:null,status:"not_configured"};
+      let payload = null;
+      globalThis.fetch = async (url, options) => {
+        if (url === "/_local/engines") return new Response(
+          JSON.stringify([initial, blank]), {status:200});
+        if (url === "/_local/engines/main" && options.method === "PUT") {
+          payload = JSON.parse(options.body);
+          return new Response(
+            JSON.stringify({...initial,...payload,status:"untested"}), {status:200});
+        }
+        throw new Error("Unexpected request: " + url);
+      };
+      const {setSetupToken} = await import(__CLIENT__);
+      setSetupToken("owner-token");
+      const {renderModel} = await import(__MODEL__);
+      const root = new TestNode("root");
+      renderModel(root);
+      await new Promise(r => setImmediate(r));
+      const first = root.flatten().find(n => n.tag === "input" && n.attrs.name === "model");
+      const originallySaved = first?.attrs.value;
+      const provider = root.flatten().find(n => n.tag === "select" && n.attrs.id === "main-kind");
+      provider.events.change({target:{value:"codex"}});
+      const input = root.flatten().find(n => n.tag === "input" && n.attrs.name === "model");
+      const afterSwitch = input?.attrs.value;
+      input.value = "cheaper-test-model";
+      input.events.input({target:input});
+      const save = root.flatten().find(n => n.tag === "button" && n.textContent === "Save");
+      await save.events.click();
+      console.log(JSON.stringify({originallySaved,afterSwitch,payload}));
+    """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "originallySaved": "previous-model",
+        "afterSwitch": "",
+        "payload": {"kind": "codex", "model": "cheaper-test-model"},
+    }

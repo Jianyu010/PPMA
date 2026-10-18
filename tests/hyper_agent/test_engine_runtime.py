@@ -603,6 +603,36 @@ def test_cli_kinds_are_accepted_by_config_and_excluded_from_system1(
         manager.update("system1", EngineUpdate(kind="codex"))
 
 
+@pytest.mark.parametrize("kind", ["claude-code", "codex", "opencode"])
+def test_cli_model_choice_survives_restart_and_reaches_invocation(
+    tmp_path: Path, kind: Kind
+) -> None:
+    """#677: the GUI's CLI model is actually passed to the headless process."""
+    from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
+    from ppma.hyper_agent.adapters.agents.cli_agents import CliAgent
+
+    path = tmp_path / "engines.json"
+    manager = EngineManager(path=path, secrets=MemorySecrets())
+    selected = "economical-test-model"
+    view = manager.update("main", EngineUpdate(kind=kind, model=f"  {selected}  "))
+    assert view.model == selected
+    assert json.loads(path.read_text())["slots"]["main"]["model"] == selected
+
+    restored = EngineManager(path=path, secrets=MemorySecrets())
+    assert restored.views()[0].model == selected
+    agent = restored._build({"kind": kind, "model": selected}, None)
+    if isinstance(agent, ClaudeCodeAgent):
+        argv = agent._argv(_ask(), tmp_path, with_files=False)
+    else:
+        assert isinstance(agent, CliAgent)
+        argv = agent._argv()
+    assert argv[argv.index("--model") + 1] == selected
+
+    cleared = restored.update("main", EngineUpdate(kind=kind, model="  "))
+    assert cleared.model is None
+    assert json.loads(path.read_text())["slots"]["main"]["model"] is None
+
+
 @pytest.mark.anyio
 async def test_old_health_result_cannot_overwrite_a_new_model(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
