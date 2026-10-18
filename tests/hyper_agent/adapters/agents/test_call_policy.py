@@ -182,6 +182,68 @@ def test_answer_with_reask_marks_a_failed_reask_with_two_calls() -> None:
     assert info.value.calls == 2
 
 
+def test_preflight_refused_reask_does_not_spend_an_extra_engine_call() -> None:
+    """#157: one malformed reply + unsent re-ask costs one call, not two."""
+    from ppma.hyper_agent.adapters.agents._render import RawAnswer, ReAsk, answer_with_reask
+    from ppma.hyper_agent.adapters.agents.tally import CallCap, CappedAgent
+    from ppma.hyper_agent.ports import ModelProvenance, Usage
+
+    class ReaskPreflight:
+        name = "reask-preflight"
+
+        def __init__(self) -> None:
+            self.sent = 0
+            self.refused = 0
+
+        async def ask(self, request: AskRequest) -> AskAnswer:
+            async def call(reask: ReAsk | None) -> RawAnswer:
+                if reask is not None:
+                    self.refused += 1
+                    error = BudgetExhaustedError("the repair request was rejected before egress")
+                    error.calls = 0
+                    raise error
+                self.sent += 1
+                return RawAnswer(
+                    text="not json",
+                    usage=Usage(),
+                    provenance=ModelProvenance(adapter=self.name, model=None, at=NOW),
+                )
+
+            return await answer_with_reask(request, call)
+
+    inner = ReaskPreflight()
+    cap = CallCap(2)
+    agent = CappedAgent(inner, cap)
+    with pytest.raises(BudgetExhaustedError, match="repair request") as raised:
+        asyncio.run(agent.ask(_request()))
+    assert raised.value.calls == 1, "the first request reached the engine; the repair did not"
+    assert inner.sent == 1
+    assert inner.refused == 1
+    assert cap.render() == {"max_calls": 2, "sent": 1, "refused": 0}
+
+
+@pytest.mark.parametrize("reask_calls", [0, 1, 2])
+def test_reask_error_preserves_reported_egress(reask_calls: int) -> None:
+    """#157: never turn a known-zero refusal into an invented model call."""
+    from ppma.hyper_agent.adapters.agents._render import RawAnswer, ReAsk, answer_with_reask
+    from ppma.hyper_agent.ports import ModelProvenance, Usage
+
+    async def call(reask: ReAsk | None) -> RawAnswer:
+        if reask is not None:
+            failed = TransientInferenceError("reask failed")
+            failed.calls = reask_calls
+            raise failed
+        return RawAnswer(
+            text="not json",
+            usage=Usage(),
+            provenance=ModelProvenance(adapter="stub", model=None, at=NOW),
+        )
+
+    with pytest.raises(TransientInferenceError, match="reask failed") as raised:
+        asyncio.run(answer_with_reask(_request(), call))
+    assert raised.value.calls == reask_calls + 1
+
+
 def test_two_invalid_shape_responses_report_both_engine_calls() -> None:
     """A second malformed answer is permanent, but two model calls were spent (#157)."""
     from ppma.hyper_agent.adapters.agents._render import RawAnswer, ReAsk, answer_with_reask
