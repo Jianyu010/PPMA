@@ -27,6 +27,14 @@ def test_the_decide_framing_says_where_ui_commands_go() -> None:
     assert "`connected: false`" in framing
 
 
+def test_the_decide_framing_keeps_answered_and_silent_asks_closed() -> None:
+    # #690: an answer that put the matter off, then silence, and the same question came back
+    framing = prompts.DECIDE_FRAMING
+    assert "`ASKED`" in framing
+    assert "silence is an answer" in framing
+    assert "don't worry about it" in framing
+
+
 def test_the_decide_framing_spends_no_command_on_a_bare_acknowledgement() -> None:
     # #695: the feed shows a request at once; a "received" notice from the model is minutes late.
     assert "never send a command only to say so" in prompts.DECIDE_FRAMING

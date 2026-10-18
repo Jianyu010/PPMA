@@ -22,7 +22,7 @@ from ppma.core.commander.wakes import WAKE_PREFIX, woke_by_from
 from ppma.core.commander.work import WorkRecord, closed
 from ppma.core.commit import PPMA_TRIGGER_FAILED, command_id
 from ppma.core.core import Handled
-from ppma.core.decisions import ActivationDecision, BasisRef, DecisionKind, Delta
+from ppma.core.decisions import ActivationDecision, BasisRef, CommandDraft, DecisionKind, Delta
 from ppma.core.facade.commits import Commit, decision, decision_kind
 from ppma.core.flow import state as flow_state
 from ppma.core.ingestor.applying import core_actor
@@ -32,6 +32,7 @@ from ppma.core.ingestor.user_words import answered_requests
 from ppma.core.records import SYSTEM_SPACE
 from ppma.core.skeleton.nodes import Node, entry_node
 from ppma.storage.ports.read import StateRecord
+from ppma_contracts.standard import UI_ASK
 
 logger = logging.getLogger(__name__)
 
@@ -199,6 +200,7 @@ class Wake:
                             decision_id=decision_id,
                             expires_at=draft.expires_at,
                             asks_in_row=draft.asks_in_row,
+                            question=ask_question(draft),
                         )
                     )
                 )
@@ -325,6 +327,13 @@ class Wake:
             {"trigger": trigger, "reason": reason, "decision_id": decision_id},
         )
         return handled
+
+
+def ask_question(draft: CommandDraft) -> str:
+    """A ``ui.ask``'s question, kept on its work record (#690); ``""`` for other commands."""
+    if draft.type != UI_ASK:
+        return ""
+    return str(draft.args.get("question", ""))
 
 
 @dataclass(frozen=True, slots=True)

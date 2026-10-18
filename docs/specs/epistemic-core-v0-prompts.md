@@ -28,6 +28,7 @@ then the answer shape. Context blocks are JSON unless noted.
 | `TOOLS` | per app: its tools with their argument schemas and the app's usage instructions, `no_user` for an app no user sees, `connected: false` for one with no `ok` stream record in the space (#609); plus the standard `ui.*` commands |
 | `GUIDE` | the suite guide (plain text) |
 | `OPEN_WORK` | commands and dispatches not yet settled (`open`, `answered` or `silent`, with answers so far) and active plans |
+| `ASKED` | the `ui.ask` commands of the last 14 days (at most 10, newest first, settled ones included) with how each ended: `answered`, `dismissed`, `expired` or `silent`; left out when there are none (#690) |
 
 ## Shared preamble
 
@@ -249,7 +250,8 @@ changing the chain. No model inference is needed to run the regression.
 
 ## 5. Commander (`command.decide`)
 
-Context: `NOW`, `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_WORK`, `TOOLS`, `GUIDE`.
+Context: `NOW`, `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_WORK`, `ASKED` (when PPMA asked anything
+lately), `TOOLS`, `GUIDE`.
 
 > You decide what PPMA does next for the user, through the user's apps. Something changed
 > (`WOKE_BY`). Look at the whole surface and the open work, then decide: issue commands, ask the
@@ -262,6 +264,11 @@ Context: `NOW`, `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_WORK`, `TOOLS`, `GUIDE`.
 >   `type`. Read each app's usage instructions. If what you want no app can do, say so in `unmet`.
 > - Ask the user (`ui.ask`) when the decision is theirs or you lack something only they know.
 > - PPMA itself tells the user that a request arrived: never send a command only to say so.
+> - `ASKED` lists what you asked the user lately and how each ask ended. Never ask again what
+>   the user answered, dismissed or left unanswered (`expired`, `silent`): silence is an answer
+>   too. When an answer puts a matter off or waves it away ("later", "don't worry about it"), the
+>   question is closed: leave it until the user raises it again. PPMA withholds an ask that repeats
+>   one the user left unanswered.
 > - `target` is always an app id, never a command name. Every app accepts the standard `ui.*`
 >   commands. Send them to the app the event came in (`came_in`) when the matter is that app's own.
 >   Send them to `inbox`, PPMA's own app, when the matter spans several apps or none, when there is
@@ -296,6 +303,12 @@ Context: `NOW`, `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_WORK`, `TOOLS`, `GUIDE`.
 ```
 
 `dispatch` may be `null`; empty lists are fine.
+
+The Core withholds as unmet a `ui.ask` that repeats a recent ask the user dismissed or left
+unanswered (`expired`, `silent`): one whose question shares at least three content words with it,
+most of the shorter question's, or, on an entry that ask served (`about`), two and half of them
+(#690). Sharing an entry alone is not a repeat. An answered ask is not checked by the
+Core (a follow-up on its answer is legitimate, #494); the framing above keeps it closed.
 
 ## 6. Exit check (`command.exit_check`)
 
