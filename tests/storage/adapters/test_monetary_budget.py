@@ -130,7 +130,9 @@ def test_cancellation_unknown_retains_liability_across_reopen(tmp_path: Path) ->
             with pytest.raises(MonetaryBudgetExhausted):
                 await _reserve(ledger, "b", dispatch="d2", amount=1)
             assert (await ledger.settle("a", actual=30)).status == "settled"
-            assert (await ledger.daily("s1", at=NOW)).available == 70
+            balance = await ledger.daily("s1", at=NOW)
+            assert balance is not None
+            assert balance.available == 70
     asyncio.run(seed())
     asyncio.run(reopen())
 
