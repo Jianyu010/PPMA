@@ -20,11 +20,12 @@ nothing sent, no retry) and counted under ``cap.refused``. An adapter's shape re
 a second engine call inside one attempt: it is counted when the attempt returns (``calls`` on the
 answer or the error), so a take can end at most one call over its cap but never runs on past it.
 A ``TallyAgent`` given the cap reports it and puts a mission's own agent (``over``) under it too.
-Concurrent asks sharing one cap are serialized across reservation and reconciliation, so
-pending shape re-asks cannot exceed the documented one-extra-call allowance.
+Each admitted ask reserves one potential shape re-ask until it settles. Multiple asks may
+run concurrently without exceeding the documented one-extra-call bound (for adapters that
+make at most one shape re-ask per attempt). A cancelled/unknown in-flight ask retains its
+potential extra-call reservation because actual egress cannot be confirmed.
 """
 
-import asyncio
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -57,13 +58,13 @@ class CallCap:
         self.max_calls = max_calls
         self.sent = 0
         self.refused = 0
-        # A cap belongs to one async take. Lock the entire adapter attempt because
-        # its optional shape re-ask spends another call before reconciliation.
-        self._lock = asyncio.Lock()
+        # A take runs on one event loop. Every admitted attempt can spend one
+        # additional shape re-ask; reserve it before any asynchronous engine I/O.
+        self._pending_reasks = 0
 
     def admit(self) -> None:
         """Count one attempt about to be sent; raise ``BudgetExhaustedError`` once spent."""
-        if self.sent >= self.max_calls:
+        if self.sent + self._pending_reasks >= self.max_calls:
             self.refused += 1
             error = BudgetExhaustedError(
                 f"the take's cap of {self.max_calls} model calls is spent; nothing was sent"
@@ -71,10 +72,12 @@ class CallCap:
             error.calls = 0
             raise error
         self.sent += 1
+        self._pending_reasks += 1
 
     def charge(self, calls: int) -> None:
-        """Reconcile an admitted attempt with actual calls, including unsent refusals."""
+        """Reconcile observed calls and release one pending re-ask reservation."""
         self.sent = max(0, self.sent + calls)
+        self._pending_reasks -= 1
 
     def render(self) -> dict[str, int]:
         """JSON-ready: the cap, the attempts sent and the attempts refused."""
@@ -95,17 +98,18 @@ class CappedAgent:
 
     async def ask(self, request: AskRequest) -> AskAnswer:
         """Reserve an attempt, then reconcile its actual calls (including zero-call refusal)."""
-        # Guard the entire attempt: locking admit() alone still permits concurrent
-        # re-asks to overshoot the cap before their actual call counts are known.
-        async with self._cap._lock:
-            self._cap.admit()
-            try:
-                answer = await self._inner.ask(request)
-            except InferenceError as exc:
-                self._cap.charge(exc.calls - 1)
-                raise
-            self._cap.charge(answer.calls - 1)
-            return answer
+        # admit() and charge() do not await: within one take's event loop each
+        # updates reservations atomically, while engine calls may run concurrently.
+        self._cap.admit()
+        try:
+            answer = await self._inner.ask(request)
+        except InferenceError as exc:
+            self._cap.charge(exc.calls - 1)
+            raise
+        # Cancellation/unknown failures leave their pending reservation intact:
+        # the adapter cannot prove whether a second model call was issued.
+        self._cap.charge(answer.calls - 1)
+        return answer
 
 
 @dataclass(slots=True)
