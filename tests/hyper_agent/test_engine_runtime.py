@@ -252,9 +252,7 @@ async def test_explicit_cli_logout_revokes_previous_success_and_recovers(
     assert (await manager.test("main")).status == "works"
 
     # Unlike an inconclusive probe timeout, auth revocation is definitive.
-    monkeypatch.setattr(
-        engine_runtime, "_cli_ready", lambda current, hidden: (False, failure)
-    )
+    monkeypatch.setattr(engine_runtime, "_cli_ready", lambda current, hidden: (False, failure))
     disconnected = (await manager.refresh_health())[0]
     assert disconnected.status == "failing"
     assert disconnected.detail == failure
