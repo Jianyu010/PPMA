@@ -19,3 +19,10 @@ def test_daily_queue_is_read_only_and_runs_trusted_main_only() -> None:
     assert "persist-credentials: false" in workflow
     assert "ci_issue_autonomy.py" in workflow
     assert "GITHUB_STEP_SUMMARY" in workflow
+
+
+def test_agent_instructions_require_the_same_fail_closed_policy() -> None:
+    instructions = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    assert "scripts/ci_issue_autonomy.py" in instructions
+    assert "Never auto-pick up `blocker`" in instructions
+    assert "Recheck immediately before claiming" in instructions
