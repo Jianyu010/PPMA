@@ -33,6 +33,8 @@ CLOSED_HISTORY = timedelta(days=7)
 not updated for this long is also dropped from the saved state."""
 MARGIN = timedelta(minutes=2)
 """Search overlap between polls, so an update landing during a poll is not missed."""
+CLOSING_EVERY = timedelta(minutes=5)
+"""How often the pull requests closing each watched issue are read again."""
 COMMENT_TRIES = 5
 """Polls an item waits for its new comments to be read; then its change goes out with a count."""
 
@@ -73,6 +75,8 @@ class Sensor:
         """Item key → the ``app.holder`` payload last reported, so each is reported on change."""
         self.claims: Callable[[], Mapping[str, Claim]] = dict
         """PPMA's own claims (``Tools.claims``), so their holds carry the claim command."""
+        self.closing_at: datetime | None = None
+        """When every watched issue's closing pull requests were last read (not saved)."""
         self.acting: str | None = None
         """The login of PPMA's own GitHub account (an acting token), if any."""
 
@@ -281,16 +285,28 @@ class Sensor:
             for k, v in items.items()
             if v.state == "open" or v.updated_at >= gone or k in unread
         }
-        return changes, await self._closing(items), unread
+        return changes, await self._closing(items, set(fresh), now), unread
 
-    async def _closing(self, items: dict[str, Item]) -> dict[str, Item]:
-        """Refresh which open pull requests close each open issue (it moves no ``updated_at``
-        of the issue). A failed read keeps the last view; it never stops the poll."""
+    async def _closing(
+        self, items: dict[str, Item], fresh: set[str], now: datetime
+    ) -> dict[str, Item]:
+        """Refresh which open pull requests close each open, unassigned issue (an assignee
+        decides the holder first): the ones that moved this poll, and all of them every
+        ``CLOSING_EVERY`` (a closing PR moves no ``updated_at`` of the issue). A failed read
+        keeps the last view; it never stops the poll."""
         assert self.github is not None
+        due = self.closing_at is None or now - self.closing_at >= CLOSING_EVERY
         repos: dict[str, list[int]] = {}
-        for item in items.values():
-            if item.kind == "issue" and item.state == "open":
+        for key, item in items.items():
+            if (
+                item.kind == "issue"
+                and item.state == "open"
+                and not item.assignees
+                and (due or key in fresh)
+            ):
                 repos.setdefault(item.repo, []).append(item.number)
+        if due:
+            self.closing_at = now
         out = dict(items)
         for repo, numbers in repos.items():
             try:

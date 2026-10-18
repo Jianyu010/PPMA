@@ -260,6 +260,27 @@ async def test_a_rivals_label_in_the_same_second_loses_ppma_the_tie(github: Any)
 
 
 @pytest.mark.anyio
+async def test_a_label_removed_since_is_no_rival(github: Any) -> None:
+    github.hit(8, pr=False, author="alice")
+    tools = Tools(github.client())
+    github.now = "2026-10-19T08:00:00Z"
+    assert (await tools.run("claim_issue", ISSUE, "cmd1"))[0] == "executed"
+    assert (await tools.run("release_claim", ISSUE))[0] == "executed"
+    github.now = "2026-10-19T09:00:05Z"
+    assert (await tools.run("claim_issue", ISSUE, "cmd2"))[0] == "executed"  # claimed again
+
+
+@pytest.mark.anyio
+async def test_ppmas_account_assigned_already_is_its_claim(github: Any) -> None:
+    github.hit(8, pr=False, author="alice", assignees=(BOT,))  # its event long gone
+    tools = Tools(github.client(), github.client("acting"), BOT)
+    status, result = await tools.run("claim_issue", ISSUE, "cmd1")
+    assert (status, result["via"]) == ("executed", "assign")
+    assert assignees(github) == [BOT]
+    assert [w for w in github.writes if w[0] in {"assign", "unassign"}] == []
+
+
+@pytest.mark.anyio
 async def test_release_removes_only_ppmas_own_claim(github: Any) -> None:
     github.hit(8, pr=False, author="alice")
     tools = Tools(github.client())

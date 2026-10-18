@@ -96,7 +96,7 @@ Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma
   | assigned to someone else | `other`, `hard`, `who` |
   | PPMA's own account assigned (an issue or a pull request) | `ppma`, `hard`; `causation_id` = the claim command when its claim assigned it |
   | a pull request with no assignee | its author: `user`, `ppma`, or `other` with `who` |
-  | an open pull request that closes the issue (read every poll) | its author, as above |
+  | an open pull request that closes an unassigned issue (read when the issue moves, and every 5 minutes) | its author, as above |
   | PPMA's own claim with the user's token | `user`, `hard`, `causation_id` = the claim command |
   | `status/claimed` | `user`, `hard` |
   | a local branch or worktree named for the issue (`fix/734-x`, `734-x`, `issue-734`) moved in the reflog, or a comment of the user, in the last 24 h | `user`, `soft`, `until` 24 h after it |
@@ -104,7 +104,8 @@ Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma
 
   Label `agent/ok` sets `offered: true`. A hold PPMA's claim did not make (the user, or someone
   else, assigned) carries no `causation_id`, so PPMA never mistakes it for its own. The user's
-  comments are seen from the second poll on (history reads no comments), and a branch counts
+  comments (not PPMA's claim comments) are seen from the second poll on (history reads no
+  comments), and a branch counts
   for the repository its `origin` (else any GitHub remote, else its folder name) names.
 - **Claims an issue, or gives it back** — its only writes others see (ADR-0039 point 6):
   - Both take the issue as `{"work": "code://github/<owner>/<repo>/issues/<n>"}`, the URI of
@@ -113,7 +114,8 @@ Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma
     a closed issue, a pull request, one assigned to anyone or already labelled `status/claimed`.
     With the user's token it comments "PPMA is working on this issue." with a hidden marker
     (`<!-- ppma-claim command=<id> -->`) and adds `status/claimed`; with PPMA's own account it
-    assigns that account; a failed write undoes what it wrote first. Then it reads the issue
+    assigns that account (already assigned: that is the claim); a failed write undoes what it
+    wrote first. Then it reads the issue
     again (assignees, and the newest five pages of events and comments): the earliest claim wins
     (another marker comment, an assignment, or a `status/claimed` label someone else added, or
     added before PPMA's comment; a tie goes against PPMA). A lost claim is undone (its comment deleted, its

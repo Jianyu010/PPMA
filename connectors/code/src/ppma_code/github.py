@@ -25,6 +25,8 @@ MAX_COMMENTS = 20
 """New comments reported per item and poll (the newest)."""
 MAX_COMMENT_PAGES = 2
 """Pages read per comment list and poll (100 each); the ``since`` window rarely fills one."""
+CLAIM_MARK = "<!-- ppma-claim command="
+"""How a claim comment of ``claiming.py`` begins its marker."""
 CLOSING_BATCH = 50
 """Issues asked about in one GraphQL query for the pull requests that close them."""
 
@@ -237,6 +239,8 @@ class GitHub:
                 )
                 new = [raw for raw in batch if str(raw["created_at"]) > after]
                 own = [raw for raw in new if (raw.get("user") or {}).get("login") == login]
+                # PPMA's own claim comment, written with the user's token, is not their work
+                own = [raw for raw in own if CLAIM_MARK not in str(raw.get("body") or "")]
                 mine = max([mine, *(str(raw["created_at"]) for raw in own)])
                 found += [_comment(raw, kind) for raw in new if raw not in own]
                 if len(batch) < 100:

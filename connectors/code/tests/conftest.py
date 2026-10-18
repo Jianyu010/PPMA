@@ -197,6 +197,8 @@ class FakeGitHub:
             return httpx.Response(200, json=hit["labels"])
         if parts[5] == "labels" and method == "DELETE":
             name = "/".join(parts[6:]).replace("%2F", "/")
+            if name in [x["name"] for x in hit["labels"]]:
+                self.event(number, "unlabeled", self.now, actor=who, label=name)
             hit["labels"] = [x for x in hit["labels"] if x["name"] != name]
             self.writes.append(("unlabel", str(number), name))
             return httpx.Response(200, json=hit["labels"])

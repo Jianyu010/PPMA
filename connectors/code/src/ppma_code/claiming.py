@@ -56,6 +56,8 @@ class Claimer:
         others = sorted(assignees - {self.acting_login or ""})
         if others:
             raise Refused(f"{repo}#{number} is assigned to {', '.join(others)}.")
+        if self.acting is not None and self.acting_login in assignees:
+            return Claim(command, "assign")  # PPMA's account holds it already: nothing to write
         if CLAIMED in labels(hit):
             raise Refused(f"{repo}#{number} is claimed already ({CLAIMED}).")
         base = f"/repos/{repo}/issues/{number}"
@@ -147,16 +149,19 @@ class Claimer:
                 author = (comment.get("user") or {}).get("login", "someone")
                 claims.append((when, f"another PPMA ({author})"))
         assigned: dict[str, str] = {}
-        labelled: list[tuple[str, str]] = []  # (when, by whom) of each status/claimed label
+        labelled: tuple[str, str] | None = None
+        """When and by whom the current status/claimed label was added; one added before it
+        and removed since is no claim."""
         for event in events:
             when = str(event.get("created_at", ""))
             if event.get("event") == "assigned":
                 assigned[str((event.get("assignee") or {}).get("login", ""))] = when
             elif (
-                event.get("event") == "labeled"
+                event.get("event") in ("labeled", "unlabeled")
                 and (event.get("label") or {}).get("name") == CLAIMED
             ):
-                labelled.append((when, str((event.get("actor") or {}).get("login", ""))))
+                actor = str((event.get("actor") or {}).get("login", ""))
+                labelled = (when, actor) if event.get("event") == "labeled" else None
         for who in assignees:
             if mine.via == "assign" and who == self.acting_login:
                 ours = assigned.get(who, "")
@@ -167,10 +172,11 @@ class Claimer:
         if not ours:
             return f"PPMA's claim on {repo}#{number} is not on the issue."
         login = await self.github.me()
-        for when, actor in labelled if CLAIMED in labels(hit) else ():
-            # PPMA's own label (the user's token, right after its comment) is no rival; any
-            # other actor's label, or one before PPMA's comment, is, and a tie loses
-            if mine.via == "assign" or actor != login or when < ours:
+        if labelled is not None and CLAIMED in labels(hit):
+            when, actor = labelled
+            # PPMA's own label (the user's token, right after its comment) is no rival; one
+            # before PPMA's comment is, and so is another actor's in the same second (a tie)
+            if mine.via == "assign" or when < ours or (actor != login and when <= ours):
                 claims.append((when, f"{actor or 'someone'} ({CLAIMED})"))
         earlier = sorted(c for c in claims if c[0] <= ours)
         return f"{earlier[0][1]} claimed {repo}#{number} first." if earlier else None

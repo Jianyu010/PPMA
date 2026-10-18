@@ -14,6 +14,7 @@ from ppma_contracts.standard import AppHolderPayload
 NOW = datetime(2026, 10, 19, 9, 0, tzinfo=UTC)
 H = timedelta(hours=1)
 ME = "owner"
+NOW_ISO = "2026-10-19T09:00:00Z"
 BOT = "ppma-bot"
 
 
@@ -239,14 +240,35 @@ async def test_closing_pull_requests_are_read_each_poll_and_kept_on_failure(
     adopt()
     assert [c.payload["holder"] for c in watch.report_holders(NOW)] == ["none"]
     github.closing[8] = [{"number": 9, "state": "OPEN", "author": {"login": "bob"}}]
+    _, adopt = await watch.observe(first=False)  # within five minutes: not read again
+    adopt()
+    assert watch.report_holders(NOW) == []
+    later = NOW + timedelta(minutes=5)
+    watch.clock = lambda: later
     _, adopt = await watch.observe(first=False)  # the issue did not move; its closer did
     adopt()
-    assert [c.payload.get("who") for c in watch.report_holders(NOW)] == ["bob"]
+    assert [c.payload.get("who") for c in watch.report_holders(later)] == ["bob"]
     github.fail_closing = True
+    watch.clock = lambda: later + timedelta(minutes=5)
     _, adopt = await watch.observe(first=False)
     adopt()
-    assert watch.report_holders(NOW) == []  # the last view stands
+    assert watch.report_holders(later) == []  # the last view stands
     assert watch.items["o/r#8"].closing == ((9, "bob"),)
+
+
+@pytest.mark.anyio
+async def test_ppmas_claim_comment_is_not_the_users_work(github: Any) -> None:
+    github.hit(8, pr=False, title="Bug", author="alice")
+    watch = Sensor([], github.client(), lambda: NOW)
+    _, adopt = await watch.observe(first=True)
+    adopt()
+    github.comment(
+        8, "PPMA is working on this issue.\n\n<!-- ppma-claim command=c1 -->", at=NOW_ISO, author=ME
+    )
+    github.hit(8, pr=False, title="Bug", author="alice", comments=1, updated=NOW_ISO)
+    _, adopt = await watch.observe(first=False)
+    adopt()
+    assert watch.items["o/r#8"].mine_at == ""
 
 
 @pytest.mark.anyio
