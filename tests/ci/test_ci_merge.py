@@ -393,9 +393,7 @@ def test_merge_recheck_failure_skips_only_affected_pr(
     monkeypatch.setattr(ci_merge, "still_mergeable", recheck)
     steps = [Step("merge", n, _sha(n), "green") for n in (5, 6)]
     apply(gh, steps, "run", required=REQUIRED, dispatch_release=False)
-    assert [path for method, path, _ in gh.writes if method == "PUT"] == [
-        "/pulls/6/merge"
-    ]
+    assert [path for method, path, _ in gh.writes if method == "PUT"] == ["/pulls/6/merge"]
     assert "merge: #5 skipped (eligibility re-check failed:" in capsys.readouterr().out
 
 
