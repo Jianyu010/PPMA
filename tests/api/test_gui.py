@@ -659,7 +659,8 @@ def test_cli_model_choice_round_trips_from_editor_to_engine_settings() -> None:
           JSON.stringify([initial, blank]), {status:200});
         if (url === "/_local/engines/main" && options.method === "PUT") {
           payload = JSON.parse(options.body);
-          return new Response(JSON.stringify({...initial,...payload,status:"untested"}), {status:200});
+          return new Response(
+            JSON.stringify({...initial,...payload,status:"untested"}), {status:200});
         }
         throw new Error("Unexpected request: " + url);
       };
