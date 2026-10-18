@@ -1,19 +1,32 @@
 """What the connector tells PPMA it can do (docs/contract.md §5).
 
 Senses: the user's local Git activity and the GitHub issues and pull requests that involve them.
-Acts as drafts only (PPMA#430): it adds to a pending review it created, which only the user sees
-until they submit it, and it can discard that review. It never submits, sends, merges, labels,
-closes or comments in public. Every event is ``personal`` for the flow policy (ADR-0033) until a
-label for work data exists.
+Acts as drafts (PPMA#430): it adds to a pending review it created, which only the user sees
+until they submit it, and it can discard that review. Its only public writes claim an issue for
+PPMA and give it back (ADR-0039): a marked comment and the ``status/claimed`` label, or an
+assignment of PPMA's own account. It never submits, sends, merges, closes or comments otherwise.
+It reports who holds each open item as ``app.holder`` (a standard event, not declared here).
+Every event is ``personal`` for the flow policy (ADR-0033) until a label for work data exists.
 
 Thresholds (ADR-0006): drafting runs at 0.5, the confidence an uncalibrated PPMA gives every
-command (a draft is invisible to others and can be discarded); discarding needs 0.7.
+command (a draft is invisible to others and can be discarded); discarding needs 0.7; claiming
+0.8, so a less confident claim is asked; releasing PPMA's own claim 0.5.
+
+``acts_as`` is ``user`` (PPMA writes with the user's token), or ``own_account`` with an acting
+token of another login (:func:`manifest`).
 """
 
 from typing import Any
 
 from ppma_contracts.flow import Sensitivity
-from ppma_contracts.manifest import AppManifest, EventTypeDecl, ToolDecl, ToolEffect
+from ppma_contracts.manifest import (
+    ActsAs,
+    AppManifest,
+    EventTypeDecl,
+    ToolDecl,
+    ToolEffect,
+    ToolHolding,
+)
 
 APP = "code"
 VERSION = "0.1.0"
@@ -154,18 +167,32 @@ def _tool(
     *,
     threshold: float,
     reversible: bool = True,
+    holding: ToolHolding | None = None,
+    any_of: list[list[str]] | None = None,
 ) -> ToolDecl:
+    schema = _object(properties, required)
+    if any_of:
+        schema["anyOf"] = [{"required": names} for names in any_of]
     return ToolDecl(
         name=f"{APP}.{name}",
         description=description,
-        input_schema=_object(properties, required),
+        input_schema=schema,
         effect=effect,
         reversible=reversible,
         default_threshold=threshold,
+        holding=holding,
     )
 
 
 _PR = {"repo": _REPO, "number": _N}
+_WORK = {
+    "work": {
+        "type": "string",
+        "pattern": r"^code://github/[\w.-]+/[\w.-]+/issues/[1-9][0-9]*$",
+        "description": "The issue's work URI, as in app.holder (or give repo and number).",
+    },
+    **_PR,
+}
 MANIFEST = AppManifest(
     app=APP,
     version=VERSION,
@@ -205,5 +232,32 @@ MANIFEST = AppManifest(
             ToolEffect.NONE,
             threshold=0.0,
         ),
+        _tool(
+            "claim_issue",
+            "Take an open issue for PPMA, so nobody else starts on it: with the user's token a "
+            "comment saying PPMA works on it and the status/claimed label, with PPMA's own "
+            "account an assignment. The earliest claim wins; a later one is refused.",
+            _WORK,
+            [],
+            ToolEffect.EXTERNAL,
+            threshold=0.8,
+            holding=ToolHolding.CLAIM,
+            any_of=[["work"], ["repo", "number"]],
+        ),
+        _tool(
+            "release_claim",
+            "Give back an issue PPMA claimed: remove only PPMA's own claim.",
+            _WORK,
+            [],
+            ToolEffect.EXTERNAL,
+            threshold=0.5,
+            holding=ToolHolding.RELEASE,
+            any_of=[["work"], ["repo", "number"]],
+        ),
     ),
 )
+
+
+def manifest(acts_as: ActsAs = ActsAs.USER) -> AppManifest:
+    """The manifest, saying how PPMA's writes appear on GitHub (ADR-0039 point 7)."""
+    return MANIFEST.model_copy(update={"acts_as": acts_as})

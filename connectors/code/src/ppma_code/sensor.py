@@ -14,8 +14,8 @@ to come, and a removed one's cursors are dropped.
 
 import asyncio
 import logging
-from collections.abc import Callable
-from dataclasses import asdict
+from collections.abc import Callable, Mapping
+from dataclasses import asdict, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -23,6 +23,7 @@ from typing import Any
 from ppma_code import reflog
 from ppma_code.changes import Change, compare
 from ppma_code.github import GitHub, GitHubError, Item
+from ppma_code.holders import Claim, report, track
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +33,8 @@ CLOSED_HISTORY = timedelta(days=7)
 not updated for this long is also dropped from the saved state."""
 MARGIN = timedelta(minutes=2)
 """Search overlap between polls, so an update landing during a poll is not missed."""
+CLOSING_EVERY = timedelta(minutes=5)
+"""How often the pull requests closing each watched issue are read again."""
 COMMENT_TRIES = 5
 """Polls an item waits for its new comments to be read; then its change goes out with a count."""
 
@@ -42,6 +45,8 @@ def item_from_json(raw: dict[str, Any]) -> Item:
             **raw,
             "failing": tuple(raw.get("failing", ())),
             "reviews": tuple(tuple(r) for r in raw.get("reviews", ())),
+            "labels": tuple(raw.get("labels", ())),
+            "closing": tuple(tuple(c) for c in raw.get("closing", ())),
             "assignees": None if raw.get("assignees") is None else tuple(raw["assignees"]),
             "review_text": (),
         }
@@ -63,6 +68,20 @@ class Sensor:
         old view and fetched again by number, since the search will not return it."""
         self.roots: set[str] | None = None
         """The repositories already tracked; ``None`` for state saved before #663."""
+        self.activity: dict[str, dict[str, str]] = {}
+        """Repository → local branch or worktree name → its last reflog move (ISO), the last
+        ``SOFT`` only: who works on an issue locally (ADR-0039)."""
+        self.holders: dict[str, dict[str, Any]] = {}
+        """Item key → the ``app.holder`` payload last reported, so each is reported on change."""
+        self.claims: Callable[[], Mapping[str, Claim]] = dict
+        """PPMA's own claims (``Tools.claims``), so their holds carry the claim command."""
+        self.closing_at: datetime | None = None
+        """When every watched issue's closing pull requests were last read; saved, so a poll
+        whose commit rolled back (``load`` of the state before it) reads them again."""
+        self._closing_read: datetime | None = None
+        """When this poll read them all, for ``adopt`` to make ``closing_at``."""
+        self.acting: str | None = None
+        """The login of PPMA's own GitHub account (an acting token), if any."""
 
     def _legacy_roots(self, repos: list[Path]) -> set[str]:
         """For state saved before #663: the repositories that already have a saved cursor."""
@@ -107,6 +126,10 @@ class Sensor:
         since = raw.get("since")
         self.since = datetime.fromisoformat(since) if since else None
         self.unread = {str(k): int(v) for k, v in raw.get("unread", {}).items()}
+        self.activity = {str(k): dict(v) for k, v in raw.get("activity", {}).items()}
+        self.holders = {str(k): dict(v) for k, v in raw.get("holders", {}).items()}
+        closing_at = raw.get("closing_at")
+        self.closing_at = datetime.fromisoformat(closing_at) if closing_at else None
         roots = raw.get("roots")
         self.roots = set(roots) if isinstance(roots, list) else None
 
@@ -117,6 +140,9 @@ class Sensor:
             "since": self.since.isoformat() if self.since else None,
             "roots": sorted(self.roots) if self.roots is not None else None,
             "unread": dict(self.unread),
+            "activity": self.activity,
+            "holders": self.holders,
+            "closing_at": self.closing_at.isoformat() if self.closing_at else None,
         }
 
     async def observe(self, first: bool) -> tuple[list[Change], Callable[[], None]]:
@@ -124,8 +150,13 @@ class Sensor:
         local, cursors = await asyncio.to_thread(self._local, first, now)
         remote, items, unread = await self._github(first, now)
         changes = sorted(local + remote, key=lambda change: change.occurred_at)
+        activity = self._activity(local, now)
+        closing_read, self._closing_read = self._closing_read, None
 
         def adopt() -> None:
+            if closing_read is not None:  # a poll whose commit rolled back reads them again
+                self.closing_at = closing_read
+            self.activity = activity
             self.cursors = cursors
             self.items = items
             self.unread = unread
@@ -223,15 +254,19 @@ class Sensor:
             before = None if first else items.get(key)
             comments: list[dict[str, Any]] | None = None
             read = 0
+            known = items.get(key)
+            if known is not None:  # what the fetch does not read: kept from the last view
+                item = replace(item, mine_at=known.mine_at, closing=known.closing)
             conversation, lines = _may_have_comments(before, item)
             if conversation or lines:
                 try:
-                    comments, read = await self.github.comments(
+                    comments, read, mine = await self.github.comments(
                         item,
                         before.updated_at if before else "",
                         conversation=conversation,
                         lines=lines,
                     )
+                    item = replace(item, mine_at=max(item.mine_at, mine))
                 except GitHubError as exc:
                     unread[key] = unread.get(key, 0) + 1
                     if unread[key] < COMMENT_TRIES:  # held at its old view, read again next poll
@@ -259,7 +294,60 @@ class Sensor:
             for k, v in items.items()
             if v.state == "open" or v.updated_at >= gone or k in unread
         }
-        return changes, items, unread
+        return changes, await self._closing(items, set(fresh), now), unread
+
+    async def _closing(
+        self, items: dict[str, Item], fresh: set[str], now: datetime
+    ) -> dict[str, Item]:
+        """Refresh which open pull requests close each open, unassigned issue (an assignee
+        decides the holder first): the ones that moved this poll, and all of them every
+        ``CLOSING_EVERY`` (a closing PR moves no ``updated_at`` of the issue). A failed read
+        keeps the last view; it never stops the poll."""
+        assert self.github is not None
+        due = self.closing_at is None or now - self.closing_at >= CLOSING_EVERY
+        repos: dict[str, list[int]] = {}
+        for key, item in items.items():
+            if (
+                item.kind == "issue"
+                and item.state == "open"
+                and not item.assignees
+                and (due or key in fresh)
+            ):
+                repos.setdefault(item.repo, []).append(item.number)
+        self._closing_read = now if due else None
+        out = dict(items)
+        for repo, numbers in repos.items():
+            try:
+                found = await self.github.closing(repo, sorted(numbers))
+            except GitHubError as exc:
+                logger.info("Closing pull requests of %s not read (%s); next poll.", repo, exc)
+                continue
+            for number, closing in found.items():
+                key = f"{repo}#{number}"
+                out[key] = replace(out[key], closing=closing)
+        return out
+
+    def _activity(self, local: list[Change], now: datetime) -> dict[str, dict[str, str]]:
+        names = {
+            log.repo: reflog.remote(root) for root in self.repos for log in reflog.logs(root)[:1]
+        }
+        return track(self.activity, local, names, now)
+
+    def report_holders(self, now: datetime) -> list[Change]:
+        """``app.holder`` changes from the current views (:func:`holders.report`), remembering
+        what was reported. Call it right after ``adopt``; without GitHub there are none."""
+        if self.github is None or self.github.login is None:
+            return []
+        changes, self.holders = report(
+            self.items,
+            self.holders,
+            login=self.github.login,
+            acting=self.acting,
+            claims=self.claims(),
+            activity=self.activity,
+            now=now,
+        )
+        return changes
 
 
 def _key(hit: dict[str, Any]) -> str:

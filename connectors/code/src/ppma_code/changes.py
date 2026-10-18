@@ -19,6 +19,8 @@ class Change:
     type: str
     payload: dict[str, Any]
     occurred_at: datetime
+    causation_id: str | None = None
+    """The PPMA command that caused it (a claim's ``app.holder``, ADR-0039 point 3)."""
 
 
 def payload(item: Item, login: str, **extra: Any) -> dict[str, Any]:

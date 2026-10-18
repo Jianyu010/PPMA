@@ -108,6 +108,15 @@ its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   by default, delegate when pinned off); contract additive (Unreleased). Self-set work that binds
   no held commitment is not checked. The decide framing says to bind held work in `about`, so a
   cassette recorded before misses.
+- 2026-10-19 — **The code connector reports holders and claims issues (#734, ADR-0039)**:
+  after each poll `connectors/code` sends an `app.holder` per open watched issue or PR on change
+  (assignee, a PR's author or an open PR that closes it, `status/claimed`, a local branch named
+  for it or the user's comment in the last 24 h as `soft`, `agent/ok` as `offered`, closed), with
+  PPMA's claim command as `causation_id` on the holds its claims made. Its first public writes:
+  `code.claim_issue` (`holding: claim`, 0.8; a marked comment + `status/claimed` with the user's
+  token, or self-assignment with PPMA's own account; the earliest claim wins, a lost one is undone
+  and fails) and `code.release_claim` (`holding: release`). `--set-acting-token` gives
+  `acts_as: own_account`. No contract change.
 
 - 2026-10-18 — **Since the last nightly** (38 changes, in `docs/status-log.md`): Stable releases
   (ADR-0021 Amendment 4): `ppma-vX.Y.Z` every other Friday from 2026-10-23 through
