@@ -295,9 +295,11 @@ async def answer_with_reask(request: AskRequest, call: Call) -> AskAnswer:
         try:
             parsed = parse_shape(request, second.text, structured=second.structured)
         except AnswerShapeError as retry_exc:
-            raise AnswerShapeError(
+            failure = AnswerShapeError(
                 f"task={request.task}: answer broke its shape twice: {retry_exc}"
-            ) from retry_exc
+            )
+            failure.calls = 2  # Both model responses were received and rejected.
+            raise failure from retry_exc
         return to_answer(
             parsed,
             provenance=second.provenance,
