@@ -1077,3 +1077,36 @@ def test_untouched_model_refreshes_without_overlapping_backend_reads() -> None:
     }
 
 
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_cancelled_inference_status_is_not_classified_as_disconnected() -> None:
+    """#687: a caller's explicit cancellation remains AbortError."""
+    client = (ASSETS / "js" / "client.js").as_uri()
+    script = """
+      globalThis.window = {location:{search:""}};
+      globalThis.fetch = async (url, options) => {
+        if (url !== "/_local/status?space=me" || options.method !== "GET")
+          throw new Error("unexpected request");
+        const error = new Error("caller cancelled");
+        error.name = "AbortError";
+        throw error;
+      };
+      const {inference, setSetupToken} = await import(__CLIENT__);
+      setSetupToken("owner");
+      let observed;
+      try { await inference.tally(new AbortController().signal); }
+      catch (error) { observed = {name:error.name, message:error.message}; }
+      console.log(JSON.stringify(observed));
+    """.replace("__CLIENT__", json.dumps(client))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"name": "AbortError", "message": "caller cancelled"}
+
+
