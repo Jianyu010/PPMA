@@ -126,6 +126,9 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
           dismissPosts++;
           return await new Promise(resolve => { dismissResolve = resolve; });
         }
+        if (url === "/_local/feed/ask-4/dismiss") {
+          return Response.json({id:"ask-4",status:"dismissed"}, {status:202});
+        }
         throw Error("Unexpected " + url);
       };
       const {setSetupToken} = await import(__CLIENT__);
@@ -171,6 +174,10 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
       await flush(); await flush();
       assert.ok(root.textContent.includes("Reply submitted"));
       assert.equal(find("textarea"), undefined);
+      // A fresh server snapshot that still lists it as pending shows the bounded warning.
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify([question]) + "\\n\\n"));
+      await flush(); await flush();
       // Missing durable outcome cannot leave the question locked forever.
       assert.equal(timers.size, 1);
       [...timers.values()][0]();
@@ -236,6 +243,25 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
       assert.equal(find("textarea"), undefined, "dismissed cannot re-open on a stale frame");
       assert.ok(!root.flatten().some(n => n.tag === "button" &&
         n.textContent === "Dismiss"), "dismissed stays non-actionable");
+
+      // If a pending submission is absent on the wire, temporarily retain it only until timeout.
+      const ask4 = {...question, id:"ask-4"};
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify([ask4]) + "\\n\\n"));
+      await flush(); await flush();
+      const dismiss4 = root.flatten().find(n => n.tag === "button" &&
+        n.textContent === "Dismiss");
+      assert.ok(dismiss4);
+      dismiss4.events.click();
+      await flush(); await flush();
+      streamController.enqueue(new TextEncoder().encode("data: []\\n\\n"));
+      await flush(); await flush();
+      assert.ok(root.textContent.includes("Dismissal submitted"));
+      assert.equal(timers.size, 1);
+      [...timers.values()][0]();
+      assert.ok(!root.textContent.includes("Dismissal submitted"),
+        "timed-out reinjected ghost card disappears");
+      assert.equal(find("textarea"), undefined);
       app.dispose();
       streamController.close();
       console.log("ok");
