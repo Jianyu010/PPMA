@@ -40,6 +40,8 @@ def item_from_json(raw: dict[str, Any]) -> Item:
             **raw,
             "failing": tuple(raw.get("failing", ())),
             "reviews": tuple(tuple(r) for r in raw.get("reviews", ())),
+            "assignees": None if raw.get("assignees") is None else tuple(raw["assignees"]),
+            "review_text": (),
         }
     )
 
@@ -105,7 +107,7 @@ class Sensor:
     def dump(self) -> dict[str, Any]:
         return {
             "cursors": self.cursors,
-            "items": {k: asdict(v) for k, v in self.items.items()},
+            "items": {k: {**asdict(v), "review_text": []} for k, v in self.items.items()},
             "since": self.since.isoformat() if self.since else None,
             "roots": sorted(self.roots) if self.roots is not None else None,
         }
@@ -191,14 +193,40 @@ class Sensor:
             raise
         new_since = None if first else _iso(since)
         for key, item in fresh.items():
+            before = None if first else items.get(key)
+            comments: list[dict[str, Any]] = []
+            read = 0
+            conversation, lines = _may_have_comments(before, item)
+            if conversation or lines:
+                try:
+                    comments, read = await self.github.comments(
+                        item,
+                        before.updated_at if before else "",
+                        conversation=conversation,
+                        lines=lines,
+                    )
+                except GitHubError as exc:  # nothing adopted: the next poll reads them again
+                    logger.warning("GitHub poll failed (%s); trying again next time.", exc)
+                    raise
             changes += compare(
-                None if first else items.get(key), item, login, now, new_since=new_since
+                before, item, login, now, new_since=new_since, comments=comments, read=read
             )
             items[key] = item
         # a closed item is kept a while (to see a reopen as one) and then forgotten
         gone = _iso(now - CLOSED_HISTORY)
         items = {k: v for k, v in items.items() if v.state == "open" or v.updated_at >= gone}
         return changes, items
+
+
+def _may_have_comments(before: Item | None, after: Item) -> tuple[bool, bool]:
+    """Which comments to read: the conversation's when its count grew, a pull request's line
+    comments when it moved (a line comment moves ``updated_at`` but not the count). None for an
+    item seen for the first time (history)."""
+    if before is None:
+        return False, False
+    return after.comments > before.comments, (
+        after.kind == "pr" and after.updated_at != before.updated_at
+    )
 
 
 def _iso(moment: datetime) -> str:

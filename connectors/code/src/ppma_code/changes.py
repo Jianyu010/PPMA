@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from ppma_code.github import Item
+from ppma_code.github import Item, text
 from ppma_code.manifest import APP
 
 
@@ -33,18 +33,30 @@ def payload(item: Item, login: str, **extra: Any) -> dict[str, Any]:
         "author": item.author,
         "mine": item.author == login,
     }
+    if item.assignees is not None:
+        body["assignees"] = list(item.assignees)
+        body["assigned_to_me"] = login in item.assignees
     if item.kind == "pr":
         body.update({"draft": item.draft, "head": item.head, "checks": item.checks})
     return {**body, **extra}
 
 
 def compare(
-    before: Item | None, after: Item, login: str, now: datetime, *, new_since: str | None = None
+    before: Item | None,
+    after: Item,
+    login: str,
+    now: datetime,
+    *,
+    new_since: str | None = None,
+    comments: list[dict[str, Any]] | None = None,
+    read: int = 0,
 ) -> list[Change]:
     """What changed from ``before`` (``None``: never seen) to ``after``.
 
     An item seen for the first time is ``*_opened`` only when it is open and was created at or
-    after ``new_since`` (ISO time; ``None`` for history); otherwise ``*_updated``.
+    after ``new_since`` (ISO time; ``None`` for history); otherwise ``*_updated``. ``comments``
+    are the newest of the ``read`` comments written since ``before`` (``GitHub.comments``);
+    ``new_comments`` is the larger of ``read`` and the growth of the comment count.
     """
     kind = after.kind
     out: list[Change] = []
@@ -69,20 +81,37 @@ def compare(
         add(f"{kind}_updated")
     if after.requested and not before.requested:
         add("review_requested")
+    if before.assignees is not None and after.assignees is not None:
+        added = sorted(set(after.assignees) - set(before.assignees))
+        removed = sorted(set(before.assignees) - set(after.assignees))
+        if added or removed:
+            add("assignees_changed", added=added, removed=removed)
     # A closed PR was read from its search hit, without reviews: on a reopen, its reviews are
     # first seen, not new.
     if before.state == "open":
         seen = {review_id: state for review_id, _, state in before.reviews}
+        bodies = dict(after.review_text)
         for review_id, reviewer, state in after.reviews:  # new, or changed (e.g. DISMISSED)
             if seen.get(review_id) != state and reviewer != login:
-                add("review_submitted", reviewer=reviewer, review=state)
+                body, truncated = text(bodies.get(review_id))
+                add(
+                    "review_submitted",
+                    reviewer=reviewer,
+                    review=state,
+                    review_id=review_id,
+                    body=body,
+                    truncated=truncated,
+                )
     if after.checks != before.checks or (after.head != before.head and after.checks):
         if after.checks == "failing":
             add("checks_failed", failing=list(after.failing))
         elif after.checks == "passing":
             add("checks_passed")
-    if after.comments > before.comments:
-        add("commented", new_comments=after.comments - before.comments)
+    count = max(read, after.comments - before.comments)
+    if comments:
+        add("commented", new_comments=count, comments=comments)
+    elif count > 0:
+        add("commented", new_comments=count)
     return out
 
 

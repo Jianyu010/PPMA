@@ -67,8 +67,11 @@ Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma
   `.git/worktrees/*/logs/HEAD`): commits, branch switches, merges, rebases, pulls. The sha, the
   branch and the reflog's subject line; no diffs, no file names, no authors.
 - **Sees, on GitHub:** issues and pull requests that involve the user (`involves:@me`), updated since
-  the last poll: opened, updated, merged, closed, reopened, review requested, review submitted,
-  checks passed or failed on the head, new comments (a count, not the text). The user's own open
+  the last poll: opened, updated, merged, closed, reopened, assignees (on every event, and
+  `assignees_changed` when they change), review requested, review submitted (with its text),
+  checks passed or failed on the head, and new comments with their text: conversation comments and
+  a pull request's line comments (`path`, `line`, review), at most 20 per item and poll, each cut
+  to 2000 characters (#717). The user's own open
   pull requests also get their checks refreshed each poll, since CI results do not move
   `updated_at`.
 - **Acts as drafts only** — the three tools:
@@ -91,7 +94,7 @@ Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma
 |---|---|
 | `manifest.py` | events, the three tools, thresholds (0.5 draft, 0.7 discard), `personal` labels |
 | `reflog.py` | find a repo's worktree logs, read new lines once (inode + offset), classify them |
-| `github.py` | the REST calls (search, PR, reviews, checks, pending review) |
+| `github.py` | the REST calls (search, PR, reviews, checks, comments, pending review) |
 | `changes.py` | two views of an item → events (pure) |
 | `sensor.py` | `observe(first)` → changes + `adopt`, the connector's own sensing contract |
 | `tools.py` | the draft tools and the own-review rule |

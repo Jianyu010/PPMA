@@ -1,9 +1,10 @@
 """GitHub's REST API, just what the connector needs; the token never leaves this process.
 
 Reads: the user's login, issues and pull requests that involve them updated since a time
-(``/search/issues``), a pull request's details, reviews and checks. Writes: only the user's
-*pending* review (create, add a comment, delete), which GitHub shows to no one else until the
-user submits it. Every call is bounded and never follows redirects.
+(``/search/issues``), their assignees, a pull request's details, reviews and checks, and the
+comments written on an item since a time (issue comments and a pull request's line comments).
+Writes: only the user's *pending* review (create, add a comment, delete), which GitHub shows to
+no one else until the user submits it. Every call is bounded and never follows redirects.
 """
 
 from dataclasses import dataclass
@@ -17,6 +18,12 @@ MAX_PAGES = 5
 """Search pages per poll (100 items each)."""
 MAX_REVIEW_PAGES = 10
 """Review pages read per pull request (100 each); GitHub lists reviews oldest first."""
+MAX_TEXT = 2000
+"""Characters of a comment's or review's text kept; the rest is cut and marked ``truncated``."""
+MAX_COMMENTS = 20
+"""New comments reported per item and poll (the newest)."""
+MAX_COMMENT_PAGES = 2
+"""Pages read per comment list and poll (100 each); the ``since`` window rarely fills one."""
 
 
 class GitHubError(Exception):
@@ -45,6 +52,10 @@ class Item:
     """``(review id, reviewer, state)`` of submitted reviews."""
     requested: bool = False
     """The user is a requested reviewer."""
+    assignees: tuple[str, ...] | None = None
+    """Logins assigned, sorted; ``None`` in state saved before #717 (unknown, not none)."""
+    review_text: tuple[tuple[int, str], ...] = ()
+    """``(review id, body)`` of the submitted reviews read this poll; never saved."""
 
     @property
     def key(self) -> str:
@@ -134,6 +145,7 @@ class GitHub:
             "updated_at": str(hit["updated_at"]),
             "created_at": str(hit.get("created_at", "")),
             "comments": int(hit.get("comments", 0)),
+            "assignees": tuple(sorted(str(a["login"]) for a in hit.get("assignees") or ())),
         }
         if "pull_request" not in hit:
             return Item(kind="issue", state=str(hit["state"]), **base)
@@ -144,6 +156,7 @@ class GitHub:
         reviews = await self._reviews(repo, base["number"])
         head = str(pr["head"]["sha"])
         checks, failing = await self.checks(repo, head)
+        submitted = [r for r in reviews if r.get("state") != "PENDING"]
         return Item(
             kind="pr",
             state="merged" if pr.get("merged") else str(pr["state"]),
@@ -152,13 +165,36 @@ class GitHub:
             checks=checks,
             failing=failing,
             reviews=tuple(
-                (int(r["id"]), str(r["user"]["login"]), str(r["state"]))
-                for r in reviews
-                if r.get("state") != "PENDING"
+                (int(r["id"]), str(r["user"]["login"]), str(r["state"])) for r in submitted
             ),
+            review_text=tuple((int(r["id"]), str(r.get("body") or "")) for r in submitted),
             requested=any(u.get("login") == login for u in pr.get("requested_reviewers", [])),
             **base,
         )
+
+    async def comments(
+        self, item: Item, after: str, *, conversation: bool, lines: bool
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Comments written on ``item`` after ``after`` (ISO time), oldest first: its
+        conversation comments, and with ``lines`` a pull request's line comments
+        (``kind: review_comment``). The newest ``MAX_COMMENTS``, each text cut to ``MAX_TEXT``,
+        and how many were read in all."""
+        paths = []
+        if conversation:
+            paths.append((f"/repos/{item.repo}/issues/{item.number}/comments", "comment"))
+        if lines and item.kind == "pr":
+            paths.append((f"/repos/{item.repo}/pulls/{item.number}/comments", "review_comment"))
+        found: list[dict[str, Any]] = []
+        for path, kind in paths:
+            for page in range(1, MAX_COMMENT_PAGES + 1):
+                batch = await self._call(
+                    "GET", path, params={"since": after, "per_page": 100, "page": page}
+                )
+                found += [_comment(raw, kind) for raw in batch if str(raw["created_at"]) > after]
+                if len(batch) < 100:
+                    break
+        found.sort(key=lambda c: (c["created_at"], c["id"]))
+        return found[-MAX_COMMENTS:], len(found)
 
     async def checks(self, repo: str, sha: str) -> tuple[str | None, tuple[str, ...]]:
         """``passing``, ``failing``, ``pending`` or ``None`` (no checks), and the failing names."""
@@ -252,3 +288,28 @@ class GitHub:
 
     async def delete_review(self, repo: str, number: int, review_id: int) -> None:
         await self._call("DELETE", f"/repos/{repo}/pulls/{number}/reviews/{review_id}")
+
+
+def text(raw: str | None) -> tuple[str, bool]:
+    """A comment's or review's text, cut to ``MAX_TEXT``, and whether it was cut."""
+    body = raw or ""
+    return body[:MAX_TEXT], len(body) > MAX_TEXT
+
+
+def _comment(raw: dict[str, Any], kind: str) -> dict[str, Any]:
+    body, truncated = text(raw.get("body"))
+    out: dict[str, Any] = {
+        "id": int(raw["id"]),
+        "kind": kind,
+        "author": str((raw.get("user") or {}).get("login", "")),
+        "created_at": str(raw["created_at"]),
+        "url": str(raw.get("html_url", "")),
+        "body": body,
+        "truncated": truncated,
+    }
+    if kind == "review_comment":
+        out["path"] = str(raw.get("path", ""))
+        out["line"] = raw.get("line") or raw.get("original_line")
+        if raw.get("pull_request_review_id") is not None:
+            out["review"] = int(raw["pull_request_review_id"])
+    return out
