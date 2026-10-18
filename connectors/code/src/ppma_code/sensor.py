@@ -173,6 +173,7 @@ class Sensor:
         login = await self.github.me()
         since = now - HISTORY if first or self.since is None else self.since - MARGIN
         changes: list[Change] = []
+        gave_up: list[Change] = []
         try:
             hits = await self.github.involved(since)
             if first:
@@ -193,6 +194,9 @@ class Sensor:
                         if unread[key] >= COMMENT_TRIES:
                             logger.warning("Gave up on %s (%s).", key, exc)
                             del unread[key]
+                            held = items.get(key)
+                            if held is not None:  # say comments may have arrived, from its view
+                                gave_up += compare(held, held, login, now, unread=True)
             fresh = {}
             for hit in hits:
                 key = _key(hit)
@@ -214,6 +218,7 @@ class Sensor:
             logger.warning("GitHub poll failed (%s); trying again next time.", exc)
             raise
         new_since = None if first else _iso(since)
+        changes += gave_up
         for key, item in fresh.items():
             before = None if first else items.get(key)
             comments: list[dict[str, Any]] | None = None
@@ -233,7 +238,8 @@ class Sensor:
                         logger.info("Comments of %s not read (%s); next poll.", key, exc)
                         continue
                     logger.warning("Comments of %s not read (%s); reporting a count.", key, exc)
-            gave_up = unread.pop(key, 0) >= COMMENT_TRIES
+            # a hold ends only with a read; a checks refresh of a held item keeps it
+            ended = unread.pop(key, 0) >= COMMENT_TRIES if conversation or lines else False
             changes += compare(
                 before,
                 item,
@@ -242,7 +248,7 @@ class Sensor:
                 new_since=new_since,
                 comments=comments,
                 read=read,
-                unread=gave_up,
+                unread=ended,
             )
             items[key] = item
         # a closed item is kept a while (to see a reopen as one) and then forgotten
