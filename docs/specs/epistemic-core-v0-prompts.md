@@ -186,6 +186,37 @@ PPMA action even when extraction returns no records. This is an input-conditiona
 saving of one inference call per zero-record history chunk, not a claimed
 across-the-board reduction in model usage.
 
+### v0 single-event inference fan-out baseline (#677)
+
+The offline FakeAgent regression in `tests/core/ingestor/test_inference_fanout.py`
+pins the **number and order of model asks**, not the real-world frequency or
+dollar price of any route:
+
+| Event route | Model tasks | Calls |
+| --- | --- | ---: |
+| App event classified as noise | `ingest.gate` | 1 |
+| Ordinary app event, one extract pass | gate → extract → jurisdiction | 3 |
+| App event requiring another category pass | gate → extract → extract → jurisdiction | 4 |
+| Non-`ui.ask` command outcome with no further records | extract | 1 |
+| `ui.ask` answer | extract → jurisdiction | 2 |
+| User request (gate bypass) | extract → jurisdiction | 2 |
+| Ordinary event with no extract records | gate → extract → jurisdiction | 3 |
+
+The final row **must not** use the history batch shortcut: single-event
+jurisdiction can identify an unplaced earlier PPMA action or deviations even
+when extraction produced no records. Gate and jurisdiction see both surfaces;
+ordinary event extraction deliberately sees only the event and its attachment
+labels. Merging these tasks without protecting that privacy boundary is not
+a safe cost optimization.
+
+`Cost.calls` and each decision's `cost` basis count successful answered asks;
+`core ask completed task=… calls=… input_tokens=… output_tokens=…` is the existing
+no-prompt log for real agent usage. Offline FakeAgent returns zero usage tokens,
+so these tests **do not establish live token savings, spend, or total fan-out
+frequency**. Retries and model shape-reasks can increase live costs; measure
+their actual task counts on a representative, consented trace before
+changing the chain. No model inference is needed to run the regression.
+
 ## 5. Commander (`command.decide`)
 
 Context: `NOW`, `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_WORK`, `TOOLS`, `GUIDE`.
