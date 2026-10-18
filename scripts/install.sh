@@ -98,6 +98,14 @@ fi
 
 # ------------------------------------------------------------------ channel -> ref
 
+# The hand-over's state (#659) is this run's only: kept in shell variables and taken out of the
+# environment, so the app this run opens (and its tray's next update) never inherits it.
+HANDED_OVER="${PPMA_HANDED_OVER:-}"
+HANDOVER_SRC="${PPMA_HANDOVER_SRC:-}"
+HANDOVER_CHANNEL="${PPMA_HANDOVER_CHANNEL:-}"
+HANDOVER_REF="${PPMA_HANDOVER_REF:-}"
+unset PPMA_HANDED_OVER PPMA_HANDOVER_SRC PPMA_HANDOVER_CHANNEL PPMA_HANDOVER_REF
+
 # The ppma-v* tag names on GitHub, one per line, with the access the clone below uses (gh, then
 # git over https, then git over ssh, while the repo is private). Fails when none can read it.
 remote_tags() {
@@ -119,10 +127,10 @@ newest_stable() {
     sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1 | sed 's/^/ppma-v/'
 }
 
-if [ -n "${PPMA_HANDOVER_SRC:-}" ]; then
+if [ -n "$HANDOVER_SRC" ]; then
   # Handed over by the installer that fetched this source (#659): its channel and ref stand.
-  CHANNEL="${PPMA_HANDOVER_CHANNEL:-}"
-  REF="${PPMA_HANDOVER_REF:-}"
+  CHANNEL="$HANDOVER_CHANNEL"
+  REF="$HANDOVER_REF"
 elif [ -n "${PPMA_SOURCE:-}" ]; then
   CHANNEL=source
   REF=""
@@ -171,8 +179,8 @@ command -v uv >/dev/null 2>&1 || die "uv could not be installed"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT INT TERM
 
-if [ -n "${PPMA_HANDOVER_SRC:-}" ]; then
-  SRC="$PPMA_HANDOVER_SRC"
+if [ -n "$HANDOVER_SRC" ]; then
+  SRC="$HANDOVER_SRC"
 elif [ -n "${PPMA_SOURCE:-}" ]; then
   SRC="$(cd "$PPMA_SOURCE" && pwd)"
   say "Using PPMA from $SRC"
@@ -197,7 +205,7 @@ fi
 # happens at most once. An installer that does not know the hand-over (an older pinned ref) would
 # fetch again, so this one carries on instead.
 NEXT="$SRC/scripts/install.sh"
-if [ -z "${PPMA_HANDED_OVER:-}" ] && [ -f "$NEXT" ] && grep -q 'PPMA_HANDOVER_SRC' "$NEXT" &&
+if [ -z "$HANDED_OVER" ] && [ -f "$NEXT" ] && grep -q 'PPMA_HANDOVER_SRC' "$NEXT" &&
   ! { [ -f "$0" ] && cmp -s "$0" "$NEXT"; }; then
   say "Handing over to the installer of the version being installed"
   status=0

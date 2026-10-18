@@ -50,7 +50,9 @@ function versionLabel(info) {
 /** The installer's environment for an update within the channel, on top of `env`. */
 function updateEnv(info, env) {
   const next = { ...env };
-  for (const name of ["PPMA_CHANNEL", "PPMA_REF", "PPMA_SOURCE", "PPMA_NO_OPEN"]) delete next[name];
+  // The installer's hand-over state (#659) belongs to one run; an app opened by it must not pass it on.
+  const internal = ["PPMA_HANDED_OVER", "PPMA_HANDOVER_SRC", "PPMA_HANDOVER_CHANNEL", "PPMA_HANDOVER_REF"];
+  for (const name of ["PPMA_CHANNEL", "PPMA_REF", "PPMA_SOURCE", "PPMA_NO_OPEN", ...internal]) delete next[name];
   if (info.channel === "ref" && info.ref) next.PPMA_REF = info.ref;
   else if (info.channel === "source" && info.source) next.PPMA_SOURCE = info.source;
   else next.PPMA_CHANNEL = info.channel === "stable" ? "stable" : "main";

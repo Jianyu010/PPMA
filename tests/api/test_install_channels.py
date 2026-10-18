@@ -171,6 +171,10 @@ def test_the_desktop_updates_within_its_channel() -> None:
     assert env('{ channel: "main", ref: "main" }') == {"PATH": "/p", "PPMA_CHANNEL": "main"}
     assert env('{ channel: "ref", ref: "feat/x" }') == {"PATH": "/p", "PPMA_REF": "feat/x"}
     assert env('{ channel: "source", source: "/src" }') == {"PATH": "/p", "PPMA_SOURCE": "/src"}
+    # The installer's hand-over state never reaches the next update (#659).
+    handed = '{ PPMA_HANDED_OVER: "1", PPMA_HANDOVER_SRC: "/tmp/gone", PPMA_HANDOVER_REF: "main" }'
+    main = 'u.installInfo({ install: { channel: "main" } })'
+    assert _update(f"u.updateEnv({main}, {handed})") == {"PPMA_CHANNEL": "main"}
     # An install made before channels fetched main, so it keeps updating from main.
     assert _update("u.updateEnv(u.installInfo({}), {})") == {"PPMA_CHANNEL": "main"}
     assert _update('u.installInfo({ install: { channel: "beta" } }).channel') == "main"
@@ -226,6 +230,14 @@ NEXT_INSTALLER = """#!/bin/sh
 echo "next: $PPMA_HANDED_OVER|$PPMA_HANDOVER_CHANNEL|$PPMA_HANDOVER_REF|$PPMA_HANDOVER_SRC|$*"
 exit 7
 """
+
+# Writes what is left of the hand-over state in a child's environment, where an opened app would
+# see it, to $HOME/leak.txt.
+LEAK_CHECK = (
+    'echo "${PPMA_HANDED_OVER:-}${PPMA_HANDOVER_SRC:-}${PPMA_HANDOVER_CHANNEL:-}'
+    '${PPMA_HANDOVER_REF:-}|" >"$HOME/leak.txt"\n'
+    "exit 1\n"
+)
 
 
 def _tree(path: Path, installer: str) -> Path:
@@ -328,3 +340,35 @@ def test_a_handed_over_installer_uses_what_it_was_handed(tmp_path: Path) -> None
     assert f"{source} has no desktop/ shell" in printed.stderr
     ref = _resolve(tmp_path, git="echo git called >&2; exit 1\n", env=handed)
     assert (ref.returncode, ref.stdout) == (0, "stable ppma-v0.10.0\n")
+
+
+def test_the_hand_over_state_does_not_reach_the_opened_app(tmp_path: Path) -> None:
+    """The installer's children (and the app it opens, so its next tray update) never see it."""
+    source = _tree(tmp_path / "src", "")
+    (source / "desktop").mkdir()
+    (source / "desktop" / "main.js").write_text("", encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    _stub(bin_dir, "git", LEAK_CHECK)  # `git rev-parse`, a child
+    for name in ("osascript", "pgrep", "pkill"):  # quitting the app is never real here
+        _stub(bin_dir, name, "exit 1\n")
+    for name in ("uv", "curl", "unzip"):  # stops the run at the first build
+        _stub(bin_dir, name, "exit 1\n")
+    result = subprocess.run(
+        ["sh", str(INSTALL)],
+        env={
+            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "HOME": str(tmp_path),
+            "PPMA_HANDED_OVER": "1",
+            "PPMA_HANDOVER_SRC": str(source),
+            "PPMA_HANDOVER_CHANNEL": "main",
+            "PPMA_HANDOVER_REF": "main",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    leak = tmp_path / "leak.txt"
+    assert leak.exists(), result.stderr  # the child ran
+    assert leak.read_text(encoding="utf-8") == "|\n"
