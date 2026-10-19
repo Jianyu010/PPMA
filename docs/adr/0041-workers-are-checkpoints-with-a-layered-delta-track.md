@@ -127,10 +127,10 @@ it pays for every tool step again (#784).
 `report_for_worker`, `handoff_note` and `handoff_applied`, under ADR-0028 decision 2; the
 `mission.run` framing asks for all three). The Core's review appends the report with the
 verdict right after it, so a rejection, a modification or a calibration reaches the next mission
-as a fact, never as the mission's own claim (#786's "never its own proposals as committed"). Every message inherits the sources and
-labels of what produced it (copied-content provenance, #448). The Core stores the handoff note
-in the Worker's `handoff_note` field, replacing the previous one; it enters the transcript only
-at a compaction (point 6).
+as a fact, never as the mission's own claim (#786's "never its own proposals as committed").
+Every message inherits the sources and labels of what produced it (copied-content provenance,
+#448). The Core stores the handoff note in the Worker's `handoff_note` field, replacing the
+previous one; it enters the transcript only at a compaction (point 6).
 
 ### 3. The layered delta track
 
