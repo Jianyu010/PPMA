@@ -54,6 +54,7 @@ def _raw(text: str, *, structured: Any | None = None) -> RawAnswer:
         '```json\n{"score": NaN}\n```',
         'answer: {"score": Infinity}',
         '{"other": [0, {"score": NaN}]}',
+        '{"score": NaN, "valid_inner": [0]}',
     ],
 )
 def test_extract_json_rejects_non_finite_even_when_fenced_or_nested(raw: str) -> None:
