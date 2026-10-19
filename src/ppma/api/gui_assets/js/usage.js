@@ -213,7 +213,7 @@ export function beginUsageSession(cumulative = lastKnownTokens, calls = lastKnow
 }
 
 /**
- * #779: Draw the fixed session/total display and the dismissible warning beside the greeting.
+ * #779, #870: Draw session/total counts and the dismissible warning in one fixed dock.
  * ``display`` and ``warning`` are the two host nodes; either may be null in a unit test.
  */
 export function renderUsage({ display = null, warning = null } = {}) {
