@@ -112,6 +112,18 @@ def test_invalid_read_is_detected_per_ask_not_hidden_by_healthy_asks() -> None:
     assert row["cache_miss_tokens"] is None
 
 
+def test_changed_core_log_prefix_is_flagged_instead_of_silently_dropped() -> None:
+    changed = (
+        "core ask completed task=ingest.gate calls=1 wall_s=1.0 "
+        "input_tokens=100 output_tokens=1 cache_read_tokens=75"
+    )
+    result = report(changed, status={"inference": {"live": {"asks": 1}}})
+    assert result["tasks"] == {}
+    assert result["totals"]["asks"] == 0
+    assert result["totals"]["unparsed_core_completed_lines"] == 1
+    assert result["totals"]["status_consistent"] is False
+
+
 def test_compare_requires_both_nights_to_report_cache_reads() -> None:
     before = report(OLD)
     after = report(NEW)
