@@ -227,9 +227,7 @@ class Events:
         previous = await self._commit.state.get(space, ingest_progress.progress_key(message.id))
         progress = ingest_progress.parse(previous.value) if previous is not None else None
         marker = await self._commit.state.get(space, f"{REFUSALS_PREFIX}{message.id}")
-        if reread and (
-            marker is None or marker.value.get("status") != "queued"
-        ):
+        if reread and (marker is None or marker.value.get("status") != "queued"):
             return await self._noop(
                 space, f"no queued re-read for {message.id}", trigger=f"reread:{message.id}"
             )
@@ -776,9 +774,7 @@ class Events:
         refusal_key = f"{REFUSALS_PREFIX}{message.id}"
         refused = await self._commit.state.get(space, refusal_key) if allow_reread else None
         original_failure = (
-            str(refused.value.get("original_failure_id"))
-            if refused is not None
-            else None
+            str(refused.value.get("original_failure_id")) if refused is not None else None
         )
         if refused is not None and refused.value.get("status") == "queued":
             # The reread attempt is a separate decision, linked to the original refusal.
@@ -846,9 +842,7 @@ class Events:
         # returned: a re-apply drops the run's own fields, and the record must not follow it.
         progress = self._progress(message, proposal, chosen, prior=prior, early=early)
         settled = (
-            (
-                Delta(refusal_key, {**refused.value, "status": "done", "decision_id": chosen}),
-            )
+            (Delta(refusal_key, {**refused.value, "status": "done", "decision_id": chosen}),)
             if refused is not None and refused.value.get("status") == "queued"
             else ()
         )
