@@ -467,6 +467,12 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
         }
       }
     }
+    // Close Why panels for items no longer rendered, including those removed by SSE.
+    // Keep panels for temporarily retained in-flight submissions (F19).
+    const visibleIds = new Set(displayed.map((item) => item.id));
+    for (const id of openWhy) {
+      if (!visibleIds.has(id)) openWhy.delete(id);
+    }
     items = displayed;
     draw();
   };

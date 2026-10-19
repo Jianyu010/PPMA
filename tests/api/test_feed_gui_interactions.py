@@ -460,6 +460,22 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
       assert.equal(whyCalls.get("cache-0"), 2,
         "F18: an evicted explanation is fetched again, not cached without bound");
 
+      // F19: an opened Why? panel is forgotten when its card leaves the Feed.
+      // Returning cards must not auto-open explanations from a stale ID set.
+      assert.ok(oldestCard.flatten().some(n => n.className === "why"));
+      upstream = [];
+      streamController.enqueue(new TextEncoder().encode("data: []\\n\\n"));
+      await flush(); await flush();
+      upstream = [{...question, id:"cache-0"}];
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify(upstream) + "\\n\\n"));
+      await flush(); await flush();
+      const returned = root.flatten().find(n => n.tag === "article" &&
+        n.dataset.item === "cache-0");
+      assert.ok(returned);
+      assert.ok(!returned.flatten().some(n => n.className === "why"),
+        "F19: a disappeared-and-returned card has its Why panel closed");
+
       app.dispose();
       streamController.close();
       console.log("ok");
