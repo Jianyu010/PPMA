@@ -11,6 +11,7 @@ import pytest
 
 from ppma.api.gui import ASSETS
 
+
 def test_address_link_explains_discovery_precondition() -> None:
     """A sample local URL alone cannot be linked without Bridge-mode registration."""
     source = (ASSETS / "js" / "apps.js").read_text(encoding="utf-8")
