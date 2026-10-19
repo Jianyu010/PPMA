@@ -18,7 +18,7 @@ import os
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -193,7 +193,7 @@ async def test_a_meal_over_target_becomes_an_entry_and_a_decision(tmp_path: Path
                 "meal": "lunch",
                 "kcal": 1450,
                 "daily_target_kcal": 1900,
-                "logged_at": "2026-10-16T12:30:00+00:00",
+                "logged_at": (_utcnow() - timedelta(minutes=30)).isoformat(),
                 "items": ["cheeseburger", "fries", "cola"],
             },
         )
@@ -218,7 +218,10 @@ async def test_a_meal_over_target_becomes_an_entry_and_a_decision(tmp_path: Path
         view = await _request(app, "GET", f"/v0/spaces/{SPACE}/memory/views/about_me")
         about_me = MemoryView.model_validate_json(view.body)
         print("\n[live] about_me:", [s.text for s in about_me.statements])
-        assert about_me.statements, "the meal should have produced at least one entry"
+        assert any(
+            any(token in s.text.lower() for token in ("lunch", "cheeseburger", "fries", "1450"))
+            for s in about_me.statements
+        ), "about_me should hold the lunch"
 
         tasks = [request.task for request in agent.requests]
         assert tasks[:3] == ["ingest.gate", "ingest.extract", "ingest.jurisdiction"]
@@ -231,17 +234,53 @@ async def test_a_meal_over_target_becomes_an_entry_and_a_decision(tmp_path: Path
             kinds = {item["kind"] for item in record.value["basis"]}
             assert "cost" in kinds or record.value["kind"] == "noop", record.value
         last = decisions[-1]
+        last_id = last.key.removeprefix("decisions/")
+        # The decision record does not store its commands; the `commands/<id>` records carry
+        # `decision_id`, so these are the commands the last decision itself issued (#596).
+        issued = {
+            record.value["command_id"]: record.value
+            for record in await state.list(SPACE, prefix="commands/")
+            if record.value["decision_id"] == last_id
+        }
+        if issued:
+            # A fresh stream replays the ledger from the start, so it delivers the command the
+            # first stream stopped short of; read until the last decision's own command arrives.
+            _, _, command_events = await helpers.read_sse(
+                app,
+                "GET",
+                f"/v0/spaces/{SPACE}/stream?app=diet",
+                headers=AUTH,
+                predicate=lambda sse: (
+                    sse.event == "command"
+                    and Message.model_validate_json(sse.data).decision_id == last_id
+                ),
+                timeout=240.0,
+            )
+            streamed = [
+                Message.model_validate_json(sse.data)
+                for sse in command_events
+                if sse.event == "command"
+            ]
+            print("[live] commands on stream:", len(streamed))
+            assert streamed, "the last decision issued a command but none reached the stream"
+            assert any(m.target == "diet" for m in streamed), streamed
+            for message in streamed:
+                record = issued.get(message.id)
+                assert record is not None, (message.id, sorted(issued))
+                assert record["type"] == message.type, (record, message.type)
+                assert record["target"] == message.target, (record, message.target)
+        else:
+            # No command is legitimate only when the last decision chose silence.
+            assert last.value["kind"] == "noop", last.value
+            print("[live] commands on stream: 0 (last decision was noop)")
+
         explained = await _request(
             app,
             "GET",
-            f"/v0/spaces/{SPACE}/decisions/{last.key.removeprefix('decisions/')}/explain",
+            f"/v0/spaces/{SPACE}/decisions/{last_id}/explain",
         )
         explanation = Explanation.model_validate_json(explained.body)
         print("[live] explain:", explanation.summary)
-        commands = [
-            m for m in events if Message.model_validate_json(m.data).kind.value == "command"
-        ]
-        print("[live] commands on stream:", len(commands))
     print(agent.report("meal_over_target", time.monotonic() - started))
 
 
