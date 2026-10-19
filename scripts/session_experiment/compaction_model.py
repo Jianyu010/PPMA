@@ -40,7 +40,9 @@ THRESHOLDS: tuple[float | None, ...] = (1.5, 2.0, 3.0, 4.0, 6.0, 8.0, 16.0, None
 FRESH_QUESTION = 100  # a fresh call sends only the question, not the whole delta block
 
 
-def expected(B: int, d: int, p: float, T: float | None, n: int, call: bool = True) -> dict[str, Any]:
+def expected(
+    B: int, d: int, p: float, T: float | None, n: int, call: bool = True
+) -> dict[str, Any]:
     """Expected cost over n inputs; the cache expiry is independent per input."""
     size = B + NOTE
     q = 1 - (1 - HIT) * p
