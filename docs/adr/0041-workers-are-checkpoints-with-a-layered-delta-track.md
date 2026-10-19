@@ -46,7 +46,8 @@ limit is not measured.
 
 **Layered deltas** (PR #871, `scripts/session_experiment/delta_layers.py`: a ~7.6k-token
 surface, 14 committed deltas, 3 Workers, 108 calls; each input asks for 6 facts, some
-overwritten by several deltas, while the Worker's note holds the old values). Cost per input, miss + 0.1 × hit:
+overwritten by several deltas, while the Worker's note holds the old values).
+Cost per input, miss + 0.1 × hit:
 
 | Layout | Miss | Hit | Cost | Correct | Old value used |
 |---|---:|---:|---:|---:|---:|
