@@ -414,6 +414,48 @@ def test_windows_cli_failure_detail_is_scoped_to_unisolated_cli_policy(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("kind", ["claude-code", "codex", "opencode"])
+async def test_windows_cli_health_poll_reports_isolation_not_login(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: Kind
+) -> None:
+    """F11: live polling explains Windows fail-closed without a Test click."""
+    from types import SimpleNamespace
+
+    from ppma.bootstrap import engine_runtime
+
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(manager, "_build", lambda value, secret: ReplyAgent(value["kind"]))
+    monkeypatch.setattr(engine_runtime, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(engine_runtime, "HEALTH_INTERVAL", 0.0)
+    monkeypatch.setattr(
+        engine_runtime,
+        "_cli_ready",
+        lambda name, hidden: (False, "CLI login check unavailable or timed out"),
+    )
+    monkeypatch.delenv("PPMA_AGENT_SANDBOX", raising=False)
+    manager.update("main", EngineUpdate(kind=kind))
+
+    blocked = (await manager.refresh_health())[0]
+    assert blocked.status == "failing"
+    assert blocked.detail is not None
+    assert "Windows CLI isolation is unavailable" in blocked.detail
+    assert "Allow unisolated CLI for this session" in blocked.detail
+
+    # Opt-in affects only messaging when the CLI readiness itself still fails.
+    monkeypatch.setenv("PPMA_AGENT_SANDBOX", "off")
+    unisolated = (await manager.refresh_health())[0]
+    assert unisolated.detail == "CLI login check unavailable or timed out"
+
+    # Definite missing executables are never obscured by the sandbox explanation.
+    monkeypatch.delenv("PPMA_AGENT_SANDBOX")
+    monkeypatch.setattr(
+        engine_runtime, "_cli_ready", lambda name, hidden: (False, "CLI is not installed")
+    )
+    missing = (await manager.refresh_health())[0]
+    assert missing.detail == "CLI is not installed"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["claude-code", "codex", "opencode"])
 async def test_inconclusive_cli_status_failure_preserves_verified_connection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: Kind
 ) -> None:

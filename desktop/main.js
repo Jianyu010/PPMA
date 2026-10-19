@@ -391,14 +391,14 @@ function createTray() {
           // Only for the PPMA this shell started: quitting the app does not stop an attached one,
           // which would keep running from the environment the installer replaces.
           label: updating ? "Updating PPMA…" : sidecar ? updateLabel(INSTALL) : "Update (quit the attached PPMA first)",
-          enabled: !updating && !changingCliIsolation && sidecar !== null && fs.existsSync(INSTALLER),
+          enabled: !updating && !moving && !changingCliIsolation && sidecar !== null && fs.existsSync(INSTALLER),
           click: updatePpma,
         },
         process.platform === "win32" && {
           label: process.env.PPMA_AGENT_SANDBOX === "off"
             ? "Disable unisolated CLI (restart PPMA)"
             : "Allow unisolated CLI for this session…",
-          enabled: sidecar !== null && !changingCliIsolation && !updating,
+          enabled: sidecar !== null && !changingCliIsolation && !updating && !moving,
           click: toggleWindowsCliIsolation,
         },
         // Login items are a macOS/Windows API; Linux autostart (XDG) is not wired yet.
@@ -425,7 +425,7 @@ let changingCliIsolation = false;
 
 /** Windows has no supported CLI sandbox yet (#466). The override is memory-only. */
 async function toggleWindowsCliIsolation() {
-  if (process.platform !== "win32" || sidecar === null || updating || changingCliIsolation) return;
+  if (process.platform !== "win32" || sidecar === null || updating || moving || changingCliIsolation) return;
   // Reserve the update/restart lock before the confirmation dialog awaits.
   changingCliIsolation = true;
   refreshTray();
@@ -465,26 +465,31 @@ async function toggleWindowsCliIsolation() {
   if (enabling) process.env.PPMA_AGENT_SANDBOX = "off";
   else delete process.env.PPMA_AGENT_SANDBOX;
   try {
-    const started = await restartSidecar();
+    // A thrown restart is a failed restart too: the old backend may already be gone.
+    let started;
+    try {
+      started = await restartSidecar();
+    } catch (error) {
+      started = { ok: false, reason: String(error?.message ?? error) };
+    }
     if (!started.ok) {
-      restore(); // never leave an unverified permission enabled after failed restart
-      const recovered = await restartSidecar();
+      restore(); // do not retain temporary CLI permission after any restart failure
+      let recovered;
+      try {
+        recovered = await restartSidecar(); // restore the previous backend, including on throw
+      } catch (error) {
+        recovered = { ok: false, reason: String(error?.message ?? error) };
+      }
       await dialog.showMessageBox({
         type: "error",
         message: "PPMA couldn't restart with the requested CLI isolation.",
         detail: String(started.reason ?? "Unknown error")
-          + (recovered.ok ? "" : " Previous settings could not be restarted; quit PPMA and retry."),
+          + (recovered.ok ? "" : " Previous settings could not be restarted; quit PPMA and retry.")
+          + (recovered.ok ? "" : " Do not assume the backend has stopped."),
       });
       return;
     }
     if (win && !win.isDestroyed()) win.webContents.reload();
-  } catch (error) {
-    restore();
-    await dialog.showMessageBox({
-      type: "error",
-      message: "PPMA couldn't change CLI isolation.",
-      detail: String(error?.message ?? error),
-    });
   } finally {
     changingCliIsolation = false;
     refreshTray();
@@ -499,7 +504,7 @@ async function toggleWindowsCliIsolation() {
  * left behind. install.log holds the last update's output only.
  */
 async function updatePpma() {
-  if (updating || changingCliIsolation || sidecar === null) return;
+  if (updating || moving || changingCliIsolation || sidecar === null) return;
   updating = true; // before the dialog, so a second click cannot start a second installer
   const failed = (detail) => {
     updating = false;
@@ -589,23 +594,34 @@ ipcMain.handle("ppma:setup-token", async (event) => {
 /** Only PPMA's own page (the main window on PPMA's origin) may ask the shell about the backup. */
 const fromPage = (event) => Boolean(event.senderFrame && event.senderFrame.url.startsWith(ORIGIN + "/"));
 
+/** Only one operation may stop/spawn the sidecar at a time, including recovery paths. */
+let restartingSidecar = false;
+
 /** Stop the sidecar this shell started and start it again (with the current backupDir). */
 async function restartSidecar() {
-  const old = sidecar;
-  if (old) {
-    await stopSidecar(old);
-    if (sidecar === old) sidecar = null;
-    // Do not reattach to the old server and mistake it for a fresh, isolated process.
-    for (let i = 0; i < 10 && await portAnswers(); i += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    }
-    if (await portAnswers()) {
-      return { ok: false, reason: "The old PPMA backend is still using this port. Quit it before retrying." };
-    }
+  if (restartingSidecar) {
+    return { ok: false, reason: "PPMA is already restarting." };
   }
-  const started = await ensurePpma();
-  refreshTray();
-  return started;
+  restartingSidecar = true;
+  try {
+    const old = sidecar;
+    if (old) {
+      await stopSidecar(old);
+      if (sidecar === old) sidecar = null;
+      // Do not reattach to the old server and mistake it for a fresh, isolated process.
+      for (let i = 0; i < 10 && await portAnswers(); i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      if (await portAnswers()) {
+        return { ok: false, reason: "The old PPMA backend is still using this port. Quit it before retrying." };
+      }
+    }
+    const started = await ensurePpma();
+    refreshTray();
+    return started;
+  } finally {
+    restartingSidecar = false;
+  }
 }
 
 /**
@@ -651,6 +667,9 @@ let moving = false;
  */
 ipcMain.handle("ppma:move-backup", async (event) => {
   if (!fromPage(event) || moving) return null;
+  if (updating || changingCliIsolation || restartingSidecar) {
+    return { ok: false, reason: "PPMA is restarting or updating; retry the backup move afterwards." };
+  }
   if (process.env.PPMA_BACKUP_DIR || sidecar === null) {
     return { ok: false, reason: "The desktop app can't move this PPMA's backup (see above)." };
   }
