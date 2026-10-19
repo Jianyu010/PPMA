@@ -2,11 +2,12 @@
 
 import asyncio
 from pathlib import Path
+from typing import Any
 
 import anyio
 import pytest
 
-from ppma.hyper_agent.adapters.agents.fake import default_answer
+from ppma.hyper_agent.adapters.agents.fake import FakeAgent, default_answer
 from ppma.hyper_agent.ports.errors import NotClearedError, PermanentInferenceError
 from ppma.missions.sandbox import Sandbox
 from ppma.runtime.service import Runtime
@@ -14,7 +15,7 @@ from ppma_contracts.ingest import MessageBatch
 from tests.runtime import helpers
 
 
-async def _refused(built: helpers.Built, event_id: str) -> dict:
+async def _refused(built: helpers.Built, event_id: str) -> dict[str, Any]:
     with anyio.fail_after(5):
         while True:
             marker = await built.state.get("s1", f"refusals/{event_id}")
@@ -23,7 +24,7 @@ async def _refused(built: helpers.Built, event_id: str) -> dict:
             await anyio.sleep(0.01)
 
 
-async def _done(built: helpers.Built, event_id: str) -> dict:
+async def _done(built: helpers.Built, event_id: str) -> dict[str, Any]:
     with anyio.fail_after(5):
         while True:
             marker = await built.state.get("s1", f"refusals/{event_id}")
@@ -32,7 +33,7 @@ async def _done(built: helpers.Built, event_id: str) -> dict:
             await anyio.sleep(0.01)
 
 
-def _agent() -> helpers.FakeAgent:
+def _agent() -> FakeAgent:
     return helpers.fake_agent(
         {
             "ingest.gate": [
@@ -73,7 +74,14 @@ async def test_reread_kept_event_once_with_provenance(tmp_path: Path) -> None:
         assert {"kind": "reread", "ref": refused["original_failure_id"], "note": None} in (
             reread[0].value["basis"]
         )
-        assert sum(1 for entry in await built.ledger.read("s1", limit=100) if entry.message.id == message.id) == 1
+        assert (
+            sum(
+                1
+                for entry in await built.ledger.read("s1", limit=100)
+                if entry.message.id == message.id
+            )
+            == 1
+        )
         progress = await built.state.get("s1", f"ingest/{message.id}")
         assert progress is not None and progress.value["ingestion"]["status"] == "committed"
     finally:
