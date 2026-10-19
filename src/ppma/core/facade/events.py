@@ -835,9 +835,7 @@ class Events:
                 correlation_id=message.correlation_id,
                 extra=(*kept, progress, *refusal_deltas),
                 explain_basis=tuple(
-                    item
-                    for item in proposal.basis
-                    if item.kind in ("reread", "reread_request")
+                    item for item in proposal.basis if item.kind in ("reread", "reread_request")
                 ),
             )
             noop = decision(
