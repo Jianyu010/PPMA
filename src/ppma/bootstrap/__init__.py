@@ -18,10 +18,12 @@ wrapped in a ``TallyAgent``, so ``/_local/status`` reports live calls against ca
 startup logs the inference mode and the cassette's record count (PPMA#324). A live agent sits
 behind the call policy, just inside the tally (``CallPolicyAgent``; ADR-0028 §6).
 
-No agent child process may read the config dir or the data dir. With live ``--agent
-claude-code`` a mission runs in its own confined Claude Code process with file tools
-(``wiring.mission_harness``, #164); record and replay keep ``AskHarness`` so the cassette sees the
-mission's ask.
+No agent child process may read the config dir or the data dir. Live inference runs missions
+through the dispatch roster (``harnesses.roster.RosterHarness``, #855): one checked-in engine per
+dispatch, chosen by the difficulty the Core judged — with live ``--agent claude-code`` that CLI
+is checked in implicitly, and its missions run in their own confined Claude Code processes with
+file tools (``wiring.mission_harness``, #164). Record and replay keep ``AskHarness`` so the
+cassette sees the mission's ask.
 """
 
 import logging
@@ -51,10 +53,15 @@ from ppma.bootstrap.trust import engine_trust
 from ppma.bootstrap.wiring import (
     AGENT_HIDDEN_PATHS,
     AGENTS,
+    CheckedInClaude,
     build_agent,
+    check_mission_sandbox,
+    cli_mission_sandbox,
+    engine_reads,
     fast_events_enabled,
     is_live,
     load_plugin_dir,
+    mission_agent_for,
     mission_harness,
     wire_core,
 )
@@ -69,6 +76,8 @@ from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
 from ppma.hyper_agent.adapters.agents.tally import CallCap, CappedAgent, TallyAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
+from ppma.hyper_agent.adapters.harnesses.ask import AskHarness
+from ppma.hyper_agent.adapters.harnesses.roster import RosterHarness
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.harness import Harness
@@ -621,17 +630,60 @@ def build(
         inner = CallPolicyAgent(inner, clock=_utcnow)
     built_agent = TallyAgent(inner, mode=inference, cassette=store, cap=cap)
     missions: Harness | None = None
-    if agent == "claude-code" and inference == "live" and agent_instance is None:
-        missions = mission_harness(
-            clock=_utcnow,
-            hidden=hidden,
-            workspace_root=sandbox_root,
-            model=agent_model,
-            files=files.resolve,
-            # A mission's own agent is counted in the same tally as every other ask.
-            wrap=built_agent.over,
-            trust=engine_trust(agent, level=agent_trust, cleared=agent_clear),
+    if inference == "live":
+        # The dispatch roster (#855): one checked-in engine per dispatch, chosen by the
+        # difficulty the Core judged. Record and replay keep AskHarness, so the cassette sees
+        # the mission's ask. A mission's own agent is counted in the same tally as every other
+        # ask, behind the call policy (ADR-0028 §6) like the main one.
+        def mission_wrap(agent: Agent) -> Agent:
+            return built_agent.over(CallPolicyAgent(agent, clock=_utcnow))
+
+        roster_claude = mission_agent_for(
+            clock=_utcnow, hidden=hidden, files=files.resolve, reads=engine_reads()
         )
+        if manager is not None:
+            # Probe the mission sandbox once now, as ``--agent claude-code`` does (#164): on a
+            # host where it does not run, every CLI is unavailable for dispatch with the reason,
+            # instead of each mission failing late. Not fatal: URL engines need no sandbox.
+            try:
+                check_mission_sandbox(sandbox_root, hidden)
+            except ValueError as exc:
+                logger.warning("dispatch: workspace missions unavailable: %s", exc)
+                manager.set_mission_sandbox_problem("The mission sandbox does not run on this host")
+            missions = RosterHarness(
+                manager,
+                fallback=AskHarness(built_agent, clock=_utcnow),
+                clock=_utcnow,
+                claude=roster_claude,
+                cli_sandbox=cli_mission_sandbox,
+                hidden=hidden,
+                files=files.resolve,
+                wrap=mission_wrap,
+            )
+        elif agent == "claude-code" and agent_instance is None:
+            # ``--agent claude-code``: the CLI is the one dispatch agent, checked in implicitly
+            # and never persisted; the fallback is the harness today's flag built (#164).
+            missions = RosterHarness(
+                CheckedInClaude(
+                    engine_trust(agent, level=agent_trust, cleared=agent_clear),
+                    model=agent_model,
+                ),
+                fallback=mission_harness(
+                    clock=_utcnow,
+                    hidden=hidden,
+                    workspace_root=sandbox_root,
+                    model=agent_model,
+                    files=files.resolve,
+                    wrap=built_agent.over,
+                    trust=engine_trust(agent, level=agent_trust, cleared=agent_clear),
+                ),
+                clock=_utcnow,
+                claude=roster_claude,
+                cli_sandbox=cli_mission_sandbox,
+                hidden=hidden,
+                files=files.resolve,
+                wrap=mission_wrap,
+            )
     calibrator = load_calibration(calibration) if calibration is not None else None
     wired = _wire(
         sandbox_root,

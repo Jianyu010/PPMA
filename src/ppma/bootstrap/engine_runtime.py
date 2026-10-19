@@ -9,6 +9,10 @@ pins a trust level and cleared labels per slot in the app; a slot with no pin ta
 default (cloud unless ``--agent-trust`` says otherwise). A pin is dropped when the slot's kind,
 base URL or model changes (a gateway URL can front any vendor): a trust given to one engine
 never follows the slot to another. Local is never inferred from an address.
+
+The dispatch roster (#855) lives here too: the CLI engines detectable on this machine plus every
+slot configured as an openai engine, each one the owner checks in or out; only those booleans
+are persisted, under ``"dispatch"`` in engines.json.
 """
 
 from __future__ import annotations
@@ -28,12 +32,14 @@ import threading
 import time
 import urllib.request
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, Protocol, cast
 from urllib.parse import urlsplit
 
 from ppma.api.auth import owner_token
+from ppma.bootstrap.wiring import CLI_COMMANDS
 from ppma.hyper_agent.adapters.agents._media import FileResolver
 from ppma.hyper_agent.adapters.agents._sandbox import SandboxUnavailable, sandboxed
 from ppma.hyper_agent.adapters.agents._subprocess import child_env, windows_cli_argv
@@ -43,18 +49,32 @@ from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
 from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
+from ppma.hyper_agent.adapters.harnesses.roster import Candidate
 from ppma.hyper_agent.ports.ask import Agent, AskBudget, AskRequest, TextShape
-from ppma.hyper_agent.ports.settings import EngineUpdate, EngineView, Kind, Slot, TrustUpdate
+from ppma.hyper_agent.ports.settings import (
+    DispatchAgentView,
+    DispatchCheckIn,
+    EngineUpdate,
+    EngineView,
+    Kind,
+    Slot,
+    TrustUpdate,
+)
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 
 SLOTS: tuple[Slot, ...] = ("main", "system1")
 KEYCHAIN_SERVICE = "PPMA HyperAgent"
 DEFAULT_PATH = Path.home() / ".config" / "ppma" / "engines.json"
+CLI_KINDS: tuple[str, ...] = ("claude-code", "codex", "opencode")
+"""The CLI kinds the dispatch roster detects by their executable (#855)."""
 # The UI polls at 1 Hz, but an actual remote/CLI check may need longer.
 # The async lock coalesces probes; it never launches overlapping model calls.
 HEALTH_HTTP_TIMEOUT = 3.0
 HEALTH_CLI_TIMEOUT = 5.0
 HEALTH_INTERVAL = 1.0
+# The dispatch roster re-checks a CLI's login and re-lists opencode's models at most this often:
+# both change only when the owner logs in or out or edits the CLI's providers (#855 review).
+DISPATCH_PROBE_TTL = 300.0
 # Health probes never invoke a billable inference prompt.
 
 
@@ -198,7 +218,7 @@ def _cli_ready(kind: str, hidden: Path) -> tuple[bool, str | None]:
         "codex": ("codex", "login", "status"),
         "opencode": ("opencode", "auth", "list"),
     }[kind]
-    if shutil.which(command[0]) is None:
+    if shutil.which(CLI_COMMANDS[kind]) is None:
         return False, f"{command[0]} CLI is not installed"
     try:
         argv = sandboxed(command, (hidden,), environ=os.environ)
@@ -416,6 +436,15 @@ class EngineManager:
         # Reject a readiness response started before a newer model call/test.
         self._cli_observation_id: dict[str, int] = {slot: 0 for slot in SLOTS}
         self._request_failed: dict[str, bool] = {slot: False for slot in SLOTS}
+        # The dispatch roster's check-ins (#855): {CLI kind or openai slot id: checked in}.
+        # Only these booleans are persisted; no credential ever is.
+        self._dispatch: dict[str, bool] = {}
+        # Per CLI kind: (ready, detail, monotonic time checked), and opencode's model listing
+        # with its time; reused for DISPATCH_PROBE_TTL so a dispatch spawns no probe (#855).
+        self._cli_login: dict[str, tuple[bool, str | None, float]] = {}
+        self._opencode_models: tuple[tuple[str, ...], float] | None = None
+        # Why a workspace mission cannot run on this host, if the startup probe said so.
+        self._mission_sandbox_problem: str | None = None
         self.agent = RuntimeAgent()
         self.agent.bind_status(self._record)
         self._config: dict[str, dict[str, Any]] = {slot: {"kind": None} for slot in SLOTS}
@@ -494,14 +523,24 @@ class EngineManager:
                     except RuntimeError:
                         self._status[slot] = "failing"
                         self._detail[slot] = "OS keychain is unavailable"
+            # The dispatch roster's check-ins (#855): a file without the key (before #855)
+            # loads with nothing checked in; a value that is not a boolean is dropped.
+            roster = data.get("dispatch", {})
+            if not isinstance(roster, dict):
+                raise ValueError("Invalid dispatch roster")
+            self._dispatch = {
+                str(agent_id): checked
+                for agent_id, checked in roster.items()
+                if isinstance(checked, bool)
+            }
         except (OSError, ValueError, TypeError) as exc:
             # Do not mask malformed local configuration by silently using fake inference.
             self._status["main"] = "failing"
             self._detail["main"] = f"Cannot load engine settings: {type(exc).__name__}"
 
-    def _persist(self, next_config: dict[str, dict[str, Any]]) -> None:
+    def _persist(self, next_config: dict[str, dict[str, Any]], dispatch: dict[str, bool]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        payload = {"version": 1, "slots": next_config}
+        payload = {"version": 1, "slots": next_config, "dispatch": dispatch}
         fd, temporary = tempfile.mkstemp(prefix=".engines-", dir=self.path.parent)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as out:
@@ -535,6 +574,152 @@ class EngineManager:
         with self._guard:
             return [self._view(slot) for slot in SLOTS]
 
+    def _dispatch_base(self) -> list[Candidate]:
+        """The roster under the guard: CLIs detected by their executable, plus every slot
+        configured as an openai engine, identified by slot and never copying its key (#855)."""
+        entries: list[Candidate] = []
+        for kind in CLI_KINDS:
+            # A CLI kind configured in a slot carries that slot's model and pinned trust; a
+            # detected one that no slot names takes the install's default trust.
+            if shutil.which(CLI_COMMANDS[kind]) is None:
+                continue
+            named = next((slot for slot in SLOTS if self._config[slot]["kind"] == kind), None)
+            config = self._config[named] if named is not None else None
+            entries.append(
+                Candidate(
+                    id=kind,
+                    kind=kind,
+                    available=self._cli_problem(kind) is None,
+                    checked_in=self._dispatch.get(kind, False),
+                    workspace=True,
+                    trust=self._trust(config) if config is not None else self._default_trust,
+                    # A claude-code slot's model is the main agent's: a mission picks its
+                    # alias by difficulty. codex lists no models, so its slot's model stays.
+                    model=(
+                        config.get("model")
+                        if config is not None and kind != "claude-code"
+                        else None
+                    ),
+                )
+            )
+        for slot in SLOTS:
+            if self._config[slot]["kind"] != "openai":
+                continue
+            selected = self.agent.selected(slot)
+            entries.append(
+                Candidate(
+                    id=slot,
+                    kind="openai",
+                    available=selected is not None,
+                    checked_in=self._dispatch.get(slot, False),
+                    workspace=False,
+                    trust=self._trust(self._config[slot]),
+                    model=self._config[slot].get("model"),
+                    agent=selected,
+                )
+            )
+        return entries
+
+    def dispatch_agents(self) -> list[DispatchAgentView]:
+        """The owner's dispatch roster: every candidate and whether it is checked in (#855)."""
+        with self._guard:
+            views: list[DispatchAgentView] = []
+            for entry in self._dispatch_base():
+                # An openai slot shows its health detail; a CLI why it cannot run, if known.
+                detail = (
+                    self._detail.get(entry.id)
+                    if entry.kind == "openai"
+                    else self._cli_problem(entry.kind)
+                )
+                views.append(
+                    DispatchAgentView(
+                        id=entry.id,
+                        kind=cast(Kind, entry.kind),
+                        available=entry.available,
+                        checked_in=entry.checked_in,
+                        detail=detail,
+                        workspace=entry.workspace,
+                    )
+                )
+            return views
+
+    async def dispatch_candidates(self) -> list[Candidate]:
+        """The roster the dispatch harness reads per run, so a check-in applies without a
+        restart (#855). opencode's model catalog is listed only when it may actually run, off
+        the event loop: a bounded, non-generating CLI call (invariant 12)."""
+        with self._guard:
+            base = self._dispatch_base()
+        now = time.monotonic()
+        stale = [
+            entry.kind
+            for entry in base
+            if entry.kind in CLI_KINDS
+            and entry.checked_in
+            and now - self._cli_login.get(entry.kind, (True, None, -DISPATCH_PROBE_TTL))[2]
+            >= DISPATCH_PROBE_TTL
+        ]
+        for kind in stale:
+            ready, detail = await asyncio.to_thread(_cli_ready, kind, self.path.parent)
+            with self._guard:
+                self._cli_login[kind] = (ready, detail, time.monotonic())
+        if stale:
+            with self._guard:
+                base = self._dispatch_base()
+        models: tuple[str, ...] = ()
+        if any(entry.kind == "opencode" and entry.checked_in and entry.available for entry in base):
+            cached = self._opencode_models
+            if cached is not None and now - cached[1] < DISPATCH_PROBE_TTL:
+                models = cached[0]
+            else:
+                found, _detail = await asyncio.to_thread(_cli_models, "opencode", self.path.parent)
+                models = tuple(found)
+                if models:
+                    # A failed listing is not a catalog: the next dispatch lists again.
+                    self._opencode_models = (models, time.monotonic())
+        return [
+            entry if entry.kind != "opencode" else replace(entry, models=models) for entry in base
+        ]
+
+    def set_mission_sandbox_problem(self, problem: str | None) -> None:
+        """Record why a workspace mission cannot run on this host (the startup probe), so every
+        CLI is unavailable for dispatch with that reason instead of failing per mission (#855)."""
+        with self._guard:
+            self._mission_sandbox_problem = problem
+
+    def _cli_problem(self, kind: str) -> str | None:
+        """Why a detected CLI cannot run a mission now, or ``None``. Under the guard.
+
+        The host's mission sandbox comes first; then the last login probe, where an explicit
+        logout revokes even a completed model call (as ``_probe_slot`` does). A probe that
+        could not run is inconclusive and never makes a CLI unavailable."""
+        if self._mission_sandbox_problem is not None:
+            return self._mission_sandbox_problem
+        ready, detail, _at = self._cli_login.get(kind, (True, None, 0.0))
+        if ready or (detail or "").startswith("CLI login check unavailable"):
+            return None
+        return detail or f"{kind} is not ready"
+
+    def set_dispatch(self, agent_id: str, change: DispatchCheckIn) -> DispatchAgentView:
+        """Check one dispatch agent in or out; the next dispatch reads it (#855)."""
+        with self._update_lock:
+            with self._guard:
+                if agent_id not in {entry.id for entry in self._dispatch_base()}:
+                    raise ValueError(f"Unknown dispatch agent {agent_id!r}")
+                dispatch = dict(self._dispatch)
+                if change.checked_in:
+                    dispatch[agent_id] = True
+                else:
+                    dispatch.pop(agent_id, None)
+                config = dict(self._config)
+            self._persist(config, dispatch)
+            with self._guard:
+                self._dispatch = dispatch
+                # A new check-in is probed afresh: the owner may have just logged in.
+                self._cli_login.pop(agent_id, None)
+                if agent_id == "opencode":
+                    self._opencode_models = None
+                return next(view for view in self.dispatch_agents() if view.id == agent_id)
+
     async def discover_models(self, kind: Kind) -> dict[str, list[str] | str]:
         """Bounded, read-only discovery; never changes saved engine or its trust."""
         models, detail = await asyncio.to_thread(_cli_models, kind, self.path.parent)
@@ -553,6 +738,10 @@ class EngineManager:
                     config |= {"trust": old["trust"], "cleared": old.get("cleared", [])}
                 next_config = dict(self._config)
                 next_config[slot] = config
+                dispatch = dict(self._dispatch)
+                if config["kind"] != "openai":
+                    # A slot's check-in names its openai engine; a CLI kind has its own id.
+                    dispatch.pop(slot, None)
             old_secret = self._secrets.get(slot) if old["kind"] == "openai" else None
             keep_key = (
                 config["kind"] == "openai"
@@ -574,7 +763,7 @@ class EngineManager:
                         self._secrets.set(slot, new_secret)
                     else:
                         self._secrets.delete(slot)
-                self._persist(next_config)
+                self._persist(next_config, dispatch)
             except Exception:
                 if changed_key:
                     try:
@@ -587,6 +776,7 @@ class EngineManager:
                 raise
             with self._guard:
                 self._config = next_config
+                self._dispatch = dispatch
                 self._has_key[slot] = bool(new_secret)
                 self._status[slot] = "untested" if replacement is not None else "not_configured"
                 self._detail[slot] = None
@@ -615,8 +805,9 @@ class EngineManager:
                 next_config = dict(self._config)
                 next_config[slot] = config
                 selected = self.agent.selected(slot)
+                dispatch = dict(self._dispatch)
             inner = selected.inner if isinstance(selected, ClearedAgent) else selected
-            self._persist(next_config)
+            self._persist(next_config, dispatch)
             with self._guard:
                 self._config = next_config
                 if inner is not None and self.agent.selected(slot) is selected:

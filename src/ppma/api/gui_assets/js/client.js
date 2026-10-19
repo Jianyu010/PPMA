@@ -172,10 +172,23 @@ export const appEvents = {
 // Kind         "claude-code" | "codex" | "opencode" | "openai"
 //              (#325 serves claude-code and openai; codex and opencode arrive with #292 and are
 //               refused with a 422 until then, which the page shows in plain words)
+// DispatchAgentView { id, kind, available, checked_in, detail, workspace }   (#855)
+// DispatchCheckIn   { checked_in }
 
 export const engines = {
   list: (signal) => live("engines", () => call("GET", "/_local/engines", undefined, { signal }), preview.engines.list, PROBE),
   health: (signal) => live("engines", () => call("GET", "/_local/engines/health", undefined, { signal }), preview.engines.list),
+  dispatch: {
+    list: (signal) => live("engines", () => call("GET", "/_local/engines/dispatch", undefined, { signal }), preview.engines.dispatch),
+    /** Check one dispatch agent in or out; the next dispatch PPMA runs uses it (#855). */
+    set: async (id, change) => {
+      if (sources.engines.mode === "preview") await engines.list();
+      if (sources.engines.mode !== "live") {
+        throw new PpmaError(503, "PPMA is not ready. Open or restart its desktop app and try again.");
+      }
+      return call("PUT", `/_local/engines/dispatch/${encodeURIComponent(id)}`, change);
+    },
+  },
   models: (kind) => {
     if (sources.engines.mode !== "live") {
       throw new PpmaError(503, "Connect PPMA before listing available CLI models.");

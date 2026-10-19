@@ -14,6 +14,8 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from ppma.hyper_agent.ports.settings import (
+    DispatchAgentView,
+    DispatchCheckIn,
     EngineSettings,
     EngineUpdate,
     EngineView,
@@ -112,6 +114,25 @@ def router_for(manager: EngineSettings, *, setup_token: str) -> APIRouter:
         """Opt-in bounded readiness probes; plain settings reads stay offline."""
         response.headers["Cache-Control"] = "no-store"
         return await manager.refresh_health()
+
+    @router.get("/_local/engines/dispatch", response_model=list[DispatchAgentView])
+    def list_dispatch_agents(response: Response) -> list[DispatchAgentView]:
+        """The dispatch roster (#855): detected CLIs and configured openai slots, no secrets."""
+        response.headers["Cache-Control"] = "no-store"
+        return manager.dispatch_agents()
+
+    @router.put("/_local/engines/dispatch/{agent_id}", response_model=DispatchAgentView)
+    def update_dispatch_agent(
+        agent_id: str, payload: DispatchCheckIn, response: Response
+    ) -> DispatchAgentView:
+        """Check one dispatch agent in or out; the next dispatch reads it, no restart (#855)."""
+        response.headers["Cache-Control"] = "no-store"
+        try:
+            return manager.set_dispatch(agent_id, payload)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        except OSError:
+            raise HTTPException(status_code=503, detail="Unable to save engine settings") from None
 
     @router.put("/_local/engines/{slot}", response_model=EngineView)
     def update_engine(slot: Slot, payload: EngineUpdate, response: Response) -> EngineView:

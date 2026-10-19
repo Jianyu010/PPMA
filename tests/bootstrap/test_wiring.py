@@ -182,12 +182,16 @@ def test_the_claude_code_agent_hides_ppmas_config_dir() -> None:
 
 
 def test_live_claude_code_runs_each_mission_in_a_confined_process(tmp_path: Path) -> None:
-    """#164: no agent process reads the data dir; a mission gets file tools in its workspace."""
+    """#164, #855: no agent process reads the data dir; a mission gets file tools in its
+    workspace, on the CLI that ``--agent claude-code`` checks in implicitly."""
+    import asyncio
+
     from ppma.api.auth import OWNER_TOKEN_PATH
     from ppma.bootstrap.wiring import MISSION_TOOLS
     from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
     from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
-    from ppma.hyper_agent.adapters.harnesses import AskHarness, WorkspaceHarness
+    from ppma.hyper_agent.adapters.harnesses import AskHarness, RosterHarness, WorkspaceHarness
+    from ppma.hyper_agent.adapters.harnesses.roster import Choice
 
     data = tmp_path / "data"
     app = build("default", data_dir=data, agent="claude-code")
@@ -200,13 +204,24 @@ def test_live_claude_code_runs_each_mission_in_a_confined_process(tmp_path: Path
     assert set(asker.hidden) == hidden
 
     harness = app.state.runtime._harness
-    assert isinstance(harness, WorkspaceHarness)
+    assert isinstance(harness, RosterHarness)
+    assert isinstance(harness._fallback, WorkspaceHarness), "today's mission harness stays"
+    candidates = asyncio.run(harness._source.dispatch_candidates())
+    (candidate,) = candidates
+    assert (candidate.id, candidate.checked_in, candidate.workspace) == (
+        "claude-code",
+        True,
+        True,
+    ), "the CLI flag checks the engine in implicitly, never persisted"
     workspace = data / "sandbox" / "d-1"
-    counted: Any = harness._agent_for(type("Envelope", (), {"workspace": workspace})())
+    envelope = type("Envelope", (), {"workspace": workspace})()
+    choice = Choice(id="claude-code", kind="claude-code", model="sonnet", effort="medium")
+    counted: Any = harness._agent_for(choice, candidate, envelope)
     assert counted._tally is app.state.local.inference.__self__, "counted in the shared tally"
     mission = counted._inner
     assert isinstance(mission, CallPolicyAgent)
-    gate = mission._inner
+    effort: Any = mission._inner
+    gate = effort._inner
     assert isinstance(gate, ClearedAgent), "the mission's engine is behind the trust check"
     assert gate.trust.level is TrustLevel.CLOUD
     inner = gate.inner
@@ -214,6 +229,7 @@ def test_live_claude_code_runs_each_mission_in_a_confined_process(tmp_path: Path
     assert set(inner.hidden) == hidden
     assert inner._cwd == workspace
     assert inner._tools == MISSION_TOOLS
+    assert inner._model == "sonnet", "the roster picks the model by difficulty"
     assert "Bash" not in MISSION_TOOLS
 
     # Record and replay keep the one-ask harness, so the cassette sees the mission's ask.

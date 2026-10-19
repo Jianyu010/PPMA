@@ -1,7 +1,8 @@
 import pytest
 
 from ppma.core import records
-from ppma.core.decisions import BasisRef, DecisionKind
+from ppma.core.decisions import BasisRef, DecisionKind, DispatchRequest
+from ppma.hyper_agent.ports.harness import Budget
 from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.memory import StatementOrigin
 
@@ -83,3 +84,31 @@ def test_decision_record_round_trips_to_basis_items() -> None:
     assert [(i.kind, i.ref, i.note) for i in items] == [
         ("event", "01J0000000000000000000000A", "calendar")
     ]
+
+
+def _request(difficulty: str = "easy") -> DispatchRequest:
+    return DispatchRequest(
+        title="Explore",
+        goal="Look around",
+        completion_criteria=(),
+        context=(),
+        budget=Budget(max_wall_seconds=60),
+        difficulty=difficulty,
+    )
+
+
+def test_dispatch_request_round_trips_the_difficulty_for_a_restart() -> None:
+    """#855: the envelope a dispatch record keeps carries the Core's difficulty judgement."""
+    fields = records.dispatch_request_fields(_request("easy"))
+    assert fields["difficulty"] == "easy"
+    restored = records.dispatch_request(fields)
+    assert restored is not None
+    assert restored.difficulty == "easy"
+    # A record that predates the field, or holds a value the Core never says, reads as medium.
+    missing = {key: value for key, value in fields.items() if key != "difficulty"}
+    restored = records.dispatch_request(missing)
+    assert restored is not None
+    assert restored.difficulty == "medium"
+    unreadable = records.dispatch_request({**fields, "difficulty": "brutal"})
+    assert unreadable is not None
+    assert unreadable.difficulty == "medium"

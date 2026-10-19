@@ -42,6 +42,11 @@ export const engines = {
     return engineView(slot);
   },
   test: async (slot) => engineView(slot),
+  // The dispatch roster (#855): a stand-in list for the sample view, never sent anywhere.
+  dispatch: async () =>
+    sample
+      ? [{ id: "claude-code", kind: "claude-code", available: true, checked_in: false, detail: null, workspace: true }]
+      : [],
 };
 
 // ------------------------------------------------------------------ apps

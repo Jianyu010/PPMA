@@ -525,6 +525,7 @@ class _Assembly:
             sources=about,
             flow_sources=sorted_sources(sources),
             sensitivity=self._view.labeller.sensitivity(sources),
+            difficulty=answered.difficulty,
         )
 
     def plans(self, answered: CommanderAnswer) -> tuple[PlanOp, ...]:

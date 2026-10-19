@@ -194,6 +194,7 @@ def dispatch_request_fields(request: DispatchRequest) -> dict[str, Any]:
         "sources": list(request.sources),
         "flow_sources": [source.model_dump() for source in request.flow_sources],
         "sensitivity": (sorted(request.sensitivity) if request.sensitivity is not None else None),
+        "difficulty": request.difficulty,
     }
 
 
@@ -204,6 +205,7 @@ def dispatch_request(value: Mapping[str, Any]) -> DispatchRequest | None:
     if not isinstance(goal, str) or not isinstance(budget, Mapping):
         return None
     deadline = value.get("deadline")
+    difficulty = value.get("difficulty")
     try:
         return DispatchRequest(
             title=str(value.get("title", "")),
@@ -224,6 +226,11 @@ def dispatch_request(value: Mapping[str, Any]) -> DispatchRequest | None:
             sources=tuple(str(s) for s in value.get("sources", ())),
             flow_sources=flow_sources(value),
             sensitivity=_sensitivity(value.get("sensitivity")),
+            difficulty=(
+                difficulty
+                if isinstance(difficulty, str) and difficulty in ("easy", "medium", "hard")
+                else "medium"
+            ),
         )
     except (KeyError, TypeError, ValueError, ValidationError):
         return None

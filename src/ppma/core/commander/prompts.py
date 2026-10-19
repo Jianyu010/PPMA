@@ -60,6 +60,8 @@ user, hand a larger piece of work to a mission, install or change a plan, or do 
   in its `ui_commands`).
 - Use a mission for work that needs several steps, research or drafting. If it needs the answer
   to a query or an ask, issue that first and dispatch the mission once the answer is in.
+- A dispatch's `difficulty` says how hard the work is for an agent: `easy` is one small
+  well-defined change, `hard` is open-ended, multi-step or needs judgment.
 - Use a plan for work that runs over time: effect steps run on schedule without asking you
   again; review steps wake you with a question.
 - Bind everything to the entries it serves with `about`. In `premises`, name the entries or open

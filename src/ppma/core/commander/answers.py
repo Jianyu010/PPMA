@@ -11,7 +11,14 @@ field names are the prompts doc's; ``StepModel.from_`` is aliased to ``from``.
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    WithJsonSchema,
+)
 
 
 def _lenient_time(value: Any) -> Any:
@@ -35,6 +42,11 @@ def _as_utc(value: datetime | None) -> datetime | None:
     if value.tzinfo is None or value.utcoffset() is None:
         return value.replace(tzinfo=UTC)
     return value.astimezone(UTC)
+
+
+def _difficulty(value: Any) -> Any:
+    """A dispatch's difficulty as the model wrote it; anything unreadable is ``medium`` (#855)."""
+    return value if value in ("easy", "medium", "hard") else "medium"
 
 
 type LenientTime = Annotated[
@@ -69,6 +81,14 @@ class DispatchAnswer(_Tolerant):
     tools: list[str] = Field(default_factory=list)
     about: list[str] = Field(default_factory=list)
     deadline: LenientTime = None
+    difficulty: Annotated[
+        Literal["easy", "medium", "hard"],
+        BeforeValidator(_difficulty),
+        # The adapter's schema check runs before the model, so an unknown string must pass it
+        # the way an unreadable time does, and reach the validator that reads it as medium.
+        WithJsonSchema({"anyOf": [{"enum": ["easy", "medium", "hard"]}, {"type": "string"}]}),
+    ] = "medium"
+    """How hard the work is for an agent (#855): the Core judges this, never an engine."""
 
 
 class StepCommandModel(_Tolerant):

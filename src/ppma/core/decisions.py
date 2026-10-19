@@ -102,6 +102,9 @@ class DispatchRequest:
     sensitivity: frozenset[str] | None = None
     """The labels of ``flow_sources``: what the mission's engine must be cleared for (#159).
     ``None`` (a record that predates it) counts as every sensitive label."""
+    difficulty: str = "medium"
+    """How hard the work is for an agent (``easy`` / ``medium`` / ``hard``, #855): the Core's
+    judgement, carried to the envelope; HyperAgent picks the engine, model and effort by it."""
 
 
 @dataclass(frozen=True, slots=True)

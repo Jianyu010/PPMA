@@ -128,6 +128,7 @@ def test_dispatch_budget_derives_from_the_deadline() -> None:
             "tools": [RECORD_ECG, RECORD_ECG],
             "about": ["s1"],
             "deadline": at(0.05).isoformat(),
+            "difficulty": "hard",
         }
     )
     proposal, _ = asyncio.run(_wake(answer))
@@ -138,7 +139,21 @@ def test_dispatch_budget_derives_from_the_deadline() -> None:
     assert proposal.dispatch.sources == ("s1",)
     assert proposal.dispatch.title == "Investigate the elevated resting heart rate"
     assert proposal.dispatch.context[0].content == "HR 92 vs usual 60"
+    assert proposal.dispatch.difficulty == "hard"
     assert [ref.ref for ref in proposal.basis if ref.kind == "memory"] == ["s1"]
+
+
+def test_dispatch_difficulty_defaults_to_medium_and_reads_unreadable_values_as_medium() -> None:
+    """#855: the Core judges how hard the work is; a value it cannot read is ``medium``."""
+    proposal, _ = asyncio.run(_wake(decide(dispatch={"goal": "Look"})))
+    assert proposal.dispatch is not None
+    assert proposal.dispatch.difficulty == "medium"
+    proposal, _ = asyncio.run(_wake(decide(dispatch={"goal": "Look", "difficulty": "brutal"})))
+    assert proposal.dispatch is not None
+    assert proposal.dispatch.difficulty == "medium"
+    proposal, _ = asyncio.run(_wake(decide(dispatch={"goal": "Look", "difficulty": "easy"})))
+    assert proposal.dispatch is not None
+    assert proposal.dispatch.difficulty == "easy"
 
 
 def test_dispatch_budget_is_capped_by_mission_seconds() -> None:

@@ -65,6 +65,17 @@ def test_diagnostics_keep_the_report_evidence_log_and_source() -> None:
     assert value.report in fields["summary"]
 
 
+def test_diagnostics_keep_the_engine_the_roster_chose() -> None:
+    """#855: the record names the engine, model and effort that ran (None when none was chosen)."""
+    value = replace(result(DispatchOutcome.FAILED), engine="claude-code:haiku effort=low")
+    diagnosis = failure_fields(value, ["mission failed"])["diagnostics"]
+    assert diagnosis["engine"] == "claude-code:haiku effort=low"
+    assert (
+        failure_fields(result(DispatchOutcome.FAILED), ["mission failed"])["diagnostics"]["engine"]
+        is None
+    )
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("kind", ["exception", "timeout", "mismatch", "budget", "escape"])
 async def test_worker_failures_keep_their_diagnosis(tmp_path: Path, kind: str) -> None:

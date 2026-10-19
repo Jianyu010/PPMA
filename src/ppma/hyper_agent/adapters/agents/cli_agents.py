@@ -213,6 +213,8 @@ class CliAgent:
         command: str | None = None,
         run: Runner = run_subprocess,
         sandbox: Sandboxer = sandboxed,
+        cwd: Path | None = None,
+        workspace: bool = False,
     ) -> None:
         self.kind = kind
         self._clock = clock
@@ -222,6 +224,8 @@ class CliAgent:
         self._command = command or kind
         self._run = run
         self._sandbox = sandbox
+        self._cwd = cwd
+        self._workspace = workspace
 
     @property
     def name(self) -> str:
@@ -230,7 +234,10 @@ class CliAgent:
     def _argv(self, request: AskRequest) -> tuple[str, ...]:
         """The CLI's argv. Codex takes the ask's ``effort`` as ``model_reasoning_effort`` (over
         the user's own ``config.toml``, #688); opencode run has no such flag and ignores it.
-        Neither CLI takes an output-token cap."""
+        Neither CLI takes an output-token cap. With ``workspace`` set (a mission's dispatch,
+        #855) the CLI may edit files in its working directory: codex runs
+        ``--sandbox workspace-write`` instead of read-only, opencode under its ``build`` agent
+        instead of ``plan``."""
         if self.kind == "codex":
             args = [
                 self._command,
@@ -238,11 +245,18 @@ class CliAgent:
                 "--json",
                 "--ephemeral",
                 "--sandbox",
-                "read-only",
+                "workspace-write" if self._workspace else "read-only",
                 "--skip-git-repo-check",
             ]
         else:
-            args = [self._command, "run", "--format", "json", "--agent", "plan"]
+            args = [
+                self._command,
+                "run",
+                "--format",
+                "json",
+                "--agent",
+                "build" if self._workspace else "plan",
+            ]
         if self._model:
             args += ["--model", self._model]
         if self.kind == "codex" and request.budget.effort is not None:
@@ -266,7 +280,10 @@ class CliAgent:
             return left
 
         remaining()
-        workdir = Path(tempfile.mkdtemp(prefix="ppma-cli-"))
+        # A mission's dispatch runs in its own workspace (``cwd``), which outlives the ask and is
+        # never removed here; every other ask gets a fresh private directory.
+        own = self._cwd is None
+        workdir = self._cwd if self._cwd is not None else Path(tempfile.mkdtemp(prefix="ppma-cli-"))
         try:
             try:
                 argv = self._sandbox(self._argv(request), self._hidden, environ=os.environ)
@@ -309,4 +326,5 @@ class CliAgent:
 
             return await answer_with_reask(request, call)
         finally:
-            await asyncio.to_thread(shutil.rmtree, workdir, ignore_errors=True)
+            if own:
+                await asyncio.to_thread(shutil.rmtree, workdir, ignore_errors=True)

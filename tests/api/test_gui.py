@@ -48,6 +48,20 @@ def test_the_gui_only_talks_to_its_own_origin() -> None:
         assert not re.search(r"EventSource\(\s*[\"'`]https?://", text), module.name
 
 
+def test_the_model_page_lists_the_dispatch_agents() -> None:
+    """#855: the engines area lists the dispatch roster beside the Main agent."""
+    model = (ASSETS / "js" / "model.js").read_text(encoding="utf-8")
+    for text in (
+        "Dispatch agents",
+        "PPMA chooses the model and reasoning effort for each task.",
+        "No dispatch agent checked in: tasks PPMA hands off get a text-only answer from the "
+        "main agent.",
+    ):
+        assert text in model, text
+    client = (ASSETS / "js" / "client.js").read_text(encoding="utf-8")
+    assert "/_local/engines/dispatch" in client
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to parse the modules")
 def test_every_module_parses_as_an_es_module() -> None:
     # No bundler, so nothing else parses these before a user opens the window.
@@ -1312,6 +1326,16 @@ def test_cli_model_discovery_keeps_manual_choice_and_save_semantics() -> None:
           {slot:"main",kind:"opencode",model:"custom-manual",status:"works"},
           {slot:"system1",kind:null,status:"not_configured"},
         ]), {status:200});
+        if (url === "/_local/engines/dispatch") {
+          return new Response(JSON.stringify([
+            {id:"opencode",kind:"opencode",available:true,checked_in:false,
+             detail:null,workspace:true},
+            {id:"claude-code",kind:"claude-code",available:false,checked_in:true,
+             detail:"claude is not logged in",workspace:true},
+            {id:"codex",kind:"codex",available:false,checked_in:false,
+             detail:"codex is not logged in",workspace:true},
+          ]), {status:200});
+        }
         if (url === "/_local/engines/models?kind=opencode") {
           if (hold) return await new Promise(resolve => { delayed = resolve; });
           return new Response(JSON.stringify({models:[
@@ -1333,6 +1357,9 @@ def test_cli_model_discovery_keeps_manual_choice_and_save_semantics() -> None:
       const settle = () => new Promise(r => setImmediate(r));
       await settle();
       const find = (tag, pred) => root.flatten().find(n => n.tag === tag && pred(n));
+      // #860 review F6: a checked-in agent stays uncheckable while unavailable.
+      const agentDisabled = Object.fromEntries(["opencode", "claude-code", "codex"].map(id =>
+        [id, "disabled" in find("input", n => n.attrs["data-dispatch-agent"] === id).attrs]));
       find("button", n => n.textContent === "Update").events.click();
       const before = find("input", n => n.attrs.name === "model").attrs.value;
       await find("button", n => n.attrs["data-model-discovery"] === "").events.click();
@@ -1356,7 +1383,7 @@ def test_cli_model_discovery_keeps_manual_choice_and_save_semantics() -> None:
       const raceRecovered = again.textContent === "Find available models" &&
         !("disabled" in again.attrs);
       console.log(JSON.stringify({before, manualPreserved, listed, chosen,
-        saved, requests, raceRecovered}));
+        saved, requests, raceRecovered, agentDisabled}));
     """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
     result = subprocess.run(
         ["node", "--input-type=module"],
@@ -1374,8 +1401,10 @@ def test_cli_model_discovery_keeps_manual_choice_and_save_semantics() -> None:
     assert observed["chosen"] == "openai/gpt-6"
     assert observed["saved"] == {"kind": "opencode", "model": "openai/gpt-6"}
     assert observed["raceRecovered"] is True
+    assert observed["agentDisabled"] == {"opencode": False, "claude-code": False, "codex": True}
     assert observed["requests"] == [
         "GET /_local/engines",
+        "GET /_local/engines/dispatch",
         "GET /_local/engines/models?kind=opencode",
         "PUT /_local/engines/main",
         "GET /_local/engines/models?kind=opencode",
