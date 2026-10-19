@@ -82,6 +82,7 @@ const INSTALLER = path.join(__dirname, "install.sh"); // copied here by scripts/
 
 let win = null;
 let splash = null;
+let ppmaReady = false;
 let tray = null;
 let refreshTray = () => {}; // rebuilds the tray menu once it exists
 let sidecar = null; // the PPMA process we started, if any
@@ -224,7 +225,8 @@ async function ensurePpma() {
   return { ok: false, logPath, reason: exited ?? "PPMA didn't answer within 30 seconds" };
 }
 
-function createWindow() {
+function createWindow({ waitForPpma = !ppmaReady } = {}) {
+  if (win && !win.isDestroyed()) return win;
   win = new BrowserWindow({
     width: 1100,
     height: 780,
@@ -259,7 +261,14 @@ function createWindow() {
       win.hide();
     }
   });
-  win.loadURL(HOME_URL);
+  if (waitForPpma) {
+    win.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(
+      "<!doctype html><meta charset=utf-8><title>PPMA</title><style>body{margin:0;display:grid;place-items:center;height:100vh;background:#171914;color:#f4f0e6;font:14px system-ui}main{text-align:center}h1{font:400 30px Georgia}p{color:#b9b8aa}</style><main><h1>PPMA</h1><p>Connecting to PPMA…</p></main>",
+    ));
+  } else {
+    win.loadURL(HOME_URL);
+  }
+  return win;
 }
 
 function startupPage() {
@@ -305,7 +314,7 @@ function showStartup() {
   splash.on("closed", () => {
     const dismissedByUser = splash === splashWindow;
     if (dismissedByUser) splash = null;
-    if (dismissedByUser && !quitting && !win) createWindow();
+    if (dismissedByUser && !quitting && !win) createWindow({ waitForPpma: true });
   });
   const splashWindow = splash;
   splash.once("ready-to-show", () => splash?.show());
@@ -321,7 +330,7 @@ function closeStartup() {
 ipcMain.on("ppma-startup:skip", (event) => {
   if (!splash || event.sender !== splash.webContents) return;
   closeStartup();
-  createWindow();
+  createWindow({ waitForPpma: true });
 });
 
 const escapeHtml = (text) =>
@@ -774,9 +783,12 @@ if (!app.requestSingleInstanceLock()) {
     refreshTray(); // the sidecar (and its auth mode) is known only now
     if (!started.ok) {
       closeStartup();
+      if (win && !win.isDestroyed()) win.destroy();
+      win = null;
       showStartError(started);
       return;
     }
+    ppmaReady = true;
     try {
       notices = await startNotices({ notify: showNotice, ask: showAsk, claim: claimOnce });
     } catch (error) {
@@ -797,9 +809,15 @@ if (!app.requestSingleInstanceLock()) {
     // macOS reports wasOpenedAtLogin, Windows passes the --hidden arg we registered.)
     if (!hidden) {
       closeStartup();
-      createWindow();
+      if (win && !win.isDestroyed()) win.loadURL(HOME_URL);
+      else createWindow();
     } else {
       closeStartup();
     }
+  }).catch((error) => {
+    closeStartup();
+    if (win && !win.isDestroyed()) win.destroy();
+    win = null;
+    showStartError({ reason: String(error) });
   });
 }
