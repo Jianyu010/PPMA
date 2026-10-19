@@ -93,6 +93,14 @@ def test_cached_prompt_tokens_are_reported_as_cache_reads(extra: dict[str, Any])
     assert completion.usage.cache_write_tokens is None
 
 
+@pytest.mark.parametrize("bad", ["8", True, -1])
+def test_a_malformed_cached_count_is_unknown_not_zero(bad: object) -> None:
+    response = _response()
+    response["usage"] = {**response["usage"], "prompt_tokens_details": {"cached_tokens": bad}}
+    completion = _complete(_client(FakeTransport([response])))
+    assert completion.usage.cache_read_tokens is None
+
+
 def test_json_mode_sets_the_response_format() -> None:
     transport = FakeTransport([_response("{}")])
     _complete(_client(transport), json_mode=True)

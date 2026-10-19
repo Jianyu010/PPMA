@@ -195,7 +195,10 @@ def _cache_read(usage: dict[str, Any]) -> int | None:
     cached = details.get("cached_tokens") if isinstance(details, dict) else None
     if cached is None:
         cached = usage.get("prompt_cache_hit_tokens")
-    return None if cached is None else _count(cached)
+    # A malformed count is unknown, not a trusted zero.
+    if isinstance(cached, int) and not isinstance(cached, bool) and cached >= 0:
+        return cached
+    return None
 
 
 def _count(value: Any) -> int:

@@ -57,8 +57,10 @@ class _EventCollector:
         self.request_id: str | None = None
         self.completed = False
         self.error: PermanentInferenceError | None = None
-        self.cache_read: int | None = None
-        self.cache_write: int | None = None
+        self.input = _Count()
+        self.output = _Count()
+        self.cache_read = _Count()
+        self.cache_write = _Count()
 
     def feed(self, line: bytes) -> None:
         # Remember failures even when an injected runner incorrectly swallows
@@ -92,10 +94,7 @@ class _EventCollector:
         if self.kind == "codex":
             if event_type == "turn.completed":
                 self.completed = True
-                usage = event.get("usage")
-                if isinstance(usage, dict):
-                    # Codex reports cache reads only, never writes (#776).
-                    self.cache_read = _plus(self.cache_read, usage.get("cached_input_tokens"))
+                self._turn_usage(event.get("usage"))
             if event_type == "item.completed":
                 item = event.get("item")
                 if isinstance(item, dict) and item.get("type") == "agent_message":
@@ -111,20 +110,38 @@ class _EventCollector:
                     raise PermanentInferenceError("opencode: malformed text event")
                 self._add(part["text"])
             if event_type == "step_finish":
-                self._step_cache(event.get("part"))
+                self._step_usage(event.get("part"))
             self.request_id = str(event["sessionID"]) if event.get("sessionID") else self.request_id
 
-    def _step_cache(self, part: object) -> None:
-        """Sum the prompt-cache counts an opencode step reports, when it reports them (#776)."""
+    def _turn_usage(self, usage: object) -> None:
+        """Codex's turn totals: ``input_tokens`` already holds the cached part; no writes (#776)."""
+        usage = usage if isinstance(usage, dict) else {}
+        self.input.add(usage.get("input_tokens"))
+        self.output.add(usage.get("output_tokens"))
+        self.cache_read.add(usage.get("cached_input_tokens"))
+
+    def _step_usage(self, part: object) -> None:
+        """One opencode step: its ``input`` excludes the cache, so the cache is added (#776)."""
         tokens = part.get("tokens") if isinstance(part, dict) else None
-        cache = tokens.get("cache") if isinstance(tokens, dict) else None
-        if isinstance(cache, dict):
-            self.cache_read = _plus(self.cache_read, cache.get("read"))
-            self.cache_write = _plus(self.cache_write, cache.get("write"))
+        tokens = tokens if isinstance(tokens, dict) else {}
+        cache = tokens.get("cache")
+        cache = cache if isinstance(cache, dict) else {}
+        self.input.add(tokens.get("input"))
+        self.input.add(cache.get("read"))
+        self.input.add(cache.get("write"))
+        self.output.add(tokens.get("output"))
+        self.output.add(tokens.get("reasoning"))
+        self.cache_read.add(cache.get("read"))
+        self.cache_write.add(cache.get("write"))
 
     def usage(self) -> Usage:
-        """Cache counts only: the CLIs' prompt-token totals are not read yet (#776)."""
-        return Usage(cache_read_tokens=self.cache_read, cache_write_tokens=self.cache_write)
+        """The reported tokens; a cache count is unknown unless every report carried it (#776)."""
+        return Usage(
+            input_tokens=self.input.total,
+            output_tokens=self.output.total,
+            cache_read_tokens=self.cache_read.known(),
+            cache_write_tokens=self.cache_write.known(),
+        )
 
     def _add(self, text: str) -> None:
         self.count += 1
@@ -147,11 +164,24 @@ class _EventCollector:
         return "".join(self.parts), self.request_id
 
 
-def _plus(total: int | None, value: object) -> int | None:
-    """Add one reported nonnegative integer count; a missing or malformed one changes nothing."""
-    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
-        return total
-    return (total or 0) + value
+class _Count:
+    """A token count summed over a run's usage reports; any missing or malformed one is noted."""
+
+    def __init__(self) -> None:
+        self.total = 0
+        self.seen = False
+        self.missing = False
+
+    def add(self, value: object) -> None:
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            self.total += value
+            self.seen = True
+        else:
+            self.missing = True
+
+    def known(self) -> int | None:
+        """The sum, or ``None`` when no report or not every report carried the count."""
+        return self.total if self.seen and not self.missing else None
 
 
 def parse_events(kind: CliKind, stdout: bytes) -> tuple[str, str | None]:

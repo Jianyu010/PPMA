@@ -182,6 +182,15 @@ def test_a_result_without_cache_counts_reports_them_unknown_not_zero() -> None:
     assert answer.usage.cache_write_tokens is None
 
 
+@pytest.mark.parametrize("bad", ["abc", True, -5, 1.5])
+def test_a_malformed_cache_count_is_unknown_not_zero(bad: object) -> None:
+    document = json.loads(_result(structured={"verdict": "digest"}))
+    document["usage"] = {"input_tokens": 10, "cache_read_input_tokens": bad, "output_tokens": 7}
+    runner = StubRunner([_ok(json.dumps(document).encode("utf-8"))])
+    usage = asyncio.run(_agent(runner).ask(_request())).usage
+    assert (usage.input_tokens, usage.cache_read_tokens) == (10, None)
+
+
 def test_the_ask_effort_goes_on_as_effort() -> None:
     # #688: the CLI takes the effort, not an output-token cap.
     runner = StubRunner([_ok(_result(structured={"verdict": "digest"})), _ok(_result(text="x"))])

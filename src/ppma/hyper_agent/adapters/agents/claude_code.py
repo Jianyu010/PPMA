@@ -451,9 +451,11 @@ def _count(value: Any) -> int:
 
 
 def _reported(usage: Mapping[str, Any], key: str) -> int | None:
-    """A count the CLI reported, or ``None`` when the key is absent (unknown, not zero)."""
+    """A count the CLI reported, or ``None`` when absent or malformed (unknown, not zero)."""
     value = usage.get(key)
-    return None if value is None else _count(value)
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
 
 
 def _usage(result: Mapping[str, Any]) -> Usage:
