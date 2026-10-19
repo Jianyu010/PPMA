@@ -110,13 +110,17 @@ export function renderModel(root) {
             if (matchesDraft && previous?.status !== next.status && state.message?.slot === slot && !state.message?.probe) {
               state.message = null;
               root.querySelector(`[data-engine-message="${slot}"]`)?.remove();
-              // Keep the saved diagnostic in sync when a health poll replaces test feedback.
-              const detail = root.querySelector(`[data-engine-detail="${slot}"]`);
-              if (detail) {
-                detail.hidden = !next.detail;
-                detail.className = `detail status-${next.status}`;
-                if (next.detail) detail.textContent = next.detail;
-              }
+            }
+            // Polls change detail independently of status. Keep the saved text current even
+            // during an edit, so an edit-and-revert cannot resurrect an outdated diagnostic.
+            const detail = root.querySelector(`[data-engine-detail="${slot}"]`);
+            if (detail) {
+              detail.textContent = next.detail ?? "";
+              detail.className = `detail status-${next.status}`;
+              detail.hidden = !matchesDraft || !next.detail || (
+                state.message?.slot === slot
+                && String(state.message.text ?? "").trim() === String(next.detail).trim()
+              );
             }
           }
         } catch {
@@ -502,7 +506,9 @@ export function renderModel(root) {
     }
     // The old saved engine's diagnostic must not be presented as draft health.
     const detail = root.querySelector(`[data-engine-detail="${slot}"]`);
-    if (detail?.matches?.(`[data-engine-detail="${slot}"]`)) detail.hidden = draft;
+    if (detail?.matches?.(`[data-engine-detail="${slot}"]`)) {
+      detail.hidden = draft || !state[slot]?.detail;
+    }
     // An earlier probe tested a *different* form; discard its result on input.
     if (state.message?.slot === slot) {
       state.message = null;
