@@ -13,8 +13,8 @@ from ppma.core.commit import Committer
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent, default_answer
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest
-from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 from ppma.hyper_agent.ports.errors import NotClearedError, PermanentInferenceError
+from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 from ppma.missions.sandbox import Sandbox
 from ppma.runtime.service import Runtime
 from ppma.storage.adapters.memory import InMemoryEventLedger, InMemoryStateStore
