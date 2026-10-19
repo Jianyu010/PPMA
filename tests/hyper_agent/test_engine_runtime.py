@@ -453,6 +453,15 @@ async def test_windows_cli_health_poll_reports_isolation_not_login(
     missing = (await manager.refresh_health())[0]
     assert missing.detail == "CLI is not installed"
 
+    # Unexpected probe errors are not sandbox refusals; never suggest weakening isolation.
+    def broken_probe(name: str, hidden: Path) -> tuple[bool, str | None]:
+        raise RuntimeError("unexpected readiness failure")
+
+    monkeypatch.setattr(engine_runtime, "_cli_ready", broken_probe)
+    unexpected = (await manager.refresh_health())[0]
+    assert unexpected.status == "failing"
+    assert unexpected.detail == "Readiness probe failed"
+
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("kind", ["claude-code", "codex", "opencode"])
