@@ -180,7 +180,7 @@ def test_windows_sidecar_stops_only_its_child_tree() -> None:
         """,
         module=True,
     )
-    assert result == {{
+    assert result == {
         "program": "taskkill",
         "args": ["/PID", "4242", "/T", "/F"],
         "windowsHide": True,
