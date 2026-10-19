@@ -71,7 +71,9 @@ const calls = [];
 const policy = {
   space: "me", clearances: [], labels: [],
   pending: [{ label: "health", target: "calendar", first_held_at: "2026-10-17T08:00:00Z",
-    last_held_at: "2026-10-17T09:00:00Z", held: 2, example: "calendar.add_block" }],
+    last_held_at: "2026-10-17T09:00:00Z", held: 2, example: "calendar.add_block" },
+    { label: "financial", target: "calendar", first_held_at: "2026-10-17T08:00:00Z",
+    last_held_at: "2026-10-17T09:30:00Z", held: 1, example: "calendar.add_block" }],
 };
 const engine = { slot: "main", kind: "claude-code", model: null, status: "works",
   trust: "cloud", cleared: [], trust_source: "default" };
@@ -101,10 +103,13 @@ renderPrivacy(root);
 await settle(); await settle();
 const text = () => root.textContent;
 const button = (label) => root.flatten().find((n) => n.tag === "button" && n.textContent === label);
-const asked = text().includes("Allow health details in Calendar?");
-await button("Allow fully").events.click();
-await settle();
-const answered = text().includes("Calendar may now receive health details.");
+const asked = text().includes(
+  "Let PPMA use your health and financial information when acting in Calendar?")
+  && text().includes("calendar.add_block") && !text().includes("Allow health details");
+await button("Allow all").events.click();
+await settle(); await settle();
+const answered = text().includes(
+  "PPMA may now use your health and financial information when acting in Calendar.");
 const trust = root.flatten().find((n) => n.tag === "select"
   && n.children.some((o) => o.attrs && o.attrs.value === "approved-cloud"));
 await trust.events.change({ target: { value: "local" } });
@@ -137,6 +142,7 @@ def test_the_page_asks_pending_flows_once_and_pins_engine_trust_as_the_owner() -
     writes = [(c["method"], c["path"], c["body"]) for c in seen["calls"] if c["method"] == "PUT"]
     assert writes == [
         ("PUT", "/v0/spaces/me/flow/clearances/health/calendar", '{"level":"full"}'),
+        ("PUT", "/v0/spaces/me/flow/clearances/financial/calendar", '{"level":"full"}'),
         (
             "PUT",
             "/_local/engines/main/trust",
