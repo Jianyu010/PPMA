@@ -28,6 +28,8 @@ one **Since the last nightly** entry, through a PR, and moves them verbatim to
 `docs/status-log.md`; the ten newest summaries stay here. Each entry describes what was true on
 its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-19 — **HyperAgent hardening (#754)**: JSON answers reject non-finite numbers (including nested/structured values and overflowing exponents); unresolved local schema references fail closed.
+
 - 2026-10-19 — **Since the last nightly** (11 changes, in `docs/status-log.md`): ADR-0039
   (#718/#733/#735) lands: manifests carry `acts_as` and `ui_commands`; apps report `app.holder`;
   tools tag `holding: claim|release`. Rule 15 in `core/ingestor/holding.py` and
