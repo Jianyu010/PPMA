@@ -164,9 +164,9 @@ def load_calibration(path: Path) -> LearnedCalibrator:
     of priors and an optional ``[learning]`` table
     (``min_labels``, ``strength``, ``raw_weight``, ``enabled``).
 
-    Every prior must lie in [0, 1] or startup fails (``FixedCalibrator`` enforces it). Before a
-    model-origin tool bucket has enough judged labels, ``raw_weight`` bounds how much the model's
-    raw self-rating may move that configured prior; empirical calibration then takes over.
+    Every prior must lie in [0, 1] or startup fails (``FixedCalibrator`` enforces it).
+    ``raw_weight`` is capped at 0.5 and shrinks a normal model-origin command's raw self-rating
+    toward the configured prior; judged outcomes then move that effective prior.
     """
     try:
         with path.open("rb") as handle:
