@@ -74,6 +74,13 @@ class CalibrationReport:
 
     def __init__(self, state: StateReader) -> None:
         self._state = state
+        self._reports: dict[str, tuple[int, dict[str, Any]]] = {}
 
     async def snapshot(self, space: str) -> dict[str, Any]:
-        return reliability(await judged_pairs(self._state, space))
+        """The summary at the space's current version; a poll at an unchanged version is free."""
+        version = await self._state.version(space)
+        cached = self._reports.get(space)
+        if cached is None or cached[0] != version:
+            cached = (version, reliability(await judged_pairs(self._state, space)))
+            self._reports[space] = cached
+        return cached[1]

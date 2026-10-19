@@ -244,3 +244,24 @@ def test_reliability_of_nothing_has_no_score() -> None:
     assert report["judged"] == 0
     assert report["brier"] is None
     assert report["buckets"] == []
+
+
+def test_a_fit_is_reused_at_the_same_state_version() -> None:
+    state = InMemoryStateStore(clock=_clock)
+    calibrator = LearnedCalibrator(FixedCalibrator())
+    asyncio.run(_history(state, calibrator, _draft(), [("executed", "asked")] * 20))
+    reads: list[str] = []
+    original = state.list
+
+    async def counting(space: str, *, prefix: str = "") -> Any:
+        reads.append(prefix)
+        return await original(space, prefix=prefix)
+
+    state.list = counting  # type: ignore[method-assign]  # count the scans
+    first = _learn(calibrator, state, _draft())
+    assert _learn(calibrator, state, _draft()) == first
+    assert len(reads) == 2  # one scan of labels and issued records, then the cache
+    asyncio.run(_history(state, calibrator, _draft(), [("executed", "asked")], start=50))
+    reads.clear()
+    _learn(calibrator, state, _draft())
+    assert len(reads) == 2  # a new version rescans

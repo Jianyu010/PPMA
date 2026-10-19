@@ -276,6 +276,18 @@ class LearnedCalibrator:
     def __init__(self, prior: Calibrator, learning: Learning | None = None) -> None:
         self._prior: Calibrator = prior
         self.learning = learning or Learning()
+        self._fits: dict[str, tuple[int, Fit]] = {}
+        """Per space, the fit at a state version: a rebuild or a second decision at the same
+        version reuses it rather than rescanning the labels."""
+
+    async def _fit(self, state: StateReader, space: str) -> Fit:
+        version = await state.version(space)
+        cached = self._fits.get(space)
+        if cached is not None and cached[0] == version:
+            return cached[1]
+        fitted = fit(await judged_pairs(state, space))
+        self._fits[space] = (version, fitted)
+        return fitted
 
     def calibrate(self, draft: CommandDraft, *, phase: str = NORMAL) -> float:
         return self._prior.calibrate(draft, phase=phase)
@@ -296,7 +308,7 @@ class LearnedCalibrator:
             raise ValueError("learn needs one prior and one command id per draft")
         if not any(not draft.calibrated for draft in drafts):
             return Learned(confidences=tuple(priors))
-        fitted = fit(await judged_pairs(state, space)) if self.learning.enabled else Fit()
+        fitted = await self._fit(state, space) if self.learning.enabled else Fit()
         confidences: list[float] = []
         records: list[Delta] = []
         for draft, prior, issued_id in zip(drafts, priors, command_ids, strict=True):
