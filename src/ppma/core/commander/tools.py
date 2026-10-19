@@ -82,8 +82,14 @@ def render_tools(
     for app in sorted(manifests):
         manifest = manifests[app]
         tools = [tool for tool in manifest.tools if not fast or fast_allowed_tool(tool)]
-        if fast and not tools:
-            continue  # an app with nothing to offer on an early wake is not worth naming
+        if fast and app in records.NO_USER_APPS:
+            # An app no user sees takes no command at all (``check_command`` rejects every one),
+            # so the Core would withhold anything the model named against it: never a target.
+            continue
+        # Every other app stays listed even with an empty ``tools``: the standard commands
+        # (``ui.notify``/``ui.ask``/``resources.read``) reach *any* target, so dropping such an
+        # app would leave the model unable to tell or ask the very app the event came in — a
+        # strict subset of what ``allowlist.fast_withheld`` accepts (#405 F3).
         apps.append(
             {
                 "app": app,

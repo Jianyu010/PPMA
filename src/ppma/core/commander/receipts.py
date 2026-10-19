@@ -90,7 +90,10 @@ def seen(receipts: Iterable[Receipt]) -> dict[str, Receipt]:
 
 
 def withheld(
-    drafts: Sequence[CommandDraft], already: Mapping[str, Receipt]
+    drafts: Sequence[CommandDraft],
+    already: Mapping[str, Receipt],
+    *,
+    fast: bool = False,
 ) -> tuple[tuple[CommandDraft, ...], tuple[str, ...]]:
     """``drafts`` with every already-received effect dropped, and why each one was.
 
@@ -98,13 +101,18 @@ def withheld(
     reader's job: ``facade/wake.py`` reads ``receipts/<event_id>/`` for the wake's own events and
     nothing else. An effect one of them already caused is withheld for the whole wake — one effect,
     one telling — and the reason names the event and the command that first caused it.
+
+    ``fast`` also drops a repeat *within* one decision. Only an early wake asks for it: a model on
+    the early path may name the same effect twice in one answer, and issuing it twice tells the
+    user twice. Every other wake keeps the old behaviour — an exact duplicate is issued, as it was
+    before receipts existed — so the default path is unchanged (#405 F4).
     """
     kept: list[CommandDraft] = []
     reasons: list[str] = []
     batch: set[str] = set()
     for draft in drafts:
         key = digest(draft.target, draft.type, draft.args)
-        if key in batch:
+        if fast and key in batch:
             reasons.append(f"{draft.type} to {draft.target} repeated in the same decision")
             continue
         batch.add(key)

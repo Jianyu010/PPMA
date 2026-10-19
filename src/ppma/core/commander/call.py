@@ -205,7 +205,7 @@ def decide_labels(
     shown = [ref for ref in dict.fromkeys(refs) if ref in space_view.entries]
     sources = (
         *entry_sources(space_view.entries, shown),
-        *answer_sources(space_view.work.values()),
+        *answer_sources(space_view.work.values(), about=woke_by.plain_refs),
         *space_view.event_sources,
     )
     return space_view.labeller.sensitivity(sources)

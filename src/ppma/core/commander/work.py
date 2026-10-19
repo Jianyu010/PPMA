@@ -177,15 +177,29 @@ def render_work(work: Mapping[str, WorkRecord]) -> list[dict[str, Any]]:
     return [work[work_id].rendered() for work_id in sorted(work)]
 
 
-def answer_sources(work: Iterable[WorkRecord]) -> tuple[EventSource, ...]:
+def answer_sources(
+    work: Iterable[WorkRecord], *, about: Iterable[str] = ()
+) -> tuple[EventSource, ...]:
     """The apps whose answers the Commander sees (``WOKE_BY``, ``OPEN_WORK``): an answered
     command's target replied with its own information (unlabelled, so sensitive). Rule 13 counts
-    them in every flow of the wake. A settled record is no longer shown, so it no longer counts."""
+    them in every flow of the wake. A settled record is no longer shown, so it no longer counts.
+
+    ``about`` names the work the wake is *about* (the refs in ``WOKE_BY``): only those open records
+    contribute their ``event_sources`` (#405). Scoping matters because the flow of a decision is
+    the union of everything counted here — an unrelated open record's event would otherwise widen
+    every later wake's flow, and rule 13 would withhold commands that are fine.
+    """
     work = tuple(work)
+    named = set(about)
     found = [
         EventSource(app=record.target, type=COMMAND_OUTCOME)
         for record in work
         if record.open and record.answer is not None and record.kind == "command" and record.target
     ]
-    found.extend(source for record in work if record.open for source in record.event_sources)
+    found.extend(
+        source
+        for record in work
+        if record.open and record.id in named
+        for source in record.event_sources
+    )
     return tuple(dict.fromkeys(found))

@@ -95,10 +95,36 @@ def test_withheld_splits_the_drafts_and_names_every_drop_in_order() -> None:
 def test_the_fast_tools_block_offers_only_what_the_allowlist_would_keep() -> None:
     manifests = {NOTES: _manifest(), "diet": _bare()}
     block = json.loads(render_tools(manifests, {}, fast=True))
-    assert [app["app"] for app in block["apps"]] == [NOTES]
-    assert [tool["name"] for tool in block["apps"][0]["tools"]] == ["notes.search"]
+    apps = {app["app"]: app for app in block["apps"]}
+    # ``diet`` declares no ``effect: none`` tool but the standard commands still reach it, so it
+    # stays listed with an empty ``tools``: dropping it would be a strict subset of what the
+    # allowlist keeps (#405 F3) and hid the app the event might have come in.
+    assert [app["app"] for app in block["apps"]] == ["diet", NOTES]
+    assert apps["diet"]["tools"] == []
+    assert [tool["name"] for tool in apps[NOTES]["tools"]] == ["notes.search"]
     assert [item["name"] for item in block["standard_commands"]] == [UI_NOTIFY, UI_ASK]
     assert allowlist.FAST_NOTE in block["note"]
+
+
+def test_the_fast_tools_block_matches_what_the_allowlist_would_keep_for_a_bare_app() -> None:
+    """#405 F3: every app the block lists must be able to take what ``fast_withheld`` accepts,
+    and the app the event came in — with no ``effect: none`` tool at all — must be listed."""
+    manifests = {NOTES: _manifest(), "diet": _bare()}
+    block = json.loads(render_tools(manifests, {}, fast=True))
+    listed = [app["app"] for app in block["apps"]]
+    assert "diet" in listed
+    for app in listed:
+        assert allowlist.fast_withheld(app, UI_NOTIFY, manifests) is None or app == NOTES
+    for type_ in (UI_NOTIFY, UI_ASK, RESOURCES_READ):
+        assert allowlist.fast_withheld("diet", type_, manifests) is None, type_
+
+
+def test_the_fast_tools_block_drops_an_app_no_user_sees() -> None:
+    """A no-user app takes no command at all, so the Core withholds anything aimed at it: TOOLS
+    never names it to the model (#508)."""
+    files = AppManifest(app="files", version="1", display_name="Files you import")
+    block = json.loads(render_tools({NOTES: _manifest(), "files": files}, {}, fast=True))
+    assert "files" not in [app["app"] for app in block["apps"]]
 
 
 def test_the_normal_tools_block_is_unchanged() -> None:

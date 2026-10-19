@@ -171,11 +171,15 @@ class Wake:
                 fast=phase == FAST,
                 events=original_events,
                 receipt_text=receipt_text,
+                # The 30-second budget is wake-relative, so it needs a wake record to measure
+                # from. A phase forced to FAST by a pending ingestion whose wake records have
+                # all been consumed (the work-record refs alone carry it) has none: the ask runs
+                # on the default budget rather than raising on an empty ``min`` (#405 F1).
                 deadline=(
                     min(datetime.fromisoformat(str(wake.value["at"])) for wake in wakes)
                     + timedelta(seconds=30)
                 )
-                if phase == FAST
+                if phase == FAST and wakes
                 else None,
             )
             snapshot: dict[str, int | None] = {}
@@ -285,7 +289,7 @@ class Wake:
                 dispatch = None
         # §3: an effect this event already caused is not issued again, however settled its work
         # record is by now (the early wake's answer is long in by the time ingestion finishes).
-        drafts, duplicates = receipts.withheld(drafts, already)
+        drafts, duplicates = receipts.withheld(drafts, already, fast=phase == FAST)
         issued = self._commit.issue(drafts, phase=phase)
         now = self._commit.clock()
         command_ids = [command_id(decision_id, index) for index in range(len(issued.commands))]

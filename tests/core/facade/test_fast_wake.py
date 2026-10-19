@@ -19,6 +19,7 @@ from ppma.core.commit import Committer
 from ppma.core.core import Handled
 from ppma.core.decisions import BasisRef
 from ppma.core.facade import EpistemicCore
+from ppma.core.facade.wake import WakeInput
 from ppma.core.ingestor import progress as ingest_progress
 from ppma.core.triggers import (
     BACKGROUND,
@@ -311,7 +312,27 @@ async def test_the_wake_after_the_ingestion_withholds_the_duplicate_the_early_wa
     assert len(await _records(built, f"receipts/{message.id}/")) == 1
 
 
-async def test_an_early_wake_may_not_mutate_install_a_plan_or_dispatch() -> None:
+async def test_a_wake_forced_fast_with_no_due_record_asks_instead_of_raising() -> None:
+    """#405 F1: the phase can be forced to FAST by an owed ingestion alone, with no wake record
+    due — the work record's own events carry it. The 30-second budget is measured from a wake
+    record, so with none it must fall back to the default ask rather than raise on an empty
+    ``min`` and abandon the trigger."""
+    built = await _build(FAST_SCRIPT)
+    message = _meal()
+    handled = await _handle(built, message)
+    await _wake(built, handled, message)
+    assert await _records(built, "surface/wake/") == [], "the early wake record is consumed"
+    (work,) = await _records(built, "surface/work/")
+
+    progress = await _progress(built, message.id)
+    assert progress.owed(), "the phase is forced FAST by the owed ingestion, not by a record"
+
+    reviewed = await built.core._wake.run(
+        SPACE,
+        trigger="test",
+        extra=WakeInput(kinds=("plan_step",), refs=(work.value["id"],)),
+    )
+    assert reviewed is not None, "the wake asks instead of raising on an empty deadline"
     built = await _build(
         {
             "ingest.gate": GATE,
@@ -363,6 +384,17 @@ async def test_an_early_wake_may_not_mutate_install_a_plan_or_dispatch() -> None
 
 
 # ------------------------------------------------------- what never stops at the gate
+
+
+async def test_a_normal_wake_issues_an_exact_duplicate_under_no_flag() -> None:
+    """#405 F4: with the feature off the default path is unchanged — a decision naming the same
+    effect twice issues both, exactly as it did before receipts existed."""
+    built = await _build({**FAST_SCRIPT, "command.decide": _decide(NOTIFY, NOTIFY)}, fast=False)
+    message = _meal()
+    handled = await _handle(built, message)
+    wake = await _wake(built, handled, message)
+    assert wake is not None
+    assert len(await _records(built, "commands/")) == 2
 
 
 async def test_a_user_event_never_stops_at_the_gate() -> None:

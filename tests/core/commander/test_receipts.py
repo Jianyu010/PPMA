@@ -97,6 +97,20 @@ def test_a_second_wording_of_the_same_effect_is_still_a_duplicate() -> None:
     assert "command c0" in reasons[0]
 
 
+def test_a_repeated_draft_is_dropped_only_when_the_wake_is_fast() -> None:
+    """#405 F4: the within-decision dedup is the early wake's alone. Every other wake keeps the
+    behaviour receipts did not change — an exact repeat is issued, as it was before them — so the
+    default path stays byte-for-byte what it was."""
+    draft = _draft()
+    kept, reasons = receipts.withheld([draft, draft], {})
+    assert len(kept) == 2, "a normal wake still issues an exact duplicate"
+    assert reasons == ()
+    fast_kept, fast_reasons = receipts.withheld([draft, draft], {}, fast=True)
+    assert len(fast_kept) == 1
+    assert len(fast_reasons) == 1
+    assert "repeated in the same decision" in fast_reasons[0]
+
+
 def test_a_different_effect_of_the_same_event_is_not_a_duplicate() -> None:
     already = _receipts(_draft())
     kept, reasons = receipts.withheld([_draft(body="something else")], already)
