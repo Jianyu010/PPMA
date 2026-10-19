@@ -11,6 +11,14 @@ import pytest
 
 from ppma.api.gui import ASSETS
 
+def test_address_link_explains_discovery_precondition() -> None:
+    """A sample local URL alone cannot be linked without Bridge-mode registration."""
+    source = (ASSETS / "js" / "apps.js").read_text(encoding="utf-8")
+    assert "Only PPMA-compatible apps registered in Bridge mode can link here." in source
+    assert "PPMA_LINK_MODE=bridge" in source
+    assert 'placeholder: "http://127.0.0.1:8801"' in source
+
+
 SCRIPT = """
 globalThis.window = { location: { search: "" } };
 const { plainDescription } = await import(__APPS__);
