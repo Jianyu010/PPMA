@@ -377,8 +377,10 @@ other commands of the same decision (#248).
 
 Each command carries the model's confidence. It passes through a **confidence step** before it
 is emitted (invariant 10): on Route A it is replaced by the suite's declared prior per command
-type (`FixedCalibrator`, ADR-0022 §4); on Route B a System-1 model answers it, calibrated on
-outcomes (#52, #160). The apps' execution policy decides auto vs ask from it (ADR-0006).
+type (`FixedCalibrator`, ADR-0022 §4), which `LearnedCalibrator` then moves by the space's judged
+outcome labels per (phase, origin, app, type) and raw-confidence band, keeping the prior exactly
+until a bucket has enough labels (#821; ARCHITECTURE.md "Confidence"); on Route B a System-1 model
+answers it, calibrated on outcomes (#52, #160). The apps' execution policy decides auto vs ask from it (ADR-0006).
 
 ### 8.5 Plans
 
@@ -466,7 +468,7 @@ answers wake the Commander, which dispatches with them in `OPEN_WORK`.
 | Category | name, description for the model, extraction hints, data fields, identity hint, default tier, surface threshold |
 | Verb | name, description, preconditions, effect as primitives |
 | Suite guide | playbook text, in every Commander prompt |
-| Calibration priors | per command type (suite TOML at startup; not a state record) |
+| Calibration priors | per command type (suite TOML at startup; not a state record); learned from `calibration/labels/` joined with `calibration/issued/` (#821) |
 
 - **Plug-ins are state records**, like manifests: stored through `core.commit` with provenance,
   and read from state on every call. A new or changed plug-in takes effect on the next call that

@@ -26,6 +26,8 @@ from ppma.hyper_agent.ports.errors import (
     PermanentInferenceError,
     TransientInferenceError,
 )
+from ppma.storage.ports.read import CommitProvenance
+from ppma.storage.ports.write import StateChange
 from ppma_contracts.dispatches import DispatchList
 from ppma_contracts.envelope import Message
 from ppma_contracts.standard import UI_ASK, UI_NOTIFY
@@ -515,6 +517,48 @@ async def test_rule_8_a_raw_model_confidence_is_never_emitted(tmp_path: Path) ->
         await v0.post(app, v0.event("notes.page_saved", payload={"title": "Plan"}))
         command = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY))[-1]
         assert command.confidence == 0.37
+
+
+@pytest.mark.anyio
+async def test_rule_8_emitted_confidence_is_learned_from_judged_outcomes(tmp_path: Path) -> None:
+    """#821: with enough judged labels in its bucket a command's confidence leaves the prior."""
+
+    def overconfident(request: AskRequest) -> dict[str, Any]:
+        return v0.decide([v0.notify_in_view(request, confidence=0.99)])
+
+    agent = FakeAgent(
+        {"ingest.extract": v0.extract_title, "command.decide": overconfident}, clock=v0.utcnow
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Plan"}))
+        first = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY))[-1]
+        assert first.confidence == 0.5  # cold start: exactly the prior
+        issued = await v0.records(app, "calibration/issued/")
+        record = issued[f"calibration/issued/{first.id}"]
+        assert (record["raw"], record["prior"], record["confidence"]) == (0.99, 0.5, 0.5)
+
+        store = app.state.views._state
+        changes = []
+        for index in range(20):
+            changes.append(StateChange(f"calibration/issued/seed{index:02d}", dict(record)))
+            changes.append(
+                StateChange(
+                    f"calibration/labels/seed{index:02d}",
+                    {"status": "executed", "path": "asked", "outcome_id": f"o{index}"},
+                )
+            )
+        provenance = CommitProvenance(
+            actor="test", trigger="test", decision_id=None, basis=(), at=datetime.now(UTC)
+        )
+        await store.commit(SPACE, changes, provenance)
+
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Trip"}))
+        second = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY and m.id != first.id))[
+            -1
+        ]
+        coarse = (10 * 0.5 + 20) / 30
+        assert second.confidence == pytest.approx((10 * coarse + 20) / 30)
 
 
 # ---------------------------------------------------------------- rule 9

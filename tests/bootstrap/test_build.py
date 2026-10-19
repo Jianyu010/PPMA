@@ -10,6 +10,7 @@ import pytest
 
 from ppma.bootstrap import build, load_calibration
 from ppma.cli import main
+from ppma.core.calibration import Learning
 from ppma.core.decisions import CommandDraft
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
@@ -292,3 +293,25 @@ def test_a_handed_in_agent_records_into_and_replays_from_the_cassette(tmp_path: 
     asyncio.run(agent.ask(request))
     assert agent.snapshot()["hits"]["asks"] == 1
     assert agent.snapshot()["live"]["asks"] == 0
+
+
+def test_load_calibration_reads_the_learning_table(tmp_path: Path) -> None:
+    path = tmp_path / "calibration.toml"
+    path.write_text(
+        "default = 0.6\n[learning]\nmin_labels = 25\nstrength = 4\nenabled = false\n",
+        encoding="utf-8",
+    )
+    calibrator = load_calibration(path)
+    assert calibrator.calibrate(_draft("ui.notify")) == 0.6
+    assert calibrator.learning == Learning(min_labels=25, strength=4.0, enabled=False)
+
+
+@pytest.mark.parametrize(
+    "table",
+    ["min_labels = 0", "min_labels = 1.5", "strength = -1", "enabled = 1", "window = 3"],
+)
+def test_load_calibration_rejects_a_bad_learning_table(tmp_path: Path, table: str) -> None:
+    path = tmp_path / "calibration.toml"
+    path.write_text(f"[learning]\n{table}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="calibration"):
+        load_calibration(path)
