@@ -25,6 +25,10 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   /v0/spaces/{space}/plans` reads a space's plans as `PlanView`s — a human title from the
   `about` entries and next step, the due time and step count, never raw ids. The About you panel
   lists active plans next to in-flight dispatches and sends stopped/ended ones to Work done.
+- 2026-10-19 — **Privacy questions say which way data flows (#812)**: "Allow financial details in Git & GitHub?" is now "Let PPMA use your financial information when acting in Git & GitHub?", with the held action types; a target's pending labels are one question (per-label Allow/Never, Allow all). The clearance API is unchanged.
+
+
+
 Every change worth knowing gets a status entry: a new file `docs/status/YYYY-MM-DD-<slug>.md`
 holding one bullet, `- YYYY-MM-DD — **What is now true (#n)**: …` (how: `docs/status/README.md`).
 Never edit this list by hand: one file per entry means parallel PRs never edit the same lines

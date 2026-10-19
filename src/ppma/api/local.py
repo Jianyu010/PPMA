@@ -10,7 +10,8 @@ changes state.
 - ``GET /_local/status`` — idle / working / waiting, the running and recent activities, owed
   commands and dispatches, failed dispatches, when the agent keeps one its call tally, and the
   automatic backup's last run and last good copy (``null`` when backups are off; #461);
-  ``flow`` counts the flow policy's rule-13 holds and the engine's refusals (ADR-0033, #437).
+  ``flow`` counts the flow policy's rule-13 holds and the engine's refusals (ADR-0033, #437);
+  ``calibration`` is how well emitted confidences matched judged outcomes (ADR-0006, #821).
 - ``POST /_local/settle`` — wait until the work accepted so far has settled (lanes empty, no
   running task, no command a listening app still owes an answer to); ``504`` if it has not within
   ``timeout`` seconds. No clock moves: a timer due later is not waited for.
@@ -40,6 +41,7 @@ from ppma.core.records import OWNER_SPACE
 from ppma.core.views import Views
 from ppma.runtime.observe.activity import ActivityBoard
 from ppma.runtime.observe.attention import AttentionMetrics
+from ppma.runtime.observe.calibration import CalibrationReport
 from ppma.runtime.observe.export import EXPORT_VERSION, Exporter
 from ppma.runtime.observe.flow import FlowHolds
 from ppma.runtime.observe.tap import LedgerTap
@@ -89,6 +91,7 @@ class LocalState:
     exporter: Exporter | None = None
     backup: Callable[[], Any] | None = None
     attention: AttentionMetrics | None = None
+    calibration: CalibrationReport | None = None
 
 
 def _flow(local: LocalState, space: str, inference: Any) -> dict[str, Any]:
@@ -180,6 +183,9 @@ def local_router(dependencies: Sequence[Depends]) -> APIRouter:
             "inference": inference,
             "flow": _flow(local, space, inference),
             "backup": local.backup() if local.backup is not None else None,
+            "calibration": (
+                await local.calibration.snapshot(space) if local.calibration is not None else None
+            ),
         }
 
     @router.post("/_local/settle")

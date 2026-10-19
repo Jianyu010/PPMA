@@ -15,10 +15,10 @@ from datetime import datetime
 from weakref import WeakValueDictionary
 
 from ppma.core import records
-from ppma.core.calibration import NORMAL, Calibrator
+from ppma.core.calibration import FAST, NORMAL, Calibrator
 from ppma.core.commander.plan_timers import timer_record
 from ppma.core.commander.work import WorkRecord, parse_work
-from ppma.core.commit import Committer, emitted_id
+from ppma.core.commit import Committer, command_id, emitted_id
 from ppma.core.core import Handled
 from ppma.core.decisions import (
     ActivationDecision,
@@ -92,8 +92,9 @@ def decision(
 
 @dataclass(frozen=True, slots=True)
 class Issued:
-    """The commands a decision issues after the deadline filter, with their calibrated confidence
-    and the reasons the withheld ones were dropped."""
+    """The commands a decision issues after the deadline filter, with their calibrated prior
+    (``apply`` learns the emitted value from labels, #821) and the reasons the withheld ones were
+    dropped."""
 
     commands: tuple[CommandDraft, ...]
     confidences: tuple[float, ...]
@@ -189,11 +190,14 @@ class Commit:
 
         ``build`` reads state at ``version`` and returns a decision with
         ``expected_version=version``; a ``StaleDecision`` re-reads and rebuilds (rule 4). The
-        space is marked first (rule 8).
+        space is marked first (rule 8). ``confidences`` are the commands' priors from ``issue``;
+        each build's commands are learned from the space's labels before they are committed
+        (#821), with their ``calibration/issued/`` records.
         """
         await self.committer.mark_space(space)
         version = await self.state.version(space)
-        built = await build(version)
+        priors = tuple(confidences)
+        built, confidences = await self._learned(space, await build(version), priors)
         # Keep the initial build optimistic. On contention, serialize the fresh
         # rebuild and commit so other facade writers cannot exhaust its retries.
         # Model proposal calls happen in the handlers, outside this section.
@@ -203,7 +207,7 @@ class Commit:
                 fresh = await self.state.version(space)
                 if fresh != version or attempt:
                     version = fresh
-                    built = await build(version)
+                    built, confidences = await self._learned(space, await build(version), priors)
                 try:
                     applied = await self.committer.apply(
                         space,
@@ -222,6 +226,32 @@ class Commit:
                     continue
                 return Handled(decision=built, applied=applied, dispatch_id=dispatch_id)
             raise AssertionError("unreachable")
+
+    async def _learned(
+        self, space: str, built: ActivationDecision, priors: tuple[float, ...]
+    ) -> tuple[ActivationDecision, tuple[float, ...]]:
+        """``built`` with its commands' learned confidences and their calibration records (#821).
+
+        ``priors`` are what ``issue`` gave the commands; the calibrator moves them by the space's
+        outcome labels. The phase is the decision's own (``BasisRef("phase", FAST)`` on an early
+        wake). A count mismatch is left to the Committer, which refuses it.
+        """
+        if not built.commands or len(priors) != len(built.commands):
+            return built, priors
+        phase = (
+            FAST if any(ref.kind == "phase" and ref.ref == FAST for ref in built.basis) else NORMAL
+        )
+        learned = await self._calibrator.learn(
+            self.state,
+            space,
+            built.commands,
+            priors,
+            [command_id(built.decision_id, index) for index in range(len(built.commands))],
+            phase=phase,
+        )
+        if learned.records:
+            built = replace(built, deltas=(*built.deltas, *learned.records))
+        return built, learned.confidences
 
     async def announce(self, space: str, version: int, *, trigger: str) -> None:
         """Tell the apps ``about_me`` changed (rule 7); idempotent per trigger and version."""
