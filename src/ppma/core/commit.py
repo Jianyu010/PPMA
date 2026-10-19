@@ -27,6 +27,7 @@ from urllib.parse import unquote
 from ppma.core import records
 from ppma.core.decisions import (
     ActivationDecision,
+    BasisRef,
     CommandDraft,
     DecisionKind,
     Delta,
@@ -258,6 +259,7 @@ class Committer:
         causation_id: str | None = None,
         correlation_id: str | None = None,
         extra: Sequence[Delta] = (),
+        explain_basis: Sequence[BasisRef] = (),
     ) -> Applied:
         """Record a trigger that could not be handled, so it is never a silent drop (PPMA#109).
 
@@ -278,7 +280,13 @@ class Committer:
                 value={
                     "kind": kind.value,
                     "rationale": rationale,
-                    "basis": [{"kind": "failure", "ref": trigger, "note": reason}],
+                    "basis": [
+                        {"kind": "failure", "ref": trigger, "note": reason},
+                        *[
+                            {"kind": item.kind, "ref": item.ref, "note": item.note}
+                            for item in explain_basis
+                        ],
+                    ],
                     "trigger": trigger,
                 },
             )
