@@ -327,11 +327,16 @@ export function renderModel(root) {
       select && h("p", { class: "hint" }, meta.hint),
       ...fields,
       !isApi && meta.cli && h("p", { class: "hint mono" }, `$ ${meta.cli}  ·  login checked when you test`),
-      // A failed saved-engine test may return the same detail already held in EngineView.
-      // Show one diagnostic, while preserving distinct status and action messages.
-      view.detail && view.kind && !isDirty(slot)
-        && !(state.message?.slot === slot && state.message.text?.trim() === view.detail.trim())
-        && h("p", { class: `detail status-${view.status}`, "data-engine-detail": slot }, view.detail),
+      // Keep the saved diagnostic in the DOM even when a test repeats it: typing edits the
+      // existing nodes in place, so it must be possible to restore this detail on edit/revert.
+      view.detail && view.kind && h("p", {
+        class: `detail status-${view.status}`,
+        "data-engine-detail": slot,
+        hidden: isDirty(slot) || (
+          state.message?.slot === slot
+          && String(state.message.text ?? "").trim() === String(view.detail).trim()
+        ),
+      }, view.detail),
       messageFor(slot),
       h(
         "div",
