@@ -28,6 +28,7 @@ from ppma_contracts.holding import HoldingPolicy, TakeOpenRequest, TakeOpenSetti
 from ppma_contracts.ingest import IngestResult, MessageBatch
 from ppma_contracts.manifest import AppManifest, ManifestReceipt
 from ppma_contracts.memory import MemoryView, MemoryViewList
+from ppma_contracts.plans import PlansResponse
 from ppma_contracts.tokens import AppToken, AppTokenRequest, AppTokenRevocation
 
 Method = Literal["GET", "POST", "PUT", "DELETE"]
@@ -168,6 +169,15 @@ ROUTES: tuple[Route, ...] = (
         response_model=DispatchView,
         status_code=200,
         errors=(401, 403, 404),
+    ),
+    Route(
+        method="GET",
+        path="/v0/spaces/{space}/plans",
+        operation_id="list_plans",
+        summary="List the plans PPMA has installed; owner only.",
+        response_model=PlansResponse,
+        status_code=200,
+        errors=(401, 403),
     ),
     Route(
         method="GET",

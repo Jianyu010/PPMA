@@ -25,6 +25,7 @@ EXPECTED_ROUTES = {
     ("GET", "/v0/spaces/{space}/memory/views/{view}"),
     ("GET", "/v0/spaces/{space}/dispatches"),
     ("GET", "/v0/spaces/{space}/dispatches/{dispatch_id}"),
+    ("GET", "/v0/spaces/{space}/plans"),
     ("GET", "/v0/spaces/{space}/decisions/{decision_id}/explain"),
     ("GET", "/v0/spaces/{space}/flow"),
     ("PUT", "/v0/spaces/{space}/flow/clearances/{label}/{target}"),

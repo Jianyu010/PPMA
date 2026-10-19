@@ -67,6 +67,7 @@ from ppma_contracts.http import ROUTES
 from ppma_contracts.ingest import IngestResult, MessageBatch
 from ppma_contracts.manifest import AppManifest, ManifestReceipt
 from ppma_contracts.memory import MemoryView, MemoryViewList
+from ppma_contracts.plans import PlansResponse
 from ppma_contracts.tokens import AppToken, AppTokenRequest, AppTokenRevocation
 
 
@@ -163,6 +164,7 @@ OWNER_ONLY = frozenset(
         "get_memory_view",
         "list_dispatches",
         "get_dispatch",
+        "list_plans",
         "explain_decision",
         "get_flow_policy",
         "set_clearance",
@@ -366,6 +368,13 @@ async def get_dispatch(
     return dispatch
 
 
+async def list_plans(
+    space: str,
+    views: Annotated[Views, Depends(_get_views)],
+) -> PlansResponse:
+    return await views.plans(space)
+
+
 async def explain_decision(
     space: str,
     decision_id: str,
@@ -434,6 +443,7 @@ HANDLERS: dict[str, Callable[..., Any]] = {
     "get_memory_view": get_memory_view,
     "list_dispatches": list_dispatches,
     "get_dispatch": get_dispatch,
+    "list_plans": list_plans,
     "explain_decision": explain_decision,
     "get_flow_policy": get_flow_policy,
     "set_clearance": set_clearance,
