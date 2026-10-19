@@ -1,0 +1,75 @@
+[code] seed  seed r0: ok=True cost=16,964 (miss=13,002 hit=39,616) out=7,427 steps=16 tools=24 159.8s  ok
+[code] seed ok=True report_words=173
+[code] followup same_task raw r1: ok=True cost=6,737 (miss=3,076 hit=36,608) out=5,586 steps=5 tools=7 88.6s  ok
+[code] followup same_task fresh r1: ok=True cost=19,251 (miss=15,213 hit=40,384) out=10,241 steps=18 tools=22 207.6s  ok
+[code] followup same_task transcript r1: ok=True cost=8,179 (miss=5,933 hit=22,464) out=5,785 steps=8 tools=12 100.3s  ok
+[code] followup same_project raw r1: ok=True cost=6,888 (miss=2,427 hit=44,608) out=1,954 steps=6 tools=7 49.3s  ok
+[code] followup same_project fresh r1: ok=True cost=10,373 (miss=6,079 hit=42,944) out=3,562 steps=16 tools=23 83.0s  ok
+[code] followup same_project transcript r1: ok=True cost=4,383 (miss=3,525 hit=8,576) out=1,016 steps=5 tools=8 28.0s  ok
+[code] followup same_task raw r2: ok=True cost=11,006 (miss=4,382 hit=66,240) out=10,954 steps=8 tools=11 161.8s  ok
+[code] followup same_task fresh r2: ok=True cost=24,677 (miss=16,133 hit=85,440) out=11,742 steps=21 tools=36 256.2s  ok
+[code] followup same_task transcript r2: ok=True cost=9,343 (miss=6,213 hit=31,296) out=4,806 steps=10 tools=14 90.5s  ok
+[code] followup same_project raw r2: ok=True cost=5,241 (miss=1,529 hit=37,120) out=1,906 steps=5 tools=7 46.0s  ok
+[code] followup same_project fresh r2: ok=True cost=7,044 (miss=5,860 hit=11,840) out=1,421 steps=9 tools=16 50.0s  ok
+[code] followup same_project transcript r2: ok=True cost=13,567 (miss=9,305 hit=42,624) out=3,900 steps=13 tools=15 73.1s  ok
+[code] lane done; spent 673,942 of 5,000,000
+[mail] seed  seed r0: ok=True cost=13,045 (miss=11,343 hit=17,024) out=4,065 steps=10 tools=11 77.7s  ok
+[mail] seed ok=True report_words=170
+[mail] followup same_task raw r1: ok=True cost=5,334 (miss=3,222 hit=21,120) out=1,815 steps=4 tools=3 36.6s  ok
+[mail] followup same_task fresh r1: ok=True cost=14,597 (miss=11,807 hit=27,904) out=6,157 steps=12 tools=14 131.9s  ok
+[mail] followup same_task transcript r1: ok=True cost=5,443 (miss=4,445 hit=9,984) out=1,980 steps=5 tools=5 37.6s  ok
+[mail] followup same_project raw r1: ok=True cost=3,561 (miss=1,353 hit=22,080) out=1,640 steps=4 tools=3 33.3s  ok
+[mail] followup same_project fresh r1: ok=True cost=4,070 (miss=3,750 hit=3,200) out=1,054 steps=5 tools=6 34.2s  ok
+[mail] followup same_project transcript r1: ok=True cost=13,820 (miss=12,028 hit=17,920) out=3,849 steps=8 tools=8 66.8s  ok
+[mail] followup same_task raw r2: ok=True cost=3,120 (miss=1,450 hit=16,704) out=2,792 steps=3 tools=2 43.5s  ok
+[mail] followup same_task fresh r2: ok=True cost=16,230 (miss=10,841 hit=53,888) out=8,878 steps=17 tools=19 182.9s  ok
+[mail] followup same_task transcript r2: ok=True cost=7,294 (miss=5,124 hit=21,696) out=2,530 steps=8 tools=10 43.9s  ok
+[mail] followup same_project raw r2: ok=True cost=3,352 (miss=1,131 hit=22,208) out=1,060 steps=4 tools=3 26.4s  ok
+[mail] followup same_project fresh r2: ok=True cost=4,993 (miss=4,148 hit=8,448) out=1,027 steps=7 tools=8 35.4s  ok
+[mail] followup same_project transcript r2: ok=True cost=14,206 (miss=12,056 hit=21,504) out=4,863 steps=9 tools=9 78.0s  ok
+[mail] lane done; spent 1,062,030 of 5,000,000
+[trip] seed  seed r0: ok=True cost=6,704 (miss=5,046 hit=16,576) out=2,902 steps=7 tools=8 53.8s  ok
+[trip] seed ok=True report_words=104
+[trip] followup same_task raw r1: ok=True cost=5,533 (miss=2,493 hit=30,400) out=3,539 steps=6 tools=5 45.7s  ok
+[trip] followup same_task fresh r1: ok=True cost=11,677 (miss=9,795 hit=18,816) out=7,124 steps=10 tools=16 184.3s  ok
+[trip] followup same_task transcript r1: ok=True cost=6,814 (miss=5,060 hit=17,536) out=3,341 steps=6 tools=8 57.5s  ok
+[trip] followup same_project raw r1: ok=True cost=2,683 (miss=827 hit=18,560) out=745 steps=4 tools=3 18.5s  ok
+[trip] followup same_project fresh r1: ok=True cost=3,196 (miss=2,838 hit=3,584) out=820 steps=4 tools=5 17.5s  ok
+[trip] followup same_project transcript r1: ok=True cost=3,968 (miss=3,302 hit=6,656) out=785 steps=4 tools=4 21.5s  ok
+[trip] followup same_task raw r2: ok=True cost=4,337 (miss=1,790 hit=25,472) out=2,616 steps=5 tools=4 31.8s  ok
+[trip] followup same_task fresh r2: ok=True cost=7,511 (miss=5,297 hit=22,144) out=6,690 steps=9 tools=10 105.8s  ok
+[trip] followup same_task transcript r2: ok=True cost=6,307 (miss=5,078 hit=12,288) out=3,807 steps=5 tools=7 60.0s  ok
+[trip] followup same_project raw r2: ok=True cost=1,942 (miss=560 hit=13,824) out=868 steps=3 tools=2 16.2s  ok
+[trip] followup same_project fresh r2: ok=True cost=3,895 (miss=3,229 hit=6,656) out=649 steps=5 tools=6 14.6s  ok
+[trip] followup same_project transcript r2: ok=True cost=6,567 (miss=6,189 hit=3,776) out=637 steps=4 tools=4 17.4s  ok
+[trip] lane done; spent 1,344,345 of 5,000,000
+[course] seed  seed r0: ok=True cost=4,397 (miss=3,469 hit=9,280) out=2,551 steps=7 tools=9 37.9s  ok
+[course] seed ok=True report_words=20
+[course] followup same_task raw r1: ok=True cost=4,682 (miss=1,943 hit=27,392) out=1,276 steps=8 tools=7 26.6s  ok
+[course] followup same_task fresh r1: ok=True cost=13,918 (miss=8,241 hit=56,768) out=8,053 steps=16 tools=20 189.0s  ok
+[course] followup same_task transcript r1: ok=True cost=7,828 (miss=6,964 hit=8,640) out=2,748 steps=6 tools=8 51.7s  ok
+[course] followup same_project raw r1: ok=True cost=1,710 (miss=814 hit=8,960) out=1,325 steps=3 tools=2 20.1s  ok
+[course] followup same_project fresh r1: ok=True cost=6,703 (miss=5,455 hit=12,480) out=1,261 steps=8 tools=12 40.1s  ok
+[course] followup same_project transcript r1: ok=True cost=3,900 (miss=3,100 hit=8,000) out=640 steps=5 tools=7 31.0s  ok
+[course] followup same_task raw r2: ok=True cost=2,561 (miss=1,364 hit=11,968) out=2,066 steps=4 tools=4 27.9s  ok
+[course] followup same_task fresh r2: ok=True cost=12,528 (miss=9,488 hit=30,400) out=6,553 steps=12 tools=19 110.9s  ok
+[course] followup same_task transcript r2: ok=True cost=4,788 (miss=3,892 hit=8,960) out=2,830 steps=5 tools=8 39.8s  ok
+[course] followup same_project raw r2: ok=True cost=1,796 (miss=599 hit=11,968) out=670 steps=4 tools=3 15.2s  ok
+[course] followup same_project fresh r2: ok=True cost=9,223 (miss=7,770 hit=14,528) out=2,111 steps=10 tools=16 62.1s  ok
+[course] followup same_project transcript r2: ok=True cost=7,378 (miss=6,693 hit=6,848) out=964 steps=6 tools=8 31.4s  ok
+[course] lane done; spent 1,653,377 of 5,000,000
+[health] seed  seed r0: ok=True cost=4,370 (miss=3,839 hit=5,312) out=1,331 steps=4 tools=4 22.0s  ok
+[health] seed ok=True report_words=69
+[health] followup same_task raw r1: ok=True cost=2,005 (miss=987 hit=10,176) out=1,133 steps=3 tools=2 15.0s  ok
+[health] followup same_task fresh r1: ok=True cost=7,147 (miss=5,041 hit=21,056) out=3,750 steps=10 tools=13 70.4s  ok
+[health] followup same_task transcript r1: ok=True cost=4,903 (miss=4,109 hit=7,936) out=1,446 steps=4 tools=5 35.5s  ok
+[health] followup same_project raw r1: ok=True cost=1,511 (miss=493 hit=10,176) out=262 steps=3 tools=2 10.2s  ok
+[health] followup same_project fresh r1: ok=True cost=2,049 (miss=1,870 hit=1,792) out=795 steps=4 tools=4 28.3s  ok
+[health] followup same_project transcript r1: ok=True cost=1,723 (miss=1,480 hit=2,432) out=406 steps=3 tools=2 11.8s  ok
+[health] followup same_task raw r2: ok=True cost=1,621 (miss=565 hit=10,560) out=985 steps=3 tools=2 13.1s  ok
+[health] followup same_task fresh r2: ok=True cost=9,500 (miss=8,514 hit=9,856) out=2,290 steps=7 tools=8 55.8s  ok
+[health] followup same_task transcript r2: ok=True cost=4,838 (miss=4,044 hit=7,936) out=1,168 steps=4 tools=5 20.0s  ok
+[health] followup same_project raw r2: ok=True cost=1,518 (miss=507 hit=10,112) out=398 steps=3 tools=2 9.0s  ok
+[health] followup same_project fresh r2: ok=True cost=2,128 (miss=1,949 hit=1,792) out=669 steps=4 tools=4 20.3s  ok
+[health] followup same_project transcript r2: ok=True cost=4,255 (miss=3,506 hit=7,488) out=692 steps=4 tools=4 21.2s  ok
+[health] lane done; spent 1,812,230 of 5,000,000
