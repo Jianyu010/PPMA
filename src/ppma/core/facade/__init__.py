@@ -486,15 +486,42 @@ class EpistemicCore:
             timer_key = str(raw) if raw else None
             fired = trigger.payload.get("timer_version")
             timer_version = fired if isinstance(fired, int) else None
+        decision_id = self._ids()
+        extra: tuple[Delta, ...] = ()
+        explain_basis: tuple[BasisRef, ...] = ()
+        if isinstance(trigger, EventTrigger) and trigger.reread:
+            # A reread may fail outside the Ingestor's caught permanent-error path. Retire
+            # that durable claim with the failure decision, so restart cannot retry forever.
+            record = await self._state.get(space, f"{REFUSALS_PREFIX}{trigger.message.id}")
+            ref = f"reread:{trigger.message.id}"
+            if record is not None and record.value.get("status") == "queued":
+                extra = (
+                    Delta(
+                        record.key,
+                        {**record.value, "status": "done", "decision_id": decision_id},
+                    ),
+                )
+                explain_basis = (
+                    BasisRef(
+                        "reread",
+                        str(record.value.get("original_failure_id") or trigger.message.id),
+                    ),
+                    BasisRef(
+                        "reread_request",
+                        str(record.value.get("request_decision_id") or "unknown"),
+                    ),
+                )
         applied = await self._committer.record_failure(
             space,
-            decision_id=self._ids(),
+            decision_id=decision_id,
             trigger=ref,
             reason=reason,
             timer_key=timer_key,
             timer_version=timer_version,
             causation_id=causation_id,
             correlation_id=correlation_id,
+            extra=extra,
+            explain_basis=explain_basis,
         )
         if permanent:
             import_id = self._import_of(trigger)
