@@ -371,11 +371,15 @@ class Events:
             await self._bursts.discard(space, message.id)
             raise
         if today or held is not None:
-            await self._bursts.discard(space, message.id)
-            if held is not None:
-                return held
-            async with self._lock(space).hold():
-                return await self.ingest(space, message)
+            # Still registered while today's path commits (review F7): a later event of the
+            # space keeps waiting until this one's record is in.
+            try:
+                if held is not None:
+                    return held
+                async with self._lock(space).hold():
+                    return await self.ingest(space, message)
+            finally:
+                await self._bursts.discard(space, message.id)
         try:
             outcome = await self._ingestor.prepare(space, message, decision_id=self._ids())
         except BaseException:
@@ -424,9 +428,12 @@ class Events:
                 if shared is None:
                     members, blocker, version = await self._bursts.take(space, message.id)
                     if blocker is None:
-                        handled = await self._run_burst(space, message.id, members)
-                        await self._bursts.discard(space, message.id)
-                        return handled
+                        try:
+                            return await self._run_burst(space, message.id, members)
+                        finally:
+                            # Whatever the burst did, the holder's own entry leaves the
+                            # registry, a failing post-entry hook included (review F6).
+                            await self._bursts.discard(space, message.id)
             if shared is not None:
                 handled = await shared
                 await self._bursts.discard(space, message.id)
@@ -496,34 +503,54 @@ class Events:
 
     async def _judge_apart(self, space: str, own_id: str, members: Sequence[Member]) -> Handled:
         """A burst ask that failed for good: each member alone, in seq order, under the same
-        lock hold, each with its own commit and hooks — today's path (#859)."""
+        lock hold, each with its own commit and hooks — today's path (#859).
+
+        Each member is settled as soon as its own commit is in, before its hooks (review F2), so
+        a hook that fails never hands a committed member back to be judged again; only the
+        members not yet committed are released to handle themselves.
+        """
         own_handled: Handled | None = None
+
+        async def give_up() -> Handled | None:
+            await self._bursts.release(
+                space,
+                [item for item in members if item.state == TAKEN and item.event_id != own_id],
+            )
+            own = next((item for item in members if item.event_id == own_id), None)
+            if own is not None and own.handled.done():
+                # The holder's own event was settled before the failure; its call returns what
+                # it got instead of recording a failure for a handled event.
+                return own.handled.result()
+            return None
+
         for member in members:
             try:
-                handled = await self._judge_one(space, member)
+                committed = await self._commit_one(space, member)
             except BaseException:
-                await self._bursts.release(
-                    space,
-                    [item for item in members if item.state == TAKEN and item.event_id != own_id],
-                )
-                own = next((item for item in members if item.event_id == own_id), None)
-                if own is not None and own.handled.done():
-                    # The holder's own event was settled before the failure; its call returns
-                    # what it got instead of recording a failure for a handled event.
-                    return own.handled.result()
-                await self._bursts.discard(space, own_id)
+                settled = await give_up()
+                if settled is not None:
+                    return settled
                 raise
-            await self._bursts.settle(space, (member,), handled)
+            await self._bursts.settle(space, (member,), committed)
+            try:
+                handled = await self.after_entries(
+                    space, committed, trigger=_prepared_of(member).message.id
+                )
+            except BaseException:
+                settled = await give_up()
+                if settled is not None and member.event_id != own_id:
+                    return settled
+                raise
             if member.event_id == own_id:
                 own_handled = handled
         assert own_handled is not None, "the holder's own event is among the members"
         return own_handled
 
-    async def _judge_one(self, space: str, member: Member) -> Handled:
-        """One member alone: today's jurisdiction ask, commit and post-entry hooks (#859)."""
+    async def _commit_one(self, space: str, member: Member) -> Handled:
+        """One member alone: today's jurisdiction ask and commit, without the hooks (#859)."""
         prepared = _prepared_of(member)
         proposal = await self._ingestor.judge(space, (prepared,), decision_id=self._ids())
-        handled = await self._commit_proposal(
+        return await self._commit_proposal(
             space,
             prepared.message,
             proposal,
@@ -532,7 +559,6 @@ class Events:
             extra=self._streams_of((member,)),
             allow_reread=True,
         )
-        return await self.after_entries(space, handled, trigger=prepared.message.id)
 
     def _member_deltas(
         self,

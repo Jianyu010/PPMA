@@ -592,6 +592,8 @@ async def test_a_hook_failing_after_the_commit_never_judges_a_member_again(
     triggers = await _triggers_of(built)
     for message in events:
         assert len(triggers.get(message.id, [])) == 1, message.id
+    # Review F6: the holder's own entry left the registry too, failure or not.
+    assert built.core._bursts._spaces.get(SPACE, {}) == {}
 
 
 async def test_an_earlier_event_holds_later_ones_back_from_registration_on(
@@ -628,3 +630,114 @@ async def test_an_earlier_event_holds_later_ones_back_from_registration_on(
     triggers = await _triggers_of(built)
     assert len(triggers[first.id]) == 1
     assert len(triggers[second.id]) == 1
+
+
+async def test_a_hook_failing_in_the_one_by_one_fallback_never_judges_a_member_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review F2 (fallback): the burst ask fails for good, each member is judged alone, and the
+    first member's post-entry hook fails after its commit: that member is not judged again."""
+    events = [meal(1), meal(2), meal(3)]
+    releases = {("ingest.extract", message.id): asyncio.Event() for message in events}
+    script = {**SCRIPT, "ingest.burst_jurisdiction": PermanentInferenceError("broke its shape")}
+    built = await _build(Waiting(script, releases=releases))
+    real = built.core._events.after_entries
+    failed: list[str] = []
+
+    async def failing_once(space: str, handled: Handled, *, trigger: str) -> Handled:
+        # The second member's hook fails after its commit: it must not be judged again.
+        if trigger == events[1].id and not failed:
+            failed.append(trigger)
+            raise RuntimeError("storage hiccup after the commit")
+        return await real(space, handled, trigger=trigger)
+
+    monkeypatch.setattr(built.core._events, "after_entries", failing_once)
+    entries = [await built.core.ingest(message) for message in events]
+    tasks = [
+        asyncio.create_task(
+            built.core.handle(EventTrigger(SPACE, entry.entry.seq, message), BACKGROUND)
+        )
+        for message, entry in zip(events, entries, strict=True)
+    ]
+    await _until(built, {("ingest.extract", message.id) for message in events})
+    for message in reversed(events):
+        releases[("ingest.extract", message.id)].set()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+    assert failed == [events[1].id]
+    asked = [
+        str(_block(request, "EVENT").get("id"))
+        for request in built.agent.requests
+        if request.task == "ingest.jurisdiction"
+    ]
+    assert sorted(asked) == sorted(message.id for message in events), "each judged exactly once"
+    triggers = await _triggers_of(built)
+    for message in events:
+        assert len(triggers.get(message.id, [])) == 1, message.id
+    assert built.core._bursts._spaces.get(SPACE, {}) == {}
+
+
+async def test_an_event_on_todays_path_holds_later_ones_back_until_it_commits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review F7: an event that takes today's locked path stays registered until its commit is
+    in. Here the later event is already queued at the lock when the earlier one (which looks
+    checkpointed, so takes today's path) arrives: the later one must still wait for it."""
+    first, second = meal(1), meal(2)
+    built = await _build(Waiting({**SCRIPT, "ingest.burst_jurisdiction": burst_answer(1)}))
+    events_ = built.core._events
+    judged_before_first: list[int] = []
+    real_ingest = events_.ingest
+
+    async def today(space: str, message: Message, *, reread: bool = False) -> Handled:
+        judged_before_first.append(_tasks_of(built).count("ingest.jurisdiction"))
+        return await real_ingest(space, message, reread=reread)
+
+    real_get = built.state.get
+
+    async def checkpointed(space: str, key: str) -> StateRecord | None:
+        if key == ingest_progress.progress_key(first.id):
+            return _fake_progress(space, key)
+        return await real_get(space, key)
+
+    monkeypatch.setattr(events_, "ingest", today)
+    monkeypatch.setattr(built.state, "get", checkpointed)
+    entries = {message.id: await built.core.ingest(message) for message in (first, second)}
+
+    def start(message: Message) -> asyncio.Task[Handled]:
+        trigger = EventTrigger(SPACE, entries[message.id].entry.seq, message)
+        return asyncio.create_task(built.core.handle(trigger, BACKGROUND))
+
+    async with built.core._ingest_lock(SPACE).hold():
+        later = start(second)
+        await _until(built, {("ingest.extract", second.id)})
+        for _ in range(20):
+            await asyncio.sleep(0)  # the later event is ready and queued at the lock
+        earlier = start(first)
+        for _ in range(20):
+            await asyncio.sleep(0)  # the earlier one registered and queued behind it
+    await asyncio.gather(later, earlier)
+
+    assert judged_before_first == [0], "no jurisdiction ran before the earlier event's commit"
+    assert _tasks_of(built).count("ingest.jurisdiction") == 1
+
+
+def _fake_progress(space: str, key: str) -> StateRecord:
+    """A committed progress record for ``key``: the event reads as already checkpointed."""
+    from ppma.storage.ports.read import CommitProvenance
+
+    progress = ingest_progress.IngestProgress(
+        event_id=key.rsplit("/", 1)[-1],
+        at=NOW,
+        ingestion=ingest_progress.Ingestion(status=ingest_progress.COMMITTED),
+    )
+    return StateRecord(
+        space=space,
+        key=key,
+        value=progress.model_dump(mode="json"),
+        version=1,
+        updated_at=NOW,
+        provenance=CommitProvenance(
+            actor="test", trigger="test", decision_id=None, basis=(), at=NOW
+        ),
+    )
