@@ -1,0 +1,200 @@
+"""Text-only, injected-transport JiuwenSwarm A2A Harness groundwork for #807.
+
+No HTTP client, SDK, credentials, endpoint discovery or bootstrap wiring is created here.
+A real transport is deliberately absent until server-side tool restrictions, endpoint
+policy, task reconciliation and the owner's A2A-vs-model decision are verified.
+The optional caller-injected transport runs once; ambiguous submission never retries.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Awaitable, Callable, Mapping
+from datetime import UTC, datetime
+from typing import Any
+from uuid import uuid4
+
+from ppma.hyper_agent.adapters.harnesses.trust import envelope_labels
+from ppma.hyper_agent.ports.errors import (
+    BudgetExhaustedError,
+    NotClearedError,
+    PermanentInferenceError,
+)
+from ppma.hyper_agent.ports.harness import (
+    DispatchEnvelope,
+    DispatchOutcome,
+    DispatchResult,
+)
+from ppma.hyper_agent.ports.trust import EngineTrust
+from ppma.hyper_agent.ports.types import ModelProvenance, Usage
+
+A2ATransport = Callable[[dict[str, Any]], Awaitable[object]]
+MAX_REQUEST_BYTES = 16_384
+MAX_RESPONSE_BYTES = 32_768
+MAX_REPORT_BYTES = 16_384
+
+
+def _refuse(message: str) -> PermanentInferenceError:
+    """Mark a proven preflight/protocol failure as unsent or non-retryable."""
+    error = PermanentInferenceError(message)
+    error.calls = 0
+    return error
+
+
+def _parse_final(response: object, request_id: str, context_id: str) -> str:
+    """Read only a terminal task's 'response' text artifact; never expose thought/status."""
+    try:
+        size = len(json.dumps(response, allow_nan=False, ensure_ascii=False).encode("utf-8"))
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise PermanentInferenceError("A2A returned an invalid JSON result") from exc
+    if size > MAX_RESPONSE_BYTES:
+        raise PermanentInferenceError("A2A response exceeds allowed byte size")
+    if not isinstance(response, Mapping):
+        raise PermanentInferenceError("A2A response is not an object")
+    if response.get("jsonrpc") != "2.0" or response.get("id") != request_id:
+        raise PermanentInferenceError("A2A JSON-RPC identity mismatch")
+    if "error" in response:
+        raise PermanentInferenceError("A2A returned a remote error; do not resubmit")
+    result = response.get("result")
+    if not isinstance(result, Mapping):
+        raise PermanentInferenceError("A2A missing result")
+    task = result.get("task", result)
+    if not isinstance(task, Mapping):
+        raise PermanentInferenceError("A2A result is not a task")
+    if task.get("contextId") != context_id or not isinstance(task.get("id"), str):
+        raise PermanentInferenceError("A2A task identity mismatch")
+    status = task.get("status")
+    if not isinstance(status, Mapping) or status.get("state") != "TASK_STATE_COMPLETED":
+        raise PermanentInferenceError("A2A task not completed; do not resubmit")
+    artifacts = task.get("artifacts")
+    if not isinstance(artifacts, list) or not artifacts:
+        raise PermanentInferenceError("A2A completed without a response artifact")
+    texts: list[str] = []
+    seen_response = False
+    for artifact in artifacts:
+        if not isinstance(artifact, Mapping):
+            raise PermanentInferenceError("A2A malformed artifact")
+        if artifact.get("name") != "response":
+            # Tool traces, auxiliary artifacts and working-state data are not proposals.
+            continue
+        seen_response = True
+        metadata = artifact.get("metadata") or {}
+        if not isinstance(metadata, Mapping) or metadata.get("jiuwen_thought"):
+            raise PermanentInferenceError("A2A response marked as reasoning")
+        parts = artifact.get("parts")
+        if not isinstance(parts, list) or not parts:
+            raise PermanentInferenceError("A2A response has no text parts")
+        for part in parts:
+            if not isinstance(part, Mapping):
+                raise PermanentInferenceError("A2A malformed response part")
+            part_meta = part.get("metadata") or {}
+            if not isinstance(part_meta, Mapping) or part_meta.get("jiuwen_thought"):
+                raise PermanentInferenceError("A2A part marked as reasoning")
+            value = part.get("text")
+            if not isinstance(value, str) or not value.strip():
+                raise PermanentInferenceError("A2A response includes unsupported non-text data")
+            texts.append(value)
+    if not seen_response or not texts:
+        raise PermanentInferenceError("A2A missing final text response")
+    report = "\n".join(texts)
+    if len(report.encode("utf-8")) > MAX_REPORT_BYTES:
+        raise PermanentInferenceError("A2A final report exceeds allowed byte size")
+    return report
+
+
+class JiuwenSwarmA2AHarness:
+    """Parse A2A via an injected transport; never enable live transport by default.
+
+    An ``EngineTrust`` is mandatory even for direct use outside ``ClearedHarness``.
+    The remote execution environment is not proven read-only by this client: until
+    a pinned gateway enforces disabled tools, callers must inject only fake transports.
+    """
+
+    def __init__(
+        self,
+        transport: A2ATransport,
+        *,
+        trust: EngineTrust,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        new_id: Callable[[], str] = lambda: uuid4().hex,
+    ) -> None:
+        self._transport = transport
+        self._trust = trust
+        self._clock = clock
+        self._new_id = new_id
+
+    @property
+    def name(self) -> str:
+        """Name kept in dispatch provenance."""
+        return "jiuwenswarm-a2a"
+
+    async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
+        """Send one text-only A2A request after hard preflight; never retry a POST."""
+        missing = self._trust.missing(envelope_labels(envelope))
+        if missing:
+            raise NotClearedError(
+                f"{self.name} is not cleared for {', '.join(sorted(missing))}; nothing was sent",
+                engine=self.name,
+                level=self._trust.level.value,
+                missing=missing,
+            )
+        if envelope.budget.max_wall_seconds <= 0:
+            raise _refuse("A2A wall budget is exhausted")
+        if envelope.deadline is not None and envelope.deadline <= self._clock():
+            raise _refuse("A2A dispatch deadline expired")
+        if envelope.budget.max_tokens is not None or envelope.budget.max_cost_usd is not None:
+            raise _refuse("A2A cannot enforce remote hard token or cost budgets")
+        if envelope.tool_scope:
+            raise _refuse("A2A tool/effect delegation has not been authorized")
+        data = {
+            "goal": envelope.goal,
+            "completion": list(envelope.completion_criteria),
+            "context": [item.content for item in envelope.context],
+            "stop_conditions": list(envelope.stop_conditions),
+        }
+        text = json.dumps(data, ensure_ascii=False)
+        request_id = self._new_id()
+        if not isinstance(request_id, str) or not request_id.isascii() or not request_id.isalnum():
+            raise _refuse("A2A request identity must be ASCII alphanumeric")
+        context_id = f"ppma-{request_id}"
+        payload: dict[str, Any] = {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": "SendMessage",
+            "params": {
+                "message": {
+                    "messageId": f"ppma-message-{request_id}",
+                    "contextId": context_id,
+                    "role": "ROLE_USER",
+                    "parts": [{"text": text}],
+                }
+            },
+        }
+        if len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) > MAX_REQUEST_BYTES:
+            raise _refuse("A2A request exceeds allowed byte size")
+        try:
+            response = await self._transport(payload)
+        except Exception:
+            # A dropped reply may mean the remote task was already accepted. Never
+            # classify this as safe-to-retry or expose transport exception details.
+            raise PermanentInferenceError(
+                "A2A submission outcome ambiguous; reconcile remotely, never auto-resubmit"
+            ) from None
+        report = _parse_final(response, request_id, context_id)
+        return DispatchResult(
+            dispatch_id=envelope.dispatch_id,
+            outcome=DispatchOutcome.COMPLETED,
+            report=report,
+            evidence=(),
+            artifacts=(),
+            log="",
+            proposed_delta=None,
+            # Remote usage is unknown, not a free/zero-cost claim.
+            usage=Usage(),
+            provenance=ModelProvenance(
+                adapter=self.name,
+                model=None,
+                at=self._clock(),
+                request_id=request_id,
+            ),
+        )
