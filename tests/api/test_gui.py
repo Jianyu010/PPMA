@@ -2020,25 +2020,37 @@ def test_saving_only_a_new_api_key_starts_a_new_usage_session() -> None:
     assert json.loads(result.stdout) == {"afterKey": True, "writes": 1}
 
 
-def test_usage_layout_places_display_greeting_and_warning() -> None:
-    """#779: display fixed bottom-right, greeting centered at top, warning beside the greeting."""
+def test_usage_layout_docks_warning_above_counters_away_from_greeting() -> None:
+    """#870: only the usage dock is fixed; the warning does not move the greeting."""
     styles = (ASSETS / "styles.css").read_text(encoding="utf-8")
     main = (ASSETS / "js" / "main.js").read_text(encoding="utf-8")
     feed = (ASSETS / "js" / "feed.js").read_text(encoding="utf-8")
+
+    dock_rule = styles.split(".usage-dock {", 1)[1].split("}", 1)[0]
     display_rule = styles.split(".usage-display {", 1)[1].split("}", 1)[0]
-    assert "position: fixed" in display_rule
-    # #838 F6: with no counts read yet the box is empty, and an empty box is not drawn.
+    warning_rule = styles.split(".usage-warning-slot {", 1)[1].split("}", 1)[0]
+    # #870 F2: both desktop and narrow-screen feeds must clear the fixed warning dock.
+    assert ".feed { max-width: 660px; margin: 0 auto; padding: 28px 24px 200px; }" in styles
+    assert ".feed { padding: 16px 16px 200px; }" in styles
+    assert "position: fixed" in dock_rule
+    assert "right: 16px" in dock_rule
+    assert "bottom: 16px" in dock_rule
+    assert "flex-direction: column" in dock_rule
+    assert "align-items: flex-end" in dock_rule
+    assert "pointer-events: none" in dock_rule
+    assert "position: fixed" not in display_rule
+    assert "pointer-events: auto" in warning_rule
+    assert "max-width:" in warning_rule
+    # #838 F6: no counters read yet means the empty display stays hidden.
     assert ".usage-display:empty { display: none; }" in styles
-    assert "bottom:" in display_rule
-    assert "right:" in display_rule
-    greeting_rule = styles.split(".greeting-row {", 1)[1].split("}", 1)[0]
-    # The greeting holds the middle of three columns, so a warning beside it never moves it.
-    assert "grid-template-columns: 1fr auto 1fr" in greeting_rule
-    assert ".greeting-row > .greeting { grid-column: 2; }" in styles
-    assert ".usage-warning-slot { grid-column: 3;" in styles
+    assert ".usage-warning-slot:empty { display: none; }" in styles
     assert ".usage-warning {" in styles
-    assert 'class: "usage-display"' in main
+    assert 'h("div", { class: "usage-dock" }, usageWarning, usageDisplay)' in main
+    assert "    usageDock," in main
     assert '"data-usage-display"' in main
-    assert 'class: "greeting-row"' in feed
-    assert 'class: "greeting"' in feed
-    assert "warning: usageWarning" in main
+    assert '"data-usage-warning-slot"' in main
+    feed_call = main.split("renderFeed(feedRoot", 1)[1].split(");", 1)[0]
+    assert "warning: usageWarning" not in feed_call
+    assert "renderUsage({ display: usageDisplay, warning: usageWarning });" in main
+    assert 'h("h1", { class: "greeting" }, greeting + ".")' in feed
+    assert "greeting-row" not in feed

@@ -85,13 +85,21 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .light.orange, .tone-orange .light, .status-untested .light { background: var(--orange); }
 .tone-red .light, .status-failing .light { background: var(--red); }
 
-/* Usage display (#779): a constant, small readout fixed bottom-right. It never takes flow space,
-   so no panel pushes the greeting down. */
-.usage-display {
+/* Usage dock (#779, #870): warning above the fixed bottom-right session/total readout.
+   The dock never takes flow space or intercepts clicks outside the warning itself. */
+.usage-dock {
   position: fixed;
   right: 16px;
   bottom: 16px;
   z-index: 20;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  max-width: calc(100vw - 32px);
+  pointer-events: none;
+}
+.usage-display {
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -113,25 +121,17 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 /* ---------------------------------------------------------------- feed */
 
-.feed { max-width: 660px; margin: 0 auto; padding: 28px 24px 120px; }
+/* Reserve space below the final card for the stacked warning, counters and stale note (#870). */
+.feed { max-width: 660px; margin: 0 auto; padding: 28px 24px 200px; }
 .feed-head { margin: 20px 0 28px; text-align: center; }
 .eyebrow { margin: 0 0 4px; font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); }
-/* The greeting is always top and centered; the usage warning rides to its right (#779). The
-   middle column holds the greeting, so a warning never moves it. Wide windows lend the row the
-   page margins, so the warning fits beside the greeting; narrower ones put it under it. */
-.greeting-row { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; column-gap: 16px; }
-.greeting-row > .greeting { grid-column: 2; }
-.usage-warning-slot { grid-column: 3; justify-self: start; min-width: 0; max-width: 230px; text-align: left; }
+/* The greeting stays centered and no longer shares its row with usage warnings. */
+.usage-warning-slot {
+  max-width: min(360px, calc(100vw - 32px));
+  text-align: left;
+  pointer-events: auto;
+}
 .usage-warning-slot:empty { display: none; }
-@media (min-width: 1400px) {
-  /* The borrowed margins must not catch clicks meant for what lies under them (the orbit). */
-  .greeting-row { margin-inline: -150px; pointer-events: none; }
-  .greeting-row > * { pointer-events: auto; }
-}
-@media (max-width: 1399px) {
-  .greeting-row { grid-template-columns: 1fr; row-gap: 8px; }
-  .greeting-row > .greeting, .usage-warning-slot { grid-column: 1; justify-self: center; }
-}
 .greeting { margin: 0; font: 400 40px/1.1 var(--serif); letter-spacing: -0.01em; }
 .lede { margin: 8px 0 0; color: var(--muted); font-size: 16px; }
 .usage-warning {
@@ -159,6 +159,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
   line-height: 1;
   cursor: pointer;
 }
+.usage-warning-text { min-width: 0; overflow-wrap: anywhere; }
+.usage-warning-dismiss { flex: none; }
 .usage-warning-dismiss:hover { background: color-mix(in srgb, var(--orange) 15%, transparent); }
 
 .feed-section { margin-top: 28px; }
@@ -642,7 +644,7 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .in-shell.os-darwin .sheet-head { padding-top: 56px; }
 
 @media (max-width: 560px) {
-  .feed { padding: 16px 16px 110px; }
+  .feed { padding: 16px 16px 200px; }
   .greeting { font-size: 32px; }
   .sheet-head, .sheet-body { padding-left: 18px; padding-right: 18px; }
   .facts { grid-template-columns: 110px 1fr; }
