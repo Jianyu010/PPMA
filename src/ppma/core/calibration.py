@@ -10,11 +10,13 @@ same evidence — that is a property of the sample, not of the command, which is
 parameter of the call and never something a source may set for itself.
 
 Two steps (#821). ``calibrate`` gives a draft its *prior*: a fixed value per command type, or the
-phase's explicit prior. ``learn`` then moves that prior toward what the space's outcome labels
-say, per bucket — (phase, origin, target app, command type), then within it the band of the
-model's raw confidence (centred on the tool's other bands, so each label counts once) — by a
-beta-binomial update that leaves the prior untouched until a bucket
-holds ``Learning.min_labels`` judged labels. Cold start is therefore exactly the fixed values.
+phase's explicit prior. During cold start, before a model-origin tool bucket has enough judged
+labels, ``learn`` lets the model's raw 0–1 self-rating move that prior only partway away from its
+configured anchor; raw 0.5 is neutral and the contribution is bounded by
+``Learning.raw_weight``. Once the tool bucket has enough labels, empirical calibration takes
+over: a beta-binomial update per (phase, origin, target app, command type), then within it the band
+of the model's raw confidence (centred on the tool's other bands, so each label counts once). Fast
+phase and plan-step priors never use the raw cold-start adjustment.
 
 A label is *judged* when a person saw the command (``path: asked``) and answered it:
 ``executed`` is correct as issued; ``rejected``, ``modified``, ``dismissed`` and ``failed`` are
@@ -100,15 +102,17 @@ def judged(label: Mapping[str, Any]) -> bool | None:
 
 @dataclass(frozen=True, slots=True)
 class Learning:
-    """How far labels may move a prior.
+    """How raw model confidence and judged labels may move a configured prior.
 
-    ``min_labels`` judged labels in a bucket before it moves at all (below it the prior is
-    emitted exactly); ``strength`` is the prior's weight in pseudo-labels once it does.
-    ``enabled=False`` keeps every prior (the fixed calibrator of before #821).
+    ``min_labels`` judged labels in a tool bucket are required before empirical calibration
+    takes over; before that, a model-origin command may move its configured prior by at most
+    ``raw_weight * 0.5``, with raw 0.5 neutral. ``strength`` is the prior's weight in
+    pseudo-labels once empirical learning starts. ``enabled=False`` keeps every configured prior.
     """
 
     min_labels: int = 10
     strength: float = 10.0
+    raw_weight: float = 0.5
     enabled: bool = True
 
     def __post_init__(self) -> None:
@@ -116,6 +120,10 @@ class Learning:
             raise ValueError(f"calibration min_labels must be at least 1: {self.min_labels}")
         if not math.isfinite(self.strength) or self.strength <= 0:
             raise ValueError(f"calibration strength must be positive and finite: {self.strength}")
+        if not math.isfinite(self.raw_weight) or not 0.0 <= self.raw_weight <= 1.0:
+            raise ValueError(
+                f"calibration raw_weight must be finite and in [0, 1]: {self.raw_weight}"
+            )
 
 
 @dataclass(slots=True)
@@ -136,6 +144,19 @@ def shrink(prior: float, tally: Tally | None, learning: Learning) -> float:
     if not learning.enabled or tally is None or tally.total < learning.min_labels:
         return prior
     return (learning.strength * prior + tally.correct) / (learning.strength + tally.total)
+
+
+def raw_informed_prior(prior: float, raw: float, learning: Learning) -> float:
+    """A conservative cold-start seed from an LLM's uncalibrated self-rating.
+
+    Raw 0.5 is neutral. The configured prior remains the anchor and the self-rating may move it by
+    at most half of ``raw_weight``; malformed finite-range answers are clipped rather than allowed
+    to escape [0, 1]. This is only used until judged labels can calibrate the tool bucket.
+    """
+    if not learning.enabled or learning.raw_weight == 0.0 or not math.isfinite(raw):
+        return prior
+    bounded_raw = min(1.0, max(0.0, raw))
+    return min(1.0, max(0.0, prior + learning.raw_weight * (bounded_raw - 0.5)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -424,7 +445,19 @@ class LearnedCalibrator:
                 continue
             tool = tool_bucket(phase, draft.origin, draft.target, draft.type)
             fine = band_bucket(tool, draft.origin, draft.confidence)
-            emitted = fitted.confidence(prior, tool, fine, self.learning)
+            tool_tally = fitted.tools.get(tool)
+            cold_start = (
+                phase == NORMAL
+                and draft.origin == MODEL_ORIGIN
+                and self.learning.enabled
+                and (tool_tally is None or tool_tally.total < self.learning.min_labels)
+            )
+            seed = (
+                raw_informed_prior(prior, draft.confidence, self.learning)
+                if cold_start
+                else prior
+            )
+            emitted = fitted.confidence(seed, tool, fine, self.learning)
             confidences.append(emitted)
             records.append(
                 Delta(
@@ -438,6 +471,7 @@ class LearnedCalibrator:
                         "type": draft.type,
                         "raw": draft.confidence,
                         "prior": prior,
+                        "cold_start_prior": seed if cold_start else None,
                         "confidence": emitted,
                     },
                 )
