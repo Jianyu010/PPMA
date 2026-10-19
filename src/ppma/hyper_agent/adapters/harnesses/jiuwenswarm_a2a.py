@@ -99,6 +99,10 @@ def _parse_final(response: object, request_id: str, context_id: str) -> str:
             part_meta = part.get("metadata") or {}
             if not isinstance(part_meta, Mapping) or part_meta.get("jiuwen_thought"):
                 raise PermanentInferenceError("A2A part marked as reasoning")
+            # A2A parts are a tagged union: a text value cannot launder a file
+            # or structured payload attached to the same untrusted part.
+            if "file" in part or "data" in part:
+                raise PermanentInferenceError("A2A response includes unsupported non-text data")
             value = part.get("text")
             if not isinstance(value, str) or not value.strip():
                 raise PermanentInferenceError("A2A response includes unsupported non-text data")
