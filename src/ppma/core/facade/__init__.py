@@ -490,11 +490,11 @@ class EpistemicCore:
         extra: tuple[Delta, ...] = ()
         explain_basis: tuple[BasisRef, ...] = ()
         if isinstance(trigger, EventTrigger) and trigger.reread:
-            # A reread may fail outside the Ingestor's caught permanent-error path. Retire
-            # that durable claim with the failure decision, so restart cannot retry forever.
+            # Only permanent failures retire the persisted claim. A transient lane failure
+            # must leave it queued for restart recovery, not silently lose the re-read.
             record = await self._state.get(space, f"{REFUSALS_PREFIX}{trigger.message.id}")
             ref = f"reread:{trigger.message.id}"
-            if record is not None and record.value.get("status") == "queued":
+            if permanent and record is not None and record.value.get("status") == "queued":
                 extra = (
                     Delta(
                         record.key,
