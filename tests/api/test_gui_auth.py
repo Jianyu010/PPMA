@@ -152,8 +152,8 @@ def test_windows_cli_requires_session_warning_and_scoped_sidecar_restart() -> No
 def test_windows_cli_isolation_and_update_are_mutually_exclusive() -> None:
     """The update cannot slip in while the confirmation dialog or restart is pending."""
     shell = (DESKTOP / "main.js").read_text(encoding="utf-8")
-    assert "enabled: !updating && !changingCliIsolation && sidecar !== null" in shell
-    assert "if (updating || changingCliIsolation || sidecar === null) return;" in shell
+    assert "enabled: !updating && !moving && !changingCliIsolation && sidecar !== null" in shell
+    assert "if (updating || moving || changingCliIsolation || sidecar === null) return;" in shell
 
     toggle = shell.split("async function toggleWindowsCliIsolation()", 1)[1].split(
         "async function updatePpma()", 1
