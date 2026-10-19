@@ -15,6 +15,7 @@ import { renderPrivacy } from "./privacy.js";
 import { renderProactivity } from "./proactivity.js";
 import { renderTimezone, reportZone } from "./timezone.js";
 import { renderUsage } from "./usage.js";
+import { modelState, onModelChange, watchModel } from "./readiness.js";
 
 const FIRST_LIST_WAIT_MS = 3000;
 const ZONE_WAIT_MS = 1500;
@@ -168,15 +169,18 @@ async function boot() {
     const all = Object.keys(sources).length;
     fill(
       status,
-      h("span", { class: `light ${live === all ? "green" : live > 0 ? "orange" : "gray"}` }),
-      live === all ? "Connected" : live > 0 ? "Partly connected" : "Preview",
+      h("span", { class: `light ${modelState() === "waiting" ? "orange" : live === all && modelState() === "ready" ? "green" : "gray"}` }),
+      (live === all ? "Connected" : live > 0 ? "Partly connected" : "Preview") +
+        (modelState() === "waiting" ? " · Model disconnected" : modelState() === "unknown" ? " · Model status unavailable" : ""),
     );
     status.title = Object.entries(sources)
       .map(([area, s]) => `${area}: ${s.mode}${s.reason ? ` (${s.reason})` : ""}`)
       .join("\n");
   };
   onSourceChange(drawStatus);
+  onModelChange(drawStatus);
   drawStatus();
+  watchModel();
   // Probe the two areas only the ☰ panel reads, so the light can say Connected without opening it.
   memory.aboutMe().catch(() => {});
   memory.dispatches().catch(() => {});

@@ -36,6 +36,7 @@ from ppma.hyper_agent.ports import (
     InferenceError,
     is_transient,
 )
+from ppma.hyper_agent.ports.errors import EngineUnavailableError
 
 if TYPE_CHECKING:
     from ppma.hyper_agent.ports import Agent
@@ -132,7 +133,11 @@ class CallPolicyAgent:
                         in_flight = False
                     except Exception as exc:
                         in_flight = False
-                        if not is_transient(exc) or attempt >= self._policy.max_attempts:
+                        if (
+                            isinstance(exc, EngineUnavailableError)
+                            or not is_transient(exc)
+                            or attempt >= self._policy.max_attempts
+                        ):
                             if isinstance(exc, InferenceError):
                                 exc.calls += failed_calls
                             raise

@@ -32,6 +32,7 @@ from ppma.core.triggers import (
     Trigger,
     UserMessageTrigger,
 )
+from ppma.hyper_agent.ports.errors import EngineUnavailableError
 from ppma.hyper_agent.ports.harness import Harness
 from ppma.missions.sandbox import Sandbox
 from ppma.runtime.delivery import Delivery
@@ -128,8 +129,12 @@ class Runtime:
         activity: ActivityBoard | None = None,
         owed: OwedAnswers | None = None,
         backups: BackupTimer | None = None,
+        engine_ready: Callable[[], bool] | None = None,
+        engine_sleep: Sleeper = default_sleep,
     ) -> None:
         self._core = core
+        self._engine_ready = engine_ready
+        self._engine_sleep = engine_sleep
         self.backups = backups
         self._router = router
         self._harness = harness
@@ -405,6 +410,44 @@ class Runtime:
             await close()
 
     async def _handle(
+        self,
+        trigger: Trigger,
+        profile: Profile,
+        on_delta: Callable[[str], Awaitable[None]] | None,
+    ) -> Handled:
+        """Keep accepted work pending while its engine is disconnected (#679).
+
+        The doorbell continues recording independently. Cancellation at shutdown leaves the
+        event without a terminal decision, so normal ledger recovery resumes it on restart.
+        Only the explicit availability error parks work; malformed answers and trust refusals
+        keep their existing failure handling. Recovery starts a fresh Core view and ask budget.
+        """
+        while True:
+            while (
+                not isinstance(trigger, TimerTrigger)
+                and self._engine_ready is not None
+                and not self._engine_ready()
+            ):
+                await self._engine_sleep(1.0)
+            emitted = False
+
+            async def delta(chunk: str) -> None:
+                nonlocal emitted
+                emitted = True
+                if on_delta is not None:
+                    await on_delta(chunk)
+
+            try:
+                return await self._handle_once(trigger, profile, delta if on_delta else None)
+            except EngineUnavailableError:
+                if emitted:
+                    raise  # Never replay a streamed prefix the caller already received.
+                # No tight retry loop (in particular when /models works but quota is empty).
+                # This wait is outside the ask budget and is cancelled with the lane worker.
+                logger.warning("lane %s waiting for its model to recover", profile.name)
+                await self._engine_sleep(30.0)
+
+    async def _handle_once(
         self,
         trigger: Trigger,
         profile: Profile,

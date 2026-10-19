@@ -839,6 +839,16 @@ is the health suite demo (`docs/plans/2026-10-09-route-a-health-demo.md`).
 
 ## 11. Invariants (enforced where possible)
 
+Configured-engine outages (#679) leave accepted observations pending: the Runtime waits before
+handling when main is disconnected and parks a trigger on `EngineUnavailableError`, resuming at
+most once per 30 seconds with a fresh Core view and ask budget. Ingress still records through the
+Core. No terminal failure decision consumes the event during an outage; shutdown cancellation
+leaves it for the existing ledger recovery (ADR-0031), and committed wakes/timers retain their
+existing recovery. Model-free timers may still run. Shape, per-request budget and clearance
+failures retain their existing semantics. The optional System-1 slot falls back to main on an
+outage. These are lifecycle changes within the existing Runtime/HyperAgent ports, with no new
+ingestion or storage-write path.
+
 SQLite store shutdown (#825) waits for its in-flight snapshot and explicitly drains that snapshot
 before closing an owned connection. It does not depend on done callbacks being scheduled before
 the next drain check; cancellation shielding and caller-owned connections retain their semantics.

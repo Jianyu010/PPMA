@@ -38,6 +38,7 @@ from ppma.hyper_agent.ports import (
     TransientInferenceError,
     Usage,
 )
+from ppma.hyper_agent.ports.errors import ProviderUnavailableError
 
 CliKind = Literal["codex", "opencode"]
 
@@ -90,7 +91,7 @@ class _EventCollector:
         if event_type is not None and not isinstance(event_type, str):
             raise PermanentInferenceError(f"{self.kind}: invalid event")
         if event_type in {"turn.failed", "error", "session.error"}:
-            raise PermanentInferenceError(f"{self.kind}: provider reported failure")
+            raise ProviderUnavailableError(f"{self.kind}: provider reported failure")
         if self.kind == "codex":
             if event_type == "turn.completed":
                 self.completed = True
@@ -291,9 +292,9 @@ class CliAgent:
                 except TimeoutError as exc:
                     raise TransientInferenceError(f"{self.kind}: timeout") from exc
                 except OSError as exc:
-                    raise PermanentInferenceError(f"{self.kind}: CLI unavailable") from exc
+                    raise ProviderUnavailableError(f"{self.kind}: CLI unavailable") from exc
                 if result.returncode:
-                    raise PermanentInferenceError(f"{self.kind}: CLI exited {result.returncode}")
+                    raise ProviderUnavailableError(f"{self.kind}: CLI exited {result.returncode}")
                 answer, request_id = events.result(dropped_events=result.dropped_events)
                 return RawAnswer(
                     text=answer,

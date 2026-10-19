@@ -287,6 +287,11 @@ Corrections are not an endpoint: they are `user.correction` events on `/messages
   ids already seen. Duplicates are still a success (at-least-once delivery; PPMA dedupes on
   `id`). A batch containing any `kind: command` message is rejected as a whole (422) and nothing
   is recorded.
+- Acceptance records an observation independently of model availability (#679). With configured
+  engines, a disconnected main engine or a repairable provider outage leaves its handling pending;
+  ingress continues accepting events. Reconnection resumes processing, and the existing ledger
+  recovery retains pending observations across a server restart. Apps do not resend accepted ids
+  to trigger recovery. No envelope or route shape changes.
 - The snapshot, status and explain endpoints return `MemoryViewList`, `MemoryView`, `DispatchList`,
   `DispatchView`, or `Explanation` as `application/json`.
 

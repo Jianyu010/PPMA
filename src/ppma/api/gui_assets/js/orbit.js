@@ -7,6 +7,7 @@
 
 import { apps } from "./client.js";
 import { fill, h } from "./dom.js";
+import { modelCopy, onModelChange } from "./readiness.js";
 
 const SVG = "http://www.w3.org/2000/svg";
 const POLL_MS = 10_000;
@@ -26,6 +27,11 @@ export function renderOrbit(root, { onCount, openApps }) {
   let field = null;
   let caption = null;
   let count = null; // null until the first app list
+  let currentLinks = [];
+  const drawCaption = () => {
+    if (caption) fill(caption, modelCopy() ? `${modelCopy().title} ${modelCopy().detail}` : summary(currentLinks));
+  };
+  const unsubscribeModel = onModelChange(drawCaption);
 
   const mount = () => {
     svg = document.createElementNS(SVG, "svg");
@@ -45,7 +51,7 @@ export function renderOrbit(root, { onCount, openApps }) {
         h("span", { class: "dot" }),
       ),
     );
-    caption = h("p", { class: "orbit-caption" });
+    caption = h("p", { class: "orbit-caption", role: "status" });
     fill(root, field, caption);
   };
 
@@ -63,6 +69,7 @@ export function renderOrbit(root, { onCount, openApps }) {
   };
 
   const update = (links) => {
+    currentLinks = links;
     if (links.length > 0 && !field) mount();
     const slots = links.map((_, index) => -Math.PI / 2 + (index * 2 * Math.PI) / links.length);
     const seen = new Set();
@@ -94,7 +101,7 @@ export function renderOrbit(root, { onCount, openApps }) {
         "aria-label",
         "Linked apps",
       );
-      fill(caption, summary(links));
+      drawCaption();
     }
     if (still) settle();
     start();
@@ -214,6 +221,7 @@ export function renderOrbit(root, { onCount, openApps }) {
   const timer = setInterval(refresh, POLL_MS);
   window.addEventListener?.("ppma:apps-changed", refresh);
   return () => {
+    unsubscribeModel();
     clearInterval(timer);
     window.removeEventListener?.("ppma:apps-changed", refresh);
     if (frame !== null) cancelAnimationFrame(frame);

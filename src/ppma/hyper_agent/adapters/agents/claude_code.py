@@ -88,6 +88,7 @@ from ppma.hyper_agent.ports import (
     TransientInferenceError,
     Usage,
 )
+from ppma.hyper_agent.ports.errors import ProviderUnavailableError
 
 if TYPE_CHECKING:
     from ppma.hyper_agent.ports import Agent
@@ -247,7 +248,7 @@ class ClaudeCodeAgent:
                 f"claude code task={task} timed out after {invocation.timeout:g}s"
             ) from exc
         except OSError as exc:
-            raise PermanentInferenceError(
+            raise ProviderUnavailableError(
                 f"claude code task={task} could not start {self._command!r}: {type(exc).__name__}"
             ) from exc
         if run.dropped_events:
@@ -276,7 +277,10 @@ class ClaudeCodeAgent:
             result = _whole_document(run.stdout)
         if result is None:
             tail = run.stderr.decode("utf-8", errors="replace").strip()[-_STDERR_TAIL:]
-            raise PermanentInferenceError(
+            error_type = (
+                ProviderUnavailableError if run.returncode != 0 else PermanentInferenceError
+            )
+            raise error_type(
                 f"claude code exited {run.returncode} with no JSON result"
                 + (f": {tail}" if tail else "")
             )
@@ -286,7 +290,7 @@ class ClaudeCodeAgent:
                 f" {_error_detail(result)[:_STDERR_TAIL]}"
             )
         if run.returncode != 0 or result.get("is_error"):
-            raise PermanentInferenceError(
+            raise ProviderUnavailableError(
                 f"claude code exited {run.returncode} (is_error={bool(result.get('is_error'))}):"
                 f" {_error_detail(result)[:_STDERR_TAIL]}"
             )
