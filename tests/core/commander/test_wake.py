@@ -564,3 +564,16 @@ def test_decide_capability_lookup_error_does_not_abort_the_wake() -> None:
         assert "do not assume file editing" in agent.requests[0].instructions
 
     asyncio.run(scenario())
+
+def test_decide_label_failure_is_contained_as_skipped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # F3: deriving decision sensitivity used to be within the ask's exception boundary.
+    def broken(*args: object, **kwargs: object) -> frozenset[str]:
+        raise ValueError("labels unavailable")
+
+    monkeypatch.setattr("ppma.core.commander.call.decide_labels", broken)
+    proposal, agent = asyncio.run(_wake(decide(silence="no action")))
+    assert proposal.skipped is not None
+    assert "labels unavailable" in proposal.skipped
+    assert agent.requests == []
