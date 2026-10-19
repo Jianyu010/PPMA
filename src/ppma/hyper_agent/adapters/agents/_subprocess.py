@@ -285,6 +285,7 @@ async def run_subprocess(call: Invocation) -> CompletedRun:
         raise
     return CompletedRun(process.returncode or 0, stdout, stderr, dropped)
 
+
 def scrub_env(environ: Mapping[str, str]) -> dict[str, str]:
     """A copy of ``environ`` without a host session's variables and PPMA's secrets.
 
