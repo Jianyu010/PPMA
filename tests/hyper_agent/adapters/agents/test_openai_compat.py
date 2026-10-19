@@ -375,3 +375,59 @@ def test_an_empty_text_answer_cut_twice_fails() -> None:
     transport = FakeTransport([_cut(""), _cut("  ")])
     with pytest.raises(AnswerShapeError, match="cut off at the output limit"):
         asyncio.run(_agent(transport).ask(_request(TextShape())))
+
+
+@pytest.mark.parametrize("raw", [b"PRIVATE invalid JSON", b"\xff", b"[]", b"null"])
+def test_transport_envelope_errors_reach_agent_as_permanent(raw: bytes) -> None:
+    """#760: malformed HTTP envelopes must not trigger a transient retry or shape re-ask."""
+    import io
+    from unittest.mock import patch
+
+    response = io.BytesIO(raw)
+    client = LLMClient(base_url="https://example.invalid/v1", model="test-model")
+    agent = OpenAIAgent(client, clock=_fixed_clock)
+    with (
+        patch("urllib.request.urlopen", return_value=response) as opener,
+        pytest.raises(PermanentInferenceError) as info,
+    ):
+        asyncio.run(agent.ask(_request(TextShape())))
+    assert not is_transient(info.value)
+    assert opener.call_count == 1
+    assert "PRIVATE" not in str(info.value)
+    assert response.closed
+
+
+def test_oversized_http_response_reaches_agent_as_permanent() -> None:
+    """#759: the full adapter boundary stays permanent even for an unbounded peer."""
+    import io
+    from unittest.mock import patch
+
+    from ppma.hyper_agent.adapters.agents.llm_client import MAX_RESPONSE_BYTES
+
+    response = io.BytesIO(b'{"x":"' + b"x" * MAX_RESPONSE_BYTES)
+    client = LLMClient(base_url="https://example.invalid/v1", model="test-model")
+    with (
+        patch("urllib.request.urlopen", return_value=response) as opener,
+        pytest.raises(PermanentInferenceError, match="exceeds 8 MiB") as info,
+    ):
+        asyncio.run(OpenAIAgent(client, clock=_fixed_clock).ask(_request(TextShape())))
+    assert not is_transient(info.value)
+    assert opener.call_count == 1
+    assert response.closed
+
+
+def test_deeply_nested_http_json_is_permanent_at_agent_boundary() -> None:
+    """#760: decoder RecursionError must never escape the adapter or be retried."""
+    import io
+    from unittest.mock import patch
+
+    response = io.BytesIO(b"[" * 20_000 + b"]" * 20_000)
+    client = LLMClient(base_url="https://example.invalid/v1", model="test-model")
+    with (
+        patch("urllib.request.urlopen", return_value=response) as opener,
+        pytest.raises(PermanentInferenceError, match="invalid JSON or UTF-8") as info,
+    ):
+        asyncio.run(OpenAIAgent(client, clock=_fixed_clock).ask(_request(TextShape())))
+    assert not is_transient(info.value)
+    assert opener.call_count == 1
+    assert response.closed
