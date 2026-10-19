@@ -274,6 +274,21 @@ def test_an_undated_entry_file_takes_its_name_s_date() -> None:
     assert lines == ["- 2026-10-19 — **X (#5)**: one", "  two"]
 
 
+def test_an_undated_entry_file_keeps_its_indentation() -> None:
+    lines = file_entry("2026-10-19-x.md", "**X (#5)**: one\n  - nested\n\n      code\n")
+    assert lines == ["- 2026-10-19 — **X (#5)**: one", "    - nested", "", "        code"]
+
+
+def test_a_blank_entry_file_is_neither_folded_nor_deleted() -> None:
+    files = {"2026-10-19-empty.md": " \n\n", "2026-10-18-a.md": entry("2026-10-18", "A (#3)")}
+    text = agents(summary("2026-10-16"))
+    assert [e.split("**")[1] for e in pending(text, files=files)] == ["A (#3)"]
+    result = fold(text, None, DAY, "One.", files=files)
+    assert result.removed == ("2026-10-18-a.md",)
+    assert "- 2026-10-19 — \n" not in result.log
+    assert fold(text, None, DAY, "unused", files={"2026-10-19-empty.md": ""}).folded == 0
+
+
 def test_fold_moves_entry_files_to_the_log_and_names_them() -> None:
     files = {"2026-10-18-a.md": entry("2026-10-18", "File A (#3)")}
     text = agents(entry("2026-10-17", "Listed (#1)"), summary("2026-10-16"))

@@ -138,19 +138,25 @@ def entry_files(names: list[str]) -> list[str]:
 
 
 def file_entry(name: str, text: str) -> list[str]:
-    """One entry file as a §2 bullet's lines: its text, dated by its name when it is not."""
-    lines = _strip(text.strip("\n").split("\n")) if text.strip() else [""]
+    """One entry file as a §2 bullet's lines: its text, dated by its name when it is not.
+
+    A blank file is no entry (``[]``): it is neither folded nor deleted. Continuation lines keep
+    their own indentation under the bullet.
+    """
+    if not text.strip():
+        return []
+    lines = _strip(text.strip("\n").split("\n"))
     if DATED.match(lines[0]):
         return lines
     first = lines[0].removeprefix("- ").strip()
-    rest = [f"  {line.strip()}" if line.strip() else "" for line in lines[1:]]
+    rest = [f"  {line}" if line.strip() else "" for line in lines[1:]]
     return [f"- {name[:10]} — {first}", *rest]
 
 
 def _file_items(files: Files | None, on: str | None) -> list[tuple[str, list[str]]]:
     files = files or {}
     items = [(name, file_entry(name, files[name])) for name in entry_files(list(files))]
-    return [(name, item) for name, item in items if on in (None, _date(item))]
+    return [(name, item) for name, item in items if item and on in (None, _date(item))]
 
 
 def pending(agents: str, on: str | None = None, files: Files | None = None) -> list[str]:
