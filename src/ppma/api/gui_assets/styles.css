@@ -104,7 +104,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
   font-size: 12px;
   pointer-events: none;
 }
-.usage-display[data-stale="true"] { opacity: 0.6; }
+.usage-display:empty { display: none; }
+.usage-display[data-stale="true"] .usage-display-row { opacity: 0.6; }
+.usage-display-note { max-width: 220px; white-space: normal; color: var(--faint); font-size: 11px; }
 .usage-display-row { display: flex; align-items: baseline; gap: 8px; white-space: nowrap; }
 .usage-display-label { width: 52px; color: var(--faint); text-transform: uppercase; letter-spacing: 0.04em; font-size: 10.5px; }
 .usage-display-value { color: var(--ink); font-variant-numeric: tabular-nums; }

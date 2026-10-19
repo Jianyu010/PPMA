@@ -1106,12 +1106,13 @@ def test_usage_display_and_dismissible_warning_track_the_session() -> None:
       await tick(30000);
       await settle();
       const keptOnFailure = display.textContent.includes((21000).toLocaleString())
-        && display.attrs.title.startsWith("Not updated") && display.attrs["data-stale"] === "true";
+        && display.textContent.includes("Not current") && display.attrs["data-stale"] === "true";
       // #838 F4: an unknown call count is left out, never shown as 0.
       fail = false; calls = undefined;
       await tick(30000);
       await settle();
-      const noCalls = !display.textContent.includes("calls") && display.attrs.title === "";
+      const noCalls = !display.textContent.includes("calls")
+        && !display.textContent.includes("Not current");
       stop();
       console.log(JSON.stringify({shown, showsDisplay, dismissed, stillDismissed,
         at2x, at3x, off, newSession, warnAgain, warnsAfterRestart, keptOnFailure, noCalls,
@@ -1861,6 +1862,8 @@ def test_usage_layout_places_display_greeting_and_warning() -> None:
     feed = (ASSETS / "js" / "feed.js").read_text(encoding="utf-8")
     display_rule = styles.split(".usage-display {", 1)[1].split("}", 1)[0]
     assert "position: fixed" in display_rule
+    # #838 F6: with no counts read yet the box is empty, and an empty box is not drawn.
+    assert ".usage-display:empty { display: none; }" in styles
     assert "bottom:" in display_rule
     assert "right:" in display_rule
     greeting_rule = styles.split(".greeting-row {", 1)[1].split("}", 1)[0]

@@ -258,14 +258,16 @@ export function renderUsage({ display = null, warning = null } = {}) {
     );
     session = counters?.session ?? null;
     if (display) {
-      // A failed read keeps the last counts, marked as not current (#838 review F3).
+      // A failed read keeps the last counts, marked as not current (#838 review F3). The box
+      // takes no pointer events (it never blocks the page), so the mark is a visible line, not a
+      // tooltip (F5); with no counts the box is empty and hidden (F6).
       display.setAttribute("data-stale", stale ? "true" : "false");
-      display.setAttribute("title", stale ? "Not updated: PPMA's usage could not be read just now" : "");
       fill(display, counters === null
         ? null
         : [
             counterRow("Session", counters.session.tokens, counters.session.calls),
             counterRow("Total", counters.total.tokens, counters.total.calls),
+            stale && h("div", { class: "usage-display-note" }, "Not current: PPMA's usage could not be read just now"),
           ]);
     }
     if (!warning) return;
