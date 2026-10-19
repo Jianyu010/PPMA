@@ -71,6 +71,9 @@ class WokeBy(BaseModel):
     answered: tuple[str, ...] = ()
     """What the PPMA inbox already answered the waking requests from memory (ADR-0040): the
     user has read it, so the Commander neither repeats nor contradicts it (#810)."""
+    answered_only: bool = False
+    """Every event that woke the Commander is a request ``answered`` covers: only then is a lone
+    notice to the inbox a repeat of that answer (#815 review F3)."""
 
     @property
     def requesting_apps(self) -> tuple[str, ...]:

@@ -152,7 +152,12 @@ class Wake:
             if USER_REQUEST_WAKE in woke_by.kinds and space == OWNER_SPACE:
                 answered = await self._feed_answers(space, (*events, *woke_by.plain_refs))
                 if answered:
-                    woke_by = woke_by.model_copy(update={"answered": answered})
+                    # The repeat guard holds only when nothing else woke us: a folded wake may
+                    # carry another event whose notice is not a repeat (#815 review F3).
+                    only = bool(events) and set(events) <= set(answered)
+                    woke_by = woke_by.model_copy(
+                        update={"answered": tuple(answered.values()), "answered_only": only}
+                    )
             work = await self._commit.work(space)
             events = tuple(
                 dict.fromkeys(
@@ -236,8 +241,9 @@ class Wake:
                 logger.info("v0 wake on %s: a relied-on entry changed; asking again", trigger)
         raise AssertionError("unreachable")
 
-    async def _feed_answers(self, space: str, refs: Sequence[str]) -> tuple[str, ...]:
-        """The replies the PPMA inbox already gave the requests among ``refs`` (ADR-0040, #810).
+    async def _feed_answers(self, space: str, refs: Sequence[str]) -> dict[str, str]:
+        """The replies the PPMA inbox already gave the requests among ``refs``, by request id
+        (ADR-0040, #810).
 
         A request from the request box is answered from memory by a converse turn beside its
         intake; the reply shares the request's id as correlation and is recorded after it. A
@@ -245,8 +251,8 @@ class Wake:
         not waited for: acting never waits on the answer.
         """
         if self._ledger is None:
-            return ()
-        found: list[str] = []
+            return {}
+        found: dict[str, str] = {}
         for ref in dict.fromkeys(refs):
             request = await self._ledger.get(space, ref)
             if request is None:
@@ -256,8 +262,8 @@ class Wake:
                 continue
             reply = await self._reply_to(space, message.id, after=request.seq)
             if reply is not None and not reply.startswith(COULD_NOT_ANSWER):
-                found.append(reply)
-        return tuple(found)
+                found[message.id] = reply
+        return found
 
     async def _reply_to(self, space: str, request_id: str, *, after: int) -> str | None:
         """The converse reply correlated with ``request_id``, recorded after seq ``after``."""

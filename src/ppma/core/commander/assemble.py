@@ -13,10 +13,11 @@ space showed the request at once (#695) and answered it from what PPMA holds whi
 entry of the space are dropped from the binding (nothing dangles); the kept ones are cited as
 ``memory`` basis refs.
 
-A request from the request box was answered from memory in the feed (ADR-0040): on its own wake
-(kinds ``user_request`` and ``surface_change`` only) the facade passes that reply in
-``WokeBy.answered``, and a decision whose only moves are ``ui.notify`` or ``ui.deliver_brief`` to
-the inbox is not issued: it would answer the user twice, maybe differently (#810).
+A request from the request box was answered from memory in the feed (ADR-0040): on its wake the
+facade passes that reply in ``WokeBy.answered``. When every waking event is such an answered
+request (``answered_only``; kinds ``user_request`` and ``surface_change`` only), a decision whose
+only issued moves are ``ui.notify`` or ``ui.deliver_brief`` to the inbox is not issued and is
+recorded as unmet: it would answer the user twice, maybe differently (#810).
 
 Rule 12 (#262): an entry marked ``unplaced`` responds to something PPMA has no record of, so
 only the user may be told or asked about it. A non-``ui.*`` command, a dispatch or an effect plan
@@ -793,7 +794,7 @@ def _repeats_feed_answer(
     first. It is judged after validation: a sibling move the Core withheld does not let the
     repeat out (#815 review F1), and a Core notice (rules 12 and 15) is never dropped.
     """
-    if not woke_by.answered or not set(woke_by.kinds) <= REQUEST_WAKE_KINDS:
+    if not woke_by.answered_only or not set(woke_by.kinds) <= REQUEST_WAKE_KINDS:
         return False
     if not commands or dispatch is not None or plans or len(commands) != issued_by_model:
         return False
@@ -822,10 +823,13 @@ def assemble(
     work.fallback(answer.review)
     work.tell_unplaced()
     if _repeats_feed_answer(work.commands, issued_by_model, woke_by, dispatch, plans):
+        # Recorded as unmet, so the decision's explanation shows what was not sent and why.
+        for draft in work.commands:
+            work.miss(
+                f"{draft.target}.{draft.type}",
+                "rule 2: the PPMA inbox already answered this request in the feed; not told twice",
+            )
         work.commands.clear()
-        work.notes.append(
-            "rule 2: the PPMA inbox already answered this request in the feed; not told twice"
-        )
     for wanted in answer.unmet:
         if wanted.strip():
             work.miss("wanted", wanted.strip())
