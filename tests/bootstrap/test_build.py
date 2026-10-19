@@ -308,7 +308,14 @@ def test_load_calibration_reads_the_learning_table(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "table",
-    ["min_labels = 0", "min_labels = 1.5", "strength = -1", "enabled = 1", "window = 3"],
+    [
+        "min_labels = 0",
+        "min_labels = 1.5",
+        "strength = -1",
+        "strength = inf",
+        "enabled = 1",
+        "window = 3",
+    ],
 )
 def test_load_calibration_rejects_a_bad_learning_table(tmp_path: Path, table: str) -> None:
     path = tmp_path / "calibration.toml"

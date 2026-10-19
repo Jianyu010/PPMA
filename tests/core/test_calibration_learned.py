@@ -212,7 +212,10 @@ def test_bands() -> None:
     assert band(1.0) == "high"
 
 
-@pytest.mark.parametrize("learning", [{"min_labels": 0}, {"strength": 0.0}])
+@pytest.mark.parametrize(
+    "learning",
+    [{"min_labels": 0}, {"strength": 0.0}, {"strength": float("inf")}, {"strength": float("nan")}],
+)
 def test_invalid_learning_is_rejected(learning: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match="calibration"):
         Learning(**learning)

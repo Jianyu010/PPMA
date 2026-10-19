@@ -27,6 +27,7 @@ the raw confidence, the prior and the emitted value): the fit joins these with
 the facade commits the records with the decision. Everything here is deterministic and offline.
 """
 
+import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -109,8 +110,8 @@ class Learning:
     def __post_init__(self) -> None:
         if self.min_labels < 1:
             raise ValueError(f"calibration min_labels must be at least 1: {self.min_labels}")
-        if self.strength <= 0:
-            raise ValueError(f"calibration strength must be positive: {self.strength}")
+        if not math.isfinite(self.strength) or self.strength <= 0:
+            raise ValueError(f"calibration strength must be positive and finite: {self.strength}")
 
 
 @dataclass(slots=True)
