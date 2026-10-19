@@ -2,8 +2,8 @@
 
 Served on every profile under ``/_local/`` (the prefix of the GUI's local API,
 docs/specs/ppma-app.md §3), for loopback clients only, and for the owner only: the same bearer
-token the contract's owner routes take (any token under ``--auth dev``). They read; nothing here
-changes state.
+token the contract's owner routes take (any token under ``--auth dev``). Observation
+routes read only; the explicitly requested event re-read below commits recovery intent.
 
 - ``GET /_local/ledger`` — the ledger tap: what this server committed since it started, as
   rendered entries with per-space ascending cursors (``after``/``limit`` page it).
@@ -17,6 +17,10 @@ changes state.
   ``timeout`` seconds. No clock moves: a timer due later is not waited for.
 - ``GET /_local/export`` — the owner's readable copy of a space: a versioned zip of JSON and
   files (``docs/specs/export-format.md``; ADR-0035, #462), plaintext.
+- ``GET /_local/events/refusals`` — count of recent, durable engine-clearance failures
+  eligible for owner-requested app-event re-reading (seven-day lookback).
+- ``POST /_local/events/read-again`` — persist up to 25 re-read claims and queue the
+  original events on the existing intake lane. Owner-only, never a doorbell resend.
 - ``GET /_local/flow/event-types`` — every event type the registered manifests declare, with its
   declared sensitivity label: what the app's Privacy area offers to relabel (ADR-0033, #433).
 
