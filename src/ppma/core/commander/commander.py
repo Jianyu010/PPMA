@@ -18,7 +18,7 @@ from ppma.core.commander.answers import CommanderAnswer
 from ppma.core.commander.plans import Plan, Step
 from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.wakes import WokeBy
-from ppma.core.decisions import BasisRef, CommandDraft
+from ppma.core.decisions import PLAN_ORIGIN, BasisRef, CommandDraft
 from ppma.core.expiry import ExpiryPolicy
 from ppma.core.ingestor import prompts as event_prompts
 from ppma.core.plugins.registry import PluginRegistry
@@ -174,5 +174,6 @@ class Commander:
                 f"due {at.isoformat()}"
             ),
             about=plan.about,
+            origin=PLAN_ORIGIN,
         )
         return replace(draft, expires_at=self._expiry.deadline(draft, at))
