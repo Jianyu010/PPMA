@@ -1,4 +1,5 @@
 - 2026-10-19 — **ADR-0041 proposed: Workers are checkpoints, not live sessions (#786)**: one
-  Worker per exact work ID holds a handoff note, the Core's verdict and a watermark on a layered
-  track of committed surface deltas; missions start fresh on that data, one at a time per Worker.
-  Nothing is built yet; the layered-delta cost is still being measured on #786.
+  Worker per exact work ID keeps an append-only transcript (a base surface, then change-stating
+  committed deltas, inputs, reports and the Core's verdicts), replayed in a fresh call so it gets
+  a session's cache hits as data; compacted in batches, one mission at a time per Worker. Nothing
+  is built yet.
