@@ -146,6 +146,8 @@ def test_an_entry_without_a_hold_keeps_its_old_shape() -> None:
 def test_the_note_tells_the_model_it_may_take_work_handed_over_to_it() -> None:
     from ppma.core.surface.render import hold_note
 
-    assert "may take it" in hold_note("user", handed_over=True)
-    assert "only when it holds it" in hold_note("user", handed_over=False)
-    assert "PPMA holds this work" in hold_note("ppma", handed_over=True)
+    assert "may take it although they hold it" in hold_note("user", "soft", handed_over=True)
+    assert "may take it;" in hold_note("none", "hard", handed_over=True)
+    assert "only when it holds it" in hold_note("user", "hard", handed_over=False)
+    assert "only when it holds it" in hold_note("other", "hard", handed_over=True)
+    assert "PPMA holds this work" in hold_note("ppma", "hard", handed_over=True)
