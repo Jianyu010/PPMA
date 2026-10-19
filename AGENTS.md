@@ -27,6 +27,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   changes only by its own app: the model's verbs may add evidence but never supersede, replace
   or retire it, and an `observe` naming its `work` reinforces it; a request that hands the work
   back reaches the Commander, which releases.
+- 2026-10-19 — **Desktop has a skippable startup screen (#680)**: an interactive launch shows a short animated PPMA intro while the backend starts; Skip opens the GUI immediately, startup errors replace the intro, and login/background launches stay hidden.
 - 2026-10-19 — **Extract answers without deliberating (#688)**: `EXTRACT_FRAMING` (and so the
   outcome, `ui.ask`-answer and batch variants) says "extract without deliberating", and both
   `ingest.extract` passes ask with `EXTRACT_BUDGET` (`max_tokens` 4096, effort `low`, a runaway
