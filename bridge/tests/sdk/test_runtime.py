@@ -1104,11 +1104,11 @@ async def test_malformed_stream_frame_advances_cursor_and_preserves_following_co
 
     @runtime.local_tool("demo.do_thing")
     def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
-        received.append(call.args["n"])
+        received.append(call.args["x"])
         return {"ok": True}
 
-    first = command("demo.do_thing", args={"n": 1})
-    second = command("demo.do_thing", args={"n": 2})
+    first = command("demo.do_thing", args={"x": 1})
+    second = command("demo.do_thing", args={"x": 2})
     bad = b"id: 2\nevent: command\ndata: {not valid JSON}\n\n"
     backend.stream_body = sse(first, ids=["1"]) + bad + sse(second, ids=["3"])
 
@@ -1126,4 +1126,3 @@ async def test_malformed_stream_frame_advances_cursor_and_preserves_following_co
 
     assert received == [1, 2]
     assert "id='2'" in caplog.text
-
