@@ -26,7 +26,7 @@ from ppma.core.decisions import ActivationDecision, BasisRef, Delta
 from ppma.core.expiry import ExpiryPolicy
 from ppma.core.facade.catch_up import CatchUp
 from ppma.core.facade.commits import Commit, decision
-from ppma.core.facade.events import REFUSALS_PREFIX, PPMA_MISSION_REPORTED, Events, mission_message
+from ppma.core.facade.events import PPMA_MISSION_REPORTED, REFUSALS_PREFIX, Events, mission_message
 from ppma.core.facade.flow import Flows
 from ppma.core.facade.holding_policy import HoldingPolicies
 from ppma.core.facade.imports import IMPORT_IDLE, LATE_OPEN, Imports
