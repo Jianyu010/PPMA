@@ -1,0 +1,129 @@
+{
+  "run": "d50b723ad2ba",
+  "spent_tokens": 243896,
+  "cap": 300000,
+  "stopped": null,
+  "controls": {
+    "GLM-5.3->GLM-5.3": [
+      {
+        "prefix_id": "control-GLM-5.3",
+        "prime_prompt": 8013,
+        "second_cached": 8000,
+        "cached_reported": true,
+        "gap_s": 0.0
+      }
+    ],
+    "GLM-5.3-Flash->GLM-5.3-Flash": [
+      {
+        "prefix_id": "control-GLM-5.3-Flash",
+        "prime_prompt": 8025,
+        "second_cached": 8000,
+        "cached_reported": true,
+        "gap_s": 0.0
+      }
+    ],
+    "GLM-5.2->GLM-5.2": [
+      {
+        "prefix_id": "control-GLM-5.2",
+        "prime_prompt": 8007,
+        "second_cached": 0,
+        "cached_reported": true,
+        "gap_s": 0.0
+      }
+    ]
+  },
+  "directions": {
+    "GLM-5.3->GLM-5.3-Flash": [
+      {
+        "prefix_id": "GLM-5.3->GLM-5.3-Flash#1",
+        "prime_prompt": 8017,
+        "second_cached": 0,
+        "cached_reported": true,
+        "gap_s": 0.0
+      },
+      {
+        "prefix_id": "GLM-5.3->GLM-5.3-Flash#2",
+        "prime_prompt": 8049,
+        "second_cached": 0,
+        "cached_reported": true,
+        "gap_s": 0.0
+      },
+      {
+        "prefix_id": "GLM-5.3->GLM-5.3-Flash#3",
+        "prime_prompt": 8025,
+        "second_cached": 0,
+        "cached_reported": true,
+        "gap_s": 0.0
+      }
+    ],
+    "GLM-5.3->GLM-5.2": [
+      {
+        "prefix_id": "GLM-5.3->GLM-5.2#1",
+        "prime_prompt": 8057,
+        "second_cached": 0,
+        "cached_reported": false,
+        "gap_s": 0.0
+      },
+      {
+        "prefix_id": "GLM-5.3->GLM-5.2#2",
+        "prime_prompt": 8028,
+        "second_cached": 0,
+        "cached_reported": false,
+        "gap_s": 0.0
+      },
+      {
+        "prefix_id": "GLM-5.3->GLM-5.2#3",
+        "prime_prompt": 8044,
+        "second_cached": 0,
+        "cached_reported": true,
+        "gap_s": 0.0
+      }
+    ],
+    "GLM-5.3-Flash->GLM-5.3": [
+      {
+        "prefix_id": "GLM-5.3-Flash->GLM-5.3#1",
+        "prime_prompt": 8033,
+        "second_cached": 0,
+        "cached_reported": true,
+        "gap_s": 0.0
+      },
+      {
+        "prefix_id": "GLM-5.3-Flash->GLM-5.3#2",
+        "prime_prompt": 8036,
+        "second_cached": 0,
+        "cached_reported": true,
+        "gap_s": 0.0
+      },
+      {
+        "prefix_id": "GLM-5.3-Flash->GLM-5.3#3",
+        "prime_prompt": 8035,
+        "second_cached": 0,
+        "cached_reported": true,
+        "gap_s": 0.0
+      }
+    ],
+    "GLM-5.2->GLM-5.3": [
+      {
+        "prefix_id": "GLM-5.2->GLM-5.3#1",
+        "prime_prompt": 8035,
+        "second_cached": 0,
+        "cached_reported": true,
+        "gap_s": 0.0
+      },
+      {
+        "prefix_id": "GLM-5.2->GLM-5.3#2",
+        "prime_prompt": 8035,
+        "second_cached": 0,
+        "cached_reported": true,
+        "gap_s": 0.0
+      },
+      {
+        "prefix_id": "GLM-5.2->GLM-5.3#3",
+        "prime_prompt": 8035,
+        "second_cached": 0,
+        "cached_reported": true,
+        "gap_s": 0.0
+      }
+    ]
+  }
+}

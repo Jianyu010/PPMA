@@ -1,0 +1,161 @@
+calibration GLM-5.3        prompt=  2218 cached=     0 (prompt_tokens_details.cached_tokens) completion= 32 gap_s=None spent=2250
+calibration: 27.7 tokens/line -> 287 lines for ~8000
+      prime GLM-5.3        prompt=  8013 cached=     0 (prompt_tokens_details.cached_tokens) completion= 14 gap_s=None spent=10277
+     repeat GLM-5.3        prompt=  8013 cached=  8000 (prompt_tokens_details.cached_tokens) completion= 32 gap_s=0.0 spent=18322
+      prime GLM-5.3-Flash  prompt=  8025 cached=     0 (prompt_tokens_details.cached_tokens) completion= 32 gap_s=None spent=26379
+     repeat GLM-5.3-Flash  prompt=  8025 cached=  8000 (prompt_tokens_details.cached_tokens) completion= 32 gap_s=0.0 spent=34436
+      prime GLM-5.2        prompt=  8007 cached=     0 (unreported) completion= 14 gap_s=None spent=42457
+     repeat GLM-5.2        prompt=  8006 cached=     0 (prompt_tokens_details.cached_tokens) completion= 32 gap_s=0.0 spent=50495
+      prime GLM-5.3        prompt=  8017 cached=     0 (prompt_tokens_details.cached_tokens) completion= 26 gap_s=None spent=58538
+      cross GLM-5.3-Flash  prompt=  8017 cached=     0 (prompt_tokens_details.cached_tokens) completion= 32 gap_s=0.0 spent=66587
+      prime GLM-5.3        prompt=  8049 cached=     0 (prompt_tokens_details.cached_tokens) completion= 32 gap_s=None spent=74668
+      cross GLM-5.3-Flash  prompt=  8049 cached=     0 (prompt_tokens_details.cached_tokens) completion= 29 gap_s=0.0 spent=82746
+      prime GLM-5.3        prompt=  8025 cached=     0 (prompt_tokens_details.cached_tokens) completion= 14 gap_s=None spent=90785
+      cross GLM-5.3-Flash  prompt=  8025 cached=     0 (prompt_tokens_details.cached_tokens) completion= 32 gap_s=0.0 spent=98842
+      prime GLM-5.3        prompt=  8057 cached=     0 (prompt_tokens_details.cached_tokens) completion= 22 gap_s=None spent=106921
+      cross GLM-5.2        prompt=  8057 cached=     0 (unreported) completion=  3 gap_s=0.0 spent=114981
+      prime GLM-5.3        prompt=  8028 cached=     0 (prompt_tokens_details.cached_tokens) completion= 32 gap_s=None spent=123041
+      cross GLM-5.2        prompt=  8028 cached=     0 (unreported) completion= 14 gap_s=0.0 spent=131083
+      prime GLM-5.3        prompt=  8044 cached=     0 (prompt_tokens_details.cached_tokens) completion= 14 gap_s=None spent=139141
+      cross GLM-5.2        prompt=  8044 cached=     0 (prompt_tokens_details.cached_tokens) completion=  2 gap_s=0.0 spent=147187
+      prime GLM-5.3-Flash  prompt=  8033 cached=     0 (prompt_tokens_details.cached_tokens) completion= 30 gap_s=None spent=155250
+      cross GLM-5.3        prompt=  8033 cached=     0 (prompt_tokens_details.cached_tokens) completion= 32 gap_s=0.0 spent=163315
+      prime GLM-5.3-Flash  prompt=  8036 cached=     0 (prompt_tokens_details.cached_tokens) completion= 32 gap_s=None spent=171383
+      cross GLM-5.3        prompt=  8036 cached=     0 (prompt_tokens_details.cached_tokens) completion= 14 gap_s=0.0 spent=179433
+      prime GLM-5.3-Flash  prompt=  8035 cached=     0 (prompt_tokens_details.cached_tokens) completion= 32 gap_s=None spent=187500
+      cross GLM-5.3        prompt=  8035 cached=     0 (prompt_tokens_details.cached_tokens) completion= 32 gap_s=0.0 spent=195567
+      prime GLM-5.2        prompt=  8035 cached=     0 (prompt_tokens_details.cached_tokens) completion= 13 gap_s=None spent=203615
+      cross GLM-5.3        prompt=  8036 cached=     0 (prompt_tokens_details.cached_tokens) completion= 23 gap_s=0.0 spent=211674
+      prime GLM-5.2        prompt=  8035 cached=     0 (prompt_tokens_details.cached_tokens) completion= 34 gap_s=None spent=219743
+      cross GLM-5.3        prompt=  8035 cached=     0 (prompt_tokens_details.cached_tokens) completion= 14 gap_s=0.0 spent=227792
+      prime GLM-5.2        prompt=  8035 cached=     0 (prompt_tokens_details.cached_tokens) completion=  2 gap_s=None spent=235829
+      cross GLM-5.3        prompt=  8035 cached=     0 (prompt_tokens_details.cached_tokens) completion= 32 gap_s=0.0 spent=243896
+{
+  "run": "d50b723ad2ba",
+  "spent_tokens": 243896,
+  "cap": 300000,
+  "stopped": null,
+  "controls": {
+    "GLM-5.3->GLM-5.3": [
+      {
+        "prefix_id": "control-GLM-5.3",
+        "prime_prompt": 8013,
+        "second_cached": 8000,
+        "cached_reported": true,
+        "gap_s": 0.0
+      }
+    ],
+    "GLM-5.3-Flash->GLM-5.3-Flash": [
+      {
+        "prefix_id": "control-GLM-5.3-Flash",
+        "prime_prompt": 8025,
+        "second_cached": 8000,
+        "cached_reported": true,
+        "gap_s": 0.0
+      }
+    ],
+    "GLM-5.2->GLM-5.2": [
+      {
+        "prefix_id": "control-GLM-5.2",
+        "prime_prompt": 8007,
+        "second_cached": 0,
+        "cached_reported": true,
+        "gap_s": 0.0
+      }
+    ]
+  },
+  "directions": {
+    "GLM-5.3->GLM-5.3-Flash": [
+      {
+        "prefix_id": "GLM-5.3->GLM-5.3-Flash#1",
+        "prime_prompt": 8017,
+        "second_cached": 0,
+        "cached_reported": true,
+        "gap_s": 0.0
+      },
+      {
+        "prefix_id": "GLM-5.3->GLM-5.3-Flash#2",
+        "prime_prompt": 8049,
+        "second_cached": 0,
+        "cached_reported": true,
+        "gap_s": 0.0
+      },
+      {
+        "prefix_id": "GLM-5.3->GLM-5.3-Flash#3",
+        "prime_prompt": 8025,
+        "second_cached": 0,
+        "cached_reported": true,
+        "gap_s": 0.0
+      }
+    ],
+    "GLM-5.3->GLM-5.2": [
+      {
+        "prefix_id": "GLM-5.3->GLM-5.2#1",
+        "prime_prompt": 8057,
+        "second_cached": 0,
+        "cached_reported": false,
+        "gap_s": 0.0
+      },
+      {
+        "prefix_id": "GLM-5.3->GLM-5.2#2",
+        "prime_prompt": 8028,
+        "second_cached": 0,
+        "cached_reported": false,
+        "gap_s": 0.0
+      },
+      {
+        "prefix_id": "GLM-5.3->GLM-5.2#3",
+        "prime_prompt": 8044,
+        "second_cached": 0,
+        "cached_reported": true,
+        "gap_s": 0.0
+      }
+    ],
+    "GLM-5.3-Flash->GLM-5.3": [
+      {
+        "prefix_id": "GLM-5.3-Flash->GLM-5.3#1",
+        "prime_prompt": 8033,
+        "second_cached": 0,
+        "cached_reported": true,
+        "gap_s": 0.0
+      },
+      {
+        "prefix_id": "GLM-5.3-Flash->GLM-5.3#2",
+        "prime_prompt": 8036,
+        "second_cached": 0,
+        "cached_reported": true,
+        "gap_s": 0.0
+      },
+      {
+        "prefix_id": "GLM-5.3-Flash->GLM-5.3#3",
+        "prime_prompt": 8035,
+        "second_cached": 0,
+        "cached_reported": true,
+        "gap_s": 0.0
+      }
+    ],
+    "GLM-5.2->GLM-5.3": [
+      {
+        "prefix_id": "GLM-5.2->GLM-5.3#1",
+        "prime_prompt": 8035,
+        "second_cached": 0,
+        "cached_reported": true,
+        "gap_s": 0.0
+      },
+      {
+        "prefix_id": "GLM-5.2->GLM-5.3#2",
+        "prime_prompt": 8035,
+        "second_cached": 0,
+        "cached_reported": true,
+        "gap_s": 0.0
+      },
+      {
+        "prefix_id": "GLM-5.2->GLM-5.3#3",
+        "prime_prompt": 8035,
+        "second_cached": 0,
+        "cached_reported": true,
+        "gap_s": 0.0
+      }
+    ]
+  }
+}
