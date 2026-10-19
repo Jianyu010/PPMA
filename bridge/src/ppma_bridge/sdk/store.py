@@ -11,7 +11,7 @@ event loop, so it needs no locking of its own.
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
@@ -378,6 +378,43 @@ class Store:
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (key, value),
             )
+
+    # ---------------------------------------------------------------- pairing identity
+
+    def prepare_install(
+        self,
+        space: str,
+        ppma_url: str,
+        on_new_install: Callable[[sqlite3.Connection], None] | None = None,
+    ) -> bool:
+        """Remember the linked PPMA install and isolate data on a move to another install.
+
+        The app may enqueue events before its first link; preserve them. Only a *different*
+        previously linked URL makes old commands, outcomes and pending events unsafe to send.
+        The app's sensing reset hook shares this transaction; if it refuses, nothing is cleared
+        or rebound. Policy and the monotonically increasing id counter are app-owned, not tied
+        to a PPMA install. Unlink deliberately keeps this identity for the next link.
+
+        Returns whether this is a switch between previously linked installs. A reinstall at the
+        same loopback URL cannot be distinguished without a stable install ID from PPMA (#554).
+        """
+        key = f"linked_install:{space}"
+        with self.transaction() as conn:
+            row = conn.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
+            previous = str(row["value"]) if row is not None else None
+            changed = previous is not None and previous != ppma_url
+            if changed:
+                conn.execute("DELETE FROM commands WHERE space = ?", (space,))
+                conn.execute("DELETE FROM outbox WHERE space = ?", (space,))
+                conn.execute("DELETE FROM kv WHERE key = ?", (f"last_event_id:{space}",))
+                if on_new_install is not None:
+                    on_new_install(conn)
+            conn.execute(
+                "INSERT INTO kv (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, ppma_url),
+            )
+        return changed
 
     # ---------------------------------------------------------------- id counter
 
