@@ -22,6 +22,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -55,6 +56,15 @@ HEALTH_HTTP_TIMEOUT = 3.0
 HEALTH_CLI_TIMEOUT = 5.0
 HEALTH_INTERVAL = 1.0
 # Health probes never invoke a billable inference prompt.
+
+
+def _connection_failure_detail(kind: str, platform: str, sandbox: str | None) -> str:
+    if platform == "win32" and kind in {"claude-code", "codex", "opencode"} and sandbox != "off":
+        return (
+            "Windows CLI isolation is unavailable. To use this CLI for trusted local work, "
+            "explicitly allow unisolated CLI access from the PPMA tray menu for this session."
+        )
+    return "Connection test failed; check login, URL, key and model"
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -742,7 +752,11 @@ class EngineManager:
             allow_insecure_http=config.get("allow_insecure_http", False),
             has_api_key=bool(secret),
             status="works" if valid else "failing",
-            detail=None if valid else "Connection test failed; check login, URL, key and model",
+            detail=None
+            if valid
+            else _connection_failure_detail(
+                config["kind"], sys.platform, os.environ.get("PPMA_AGENT_SANDBOX")
+            ),
             trust=trust.level.value,
             cleared=sorted(trust.cleared),
         )
@@ -759,7 +773,13 @@ class EngineManager:
             if self.agent.selected(slot) is selected:
                 self._status[slot] = "works" if valid else "failing"
                 self._detail[slot] = (
-                    None if valid else "Connection test failed; check login, URL, key and model"
+                    None
+                    if valid
+                    else _connection_failure_detail(
+                        self._config[slot]["kind"],
+                        sys.platform,
+                        os.environ.get("PPMA_AGENT_SANDBOX"),
+                    )
                 )
                 if self._config[slot]["kind"] in {"claude-code", "codex", "opencode"}:
                     self._cli_verified[slot] = valid

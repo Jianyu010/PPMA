@@ -318,6 +318,13 @@ function createTray() {
           enabled: !updating && sidecar !== null && fs.existsSync(INSTALLER),
           click: updatePpma,
         },
+        process.platform === "win32" && {
+          label: process.env.PPMA_AGENT_SANDBOX === "off"
+            ? "Disable unisolated CLI (restart PPMA)"
+            : "Allow unisolated CLI for this session…",
+          enabled: sidecar !== null && !changingCliIsolation,
+          click: toggleWindowsCliIsolation,
+        },
         // Login items are a macOS/Windows API; Linux autostart (XDG) is not wired yet.
         process.platform !== "linux" && {
           label: "Open at login",
@@ -338,6 +345,49 @@ function createTray() {
 }
 
 let updating = false;
+let changingCliIsolation = false;
+
+/** Windows has no reviewed PPMA agent sandbox yet (#466). Never enable this without a click. */
+async function toggleWindowsCliIsolation() {
+  if (process.platform !== "win32" || sidecar === null || changingCliIsolation) return;
+  const enabling = process.env.PPMA_AGENT_SANDBOX !== "off";
+  if (enabling) {
+    const question = {
+      type: "warning",
+      buttons: ["Cancel", "Allow for this session"],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+      message: "Run local model CLIs without process isolation?",
+      detail: "On Windows, an unisolated Claude Code, Codex or opencode process can read PPMA's local token and data. Only allow this with trusted CLI installations, prompts and files. This permission ends when PPMA quits.",
+    };
+    const { response } = await (win ? dialog.showMessageBox(win, question) : dialog.showMessageBox(question));
+    if (response !== 1) return;
+  }
+  changingCliIsolation = true;
+  refreshTray();
+  const previous = process.env.PPMA_AGENT_SANDBOX;
+  if (enabling) process.env.PPMA_AGENT_SANDBOX = "off";
+  else if (previous === "off") delete process.env.PPMA_AGENT_SANDBOX;
+  try {
+    const started = await restartSidecar();
+    if (!started.ok) {
+      if (previous === undefined) delete process.env.PPMA_AGENT_SANDBOX;
+      else process.env.PPMA_AGENT_SANDBOX = previous;
+      await restartSidecar();
+      await dialog.showMessageBox({ type: "error", message: "PPMA couldn't restart.", detail: String(started.reason ?? "Unknown error") });
+      return;
+    }
+    win?.webContents.reload();
+  } catch (error) {
+    if (previous === undefined) delete process.env.PPMA_AGENT_SANDBOX;
+    else process.env.PPMA_AGENT_SANDBOX = previous;
+    await dialog.showMessageBox({ type: "error", message: "PPMA couldn't change CLI isolation.", detail: String(error?.message ?? error) });
+  } finally {
+    changingCliIsolation = false;
+    refreshTray();
+  }
+}
 
 /**
  * Update within the channel: re-run the installer this install came with, detached, so it

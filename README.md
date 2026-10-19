@@ -53,6 +53,10 @@ upgrade, or use `.\scripts\install.ps1 -Uninstall` to remove the app while keepi
 An installed Claude Code/Codex CLI can be selected in *Configure your model*; native Windows CLI
 sandboxing is still tracked in [#466](https://github.com/Jianyu010/PPMA/issues/466), so model
 calls fail closed unless the owner explicitly opts into unsandboxed local development.
+For trusted local use, right-click PPMA's notification-area icon and choose
+*Allow unisolated CLI for this session…*, then confirm the warning and retry *Test connection*.
+This restarts PPMA's own backend; quitting PPMA clears the opt-in. An unisolated CLI can read
+PPMA's local token and data, so do not use this with untrusted tools, prompts or files.
 
 What it does:
 1. installs `uv` if it is missing, then PPMA as the `ppma` command (`uv tool install`, into

@@ -120,7 +120,7 @@ def test_the_sidecar_runs_the_default_path_with_the_configured_agent() -> None:
             "/h/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin"
         )
         assert _sidecar('s.sidecarPath("/h", "/usr/bin", "/h/.nvm/bin")') == (
-            "/h/.nvm/bin:/h/.local/bin:/opt/homebrew/bin:/usr/bin"
+            "/h/.nvm/bin:/h/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin"
         )
 
 
@@ -147,7 +147,7 @@ def test_the_installer_copies_every_module_the_shell_requires() -> None:
         ):
             name = target if target.endswith(".js") else f"{target}.js"
             assert (DESKTOP / name).is_file(), f"{source} requires {name}, which is not in desktop/"
-            assert '*.js' in windows, f"install.ps1 does not copy {name}"
+            assert "*.js" in windows, f"install.ps1 does not copy {name}"
     assert "Get-FileHash" in windows
     assert "PPMA.exe" in windows
     assert "New-Shortcut $desktopShortcut" in windows
@@ -163,6 +163,15 @@ def test_installed_desktop_uses_hot_swappable_settings_and_keyring() -> None:
     assert "old_agent=" not in install
     assert '--with "keyring>=25.0"' in install
     assert '"keyring>=25.0"' not in project  # uv --locked stays reproducible
+
+
+def test_windows_cli_opt_in_requires_a_session_scoped_warning() -> None:
+    shell = (DESKTOP / "main.js").read_text(encoding="utf-8")
+    assert 'process.platform === "win32"' in shell
+    assert '"Allow unisolated CLI for this session…"' in shell
+    assert 'buttons: ["Cancel", "Allow for this session"]' in shell
+    assert 'process.env.PPMA_AGENT_SANDBOX = "off"' in shell
+    assert "await restartSidecar()" in shell
 
 
 def test_attached_server_proof_is_bounded_and_never_sends_owner_token() -> None:
