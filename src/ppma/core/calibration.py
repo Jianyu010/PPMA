@@ -29,10 +29,10 @@ the facade commits the records with the decision. Everything here is determinist
 """
 
 import math
-from urllib.parse import quote, unquote
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
+from urllib.parse import quote, unquote
 
 from ppma.core.decisions import MODEL_ORIGIN, CommandDraft, Delta
 from ppma.storage.ports.read import StateReader
