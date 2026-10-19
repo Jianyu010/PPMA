@@ -37,11 +37,14 @@ BATCH_JURISDICTION = Task.INGEST_BATCH_JURISDICTION
 TRIM = Task.INGEST_TRIM
 
 # ------------------------------------------------------------------ output budgets (#688)
-JURISDICTION_BUDGET = AskBudget(max_tokens=2048, effort="low")
+JURISDICTION_BUDGET = AskBudget(max_tokens=4096, effort="low")
 """``ingest.jurisdiction``'s output budget (prompts doc §3). The cap counts a reasoning model's
-hidden reasoning too. Measured on #688 (DeepSeek-V4.1-Flash): a normal answer is at most ~1,100
-output tokens, the long tail 3,847 and 7,097 (70 s), nearly all of it reasoning. An answer cut off
-at the cap is re-asked once, shorter, then fails as a shape error, which the Ingestor records."""
+hidden reasoning too, and is a bound on a runaway, not on a normal answer: on #688
+(DeepSeek-V4.1-Flash) one request needs 1,000-3,000 output tokens, nearly all reasoning, and
+cutting and re-asking such an answer costs more than it saves. What shortens the reasoning is the
+framing's "decide without deliberating" and the weekday in ``NOW`` (p50 2,368 -> 1,094 tokens on
+one replayed request). An answer cut off at the cap is re-asked once, shorter, then fails as a
+shape error, which the Ingestor records."""
 
 # ------------------------------------------------------------------ framings (§1-§4, §7)
 GATE_FRAMING = """\
@@ -124,9 +127,12 @@ For every entry you create or change, set:
   content (a deadline, the end of the week, the next morning), not a default.
 - `tier` only to override the category default, with the reason.
 
-Apply only verbs that are listed, with their arguments. Give each a short reason. Keep the
-answer short: list only the entries you create or change, a few words per reason, and never
-restate entries or records that stay as they are."""  # noqa: RUF001  # prompts doc §3 verbatim
+Apply only verbs that are listed, with their arguments. Give each a short reason.
+
+Decide without deliberating: when two verbs fit, pick the simpler one and move on. Do not
+re-check dates, weekdays or arithmetic, and do not weigh how the answer will be judged. Keep
+the answer short: list only the entries you create or change, a few words per reason, and
+never restate entries or records that stay as they are."""  # noqa: RUF001  # prompts doc §3 verbatim
 
 RESPONDS_ADDITION = """\
 Last, ask whether this event **responds to** something PPMA did: a reply to a message or an

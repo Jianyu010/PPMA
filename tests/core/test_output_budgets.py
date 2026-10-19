@@ -27,8 +27,17 @@ pytestmark = pytest.mark.anyio
 def test_the_budgets_bound_output_and_effort() -> None:
     for budget in (ingestor_prompts.JURISDICTION_BUDGET, commander_prompts.DECIDE_BUDGET):
         assert budget.max_tokens is not None
-        assert budget.effort == "low"
         assert budget.max_seconds == AskBudget().max_seconds
+    assert ingestor_prompts.JURISDICTION_BUDGET.effort == "low"
+    assert commander_prompts.DECIDE_BUDGET.effort == "medium"
+
+
+def test_both_framings_ask_for_a_decision_without_deliberation() -> None:
+    # #688: the long tail was reasoning weighing alternatives and re-checking dates.
+    for framing in (ingestor_prompts.JURISDICTION_FRAMING, commander_prompts.DECIDE_FRAMING):
+        flat = " ".join(framing.split())
+        assert "Decide without deliberating" in flat
+        assert "re-check dates, weekdays or arithmetic" in flat
 
 
 async def test_jurisdiction_asks_with_its_budget_and_extract_keeps_the_default() -> None:

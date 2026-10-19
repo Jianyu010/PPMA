@@ -15,7 +15,7 @@ then the answer shape. Context blocks are JSON unless noted.
 
 | Block | Contents |
 |---|---|
-| `NOW` | the current time (ISO 8601, in the user's zone with its offset; #668) |
+| `NOW` | the current time (`time`: ISO 8601, in the user's zone with its offset; #668) and its weekday there (`weekday`, #688) |
 | `SURFACE_EXTERNAL` | rendered entries at or above the threshold (spec §5) |
 | `SURFACE_INTERNAL` | rendered entries below the threshold |
 | `EVENT` | one event envelope: type, source app, time, payload, resources; attachments travel with the request (§13.3) |
@@ -147,9 +147,12 @@ Context: `NOW`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, `EVENT` (summary), `RECO
 >   content (a deadline, the end of the week, the next morning), not a default.
 > - `tier` only to override the category default, with the reason.
 >
-> Apply only verbs that are listed, with their arguments. Give each a short reason. Keep the
-> answer short: list only the entries you create or change, a few words per reason, and never
-> restate entries or records that stay as they are.
+> Apply only verbs that are listed, with their arguments. Give each a short reason.
+>
+> Decide without deliberating: when two verbs fit, pick the simpler one and move on. Do not
+> re-check dates, weekdays or arithmetic, and do not weigh how the answer will be judged. Keep
+> the answer short: list only the entries you create or change, a few words per reason, and
+> never restate entries or records that stay as they are.
 >
 > Last, ask whether this event **responds to** something PPMA did: a reply to a message or an
 > invitation, an answer to a question, a confirmation of a booking. If it does, and neither surface
@@ -176,9 +179,11 @@ user's own words are never a response PPMA must place):
 The Core holds the same lines whatever the model answers (spec §14 rule 14): the request's own
 episode is retired once answered, a contradicted entry is superseded, a restatement is merged.
 
-Budget (#688): `max_tokens` 2048 and effort `low` (`JURISDICTION_BUDGET`). The cap counts a
-reasoning model's hidden reasoning too; it stops the long tail (3,847 and 7,097 output tokens
-measured, nearly all reasoning), not a normal answer (at most ~1,100).
+Budget (#688): `max_tokens` 4096 and effort `low` (`JURISDICTION_BUDGET`). The cap counts a
+reasoning model's hidden reasoning too, and bounds a runaway, not a normal answer: cutting and
+re-asking a normal answer costs more than it saves. The tail measured on #688 (3,847 and 7,097
+output tokens, nearly all reasoning: weekday arithmetic, verbs weighed back and forth) is
+shortened by the "decide without deliberating" paragraph and the weekday in `NOW`.
 
 ```json
 {"apply": [{"verb": "...", "args": {}, "reason": "..."}],
@@ -295,6 +300,8 @@ lately), `TOOLS`, `GUIDE`.
 >   work first when nobody does. Telling, asking and reading are always allowed.
 > - Give each command your `confidence` that it is correct as issued (0–1).
 > - Follow the guide's procedures where they apply.
+> - Decide without deliberating: when two choices fit, pick the simpler one and move on. Do not
+>   re-check dates, weekdays or arithmetic, and do not weigh how the answer will be judged.
 > - Keep the answer short: `review` in one or two sentences, a few words per reason, and never
 >   restate the surface, the open work or the tools.
 
@@ -317,8 +324,8 @@ lately), `TOOLS`, `GUIDE`.
 
 `dispatch` may be `null`; empty lists are fine.
 
-Budget (#688): `max_tokens` 3072 and effort `low` (`DECIDE_BUDGET`), as for jurisdiction (tail
-measured: 4,664 output tokens; a normal answer at most ~1,800).
+Budget (#688): `max_tokens` 6144 and effort `medium` (`DECIDE_BUDGET`), as for jurisdiction; one
+step more effort, since this is where PPMA acts.
 
 The Core withholds as unmet a `ui.ask` that repeats a recent ask the user dismissed or left
 unanswered (`expired`, `silent`): one whose question shares at least three content words with it,

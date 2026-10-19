@@ -101,5 +101,5 @@ async def test_the_model_sees_times_in_the_detected_zone(tmp_path: Path) -> None
             lambda: next((r for r in agent.requests if r.task == "ingest.extract"), None)
         )
     now = next(block for block in request.context if block.label == "NOW")
-    assert json.loads(now.content).endswith("+08:00")
+    assert json.loads(now.content)["time"].endswith("+08:00")
     assert "Asia/Shanghai" in request.instructions

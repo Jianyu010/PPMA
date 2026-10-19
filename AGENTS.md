@@ -28,11 +28,13 @@ one **Since the last nightly** entry, through a PR, and moves them verbatim to
 `docs/status-log.md`; the ten newest summaries stay here. Each entry describes what was true on
 its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
-- 2026-10-19 — **Output budgets for jurisdiction and decide (#688)**: `AskBudget.effort` added;
-  `ingest.jurisdiction` and `command.decide` ask with `max_tokens` and effort `low`, and their
-  framings ask for short answers. OpenAI-compatible endpoints get `max_tokens`/`reasoning_effort`
-  (dropped after a 400), Codex `model_reasoning_effort` over the user's config, Claude Code
-  `--effort`. An answer cut off at the cap is re-asked once, shorter, then fails as a shape error.
+- 2026-10-19 — **Shorter reasoning for jurisdiction and decide (#688)**: `NOW` is
+  `{"time", "weekday"}` (the weekday in the user's zone), and both framings say "decide without
+  deliberating"; on replays this halved the reasoning tail with the same decisions.
+  `AskBudget.effort` added; jurisdiction asks with `max_tokens` 4096 and effort `low`, decide
+  with 6144 and `medium`. OpenAI-compatible endpoints get `max_tokens`/`reasoning_effort` (dropped
+  after a 400), Codex `model_reasoning_effort` over the user's config, Claude Code `--effort`. An
+  answer cut off at the cap is re-asked once, shorter, then fails as a shape error.
 
 - 2026-10-19 — **The soak answers the PPMA inbox (#758)**: a stand-in user (`tests/soak/apps.py`
   `InboxUser`) reads `/_local/feed` and answers each open inbox question (first option, else a

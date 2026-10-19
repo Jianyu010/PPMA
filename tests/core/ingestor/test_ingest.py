@@ -439,7 +439,7 @@ async def test_jurisdiction_sees_records_verbs_and_the_event_summary() -> None:
     assert '"payload"' not in event
     assert '"index": 0' in request.context[4].content
     assert '"name": "observe"' in request.context[5].content
-    assert request.context[0].content == f'"{NOW.isoformat()}"'
+    assert json.loads(request.context[0].content)["time"] == NOW.isoformat()
 
 
 async def test_an_inline_picture_is_attached_once_never_pasted_into_the_prompt() -> None:

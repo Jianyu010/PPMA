@@ -37,7 +37,7 @@ def _clock() -> datetime:
 
 
 def test_blocks_and_instructions() -> None:
-    assert now_block(NOW).content == json.dumps(NOW.isoformat())
+    assert json.loads(now_block(NOW).content) == {"time": NOW.isoformat(), "weekday": "Friday"}
     block = json_block("EVENT", {"b": NOW, "a": 1})
     assert block.content == '{"a": 1, "b": "2026-10-16T08:00:00+00:00"}'
     assert text_block("GUIDE", "play").media_type == "text/plain"
@@ -261,7 +261,10 @@ async def test_asks_show_times_in_the_users_zone() -> None:
     finally:
         USER_ZONE.reset(token)
     request = agent.requests[-1]
-    assert request.context[0].content == '"2026-10-16T16:00:00+08:00"'
+    assert json.loads(request.context[0].content) == {
+        "time": "2026-10-16T16:00:00+08:00",
+        "weekday": "Friday",
+    }
     assert request.context[1].content == '{"occurred_at": "2026-10-16T16:00:00+08:00"}'
     assert request.question == "anything before 2026-10-16T17:00:00+08:00?"
     assert request.instructions.startswith(instructions("Decide."))
@@ -280,4 +283,18 @@ async def test_asks_in_utc_are_unchanged() -> None:
         USER_ZONE.reset(token)
     request = agent.requests[-1]
     assert request.instructions == instructions("Decide.")
-    assert request.context[0].content == json.dumps(NOW.isoformat())
+    assert request.context[0].content == now_block(NOW).content
+
+
+def test_now_names_the_weekday_in_the_users_zone() -> None:
+    # #688: without it a reasoning model spent its reasoning working the weekday out by hand.
+    late = datetime(2026, 10, 18, 20, 0, tzinfo=UTC)  # Sunday in UTC, Monday in Shanghai
+    assert json.loads(now_block(late).content)["weekday"] == "Sunday"
+    token = USER_ZONE.set(ZoneInfo("Asia/Shanghai"))
+    try:
+        assert json.loads(now_block(late).content) == {
+            "time": late.isoformat(),  # localised with the rest of the request when sent
+            "weekday": "Monday",
+        }
+    finally:
+        USER_ZONE.reset(token)
