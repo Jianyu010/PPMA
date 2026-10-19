@@ -88,6 +88,13 @@ def _events_of(wakes: Sequence[StateRecord]) -> tuple[str, ...]:
     return tuple(found)
 
 
+def still_holds(seen: WorkRecord, now: WorkRecord | None) -> bool:
+    """Whether a decision taken on ``seen`` still holds for the record as it is ``now`` (#834):
+    the Commander read it as it is (it changed only before that read), or it was a notice or
+    brief since reported shown (:func:`shown_meanwhile`)."""
+    return now == seen or shown_meanwhile(seen, now)
+
+
 def shown_meanwhile(seen: WorkRecord, now: WorkRecord | None) -> bool:
     """Whether the only change from ``seen`` to ``now`` is a notice or brief, open when the
     Commander read it, answered ``executed`` (#834).
@@ -268,8 +275,9 @@ class Wake:
     async def _relied_on_changed(
         self, space: str, snapshot: Mapping[str, int | None], seen: Sequence[WorkRecord]
     ) -> bool:
-        """Whether a key the Commander relied on changed since its read, other than a notice it
-        saw open being reported shown (:func:`shown_meanwhile`, #834)."""
+        """Whether a key the Commander relied on changed since its read. ``snapshot`` holds the
+        versions taken before the ask, so a work record is judged by the copy the Commander read
+        (:func:`still_holds`, #834)."""
         current = await self._versions(space, tuple(snapshot))
         changed = [key for key in snapshot if current[key] != snapshot[key]]
         if not changed:
@@ -278,7 +286,7 @@ class Wake:
         if any(key not in by_key for key in changed):
             return True
         now = await self._commit.work(space)
-        return not all(shown_meanwhile(by_key[key], now.get(by_key[key].id)) for key in changed)
+        return not all(still_holds(by_key[key], now.get(by_key[key].id)) for key in changed)
 
     async def _manifest_versions(self) -> dict[str, int]:
         """Every app manifest's version: the tools a proposal was validated against."""
