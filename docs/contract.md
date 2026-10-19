@@ -396,11 +396,13 @@ One line per module of `ppma_contracts`:
 
 ## 11. Local operational surface (NOT part of the contract)
 
-Every profile mounts four read routes under `/_local` (ADR-0031, ADR-0035), next to the GUI's local routes
-(docs/specs/ppma-app.md). They are **outside the north contract**: not in the route table, not
-versioned, not part of the published spec. They serve loopback clients only and the owner only (the
-contract's owner bearer token; any token under `--auth dev`), and they never change state. The
-space defaults to `me`, the PPMA app's space.
+Every profile mounts the local operational routes under `/_local` (ADR-0031, ADR-0035),
+next to the GUI's local routes (docs/specs/ppma-app.md). They are **outside the north
+contract**: not in the route table, not versioned, not part of the published spec.
+They serve loopback clients only and the owner only (the contract's owner bearer token;
+any token under `--auth dev`). The observation routes are read-only; the explicit
+`POST /_local/events/read-again` operation below commits an owner-requested recovery.
+The space defaults to `me`, the PPMA app's space.
 
 - `GET /_local/ledger?space=me&after=0&limit=200` → `{space, head, first, now, entries}`. A
   diagnostic, append-only tap of *actually committed* records since this server started (never
@@ -437,6 +439,17 @@ space defaults to `me`, the PPMA app's space.
   for a command (a `ui.ask` is not owed; neither is an expired command); `504` if that does not
   happen within `timeout`. No clock moves: a timer due later stays asleep. `issued` counts commands
   issued per target app, so an app can check that none is still on the wire to it.
+- `GET /_local/events/refusals?space=me` → `{available: int}`: count of app events
+  refused by an engine's `NotClearedError` during the last seven days that are eligible
+  for a user-initiated re-read. The state is durable, unlike the live refusal tally.
+- `POST /_local/events/read-again?space=me` (no body) → `{queued: int}`: claim
+  at most 25 eligible refused events as persisted `queued` work, then send the
+  original ledger events through the ordinary Runtime intake path. A new decision
+  names the prior failure and the owner's re-read request. Repeated requests never
+  re-ingest completed events; pending claims resume after restart. Re-reading does
+  not bypass the engine's trust check and does not append a duplicate inbound event.
+  Other permanent failures do not qualify. This is an **owner-triggered mutation**,
+  not a read-only observation or a north contract extension.
 - `GET /_local/export?space=me` → `application/zip` (`Content-Disposition: attachment`,
   `X-PPMA-Export-Version`): the owner's readable, plaintext copy of the space, versioned by
   `export_version` and laid out as `docs/specs/export-format.md` says (#462). `ppma export <path>`
