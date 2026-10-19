@@ -25,8 +25,8 @@ import httpx
 import jsonschema
 from pydantic import ValidationError
 
-from ppma_bridge.client.client import InvalidStreamFrame
 from ppma_bridge.client import ContractClient
+from ppma_bridge.client.client import InvalidStreamFrame
 from ppma_bridge.sdk.calls import Handler, LocalHandler, ToolCall
 from ppma_bridge.sdk.clock import Clock, SystemClock
 from ppma_bridge.sdk.decisions import Decision, DecisionAction
