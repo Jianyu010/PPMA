@@ -30,6 +30,7 @@ import operator
 import os
 import re
 import sqlite3
+import tempfile
 import urllib.parse
 import urllib.request
 from collections import Counter, defaultdict
@@ -80,26 +81,38 @@ class Lane:
 # --- loading -------------------------------------------------------------------------------
 
 
-def _code_lane(payload: dict[str, Any]) -> str | None:
-    """Join an issue, the PRs that cite it and the branches named after it."""
+def _code_lane(payload: dict[str, Any], known: frozenset[tuple[str, str]]) -> str | None:
+    """Join an issue, the PRs that cite it and the branches named after it.
+
+    `known` holds the (repo, number) of every issue and PR the ledger reports. A PR joins
+    the first issue its title cites that the ledger knows, else its own lane; a branch joins
+    a number only when the ledger knows it, so dates or versions in branch names never
+    invent a lane.
+    """
     repo = str(payload.get("repo") or "")
     if "number" in payload:
-        cited = ISSUE_REF.findall(str(payload.get("title") or ""))
-        number = cited[-1] if payload.get("kind") == "pr" and cited else payload["number"]
+        number = str(payload["number"])
+        if payload.get("kind") == "pr":
+            cited = ISSUE_REF.findall(str(payload.get("title") or ""))
+            number = next((n for n in cited if (repo, n) in known and n != number), number)
         return f"code:{repo}#{number}"
     branch = str(payload.get("branch") or payload.get("to") or "")
     if not branch:
         return None
     named = BRANCH_REF.search(branch)
-    return f"code:{repo}#{named.group(1)}" if named else f"code:{repo}@{branch}"
+    if named and (repo, named.group(1)) in known:
+        return f"code:{repo}#{named.group(1)}"
+    return f"code:{repo}@{branch}"
 
 
-def _lane_and_text(message: dict[str, Any]) -> tuple[str, str, str] | None:
+def _lane_and_text(
+    message: dict[str, Any], known: frozenset[tuple[str, str]]
+) -> tuple[str, str, str] | None:
     """Return (domain, lane, router-visible text), or None for events with no lane."""
     kind = str(message.get("type") or "")
     payload: dict[str, Any] = message.get("payload") or {}
     if kind.startswith("code."):
-        lane = _code_lane(payload)
+        lane = _code_lane(payload, known)
         parts = (payload.get("title"), payload.get("subject"), payload.get("branch"))
         verb = kind.removeprefix("code.").replace("_", " ")
         return ("code", lane, " ".join([verb, *(str(p) for p in parts if p)])) if lane else None
@@ -119,10 +132,13 @@ def _touched(db: sqlite3.Connection) -> dict[str, set[str]]:
     links: list[tuple[str, str, str]] = []
     for key, value in db.execute("select key, value_json from state where key like 'skeleton/%'"):
         data = json.loads(value)
-        if key.startswith("skeleton/nodes/"):
+        if not isinstance(data, dict):
+            continue
+        parts = key.split("/")
+        if parts[1] == "nodes" and "node_id" in data and "kind" in data:
             kinds[data["node_id"]] = data["kind"]
-        else:
-            links.append((key.split("/")[2], data["kind"], data["to"]))
+        elif parts[1] == "links" and len(parts) == 5 and "kind" in data and "to" in data:
+            links.append((parts[2], data["kind"], data["to"]))
     caused: dict[str, set[str]] = defaultdict(set)
     touched: dict[str, set[str]] = defaultdict(set)
     for src, kind, dst in links:
@@ -146,12 +162,23 @@ def load_events(db_path: Path) -> tuple[list[Event], Counter[str]]:
         ingested = touched.pop("__event_nodes__")
         events: list[Event] = []
         skipped: Counter[str] = Counter()
-        rows = db.execute("select seq, message_id, message_json from events order by seq")
-        for seq, message_id, raw in rows:
+        rows = [
+            (seq, message_id, json.loads(raw))
+            for seq, message_id, raw in db.execute(
+                "select seq, message_id, message_json from events order by seq"
+            )
+        ]
+        known = frozenset(
+            (str(payload.get("repo") or ""), str(payload["number"]))
+            for _, _, message in rows
+            if str(message.get("type") or "").startswith("code.")
+            and "number" in (payload := message.get("payload") or {})
+        )
+        for seq, message_id, message in rows:
             if message_id not in ingested:
                 skipped["not ingested"] += 1
                 continue
-            found = _lane_and_text(json.loads(raw))
+            found = _lane_and_text(message, known)
             if found is None:
                 skipped["no lane"] += 1
                 continue
@@ -176,6 +203,7 @@ def ollama_embedder(model: str, url: str, cache_dir: Path) -> Callable[[Sequence
     if host not in LOOPBACK:
         raise SystemExit(f"refusing non-loopback embedding host {host!r}: data stays local")
     cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(cache_dir, 0o700)
     cache_path = cache_dir / f"{re.sub(r'[^A-Za-z0-9_.-]', '_', model)}.json"
     cache: dict[str, list[float]] = (
         json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.exists() else {}
@@ -194,12 +222,24 @@ def ollama_embedder(model: str, url: str, cache_dir: Path) -> Callable[[Sequence
                 vectors = json.load(response)["embeddings"]
             cache.update({k: v for (k, _), v in zip(batch, vectors, strict=True)})
         if missing:
-            fd = os.open(cache_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as out:
-                json.dump(cache, out)
+            _write_private(cache_path, cache)
         return [cache[k] for k in keys]
 
     return embed
+
+
+def _write_private(path: Path, data: object) -> None:
+    """Write owner-only, through a temporary file, so an interrupted run keeps the old copy."""
+    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            json.dump(data, out)
+        os.replace(temp, path)
+    except BaseException:
+        Path(temp).unlink(missing_ok=True)
+        raise
+    os.chmod(path, 0o600)
 
 
 def _norm(vector: Vector) -> float:
@@ -434,6 +474,8 @@ def evaluate(
     audit_n: int = 0,
 ) -> dict[str, Any]:
     """Fit thresholds on the earliest events, then score every router on the rest."""
+    if not 0.0 <= calibrate < 1.0:
+        raise ValueError("calibrate must be in [0, 1)")
     rows = replay(events, vectors)
     cut = int(len(rows) * calibrate)
     fitted = fit_thresholds(rows[:cut])
@@ -522,27 +564,42 @@ def markdown(report: dict[str, Any]) -> str:
     return "\n".join(out)
 
 
+def _calibrate_share(value: str) -> float:
+    share = float(value)
+    if not 0.0 <= share < 1.0:
+        raise argparse.ArgumentTypeError("must be in [0, 1)")
+    return share
+
+
+def _ollama_model(flag: str, value: str) -> str:
+    """The model of an `ollama:<model>` value, or a usage error."""
+    backend, _, model = value.partition(":")
+    if backend != "ollama" or not model:
+        raise SystemExit(f"{flag} must be ollama:<model>, got {value!r}")
+    return model
+
+
 def main(argv: Iterable[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--db", type=Path, default=DEFAULT_DB)
     parser.add_argument("--embed", default="fake", help="fake | ollama:<model>")
     parser.add_argument("--ollama-url", default=OLLAMA_URL)
     parser.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE)
-    parser.add_argument("--calibrate", type=float, default=0.3)
+    parser.add_argument("--calibrate", type=_calibrate_share, default=0.3)
     parser.add_argument("--audit", default="", help="ollama:<chat model> to judge disagreements")
     parser.add_argument("--audit-n", type=int, default=40, help="cases judged per kind and router")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(list(argv) if argv is not None else None)
+    embed_model = None if args.embed == "fake" else _ollama_model("--embed", args.embed)
+    judge = (
+        ollama_judge(_ollama_model("--audit", args.audit), args.ollama_url) if args.audit else None
+    )
     events, skipped = load_events(args.db)
     texts = [e.text for e in events]
-    if args.embed == "fake":
+    if embed_model is None:
         vectors: list[Any] = fake_embed(texts)
-    elif args.embed.startswith("ollama:"):
-        vectors = ollama_embedder(args.embed.split(":", 1)[1], args.ollama_url, args.cache_dir)(
-            texts
-        )
     else:
-        raise SystemExit("--embed must be fake or ollama:<model>")
+        vectors = ollama_embedder(embed_model, args.ollama_url, args.cache_dir)(texts)
     report = {
         "embedding": args.embed,
         "data": describe(events, skipped),
@@ -550,7 +607,7 @@ def main(argv: Iterable[str] | None = None) -> None:
             events,
             vectors,
             args.calibrate,
-            ollama_judge(args.audit.split(":", 1)[1], args.ollama_url) if args.audit else None,
+            judge,
             args.audit_n,
         ),
     }

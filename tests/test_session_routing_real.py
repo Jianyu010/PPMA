@@ -8,9 +8,11 @@ import pytest
 
 from scripts.session_routing_real import (
     FRESH,
+    _write_private,
     evaluate,
     fake_embed,
     load_events,
+    main,
     ollama_embedder,
     replay,
     score,
@@ -103,3 +105,62 @@ def test_evaluate_reports_every_router(tmp_path: Path) -> None:
 def test_embedding_host_must_be_loopback(tmp_path: Path) -> None:
     with pytest.raises(SystemExit, match="non-loopback"):
         ollama_embedder("bge-m3", "http://10.0.0.5:11434", tmp_path)
+
+
+def test_a_pr_joins_the_known_issue_it_cites_and_branch_dates_make_no_lane(
+    tmp_path: Path,
+) -> None:
+    branch: dict[str, object] = {
+        "id": "e3",
+        "type": "code.branch_switched",
+        "payload": {"repo": "o/r", "branch": "2024-01-fix"},
+    }
+    db = _db(
+        tmp_path / "k.sqlite",
+        [
+            _issue("e1", 785, "routing"),
+            _issue("e2", 856, "refactor #9999 (fixes #785)", kind="pr"),
+            branch,
+            {
+                "id": "e4",
+                "type": "code.branch_switched",
+                "payload": {"repo": "o/r", "branch": "x/785-r"},
+            },
+        ],
+        [],
+    )
+    events, _ = load_events(db)
+    assert [e.lane for e in events] == [
+        "code:o/r#785",
+        "code:o/r#785",
+        "code:o/r@2024-01-fix",
+        "code:o/r#785",
+    ]
+
+
+def test_unknown_skeleton_rows_are_skipped(tmp_path: Path) -> None:
+    db = _db(tmp_path / "u.sqlite", [_issue("e1", 1, "a")], [])
+    with sqlite3.connect(db) as conn:
+        conn.execute("insert into state values ('me', 'skeleton/other', '{}', 1, '', '{}')")
+        conn.execute(
+            "insert into state values ('me', 'skeleton/links/x', '{\"kind\": 1}', 1, '', '{}')"
+        )
+    events, _ = load_events(db)
+    assert len(events) == 1
+
+
+def test_bad_flags_are_usage_errors(tmp_path: Path) -> None:
+    with pytest.raises(SystemExit):
+        main(["--db", str(tmp_path / "none"), "--calibrate", "1"])
+    with pytest.raises(SystemExit, match="ollama:<model>"):
+        main(["--db", str(tmp_path / "none"), "--audit", "ollama"])
+
+
+def test_cache_is_owner_only_even_if_it_existed(tmp_path: Path) -> None:
+    path = tmp_path / "c.json"
+    path.write_text("{}")
+    path.chmod(0o644)
+    _write_private(path, {"k": [1.0]})
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert json.loads(path.read_text()) == {"k": [1.0]}
+    assert [p.name for p in tmp_path.iterdir()] == ["c.json"]
