@@ -37,6 +37,9 @@ one **Since the last nightly** entry, through a PR, and moves them verbatim to
 `docs/status-log.md`; the ten newest summaries stay here. Each entry describes what was true on
 its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-19 — **ADR-0038 Amendment 1 accepted (owner, #738)**: every message PPMA sends the
+  user reaches the feed and Notification Center, and a question also opens the question window,
+  with one answer kept in sync across them (#740, #743, #746).
 - 2026-10-19 — **Prompt-cache tokens are measured (#776, part of #677)**: `Usage` carries
   `cache_read_tokens` and `cache_write_tokens` (`None`: not reported, not zero); `input_tokens`
   still counts all prompt tokens. Filled from the Claude Code result, OpenAI-compatible
