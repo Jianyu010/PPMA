@@ -163,7 +163,10 @@ class CliAgent:
     def name(self) -> str:
         return self.kind
 
-    def _argv(self) -> tuple[str, ...]:
+    def _argv(self, request: AskRequest) -> tuple[str, ...]:
+        """The CLI's argv. Codex takes the ask's ``effort`` as ``model_reasoning_effort`` (over
+        the user's own ``config.toml``, #688); opencode run has no such flag and ignores it.
+        Neither CLI takes an output-token cap."""
         if self.kind == "codex":
             args = [
                 self._command,
@@ -178,6 +181,8 @@ class CliAgent:
             args = [self._command, "run", "--format", "json", "--agent", "plan"]
         if self._model:
             args += ["--model", self._model]
+        if self.kind == "codex" and request.budget.effort is not None:
+            args += ["-c", f'model_reasoning_effort="{request.budget.effort}"']
         if self.kind == "codex":
             args.append("-")
         return tuple(args)
@@ -200,7 +205,7 @@ class CliAgent:
         workdir = Path(tempfile.mkdtemp(prefix="ppma-cli-"))
         try:
             try:
-                argv = self._sandbox(self._argv(), self._hidden, environ=os.environ)
+                argv = self._sandbox(self._argv(request), self._hidden, environ=os.environ)
             except SandboxUnavailable as exc:
                 raise PermanentInferenceError(f"{self.kind}: {exc}") from exc
             prompt = render_prompt(request)

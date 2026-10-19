@@ -166,6 +166,18 @@ def test_json_shape_runs_the_cli_with_the_prompt_on_stdin() -> None:
     assert not any(part.startswith("SECRET") for part in argv)
 
 
+def test_the_ask_effort_goes_on_as_effort() -> None:
+    # #688: the CLI takes the effort, not an output-token cap.
+    runner = StubRunner([_ok(_result(structured={"verdict": "digest"})), _ok(_result(text="x"))])
+    agent = _agent(runner)
+    asyncio.run(agent.ask(_request(budget=AskBudget(max_tokens=100, effort="low"))))
+    asyncio.run(agent.ask(_request(TextShape())))
+    first, second = (list(invocation.argv) for invocation in runner.invocations)
+    assert first[first.index("--effort") + 1] == "low"
+    assert "--effort" not in second
+    assert "100" not in first
+
+
 def test_env_is_scrubbed_and_cwd_is_a_private_temp_dir() -> None:
     runner = StubRunner([_ok(_result(text="fine"))])
     asyncio.run(_agent(runner).ask(_request(TextShape())))

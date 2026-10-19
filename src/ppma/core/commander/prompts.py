@@ -15,11 +15,18 @@ from ppma.core.commander.wakes import WokeBy, render_woke_by
 from ppma.core.commander.work import WorkRecord, render_work
 from ppma.core.surface.entry import Entry
 from ppma.core.surface.render import OpenWorkItem, render_entry, render_surface
-from ppma.hyper_agent.ports.ask import ContextBlock
+from ppma.hyper_agent.ports.ask import AskBudget, ContextBlock
 from ppma.hyper_agent.ports.tasks import Task
 
 DECIDE_TASK = Task.COMMAND_DECIDE
 EXIT_TASK = Task.COMMAND_EXIT_CHECK
+
+DECIDE_BUDGET = AskBudget(max_tokens=6144, effort="medium")
+"""``command.decide``'s output budget (prompts doc §5). As for jurisdiction, the cap counts hidden
+reasoning and bounds a runaway (a normal answer measured on #688: 800-3,600 output tokens); the
+framing shortens the reasoning (p50 2,630 -> 1,647 on one replayed wake, same decision). The
+effort is ``medium``, one step more than jurisdiction, since this is where PPMA acts. An answer cut
+off at the cap is re-asked once, shorter, then the wake is skipped and recorded."""
 
 DECIDE_FRAMING = """\
 You decide what PPMA does next for the user, through the user's apps. Something changed
@@ -58,6 +65,10 @@ user, hand a larger piece of work to a mission, install or change a plan, or do 
   work first when nobody does. Telling, asking and reading are always allowed.
 - Give each command your `confidence` that it is correct as issued (0–1).
 - Follow the guide's procedures where they apply.
+- Decide without deliberating: when two choices fit, pick the simpler one and move on. Do not
+  re-check dates, weekdays or arithmetic, and do not weigh how the answer will be judged.
+- Keep the answer short: `review` in one or two sentences, a few words per reason, and never
+  restate the surface, the open work or the tools.
 """  # noqa: RUF001  (the en dash is the prompts doc's text, verbatim)
 """The ``command.decide`` framing (prompts doc §5)."""
 

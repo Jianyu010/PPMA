@@ -508,10 +508,24 @@ retried up to five attempts with waits of 2, 4, 8 and 16 s, and no retry starts 
 end at or past the request's `deadline`; each attempt stays inside the `AskBudget` the adapter
 enforces. Permanent failures, `AnswerShapeError` and `BudgetExhaustedError` (the Claude Code CLI's
 `error_max_budget_usd`) are raised at once. The failed attempts count in the answer's `calls`.
-`LLMClient` makes one POST per call. The conformance kit checks that an adapter raises the first
+`LLMClient` makes one POST per call (two, once, when an endpoint rejects the budget fields
+below). The conformance kit checks that an adapter raises the first
 transient failure instead of calling again (R7) and that a reached cap is `BudgetExhaustedError`
 (R6). Still to come under #157: per-space and per-dispatch money budgets, and cost accounting per
 space. PPMA imposes no rate limits on engine calls (ADR-0028 Amendment 1).
+
+**Output budgets** (#688). A model call's time follows its output length, and a reasoning model's
+hidden reasoning is most of that output (DeepSeek-V4.1-Flash on #688: two thirds or more, and a
+70 s tail spent weighing verbs and working out the weekday). Two things shorten it: `NOW` names the
+weekday in the user's zone, and the jurisdiction and decide framings say "decide without
+deliberating". `AskBudget` carries `max_tokens` and `effort`; `ingest.jurisdiction` and
+`command.decide` set both (`JURISDICTION_BUDGET`, `DECIDE_BUDGET`). The cap bounds a runaway,
+not a normal answer. The OpenAI-compatible client sends them as `max_tokens` and
+`reasoning_effort` (and stops sending them after an endpoint rejects them with HTTP 400). Codex
+gets `-c model_reasoning_effort=…` over the user's own `config.toml`, Claude Code `--effort`;
+opencode takes neither. An answer the endpoint stopped at its output limit (`finish_reason:
+length`) is re-asked once with "think briefly", whatever its shape and content, then fails as an
+`AnswerShapeError`: a cut answer is never applied (conformance kit R9).
 
 **System 1 and System 2** (#154). S1 calls are fast, typed choices (closed-option asks); S2 calls
 are slow, open work (JSON and text asks, missions). Every request carries a

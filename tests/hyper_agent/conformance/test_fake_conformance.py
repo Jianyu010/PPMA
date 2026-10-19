@@ -38,6 +38,7 @@ _UNSUPPORTED = {
     ),
     EngineBehaviour.BUDGET_EXHAUSTED: "FakeAgent spends nothing, so it has no cap to reach",
     EngineBehaviour.TRANSIENT_THEN_VALID: "FakeAgent has no transport to fail",
+    EngineBehaviour.CUT_OFF_TWICE: "FakeAgent has no output limit to stop at",
 }
 
 

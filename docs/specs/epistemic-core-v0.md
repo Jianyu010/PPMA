@@ -630,6 +630,8 @@ These hold whatever the model answers. They are the guarantee tests (§17).
 - **An answer that breaks its schema is re-asked once**, with the validation error. If the second
   answer also fails, the failure is logged and recorded (`ppma.trigger_failed` plus a NOOP
   decision readable by `explain`), and processing continues with the next event, chunk or wake.
+  An answer cut off at the ask's output budget (`AskBudget.max_tokens`, #688) is re-asked the
+  same way, asking for a shorter answer; a second cut-off fails like any broken shape.
 - **Transport failures** (timeouts, dropped connections) are retried by the lane with backoff, as
   today (#109, #200); once retries are exhausted they are recorded the same way.
   **Amended by ADR-0028 §6 (accepted 2026-10-16):** once HyperAgent's call policy (#157) exists,

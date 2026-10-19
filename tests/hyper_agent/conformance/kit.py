@@ -34,6 +34,8 @@ R7 no retry an adapter tries one engine call: a transient failure is raised even
             call would have answered (the call policy retries, never the adapter; ADR-0028 §6).
 R8 trust    sensitivity labels never change an adapter's answer; behind ``ClearedAgent`` a request
             the engine is not cleared for is refused with ``NotClearedError`` (ADR-0033).
+R9 cut off  an engine that stops twice at ``AskBudget.max_tokens`` with an incomplete answer
+            raises :class:`AnswerShapeError`; a cut answer is never returned (#688).
 
 Every check raises ``AssertionError`` with a clear message on a violation.
 """
@@ -92,6 +94,8 @@ TEXT_ANSWER = "conformance answer"
 SLOW_SECONDS = 1.0
 SLOW_BUDGET_SECONDS = 0.05
 """The simulated slow engine and the (much smaller) budget a transient failure is expected for."""
+CUT_OFF_TOKENS = 16
+"""The output limit a cut-off engine stops at (R9)."""
 
 
 class EngineBehaviour(StrEnum):
@@ -109,6 +113,7 @@ class EngineBehaviour(StrEnum):
     BAD_CONFIG = "bad_config"
     BUDGET_EXHAUSTED = "budget_exhausted"
     TRANSIENT_THEN_VALID = "transient_then_valid"
+    CUT_OFF_TWICE = "cut_off_twice"
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,6 +196,11 @@ class EngineScript:
     def transient_then_valid(cls, good: Any) -> EngineScript:
         """The first engine call fails transiently (a timeout, a 503); a second answers ``good``."""
         return cls(EngineBehaviour.TRANSIENT_THEN_VALID, good=good)
+
+    @classmethod
+    def cut_off_twice(cls) -> EngineScript:
+        """The engine stops at the ask's output limit, before its JSON is complete, both times."""
+        return cls(EngineBehaviour.CUT_OFF_TWICE)
 
 
 class UnsupportedScript(Exception):
@@ -434,6 +444,16 @@ def check_budget_exhausted(agent_factory: ScriptedAgentFactory) -> None:
     raise AssertionError(f"spent: expected BudgetExhaustedError, but got an answer: {answer!r}")
 
 
+def check_cut_off(agent_factory: ScriptedAgentFactory) -> None:
+    """R9: an answer cut off twice at the output limit is an ``AnswerShapeError``."""
+    try:
+        agent = agent_factory(EngineScript.cut_off_twice())
+    except UnsupportedScript as exc:
+        pytest.skip(f"an output limit cannot be expressed by this adapter: {exc.reason}")
+    request = _request(JsonShape(SCHEMA), budget=AskBudget(max_tokens=CUT_OFF_TOKENS))
+    _expect_answer_shape_error(agent, request, "cut off")
+
+
 def check_no_own_retry(agent_factory: ScriptedAgentFactory) -> None:
     """R7: the adapter raises the first transient failure instead of calling the engine again."""
     try:
@@ -523,9 +543,14 @@ class AgentConformance:
         """R8: labels are inert to the adapter; the trust check refuses what is not cleared."""
         check_trust(agent_factory)
 
+    def test_cut_off(self, agent_factory: ScriptedAgentFactory) -> None:
+        """R9: an answer cut off at the output limit is never returned."""
+        check_cut_off(agent_factory)
+
 
 __all__ = [
     "CHOSEN_OPTION",
+    "CUT_OFF_TOKENS",
     "FAILURE_CASES",
     "INVALID_JSON",
     "OPTIONS",
@@ -542,6 +567,7 @@ __all__ = [
     "ScriptedAgentFactory",
     "UnsupportedScript",
     "check_budget",
+    "check_cut_off",
     "check_failure_classes",
     "check_honesty",
     "check_json_shape",

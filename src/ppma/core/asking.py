@@ -71,8 +71,12 @@ def text_block(label: str, text: str) -> ContextBlock:
 
 
 def now_block(now: datetime) -> ContextBlock:
-    """The ``NOW`` block: the current time as ISO 8601 (in the user's zone once sent, #668)."""
-    return ContextBlock(label="NOW", content=json.dumps(now.isoformat()))
+    """The ``NOW`` block: the current time as ISO 8601 (in the user's zone once sent, #668) and
+    its weekday there. Without the weekday a reasoning model works it out by hand (#688)."""
+    tz = USER_ZONE.get()
+    local = now if tz is None else now.astimezone(tz)
+    value = {"time": now.isoformat(), "weekday": local.strftime("%A")}
+    return ContextBlock(label="NOW", content=json.dumps(value))
 
 
 def in_user_zone(request: AskRequest, now: datetime) -> AskRequest:

@@ -629,7 +629,7 @@ def test_cli_model_choice_survives_restart_and_reaches_invocation(
         argv = agent._argv(_ask(), tmp_path, with_files=False)
     else:
         assert isinstance(agent, CliAgent)
-        argv = agent._argv()
+        argv = agent._argv(_ask())
     assert argv[argv.index("--model") + 1] == selected
 
     cleared = restored.update("main", EngineUpdate(kind=kind, model="  "))
