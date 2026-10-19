@@ -26,6 +26,10 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   (ADR-0040), and the decide framing says not to answer again. A decision whose only moves are a
   `ui.notify` or `ui.deliver_brief` to the inbox is not issued on that wake. A reply that could
   not answer is no answer, so the Commander may still tell the user then.
+- 2026-10-19 — **Privacy questions say which way data flows (#812)**: "Allow financial details in Git & GitHub?" is now "Let PPMA use your financial information when acting in Git & GitHub?", with the held action types; a target's pending labels are one question (per-label Allow/Never, Allow all). The clearance API is unchanged.
+
+
+
 Every change worth knowing gets a status entry: a new file `docs/status/YYYY-MM-DD-<slug>.md`
 holding one bullet, `- YYYY-MM-DD — **What is now true (#n)**: …` (how: `docs/status/README.md`).
 Never edit this list by hand: one file per entry means parallel PRs never edit the same lines
