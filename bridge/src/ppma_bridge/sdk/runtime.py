@@ -1203,7 +1203,8 @@ class AppRuntime:
             try:
                 async for frame in self._client.stream_frames(last_event_id=last):
                     backoff = INITIAL_BACKOFF
-                    await self._handle_command(frame.message)
+                    if frame.message is not None:
+                        await self._handle_command(frame.message)
                     if frame.id is not None:
                         self._store.set_last_event_id(self._space, frame.id)
             except asyncio.CancelledError:
