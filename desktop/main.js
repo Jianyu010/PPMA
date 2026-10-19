@@ -83,6 +83,7 @@ const INSTALLER = path.join(__dirname, "install.sh"); // copied here by scripts/
 let win = null;
 let splash = null;
 let ppmaReady = false;
+let startupFailed = false;
 let tray = null;
 let refreshTray = () => {}; // rebuilds the tray menu once it exists
 let sidecar = null; // the PPMA process we started, if any
@@ -314,7 +315,7 @@ function showStartup() {
   splash.on("closed", () => {
     const dismissedByUser = splash === splashWindow;
     if (dismissedByUser) splash = null;
-    if (dismissedByUser && !quitting && !win) createWindow({ waitForPpma: true });
+    if (dismissedByUser && !quitting && !win) createWindow();
   });
   const splashWindow = splash;
   splash.once("ready-to-show", () => splash?.show());
@@ -330,7 +331,7 @@ function closeStartup() {
 ipcMain.on("ppma-startup:skip", (event) => {
   if (!splash || event.sender !== splash.webContents) return;
   closeStartup();
-  createWindow({ waitForPpma: true });
+  createWindow();
 });
 
 const escapeHtml = (text) =>
@@ -363,7 +364,8 @@ code{font:12px ui-monospace,Menlo,monospace;color:#6f6a60;word-break:break-all}
 }
 
 function showWindow() {
-  if (!win) createWindow();
+  if (startupFailed) return;
+  if (!win || win.isDestroyed()) createWindow();
   else {
     win.show();
     win.focus();
@@ -782,6 +784,7 @@ if (!app.requestSingleInstanceLock()) {
     const started = await ensurePpma();
     refreshTray(); // the sidecar (and its auth mode) is known only now
     if (!started.ok) {
+      startupFailed = true;
       closeStartup();
       if (win && !win.isDestroyed()) win.destroy();
       win = null;
@@ -807,14 +810,11 @@ if (!app.requestSingleInstanceLock()) {
     });
     // Started at login: stay in the tray. (Electron 44 dropped openAsHidden/wasOpenedAsHidden;
     // macOS reports wasOpenedAtLogin, Windows passes the --hidden arg we registered.)
-    if (!hidden) {
-      closeStartup();
-      if (win && !win.isDestroyed()) win.loadURL(HOME_URL);
-      else createWindow();
-    } else {
-      closeStartup();
-    }
+    closeStartup();
+    if (win && !win.isDestroyed()) win.loadURL(HOME_URL);
+    else if (!hidden) createWindow();
   }).catch((error) => {
+    startupFailed = true;
     closeStartup();
     if (win && !win.isDestroyed()) win.destroy();
     win = null;

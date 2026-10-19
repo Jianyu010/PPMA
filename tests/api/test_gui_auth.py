@@ -256,13 +256,13 @@ def test_desktop_shows_a_skippable_startup_screen_before_starting_ppma() -> None
     assert "closeStartup();\n      if (win && !win.isDestroyed()) win.destroy();" in main
     assert 'process.argv.includes("--hidden")' in main
     assert "event.sender !== splash.webContents" in main
-    assert "createWindow({ waitForPpma: true });" in main
-    assert (
-        "if (win && !win.isDestroyed()) win.loadURL(HOME_URL);\n      else createWindow();" in main
-    )
+    assert "createWindow();" in main
+    assert "if (win && !win.isDestroyed()) win.loadURL(HOME_URL);" in main
+    assert "else if (!hidden) createWindow();" in main
+    assert "if (startupFailed) return;" in main
+    assert "startupFailed = true;" in main
     assert "if (win && !win.isDestroyed()) return win;" in main
     assert 'win.loadURL("data:text/html;charset=utf-8,"' in main
-    assert "else {\n      closeStartup();\n    }" in main
     assert "}).catch((error) => {" in main
     assert "showStartError({ reason: String(error) });" in main
     preload = (DESKTOP / "startuppreload.js").read_text(encoding="utf-8")
