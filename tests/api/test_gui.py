@@ -345,7 +345,10 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
           this.tag = tag; this.text = text; this.children = []; this.attrs = {};
           this.events = {}; this.isConnected = true;
         }
-        setAttribute(k, v) { this.attrs[k] = v; }
+        setAttribute(k, v) {
+          this.attrs[k] = v;
+          if (k === "hidden") this.hidden = true;
+        }
         set disabled(v) { if (v) this.attrs.disabled = ""; else delete this.attrs.disabled; }
         get disabled() { return "disabled" in this.attrs; }
         addEventListener(k, fn) { this.events[k] = fn; }
@@ -470,18 +473,30 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
       const windows = new TestNode("root");
       renderModel(windows);
       await new Promise(r => setImmediate(r));
-      const beforeCount = windows.textContent.split(windowsDetail).length - 1;
+      const visibleErrors = () => windows.flatten().filter(n =>
+        (n.attrs["data-engine-detail"] === "main" ||
+         n.attrs["data-engine-message"] === "main") &&
+        !n.hidden && n.textContent.includes(windowsDetail)).length;
+      const beforeCount = visibleErrors();
       const windowsTest = windows.querySelector('[data-engine-test="main"]');
       const windowsTestEnabled = !windowsTest.disabled;
       await windowsTest.events.click();
-      const afterCount = windows.textContent.split(windowsDetail).length - 1;
+      const afterCount = visibleErrors();
+      const detailStillInDom = !!windows.querySelector('[data-engine-detail="main"]');
+      const windowsModel = windows.flatten().find(n => n.tag === "input"
+        && n.attrs.name === "model");
+      windowsModel.events.input({target:{value:"new-model"}});
+      const afterEditCount = visibleErrors();
+      windowsModel.events.input({target:{value:""}});
+      const afterRevertCount = visibleErrors();
       const windowsBadge = windows.querySelector('[data-engine-status="main"]').textContent;
       const testCalls = calls.filter(c => c.url === "/_local/engines/main/test").length;
       console.log(JSON.stringify({
         disabledBefore, enabledAfter, previewMessage, retainedMessage,
         keyRetained, messageAfterEdit, badgeAfterEdit, writes,
         savedBadge, editedBadge, preservedInput, hiddenOldDetail,
-        beforeCount, afterCount, windowsTestEnabled, windowsBadge, testCalls,
+        beforeCount, afterCount, afterEditCount, afterRevertCount,
+        detailStillInDom, windowsTestEnabled, windowsBadge, testCalls,
         probe:probe?.body, requests:calls.length,
       }));
     """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
@@ -508,6 +523,9 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
     assert found["hiddenOldDetail"]
     assert found["beforeCount"] == 1
     assert found["afterCount"] == 1
+    assert found["afterEditCount"] == 0
+    assert found["afterRevertCount"] == 1
+    assert found["detailStillInDom"]
     assert found["windowsTestEnabled"]
     assert found["windowsBadge"] == "Disconnected"
     assert found["testCalls"] == 1
