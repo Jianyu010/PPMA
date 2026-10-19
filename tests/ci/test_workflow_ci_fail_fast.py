@@ -81,7 +81,7 @@ def test_required_check_and_all_entrypoints_are_preserved() -> None:
 
     # Early failure must still revoke the merge gate; hygiene stays a required check.
     gate = (ROOT / ".github/workflows/gate-queue.yml").read_text(encoding="utf-8")
-    assert 'github.event.workflow_run.name != \'OpenCode Review\'' in gate
+    assert "github.event.workflow_run.name != 'OpenCode Review'" in gate
     early_failure = (
         """!contains(fromJSON('["success","skipped"]'), """
         "github.event.workflow_run.conclusion)"
