@@ -749,7 +749,7 @@ class EngineManager:
         if selected is None:
             raise ValueError("Select a model to test")
         # The same retry as any ask, so one 429 does not read as a broken engine (#852).
-        valid = await self._connection_probe(self.agent.wrapped(selected))
+        valid = await self._connection_probe(self.agent.retrying(selected))
         trust = self._trust(config)
         return EngineView(
             slot=slot,
@@ -778,7 +778,7 @@ class EngineManager:
             with self._guard:
                 return self._view(slot)
         # The same retry as any ask, so one 429 does not read as a broken engine (#852).
-        valid = await self._connection_probe(self.agent.wrapped(selected))
+        valid = await self._connection_probe(self.agent.retrying(selected))
         with self._guard:
             if self.agent.selected(slot) is selected:
                 self._status[slot] = "works" if valid else "failing"

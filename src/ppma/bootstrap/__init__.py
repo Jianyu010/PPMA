@@ -613,19 +613,19 @@ def build(
     )
     cap = CallCap(max_calls) if max_calls is not None else None
 
+    def retry(engine: Agent) -> Agent:
+        # One retry level per engine call (ADR-0028 §6): the call policy, never the adapter.
+        return CallPolicyAgent(engine, clock=_utcnow) if live else engine
+
     def per_call(engine: Agent) -> Agent:
-        if cap is not None:
-            # Under the call policy, so every attempt counts, a failed one or a retry included.
-            engine = CappedAgent(engine, cap)
-        if live:
-            # One retry level per engine call (ADR-0028 §6): the call policy, never the adapter.
-            engine = CallPolicyAgent(engine, clock=_utcnow)
-        return engine
+        # Under the call policy, so every attempt counts, a failed one or a retry included.
+        return retry(CappedAgent(engine, cap) if cap is not None else engine)
 
     if manager is not None:
         # Configured engines retry inside the runtime agent, so only a failure that outlasts the
-        # retries makes the engine unavailable and its slot failing (#852).
-        manager.agent.wrap_calls(per_call)
+        # retries makes the engine unavailable and its slot failing (#852). The connection test
+        # retries too but is not counted against the call cap.
+        manager.agent.wrap_calls(per_call, retry=retry)
     else:
         # Outermost but the tally, so every other live agent goes through it.
         inner = per_call(inner)

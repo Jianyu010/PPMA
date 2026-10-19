@@ -37,6 +37,7 @@ class RuntimeAgent:
         self._system1: Agent | None = None
         self._on_result: Callable[[str, bool], None] | None = None
         self._wrap: Callable[[Agent], Agent] | None = None
+        self._retry: Callable[[Agent], Agent] | None = None
 
     @property
     def name(self) -> str:
@@ -46,13 +47,20 @@ class RuntimeAgent:
         """Record success/failure without allowing the observer to affect an answer."""
         self._on_result = callback
 
-    def wrap_calls(self, wrap: Callable[[Agent], Agent]) -> None:
-        """Run every slot's call through ``wrap`` (the call policy) before judging its health."""
-        self._wrap = wrap
+    def wrap_calls(
+        self, wrap: Callable[[Agent], Agent], *, retry: Callable[[Agent], Agent] | None = None
+    ) -> None:
+        """Run every slot's call through ``wrap`` (call cap and policy) before judging its health.
 
-    def wrapped(self, agent: Agent) -> Agent:
-        """``agent`` behind the installed call policy, as every ask through a slot is."""
-        return self._wrap(agent) if self._wrap is not None else agent
+        ``retry`` is the call policy alone, for the connection test (``retrying``): an owner's
+        test is not a Core ask, so it does not draw from the call cap.
+        """
+        self._wrap = wrap
+        self._retry = retry
+
+    def retrying(self, agent: Agent) -> Agent:
+        """``agent`` behind the call policy alone, so one 429 does not fail a connection test."""
+        return self._retry(agent) if self._retry is not None else agent
 
     def replace(self, slot: str, agent: Agent | None) -> None:
         """Atomically switch future requests; never cancel an in-flight model call."""
@@ -102,7 +110,7 @@ class RuntimeAgent:
 
     async def _invoke(self, slot: str, agent: Agent, request: AskRequest) -> AskAnswer:
         try:
-            answer = await self.wrapped(agent).ask(request)
+            answer = await (self._wrap(agent) if self._wrap is not None else agent).ask(request)
         except Exception as exc:
             try:
                 _unavailable(exc)

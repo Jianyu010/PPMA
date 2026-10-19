@@ -1396,9 +1396,14 @@ async def test_connection_test_retries_a_rate_limit_like_any_ask(
         "_build",
         lambda value, secret: RateLimitedOnce(value["kind"]) if value["kind"] else None,
     )
-    manager.agent.wrap_calls(
-        lambda inner: CallPolicyAgent(inner, clock=lambda: datetime.now(UTC), sleep=no_wait)
-    )
+
+    def retry(inner: Agent) -> Agent:
+        return CallPolicyAgent(inner, clock=lambda: datetime.now(UTC), sleep=no_wait)
+
+    def capped(inner: Agent) -> Agent:
+        raise AssertionError("an owner's connection test does not draw from the call cap")
+
+    manager.agent.wrap_calls(capped, retry=retry)
     manager.update("main", EngineUpdate(kind="claude-code"))
     assert (await manager.test("main")).status == "works"
     assert (await manager.probe("main", EngineUpdate(kind="claude-code"))).status == "works"
