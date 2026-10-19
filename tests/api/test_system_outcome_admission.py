@@ -167,6 +167,7 @@ async def test_a_shown_notice_reaches_no_model(tmp_path: Path, type_: str) -> No
         await v0.work_settled(app, command.id)
         assert len(v0.requests_for(agent, DECIDE)) == 2
 
+
 @pytest.mark.anyio
 async def test_a_notice_outcome_with_something_to_say_is_extracted(tmp_path: Path) -> None:
     args = {"title": "Noted", "body": "On record.", "severity": "info"}
