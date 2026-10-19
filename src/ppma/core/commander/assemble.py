@@ -13,6 +13,12 @@ space showed the request at once (#695) and answered it from what PPMA holds whi
 entry of the space are dropped from the binding (nothing dangles); the kept ones are cited as
 ``memory`` basis refs.
 
+A request from the request box was answered from memory in the feed (ADR-0040): on its wake the
+facade passes that reply in ``WokeBy.answered``. When every waking event is such an answered
+request (``answered_only``; kinds ``user_request`` and ``surface_change`` only), a decision whose
+only issued moves are ``ui.notify`` or ``ui.deliver_brief`` to the inbox is not issued and is
+recorded as unmet: it would answer the user twice, maybe differently (#810).
+
 Rule 12 (#262): an entry marked ``unplaced`` responds to something PPMA has no record of, so
 only the user may be told or asked about it. A non-``ui.*`` command, a dispatch or an effect plan
 bound to one is withheld as unmet; on a wake about one, an effect that names no entry it serves
@@ -94,10 +100,11 @@ from ppma.core.decisions import BasisRef, CommandDraft, DispatchRequest
 from ppma.core.flow import check as flow_check
 from ppma.core.flow.content import ContentIndex
 from ppma.core.flow.labels import Pair, entry_sources, flow_of
+from ppma.core.records import INBOX_APP
 from ppma.core.surface.entry import EventSource, Unplaced
 from ppma.core.surface.holding import INTERNAL_PREFIX
 from ppma.hyper_agent.ports.harness import Budget, ContextItem
-from ppma_contracts.standard import UI_ASK, UI_NOTIFY, USER_REQUEST
+from ppma_contracts.standard import UI_ASK, UI_DELIVER_BRIEF, UI_NOTIFY, USER_REQUEST
 
 logger = logging.getLogger(__name__)
 
@@ -767,6 +774,37 @@ def replace_about(op: PlanOp, about: Sequence[str]) -> PlanOp:
     return op.model_copy(update={"about": tuple(about)})
 
 
+REQUEST_WAKE_KINDS = frozenset({USER_REQUEST_KIND, "surface_change"})
+"""The wake kinds a request's own intake raises: a wake with any other kind may be about
+something else the user should be told."""
+
+
+def _repeats_feed_answer(
+    commands: Sequence[CommandDraft],
+    issued_by_model: int,
+    woke_by: WokeBy,
+    dispatch: DispatchRequest | None,
+    plans: Sequence[PlanOp],
+) -> bool:
+    """Whether what the Core would issue only tells the inbox again what it already answered
+    (#810).
+
+    A request from the request box is answered from memory in the feed (ADR-0040). On its own
+    wake, a decision whose every *issued* move is a model-written ``ui.notify`` or
+    ``ui.deliver_brief`` to the inbox makes no move but a second answer, which may contradict the
+    first. It is judged after validation: a sibling move the Core withheld does not let the
+    repeat out (#815 review F1), and a Core notice (rules 12 and 15) is never dropped.
+    """
+    if not woke_by.answered_only or not set(woke_by.kinds) <= REQUEST_WAKE_KINDS:
+        return False
+    if not commands or dispatch is not None or plans or len(commands) != issued_by_model:
+        return False
+    return all(
+        draft.type in (UI_NOTIFY, UI_DELIVER_BRIEF) and draft.target == INBOX_APP
+        for draft in commands
+    )
+
+
 def assemble(
     space_view: SpaceView,
     woke_by: WokeBy,
@@ -779,11 +817,20 @@ def assemble(
     work = _Assembly(space_view, woke_by, settings)
     for answered in answer.commands:
         work.command(answered)
+    issued_by_model = len(work.commands)
     dispatch = work.dispatch(answer.dispatch)
     plans = work.plans(answer)
     work.holding()
     work.fallback(answer.review)
     work.tell_unplaced()
+    if _repeats_feed_answer(work.commands, issued_by_model, woke_by, dispatch, plans):
+        # Recorded as unmet, so the decision's explanation shows what was not sent and why.
+        for draft in work.commands:
+            work.miss(
+                f"{draft.target}.{draft.type}",
+                "rule 2: the PPMA inbox already answered this request in the feed; not told twice",
+            )
+        work.commands.clear()
     for wanted in answer.unmet:
         if wanted.strip():
             work.miss("wanted", wanted.strip())

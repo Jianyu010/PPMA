@@ -23,6 +23,7 @@ from ppma.core.facade.events import Events
 from ppma.core.records import INBOX_APP
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest
+from ppma.hyper_agent.ports.errors import PermanentInferenceError
 from ppma_contracts.standard import USER_REQUEST
 from tests.api import helpers
 from tests.api import system_helpers as v0
@@ -466,3 +467,165 @@ async def serving(data: Path, agent: Any) -> AsyncIterator[FastAPI]:
     app = build("default", data_dir=data, agent_instance=agent)
     async with app.router.lifespan_context(app):
         yield app
+
+
+ANSWER = "You run three times a week."
+
+
+class AnsweredThenDecides(ExtractHeld):
+    """``ExtractHeld`` whose Commander answers the request again with ``commands``."""
+
+    def __init__(self, *commands: dict[str, Any], reply: Any = ANSWER) -> None:
+        super().__init__()
+        self._script["converse.reply"] = reply
+        self._script[DECIDE] = v0.decide(list(commands))
+
+
+async def _answered_then_decided(app: FastAPI, agent: ExtractHeld) -> list[dict[str, Any]]:
+    """Ask, wait for the feed's answer, let intake and the Commander run, return the feed."""
+    await _ask(app, b'{"text": "what was my latest achievement?"}')
+
+    async def answered() -> list[dict[str, Any]]:
+        return [i for i in await _feed(app) if i["kind"] == "answer"]
+
+    await v0.wait_for(answered)
+    agent.go.set()
+
+    async def done() -> list[dict[str, Any]]:
+        return [i for i in await _feed(app) if i["kind"] == "request" and i["status"] == "done"]
+
+    await v0.wait_for(done)
+    return await _feed(app)
+
+
+def _again(title: str = "Your latest achievement") -> dict[str, Any]:
+    return v0.notify([], target=INBOX_APP, title=title, body="A newer citation.")
+
+
+@pytest.mark.anyio
+async def test_the_commander_sees_the_feed_answer_and_does_not_answer_twice(
+    tmp_path: Path,
+) -> None:
+    """#810: the inbox answered the request from memory (ADR-0040); the Commander's wake shows
+    that answer, and a decision that only tells the inbox again is not issued."""
+    agent = AnsweredThenDecides(_again())
+    async with v0.v0_backend(tmp_path, agent) as app:
+        feed = await _answered_then_decided(app, agent)
+        (decide,) = v0.requests_for(agent, DECIDE)
+        assert v0.block(decide, "WOKE_BY")["answered_in_feed"] == ["You run three times a week."]
+        assert "answered_in_feed" in decide.instructions
+        assert [i["kind"] for i in feed].count("answer") == 1
+        assert [i for i in feed if i["kind"] == "notification"] == []
+
+
+@pytest.mark.anyio
+async def test_a_decision_that_also_acts_still_tells_the_inbox(tmp_path: Path) -> None:
+    """#810: the guard holds only a second answer; with an ask beside it, both are issued."""
+    ask = {
+        "target": INBOX_APP,
+        "type": "ui.ask",
+        "args": {"question": "Should I track citations weekly?", "options": ["Yes", "No"]},
+        "about": [],
+        "confidence": 0.9,
+        "reason": "offer",
+        "expires_at": None,
+    }
+    agent = AnsweredThenDecides(_again(), ask)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        feed = await _answered_then_decided(app, agent)
+        kinds = [i["kind"] for i in feed]
+        assert "notification" in kinds
+        assert "question" in kinds
+
+
+@pytest.mark.anyio
+async def test_when_the_feed_could_not_answer_the_commander_may(tmp_path: Path) -> None:
+    """#810: a converse reply that could not answer is no answer; the Commander's notice goes."""
+    agent = AnsweredThenDecides(_again(), reply=PermanentInferenceError("engine down"))
+    async with v0.v0_backend(tmp_path, agent) as app:
+        feed = await _answered_then_decided(app, agent)
+        decide = v0.requests_for(agent, DECIDE)[0]  # the request's wake, before any outcome's
+        assert "answered_in_feed" not in v0.block(decide, "WOKE_BY")
+        # issued; a later wake (its outcome) may decide the scripted notice again
+        told = [i["title"] for i in feed if i["kind"] == "notification"]
+        assert "Your latest achievement" in told
+
+
+@pytest.mark.anyio
+async def test_a_withheld_sibling_does_not_let_the_repeat_out(tmp_path: Path) -> None:
+    """#815 review F1: the guard judges what the Core issues, so a notice beside a move the Core
+    withholds (here a tool no app has) is still not told twice."""
+    unknown = {
+        "target": "nowhere",
+        "type": "nowhere.do_it",
+        "args": {},
+        "about": [],
+        "confidence": 0.9,
+        "reason": "act",
+        "expires_at": None,
+    }
+    agent = AnsweredThenDecides(_again(), unknown)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        feed = await _answered_then_decided(app, agent)
+        assert [i for i in feed if i["kind"] == "notification"] == []
+
+
+class AnswerWhileDeciding(FakeAgent):
+    """The feed's answer is held until the Commander starts deciding, and the decision waits for
+    it to be recorded: the answer lands mid-wake (#815 review F5)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            {
+                "ingest.extract": v0.extract_title,
+                "converse.reply": ANSWER,
+                DECIDE: v0.decide([_again()]),
+            },
+            clock=v0.utcnow,
+        )
+        self.deciding = asyncio.Event()
+        self.app: FastAPI | None = None
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        if request.task == "converse.reply":
+            await self.deciding.wait()
+        if request.task == DECIDE and not self.deciding.is_set():
+            self.deciding.set()
+            assert self.app is not None
+            for _ in range(500):
+                if any(i["kind"] == "answer" for i in await _feed(self.app)):
+                    break
+                await asyncio.sleep(0.01)
+        return await super().ask(request)
+
+
+@pytest.mark.anyio
+async def test_an_answer_recorded_while_deciding_still_stops_the_repeat(tmp_path: Path) -> None:
+    """#815 review F5: the guard reads the feed's answer again after the model answers."""
+    agent = AnswerWhileDeciding()
+    async with v0.v0_backend(tmp_path, agent) as app:
+        agent.app = app
+        await _ask(app, b'{"text": "what was my latest achievement?"}')
+
+        async def done() -> list[dict[str, Any]]:
+            return [i for i in await _feed(app) if i["kind"] == "request" and i["status"] == "done"]
+
+        await v0.wait_for(done)
+        feed = await _feed(app)
+        decide = v0.requests_for(agent, DECIDE)[0]
+        assert "answered_in_feed" not in v0.block(decide, "WOKE_BY")  # asked before the answer
+        assert [i["kind"] for i in feed].count("answer") == 1
+        assert [i for i in feed if i["kind"] == "notification"] == []
+
+
+@pytest.mark.anyio
+async def test_an_empty_feed_answer_lets_the_commander_tell(tmp_path: Path) -> None:
+    """#815 review F7: an engine that returns no text leaves the feed's 'nothing to add yet',
+    which answers nothing; the Commander's notice goes."""
+    agent = AnsweredThenDecides(_again(), reply="")
+    async with v0.v0_backend(tmp_path, agent) as app:
+        feed = await _answered_then_decided(app, agent)
+        decide = v0.requests_for(agent, DECIDE)[0]
+        assert "answered_in_feed" not in v0.block(decide, "WOKE_BY")
+        told = [i["title"] for i in feed if i["kind"] == "notification"]
+        assert "Your latest achievement" in told

@@ -81,6 +81,11 @@ jobs:
 
       - name: Tests (make test)
         if: ${{ success() && steps.sync.outcome == 'success' }}
+        # A stalled item must identify itself and exit before the 30-minute job limit (#660).
+        # tee-sys keeps the watchdog's stderr visible even when pytest exits via os._exit.
+        env:
+          PPMA_TEST_TIMEOUT_SECONDS: "180"
+          PYTEST_ADDOPTS: "--capture=tee-sys"
         run: make test
 
       - name: Conformance profiles (make conformance-profiles)
