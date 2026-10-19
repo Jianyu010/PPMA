@@ -819,7 +819,9 @@ class Events:
                 )
             elif refused is not None and refused.value.get("status") == "queued":
                 refusal_deltas = (
-                    Delta(refusal_key, {**refused.value, "status": "done", "decision_id": failed_id}),
+                    Delta(
+                        refusal_key, {**refused.value, "status": "done", "decision_id": failed_id}
+                    ),
                 )
             applied = await self._commit.committer.record_failure(
                 space,
