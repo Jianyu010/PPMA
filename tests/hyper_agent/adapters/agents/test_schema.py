@@ -129,9 +129,17 @@ def test_string_lengths() -> None:
     ]
 
 
-def test_unknown_ref_and_empty_schema_accept_anything() -> None:
+def test_unknown_ref_fails_closed_but_empty_schema_accepts_anything() -> None:
     assert validate({}, {"anything": [1, 2]}) == []
-    assert validate({"$ref": "#/$defs/Missing"}, 42) == []
+    assert validate({"$ref": "#/$defs/Missing"}, 42) == [
+        "$: unresolved JSON Schema $ref"
+    ]
+    assert validate({"$ref": "https://example.invalid/schema"}, 42) == [
+        "$: unresolved JSON Schema $ref"
+    ]
+    assert validate({"$defs": {"Loop": {"$ref": "#/$defs/Loop"}}, "$ref": "#/$defs/Loop"}, 42) == [
+        "$: unresolved JSON Schema $ref"
+    ]
 
 
 def test_ref_keeps_sibling_keywords() -> None:
