@@ -31,6 +31,8 @@ from tests.soak.scenario import SPACE
 HEADERS = {**helpers.AUTH, **helpers.JSON_HEADERS}
 INBOX_POLL_S = 0.25
 """How often the stand-in user looks at the feed for an open question."""
+INBOX_TIMEOUT_S = 60.0
+"""How long one look at the feed, its answers included, may take before it is given up."""
 
 
 def outcome_id(command_id: str) -> str:
@@ -132,8 +134,10 @@ class InboxUser:
     """The user at the PPMA app's feed: answers every open ``inbox`` question (#758).
 
     ``run`` reads the feed until cancelled; ``sweep`` reads it once, so the driver can answer what
-    is open before it settles. A question is answered once; ``in_flight`` counts answers on the
-    wire, as a stand-in app counts its outcomes."""
+    is open before it settles. A question is answered once, after its answer was accepted; a failed
+    answer is tried again on the next sweep. ``in_flight`` counts a sweep on the wire, as a stand-in
+    app counts its outcomes. Each sweep is bounded by ``INBOX_TIMEOUT_S``, and each distinct
+    problem is recorded once, however often it recurs."""
 
     name: str = "inbox"
     answers: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -153,14 +157,22 @@ class InboxUser:
         async with self._sweeping:
             self.in_flight += 1
             try:
-                await self._sweep(app)
+                await asyncio.wait_for(self._sweep(app), timeout=INBOX_TIMEOUT_S)
+            except TimeoutError:
+                self._problem(f"{self.name}: a feed sweep did not finish in {INBOX_TIMEOUT_S:g}s")
+            except Exception as exc:  # reported; the next sweep tries again
+                self._problem(f"{self.name}: a feed sweep failed: {exc!r}")
             finally:
                 self.in_flight -= 1
+
+    def _problem(self, line: str) -> None:
+        if line not in self.problems:
+            self.problems.append(line)
 
     async def _sweep(self, app: Any) -> None:
         response = await helpers.request(app, "GET", "/_local/feed", headers=helpers.AUTH)
         if response.status != 200:
-            self.problems.append(f"{self.name}: /_local/feed answered {response.status}")
+            self._problem(f"{self.name}: /_local/feed answered {response.status}")
             return
         for item in response.json():
             if item.get("kind") != "question" or item.get("status") != "pending":
@@ -169,19 +181,18 @@ class InboxUser:
             if command_id in self.answers:
                 continue  # answered; the feed lists it as pending until the outcome is in
             answer = answer_for({"options": item.get("options")})
-            self.answers[command_id] = answer
             answered = await helpers.request(
                 app,
                 "POST",
                 f"/_local/feed/{command_id}/answer",
                 headers=HEADERS,
                 body=helpers.json_body(answer),
-                start_timeout=None,
+                start_timeout=None,  # bounded by the sweep's own timeout
             )
-            if answered.status == 409:  # not open here yet (or closed meanwhile): read it again
-                del self.answers[command_id]
-            elif answered.status != 202:
-                self.problems.append(
+            if answered.status == 202:
+                self.answers[command_id] = answer
+            elif answered.status != 409:  # 409: not open here yet, or closed meanwhile
+                self._problem(
                     f"{self.name}: answer to {command_id} answered {answered.status}: "
                     f"{answered.body[:200]!r}"
                 )
