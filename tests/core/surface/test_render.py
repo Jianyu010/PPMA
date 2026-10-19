@@ -120,7 +120,7 @@ def test_render_entry_lists_open_work() -> None:
     ]
 
 
-def test_render_surface_is_json_in_the_given_order_without_any_replica() -> None:
+def test_render_surface_is_creation_ordered_without_any_replica() -> None:
     entries = _space()
     external, internal = split(entries.values(), {})
     work = {"low": [OpenWorkItem(kind="dispatch", id="d1", title="look", status="open", since=T0)]}
@@ -130,8 +130,9 @@ def test_render_surface_is_json_in_the_given_order_without_any_replica() -> None
         assert SECRET_EVENT not in text
         assert "evidence_count" in text
         parsed = json.loads(text)
-        assert [item["id"] for item in parsed] == [e.entry_id for e in surface]
+        assert [item["id"] for item in parsed] == [e.entry_id for e in sorted(surface, key=lambda e: (e.times.first_seen, e.entry_id))]
         assert all("evidence" not in item for item in parsed)
+    assert render_surface(external, work) == render_surface(list(reversed(external)), work)
     assert render_surface([], {}) == "[]"
     assert json.loads(render_surface(internal, work))[0]["open_work"][0]["id"] == "d1"
 
