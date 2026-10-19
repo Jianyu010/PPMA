@@ -1456,13 +1456,24 @@ def test_saved_model_shows_read_only_summary_until_update() -> None:
       field.tagName = "INPUT";
       globalThis.document.activeElement = field;
       await poll();
-      const waitedForTyping = Boolean(find("button", n => n.textContent === "Update"));
+      const waitedForTyping = Boolean(find("button", n => n.textContent === "Update"))
+        // #818 F7: meanwhile the card says what is stored now, like its status light.
+        && root.textContent.includes("Not configured") && !root.textContent.includes("cli-model");
       globalThis.document.activeElement = null;
       await poll();
       const removed = waitedForTyping && !find("button", n => n.textContent === "Update")
         && Boolean(find("button", n => n.textContent === "Save"));
+      // #818 F8: Update opened the editor, then the slot is removed elsewhere and the sheet
+      // redraws for another reason: Cancel is still offered.
+      root.flatten().find(n => n.attrs["data-engine-refresh"] === "").events.click();
+      await new Promise(r => setImmediate(r));
+      await new Promise(r => setImmediate(r));
+      find("button", n => n.textContent === "Update").events.click();
+      await poll();
+      find("select", n => n.attrs.id === "main-kind").events.change({target:{value:"codex"}});
+      const cancelKept = Boolean(find("button", n => n.textContent === "Cancel"));
       console.log(JSON.stringify({summaryBefore, readOnlyBefore, cancelled, editableAfter,
-        readOnlyAfter, polled, cancelLive, removed, payload}));
+        readOnlyAfter, polled, cancelLive, removed, cancelKept, payload}));
     """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
     result = subprocess.run(
         ["node", "--input-type=module"],
@@ -1482,6 +1493,7 @@ def test_saved_model_shows_read_only_summary_until_update() -> None:
         "polled": True,
         "cancelLive": True,
         "removed": True,
+        "cancelKept": True,
         "payload": {
             "kind": "openai",
             "base_url": "https://api.example.test/v1",
