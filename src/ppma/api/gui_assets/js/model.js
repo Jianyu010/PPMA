@@ -1,6 +1,8 @@
 // Settings → Configure your model (#287). Two HyperAgent slots (#289): the main agent, and an
 // optional System-1 model. Unchecked System-1 means HyperAgent sends fast typed questions to the
-// main agent (today's behaviour). Field names follow EngineUpdate/EngineView (PR #325).
+// main agent (today's behaviour). Field names follow EngineUpdate/EngineView (PR #325). The
+// dispatch roster (#855) lists the agents PPMA can hand larger tasks to; the owner only checks
+// them in, and PPMA picks the model and reasoning effort per task.
 
 import { engines, PpmaError, sources } from "./client.js";
 import { fill, h } from "./dom.js";
@@ -51,8 +53,17 @@ const STATUS_TEXT = {
   failing: "Disconnected",
 };
 
+const DISPATCH_KIND_LABELS = {
+  "claude-code": "Claude Code",
+  codex: "Codex",
+  opencode: "opencode",
+};
+
 export function renderModel(root) {
-  const state = { loaded: false, main: null, system1: null, s1Enabled: false, busy: null, message: null };
+  const state = {
+    loaded: false, main: null, system1: null, s1Enabled: false, busy: null,
+    message: null, dispatch: [],
+  };
   let loading = false;
   let modelLookup = { kind: null, models: [], detail: null, loading: false };
   let modelRequest = 0;
@@ -75,6 +86,15 @@ export function renderModel(root) {
       }
     } catch (error) {
       state.message = { slot: "main", tone: "error", text: describe(error) };
+    }
+    // The dispatch roster (#855) is a plain read: no probe, no model call.
+    try {
+      state.dispatch = await engines.dispatch.list();
+    } catch (error) {
+      state.dispatch = [];
+      if (sources.engines.mode === "live") {
+        state.message = { slot: "dispatch", tone: "error", text: describe(error) };
+      }
     }
     // Re-authentication must not discard unsaved URL, model, key or kind.
     if (!kindTouched && live) {
@@ -196,7 +216,7 @@ export function renderModel(root) {
       fill(root, h("p", { class: "panel-intro" }, "Reading your model settings…"));
       return;
     }
-    fill(root, 
+    fill(root,
       h("p", { class: "panel-intro" }, "Choose the AI that PPMA thinks with. You can change it any time; PPMA picks it up without a restart."),
       sources.engines.mode === "preview" && previewNote(),
       h("button", {
@@ -204,9 +224,76 @@ export function renderModel(root) {
         "data-engine-refresh": "", onclick: () => load(),
       }, "Refresh saved settings"),
       slotCard("main", "Main agent", "Answers every question PPMA asks today.", main),
+      dispatchCard(),
       s1Card(),
       usageSettings(),
     );
+  };
+
+  // The dispatch roster (#855): agents PPMA can hand a larger piece of work to. The owner only
+  // checks them in; PPMA picks the model and the reasoning effort for each task.
+  const dispatchCard = () => {
+    const agents = Array.isArray(state.dispatch) ? state.dispatch : [];
+    return h(
+      "section",
+      { class: "slot", "data-dispatch": "" },
+      h(
+        "div",
+        { class: "slot-head" },
+        h("div", {},
+          h("h3", { class: "slot-title" }, "Dispatch agents"),
+          h("p", { class: "slot-sub" }, "Agents PPMA can hand a larger piece of work to.")),
+      ),
+      h("p", { class: "hint" }, "PPMA chooses the model and reasoning effort for each task."),
+      agents.every((agent) => !agent.checked_in)
+        ? h("p", { class: "hint" },
+            "No dispatch agent checked in: tasks PPMA hands off get a text-only answer from the main agent.")
+        : null,
+      agents.map(dispatchRow),
+      messageFor("dispatch"),
+    );
+  };
+
+  const dispatchRow = (view) => {
+    const label = view.kind === "openai"
+      ? `API engine (${view.id})`
+      : DISPATCH_KIND_LABELS[view.kind] ?? view.id;
+    const sub = view.detail
+      ?? (view.available
+        ? (view.workspace ? "Can edit files in the task's workspace." : "Answers in text; it cannot edit files.")
+        : "Not available");
+    return h(
+      "label",
+      { class: "check" },
+      h("input", {
+        type: "checkbox",
+        checked: Boolean(view.checked_in),
+        disabled: state.busy !== null || !view.available || sources.engines.mode !== "live",
+        "data-dispatch-agent": view.id,
+        onchange: (event) => setDispatch(view, event.target.checked),
+      }),
+      h(
+        "span",
+        {},
+        h("span", { class: "slot-title" }, label),
+        h("span", { class: "slot-sub block" }, sub),
+      ),
+    );
+  };
+
+  const setDispatch = async (view, checked_in) => {
+    if (state.busy !== null) return;
+    state.busy = "dispatch";
+    state.message = null;
+    draw();
+    try {
+      const updated = await engines.dispatch.set(view.id, { checked_in });
+      state.dispatch = (state.dispatch ?? []).map((item) => (item.id === updated.id ? updated : item));
+    } catch (error) {
+      state.message = { slot: "dispatch", tone: "error", text: describe(error, view.kind) };
+    }
+    state.busy = null;
+    draw();
   };
 
   const usageSettings = () => {
