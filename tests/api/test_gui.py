@@ -517,6 +517,18 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
       latestModel.events.input({target:{value:""}});
       const freshAfterRevert = polledDetail.hidden === false
         && polledDetail.textContent === "Changed during edit";
+      // F6: a configured model starts without detail, then gains one through a health poll.
+      initial[0] = {slot:"main",kind:"claude-code",status:"works",detail:null};
+      const noDetailInitially = new TestNode("root");
+      renderModel(noDetailInitially);
+      await new Promise(r => setImmediate(r));
+      const newDetail = noDetailInitially.querySelector('[data-engine-detail="main"]');
+      const preparedForFirstError = newDetail?.hidden === true;
+      initial[0] = {slot:"main",kind:"claude-code",status:"failing",
+                    detail:"New failure after startup"};
+      await tick();
+      const firstErrorAppears = newDetail?.hidden === false
+        && newDetail.textContent === "New failure after startup";
       const testCalls = calls.filter(c => c.url === "/_local/engines/main/test").length;
       console.log(JSON.stringify({
         disabledBefore, enabledAfter, previewMessage, retainedMessage,
@@ -524,8 +536,8 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
         savedBadge, editedBadge, preservedInput, hiddenOldDetail,
         beforeCount, afterCount, afterEditCount, afterRevertCount, secondTestCount,
         pollRestoresDetail, pollClearsMessage, sameStatusUpdated,
-        hiddenDuringEdit, freshAfterRevert, detailStillInDom,
-        windowsTestEnabled, windowsBadge, testCalls,
+        hiddenDuringEdit, freshAfterRevert, preparedForFirstError,
+        firstErrorAppears, detailStillInDom, windowsTestEnabled, windowsBadge, testCalls,
         probe:probe?.body, requests:calls.length,
       }));
     """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
@@ -561,6 +573,8 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
     assert found["sameStatusUpdated"]
     assert found["hiddenDuringEdit"]
     assert found["freshAfterRevert"]
+    assert found["preparedForFirstError"]
+    assert found["firstErrorAppears"]
     assert found["windowsTestEnabled"]
     assert found["windowsBadge"] == "Disconnected"
     assert found["testCalls"] == 2
