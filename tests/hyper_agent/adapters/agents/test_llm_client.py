@@ -30,7 +30,6 @@ def _response(
     }
 
 
-
 class FakeHTTPResponse(io.BytesIO):
     """A real byte stream that records the maximum HTTP read and response closure."""
 
@@ -113,9 +112,7 @@ def test_malformed_http_envelope_through_client_is_permanent_without_retry(body:
 def test_valid_http_envelope_flows_through_client_without_retry() -> None:
     encoded = b'{"model":"m","id":"r","choices":[{"message":{"content":"ok"}}]}'
     response, (call, opener) = _http_post(encoded)
-    client = LLMClient(
-        base_url="https://example.invalid/v1", model="m", post=lambda *args: call()
-    )
+    client = LLMClient(base_url="https://example.invalid/v1", model="m", post=lambda *args: call())
     assert _complete(client).text == "ok"
     assert response.closed
     assert opener.call_count == 1
@@ -123,9 +120,7 @@ def test_valid_http_envelope_flows_through_client_without_retry() -> None:
 
 def test_bad_http_envelope_with_budget_does_not_trigger_fallback_retry() -> None:
     response, (call, opener) = _http_post(b"invalid JSON and PRIVATE-SERVER-TEXT")
-    client = LLMClient(
-        base_url="https://example.invalid/v1", model="m", post=lambda *args: call()
-    )
+    client = LLMClient(base_url="https://example.invalid/v1", model="m", post=lambda *args: call())
     with pytest.raises(LLMError) as info:
         asyncio.run(
             client.complete(
@@ -146,7 +141,7 @@ class ChunkedHTTPResponse(FakeHTTPResponse):
 
 
 def test_chunked_response_without_content_length_obeys_actual_byte_limit() -> None:
-    response = ChunkedHTTPResponse(b'{' + b"x" * (MAX_RESPONSE_BYTES + 100))
+    response = ChunkedHTTPResponse(b"{" + b"x" * (MAX_RESPONSE_BYTES + 100))
     opener = Mock(return_value=response)
     with patch("urllib.request.urlopen", opener), pytest.raises(LLMError, match="exceeds 8 MiB"):
         post_json("https://example.invalid/v1/chat/completions", {}, {}, 3.0)
