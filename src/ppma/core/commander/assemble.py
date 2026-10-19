@@ -89,6 +89,7 @@ from ppma.core.commander.wakes import WokeBy
 from ppma.core.commander.work import WorkRecord, answer_sources
 from ppma.core.decisions import BasisRef, CommandDraft, DispatchRequest
 from ppma.core.flow import check as flow_check
+from ppma.core.flow.content import ContentIndex
 from ppma.core.flow.labels import Pair, entry_sources, flow_of
 from ppma.core.surface.entry import EventSource, Unplaced
 from ppma.core.surface.holding import INTERNAL_PREFIX
@@ -159,6 +160,8 @@ class _Assembly:
             *answer_sources(space_view.work.values(), about=woke_by.plain_refs),
             *space_view.event_sources,
         )
+        self.content = ContentIndex.build(space_view.external)
+        self.content_dependencies: set[str] = set()
         self.rule15 = Rule15(
             space=space_view.space,
             entries=space_view.entries,
@@ -196,6 +199,40 @@ class _Assembly:
             return None
         self.flow_pending.extend(flow_check.pending(found, type_))
         self.unmet_refs.extend(flow_check.hold_refs(found))
+        return flow_check.reason(found)
+
+    def _content_copied(self, args: dict[str, object], rationale: str = "") -> tuple[str, ...]:
+        """The visible entries this outgoing text copies, kept as a dependency of the decision.
+
+        Recorded whether or not the declared binding already holds the command: the entries
+        still shaped it, and later revocation reads the decision's ``relied_on``.
+        """
+        copied = self.content.copied_from(args, rationale)
+        self.content_dependencies.update(copied)
+        return copied
+
+    def _content_note(self, target: str, type_: str, copied: Iterable[str]) -> str | None:
+        """A copied surface fact contributes provenance even when the model binds elsewhere."""
+        found = flow_check.holds(
+            target,
+            self._view.labeller.pairs(entry_sources(self._view.entries, copied)),
+            self._view.flow,
+        )
+        if not found:
+            return None
+        self.flow_pending.extend(flow_check.pending(found, type_))
+        self.unmet_refs.extend(flow_check.hold_refs(found))
+        self.unmet_refs.extend(
+            BasisRef(
+                "flow_content", entry_id, "copied surface content; declared binding supplemented"
+            )
+            for entry_id in copied
+            if flow_check.holds(
+                target,
+                self._view.labeller.pairs(entry_sources(self._view.entries, (entry_id,))),
+                self._view.flow,
+            )
+        )
         return flow_check.reason(found)
 
     def bind(self, ids: Iterable[str]) -> tuple[str, ...]:
@@ -299,6 +336,21 @@ class _Assembly:
             reason = self._flow_note(
                 answered.target, answered.type, (*answered.about, *answered.premises)
             )
+        copied = (
+            ()
+            if fixed_text
+            else self._content_copied(
+                answered.args, rationale if rationale is not None else answered.reason
+            )
+        )
+        # Only the owner's inbox exempts the content check: the app the waking event came in
+        # may already have its own event's data, never another app's (#448).
+        if (
+            reason is None
+            and not fixed_text
+            and not flow_check.to_owner(answered.target, answered.type, self._view.space)
+        ):
+            reason = self._content_note(answered.target, answered.type, copied)
         if reason is not None:
             self.miss(ref, reason)
             return False
@@ -387,6 +439,11 @@ class _Assembly:
     def dispatch(self, answered: DispatchAnswer | None) -> DispatchRequest | None:
         if answered is None:
             return None
+        # Copied content is a dependency of the decision whether or not the dispatch is held:
+        # the entries still shaped it, and later revocation reads its relied_on. Missions carry
+        # copied content under its true flow; HyperAgent checks the engine.
+        copied = self.content.copied_from({"goal": answered.goal, "context": answered.context})
+        self.content_dependencies.update(copied)
         now = self._settings.now
         deadline = answered.deadline or now + self._settings.default_deadline
         seconds = int((deadline - now).total_seconds())
@@ -415,10 +472,11 @@ class _Assembly:
         if held is not None:
             self.miss("dispatch", held)
             return None
-        about = self.bind((*answered.about, *holds))
-        bound = self._entry_ids(about) or self.external_ids
+        # Missions carry copied content under its true flow; HyperAgent checks the engine.
+        bound = self._entry_ids((*answered.about, *holds)) or self.external_ids
+        about = self.bind((*answered.about, *holds, *copied))
         sources = {
-            *entry_sources(self._view.entries, (*bound, *self.woke_entries)),
+            *entry_sources(self._view.entries, (*bound, *self.woke_entries, *copied)),
             *self.answers,
         }
         return DispatchRequest(
@@ -448,6 +506,14 @@ class _Assembly:
                 self.unmet_refs.append(ref)
             if op is None:
                 continue
+            # Copied content is a dependency of the decision whether or not the plan is held:
+            # the entries still shaped it, and later revocation reads its relied_on.
+            copied = tuple(
+                entry_id
+                for step in op.steps
+                if step.kind == "effect" and step.command is not None
+                for entry_id in self._content_copied(step.command.args)
+            )
             if any(step.kind == "effect" for step in op.steps):
                 held = (
                     self._effect_note(op.about)
@@ -461,8 +527,11 @@ class _Assembly:
             # The wake and the answers this plan was decided on travel with it: each later step
             # is checked against them too, not only against its entries as they are then.
             woke = entry_sources(self._view.entries, self.woke_entries) if self.woke_entries else ()
+            copied_sources = entry_sources(self._view.entries, copied)
             ops.append(
-                bound.model_copy(update={"flow_sources": sorted_sources((*woke, *self.answers))})
+                bound.model_copy(
+                    update={"flow_sources": sorted_sources((*woke, *self.answers, *copied_sources))}
+                )
             )
         return tuple(ops)
 
@@ -473,6 +542,12 @@ class _Assembly:
                 if flow_check.to_owner(step.command.target, step.command.type, self._view.space):
                     continue
                 note = self._flow_note(step.command.target, step.command.type, op.about)
+                if note is None:
+                    note = self._content_note(
+                        step.command.target,
+                        step.command.type,
+                        self._content_copied(step.command.args),
+                    )
                 if note is not None:
                     return f"step {step.step_id}: {note}"
         return None
@@ -619,6 +694,7 @@ class _Assembly:
 
     def relied_on(self, review: str) -> tuple[str, ...]:
         keys = [entry_key(entry_id) for entry_id in self.about]
+        keys.extend(entry_key(entry_id) for entry_id in sorted(self.content_dependencies))
         keys.extend(
             entry_key(entry_id)
             for entry_id in self._view.entries

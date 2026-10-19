@@ -39,6 +39,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from ppma.core.records import OWNER_SPACE
 from ppma.core.views import Views
 from ppma.runtime.observe.activity import ActivityBoard
+from ppma.runtime.observe.attention import AttentionMetrics
 from ppma.runtime.observe.export import EXPORT_VERSION, Exporter
 from ppma.runtime.observe.flow import FlowHolds
 from ppma.runtime.observe.tap import LedgerTap
@@ -87,6 +88,7 @@ class LocalState:
     flow: FlowHolds | None = None
     exporter: Exporter | None = None
     backup: Callable[[], Any] | None = None
+    attention: AttentionMetrics | None = None
 
 
 def _flow(local: LocalState, space: str, inference: Any) -> dict[str, Any]:
@@ -131,6 +133,22 @@ class SettleRequest(BaseModel):
 def local_router(dependencies: Sequence[Depends]) -> APIRouter:
     """The ``/_local`` observation routes behind ``dependencies`` (loopback, then owner auth)."""
     router = APIRouter(tags=["local"], dependencies=list(dependencies))
+
+    @router.get("/_local/metrics/attention")
+    async def attention(
+        request: Request,
+        space: str = LOCAL_SPACE,
+        days: Annotated[int, Query(ge=1, le=366)] = 7,
+    ) -> dict[str, Any]:
+        """UTC daily attention cohorts from durable records, including empty days (#181).
+
+        Today is partial. Outcome correctness and unwanted interruptions are explicitly
+        labelled proxies; zero samples produce null ratios, never perfect scores.
+        """
+        metrics = _local(request).attention
+        if metrics is None:
+            raise HTTPException(status_code=404, detail="this server has no attention metrics")
+        return await metrics.snapshot(space, days=days)
 
     @router.get("/_local/ledger")
     async def ledger(

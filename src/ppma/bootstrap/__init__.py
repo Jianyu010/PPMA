@@ -75,6 +75,7 @@ from ppma.hyper_agent.ports.harness import Harness
 from ppma.missions.sandbox import Sandbox
 from ppma.runtime.lanes import DEFAULT_RETRY, RetryPolicy
 from ppma.runtime.observe.activity import ActivityBoard
+from ppma.runtime.observe.attention import AttentionMetrics
 from ppma.runtime.observe.export import Exporter
 from ppma.runtime.observe.flow import FlowHolds
 from ppma.runtime.observe.owed import OwedAnswers
@@ -186,6 +187,7 @@ class Wired:
     activity: ActivityBoard
     holds: FlowHolds
     exporter: Exporter
+    attention: AttentionMetrics
 
 
 def _wire(
@@ -280,7 +282,16 @@ def _wire(
         backups=backups,
     )
     exporter = Exporter(state, ledger, file_store, wired.views, clock=clock)
-    return Wired(runtime, wired.core, wired.views, tap, activity, holds, exporter)
+    return Wired(
+        runtime,
+        wired.core,
+        wired.views,
+        tap,
+        activity,
+        holds,
+        exporter,
+        AttentionMetrics(ledger, state, clock=clock),
+    )
 
 
 def _app(
@@ -340,6 +351,7 @@ def _app(
             flow=wired.holds,
             exporter=wired.exporter,
             backup=wired.runtime.backups.snapshot if wired.runtime.backups else None,
+            attention=wired.attention,
         ),
         engine_settings=engine_settings,
         setup_token=engine_settings.setup_token if engine_settings is not None else None,

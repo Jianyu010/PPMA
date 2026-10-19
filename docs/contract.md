@@ -522,3 +522,15 @@ Exact `(target, type, arguments)` receipts survive settled work and follow query
 receipts are shown in later response context. Reworded actions are not semantic duplicates:
 richer explicit intent amendments, admission/backpressure and measured rollout gates remain open.
 The north wire schema is unchanged. ADR-0026 Amendment 1 is Proposed; keep this rollout opt-in.
+
+### Copied content and flow policy (#448)
+
+Commander commands and pre-approved plan effects supplement declared bindings with sources
+of copied facts from the visible surface. Dispatch goals and context carry matched sources
+and sensitivity to the existing engine trust check and mission records. Exact text matching
+normalizes Unicode, case, surrounding punctuation and digit/letter spacing; structured values
+shorter than eight characters are omitted unless they contain a quoted span or measurement.
+Paraphrases and inferred facts remain outside this safeguard. No wire schema changes. The
+owner's inbox is exempt. The waking event's app exemption (ADR-0033 Amendment 1) covers the
+declared binding only: the app the event came in has that event's own data, never another
+app's, so copied facts are still matched for a `ui.*` addressed to it.

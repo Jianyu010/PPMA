@@ -349,6 +349,14 @@ modules and their record shapes; its §12 lists where the code deviates from the
   `core/commander/receipts.py` keeps one durable `receipts/<event_id>/<digest>` per effect an
   event caused, so the wake that follows the finished ingestion withholds an exact duplicate of
   what the early wake already issued, however settled its work record is by then.
+- **Copied-content provenance** (`core/flow/content.py`, #448) supplements Commander bindings
+  with visible entries whose complete claim, structured text value (at least eight characters),
+  quoted span or measurement appears in command arguments/rationale or dispatch goal/context.
+  Sources are transitive; dispatches carry them as engine sensitivity and persisted mission
+  sources, and effect plans retain them for execution-time checks. Matched entries participate
+  in optimistic validation. Normalization folds Unicode/case, surrounding punctuation and
+  digit/letter spacing; apostrophes inside words are not quote delimiters. This deterministic
+  safeguard does not detect paraphrases, inferred facts or short generic values.
 - **Flow policy** (`core/flow/`, ADR-0033) ─ every entry records the `(app, type)` of the events
   that shaped it; labels come from the manifests' `sensitivity` and the owner's labels (unknown
   counts as every sensitive label); the Commander withholds a command whose flow (its bound
