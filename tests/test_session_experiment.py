@@ -349,3 +349,21 @@ def test_delta_probe_retries_a_transient_failure(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr("time.sleep", lambda s: None)
     got = delta_layers.call("http://x", "m", [], 16)
     assert (len(calls), got["prompt"], got["cached"]) == (2, 9, 4)
+
+
+def test_delta_probe_does_not_retry_a_client_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    import urllib.error
+
+    from scripts.session_experiment import delta_layers
+
+    calls: list[int] = []
+
+    def fake_urlopen(req: object, timeout: int) -> object:
+        calls.append(1)
+        raise urllib.error.HTTPError("http://x", 404, "no such model", {}, None)  # type: ignore[arg-type]  # headers unused
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    with pytest.raises(urllib.error.HTTPError):
+        delta_layers.call("http://x", "m", [], 16)
+    assert len(calls) == 1

@@ -25,6 +25,7 @@ import argparse
 import json
 import random
 import time
+import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -134,12 +135,16 @@ def call(url: str, model: str, messages: list[Message], max_tokens: int) -> dict
         try:
             with urllib.request.urlopen(req, timeout=600) as resp:
                 data = json.load(resp)
-            text = data["choices"][0]["message"].get("content") or ""
             break
-        except (OSError, ValueError, KeyError, IndexError, TypeError):
+        except urllib.error.HTTPError as exc:
+            if (exc.code != 429 and exc.code < 500) or attempt == 3:
+                raise  # a 4xx (bad url, model or key) will not pass on a retry
+        except OSError:
             if attempt == 3:
-                raise  # rows so far are flushed; a fourth failure is not transient
-            time.sleep(10 * (attempt + 1))
+                raise  # rows so far are flushed; a fourth connection failure is not transient
+        time.sleep(10 * (attempt + 1))
+    # A 200 was billed: a malformed body raises here instead of buying another completion.
+    text = data["choices"][0]["message"].get("content") or ""
     usage = data.get("usage") or {}
     return {
         "text": text,
