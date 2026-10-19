@@ -283,10 +283,14 @@ def test_sidecar_restart_serializes_competing_backup_and_cli_operations() -> Non
 def test_backup_move_refreshes_tray_on_every_exit(outcome: str) -> None:
     """F1: the menu recovers after a successful, cancelled or failed move."""
     shell = (DESKTOP / "main.js").read_text(encoding="utf-8")
-    block = "let moving = false;" + shell.split("let moving = false;", 1)[1].split(
-        "// ------------------------------------------------------------------ "
-        "connectors' notices", 1
-    )[0]
+    block = (
+        "let moving = false;"
+        + shell.split("let moving = false;", 1)[1].split(
+            "// ------------------------------------------------------------------ "
+            "connectors' notices",
+            1,
+        )[0]
+    )
     scenario = _node(
         f"""
         const vm = require("node:vm");
@@ -408,6 +412,7 @@ def test_windows_cli_isolation_does_not_leak_ui_rejections(failure: str) -> None
         assert scenario["calls"] == ["off", None]
         assert scenario["setting"] is None
         assert any("couldn't show the CLI isolation result" in s for s in scenario["dialogs"])
+
 
 def test_windows_sidecar_stops_only_its_child_tree() -> None:
     """Exercise Windows branch on any Node host without invoking real taskkill."""
