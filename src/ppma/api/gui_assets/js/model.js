@@ -329,7 +329,7 @@ export function renderModel(root) {
       !isApi && meta.cli && h("p", { class: "hint mono" }, `$ ${meta.cli}  ·  login checked when you test`),
       // Keep the saved diagnostic in the DOM even when a test repeats it: typing edits the
       // existing nodes in place, so it must be possible to restore this detail on edit/revert.
-      view.detail && view.kind && h("p", {
+      view.detail && view.kind && !isDirty(slot) && h("p", {
         class: `detail status-${view.status}`,
         "data-engine-detail": slot,
         hidden: isDirty(slot) || (
