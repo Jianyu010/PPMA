@@ -33,7 +33,7 @@ from ppma.core.flow import state as flow_state
 from ppma.core.flow.labels import Labeller, entry_sources
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.records import STREAMS_PREFIX
-from ppma.core.surface.entry import Entry
+from ppma.core.surface.entry import Entry, EventSource
 from ppma.core.surface.render import OpenWorkItem, split
 from ppma.hyper_agent.ports.ask import ContextBlock
 from ppma.storage.ports.read import StateReader, StateRecord
@@ -91,6 +91,8 @@ class SpaceView:
     """Every finished ``ui.ask`` of the space, newest first (#690); ``recent`` picks the window."""
     take_open: dict[str, bool] = field(default_factory=dict)
     """Per app, the owner's pinned ``take_open`` (ADR-0039 point 7); unpinned apps default."""
+
+    event_sources: tuple[EventSource, ...] = ()
 
     @property
     def labeller(self) -> Labeller:
@@ -158,9 +160,13 @@ async def load_take_open(state: StateReader, space: str) -> dict[str, bool]:
 
 
 def decide_blocks(
-    space_view: SpaceView, woke_by: WokeBy, *, now: datetime
+    space_view: SpaceView, woke_by: WokeBy, *, now: datetime, fast: bool = False
 ) -> tuple[ContextBlock, ...]:
-    """The ``command.decide`` context in the prompts doc's order."""
+    """The ``command.decide`` context in the prompts doc's order.
+
+    ``fast`` renders the early wake's restricted ``TOOLS`` block (#405 §4): the ask offers only
+    what the Core would let the early wake issue.
+    """
     blocks = [
         now_block(now),
         prompts.surface_block(space_view.external, space_view.open_work),
@@ -177,7 +183,7 @@ def decide_blocks(
         blocks.append(prompts.asked_block(asked))
     blocks += [
         prompts.tools_block(
-            render_tools(space_view.manifests, space_view.usage, space_view.streams)
+            render_tools(space_view.manifests, space_view.usage, space_view.streams, fast=fast)
         ),
     ]
     if space_view.guide:
@@ -199,6 +205,7 @@ def decide_labels(
     shown = [ref for ref in dict.fromkeys(refs) if ref in space_view.entries]
     sources = (
         *entry_sources(space_view.entries, shown),
-        *answer_sources(space_view.work.values()),
+        *answer_sources(space_view.work.values(), about=woke_by.plain_refs),
+        *space_view.event_sources,
     )
     return space_view.labeller.sensitivity(sources)

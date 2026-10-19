@@ -13,11 +13,20 @@ builders of the prompts doc), ``surfaces`` (the space's entries and open work as
 them), ``gate`` / ``extract`` / ``jurisdiction`` (one stage each), ``applying`` (verb application
 on a working copy, the actor rules, the ``user.request`` fallback), ``proposal`` (the proposal
 and its deltas), ``runner`` (what every run shares: registry snapshot, surfaces, the finish
-step), ``batch`` (chunk intake, spec §6.5), ``trim`` (the trimming pass, spec §10) and
-``ingestor`` (the class the facade holds).
+step), ``batch`` (chunk intake, spec §6.5), ``trim`` (the trimming pass, spec §10),
+``progress`` (the durable per-event record of what handling still owes, #405) and ``ingestor``
+(the class the facade holds).
 """
 
 from ppma.core.ingestor.ingestor import DEFAULT_THRESHOLD, Ingestor
+from ppma.core.ingestor.progress import GateCheckpoint, IngestProgress
 from ppma.core.ingestor.proposal import SurfaceProposal, WakeNote
 
-__all__ = ["DEFAULT_THRESHOLD", "Ingestor", "SurfaceProposal", "WakeNote"]
+__all__ = [
+    "DEFAULT_THRESHOLD",
+    "GateCheckpoint",
+    "IngestProgress",
+    "Ingestor",
+    "SurfaceProposal",
+    "WakeNote",
+]

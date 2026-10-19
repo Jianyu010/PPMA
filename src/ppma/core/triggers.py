@@ -70,6 +70,20 @@ class SurfaceChangedTrigger:
     causes: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class ContinuationTrigger:
+    """The rest of one event's ingestion, owed by an early Commander wake (#405).
+
+    An event whose gate verdict committed with ``fast`` set has had its early response sent but
+    not its extract and jurisdiction. The Runtime queues this trigger for it: in the same
+    ``handle`` that committed the gate, so the Commander is scheduled first, and again on a
+    restart for every event whose progress record still says ingestion is owed.
+    """
+
+    space: str
+    event_id: str
+
+
 SURFACE_TRIGGER_PREFIXES: tuple[str, ...] = (
     "surface/entries/",
     "surface/work/",
@@ -94,7 +108,12 @@ def command_expiry_trigger(space: str, command_id: str, fired_at: datetime) -> T
 
 
 Trigger = (
-    EventTrigger | UserMessageTrigger | TimerTrigger | DispatchResultTrigger | SurfaceChangedTrigger
+    EventTrigger
+    | UserMessageTrigger
+    | TimerTrigger
+    | DispatchResultTrigger
+    | SurfaceChangedTrigger
+    | ContinuationTrigger
 )
 
 
@@ -123,3 +142,6 @@ class Profile:
 INTERACTIVE = Profile(name="interactive", latency_budget_s=10.0, stream=True, urgent=True)
 BACKGROUND = Profile(name="background", latency_budget_s=120.0)
 DISPATCHES = Profile(name="dispatches", latency_budget_s=300.0)
+
+RESPONSES = Profile(name="responses", latency_budget_s=30.0)
+"""Reserved Commander capacity so slow intake cannot occupy every response worker (#405)."""
