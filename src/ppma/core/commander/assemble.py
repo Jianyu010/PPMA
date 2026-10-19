@@ -28,7 +28,9 @@ withheld as unmet, with the label, its source apps and the owner's answer named;
 pair is recorded as pending for the owner. A command's flow is that of the entries it binds and
 of the entries that woke the Commander, or of the whole external surface when it binds nothing.
 A ``ui.*`` command to an app the waking event came in is not checked: the user is told where
-they are (ADR-0033 amendment 1).
+they are (ADR-0033 amendment 1). Nor is a claim or release (a tool tagged ``holding``) whose args
+are only the URI of work its target app reported (#791): it carries the app's own information
+back to it. One with any other arg is checked as usual; the copied-content check applies to both.
 A plan's effect steps are checked the same way at install; a dispatch carries its flow's sources
 to the mission (the engine check is HyperAgent's).
 
@@ -84,7 +86,7 @@ from ppma.core.commander.holding import (
 from ppma.core.commander.plan_ops import validate_op
 from ppma.core.commander.plans import PlanOp
 from ppma.core.commander.proposal import CommandProposal
-from ppma.core.commander.tools import awaits_answer, check_command, user_target
+from ppma.core.commander.tools import awaits_answer, check_command, holding_tool, user_target
 from ppma.core.commander.wakes import WokeBy
 from ppma.core.commander.work import WorkRecord, answer_sources
 from ppma.core.decisions import BasisRef, CommandDraft, DispatchRequest
@@ -431,10 +433,30 @@ class _Assembly:
 
     def _skips_rule_13(self, answered: CommandAnswer) -> bool:
         """A ``ui.*`` command to an app the waking event came in (the user is told where they
-        are; ADR-0033 Amendment 1, #428) or to the PPMA app's inbox (Amendment 2, #609)."""
+        are; ADR-0033 Amendment 1, #428), to the PPMA app's inbox (Amendment 2, #609), or a claim
+        or release of the target's own work (#791)."""
         if flow_check.to_owner(answered.target, answered.type, self._view.space):
             return True
+        if self._own_work_only(answered):
+            return True
         return answered.type.startswith(UI_PREFIX) and answered.target in self._woke_by.event_apps
+
+    def _own_work_only(self, answered: CommandAnswer) -> bool:
+        """A claim or release whose every arg is the URI of work its target app reported: the
+        app's own information going back to it (#791). Any other arg, and it is checked.
+
+        ``about`` and ``premises`` are not looked at: like the wake, they shape the decision but
+        never reach the app, which receives only the args and the rationale (``commit``), and the
+        rationale stays under the copied-content check."""
+        if holding_tool(answered.target, answered.type, self._view.manifests) is None:
+            return False
+        own = {
+            entry.hold.work
+            for entry in self._view.entries.values()
+            if entry.active and entry.hold is not None and entry.source_app == answered.target
+        }
+        values = list(answered.args.values())
+        return bool(values) and all(isinstance(v, str) and v in own for v in values)
 
     def dispatch(self, answered: DispatchAnswer | None) -> DispatchRequest | None:
         if answered is None:

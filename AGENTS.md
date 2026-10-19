@@ -21,6 +21,10 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-19 — **A hand-over reaches the model (#718 live check)**: a commitment the user handed
+  to PPMA (`handed_over`) is rendered with a note that PPMA may take it, and the decide framing
+  says what `handed_over` means; before, the model read `holder: user` and stayed silent on work
+  handed to it.
 - 2026-10-19 — **Copied-content provenance (#448, #578)**: command arguments/rationale,
   effect plans and dispatch goal/context inherit matched visible entries' transitive sources.
   Dispatch engine sensitivity and mission sources include copied entries; optimistic validation
@@ -52,6 +56,10 @@ its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   broader intent amendments, admission/backpressure, shadow classification and adapter-specific
   p50/p95/p99 measurements remain part of #405/#407.
 
+- 2026-10-19 — **Rule 13 lets PPMA give work back (#791, part of #718)**: a claim or release
+  (a tool tagged `holding`) whose args are only the URI of work its target app reported is not
+  flow-checked, so the Commander's `code.release_claim {work}` on a request from the unlabelled
+  `inbox` issues; one with any other arg is checked as before, and copied content still is.
 - 2026-10-19 — **ADR-0038 Amendment 1 accepted (owner, #738)**: every message PPMA sends the
   user reaches the feed and Notification Center, and a question also opens the question window,
   with one answer kept in sync across them (#740, #743, #746).
@@ -75,6 +83,10 @@ its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 - 2026-10-19 — **The soak answers the PPMA inbox (#758)**: a stand-in user (`tests/soak/apps.py`
   `InboxUser`) reads `/_local/feed` and answers each open inbox question (first option, else a
   short reply) through `POST /_local/feed/{id}/answer`; the settle waits for its answers too.
+
+- 2026-10-19 — **Actionable requests advance work (#685)**: when the Commander is asked which work
+  is actionable, its prompt directs it to take a safe next step for clearly actionable items,
+  dispatch multi-step work, and explain blockers instead of only returning a list.
 
 - 2026-10-19 — **HyperAgent hardening (#754)**: JSON answers reject non-finite numbers (including nested/structured values and overflowing exponents); unresolved local schema references fail closed.
 
