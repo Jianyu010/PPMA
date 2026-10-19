@@ -162,7 +162,9 @@ adapter PR.
       `pyproject.toml` extra; no new `core`, `missions` or contract imports of vendor SDKs.
 - [x] Map a text-only mission envelope -> fresh `SendMessage` request and a validated
       completed `response` text artifact -> proposal and local request provenance. Unknown
-      remote usage remains unknown; hard token/cost budgets are refused before transport.
+      remote usage remains unknown; hard token/cost budgets and nonempty stop conditions
+      without server-side enforcement are refused before transport. Multiple final
+      `response` artifacts also fail closed rather than being concatenated.
       The adapter itself calls `EngineTrust` clearance prior to transport (in addition to
       the reusable `ClearedHarness` wrapper).
 - [ ] Add authenticated network transport, usage reconciliation and any broader supported
@@ -195,10 +197,12 @@ per `AGENTS.md` invariant 12.
 | Plain final reply | One bounded proposed result, with adapter identity and request trace |
 | A2A accepted-but-pending task | Not mistaken for a final answer; awaited or explicitly failed |
 | Malformed envelope, missing text, nonterminal status | Typed permanent failure; no Core commit |
-| HTTP 429 / 5xx, transport timeout | Typed transient failure; no automatic duplicate submission |
+| HTTP 429 / 5xx, transport timeout | Preserve diagnostic distinction, but never classify a possibly accepted A2A submission as retry-safe |
 | Ambiguous submission (disconnect after send) | No re-send until remote task identity is reconciled |
 | Cancel/deadline during a long task | Stop waiting; attempt bounded remote cancellation where supported, never assert it succeeded without proof |
 | Remote spend unknown, hard token/cost budget set | Refuse preflight unless deployment enforces the budget, never silently report zero spend |
+| Nonempty remote stop conditions | Refuse before egress until server-side enforcement is available |
+| Duplicate final response artifacts | Reject ambiguous responses rather than combine multiple answers |
 | Untrusted A2A Agent Card or rebinding address | Refuse cross-origin/private-network/metadata egress before disclosure |
 | Overlarge payload/response, unsupported media | Reject before disclosure / reject bounded response |
 | Harness-level `EngineTrust` rejects labels, including unknown sensitivity | Zero HTTP requests (the `Agent.ask`-only `ClearedAgent` is not sufficient) |

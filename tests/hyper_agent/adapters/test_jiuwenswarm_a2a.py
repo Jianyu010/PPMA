@@ -138,6 +138,7 @@ def test_completed_task_yields_only_final_text_and_unknown_usage(tmp_path: Path)
         ({"budget": Budget(max_wall_seconds=10, max_cost_usd=0.5)}, PermanentInferenceError),
         ({"budget": Budget(max_wall_seconds=0)}, PermanentInferenceError),
         ({"tool_scope": ("mail.send",)}, PermanentInferenceError),
+        ({"stop_conditions": ("stop after first tool call",)}, PermanentInferenceError),
         ({"goal": "X" * 20_000}, PermanentInferenceError),
         ({"goal": "bad\ud800text"}, PermanentInferenceError),
     ],
@@ -353,5 +354,20 @@ def test_malformed_a2a_metadata_fails_closed(
 
     fake = FakeTransport(malformed)
     with pytest.raises(PermanentInferenceError):
+        asyncio.run(_harness(fake).run(_envelope(tmp_path)))
+    assert len(fake.calls) == 1
+
+
+
+def test_multiple_final_response_artifacts_are_ambiguous(tmp_path: Path) -> None:
+    def duplicate(req: dict[str, Any]) -> dict[str, Any]:
+        result = _result(req)
+        result["result"]["task"]["artifacts"].append(
+            {"name": "response", "parts": [{"text": "conflicting second answer"}]}
+        )
+        return result
+
+    fake = FakeTransport(duplicate)
+    with pytest.raises(PermanentInferenceError, match="multiple final response"):
         asyncio.run(_harness(fake).run(_envelope(tmp_path)))
     assert len(fake.calls) == 1

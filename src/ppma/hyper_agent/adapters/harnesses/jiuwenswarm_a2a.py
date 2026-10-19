@@ -86,6 +86,8 @@ def _parse_final(response: object, request_id: str, context_id: str) -> str:
         if artifact.get("name") != "response":
             # Tool traces, auxiliary artifacts and working-state data are not proposals.
             continue
+        if seen_response:
+            raise PermanentInferenceError("A2A returned multiple final response artifacts")
         seen_response = True
         metadata = artifact.get("metadata")
         if metadata is not None and (
@@ -163,11 +165,13 @@ class JiuwenSwarmA2AHarness:
             raise _budget_refuse("A2A cannot enforce remote hard token or cost budgets")
         if envelope.tool_scope:
             raise _refuse("A2A tool/effect delegation has not been authorized")
+        if envelope.stop_conditions:
+            # Passing stop instructions in text does not enforce them on a remote agent.
+            raise _refuse("A2A cannot enforce remote stop conditions")
         data = {
             "goal": envelope.goal,
             "completion": list(envelope.completion_criteria),
             "context": [item.content for item in envelope.context],
-            "stop_conditions": list(envelope.stop_conditions),
         }
         try:
             text = json.dumps(data, ensure_ascii=False, allow_nan=False)
