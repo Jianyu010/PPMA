@@ -49,7 +49,8 @@ def test_static_gates_precede_every_expensive_check() -> None:
     source = CI.read_text(encoding="utf-8")
     positions = [source.index(f"      - name: {name}\n") for name in STATIC + EXPENSIVE]
     assert positions == sorted(positions)
-    assert "id: sync" in _step(source, "Install (Python from .python-version, packages from uv.lock)")
+    install = _step(source, "Install (Python from .python-version, packages from uv.lock)")
+    assert "id: sync" in install
     # The tooling errors are blocking too; no scanner is allowed to mask failure.
     make = (ROOT / "Makefile").read_text(encoding="utf-8")
     assert "lint: security-suppressions" in make
@@ -81,19 +82,17 @@ def test_required_check_and_all_entrypoints_are_preserved() -> None:
     # Early failure must still revoke the merge gate; hygiene stays a required check.
     gate = (ROOT / ".github/workflows/gate-queue.yml").read_text(encoding="utf-8")
     assert 'github.event.workflow_run.name != \'OpenCode Review\'' in gate
-    assert '!contains(fromJSON(\'["success","skipped"]\'), github.event.workflow_run.conclusion)' in gate
+    early_failure = \"!contains(fromJSON(\'[\\\"success\\\",\\\"skipped\\\"]\'), github.event.workflow_run.conclusion)\"
+    assert early_failure in gate
     assert "REQUIRED_CHECKS: check,hygiene" in gate
 
 
-@pytest.mark.parametrize(
-    ("step", "replacement"),
-    (
-        ("Types (make types)", "!cancelled() && steps.sync.outcome == 'success'"),
-        ("Tests (make test)", "always() && steps.sync.outcome == 'success'"),
-    ),
-)
-def test_old_fail_open_guards_are_recognized(step: str, replacement: str) -> None:
+@pytest.mark.parametrize("failed_gate", STATIC)
+def test_a_static_failure_blocks_all_later_expensive_steps(failed_gate: str) -> None:
     source = CI.read_text(encoding="utf-8")
-    guard = _step(source, step).split("if: ", 1)[1].split("\n", 1)[0]
-    assert SYNC_GUARD in guard
-    assert SYNC_GUARD not in guard.replace(SYNC_GUARD, replacement)
+    static_order = [source.index(f"      - name: {name}\n") for name in STATIC]
+    first_failure = source.index(f"      - name: {failed_gate}\n")
+    assert first_failure in static_order
+    for name in STATIC + EXPENSIVE:
+        if source.index(f"      - name: {name}\n") > first_failure:
+            assert SYNC_GUARD in _step(source, name)
