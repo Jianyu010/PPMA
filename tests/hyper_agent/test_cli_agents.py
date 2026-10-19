@@ -331,3 +331,89 @@ def test_codex_takes_the_ask_effort_over_the_users_config() -> None:
 def test_opencode_ignores_the_effort_it_cannot_take() -> None:
     agent = CliAgent("opencode", clock=lambda: datetime.now(UTC), hidden=())
     assert agent._argv(_budgeted("low")) == agent._argv(_budgeted(None))
+
+
+_CODEX_ANSWER = {"type": "item.completed", "item": {"type": "agent_message", "text": "OK"}}
+_OPENCODE_ANSWER = {"type": "text", "part": {"type": "text", "text": "OK"}}
+
+
+def _step(**tokens: object) -> dict[str, object]:
+    return {"type": "step_finish", "part": {"tokens": tokens}}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("kind", "events", "expected"),
+    [
+        (
+            "codex",
+            [
+                _CODEX_ANSWER,
+                {
+                    "type": "turn.completed",
+                    "usage": {"input_tokens": 900, "cached_input_tokens": 600, "output_tokens": 5},
+                },
+            ],
+            (900, 5, 600, None),
+        ),
+        (
+            "opencode",
+            [
+                _OPENCODE_ANSWER,
+                _step(input=10, output=4, reasoning=1, cache={"read": 70, "write": 30}),
+                _step(input=2, output=3, reasoning=0, cache={"read": 5, "write": 0}),
+            ],
+            (117, 8, 75, 30),
+        ),
+        (  # one step without cache stats: the run's cache counts are unknown, not partial
+            "opencode",
+            [
+                _OPENCODE_ANSWER,
+                _step(input=10, output=4, cache={"read": 70, "write": 30}),
+                _step(input=2, output=3),
+            ],
+            (112, 7, None, None),
+        ),
+        (  # a step without its input count: the total is partial, so the cache is unknown
+            "opencode",
+            [_OPENCODE_ANSWER, _step(output=4, cache={"read": 70, "write": 30})],
+            (100, 4, None, None),
+        ),
+        (  # a malformed count is unknown, not a zero
+            "codex",
+            [
+                _CODEX_ANSWER,
+                {
+                    "type": "turn.completed",
+                    "usage": {"input_tokens": 9, "cached_input_tokens": True, "output_tokens": 1},
+                },
+            ],
+            (9, 1, None, None),
+        ),
+        ("codex", [_CODEX_ANSWER, {"type": "turn.completed"}], (0, 0, None, None)),
+        ("opencode", [_OPENCODE_ANSWER], (0, 0, None, None)),
+    ],
+)
+async def test_cli_usage_comes_from_completed_events_when_reported(
+    kind: Literal["codex", "opencode"],
+    events: list[dict[str, object]],
+    expected: tuple[int, int, int | None, int | None],
+) -> None:
+    # #776: the cache counts are parts of input_tokens; unreported ones stay unknown, not zero.
+    async def fake_runner(call: Invocation) -> CompletedRun:
+        return _streamed(call, ("\n".join(json.dumps(e) for e in events)).encode())
+
+    agent = CliAgent(
+        kind,
+        clock=lambda: datetime.now(UTC),
+        hidden=(Path.home() / ".config" / "ppma",),
+        run=fake_runner,
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
+    )
+    usage = (await agent.ask(_request())).usage
+    assert (
+        usage.input_tokens,
+        usage.output_tokens,
+        usage.cache_read_tokens,
+        usage.cache_write_tokens,
+    ) == expected

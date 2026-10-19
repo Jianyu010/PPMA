@@ -71,7 +71,7 @@ nothing needs that setup.
 - Follow-ups: notify's removal (#650); #552 (asked
   commands nobody answers) can build on the shared asker.
 
-## Amendment 1 (Proposed, #738): every message to the user reaches every place
+## Amendment 1 (Accepted 2026-10-19, owner; #738): every message to the user reaches every place
 
 Context: on 2026-10-18 three `ui.ask` went to the `code` connector (`came_in`, ADR-0033
 Amendment 2). `code` cannot ask, so each came back `rejected` and the user never saw it. Its
