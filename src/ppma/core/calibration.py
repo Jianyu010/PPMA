@@ -201,7 +201,6 @@ async def judged_pairs(state: StateReader, space: str) -> list[tuple[Mapping[str
     return joined(issued, labels)
 
 
-
 def tally_key(kind: str, bucket: str) -> str:
     """Opaque state key: escape bucket separators without losing identity."""
     return f"{TALLIES_PREFIX}{kind}/{quote(bucket, safe='')}"
@@ -252,9 +251,11 @@ async def tally_deltas(
             if bucket not in tally_map:
                 old = await state.get(space, tally_key(kind, bucket)) if ready is not None else None
                 value = old.value if old is not None else None
-                tally_map[bucket] = Tally(
-                    int(value["correct"]), int(value["total"])
-                ) if isinstance(value, Mapping) else Tally()
+                tally_map[bucket] = (
+                    Tally(int(value["correct"]), int(value["total"]))
+                    if isinstance(value, Mapping)
+                    else Tally()
+                )
             tally = tally_map[bucket]
             tally.total += sign
             tally.correct += sign * int(verdict)
