@@ -297,8 +297,8 @@ lately), `TOOLS`, `GUIDE`.
 >   that had happened: tell or ask the user (`ui.*`) instead.
 > - An entry with a `holder` is a piece of an app's work someone may be responsible for. When you
 >   act on it, bind it in `about`. PPMA does not do work someone else holds, and it claims the
->   work first when nobody does. `handed_over` means the user gave this work to PPMA: take it
->   even though they hold it. Telling, asking and reading are always allowed.
+>   work first when nobody does. `handed_over` means the user gave this work to PPMA: take it,
+>   unless someone other than the user holds it; each entry's `note` says what you may do. Telling, asking and reading are always allowed.
 > - Give each command your `confidence` that it is correct as issued (0–1).
 > - Follow the guide's procedures where they apply.
 > - Decide without deliberating: when two choices fit, pick the simpler one and move on. Do not
