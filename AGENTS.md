@@ -30,6 +30,13 @@ them verbatim to `docs/status-log.md` and deletes the files. The ten newest summ
 changes since the last night are in `docs/status/`. Each entry describes what was true on its
 date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-19 — **No dangling claims; held work keeps one entry (#792)**: a won claim the
+  wake on its outcome leaves unused (no command, dispatch or plan bound to the work, no other
+  open work or plan on it) is released (ADR-0039 point 6). A commitment that carries a holder
+  changes only by its own app: the model's verbs may add evidence but never supersede, replace
+  or retire it, and an `observe` naming its `work` reinforces it; a request that hands the work
+  back reaches the Commander, which releases.
+
 - 2026-10-19 — **Calendar events are labelled (#813)**: `gcal.*` declares `personal`, as `code.*` and `eventkit.*` already did. `gmail.*` stays unlabelled on purpose: a mailbox mixes financial, health and personal mail and a manifest carries one label. The suite apps are still unlabelled.
 
 - 2026-10-19 — **Windows gets a native PPMA desktop executable (#336)**: `scripts/install.ps1`
