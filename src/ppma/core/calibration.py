@@ -25,7 +25,8 @@ judgements and are left out: an auto-executed command was executed *because* its
 cleared the app's threshold, so counting it as correct would feed the calibrator its own output.
 
 ``learn`` writes one ``calibration/issued/<command_id>`` record per learned command (the bucket,
-the raw confidence, the prior and the emitted value): the fit joins these with
+raw confidence, configured prior, cold-start prior when used, and emitted value): the fit joins
+these with
 ``calibration/labels/<command_id>``. It reads only through ``StateReader`` (invariant 3);
 the facade commits the records with the decision. Everything here is deterministic and offline.
 """
