@@ -409,3 +409,7 @@ def test_snapshot_window_defaults_to_thirty_days() -> None:
     http = GoogleHTTP("https://gmail.googleapis.com/gmail/v1", Tokens(), api_path="/gmail/v1")
     assert GmailAPI(http).query == "-in:sent -in:draft -in:spam -in:trash newer_than:30d"
     assert GmailAPI(http, window_days=7).query.endswith(" newer_than:7d")
+
+
+def test_every_emitted_event_is_labelled_so_it_is_not_unknown_to_the_flow_policy() -> None:
+    assert all(declared.sensitivity == "personal" for declared in manifest().emits)
