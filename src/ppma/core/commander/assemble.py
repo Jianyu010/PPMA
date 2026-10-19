@@ -85,7 +85,7 @@ from ppma.core.commander.holding import (
 from ppma.core.commander.plan_ops import validate_op
 from ppma.core.commander.plans import PlanOp
 from ppma.core.commander.proposal import CommandProposal
-from ppma.core.commander.tools import awaits_answer, check_command, user_target
+from ppma.core.commander.tools import awaits_answer, check_command, holding_tool, user_target
 from ppma.core.commander.wakes import WokeBy
 from ppma.core.commander.work import WorkRecord, answer_sources
 from ppma.core.decisions import BasisRef, CommandDraft, DispatchRequest
@@ -320,10 +320,11 @@ class _Assembly:
         if reason is None and not to_user:
             reason = self._effect_note(answered.about)
         bound = self.rule15.bound((*answered.about, *answered.premises), (answered.args,))
-        if not self.rule15.exempt(answered.target, answered.type):
+        if holding_tool(answered.target, answered.type, self._view.manifests) is None:
+            # telling or asking about the work uses it too: only a claim or release does not
             self.rule15.used.update(bound)
-            if reason is None:
-                reason = self.rule15.check(bound, confidence=answered.confidence)
+        if reason is None and not self.rule15.exempt(answered.target, answered.type):
+            reason = self.rule15.check(bound, confidence=answered.confidence)
         asks_in_row = self._asks_in_row() if answered.type == UI_ASK else 0
         if reason is None and asks_in_row > MAX_ASKS_IN_ROW:
             reason = (
@@ -507,6 +508,13 @@ class _Assembly:
                 self.unmet_refs.append(ref)
             if op is None:
                 continue
+            # A plan on the work uses it, whatever its steps and whether or not it is held.
+            self.rule15.used.update(
+                self.rule15.bound(
+                    op.about,
+                    [step.command.args for step in op.steps if step.command is not None],
+                )
+            )
             # Copied content is a dependency of the decision whether or not the plan is held:
             # the entries still shaped it, and later revocation reads its relied_on.
             copied = tuple(
@@ -565,7 +573,6 @@ class _Assembly:
         if not commands:
             return None
         bound = self.rule15.bound(op.about, [command.args for command in commands])
-        self.rule15.used.update(bound)
         return self.rule15.check(bound, confidence=CLAIM_CONFIDENCE)
 
     def holding(self) -> None:

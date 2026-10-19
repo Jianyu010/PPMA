@@ -21,7 +21,8 @@ mechanism); a pending or lost claim keeps it held. An app with no claim tool get
 claim: the Core commits PPMA as the holder and tells the user it took the work.
 
 A won claim no work uses is dropped work (point 6, #792): on the wake its outcome caused, when
-the decision binds no command, dispatch or plan to the claimed work (issued or withheld) and no
+the decision binds no command (a ``ui.*`` or a query included, but not a claim or release),
+dispatch or plan (whatever its steps) to the claimed work, issued or withheld, and no
 other open work or active plan hangs on it, the Core releases it. The effect the claim was for
 was held by this rule and is not kept anywhere to start by itself: the decision on the outcome
 wake is what PPMA does with the work, and silence there means none.
@@ -134,7 +135,8 @@ class Rule15:
     wanted: dict[str, Wanted] = field(default_factory=dict)
     internal: list[str] = field(default_factory=list)
     used: set[str] = field(default_factory=set)
-    """Held commitments this wake's answer binds an effect to, whether issued or withheld."""
+    """Held commitments this wake's answer binds a command (not a claim or release), dispatch
+    or plan to, whether issued or withheld."""
 
     def held(self) -> dict[str, Entry]:
         return {

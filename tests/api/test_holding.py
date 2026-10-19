@@ -443,6 +443,30 @@ async def test_a_won_claim_no_work_uses_is_released(tmp_path: Path) -> None:
         assert not await v0.records(app, "dispatches/"), "no work was started"
 
 
+def _dispatch_then_tell(request: AskRequest) -> dict[str, Any]:
+    """Dispatch on the work; on the claim's outcome, only tell the user about it."""
+    woke = v0.block(request, "WOKE_BY")
+    if "answer" in woke.get("kinds", []):
+        held = [e["id"] for e in v0.surface_entries(request) if e.get("holder")]
+        return v0.decide([v0.notify(held, target="code", title="On it")])
+    return _dispatch_on_it(request)
+
+
+@pytest.mark.anyio
+async def test_a_won_claim_the_wake_tells_the_user_about_is_kept(tmp_path: Path) -> None:
+    """Telling or asking about the claimed work on its outcome wake is a use: no release."""
+    agent = _agent(_dispatch_then_tell)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _manifest())
+        await post(app, holder("none"))
+        claim = await _claim_of(app)
+        await post(app, v0.outcome(claim, app="code"))
+        await _decides(agent, 2)
+        await _settle(app)
+        assert RELEASE not in await _types(app)
+        assert (await _commitment(app))["hold"]["holder"] == "ppma"
+
+
 @pytest.mark.anyio
 async def test_a_won_claim_the_wake_works_on_is_kept(tmp_path: Path) -> None:
     """The same wake with work on the claimed commitment keeps the claim: nothing released."""

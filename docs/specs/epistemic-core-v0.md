@@ -617,8 +617,9 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     unstarted until the app reports again. An app with no claim tool gets an internal claim
     and the user is told. A dispatch on held work that ends other than `completed` releases it
     (the app's `holding: release` tool, else the user is told once); so does a won claim no
-    work uses: on the wake its outcome caused, when the decision binds no command, dispatch or
-    plan to the work (issued or withheld) and no other open work or active plan hangs on it,
+    work uses: on the wake its outcome caused, when the decision binds no command (a `ui.*` or
+    query included; a claim or release is not a use), dispatch or plan (whatever its steps) to
+    the work, issued or withheld, and no other open work or active plan hangs on it,
     the Core releases it (#792; the held effect is not kept to start by itself, the outcome
     wake decides). A release only ever ends PPMA's own hold. A plan's effect step is checked again when it fires, and held unless PPMA
     holds the work then (firing can neither claim nor ask). A work URI binds only itself, never
