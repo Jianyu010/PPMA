@@ -1389,6 +1389,7 @@ def test_saved_model_shows_read_only_summary_until_update() -> None:
         setAttribute(k, v) { this.attrs[k] = v; }
         addEventListener(name, cb) { this.events[name] = cb; }
         append(child) { this.children.push(child); if (child) child.parent = this; }
+        contains(node) { return this.flatten().includes(node); }
         replaceWith(node) {
           const at = this.parent.children.indexOf(this);
           this.parent.children[at] = node; node.parent = this.parent;
@@ -1479,11 +1480,18 @@ def test_saved_model_shows_read_only_summary_until_update() -> None:
       find("button", n => n.textContent === "Cancel").events.click();
       const cancelLive = Boolean(find("button", n => n.textContent === "Update"))
         && root.textContent.includes("cli-model");
-      // #818 F5: removed elsewhere, the read-only card gives way to the editor.
+      // #818 F5: removed elsewhere, the read-only card gives way to the editor; #838 F9: not
+      // while the user types in the sheet, only once they leave the field.
       health = [{slot:"main",kind:null,status:"not_configured"},
                 {slot:"system1",kind:null,status:"not_configured"}];
+      const field = find("input", n => "data-usage-threshold" in n.attrs);
+      field.tagName = "INPUT";
+      globalThis.document.activeElement = field;
       await poll();
-      const removed = !find("button", n => n.textContent === "Update")
+      const waitedForTyping = Boolean(find("button", n => n.textContent === "Update"));
+      globalThis.document.activeElement = null;
+      await poll();
+      const removed = waitedForTyping && !find("button", n => n.textContent === "Update")
         && Boolean(find("button", n => n.textContent === "Save"));
       console.log(JSON.stringify({summaryBefore, readOnlyBefore, cancelled, editableAfter,
         readOnlyAfter, polled, cancelLive, removed, payload}));

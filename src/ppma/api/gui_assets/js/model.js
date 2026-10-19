@@ -107,8 +107,10 @@ export function renderModel(root) {
             const summary = root.querySelector(`[data-engine-summary="${slot}"]`);
             if (summary && !editing[slot] && !next.kind) {
               // Removed elsewhere: no saved settings to read back, so the editor again (#818 F5).
+              // Never redraw under the user's caret: wait until they leave the field (#838 F9).
               form[slot] = { kind: null };
-              draw();
+              if (slot === "system1") state.s1Enabled = false;
+              redrawWanted = true;
             } else if (summary && !editing[slot] && summaryKey(previous) !== summaryKey(next)) {
               form[slot] = { kind: next.kind ?? null };
               const meta = MAIN_KINDS.find((k) => k.kind === next.kind);
@@ -136,6 +138,10 @@ export function renderModel(root) {
                 && String(state.message.text ?? "").trim() === String(next.detail).trim()
               );
             }
+          }
+          if (redrawWanted && !typing()) {
+            redrawWanted = false;
+            draw();
           }
         } catch {
           // The next tick may recover. Never claim an old success is still live.
@@ -171,6 +177,13 @@ export function renderModel(root) {
   let kindTouched = false;
   // A saved, untouched slot shows a read-only summary until the user presses Update.
   const editing = { main: false, system1: false };
+  // A redraw a health poll wants waits while the user types in this sheet (#838 F9).
+  let redrawWanted = false;
+  const typing = () => {
+    const active = globalThis.document?.activeElement;
+    return Boolean(active && root.contains?.(active)
+      && ["INPUT", "SELECT", "TEXTAREA"].includes(active.tagName));
+  };
 
   const draw = () => {
     const main = state.main ?? { kind: null };
