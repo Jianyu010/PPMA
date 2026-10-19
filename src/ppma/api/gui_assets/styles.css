@@ -192,7 +192,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .home:not(.linked) .orbit-side { display: none; }
 .home.linked {
   display: grid;
-  grid-template-columns: minmax(340px, 1fr) minmax(0, 620px);
+  grid-template-columns: minmax(0, 620px) minmax(340px, 1fr);
   gap: 24px;
   max-width: 1240px;
   margin: 0 auto;
