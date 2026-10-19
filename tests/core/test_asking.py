@@ -46,6 +46,52 @@ def test_blocks_and_instructions() -> None:
 
 
 @pytest.mark.anyio
+async def test_cache_order_keeps_each_block_and_privacy_label_with_now_last() -> None:
+    agent = FakeAgent({"ingest.gate": {"verdict": "digest"}}, clock=_clock)
+    blocks = [
+        json_block("NOW", {"time": NOW}),
+        ContextBlock("EVENT", "volatile"),
+        ContextBlock("SURFACE_INTERNAL", "private", sensitivity=frozenset({"health"})),
+        ContextBlock("CATEGORIES", "stable"),
+        ContextBlock("SURFACE_EXTERNAL", "public"),
+        ContextBlock("VERBS", "verbs"),
+        ContextBlock("RECORDS", "records"),
+        ContextBlock("TOOLS", "tools"),
+        text_block("GUIDE", "guide"),
+    ]
+    await Asks(agent, clock=_clock).labelled({"general"}).json(
+        "ingest.gate", "Decide.", "noise?", Verdict, context=blocks
+    )
+    context = agent.requests[-1].context
+    assert [block.label for block in context] == [
+        "CATEGORIES", "VERBS", "TOOLS", "GUIDE", "SURFACE_EXTERNAL",
+        "SURFACE_INTERNAL", "EVENT", "RECORDS", "NOW",
+    ]
+    assert {block.label: block.content for block in context} == {
+        block.label: block.content for block in blocks
+    }
+    assert next(block for block in context if block.label == "SURFACE_INTERNAL").sensitivity == (
+        frozenset({"health"})
+    )
+    assert all(block.label != "SURFACE_EXTERNAL" for block in
+               (json_block("CATEGORIES", {}), json_block("EVENT", {})))
+
+
+@pytest.mark.anyio
+async def test_text_ask_uses_stable_prefix_and_keeps_question_unchanged() -> None:
+    agent = FakeAgent({"converse.reply": "hello"}, clock=_clock)
+    await Asks(agent, clock=_clock).text(
+        "converse.reply", "Reply.", "answer me",
+        context=[now_block(NOW), text_block("TURN", "hello"), text_block("SURFACE_EXTERNAL", "x")],
+    )
+    request = agent.requests[-1]
+    assert [block.label for block in request.context] == [
+        "SURFACE_EXTERNAL", "TURN", "NOW"
+    ]
+    assert request.question == "answer me"
+
+
+@pytest.mark.anyio
 async def test_json_ask_parses_and_counts() -> None:
     agent = FakeAgent({"ingest.gate": {"verdict": "digest", "reason": "new"}}, clock=_clock)
     asks = Asks(agent, clock=_clock)
@@ -152,8 +198,8 @@ async def test_labelled_asks_stamp_nested_content_without_downgrading_explicit_l
     request = agent.requests[-1]
     assert request.sensitivity == frozenset({"general"})
     assert [block.sensitivity for block in request.context] == [
-        frozenset({"general"}),
         frozenset({"health"}),
+        frozenset({"general"}),
     ]
     assert [item.sensitivity for item in request.attachments] == [
         frozenset({"general"}),
