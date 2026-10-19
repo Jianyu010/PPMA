@@ -97,7 +97,8 @@ A Worker's **state**:
 | `key` | the work ID above |
 | `partition` | space, clearance and sensitivity labels, engine and model, tool scope, trust generation (point 4) |
 | `transcript` | the append-only message list the next mission replays (point 2) |
-| `watermark` | the sequence number of the last delta appended to the transcript (point 3) |
+| `handoff_note` | the last mission's handoff note, kept outside the transcript until a compaction folds it into the new base (point 6) |
+| `watermark` | the sequence number of the last delta this Worker has considered, appended or withheld by rule 13 (points 3, 4) |
 | `status` | `idle`, `running`, `pending` (inputs wait behind a running mission), `retired`, `archived` |
 | `pending` | ledger event ids of inputs that arrived while a mission ran |
 | `last_input_at`, `missions`, `size` | for the idle timer, capacity, compaction and observability |
@@ -123,11 +124,13 @@ at most about 200 words (#784's note size); **raw tool output is never stored**,
 it pays for every tool step again (#784).
 
 **A report is a proposal.** The mission writes it as part of its result (`DispatchResult` gains
-`report_for_worker` and `handoff_note`, under ADR-0028 decision 2; the `mission.run` framing asks
-for both). The Core's review appends it with the verdict right after it, so a rejection, a
-modification or a calibration reaches the next mission as a fact, never as the mission's own
-claim (#786's "never its own proposals as committed"). Every message inherits the sources and
-labels of what produced it (copied-content provenance, #448).
+`report_for_worker`, `handoff_note` and `handoff_applied`, under ADR-0028 decision 2; the
+`mission.run` framing asks for all three). The Core's review appends the report with the
+verdict right after it, so a rejection, a modification or a calibration reaches the next mission
+as a fact, never as the mission's own claim (#786's "never its own proposals as committed"). Every message inherits the sources and
+labels of what produced it (copied-content provenance, #448). The Core stores the handoff note
+in the Worker's `handoff_note` field, replacing the previous one; it enters the transcript only
+at a compaction (point 6).
 
 ### 3. The layered delta track
 
@@ -143,9 +146,10 @@ once, at commit, and stored verbatim with its labels.
 
 **A new input for a Worker** appends to its transcript every delta after its watermark (each its
 own message, in sequence order, filtered by rule 13 for the partition, point 4), then the input;
-the watermark becomes the last delta's number. Several deltas may land between two inputs; all
-of them go. The mission then replays the whole transcript. Deltas committed while it runs are
-appended with the next input or report.
+the watermark becomes the newest delta's number, whether that delta was appended or withheld, so
+a withheld delta never holds the track back. Several deltas may land between two inputs; every
+one rule 13 clears goes. The mission then replays the whole transcript. Deltas committed while
+it runs are appended with the next input or report.
 
 **Pruning the track.** A delta is deleted once every live Worker's watermark is past it: when the
 oldest live Worker is younger than the delta. Pruning the track never touches a transcript, which
@@ -169,12 +173,17 @@ is asked. When the Commander decides a DISPATCH:
 1. **Exact app ID.** The dispatch's bound work (its `work` URI, its commitment's `(app, work)`
    identity, a goal entry in `about` or `sources`) names a key. A live Worker with that key and the
    same partition is used.
+   A live Worker with that key in a **different** partition is never used as it is: it is reset
+   into the dispatch's partition first (point 7). An archived Worker with that key is revived
+   (point 8).
 2. **A unique skeleton link.** Otherwise, if the waking event's skeleton links reach exactly one
-   live Worker's work, that Worker is used. Links that reach two or more Workers are a conflict:
-   fresh.
-3. **Fresh.** Otherwise the mission starts fresh. If the dispatch names a work ID, a new Worker is
-   created for it, with a base rendered now; with no work ID it is a one-shot mission and leaves
-   no Worker (nothing would key it).
+   live Worker's work, and that Worker's partition is the dispatch's, that Worker is used. Links
+   that reach two or more Workers are a conflict, and a single link to a Worker in another
+   partition does not count: both go fresh. A link never resets or re-partitions a Worker; only an
+   exact key does (rule 1).
+3. **Fresh.** Otherwise the mission starts fresh. If the dispatch names a work ID that no live or
+   archived Worker holds, a new Worker is created for it, with a base rendered now; with no work
+   ID it is a one-shot mission and leaves no Worker (nothing would key it).
 
 Similarity routing (#785's rolling-summary match) is not built. If it is added later, it may only
 suggest a Worker, shown to the Commander as a candidate, never route on its own; a summary frozen
@@ -194,14 +203,14 @@ the same way before its next input.
 
 ### 7. Resets
 
-A **reset** is a compaction that drops the handoff note: the next mission starts on a new base
-alone. It is triggered by:
+A **reset** is a compaction (point 6) that re-renders the base for the Worker's partition, now or
+a new one, and drops the handoff note unless rule 13's check against the new partition's engine
+clears it; a trust generation change and topic drift always drop it. It is triggered by:
 
 - **a trust or model change:** the engine the mission would run on differs from the partition's
   (a different model, a roster that picked another engine, #855), or the engine's trust
-  generation changed, or a clearance narrowed (point 4). The Worker is re-partitioned. Whether a
-  note survives a model change is rule 13's call on its labels; a trust generation change always
-  drops it;
+  generation changed, or a clearance narrowed (point 4). The Worker is re-partitioned, and its
+  note survives a model or clearance change only if rule 13 clears it for the new engine;
 - **topic drift:** the mission reports its transcript did not apply (`handoff_applied: false` in
   its result), or the Core rejects two missions in a row on the Worker.
 
