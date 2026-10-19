@@ -58,7 +58,6 @@ export function renderProactivity(root) {
       return;
     }
     const setting = state.setting;
-    const shown = levels()[state.index];
     const live = sources.proactivity.mode === "live";
     fill(
       root,
@@ -82,12 +81,12 @@ export function renderProactivity(root) {
               step: "1",
               value: String(state.index),
               "aria-label": "How proactive PPMA is",
-              "aria-valuetext": NAMES[shown?.level] ?? "",
               disabled: state.busy || !live,
+              // While the thumb moves, only the shown stop follows it: rebuilding the input
+              // mid-drag would end the drag and lose the `change` that saves.
               oninput: (event) => {
                 state.index = Number(event.target.value);
-                draw();
-                document.getElementById("proactivity-dial")?.focus();
+                follow();
               },
               onchange: (event) => save(Number(event.target.value)),
             }),
@@ -112,7 +111,7 @@ export function renderProactivity(root) {
               ),
             ),
           ),
-          shown && h("p", { class: "dial-summary", "data-proactivity-summary": "" }, h("strong", {}, `${NAMES[shown.level] ?? shown.level}. `), shown.summary),
+          h("p", { class: "dial-summary", "data-proactivity-summary": "" }, h("strong", { "data-summary-name": "" }), h("span", { "data-summary-text": "" })),
           h("h4", { class: "dial-counts-title" }, `In the last ${setting.window_days} days`),
           h(
             "div",
@@ -130,10 +129,28 @@ export function renderProactivity(root) {
         ),
       state.message && h("p", { class: `message ${state.message.tone}`, "data-proactivity-message": "" }, state.message.text),
     );
-    // The track's filled part, up to the thumb. Set through the CSSOM: the page's CSP refuses
-    // inline style attributes.
-    const fillTo = (state.index / Math.max(1, levels().length - 1)) * 100;
-    root.querySelector("#proactivity-dial")?.style.setProperty("--fill", `${fillTo}%`);
+    follow();
+  };
+
+  /** Show the stop at `state.index` without rebuilding anything: the track's fill, the stop
+   * names, the summary and the value read aloud. */
+  const follow = () => {
+    const shown = levels()[state.index];
+    const name = shown ? (NAMES[shown.level] ?? shown.level) : "";
+    const input = root.querySelector("#proactivity-dial");
+    if (input) {
+      // Through the CSSOM: the page's CSP refuses inline style attributes.
+      const fillTo = (state.index / Math.max(1, levels().length - 1)) * 100;
+      input.style.setProperty("--fill", `${fillTo}%`);
+      input.setAttribute("aria-valuetext", name);
+    }
+    root.querySelectorAll(".dial-stop").forEach((button, index) => {
+      button.classList.toggle("is-current", index === state.index);
+    });
+    const label = root.querySelector("[data-summary-name]");
+    if (label) label.textContent = shown ? `${name}. ` : "";
+    const text = root.querySelector("[data-summary-text]");
+    if (text) text.textContent = shown?.summary ?? "";
   };
 
   draw();

@@ -156,6 +156,48 @@ async def test_eager_adds_its_line_to_the_framing(tmp_path: Path) -> None:
 
 
 @pytest.mark.anyio
+async def test_quiet_decides_on_an_answer_without_the_change_beside_it(tmp_path: Path) -> None:
+    """A wake that carries both a kind the level decides on and one it does not reaches the
+    model with the first only (the partial branch of ``Wake.run``)."""
+    asked: list[bool] = []
+
+    def decide(request: AskRequest) -> dict[str, Any]:
+        if asked:
+            return v0.SILENT_DECIDE
+        asked.append(True)
+        ask = {
+            "target": "notes",
+            "type": "ui.ask",
+            "args": {"question": "Which Saturday?", "options": ["Sat 24 Oct", "Sat 31 Oct"]},
+            "about": v0.external_ids(request)[:1],
+            "confidence": 0.9,
+            "reason": "the choice is the user's",
+            "expires_at": None,
+        }
+        return v0.decide([ask], review="Ask which Saturday.")
+
+    agent = FakeAgent({"ingest.extract": v0.extract_title, DECIDE: decide}, clock=v0.utcnow)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Tennis with Sam"}))
+        command = await v0.wait_for(lambda: _first_ask(app))
+        assert await app.state.runtime.settle(10.0)
+        await app.state.core.set_proactivity(v0.SPACE, 0.25)
+        await v0.post(app, v0.outcome(command, result={"answer": "Sat 24 Oct"}))
+        assert await app.state.runtime.settle(10.0)
+
+        decided = v0.requests_for(agent, DECIDE)
+        assert len(decided) == 2, "the answer is decided on at Quiet"
+        kinds = v0.block(decided[1], "WOKE_BY")["kinds"]
+        assert kinds == ["answer"], kinds
+
+
+async def _first_ask(app: FastAPI) -> Any:
+    issued = [m for m in await v0.ledger_messages(app) if m.type == "ui.ask"]
+    return issued[0] if issued else None
+
+
+@pytest.mark.anyio
 async def test_off_holds_a_plans_effect_and_keeps_the_plan(tmp_path: Path) -> None:
     due = datetime.now(UTC) + timedelta(minutes=10)
 
