@@ -9,7 +9,7 @@ attachment names none), and one whose ``uri`` is ``files://sha256/<hex>`` (a fil
 imported, #354) is read through the ``files`` resolver ``bootstrap`` hands the agent (the data
 directory's file store) and inlined too, up to ``MAX_INLINE_BYTES``. Any other scheme stays a
 reference for the agent to fetch. A malformed ``data:`` URI, a stored file that is gone or one too
-big to inline is a ``PermanentInferenceError`` that names the attachment, never its content.
+big to inline is an ``AttachmentError`` (permanent) that names the attachment, never its content.
 Stdlib only (invariant 5).
 """
 
@@ -21,7 +21,7 @@ import urllib.parse
 from collections.abc import Callable
 from dataclasses import replace
 
-from ppma.hyper_agent.ports import AskRequest, Attachment, PermanentInferenceError
+from ppma.hyper_agent.ports import AskRequest, Attachment, AttachmentError
 
 IMAGE = "image"
 PDF = "pdf"
@@ -90,7 +90,7 @@ def _decode_data_uri(name: str, uri: str) -> tuple[str, bytes]:
         else:
             data = urllib.parse.unquote_to_bytes(payload)
     except (ValueError, binascii.Error) as exc:
-        raise PermanentInferenceError(
+        raise AttachmentError(
             f"attachment {name!r}: malformed data: URI ({type(exc).__name__})"
         ) from None
     return media_type, data
@@ -104,10 +104,10 @@ def _read_stored(name: str, uri: str, files: FileResolver | None) -> tuple[str, 
     """Read a ``files://`` attachment; gone, unreadable or too big is permanent."""
     found = files(uri) if files is not None else None
     if found is None:
-        raise PermanentInferenceError(f"attachment {name!r}: the stored file is not available")
+        raise AttachmentError(f"attachment {name!r}: the stored file is not available")
     media_type, data = found
     if len(data) > MAX_INLINE_BYTES:
-        raise PermanentInferenceError(
+        raise AttachmentError(
             f"attachment {name!r}: {len(data)} bytes is more than {MAX_INLINE_BYTES} to inline"
         )
     return media_type, data

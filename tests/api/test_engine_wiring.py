@@ -8,6 +8,7 @@ import pytest
 
 from ppma.bootstrap import build
 from ppma.bootstrap.engine_runtime import EngineManager
+from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.ports.trust import TrustLevel
@@ -228,3 +229,28 @@ def _runtime_agent(app: Any) -> Any:
     while hasattr(agent, "_inner"):
         agent = agent._inner
     return agent
+
+
+def test_configured_engines_retry_inside_the_runtime_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#852: the call policy runs per slot, so a retried 429 never marks the slot failing."""
+    monkeypatch.setattr(EngineManager, "_build", lambda self, value, secret: FakeAgent())
+    settings = tmp_path / "config" / "engines.json"
+    settings.parent.mkdir()
+    settings.write_text(json.dumps({"version": 1, "slots": {"main": {"kind": "claude-code"}}}))
+    app = build(
+        "default",
+        agent="configured",
+        data_dir=tmp_path / "data",
+        engine_settings_path=settings,
+        engine_secrets=MemorySecrets(),
+    )
+    agent: Any = app.state.core._events._asks._agent
+    while hasattr(agent, "_inner"):
+        assert not isinstance(agent, CallPolicyAgent), "no retry around the outage translation"
+        agent = agent._inner
+    assert isinstance(agent._wrap(agent.selected("main")), CallPolicyAgent)
+    tester = agent.retrying(agent.selected("main"))
+    assert isinstance(tester, CallPolicyAgent)
+    assert tester._policy.max_attempts == 2, "Test connection answers within seconds"

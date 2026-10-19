@@ -71,7 +71,7 @@ from ppma.core.core import Core
 from ppma.core.facade import PluginSeed
 from ppma.core.observations import Observation
 from ppma.core.views import Views
-from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
+from ppma.hyper_agent.adapters.agents.call_policy import CallPolicy, CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
 from ppma.hyper_agent.adapters.agents.tally import CallCap, CappedAgent, TallyAgent
@@ -126,6 +126,10 @@ ADR-0028 §6). The lane only covers an outage longer than that, so the worst cas
 two lane attempts of five policy attempts each, an attempt being one engine call or two (the one
 re-ask), with about 90 s of waiting (PPMA#200, #331).
 """
+
+
+# Test connection: one retry after 2 s, not the 30 s schedule of a Core ask (#852).
+_CONNECTION_TEST = CallPolicy(max_attempts=2)
 
 
 def build_llm_client() -> LLMClient:
@@ -621,13 +625,27 @@ def build(
         directory.sandbox if directory is not None else Path(tempfile.mkdtemp(prefix="ppma-"))
     )
     cap = CallCap(max_calls) if max_calls is not None else None
-    if cap is not None:
-        # Under the call policy, so every attempt counts, a failed one or a retry included.
-        inner = CappedAgent(inner, cap)
-    if live:
+
+    def retry(engine: Agent) -> Agent:
         # One retry level per engine call (ADR-0028 §6): the call policy, never the adapter.
-        # Outermost but the tally, so every live agent goes through it, however it was built.
-        inner = CallPolicyAgent(inner, clock=_utcnow)
+        return CallPolicyAgent(engine, clock=_utcnow) if live else engine
+
+    def per_call(engine: Agent) -> Agent:
+        # Under the call policy, so every attempt counts, a failed one or a retry included.
+        return retry(CappedAgent(engine, cap) if cap is not None else engine)
+
+    def test_retry(engine: Agent) -> Agent:
+        # The owner's connection test rides out one blip (a 429), then answers within seconds.
+        return CallPolicyAgent(engine, clock=_utcnow, policy=_CONNECTION_TEST) if live else engine
+
+    if manager is not None:
+        # Configured engines retry inside the runtime agent, so only a failure that outlasts the
+        # retries makes the engine unavailable and its slot failing (#852). The connection test
+        # retries too but is not counted against the call cap.
+        manager.agent.wrap_calls(per_call, retry=test_retry)
+    else:
+        # Outermost but the tally, so every other live agent goes through it.
+        inner = per_call(inner)
     built_agent = TallyAgent(inner, mode=inference, cassette=store, cap=cap)
     missions: Harness | None = None
     if inference == "live":

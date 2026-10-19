@@ -919,7 +919,8 @@ class EngineManager:
             instructions="You are a connection test. Reply with exactly OK.",
             question="Reply with OK.",
             shape=TextShape(),
-            budget=AskBudget(max_seconds=30, max_tokens=32),
+            # A reasoning model (GLM-5.3) may spend a small cap thinking and return no text (#852).
+            budget=AskBudget(max_seconds=30, max_tokens=1024),
             sensitivity=frozenset({"general"}),
         )
         try:
@@ -953,7 +954,8 @@ class EngineManager:
         selected = self._guarded(config, self._build(config, secret))
         if selected is None:
             raise ValueError("Select a model to test")
-        valid = await self._connection_probe(selected)
+        # The same retry as any ask, so one 429 does not read as a broken engine (#852).
+        valid = await self._connection_probe(self.agent.retrying(selected))
         trust = self._trust(config)
         return EngineView(
             slot=slot,
@@ -981,7 +983,8 @@ class EngineManager:
         if selected is None:
             with self._guard:
                 return self._view(slot)
-        valid = await self._connection_probe(selected)
+        # The same retry as any ask, so one 429 does not read as a broken engine (#852).
+        valid = await self._connection_probe(self.agent.retrying(selected))
         with self._guard:
             if self.agent.selected(slot) is selected:
                 self._status[slot] = "works" if valid else "failing"
