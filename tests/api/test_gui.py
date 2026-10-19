@@ -488,6 +488,8 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
       await windowsTest.events.click();
       const afterCount = visibleErrors();
       const detailStillInDom = !!windows.querySelector('[data-engine-detail="main"]');
+      // #780: a saved slot is read-only until Update reopens its fields.
+      windows.flatten().find(n => n.tag === "button" && n.textContent === "Update").events.click();
       const windowsModel = windows.flatten().find(n => n.tag === "input"
         && n.attrs.name === "model");
       windowsModel.events.input({target:{value:"new-model"}});

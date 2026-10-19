@@ -312,6 +312,17 @@ export function renderModel(root) {
     return h("div", { class: "model-summary", "data-engine-summary": slot }, rows);
   };
 
+  // The saved diagnostic, hidden while it is edited away or repeated by the operation message.
+  const detailNode = (slot, view) =>
+    h("p", {
+      class: `detail status-${view.status}`,
+      "data-engine-detail": slot,
+      hidden: isDirty(slot) || !view.detail || (
+        state.message?.slot === slot
+        && String(state.message.text ?? "").trim() === String(view.detail).trim()
+      ),
+    }, view.detail ?? "");
+
   const slotCard = (slot, title, subtitle, view) => {
     const values = form[slot];
     const kind = values.kind;
@@ -389,7 +400,7 @@ export function renderModel(root) {
         { class: title ? "slot" : "slot nested" },
         head,
         modelSummary(slot, view, meta),
-        view.detail && h("p", { class: `detail status-${view.status}`, "data-engine-detail": slot }, view.detail),
+        detailNode(slot, view),
         messageFor(slot),
         h(
           "div",
@@ -426,14 +437,7 @@ export function renderModel(root) {
       // existing nodes in place, so it must be possible to restore this detail on edit/revert.
       // Keep one dormant detail node for configured engines even before their first error:
       // health polls update the existing node in place without redrawing edited fields.
-      view.kind && kind === view.kind && h("p", {
-        class: `detail status-${view.status}`,
-        "data-engine-detail": slot,
-        hidden: isDirty(slot) || !view.detail || (
-          state.message?.slot === slot
-          && String(state.message.text ?? "").trim() === String(view.detail).trim()
-        ),
-      }, view.detail ?? ""),
+      view.kind && kind === view.kind && detailNode(slot, view),
       messageFor(slot),
       h(
         "div",
