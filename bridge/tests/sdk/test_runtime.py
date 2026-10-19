@@ -1109,7 +1109,7 @@ async def test_malformed_stream_frame_advances_cursor_and_preserves_following_co
 
     first = command("demo.do_thing", args={"n": 1})
     second = command("demo.do_thing", args={"n": 2})
-    bad = b"id: 2\\nevent: command\\ndata: {not valid JSON}\\n\\n"
+    bad = b"id: 2\nevent: command\ndata: {not valid JSON}\n\n"
     backend.stream_body = sse(first, ids=["1"]) + bad + sse(second, ids=["3"])
 
     task = asyncio.create_task(runtime._stream_loop())
