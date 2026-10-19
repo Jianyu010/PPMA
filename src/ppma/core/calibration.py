@@ -29,6 +29,7 @@ the facade commits the records with the decision. Everything here is determinist
 """
 
 import math
+from urllib.parse import quote, unquote
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -46,6 +47,8 @@ PHASES = (NORMAL, FAST)
 
 LABELS_PREFIX = "calibration/labels/"
 ISSUED_PREFIX = "calibration/issued/"
+TALLIES_PREFIX = "calibration/tallies/"
+TALLIES_READY = "calibration/tallies_ready"
 
 CORRECT = frozenset({"executed"})
 """Outcome statuses that mean the command was correct as issued."""
@@ -198,6 +201,102 @@ async def judged_pairs(state: StateReader, space: str) -> list[tuple[Mapping[str
     return joined(issued, labels)
 
 
+
+def tally_key(kind: str, bucket: str) -> str:
+    """Opaque state key: escape bucket separators without losing identity."""
+    return f"{TALLIES_PREFIX}{kind}/{quote(bucket, safe='')}"
+
+
+async def tally_deltas(
+    state: StateReader, space: str, changes: Sequence[Delta]
+) -> tuple[Delta, ...]:
+    """Update materialized judged-label counts atomically with their source labels.
+
+    On the first labelled commit in an existing space, backfill the historical
+    pairs once. Replacing a label subtracts its previous judgement first; replaying
+    an identical label changes nothing. The caller must append these deltas to
+    the very same version-checked state transaction as `changes`.
+    """
+    labels = {item.key: item.value for item in changes if item.key.startswith(LABELS_PREFIX)}
+    if not labels:
+        return ()
+    ready = await state.get(space, TALLIES_READY)
+    if ready is None:
+        historical = fit(await judged_pairs(state, space))
+        tools = {key: Tally(value.correct, value.total) for key, value in historical.tools.items()}
+        bands = {key: Tally(value.correct, value.total) for key, value in historical.bands.items()}
+    else:
+        tools = {}
+        bands = {}
+    issued_in_commit = {
+        item.key: item.value for item in changes if item.key.startswith(ISSUED_PREFIX)
+    }
+
+    async def adjust(command_id: str, label: Mapping[str, Any] | None, sign: int) -> None:
+        verdict = judged(label) if label is not None else None
+        if verdict is None:
+            return
+        key = issued_key(command_id)
+        record = issued_in_commit.get(key)
+        if record is None:
+            stored = await state.get(space, key)
+            record = stored.value if stored is not None else None
+        if not isinstance(record, Mapping):
+            return
+        for kind, bucket, tally_map in (
+            ("tool", record.get("tool"), tools),
+            ("band", record.get("band"), bands),
+        ):
+            if not isinstance(bucket, str):
+                continue
+            if bucket not in tally_map:
+                old = await state.get(space, tally_key(kind, bucket)) if ready is not None else None
+                value = old.value if old is not None else None
+                tally_map[bucket] = Tally(
+                    int(value["correct"]), int(value["total"])
+                ) if isinstance(value, Mapping) else Tally()
+            tally = tally_map[bucket]
+            tally.total += sign
+            tally.correct += sign * int(verdict)
+            if tally.total < 0 or tally.correct < 0 or tally.correct > tally.total:
+                raise ValueError(f"invalid calibration tally for {bucket}")
+
+    for key, value in labels.items():
+        previous = await state.get(space, key)
+        old = previous.value if previous is not None else None
+        if old == value:
+            continue
+        command_id = key.removeprefix(LABELS_PREFIX)
+        await adjust(command_id, old, -1)
+        await adjust(command_id, value, 1)
+
+    result = [
+        Delta(tally_key(kind, bucket), {"correct": tally.correct, "total": tally.total})
+        for kind, mapping in (("tool", tools), ("band", bands))
+        for bucket, tally in mapping.items()
+    ]
+    if ready is None:
+        result.append(Delta(TALLIES_READY, {"version": 1}))
+    return tuple(result)
+
+
+async def tallied_fit(state: StateReader, space: str) -> Fit:
+    """Read O(number of buckets) once a space has been backfilled."""
+    if await state.get(space, TALLIES_READY) is None:
+        return fit(await judged_pairs(state, space))
+    mappings: list[dict[str, Tally]] = []
+    for kind in ("tool", "band"):
+        prefix = f"{TALLIES_PREFIX}{kind}/"
+        data: dict[str, Tally] = {}
+        for row in await state.list(space, prefix=prefix):
+            if row.value is None:
+                continue
+            bucket = unquote(row.key.removeprefix(prefix))
+            data[bucket] = Tally(int(row.value["correct"]), int(row.value["total"]))
+        mappings.append(data)
+    return Fit(tools=mappings[0], bands=mappings[1])
+
+
 @dataclass(frozen=True, slots=True)
 class Learned:
     """``learn``'s result: the emitted confidences and the records to commit with them."""
@@ -292,7 +391,7 @@ class LearnedCalibrator:
         cached = self._fits.get(space)
         if cached is not None and cached[0] == version:
             return cached[1]
-        fitted = fit(await judged_pairs(state, space))
+        fitted = await tallied_fit(state, space)
         self._fits[space] = (version, fitted)
         return fitted
 
