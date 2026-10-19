@@ -219,6 +219,7 @@ def test_windows_cli_isolation_recovers_after_thrown_restart(recovery_throws: bo
         """,
         module=False,
     )
+    assert isinstance(scenario, dict)
     assert scenario["calls"] == ["off", None]
     assert scenario["restored"] is None
     assert scenario["locked"] is False
@@ -263,6 +264,7 @@ def test_sidecar_restart_serializes_competing_backup_and_cli_operations() -> Non
         """,
         module=False,
     )
+    assert isinstance(scenario, dict)
     assert scenario["second"] == {"ok": False, "reason": "PPMA is already restarting."}
     assert scenario["completed"] == {"ok": True}
     assert scenario["stopped"] == 1
