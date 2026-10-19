@@ -503,7 +503,8 @@ async def test_rule_8_a_raw_model_confidence_is_never_emitted(tmp_path: Path) ->
         await v0.register(app, v0.manifest())
         await v0.post(app, v0.event("notes.page_saved", payload={"title": "Plan"}))
         command = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY))[-1]
-        assert command.confidence == 0.5  # the default FixedCalibrator
+        assert command.confidence == pytest.approx(0.745)  # raw 0.99 is shrunk toward prior 0.5
+        assert command.confidence != 0.99
         record = (await v0.records(app, "commands/"))[f"commands/{command.id}"]
         assert record["calibrated"] is False  # the raw number stays internal
 
