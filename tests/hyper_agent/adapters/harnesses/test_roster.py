@@ -439,3 +439,13 @@ def test_engine_of_formats_kind_model_and_effort() -> None:
     assert engine_of(choice) == "codex effort=medium"
     choice = Choice(id="x", kind="openai", model="m", effort="high")
     assert engine_of(choice) == "openai:m effort=high"
+
+
+def test_a_pinned_claude_code_model_wins_over_the_difficulty_alias() -> None:
+    """#860 review F7: ``--agent-model`` still reaches missions under ``--agent claude-code``."""
+    for difficulty in ("easy", "medium", "hard"):
+        choice = choose(
+            [_cli("claude-code", model="claude-pinned")], difficulty, frozenset({"general"})
+        )
+        assert choice is not None
+        assert choice.model == "claude-pinned"

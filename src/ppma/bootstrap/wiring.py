@@ -359,8 +359,9 @@ class CheckedInClaude:
     read or write it, and the owner asked for this engine on the command line.
     """
 
-    def __init__(self, trust: EngineTrust) -> None:
+    def __init__(self, trust: EngineTrust, model: str | None = None) -> None:
         self._trust = trust
+        self._model = model
 
     async def dispatch_candidates(self) -> list[Candidate]:
         return [
@@ -371,6 +372,8 @@ class CheckedInClaude:
                 checked_in=True,
                 workspace=True,
                 trust=self._trust,
+                # ``--agent-model`` pins every Claude Code model, missions included.
+                model=self._model,
             )
         ]
 

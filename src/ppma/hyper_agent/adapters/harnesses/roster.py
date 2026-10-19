@@ -97,7 +97,8 @@ def choose(
     Workspace-capable CLIs come before ``openai`` URL engines; among the CLIs, ``hard`` and
     ``medium`` prefer claude-code over codex over opencode and ``easy`` the reverse. The model
     follows the difficulty (Claude Code aliases; opencode by name from its listed models; codex
-    and openai keep their configured one) and the effort with it. An unreadable difficulty is
+    and openai keep their configured one; a model pinned for Claude Code by ``--agent-model``
+    wins) and the effort with it. An unreadable difficulty is
     ``medium``. Deterministic.
     """
     level = difficulty if difficulty in _EFFORT else "medium"
@@ -132,7 +133,8 @@ def choose(
 
 def _model_for(candidate: Candidate, level: str) -> str | None:
     if candidate.kind == "claude-code":
-        return _CLAUDE_MODELS[level]
+        # A model the owner pinned for this engine (``--agent-model``) wins over the alias.
+        return candidate.model or _CLAUDE_MODELS[level]
     if candidate.kind == "opencode":
         return _opencode_model(candidate.models, level)
     return candidate.model

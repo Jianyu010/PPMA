@@ -593,7 +593,13 @@ class EngineManager:
                     checked_in=self._dispatch.get(kind, False),
                     workspace=True,
                     trust=self._trust(config) if config is not None else self._default_trust,
-                    model=config.get("model") if config is not None else None,
+                    # A claude-code slot's model is the main agent's: a mission picks its
+                    # alias by difficulty. codex lists no models, so its slot's model stays.
+                    model=(
+                        config.get("model")
+                        if config is not None and kind != "claude-code"
+                        else None
+                    ),
                 )
             )
         for slot in SLOTS:

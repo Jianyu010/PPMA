@@ -664,7 +664,10 @@ def build(
             # ``--agent claude-code``: the CLI is the one dispatch agent, checked in implicitly
             # and never persisted; the fallback is the harness today's flag built (#164).
             missions = RosterHarness(
-                CheckedInClaude(engine_trust(agent, level=agent_trust, cleared=agent_clear)),
+                CheckedInClaude(
+                    engine_trust(agent, level=agent_trust, cleared=agent_clear),
+                    model=agent_model,
+                ),
                 fallback=mission_harness(
                     clock=_utcnow,
                     hidden=hidden,

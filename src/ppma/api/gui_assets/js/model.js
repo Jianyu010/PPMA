@@ -268,7 +268,9 @@ export function renderModel(root) {
       h("input", {
         type: "checkbox",
         checked: Boolean(view.checked_in),
-        disabled: state.busy !== null || !view.available || sources.engines.mode !== "live",
+        // An agent that is checked in can always be checked out, even while unavailable.
+        disabled: state.busy !== null || sources.engines.mode !== "live"
+          || (!view.available && !view.checked_in),
         "data-dispatch-agent": view.id,
         onchange: (event) => setDispatch(view, event.target.checked),
       }),
