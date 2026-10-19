@@ -704,3 +704,73 @@ async def test_a_self_set_dispatch_with_no_holder_runs_as_before(tmp_path: Path)
         assert await _holds(app) == [], "nothing was checked: the dispatch binds no held work"
         dispatches = await v0.records(app, "dispatches/")
         assert all(d["status"] == "completed" for d in dispatches.values())
+
+
+# ---------------------------------------------------------------- rule 13 on claims (#791)
+
+
+def _release_on_request(**extra: Any) -> Any:
+    """Fix the issue (so PPMA claims it); asked from the inbox, give it back."""
+
+    def decide(request: AskRequest) -> dict[str, Any]:
+        if "user_request" not in v0.block(request, "WOKE_BY").get("kinds", []):
+            return act(request)
+        release = {
+            "target": "code",
+            "type": RELEASE,
+            "args": {"work": WORK, **extra},
+            "about": [],
+            "confidence": 0.9,
+            "reason": "the owner wants it back",
+            "expires_at": None,
+        }
+        return v0.decide([release])
+
+    return decide
+
+
+async def _held_by_ppma_then_asked_back(app: Any) -> None:
+    await v0.register(app, _manifest())
+    await post(app, holder("none"))
+    claim = await _claim_of(app)
+    await post(app, v0.outcome(claim, app="code"))
+    await v0.stream_until(app, lambda m: m.type == FIX, app_id="code")
+    assert (await _commitment(app))["hold"]["holder"] == "ppma"
+    # the unlabelled inbox counts as personal, health and financial (ADR-0033)
+    await post(app, v0.event("user.request", app="inbox", payload={"text": "Give #7 back"}))
+
+
+async def _flow_holds(app: Any) -> list[str]:
+    return [
+        str(ref.get("ref", ""))
+        for value in (await v0.records(app, "decisions/")).values()
+        for ref in value.get("basis", [])
+        if ref.get("kind") == "flow_hold"
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_release_of_the_apps_own_work_needs_no_flow_clearance(tmp_path: Path) -> None:
+    """#791: a release carrying only the work's own URI goes back to the work's own app, which
+    rule 13 lets through, however unlabelled the request that asked for it."""
+    agent = _agent(_release_on_request())
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await _held_by_ppma_then_asked_back(app)
+        release = (await v0.stream_until(app, lambda m: m.type == RELEASE, app_id="code"))[-1]
+        assert release.payload == {"work": WORK}
+        assert not [ref for ref in await _flow_holds(app) if ref.endswith("/code")]
+
+
+@pytest.mark.anyio
+async def test_a_release_carrying_more_than_the_work_is_still_flow_checked(
+    tmp_path: Path,
+) -> None:
+    agent = _agent(_release_on_request(comment="the owner is ill this week"))
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await _held_by_ppma_then_asked_back(app)
+
+        async def held() -> bool:
+            return any(ref.endswith("/code") for ref in await _flow_holds(app))
+
+        await v0.wait_for(held)
+        assert RELEASE not in await _types(app)
