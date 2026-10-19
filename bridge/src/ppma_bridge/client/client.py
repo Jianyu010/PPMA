@@ -44,12 +44,17 @@ class StreamFrame:
 
     The ``id`` is the resume cursor for ``Last-Event-ID`` (docs/contract.md §8); it is not the
     message's own ``id`` (a producer ULID). Apps that must resume the stream persist ``id``.
-    A malformed payload yields ``message=None``; callers must handle this marker and
-    may use its SSE id to advance their replay cursor.
     """
 
     id: str | None
-    message: Message | None
+    message: Message
+
+
+@dataclass(frozen=True)
+class InvalidStreamFrame:
+    """Invalid SSE payload, retaining its cursor for the internal runtime stream."""
+
+    id: str | None
 
 
 class ContractClient:
@@ -144,7 +149,15 @@ class ContractClient:
     async def stream_frames(
         self, *, last_event_id: str | None = None
     ) -> AsyncIterator[StreamFrame]:
-        """Yield PPMA-originated frames, each with its SSE resume cursor (``GET /stream?app=``)."""
+        """Yield only validated frames, preserving the public Message-typed contract."""
+        async for frame in self._stream_frames_with_invalid(last_event_id=last_event_id):
+            if isinstance(frame, StreamFrame):
+                yield frame
+
+    async def _stream_frames_with_invalid(
+        self, *, last_event_id: str | None = None
+    ) -> AsyncIterator[StreamFrame | InvalidStreamFrame]:
+        """Preserve invalid frame cursors for the SDK without widening the public API."""
         headers = {"Last-Event-ID": last_event_id} if last_event_id is not None else {}
         try:
             async with self._client.stream(
@@ -164,7 +177,7 @@ class ContractClient:
                         # Expose the cursor to the runtime so a malformed frame cannot
                         # trap reconnects at the same Last-Event-ID indefinitely.
                         LOG.error("discarding invalid command stream frame id=%r", event.id)
-                        yield StreamFrame(id=event.id, message=None)
+                        yield InvalidStreamFrame(id=event.id)
                         continue
                     yield StreamFrame(id=event.id, message=message)
         finally:
@@ -179,8 +192,7 @@ class ContractClient:
     async def stream_commands(self, *, last_event_id: str | None = None) -> AsyncIterator[Message]:
         """Yield PPMA-originated messages for this app (``GET /stream?app=``)."""
         async for frame in self.stream_frames(last_event_id=last_event_id):
-            if frame.message is not None:
-                yield frame.message
+            yield frame.message
 
     async def report_outcome(
         self,
