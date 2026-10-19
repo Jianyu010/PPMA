@@ -5,7 +5,7 @@
 //
 // The four sections show as compact cards (#778): title, count, and a one-line preview of the first
 // item (or the empty text). A card is a button; opening it shows that section's full list with a
-// Back control. Because a card has a fixed height, a section that keeps growing never pushes the
+// Back control. Because a card previews one line only, a section that keeps growing never pushes the
 // other cards out of view.
 
 import { feed, memory, sources } from "./client.js";
