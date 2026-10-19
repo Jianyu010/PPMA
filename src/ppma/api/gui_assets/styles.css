@@ -451,6 +451,13 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .row.tight .input { flex: 1; }
 .check { display: flex; gap: 12px; align-items: flex-start; cursor: pointer; }
 .check input { width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--accent); flex: none; }
+.model-summary { margin: 0 0 12px; }
+.summary-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 7px 0; border-top: 1px solid var(--line); font-size: 13.5px; }
+.summary-row:first-child { border-top: 0; }
+.summary-label { color: var(--muted); flex: none; }
+.summary-value { text-align: right; overflow-wrap: anywhere; font-weight: 550; }
+.usage-presets { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 12px; }
+.usage-presets .btn { height: 30px; padding: 0 10px; font-size: 13px; border-radius: 8px; }
 
 /* privacy page */
 .ask-row { padding: 12px 0; border-top: 1px solid var(--line); }

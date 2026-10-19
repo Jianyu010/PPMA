@@ -127,6 +127,7 @@ def test_model_gui_live_status_refresh_does_not_redraw_inputs() -> None:
       const root = new TestNode("root");
       renderModel(root);
       await new Promise(r => setImmediate(r));
+      root.flatten().find(n => n.tag === "button" && n.textContent === "Update").events.click();
       const input = root.flatten().find(n => n.tag === "input" && n.attrs.name === "model");
       const initial = root.querySelector('[data-engine-status="main"]')?.textContent;
       await globalThis.tick();
@@ -299,8 +300,10 @@ def test_model_setup_recovers_automatically_and_saves_real_engine() -> None:
       // Simulate the desktop shell automatically supplying its credential.
       setSetupToken("desktop-internal-secret");
       await button("Save").events.click();
-      const preserved = field("model")?.attrs.value === unsaved.model
-        && field("base_url")?.attrs.value === unsaved.base_url;
+      // A successful save flips the slot to a read-only summary of what was stored.
+      const preserved = root.textContent.includes(unsaved.model)
+        && root.textContent.includes(unsaved.base_url)
+        && !field("model") && !field("base_url") && !field("api_key");
       const testEnabled = !("disabled" in button("Test connection").attrs);
       await button("Test connection").events.click();
       const success = root.flatten().some(n =>
@@ -417,6 +420,7 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
       await new Promise(r => setImmediate(r));
       const find = (tag, cond = () => true) =>
         root.flatten().find(n => n.tag === tag && cond(n));
+      find("button", n => n.textContent === "Update").events.click();
       find("select").events.change({target:{value:"openai"}});
       const button = () => root.querySelector('[data-engine-test="main"]');
       const disabledBefore = "disabled" in button().attrs;
@@ -452,6 +456,7 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
       const another = new TestNode("root");
       renderModel(another);
       await new Promise(r => setImmediate(r));
+      another.flatten().find(n => n.tag === "button" && n.textContent === "Update").events.click();
       const savedBadge = another.querySelector('[data-engine-status="main"]').textContent;
       const savedInput = another.flatten().find(n => n.tag === "input"
         && n.attrs.name === "model");
@@ -566,6 +571,7 @@ def test_unsaved_api_selection_hides_previous_cli_health_and_keeps_key_on_failed
       await new Promise(r => setImmediate(r));
       const find = (tag, predicate = () => true) =>
         root.flatten().find(n => n.tag === tag && predicate(n));
+      find("button", n => n.textContent === "Update").events.click();
       const select = find("select", n => n.attrs.id === "main-kind");
       select.events.change({target:{value:"openai"}});
       const before = root.textContent;
@@ -672,6 +678,7 @@ def test_cli_model_choice_round_trips_from_editor_to_engine_settings() -> None:
       const root = new TestNode("root");
       renderModel(root);
       await new Promise(r => setImmediate(r));
+      root.flatten().find(n => n.tag === "button" && n.textContent === "Update").events.click();
       const first = root.flatten().find(n => n.tag === "input" && n.attrs.name === "model");
       const originallySaved = first?.attrs.value;
       const provider = root.flatten().find(n => n.tag === "select" && n.attrs.id === "main-kind");
@@ -856,6 +863,7 @@ def test_model_draft_survives_actual_settings_refresh() -> None:
       await settle();
       const find = (tag, predicate = () => true) =>
         root.flatten().find(n => n.tag === tag && predicate(n));
+      find("button", n => n.textContent === "Update").events.click();
       const before = find("input", n => n.attrs.name === "model").attrs.value;
       find("input", n => n.attrs.name === "model")
         .events.input({target:{value:"unsaved-draft-model"}});
@@ -1043,6 +1051,7 @@ def test_untouched_model_refreshes_without_overlapping_backend_reads() -> None:
       pending.shift()();
       await settle();
       const find = (tag, filter) => root.flatten().find(n => n.tag === tag && filter(n));
+      find("button", n => n.textContent === "Update").events.click();
       const before = find("input", n => n.attrs.name === "model").attrs.value;
       serverModel = "server-new";
       const reload = find("button", n => n.attrs["data-engine-refresh"] === "");
@@ -1169,6 +1178,7 @@ def test_cli_model_discovery_keeps_manual_choice_and_save_semantics() -> None:
       const settle = () => new Promise(r => setImmediate(r));
       await settle();
       const find = (tag, pred) => root.flatten().find(n => n.tag === tag && pred(n));
+      find("button", n => n.textContent === "Update").events.click();
       const before = find("input", n => n.attrs.name === "model").attrs.value;
       await find("button", n => n.attrs["data-model-discovery"] === "").events.click();
       const manualPreserved = find("input", n => n.attrs.name === "model").attrs.value;
@@ -1177,6 +1187,7 @@ def test_cli_model_discovery_keeps_manual_choice_and_save_semantics() -> None:
       select.events.change({target:{value:"openai/gpt-6"}});
       const chosen = find("input", n => n.attrs.name === "model").attrs.value;
       await find("button", n => n.textContent === "Save").events.click();
+      find("button", n => n.textContent === "Update").events.click();
       hold = true;
       const pending = find("button", n => n.attrs["data-model-discovery"] === "").events.click();
       find("select", n => n.attrs.id === "main-kind")
@@ -1214,3 +1225,249 @@ def test_cli_model_discovery_keeps_manual_choice_and_save_semantics() -> None:
         "PUT /_local/engines/main",
         "GET /_local/engines/models?kind=opencode",
     ]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_saved_model_shows_read_only_summary_until_update() -> None:
+    """#780: a saved slot reads back what was stored; Update reopens prefilled fields."""
+    model = (ASSETS / "js" / "model.js").as_uri()
+    client = (ASSETS / "js" / "client.js").as_uri()
+    script = """
+      class TestNode {
+        constructor(tag, text = null) {
+          this.tag = tag; this.text = text; this.children = [];
+          this.events = {}; this.attrs = {}; this.isConnected = true;
+        }
+        setAttribute(k, v) { this.attrs[k] = v; }
+        addEventListener(name, cb) { this.events[name] = cb; }
+        append(child) { this.children.push(child); }
+        replaceChildren() { this.children = []; }
+        closest() { return null; }
+        querySelector(query) {
+          if (query === '[data-engine-refresh]')
+            return this.flatten().find(n => n.attrs["data-engine-refresh"] === "") ?? null;
+          const key = query.match(/data-engine-(test|status|detail|message|update|summary)/)?.[0];
+          const slot = query.match(/main|system1/)?.[0];
+          return key ? this.flatten().find(n => n.attrs[key] === slot) ?? null : null;
+        }
+        flatten() { return [this, ...this.children.flatMap(n =>
+          typeof n.flatten === "function" ? n.flatten() : [])]; }
+        set textContent(value) { this.text = value; this.children = []; }
+        get textContent() { return this.text ?? this.children.map(c => c.textContent).join(""); }
+      }
+      globalThis.Node = TestNode;
+      globalThis.document = {createElement: tag => new TestNode(tag),
+        createTextNode: text => new TestNode("text", text)};
+      globalThis.window = {location:{search:""},
+        setInterval: () => 1, clearInterval: () => {}};
+      let payload = null;
+      globalThis.fetch = async (url, options) => {
+        if (url === "/_local/engines") return new Response(JSON.stringify([
+          {slot:"main",kind:"openai",base_url:"https://api.example.test/v1",
+           model:"saved-model",has_api_key:true,status:"works"},
+          {slot:"system1",kind:null,status:"not_configured"},
+        ]), {status:200});
+        if (url === "/_local/engines/main" && options.method === "PUT") {
+          payload = JSON.parse(options.body);
+          return new Response(JSON.stringify({slot:"main",kind:"openai",
+            base_url:"https://api.example.test/v1",model:"saved-model",
+            has_api_key:true,status:"untested"}), {status:200});
+        }
+        throw new Error("Unexpected request: " + url);
+      };
+      const {setSetupToken} = await import(__CLIENT__);
+      setSetupToken("owner");
+      const {renderModel} = await import(__MODEL__);
+      const root = new TestNode("root");
+      renderModel(root);
+      await new Promise(r => setImmediate(r));
+      const find = (tag, pred = () => true) =>
+        root.flatten().find(n => n.tag === tag && pred(n));
+      const editableFieldCount = () => root.flatten().filter(n =>
+        (n.tag === "input" && ["model","base_url","api_key"].includes(n.attrs.name)) ||
+        (n.tag === "select" && n.attrs.id === "main-kind")).length;
+      const summaryBefore = root.textContent.includes("saved-model")
+        && root.textContent.includes("https://api.example.test/v1")
+        && root.textContent.includes("Saved in keychain");
+      const readOnlyBefore = editableFieldCount() === 0
+        && Boolean(find("button", n => n.textContent === "Update"))
+        && !find("button", n => n.textContent === "Save");
+      find("button", n => n.textContent === "Update").events.click();
+      const modelInput = find("input", n => n.attrs.name === "model");
+      const editableAfter = editableFieldCount() === 4
+        && modelInput?.attrs.value === "saved-model"
+        && find("input", n => n.attrs.name === "base_url")?.attrs.value
+          === "https://api.example.test/v1";
+      await find("button", n => n.textContent === "Save").events.click();
+      const readOnlyAfter = editableFieldCount() === 0
+        && Boolean(find("button", n => n.textContent === "Update"));
+      console.log(JSON.stringify({summaryBefore, readOnlyBefore, editableAfter,
+        readOnlyAfter, payload}));
+    """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "summaryBefore": True,
+        "readOnlyBefore": True,
+        "editableAfter": True,
+        "readOnlyAfter": True,
+        "payload": {
+            "kind": "openai",
+            "base_url": "https://api.example.test/v1",
+            "model": "saved-model",
+            "allow_insecure_http": False,
+        },
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_usage_threshold_accepts_arbitrary_values_and_rounds() -> None:
+    """#780: any non-negative integer persists; floats round; bad input is ignored."""
+    usage = (ASSETS / "js" / "usage.js").as_uri()
+    client = (ASSETS / "js" / "client.js").as_uri()
+    script = """
+      globalThis.window = {location:{search:""},
+        localStorage: {
+          getItem: key => stored.get(key) ?? null,
+          setItem: (key, value) => stored.set(key, value),
+        },
+        dispatchEvent: () => {}};
+      const stored = new Map();
+      const {setUsageThreshold, usageThreshold, normalizeThreshold} =
+        await import(__USAGE__);
+      const observed = {};
+      setUsageThreshold(12345); observed.large = usageThreshold();
+      setUsageThreshold(1234.6); observed.rounded = usageThreshold();
+      setUsageThreshold(-5); observed.negativeIgnored = usageThreshold();
+      setUsageThreshold("garbage"); observed.garbageIgnored = usageThreshold();
+      setUsageThreshold(0); observed.off = usageThreshold();
+      observed.normalizeFloat = normalizeThreshold("1234.6");
+      observed.normalizeEmpty = normalizeThreshold("  ");
+      observed.normalizeNegative = normalizeThreshold(-1);
+      // A value stored outside any preset is what the field reloads.
+      stored.set("ppma:usage-warning-tokens:v1", "12345");
+      observed.reloaded = usageThreshold();
+      console.log(JSON.stringify(observed));
+    """.replace("__CLIENT__", json.dumps(client)).replace("__USAGE__", json.dumps(usage))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "large": 12345,
+        "rounded": 1235,
+        "negativeIgnored": 1235,
+        "garbageIgnored": 1235,
+        "off": 0,
+        "normalizeFloat": 1235,
+        "normalizeEmpty": None,
+        "normalizeNegative": None,
+        "reloaded": 12345,
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_usage_threshold_field_is_free_form_with_quick_presets() -> None:
+    """#780: the usage field takes any value; preset buttons fill it."""
+    model = (ASSETS / "js" / "model.js").as_uri()
+    client = (ASSETS / "js" / "client.js").as_uri()
+    usage = (ASSETS / "js" / "usage.js").as_uri()
+    script = (
+        """
+      class TestNode {
+        constructor(tag, text = null) {
+          this.tag = tag; this.text = text; this.children = [];
+          this.events = {}; this.attrs = {}; this.isConnected = true;
+        }
+        setAttribute(k, v) { this.attrs[k] = v; }
+        addEventListener(name, cb) { this.events[name] = cb; }
+        append(child) { this.children.push(child); }
+        replaceChildren() { this.children = []; }
+        closest() { return null; }
+        querySelector(q) {
+          if (q === '[data-engine-refresh]')
+            return this.flatten().find(n => n.attrs["data-engine-refresh"] === "") ?? null;
+          const key = q.match(/data-engine-(test|status|detail|message|update|summary)/)?.[0];
+          const slot = q.match(/main|system1/)?.[0];
+          return key ? this.flatten().find(n => n.attrs[key] === slot) ?? null : null;
+        }
+        flatten() { return [this, ...this.children.flatMap(n =>
+          typeof n.flatten === "function" ? n.flatten() : [])]; }
+        get value() { return this.attrs.value ?? ""; }
+        set value(v) { this.attrs.value = String(v); }
+        set textContent(value) { this.text = value; this.children = []; }
+        get textContent() { return this.text ?? this.children.map(c => c.textContent).join(""); }
+      }
+      globalThis.Node = TestNode;
+      globalThis.document = {createElement: tag => new TestNode(tag),
+        createTextNode: text => new TestNode("text", text)};
+      const stored = new Map([["ppma:usage-warning-tokens:v1", "12345"]]);
+      globalThis.window = {
+        location: {search:""},
+        localStorage: {getItem: k => stored.get(k) ?? null,
+          setItem: (k, v) => stored.set(k, v)},
+        dispatchEvent: () => {},
+        setInterval: () => 1, clearInterval: () => {},
+      };
+      globalThis.fetch = async (url) => {
+        if (url === "/_local/engines") return new Response(JSON.stringify([
+          {slot:"main",kind:null,status:"not_configured"},
+          {slot:"system1",kind:null,status:"not_configured"},
+        ]), {status:200});
+        throw new Error("Unexpected request: " + url);
+      };
+      const {setSetupToken} = await import(__CLIENT__);
+      setSetupToken("owner");
+      const {usageThreshold} = await import(__USAGE__);
+      const {renderModel} = await import(__MODEL__);
+      const root = new TestNode("root");
+      renderModel(root);
+      await new Promise(r => setImmediate(r));
+      const find = (tag, pred = () => true) =>
+        root.flatten().find(n => n.tag === tag && pred(n));
+      const field = find("input", n => n.attrs["data-usage-threshold"] !== undefined);
+      const showsPersisted = field?.value === "12345" && usageThreshold() === 12345;
+      find("button", n => n.attrs["data-usage-preset"] === "50000").events.click();
+      const presetFilled = field.value === "50000" && usageThreshold() === 50000;
+      field.value = "1234.6";
+      field.events.change({target: field});
+      const rounded = field.value === "1235" && usageThreshold() === 1235;
+      field.value = "-5";
+      field.events.change({target: field});
+      const negativeIgnored = field.value === "1235" && usageThreshold() === 1235;
+      find("button", n => n.attrs["data-usage-preset"] === "0").events.click();
+      const offFilled = field.value === "0" && usageThreshold() === 0;
+      console.log(JSON.stringify({showsPersisted, presetFilled, rounded,
+        negativeIgnored, offFilled}));
+    """.replace("__CLIENT__", json.dumps(client))
+        .replace("__MODEL__", json.dumps(model))
+        .replace("__USAGE__", json.dumps(usage))
+    )
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "showsPersisted": True,
+        "presetFilled": True,
+        "rounded": True,
+        "negativeIgnored": True,
+        "offFilled": True,
+    }

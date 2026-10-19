@@ -9,20 +9,33 @@ const POLL_MS = 30000;
 const REQUEST_TIMEOUT_MS = 5000;
 let fallback = DEFAULT;
 
+// Quick values that fill the free-form threshold field. 0 disables the warning.
 export const WARNING_LEVELS = [
   { tokens: 0, label: "Off" },
-  { tokens: 10000, label: "10,000 tokens" },
-  { tokens: 20000, label: "20,000 tokens" },
-  { tokens: 50000, label: "50,000 tokens" },
-  { tokens: 100000, label: "100,000 tokens" },
+  { tokens: 10000, label: "10k" },
+  { tokens: 20000, label: "20k" },
+  { tokens: 50000, label: "50k" },
+  { tokens: 100000, label: "100k" },
 ];
+
+// Any non-negative integer is a valid threshold; floats round to the nearest whole number.
+// Empty, negative, non-finite and non-numeric input is rejected (null), so a mistyped field
+// keeps the value that was already saved.
+export function normalizeThreshold(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "string" && value.trim() === "") return null;
+  const number = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(number) || number < 0) return null;
+  const rounded = Math.round(number);
+  return Number.isSafeInteger(rounded) ? rounded : null;
+}
 
 export function usageThreshold() {
   try {
     const saved = window.localStorage?.getItem(KEY);
     if (saved !== null && saved !== undefined) {
-      const value = Number(saved);
-      if (WARNING_LEVELS.some((level) => level.tokens === value)) return value;
+      const value = normalizeThreshold(saved);
+      if (value !== null) return value;
     }
   } catch {
     // Private/incognito contexts can refuse localStorage access.
@@ -31,14 +44,16 @@ export function usageThreshold() {
 }
 
 export function setUsageThreshold(value) {
-  if (!WARNING_LEVELS.some((level) => level.tokens === value)) return;
-  fallback = value;
+  const applied = normalizeThreshold(value);
+  if (applied === null) return false;
+  fallback = applied;
   try {
-    window.localStorage?.setItem(KEY, String(value));
+    window.localStorage?.setItem(KEY, String(applied));
   } catch {
     // A writable browser store is not required to configure this session.
   }
   window.dispatchEvent?.(new Event("ppma:usage-threshold"));
+  return true;
 }
 
 export function completedLiveTokens(snapshot) {

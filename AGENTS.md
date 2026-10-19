@@ -21,6 +21,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-19 — **Configure your model reads back saved settings (#780)**: a saved slot shows a
+  read-only summary of its backend, URL, model and key state, and Save becomes Update until the
+  fields are reopened and saved again; unsaved slots stay editable. The provider selector is
+  renamed Backend with an API choice, and the usage warning threshold is a free-form number field
+  (any non-negative integer, decimals round, 0 = Off) with quick 10k/20k/50k/100k buttons that
+  fill it, persisting arbitrary values under the same browser key.
 - 2026-10-19 — **Desktop has a skippable startup screen (#680)**: an interactive launch shows a short animated PPMA intro while the backend starts; Skip opens the GUI immediately, startup errors replace the intro, and login/background launches stay hidden.
 - 2026-10-19 — **Extract answers without deliberating (#688)**: `EXTRACT_FRAMING` (and so the
   outcome, `ui.ask`-answer and batch variants) says "extract without deliberating", and both

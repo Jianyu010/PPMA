@@ -226,9 +226,11 @@ threshold during a read applies the new level without waiting for the next
 periodic poll. Use **Refresh saved settings** in the model sheet to reload
 provider configuration without discarding unsaved model edits. A model field never edited in this sheet adopts the new server value on refresh; the refresh action is disabled while a read is outstanding. Deliberately aborted polling requests are not connectivity failures.
 
-The model settings sheet offers **Off**, 10k, 20k (default), 50k and 100k
-tokens. This is a browser-local UI preference; a second browser can have
-another threshold. Missing/malformed/unreachable inference data never claims
+The model settings sheet takes any non-negative integer token count; decimals
+round to the nearest whole number, and 0 is **Off**. Quick **10k/20k/50k/100k**
+buttons fill the field rather than limiting it, so an arbitrary saved value
+(e.g. 12345) reloads under the same browser key. This is a browser-local UI
+preference; a second browser can have another threshold. Missing/malformed/unreachable inference data never claims
 usage is safe or triggers an alert. Warnings are advisory only: **no billing
 forecast, hard budget, paid health probe or automatic rate limit** is added.
 Counters reset when PPMA restarts and can omit failed/in-flight calls; they
@@ -238,6 +240,16 @@ and retry-aware accounting remain tracked under #157.
 
 The #682 follow-up also preserves an unsaved CLI/API model edit during a
 settings reload; persisted values seed only a field that has not been edited.
+
+### Saved connection summary with Update (#780)
+
+The provider selector is labelled **Backend** and its API choice is **API**. A
+slot that has a saved kind and no unsaved edits is shown read-only: its backend,
+base URL, model and key state, with **Update** (not Save) and **Test
+connection**. Pressing **Update** reopens the editable fields prefilled with the
+saved values; the next successful Save returns the slot to the read-only
+summary. An unsaved or never-saved slot stays editable, and a failed Save keeps
+the entered values and the editor open.
 
 ### Review follow-up: removing Main without a Disconnect button
 

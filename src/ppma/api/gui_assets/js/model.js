@@ -4,7 +4,7 @@
 
 import { engines, PpmaError, sources } from "./client.js";
 import { fill, h } from "./dom.js";
-import { usageThreshold, setUsageThreshold, WARNING_LEVELS } from "./usage.js";
+import { usageThreshold, setUsageThreshold, normalizeThreshold, WARNING_LEVELS } from "./usage.js";
 
 export const MAIN_KINDS = [
   {
@@ -27,7 +27,7 @@ export const MAIN_KINDS = [
   },
   {
     kind: "openai",
-    label: "API: URL + API key",
+    label: "API",
     hint: "Any OpenAI-compatible endpoint. The key goes to your system keychain, never to a file.",
     cli: null,
   },
@@ -144,6 +144,8 @@ export function renderModel(root) {
   // Form values survive redraws: we read them back from the DOM before re-rendering.
   const form = { main: {}, system1: {} };
   let kindTouched = false;
+  // A saved, untouched slot shows a read-only summary until the user presses Update.
+  const editing = { main: false, system1: false };
 
   const draw = () => {
     const main = state.main ?? { kind: null };
@@ -164,8 +166,26 @@ export function renderModel(root) {
     );
   };
 
-  const usageSettings = () =>
-    h(
+  const usageSettings = () => {
+    const input = h("input", {
+      class: "input",
+      type: "number",
+      min: "0",
+      step: "1",
+      inputmode: "numeric",
+      "data-usage-threshold": "",
+      value: String(usageThreshold()),
+      onchange: (event) => {
+        const applied = normalizeThreshold(event.target.value);
+        if (applied === null) {
+          event.target.value = String(usageThreshold());
+          return;
+        }
+        event.target.value = String(applied);
+        setUsageThreshold(applied);
+      },
+    });
+    return h(
       "section",
       { class: "slot" },
       h("h3", { class: "slot-title" }, "Usage warning"),
@@ -173,17 +193,24 @@ export function renderModel(root) {
         "Warn on the home screen after completed live model calls use this many tokens."),
       h("label", { class: "field" },
         h("span", { class: "field-label" }, "Tokens since PPMA started"),
-        h("select", {
-          class: "input",
-          "data-usage-threshold": "",
-          onchange: (event) => setUsageThreshold(Number(event.target.value)),
-        }, WARNING_LEVELS.map(({ tokens, label }) =>
-          h("option", { value: tokens, selected: tokens === usageThreshold() }, label))),
+        input,
       ),
+      h("div", { class: "usage-presets" },
+        WARNING_LEVELS.map(({ tokens, label }) =>
+          h("button", {
+            class: "btn", type: "button", "data-usage-preset": String(tokens),
+            onclick: () => {
+              setUsageThreshold(tokens);
+              input.value = String(tokens);
+            },
+          }, label))),
+      h("p", { class: "hint" },
+        "Enter any number of tokens; decimals are rounded. 0 turns the warning off."),
       h("p", { class: "hint" },
         "An advisory only: no model call limit, dollar estimate, or usage history. " +
         "Failed calls may be missing; totals reset on PPMA restart."),
     );
+  };
 
   const discoverCliModels = async (kind) => {
     if (!["claude-code", "codex", "opencode"].includes(kind) ||
@@ -249,6 +276,30 @@ export function renderModel(root) {
       { class: "hint", role: "status" },
       "PPMA is not ready to save model settings. Open or restart the PPMA desktop app, then retry Save.",
     );
+
+  // A saved slot with no unsaved edits and no open editor is shown read-only until Update.
+  const isReadOnly = (slot) =>
+    Boolean(state[slot]?.kind) && !isDirty(slot) && !editing[slot];
+
+  const summaryRow = (label, value) =>
+    h(
+      "div",
+      { class: "summary-row" },
+      h("span", { class: "summary-label" }, label),
+      h("span", { class: "summary-value" }, value),
+    );
+
+  const modelSummary = (slot, view, meta) => {
+    const rows = [summaryRow("Backend", meta?.label ?? "Not configured")];
+    if (view.kind === "openai") {
+      rows.push(summaryRow("Base URL", view.base_url ?? ""));
+      rows.push(summaryRow("Model", view.model ?? ""));
+      rows.push(summaryRow("API key", view.has_api_key ? "Saved in keychain" : "Not set"));
+    } else if (view.kind) {
+      rows.push(summaryRow("Model", String(view.model ?? "").trim() || "CLI default"));
+    }
+    return h("div", { class: "model-summary", "data-engine-summary": slot }, rows);
+  };
 
   const slotCard = (slot, title, subtitle, view) => {
     const values = form[slot];
@@ -319,11 +370,44 @@ export function renderModel(root) {
           statusPill(view, slot),
         )
       : h("div", { class: "slot-head nested-head" }, statusPill(view, slot));
+
+    // A saved slot shows what is stored, read-only, with Update to reopen the fields.
+    if (isReadOnly(slot)) {
+      return h(
+        "section",
+        { class: title ? "slot" : "slot nested" },
+        head,
+        modelSummary(slot, view, meta),
+        view.detail && h("p", { class: `detail status-${view.status}`, "data-engine-detail": slot }, view.detail),
+        messageFor(slot),
+        h(
+          "div",
+          { class: "row" },
+          h("button", {
+            class: "btn btn-primary", type: "button",
+            disabled: state.busy !== null,
+            "data-engine-update": slot,
+            onclick: () => {
+              editing[slot] = true;
+              state.message = null;
+              draw();
+            },
+          }, "Update"),
+          h("button", {
+            class: "btn", type: "button",
+            disabled: state.busy !== null || !isTestable(slot),
+            "data-engine-test": slot,
+            onclick: () => test(slot),
+          }, state.busy === `test-${slot}` ? "Testing…" : "Test connection"),
+        ),
+      );
+    }
+
     return h(
       "section",
       { class: title ? "slot" : "slot nested" },
       head,
-      select && h("label", { class: "field" }, h("span", { class: "field-label" }, "Connect"), select),
+      select && h("label", { class: "field" }, h("span", { class: "field-label" }, "Backend"), select),
       select && h("p", { class: "hint" }, meta.hint),
       ...fields,
       !isApi && meta.cli && h("p", { class: "hint mono" }, `$ ${meta.cli}  ·  login checked when you test`),
@@ -519,7 +603,10 @@ export function renderModel(root) {
       draw();
       return;
     }
-    return run(slot, "save", () => engines.update(slot, change), () => ({ slot, tone: "ok", text: "Saved. Test the connection to be sure it works." }));
+    return run(slot, "save", () => engines.update(slot, change), () => {
+      editing[slot] = false;
+      return { slot, tone: "ok", text: "Saved. Test the connection to be sure it works." };
+    });
   };
 
   const test = async (slot) => {
