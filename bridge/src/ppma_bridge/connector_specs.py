@@ -31,7 +31,7 @@ class ConnectorSpec(BaseModel):
     model_config = ConfigDict(frozen=True)
     account: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,47}$")
     # Test-only authorization is a Google policy, not a generic host requirement.
-    test_account: bool = False
+    test_account: bool = Field(default=False, strict=True)
     poll_interval: float = Field(default=30, ge=1, le=3600)
     api_url: str | None = None
     options: dict[str, Any] = Field(default_factory=dict)
