@@ -216,3 +216,60 @@ async def test_cancelling_a_sign_in_reaches_the_bridge() -> None:
     with pytest.raises(BridgeError) as refused:
         await proxy.cancel_account("gmail")
     assert str(refused.value) == "Add this connector before connecting its account."
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        (404, "No PPMA-compatible App was discovered"),
+        (422, "Invalid local App address"),
+        (401, "management credential was rejected"),
+        (403, "Bridge rejected this management request"),
+        (502, "pairing handshake failed"),
+    ],
+)
+async def test_link_refusals_explain_safe_next_steps_without_leaking_bridge_body(
+    status: int, expected: str
+) -> None:
+    """The address field is not a generic URL connect; missing discovery is actionable."""
+
+    async def endpoint() -> tuple[str, str]:
+        return "http://127.0.0.1:8787", "bridge-key"
+
+    secret = "bridge-private-key-should-not-be-shown"
+    seen: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(status, json={"detail": secret})
+
+    proxy = BridgeProxy(endpoint, transport=httpx.MockTransport(respond))
+    with pytest.raises(BridgeError) as caught:
+        await proxy.link(LinkRequest(address="http://127.0.0.1:8801"), "http://localhost:8765", "owner")
+    assert caught.value.status == status
+    assert expected in str(caught.value)
+    assert secret not in str(caught.value)
+    assert seen[0].url.path == "/apps"
+    assert seen[0].headers["X-PPMA-URL"] == "http://127.0.0.1:8765"
+    assert seen[0].headers["X-PPMA-Owner-Token"] == "owner"
+    assert json.loads(seen[0].content) == {"candidate_id": None, "address": "http://127.0.0.1:8801"}
+
+
+@pytest.mark.anyio
+async def test_link_unknown_bridge_failure_is_still_credential_free() -> None:
+    """Unknown daemon statuses retain the generic error rather than echoing its text."""
+
+    async def endpoint() -> tuple[str, str]:
+        return "http://127.0.0.1:8787", "bridge-key"
+
+    proxy = BridgeProxy(
+        endpoint,
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(418, json={"detail": "do not expose this token"})
+        ),
+    )
+    with pytest.raises(BridgeError) as caught:
+        await proxy.link(LinkRequest(address="http://127.0.0.1:8801"), "http://localhost:8765", "owner")
+    assert caught.value.status == 418
+    assert str(caught.value) == "Bridge refused the management operation."
