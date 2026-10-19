@@ -3,15 +3,17 @@
 ``play`` runs one night against an app built by ``ppma.bootstrap.build("default", ...)`` on a
 fresh data directory, through the routes users run (no demo routes, no clock moves):
 
-1. start the stand-in apps (one ``/stream`` reader each) and register their manifests;
+1. start the stand-in apps (one ``/stream`` reader each) and the stand-in user at the PPMA
+   app's feed (``apps.InboxUser``), and register the apps' manifests;
 2. import the prepared history as files through ``POST /_local/imports``, and settle;
 3. post the three operations **in parallel**, and settle (skipped, with a ``problems`` line, when
    the history already hit the night's call cap, ``--max-calls``);
 4. read ``/_local/ledger`` and ``/_local/status``.
 
 The driver never branches on what PPMA answers (the call cap is the harness's own limit). *Settling*
-is the settle barrier (``POST /_local/settle``) after every stand-in has delivered its outcomes,
-repeated until PPMA is idle and the ledger stops growing. While it waits, the driver watches for a
+is the settle barrier (``POST /_local/settle``) after every stand-in has delivered its outcomes and
+the stand-in user has answered every open inbox question, repeated until PPMA is idle and the
+ledger stops growing. While it waits, the driver watches for a
 **stall**: the take not idle and neither the status nor the ledger moving for ``stall_seconds``; a
 phase whose stall lasts twice that is given up. Any failure of the driver itself (a stream that
 never opens, a diagnostic route that errors) becomes a ``problems`` line and the night is still
@@ -32,7 +34,7 @@ from typing import Any, cast
 
 from tests.api import helpers
 from tests.soak import scenario
-from tests.soak.apps import HEADERS, StandInApp, post
+from tests.soak.apps import HEADERS, InboxUser, StandInApp, post
 
 logger = logging.getLogger(__name__)
 
@@ -139,11 +141,13 @@ class Night:
         self._phase_timeout = phase_timeout
         self._drain_timeout = drain_timeout
         self.apps = {name: StandInApp(name) for name in scenario.APPS}
+        self.user = InboxUser()
         self.seen = Observation()
 
     async def _deliver(self) -> None:
-        """Wait until no stand-in has an outcome on the wire."""
-        while any(stand_in.in_flight for stand_in in self.apps.values()):
+        """Answer the inbox's open questions; wait until no stand-in has an outcome on the wire."""
+        await self.user.sweep(self._app)
+        while self.user.in_flight or any(s.in_flight for s in self.apps.values()):
             await asyncio.sleep(0.02)
 
     async def settle(self, phase: str) -> None:
@@ -254,6 +258,7 @@ class Night:
     async def run(self) -> Observation:
         """Play the scenario; see the module docstring. A driver failure is a ``problems`` line."""
         readers = [asyncio.create_task(stand_in.run(self._app)) for stand_in in self.apps.values()]
+        readers.append(asyncio.create_task(self.user.run(self._app)))
         try:
             await self._play()
         except Exception as exc:  # the night is still reported, with the failure in it
@@ -263,11 +268,12 @@ class Night:
             for reader in readers:
                 reader.cancel()
             ended = await asyncio.gather(*readers, return_exceptions=True)
-            for name, result in zip(self.apps, ended, strict=True):
+            for name, result in zip([*self.apps, self.user.name], ended, strict=True):
                 if isinstance(result, Exception):  # a stand-in that died, not one we cancelled
                     self.seen.problems.append(f"{name}: stream reader failed: {result!r}")
         for stand_in in self.apps.values():
             self.seen.problems.extend(stand_in.problems)
+        self.seen.problems.extend(self.user.problems)
         for name, read in (("ledger", ledger), ("status", status)):
             try:
                 setattr(self.seen, name, await read(self._app))
