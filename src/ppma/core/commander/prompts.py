@@ -91,7 +91,7 @@ def decide_framing(level_line: str, *, dispatch_capabilities: str = "") -> str:
     Without a roster the original framing is unchanged (fake, record and replay).
     """
     level = f"- {level_line}\n" if level_line else ""
-    capabilities = f"- Mission capabilities: {dispatch_capabilities}\n" if dispatch_capabilities else ""
+    capabilities = (\n        f"- Mission capabilities: {dispatch_capabilities}\n" if dispatch_capabilities else ""\n    )
     return f"{DECIDE_FRAMING}{level}{capabilities}"
 
 
