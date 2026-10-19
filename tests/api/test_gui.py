@@ -713,11 +713,12 @@ def test_usage_session_total_and_retrigger_multiple_are_pure() -> None:
     usage = (ASSETS / "js" / "usage.js").as_uri()
     client = (ASSETS / "js" / "client.js").as_uri()
     script = """
+      const stored = new Map();
       globalThis.window = { location: { search: "" },
-        localStorage: { getItem: () => null, setItem: () => {} },
+        localStorage: { getItem: (k) => stored.get(k) ?? null, setItem: (k, v) => stored.set(k, v) },
         dispatchEvent: () => {} };
       const {usageCounters, shouldWarn, acknowledgedMultipleFor, formatTokenCount,
-        backendSettingsChanged} = await import(__USAGE__);
+        backendSettingsChanged, beginUsageSession} = await import(__USAGE__);
       const observed = {};
       const counters = usageCounters({tokens: 30000, calls: 12}, {tokens: 25000, calls: 10});
       observed.sessionTokens = counters.session.tokens;
@@ -728,6 +729,9 @@ def test_usage_session_total_and_retrigger_multiple_are_pure() -> None:
       observed.restartSessionTokens = restart.session.tokens;
       observed.restartTotalTokens = restart.total.tokens;
       observed.unknown = usageCounters({tokens: null}, null);
+      // A save before the first poll never takes zero as the baseline: it waits for the counts.
+      beginUsageSession(null, null);
+      observed.pendingBaseline = stored.get("ppma:usage-session:v1");
       observed.warnAt = shouldWarn(10000, 10000, 0);
       observed.silentAfterDismiss = shouldWarn(10000, 10000, 1);
       observed.warnAt2x = shouldWarn(10000, 20000, 1);
@@ -764,9 +768,10 @@ def test_usage_session_total_and_retrigger_multiple_are_pure() -> None:
         "sessionCalls": 2,
         "totalTokens": 30000,
         "totalCalls": 12,
-        "restartSessionTokens": 0,
+        "restartSessionTokens": 5,
         "restartTotalTokens": 5,
         "unknown": None,
+        "pendingBaseline": '{"pending":true}',
         "warnAt": True,
         "silentAfterDismiss": False,
         "warnAt2x": True,
@@ -1565,7 +1570,8 @@ def test_only_a_saved_backend_change_starts_a_new_usage_session() -> None:
       find("button", n => n.textContent === "Save").events.click();
       await settle();
       const reset = JSON.parse(session());
-      const afterChange = reset.tokens === 0 && reset.calls === 0 && ack() === "0";
+      // No counts read yet in this page: the next poll's counts become the baseline.
+      const afterChange = reset.pending === true && ack() === "0";
       console.log(JSON.stringify({afterEdit, afterIdentical, afterChange, writes}));
     """.replace("__CLIENT__", json.dumps(client))
         .replace("__MODEL__", json.dumps(model))

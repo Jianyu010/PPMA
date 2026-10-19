@@ -98,8 +98,14 @@ export function usageCounters(current, baseline) {
   if (totalTokens === null) return null;
   const totalCalls = Number.isSafeInteger(now.calls) && now.calls >= 0 ? now.calls : null;
   const base = baseline ?? {};
-  const baseTokens = Number.isSafeInteger(base.tokens) && base.tokens >= 0 ? base.tokens : 0;
-  const baseCalls = Number.isSafeInteger(base.calls) && base.calls >= 0 ? base.calls : 0;
+  let baseTokens = Number.isSafeInteger(base.tokens) && base.tokens >= 0 ? base.tokens : 0;
+  let baseCalls = Number.isSafeInteger(base.calls) && base.calls >= 0 ? base.calls : 0;
+  // PPMA's counters restart at zero with PPMA: a baseline above the count is from before that
+  // restart, so the session counts from the restart (#779 review).
+  if (baseTokens > totalTokens || (totalCalls !== null && baseCalls > totalCalls)) {
+    baseTokens = 0;
+    baseCalls = 0;
+  }
   return {
     session: {
       tokens: Math.max(0, totalTokens - baseTokens),
@@ -165,6 +171,7 @@ function readSession() {
   try {
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === "object") {
+      if (parsed.pending === true) return { pending: true };
       return {
         tokens: Number.isSafeInteger(parsed.tokens) && parsed.tokens >= 0 ? parsed.tokens : 0,
         calls: Number.isSafeInteger(parsed.calls) && parsed.calls >= 0 ? parsed.calls : 0,
@@ -191,10 +198,12 @@ function writeAcknowledged(multiple) {
  * warning can fire again from the new session's first threshold.
  */
 export function beginUsageSession(cumulative = lastKnownTokens, calls = lastKnownCalls) {
-  writeRaw(SESSION_KEY, JSON.stringify({
-    tokens: Number.isSafeInteger(cumulative) && cumulative >= 0 ? cumulative : 0,
-    calls: Number.isSafeInteger(calls) && calls >= 0 ? calls : 0,
-  }));
+  // Counts not read yet: the next poll's counts become the baseline, never zero.
+  writeRaw(SESSION_KEY, JSON.stringify(
+    Number.isSafeInteger(cumulative) && cumulative >= 0
+      ? { tokens: cumulative, calls: Number.isSafeInteger(calls) && calls >= 0 ? calls : 0 }
+      : { pending: true },
+  ));
   writeAcknowledged(0);
   window.dispatchEvent?.(new Event("ppma:usage-session"));
 }
@@ -228,9 +237,19 @@ export function renderUsage({ display = null, warning = null } = {}) {
   const paint = () => {
     if (stopped) return;
     const limit = usageThreshold();
+    let baseline = readSession();
+    if (baseline?.pending && lastKnownTokens !== null) {
+      baseline = { tokens: lastKnownTokens, calls: lastKnownCalls ?? 0 };
+      writeRaw(SESSION_KEY, JSON.stringify(baseline));
+    } else if (baseline !== null && lastKnownTokens !== null && (baseline.tokens > lastKnownTokens
+        || (lastKnownCalls !== null && baseline.calls > lastKnownCalls))) {
+      // PPMA restarted and its counters with it: keep the session from the restart.
+      baseline = { tokens: 0, calls: 0 };
+      writeRaw(SESSION_KEY, JSON.stringify(baseline));
+    }
     const counters = usageCounters(
       { tokens: lastKnownTokens, calls: lastKnownCalls },
-      readSession(),
+      baseline?.pending ? null : baseline,
     );
     session = counters?.session ?? null;
     if (display) {
