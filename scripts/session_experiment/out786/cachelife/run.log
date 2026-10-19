@@ -1,0 +1,82 @@
+{"event": "start", "t": "2026-10-19T16:22:31+00:00", "run_nonce": "294035673", "gaps": [15.0, 20.0, 30.0, 45.0, 60.0, 90.0, 120.0, 180.0], "per_gap": 2, "filler_tokens": 8000, "chain_every": 9.0, "chain_calls": 20, "cap": 600000, "estimate": 447616}
+{"event": "usage_probe", "t": "2026-10-19T16:22:32+00:00", "call_no": 1, "used": 33, "usage": {"completion_tokens": 8, "prompt_tokens": 25, "total_tokens": 33, "completion_tokens_details": {"reasoning_tokens": 6}, "prompt_tokens_details": {"cached_tokens": 0}}}
+{"event": "calibration", "t": "2026-10-19T16:22:34+00:00", "call_no": 2, "used": 3537, "prefix": "cal", "cal_lines": 120, "prompt": 3488, "cached": 0, "completion": 16, "wall_s": 1.7, "answer": ""}
+{"event": "sized", "t": "2026-10-19T16:22:34+00:00", "cal_prompt": 3488, "tokens_per_line": 28.57, "n_lines": 278}
+{"event": "warmup", "t": "2026-10-19T16:22:35+00:00", "call_no": 3, "used": 11604, "prefix": "control", "kind": "control", "gap_min": 0.0, "prompt": 8051, "cached": 0, "completion": 16, "wall_s": 1.3, "answer": ""}
+{"event": "control_recheck", "t": "2026-10-19T16:22:37+00:00", "call_no": 4, "used": 19719, "prefix": "control", "kind": "control", "idle_s": 0.0, "base_tokens": 8051, "load_calls": 0, "prompt": 8083, "cached": 8000, "completion": 32, "wall_s": 2.0, "answer": ""}
+{"event": "warmup", "t": "2026-10-19T16:22:38+00:00", "call_no": 5, "used": 27804, "prefix": "g120m-b", "kind": "gap", "gap_min": 120.0, "prompt": 8069, "cached": 0, "completion": 16, "wall_s": 1.3, "answer": ""}
+{"event": "warmup", "t": "2026-10-19T16:22:40+00:00", "call_no": 6, "used": 35869, "prefix": "g20m-b", "kind": "gap", "gap_min": 20.0, "prompt": 8049, "cached": 0, "completion": 16, "wall_s": 1.7, "answer": ""}
+{"event": "warmup", "t": "2026-10-19T16:22:41+00:00", "call_no": 7, "used": 43934, "prefix": "chain", "kind": "chain", "gap_min": 0.0, "prompt": 8049, "cached": 0, "completion": 16, "wall_s": 1.5, "answer": ""}
+{"event": "warmup", "t": "2026-10-19T16:22:44+00:00", "call_no": 8, "used": 52012, "prefix": "g180m-b", "kind": "gap", "gap_min": 180.0, "prompt": 8062, "cached": 0, "completion": 16, "wall_s": 2.5, "answer": ""}
+{"event": "warmup", "t": "2026-10-19T16:22:46+00:00", "call_no": 9, "used": 60070, "prefix": "g30m-b", "kind": "gap", "gap_min": 30.0, "prompt": 8042, "cached": 0, "completion": 16, "wall_s": 1.7, "answer": ""}
+{"event": "warmup", "t": "2026-10-19T16:22:57+00:00", "call_no": 10, "used": 68159, "prefix": "g15m-b", "kind": "gap", "gap_min": 15.0, "prompt": 8073, "cached": 0, "completion": 16, "wall_s": 1.3, "answer": ""}
+{"event": "warmup", "t": "2026-10-19T16:23:08+00:00", "call_no": 11, "used": 76236, "prefix": "g20m-a", "kind": "gap", "gap_min": 20.0, "prompt": 8061, "cached": 0, "completion": 16, "wall_s": 10.3, "answer": ""}
+{"event": "warmup", "t": "2026-10-19T16:23:09+00:00", "call_no": 12, "used": 84310, "prefix": "g180m-a", "kind": "gap", "gap_min": 180.0, "prompt": 8058, "cached": 0, "completion": 16, "wall_s": 1.4, "answer": ""}
+{"event": "warmup", "t": "2026-10-19T16:23:10+00:00", "call_no": 13, "used": 92383, "prefix": "g45m-a", "kind": "gap", "gap_min": 45.0, "prompt": 8057, "cached": 0, "completion": 16, "wall_s": 1.4, "answer": ""}
+{"event": "warmup", "t": "2026-10-19T16:23:12+00:00", "call_no": 14, "used": 100462, "prefix": "g90m-a", "kind": "gap", "gap_min": 90.0, "prompt": 8063, "cached": 0, "completion": 16, "wall_s": 1.5, "answer": ""}
+{"event": "warmup", "t": "2026-10-19T16:23:22+00:00", "call_no": 15, "used": 108543, "prefix": "g60m-a", "kind": "gap", "gap_min": 60.0, "prompt": 8065, "cached": 0, "completion": 16, "wall_s": 9.7, "answer": ""}
+{"event": "warmup", "t": "2026-10-19T16:23:24+00:00", "call_no": 16, "used": 116628, "prefix": "g120m-a", "kind": "gap", "gap_min": 120.0, "prompt": 8069, "cached": 0, "completion": 16, "wall_s": 2.3, "answer": ""}
+{"event": "warmup", "t": "2026-10-19T16:23:25+00:00", "call_no": 17, "used": 124699, "prefix": "g30m-a", "kind": "gap", "gap_min": 30.0, "prompt": 8055, "cached": 0, "completion": 16, "wall_s": 1.6, "answer": ""}
+{"event": "warmup", "t": "2026-10-19T16:23:28+00:00", "call_no": 18, "used": 132770, "prefix": "g60m-b", "kind": "gap", "gap_min": 60.0, "prompt": 8055, "cached": 0, "completion": 16, "wall_s": 2.1, "answer": ""}
+{"event": "warmup", "t": "2026-10-19T16:23:29+00:00", "call_no": 19, "used": 140829, "prefix": "g45m-b", "kind": "gap", "gap_min": 45.0, "prompt": 8043, "cached": 0, "completion": 16, "wall_s": 1.4, "answer": ""}
+{"event": "warmup", "t": "2026-10-19T16:23:30+00:00", "call_no": 20, "used": 148895, "prefix": "g90m-b", "kind": "gap", "gap_min": 90.0, "prompt": 8050, "cached": 0, "completion": 16, "wall_s": 1.3, "answer": ""}
+{"event": "warmup", "t": "2026-10-19T16:23:33+00:00", "call_no": 21, "used": 156968, "prefix": "g15m-a", "kind": "gap", "gap_min": 15.0, "prompt": 8057, "cached": 0, "completion": 16, "wall_s": 2.4, "answer": ""}
+{"event": "adopted", "t": "2026-10-19T16:26:45+00:00", "rows_before": 23, "used": 156968, "call_no": 21}
+{"event": "chain", "t": "2026-10-19T16:31:42+00:00", "call_no": 22, "used": 165080, "prefix": "chain", "kind": "chain", "k": 1, "since_prev_s": 540.0, "base_tokens": 8049, "prompt": 8080, "cached": 8000, "completion": 32, "wall_s": 2.0, "answer": ""}
+{"event": "probe", "t": "2026-10-19T16:37:58+00:00", "call_no": 23, "used": 173217, "prefix": "g15m-b", "kind": "gap", "gap_min": 15.0, "idle_s": 900.0, "base_tokens": 8073, "load_calls": 12, "prompt": 8105, "cached": 0, "completion": 32, "wall_s": 2.0, "answer": ""}
+{"event": "probe", "t": "2026-10-19T16:38:34+00:00", "call_no": 24, "used": 181337, "prefix": "g15m-a", "kind": "gap", "gap_min": 15.0, "idle_s": 900.0, "base_tokens": 8057, "load_calls": 2, "prompt": 8088, "cached": 0, "completion": 32, "wall_s": 1.7, "answer": ""}
+{"event": "chain", "t": "2026-10-19T16:40:42+00:00", "call_no": 25, "used": 189449, "prefix": "chain", "kind": "chain", "k": 2, "since_prev_s": 538.0, "base_tokens": 8049, "prompt": 8080, "cached": 8000, "completion": 32, "wall_s": 1.8, "answer": ""}
+{"event": "probe", "t": "2026-10-19T16:42:41+00:00", "call_no": 26, "used": 197562, "prefix": "g20m-b", "kind": "gap", "gap_min": 20.0, "idle_s": 1200.0, "base_tokens": 8049, "load_calls": 19, "prompt": 8081, "cached": 0, "completion": 32, "wall_s": 1.8, "answer": ""}
+{"event": "probe", "t": "2026-10-19T16:43:09+00:00", "call_no": 27, "used": 205687, "prefix": "g20m-a", "kind": "gap", "gap_min": 20.0, "idle_s": 1200.0, "base_tokens": 8061, "load_calls": 15, "prompt": 8093, "cached": 0, "completion": 32, "wall_s": 1.5, "answer": ""}
+{"event": "chain", "t": "2026-10-19T16:49:42+00:00", "call_no": 28, "used": 213799, "prefix": "chain", "kind": "chain", "k": 3, "since_prev_s": 538.2, "base_tokens": 8049, "prompt": 8080, "cached": 8000, "completion": 32, "wall_s": 1.5, "answer": ""}
+{"event": "probe", "t": "2026-10-19T16:52:48+00:00", "call_no": 29, "used": 221903, "prefix": "g30m-b", "kind": "gap", "gap_min": 30.0, "idle_s": 1800.0, "base_tokens": 8042, "load_calls": 19, "prompt": 8072, "cached": 0, "completion": 32, "wall_s": 2.2, "answer": ""}
+{"event": "probe", "t": "2026-10-19T16:53:26+00:00", "call_no": 30, "used": 230020, "prefix": "g30m-a", "kind": "gap", "gap_min": 30.0, "idle_s": 1800.0, "base_tokens": 8055, "load_calls": 12, "prompt": 8085, "cached": 0, "completion": 32, "wall_s": 1.4, "answer": ""}
+{"event": "chain", "t": "2026-10-19T16:58:42+00:00", "call_no": 31, "used": 238133, "prefix": "chain", "kind": "chain", "k": 4, "since_prev_s": 538.5, "base_tokens": 8049, "prompt": 8081, "cached": 8000, "completion": 32, "wall_s": 1.4, "answer": ""}
+{"event": "chain", "t": "2026-10-19T17:07:42+00:00", "call_no": 32, "used": 246245, "prefix": "chain", "kind": "chain", "k": 5, "since_prev_s": 538.6, "base_tokens": 8049, "prompt": 8080, "cached": 8000, "completion": 32, "wall_s": 1.7, "answer": ""}
+{"event": "probe", "t": "2026-10-19T17:08:11+00:00", "call_no": 33, "used": 254366, "prefix": "g45m-a", "kind": "gap", "gap_min": 45.0, "idle_s": 2700.0, "base_tokens": 8057, "load_calls": 19, "prompt": 8089, "cached": 0, "completion": 32, "wall_s": 1.7, "answer": ""}
+{"event": "probe", "t": "2026-10-19T17:08:30+00:00", "call_no": 34, "used": 262472, "prefix": "g45m-b", "kind": "gap", "gap_min": 45.0, "idle_s": 2700.0, "base_tokens": 8043, "load_calls": 14, "prompt": 8074, "cached": 0, "completion": 32, "wall_s": 1.4, "answer": ""}
+{"event": "chain", "t": "2026-10-19T17:16:42+00:00", "call_no": 35, "used": 270584, "prefix": "chain", "kind": "chain", "k": 6, "since_prev_s": 538.3, "base_tokens": 8049, "prompt": 8080, "cached": 8000, "completion": 32, "wall_s": 1.9, "answer": ""}
+{"event": "probe", "t": "2026-10-19T17:23:24+00:00", "call_no": 36, "used": 278712, "prefix": "g60m-a", "kind": "gap", "gap_min": 60.0, "idle_s": 3600.0, "base_tokens": 8065, "load_calls": 20, "prompt": 8096, "cached": 0, "completion": 32, "wall_s": 2.5, "answer": ""}
+{"event": "probe", "t": "2026-10-19T17:23:29+00:00", "call_no": 37, "used": 286830, "prefix": "g60m-b", "kind": "gap", "gap_min": 60.0, "idle_s": 3600.0, "base_tokens": 8055, "load_calls": 18, "prompt": 8086, "cached": 0, "completion": 32, "wall_s": 1.4, "answer": ""}
+{"event": "chain", "t": "2026-10-19T17:25:42+00:00", "call_no": 38, "used": 294943, "prefix": "chain", "kind": "chain", "k": 7, "since_prev_s": 538.1, "base_tokens": 8049, "prompt": 8081, "cached": 8000, "completion": 32, "wall_s": 1.6, "answer": ""}
+{"event": "chain", "t": "2026-10-19T17:34:43+00:00", "call_no": 39, "used": 303055, "prefix": "chain", "kind": "chain", "k": 8, "since_prev_s": 538.4, "base_tokens": 8049, "prompt": 8080, "cached": 8000, "completion": 32, "wall_s": 2.9, "answer": ""}
+{"event": "chain", "t": "2026-10-19T17:43:42+00:00", "call_no": 40, "used": 311168, "prefix": "chain", "kind": "chain", "k": 9, "since_prev_s": 537.1, "base_tokens": 8049, "prompt": 8081, "cached": 8000, "completion": 32, "wall_s": 1.5, "answer": ""}
+{"event": "chain", "t": "2026-10-19T17:52:42+00:00", "call_no": 41, "used": 319280, "prefix": "chain", "kind": "chain", "k": 10, "since_prev_s": 538.5, "base_tokens": 8049, "prompt": 8080, "cached": 8000, "completion": 32, "wall_s": 1.6, "answer": ""}
+{"event": "probe", "t": "2026-10-19T17:53:13+00:00", "call_no": 42, "used": 327406, "prefix": "g90m-a", "kind": "gap", "gap_min": 90.0, "idle_s": 5400.0, "base_tokens": 8063, "load_calls": 27, "prompt": 8094, "cached": 0, "completion": 32, "wall_s": 1.3, "answer": ""}
+{"event": "probe", "t": "2026-10-19T17:53:31+00:00", "call_no": 43, "used": 335520, "prefix": "g90m-b", "kind": "gap", "gap_min": 90.0, "idle_s": 5400.0, "base_tokens": 8050, "load_calls": 22, "prompt": 8082, "cached": 0, "completion": 32, "wall_s": 1.6, "answer": ""}
+{"event": "chain", "t": "2026-10-19T18:01:43+00:00", "call_no": 44, "used": 343632, "prefix": "chain", "kind": "chain", "k": 11, "since_prev_s": 538.4, "base_tokens": 8049, "prompt": 8080, "cached": 8000, "completion": 32, "wall_s": 2.1, "answer": ""}
+{"event": "chain", "t": "2026-10-19T18:10:42+00:00", "call_no": 45, "used": 351745, "prefix": "chain", "kind": "chain", "k": 12, "since_prev_s": 537.9, "base_tokens": 8049, "prompt": 8081, "cached": 8000, "completion": 32, "wall_s": 1.7, "answer": ""}
+{"event": "chain", "t": "2026-10-19T18:19:42+00:00", "call_no": 46, "used": 359857, "prefix": "chain", "kind": "chain", "k": 13, "since_prev_s": 538.3, "base_tokens": 8049, "prompt": 8080, "cached": 8000, "completion": 32, "wall_s": 1.8, "answer": ""}
+{"event": "probe", "t": "2026-10-19T18:22:40+00:00", "call_no": 47, "used": 367989, "prefix": "g120m-b", "kind": "gap", "gap_min": 120.0, "idle_s": 7200.0, "base_tokens": 8069, "load_calls": 41, "prompt": 8100, "cached": 0, "completion": 32, "wall_s": 2.3, "answer": ""}
+{"event": "probe", "t": "2026-10-19T18:23:25+00:00", "call_no": 48, "used": 376120, "prefix": "g120m-a", "kind": "gap", "gap_min": 120.0, "idle_s": 7200.0, "base_tokens": 8069, "load_calls": 31, "prompt": 8099, "cached": 0, "completion": 32, "wall_s": 1.5, "answer": ""}
+{"event": "chain", "t": "2026-10-19T18:28:42+00:00", "call_no": 49, "used": 384232, "prefix": "chain", "kind": "chain", "k": 14, "since_prev_s": 538.2, "base_tokens": 8049, "prompt": 8080, "cached": 8000, "completion": 32, "wall_s": 1.5, "answer": ""}
+{"event": "chain", "t": "2026-10-19T18:37:42+00:00", "call_no": 50, "used": 392344, "prefix": "chain", "kind": "chain", "k": 15, "since_prev_s": 538.5, "base_tokens": 8049, "prompt": 8080, "cached": 8000, "completion": 32, "wall_s": 1.9, "answer": ""}
+{"event": "chain", "t": "2026-10-19T18:46:42+00:00", "call_no": 51, "used": 400456, "prefix": "chain", "kind": "chain", "k": 16, "since_prev_s": 538.1, "base_tokens": 8049, "prompt": 8080, "cached": 8000, "completion": 32, "wall_s": 1.6, "answer": ""}
+{"event": "chain", "t": "2026-10-19T18:55:42+00:00", "call_no": 52, "used": 408567, "prefix": "chain", "kind": "chain", "k": 17, "since_prev_s": 538.4, "base_tokens": 8049, "prompt": 8079, "cached": 8000, "completion": 32, "wall_s": 1.6, "answer": ""}
+{"event": "chain", "t": "2026-10-19T19:04:42+00:00", "call_no": 53, "used": 416679, "prefix": "chain", "kind": "chain", "k": 18, "since_prev_s": 538.4, "base_tokens": 8049, "prompt": 8080, "cached": 8000, "completion": 32, "wall_s": 1.7, "answer": ""}
+{"event": "chain", "t": "2026-10-19T19:13:43+00:00", "call_no": 54, "used": 424790, "prefix": "chain", "kind": "chain", "k": 19, "since_prev_s": 538.3, "base_tokens": 8049, "prompt": 8079, "cached": 8000, "completion": 32, "wall_s": 2.4, "answer": ""}
+{"event": "chain", "t": "2026-10-19T19:22:42+00:00", "call_no": 55, "used": 432902, "prefix": "chain", "kind": "chain", "k": 20, "since_prev_s": 537.6, "base_tokens": 8049, "prompt": 8080, "cached": 8000, "completion": 32, "wall_s": 1.4, "answer": ""}
+{"event": "probe", "t": "2026-10-19T19:22:45+00:00", "call_no": 56, "used": 441028, "prefix": "g180m-b", "kind": "gap", "gap_min": 180.0, "idle_s": 10800.0, "base_tokens": 8062, "load_calls": 47, "prompt": 8094, "cached": 0, "completion": 32, "wall_s": 1.4, "answer": ""}
+{"event": "probe", "t": "2026-10-19T19:23:10+00:00", "call_no": 57, "used": 449149, "prefix": "g180m-a", "kind": "gap", "gap_min": 180.0, "idle_s": 10800.0, "base_tokens": 8058, "load_calls": 44, "prompt": 8089, "cached": 0, "completion": 32, "wall_s": 1.7, "answer": ""}
+{"event": "run_done", "t": "2026-10-19T19:23:10+00:00", "used": 449149, "calls": 57, "duration_s": 10585.5}
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "/home/jump/software/ppma-wt/786-cachelife/scripts/session_experiment/cache_lifetime.py", line 540, in <module>
+    "--cap",
+    ^^
+  File "/home/jump/software/ppma-wt/786-cachelife/scripts/session_experiment/cache_lifetime.py", line 536, in main
+    parser.add_argument("--url", default="http://127.0.0.1:18081/v1")
+             ^^^^^^^^^^^^^^^
+  File "/home/jump/software/ppma-wt/786-cachelife/scripts/session_experiment/cache_lifetime.py", line 506, in adopt_run
+    args.model,
+       ^^^^^^^^
+    out,
+    ^^^^
+  File "/home/jump/software/ppma-wt/786-cachelife/scripts/session_experiment/cache_lifetime.py", line 458, in schedule_and_run
+    summarize(r.out)
+    ~~~~~~~~~^^^^^^^
+  File "/home/jump/software/ppma-wt/786-cachelife/scripts/session_experiment/cache_lifetime.py", line 249, in summarize
+    base = warm[r["prefix"]]["prompt"]
+                ~^^^^^^^^^^
+KeyError: 'prefix'

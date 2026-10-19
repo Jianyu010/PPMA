@@ -1,0 +1,23 @@
+Short-interval stability check (2026-10-19 16:2x UTC, gateway http://127.0.0.1:18081/v1,
+model GLM-5.3, run inline before the main run; not part of results.jsonl).
+
+Method: two prefixes ("stabA", "stabB", ~900 tokens each, unique nonce first message),
+warmed once, then 12 calls alternating A,B with a *different* short question each time,
+~2 s apart, then the same full prompt sent twice ("same1", "same2"). max_tokens 32.
+
+Raw result (prompt / cached tokens per call):
+
+    warmA  906/0    warmB  919/0
+    A0 936/896  B0 949/896
+    A1 936/896  B1 950/896
+    A2 937/896  B2 949/896
+    A3 937/896  B3 950/896
+    A4 936/896  B4 950/896
+    A5 937/896  B5 949/896
+    same1 936/896  same2 936/896
+    spend: 15,525 prompt+completion tokens
+
+14/14 reuse calls full hits (896 of ~905-token base). Short-interval reuse is reliably a
+full hit; interleaving two prefixes and changing the final question each time does not break
+the hit. See smoke_results.jsonl for the one anomalous miss (chain k=3, 27 s idle) observed
+in the mechanics smoke run.
