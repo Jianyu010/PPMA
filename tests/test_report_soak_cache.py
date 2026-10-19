@@ -80,6 +80,38 @@ def test_inconsistent_cache_read_exceeding_total_input_is_not_reported_as_valid_
     assert row["cache_miss_tokens"] is None
 
 
+def test_order_independent_cache_fields_with_extra_metadata_and_whitespace() -> None:
+    log = (
+        "core ask completed task=ingest.gate wall_s=1 calls=1 "
+        "input_tokens=100 output_tokens=10  new_metric=ok "
+        "cache_write_tokens=5  other_field=value cache_read_tokens=75 token=none"
+    )
+    row = report(log)["tasks"]["ingest.gate"]
+    assert row["cache_hit_ratio"] == 0.75
+    assert row["cache_miss_tokens"] == 25
+    assert row["cache_read_tokens_reported"] == 75
+    assert row["cache_write_tokens_reported"] == 5
+    assert row["cache_read_unknown_asks"] == 0
+
+
+def test_invalid_read_is_detected_per_ask_not_hidden_by_healthy_asks() -> None:
+    anomalous = (
+        "core ask completed task=ingest.gate wall_s=1 calls=1 "
+        "input_tokens=10 output_tokens=1 cache_read_tokens=30 "
+        "cache_write_tokens=0 token=none\\n"
+        "core ask completed task=ingest.gate wall_s=1 calls=1 "
+        "input_tokens=100 output_tokens=1 cache_read_tokens=40 "
+        "cache_write_tokens=0 token=none"
+    )
+    row = report(anomalous)["tasks"]["ingest.gate"]
+    assert row["asks"] == 2
+    assert row["cache_read_invalid_asks"] == 1
+    assert row["cache_read_unknown_asks"] == 1
+    assert row["cache_read_tokens_reported"] == 40
+    assert row["cache_hit_ratio"] is None
+    assert row["cache_miss_tokens"] is None
+
+
 def test_compare_requires_both_nights_to_report_cache_reads() -> None:
     before = report(OLD)
     after = report(NEW)
