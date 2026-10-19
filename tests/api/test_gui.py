@@ -501,13 +501,30 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
       const pollRestoresDetail = polledDetail.hidden === false
         && polledDetail.textContent === "New health diagnostic";
       const pollClearsMessage = !windows.querySelector('[data-engine-message="main"]');
+      // F4: status can be unchanged while details change; an edit can overlap the poll.
+      initial[0] = {slot:"main",kind:"claude-code",status:"untested",
+                    detail:"Same-status updated detail"};
+      await tick();
+      const sameStatusUpdated = polledDetail.textContent === "Same-status updated detail";
+      const latestModel = windows.flatten().find(n => n.tag === "input"
+        && n.attrs.name === "model");
+      latestModel.events.input({target:{value:"unsaved-model"}});
+      initial[0] = {slot:"main",kind:"claude-code",status:"failing",
+                    detail:"Changed during edit"};
+      await tick();
+      const hiddenDuringEdit = polledDetail.hidden === true
+        && polledDetail.textContent === "Changed during edit";
+      latestModel.events.input({target:{value:""}});
+      const freshAfterRevert = polledDetail.hidden === false
+        && polledDetail.textContent === "Changed during edit";
       const testCalls = calls.filter(c => c.url === "/_local/engines/main/test").length;
       console.log(JSON.stringify({
         disabledBefore, enabledAfter, previewMessage, retainedMessage,
         keyRetained, messageAfterEdit, badgeAfterEdit, writes,
         savedBadge, editedBadge, preservedInput, hiddenOldDetail,
         beforeCount, afterCount, afterEditCount, afterRevertCount, secondTestCount,
-        pollRestoresDetail, pollClearsMessage, detailStillInDom,
+        pollRestoresDetail, pollClearsMessage, sameStatusUpdated,
+        hiddenDuringEdit, freshAfterRevert, detailStillInDom,
         windowsTestEnabled, windowsBadge, testCalls,
         probe:probe?.body, requests:calls.length,
       }));
@@ -541,6 +558,9 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
     assert found["secondTestCount"] == 1
     assert found["pollRestoresDetail"]
     assert found["pollClearsMessage"]
+    assert found["sameStatusUpdated"]
+    assert found["hiddenDuringEdit"]
+    assert found["freshAfterRevert"]
     assert found["windowsTestEnabled"]
     assert found["windowsBadge"] == "Disconnected"
     assert found["testCalls"] == 2
