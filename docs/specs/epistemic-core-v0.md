@@ -202,19 +202,23 @@ the event with each read resource re-pointed to its stored file, and deletes the
 - The model chooses confidence, tier (override), `until` and links.
 - The Core validates each verb against the primitives (§7.1) and applies the valid ones. An
   invalid verb application is dropped with its reason in the decision; the rest still apply.
-- **Same identity reinforces** (#389): before applying an `observe`, the Core compares the
-  record's identity with the entries held. A category's `identity_hint` fields, normalised
-  (`identity.identity_key`), are matched against an active entry of the same category; a match
-  turns the application into a `reinforce` of that entry instead of a new one, unless a field
-  outside the hint that both carry has another value (a moved detail is a new observation, not
-  more evidence). Only categories whose default tier is profile are matched: an `episode`'s or a
-  `commitment`'s hint names a kind of thing, so two lunches share it. A record that would make an
-  app or user entry stronger than the held one (an app's own record of what PPMA only inferred)
-  keeps its observe, so that authority is not dropped. The evidence is added whoever the held entry came from (another app's or the user's record; only adding
-  evidence is open to every actor), the observe's links are dropped, and a proposed confidence
-  above an inferred or extracted entry's is kept. The match is against the working entries, so
-  two observes of one identity in one answer make one entry. The model is told the same rule; the
-  Core applies it whatever the answer.
+- **Same identity reinforces, except an overwrite** (#389, #697): before applying an
+  `observe`, the Core compares its record's identity with active entries of the same category
+  and requested tier. Two ordinary same-identity observations reinforce, keeping evidence and
+  provenance, when overlapping nonidentity fields do not disagree. Benign links such as `about`
+  do not force a duplicate. An explicit `contradicts` link remains an `observe` so rule 14
+  may supersede an earlier user-owned claim; a user never silently retires an app-owned one.
+  Profile and situation observations are never merged across tiers, even if the other tier has
+  a stronger identity match. An existing same-tier situation may refresh its `until`.
+  A profile observation with `until` stays invalid under the primitive contract (§9); the
+  Core reports it rather than silently inferring a new scope. Categories whose default tier
+  is not profile do not take the generic identity redirect (#389).
+  **Held work wins first** (#792, ADR-0039): an observation naming the `work` of a holder-bearing
+  entry always reinforces that entry before overwrite/scope rules apply. The holder never
+  moves to another entry, and its protected claim/tier/expiry never changes through this path.
+  As before, a stronger app or user origin than the matched unheld entry keeps an `observe`,
+  so evidence folding cannot silently downgrade provenance. The matcher reads working entries
+  and the Core enforces the rule regardless of the model answer.
 - **Responses PPMA cannot place** (#262, ADR-0032): single-event jurisdiction also answers
   `unplaced`, what the event takes for granted that PPMA did (a reply to an invitation, an answer
   to a question) when neither surface nor the open work shows it. On an app event (never a
