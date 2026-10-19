@@ -241,9 +241,9 @@ a running mission may instead be sent an input directly; until then, pending inp
 **Nothing changes a running Worker's transcript under its mission.** A reset (point 7), a
 compaction (point 6) or a retirement that falls due while a mission runs is committed in the
 Worker's `owed` field and applied only after the Core has reviewed that mission's result and
-appended its report and verdict to the transcript it ran on. Then, in this order: the owed retirement
-(pending inputs go back to the Commander), else the owed reset or compaction, then the next
-mission for the pending inputs, in the new partition if the reset changed it. The in-flight
+appended its report and verdict to the transcript it ran on. Then, in this order: the owed
+retirement (pending inputs go back to the Commander), else the owed reset or compaction, then the
+next mission for the pending inputs, in the new partition if the reset changed it. The in-flight
 mission is never cancelled by any of these; stopping it stays the Core's ordinary decision.
 
 **Retirement is event-driven**, the commit of the event that closes the work: the app reports it
