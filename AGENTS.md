@@ -21,6 +21,15 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+Every change worth knowing gets a status entry: a new file `docs/status/YYYY-MM-DD-<slug>.md`
+holding one bullet, `- YYYY-MM-DD — **What is now true (#n)**: …` (how: `docs/status/README.md`).
+Never edit this list by hand: one file per entry means parallel PRs never edit the same lines
+(#809). Every night `scripts/ci_status_summary.py` (#731) folds the entry files, and any dated
+entry still in this list, into one **Since the last nightly** entry here, through a PR; it moves
+them verbatim to `docs/status-log.md` and deletes the files. The ten newest summaries stay here;
+changes since the last night are in `docs/status/`. Each entry describes what was true on its
+date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
+
 - 2026-10-19 — **Desktop has a skippable startup screen (#680)**: an interactive launch shows a short animated PPMA intro while the backend starts; Skip opens the GUI immediately, startup errors replace the intro, and login/background launches stay hidden.
 - 2026-10-19 — **Extract answers without deliberating (#688)**: `EXTRACT_FRAMING` (and so the
   outcome, `ui.ask`-answer and batch variants) says "extract without deliberating", and both
@@ -41,13 +50,6 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   of scope. The owner-inbox exception is preserved; the waking event's app exception (ADR-0033
   Amendment 1) covers the declared binding, so another app's copied facts are still held out of
   a `ui.*` to the app the event came in.
-
-Add one entry at the top of this list for every change worth knowing, dated, with the issue:
-`- YYYY-MM-DD — **What is now true (#n)**: …`. Never trim or reorder this list by hand. Every
-night `scripts/ci_status_summary.py` (#731) folds the entries added since the last summary into
-one **Since the last nightly** entry, through a PR, and moves them verbatim to
-`docs/status-log.md`; the ten newest summaries stay here. Each entry describes what was true on
-its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
 - 2026-10-19 — **Rule 13 lets PPMA give work back (#791, part of #718)**: a claim or release
   (a tool tagged `holding`) whose args are only the URI of work its target app reported is not
@@ -471,8 +473,8 @@ failure locally with the same target.
   `Part of #n`).
 - **Assign before you work** (#712): an agent assigns the issue to its developer and adds
   `status/claimed` before starting, and never starts an issue assigned to someone else (§16 rule 4).
-- Behavior change ⇒ update docs in the same PR: `docs/contract.md`, `ARCHITECTURE.md`,
-  §2 Status here.
+- Behavior change ⇒ update docs in the same PR: `docs/contract.md`, `ARCHITECTURE.md`, and a
+  status entry as a new file in `docs/status/` (§2); never edit §2's list itself.
 - **Decisions:** anything that changes an invariant, a boundary, the contract's shape, or the stack
   needs an ADR (`docs/adr/template.md`). Accepted ADRs are not relitigated in code review.
 
