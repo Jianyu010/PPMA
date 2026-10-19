@@ -159,7 +159,10 @@ class _Assembly:
             )
         )
         self.external_ids = tuple(entry.entry_id for entry in space_view.external)
-        self.answers = answer_sources(space_view.work.values())
+        self.answers = (
+            *answer_sources(space_view.work.values(), about=woke_by.plain_refs),
+            *space_view.event_sources,
+        )
         self.content = ContentIndex.build(space_view.external)
         self.content_dependencies: set[str] = set()
         self.rule15 = Rule15(

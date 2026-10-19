@@ -204,6 +204,10 @@ the event with each read resource re-pointed to its stored file, and deletes the
 
 One atomic commit per event through `core.commit`: entry changes, evidence, skeleton nodes and
 links, and the list of surface changes this commit made. Provenance is recorded (invariant 9).
+With the early wake on (`PPMA_FAST_EVENTS=on`, off by default) an event's handling is one commit
+**per trigger** — the gate commit and, later, the commit that finishes the ingestion it owed
+(`ingest/<event_id>`) — and never two commits in one call
+(docs/adr/0026-ingestor-commander-and-ask-replace-deliberation.md, Amendment 1, #405).
 
 ### 6.5 Batch intake (history import)
 
