@@ -1,6 +1,8 @@
 # ADR-0026: The Ingestor and the Commander replace Deliberation; `ask` is the one south boundary
 
 - Status: Accepted (2026-10-16, owner, #305)
+- Amended: 2026-10-18 (Amendment 1, proposed, #405: one commit *per trigger*, not per event — the
+  early wake and the durable continuation it owes)
 - Date: 2026-10-16
 - Supersedes: ADR-0017 (decomposition inside the one Deliberation), ADR-0019
   (intake and action as phases of Deliberation), ADR-0022 (the demo's temporary inference
@@ -61,3 +63,59 @@ and is the default since #307; the pipeline goes with #278.
   rewritten around the Commander (S5).
 - The demo profile keeps its runtime (clock, director, sequencer, `/_demo`) and runs the same
   Core on `--agent fake|claude-code|openai`, optionally recorded and replayed through a cassette.
+
+## Amendment 1 (Proposed 2026-10-18, #405)
+
+**Context.** Decision 1 says the Ingestor turns an event into surface changes with "one commit per
+event", and the facade "commits exactly once per call". That assumed an event's whole ingestion is
+one pass. It is three model asks, though, and the gate — the first of them — already knows whether
+the user is waiting on the event; the latency the user feels is everything after it. #405 asks the
+Commander to be woken on that verdict. Decision 1's wording cannot express the state that needs:
+the verdict and the early answer are durable, the ingestion is still owed, and a crash between
+them must lose neither — a single commit per event either re-asks the gate after a restart or drops
+the event, and the open-work record cannot carry it, because the early wake's work is settled long
+before the ingestion finishes.
+
+**Decision.** An event's handling may commit more than once, **once per trigger**: the invariant
+becomes one commit per `handle` call (unchanged) plus "a trigger never commits twice for the same
+work". With the early path on (`PPMA_FAST_EVENTS=on`; **off by default**, and with it off a gate
+verdict marked `fast` is an ordinary digest verdict and an event is one trigger and one commit):
+
+1. A gate answer with `fast: true` on a digest verdict ends the first `handle` at the gate. Its
+   commit writes the decision, the early wake record, and one durable per-event progress record
+   (`ingest/<event_id>`: the gate checkpoint, the early branch's status, the ingestion's status); a
+   plan, a dispatch, a brief or a mutation proposed there is recorded as unmet (allowlist, below).
+2. That commit returns a typed `ContinuationTrigger` owed for the same event. The Runtime queues it
+   after the surface change that runs the early wake, and re-queues it on `start` for every event
+   whose record still says ingestion is unfinished — alongside a dedicated response worker so slow extraction cannot occupy its capacity. The continuation resumes from the checkpoint:
+   extract and jurisdiction, no second gate ask, and it commits the ingestion's completion in its
+   own call.
+3. Durable event-linked receipts (`receipts/<event_id>/<digest>`, written in the same commit that
+   issues the command) withhold an effect an event already caused from every later wake about that
+   event, however settled the earlier work record is — including the wake that follows the
+   ingestion the early wake could not wait for. The read is no less safe than the write: commands
+   are issued only from `facade/wake.py`, which only `_surface_changed` reaches, under the space's
+   command lock. A receipt is committed before that lock is released, and a wake arriving meanwhile
+   joins the holder for another round instead of deciding beside it.
+4. An early wake may issue `ui.notify`, `ui.ask`, `resources.read` or a manifest tool declared
+   `effect: none` — checked against the registered manifests, never against the model's answer.
+   Never a plan, a dispatch or an effect command. Its emitted confidence comes from a separate
+   calibration prior for the `fast` phase, and the decision's basis carries `phase`.
+
+**Consequences.** Decision 1 reads "one commit per trigger": nothing else about it changes — the
+Ingestor still owns the ingestion, the Commander still decides in one `ask`, `ask` is still the one
+south boundary, and rules 1–11 hold (a user event, an answer or an outcome still never stops at the
+gate; a failed continuation is recorded and settled rather than retried forever). Rules 12 and 13
+are unchanged but a fast wake is *stricter* than either: it runs before the surface exists, so it is
+limited by the allowlist rather than by what the surface says. The Core gains two small record
+kinds (`core/ingestor/progress.py`, `core/commander/receipts.py`) under the deliberately inert
+`ingest/` and `receipts/` prefixes, the Runtime gains one trigger variant and one `start` step, and
+`Calibrator.calibrate` gains a keyword-only `phase` (a default of `normal` keeps every existing
+implementation valid). Recovery now distinguishes "an early answer is out, the rest is owed" from
+"this event is done". Full-ingestion commits also keep the owed announcement/size-hook version;
+a follow-up trigger pays it and clears it only afterwards. The response worker is independent
+of the ingestion workers, and fast asks carry a 30-second deadline measured from their wake.
+The fixed fast prior defaults to 0.25 and can be set by calibration TOML; it is not learned.
+Remaining rollout work: richer intent amendments beyond exact effect receipts, admission and
+backpressure, a shadow-classification mode, and adapter-specific latency/cost measurements (#407).
+This amendment remains Proposed; the early branch is experimental and off by default.

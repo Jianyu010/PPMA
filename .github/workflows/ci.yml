@@ -1,7 +1,7 @@
 # Tier 1 of the layered CI (ADR-0021, amending ADR-0010): `make check`, on PRs that are ready for
 # review and every push to them (drafts are skipped), and on pushes to main. The nightly reuses it
-# (workflow_call). One step per target so the failing check is obvious; every step runs even if an
-# earlier one failed, so you see all problems at once. PR hygiene is .github/workflows/hygiene.yml;
+# (workflow_call). One step per target so the first failing check is obvious; a failure skips all
+# following checks to save CI runner time. PR hygiene is .github/workflows/hygiene.yml;
 # the `ready` label and `merge-gate` are .github/workflows/gate.yml and gate-queue.yml.
 name: CI
 
@@ -68,37 +68,33 @@ jobs:
         run: uv sync ${PPMA_UV_LOCK:---locked}
 
       - name: Lint (make lint)
-        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        if: ${{ success() && steps.sync.outcome == 'success' }}
         run: make lint
 
       - name: Types (make types)
-        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        if: ${{ success() && steps.sync.outcome == 'success' }}
         run: make types
 
       - name: Architecture boundaries (make arch)
-        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        if: ${{ success() && steps.sync.outcome == 'success' }}
         run: make arch
 
       - name: Tests (make test)
-        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        if: ${{ success() && steps.sync.outcome == 'success' }}
         run: make test
 
-      - name: Conformance vs fake backend (make conformance-fake)
-        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
-        run: make conformance-fake
-
-      - name: Conformance vs the default path (make conformance-default)
-        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
-        run: make conformance-default
+      - name: Conformance profiles (make conformance-profiles)
+        if: ${{ success() && steps.sync.outcome == 'success' }}
+        run: make conformance-profiles
 
       - name: Contract drift (make contracts-check)
-        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        if: ${{ success() && steps.sync.outcome == 'success' }}
         run: make contracts-check
 
       # The breaking-change gate's `contracts-v*` tags and base openapi.json, also by API.
       - name: Contract tags (API, no git)
         id: tags
-        if: ${{ !cancelled() && steps.sync.outcome == 'success' }}
+        if: ${{ success() && steps.sync.outcome == 'success' }}
         timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
@@ -108,6 +104,6 @@ jobs:
 
       - name: Contract breaking change (make contracts-breaking)
         if: >-
-          ${{ !cancelled() && steps.sync.outcome == 'success'
+          ${{ success() && steps.sync.outcome == 'success'
           && steps.tags.outcome == 'success' }}
         run: make contracts-breaking BREAKING_ARGS="--tags-dir $RUNNER_TEMP/contract-tags"

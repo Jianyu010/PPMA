@@ -103,6 +103,13 @@ export function renderModel(root) {
             if (!next) continue;
             const previous = state[slot];
             state[slot] = next;
+            // A read-only summary reads back what is stored: keep it current in place (#818 F2).
+            const summary = root.querySelector(`[data-engine-summary="${slot}"]`);
+            if (summary && !editing[slot] && summaryKey(previous) !== summaryKey(next)) {
+              form[slot] = { kind: next.kind ?? null };
+              const meta = MAIN_KINDS.find((k) => k.kind === next.kind);
+              summary.replaceWith?.(modelSummary(slot, next, meta));
+            }
             const pill = root.querySelector(`[data-engine-status="${slot}"]`);
             const matchesDraft = !isDirty(slot);
             if (pill && matchesDraft) {
@@ -113,6 +120,17 @@ export function renderModel(root) {
             if (matchesDraft && previous?.status !== next.status && state.message?.slot === slot && !state.message?.probe) {
               state.message = null;
               root.querySelector(`[data-engine-message="${slot}"]`)?.remove();
+            }
+            // Polls change detail independently of status. Keep the saved text current even
+            // during an edit, so an edit-and-revert cannot resurrect an outdated diagnostic.
+            const detail = root.querySelector(`[data-engine-detail="${slot}"]`);
+            if (detail?.matches?.(`[data-engine-detail="${slot}"]`)) {
+              detail.textContent = next.detail ?? "";
+              detail.className = `detail status-${next.status}`;
+              detail.hidden = !matchesDraft || !next.detail || (
+                state.message?.slot === slot
+                && String(state.message.text ?? "").trim() === String(next.detail).trim()
+              );
             }
           }
         } catch {
@@ -292,6 +310,9 @@ export function renderModel(root) {
       h("span", { class: "summary-value" }, value),
     );
 
+  const summaryKey = (view) =>
+    JSON.stringify([view?.kind, view?.base_url, view?.model, Boolean(view?.has_api_key)]);
+
   const modelSummary = (slot, view, meta) => {
     const rows = [summaryRow("Backend", meta?.label ?? "Not configured")];
     if (view.kind === "openai") {
@@ -303,6 +324,17 @@ export function renderModel(root) {
     }
     return h("div", { class: "model-summary", "data-engine-summary": slot }, rows);
   };
+
+  // The saved diagnostic, hidden while it is edited away or repeated by the operation message.
+  const detailNode = (slot, view) =>
+    h("p", {
+      class: `detail status-${view.status}`,
+      "data-engine-detail": slot,
+      hidden: isDirty(slot) || !view.detail || (
+        state.message?.slot === slot
+        && String(state.message.text ?? "").trim() === String(view.detail).trim()
+      ),
+    }, view.detail ?? "");
 
   const slotCard = (slot, title, subtitle, view) => {
     const values = form[slot];
@@ -381,7 +413,7 @@ export function renderModel(root) {
         { class: title ? "slot" : "slot nested" },
         head,
         modelSummary(slot, view, meta),
-        view.detail && h("p", { class: `detail status-${view.status}`, "data-engine-detail": slot }, view.detail),
+        detailNode(slot, view),
         messageFor(slot),
         h(
           "div",
@@ -414,12 +446,30 @@ export function renderModel(root) {
       select && h("p", { class: "hint" }, meta.hint),
       ...fields,
       !isApi && meta.cli && h("p", { class: "hint mono" }, `$ ${meta.cli}  ·  login checked when you test`),
-      view.detail && view.kind && !isDirty(slot) && h("p", { class: `detail status-${view.status}`, "data-engine-detail": slot }, view.detail),
+      // Keep the saved diagnostic in the DOM even when a test repeats it: typing edits the
+      // existing nodes in place, so it must be possible to restore this detail on edit/revert.
+      // Keep one dormant detail node for configured engines even before their first error:
+      // health polls update the existing node in place without redrawing edited fields.
+      view.kind && kind === view.kind && detailNode(slot, view),
       messageFor(slot),
       h(
         "div",
         { class: "row" },
         h("button", { class: "btn btn-primary", type: "button", disabled: state.busy !== null, onclick: () => save(slot) }, state.busy === `save-${slot}` ? "Saving…" : "Save"),
+        // Update opened this editor over a saved slot: Cancel drops the edits and goes back to
+        // the read-only summary without saving (#818 F1).
+        editing[slot] && view.kind && h("button", {
+          class: "btn", type: "button",
+          disabled: state.busy !== null,
+          "data-engine-cancel": slot,
+          onclick: () => {
+            editing[slot] = false;
+            form[slot] = { kind: view.kind };
+            if (slot === "main") kindTouched = false;
+            state.message = null;
+            draw();
+          },
+        }, "Cancel"),
         h("button", {
           class: "btn", type: "button",
           disabled: state.busy !== null || !isTestable(slot),
@@ -573,7 +623,9 @@ export function renderModel(root) {
     }
     // The old saved engine's diagnostic must not be presented as draft health.
     const detail = root.querySelector(`[data-engine-detail="${slot}"]`);
-    if (detail?.matches?.(`[data-engine-detail="${slot}"]`)) detail.hidden = draft;
+    if (detail?.matches?.(`[data-engine-detail="${slot}"]`)) {
+      detail.hidden = draft || !state[slot]?.detail;
+    }
     // An earlier probe tested a *different* form; discard its result on input.
     if (state.message?.slot === slot) {
       state.message = null;

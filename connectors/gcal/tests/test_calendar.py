@@ -373,3 +373,7 @@ async def test_retained_event_rate_limit_still_stops_further_provider_requests(
     finally:
         runtime.close()
         await client.aclose()
+
+
+def test_every_emitted_event_is_labelled_so_it_is_not_unknown_to_the_flow_policy() -> None:
+    assert all(declared.sensitivity == "personal" for declared in manifest().emits)
