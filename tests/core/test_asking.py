@@ -83,6 +83,37 @@ async def test_cache_order_keeps_each_block_and_privacy_label_with_now_last() ->
 
 
 @pytest.mark.anyio
+async def test_serialized_core_prefix_is_stable_when_event_and_clock_change() -> None:
+    """Check the actual adapter prompt, not just the ordered AskRequest (#783)."""
+    from ppma.hyper_agent.adapters.agents._render import render_prompt
+
+    agent = FakeAgent({"ingest.gate": {"verdict": "digest"}}, clock=_clock)
+    asks = Asks(agent, clock=_clock)
+    shared = (
+        json_block("CATEGORIES", {"fact": "facts"}),
+        text_block("SURFACE_EXTERNAL", '[{"id":"e1"}]'),
+    )
+    for payload, current in (("first", NOW), ("second", NOW.replace(minute=1))):
+        await asks.json(
+            "ingest.gate",
+            "Decide.",
+            "noise?",
+            Verdict,
+            context=(now_block(current), text_block("EVENT", payload), *shared),
+        )
+
+    first, second = (render_prompt(request) for request in agent.requests)
+    first_prefix, first_event = first.split("### EVENT\n", 1)
+    second_prefix, second_event = second.split("### EVENT\n", 1)
+    assert first_prefix == second_prefix
+    assert first != second
+    assert first_event != second_event
+    assert first.index("### CATEGORIES") < first.index("### SURFACE_EXTERNAL")
+    assert first.index("### SURFACE_EXTERNAL") < first.index("### EVENT")
+    assert first.index("### EVENT") < first.index("### NOW")
+
+
+@pytest.mark.anyio
 async def test_text_ask_uses_stable_prefix_and_keeps_question_unchanged() -> None:
     agent = FakeAgent({"converse.reply": "hello"}, clock=_clock)
     await Asks(agent, clock=_clock).text(
