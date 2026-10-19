@@ -15,12 +15,14 @@ import pytest
 
 from ppma.bootstrap.wiring import wire_core
 from ppma.core.calibration import FAST, FixedCalibrator
+from ppma.core.commander.work import WORK_PREFIX, WorkRecord, work_key
 from ppma.core.commit import Committer
 from ppma.core.core import Handled
 from ppma.core.decisions import BasisRef
 from ppma.core.facade import EpistemicCore
 from ppma.core.facade.wake import WakeInput
 from ppma.core.ingestor import progress as ingest_progress
+from ppma.core.surface.entry import EventSource
 from ppma.core.triggers import (
     BACKGROUND,
     SURFACE_TRIGGER_PREFIXES,
@@ -395,6 +397,55 @@ async def test_a_normal_wake_issues_an_exact_duplicate_under_no_flag() -> None:
     wake = await _wake(built, handled, message)
     assert wake is not None
     assert len(await _records(built, "commands/")) == 2
+
+
+async def test_a_repeated_draft_keeps_its_own_slot_in_the_alignment() -> None:
+    """#405 F5: the two commands of a repeated draft take one slot each. ``nodes`` aligns the ids
+    with the proposal's drafts, and the alignment is rebuilt from the *filtered* drafts: asking a
+    list for the first *equal* draft gives one slot to both, so the second command kept no node."""
+    built = await _build({**FAST_SCRIPT, "command.decide": _decide(NOTIFY, NOTIFY)}, fast=False)
+    message = _meal()
+    handled = await _handle(built, message)
+    wake = await _wake(built, handled, message)
+    assert wake is not None
+    commands = [
+        record.key.removeprefix("commands/") for record in await _records(built, "commands/")
+    ]
+    nodes = {record.key for record in await _records(built, "skeleton/nodes/")}
+    assert len(commands) == 2
+    assert {f"skeleton/nodes/{command_id}" for command_id in commands} <= nodes
+
+
+async def test_an_open_record_the_wake_is_not_about_lends_no_sources() -> None:
+    """#405 F6: a record's ``event_sources`` are the sources of its own events. Every open record
+    the Commander merely *saw* used to be copied onto it as well, so a later wake about it counted
+    flows from events that never informed this decision and rule 13 could withhold commands that
+    are fine — the widening ``answer_sources`` was scoped against."""
+    built = await _build({**FAST_SCRIPT, "command.decide": _decide(NOTIFY)}, fast=False)
+    await _seed(
+        built,
+        work_key("elsewhere"),
+        WorkRecord(
+            kind="command",
+            id="elsewhere",
+            target="health",
+            type=UI_NOTIFY,
+            title="ui.notify to health",
+            issued_at=NOW,
+            event_sources=(EventSource(app="health", type="health.metric"),),
+        ).model_dump(mode="json"),
+    )
+    message = _meal()
+    handled = await _handle(built, message)
+    wake = await _wake(built, handled, message)
+    assert wake is not None
+    issued = [
+        WorkRecord.model_validate(record.value)
+        for record in await _records(built, WORK_PREFIX)
+        if record.key != work_key("elsewhere")
+    ]
+    assert len(issued) == 1, "the wake issued the notice"
+    assert issued[0].event_sources == (), "the opened record lent the notice its health source"
 
 
 async def test_a_user_event_never_stops_at_the_gate() -> None:

@@ -52,6 +52,24 @@ RERUNS = 3
 COMMAND_EXPIRY = "command_expiry"
 
 
+def _slots(commands: Sequence[CommandDraft], kept: Sequence[CommandDraft]) -> tuple[int, ...]:
+    """Where each of ``kept`` sits in ``commands``, which it is an order-preserving subsequence of.
+
+    A filter keeps a draft's place, so the slot a withheld draft vacated is never filled by the one
+    after it. ``list.index`` cannot say this: it answers with the first *equal* draft, and the
+    default path still issues an exact duplicate twice, so both ids would land on the first slot and
+    the second command would lose its node link (review #405 F5).
+    """
+    found: list[int] = []
+    slot = 0
+    for draft in kept:
+        while commands[slot] != draft:
+            slot += 1
+        found.append(slot)
+        slot += 1
+    return tuple(found)
+
+
 def _events_of(wakes: Sequence[StateRecord]) -> tuple[str, ...]:
     """The event ids the wake records name, once, in order: what the receipts link to (#405 §3).
 
@@ -294,9 +312,10 @@ class Wake:
         now = self._commit.clock()
         command_ids = [command_id(decision_id, index) for index in range(len(issued.commands))]
         # ``nodes`` aligns ids with the drafts the decision kept: a withheld draft keeps its place.
+        slots = _slots(proposal.commands, drafts)
         aligned = [""] * len(proposal.commands)
         for issued_id, position in zip(command_ids, issued.kept, strict=True):
-            aligned[proposal.commands.index(drafts[position])] = issued_id
+            aligned[slots[position]] = issued_id
         dispatch_id = self._ids() if dispatch is not None else None
         plan_result = await apply_ops(
             self._commit.state, space, plans, decision_id=decision_id, now=now
@@ -360,18 +379,12 @@ class Wake:
                             expires_at=draft.expires_at,
                             asks_in_row=draft.asks_in_row,
                             event_ids=tuple(events),
-                            event_sources=tuple(
-                                dict.fromkeys(
-                                    (
-                                        *event_sources,
-                                        *(
-                                            source
-                                            for record in proposal.work
-                                            for source in record.event_sources
-                                        ),
-                                    )
-                                )
-                            ),
+                            # This record's own events (``event_ids`` above), and no one else's:
+                            # ``events`` already carries those of the work the wake is about, while
+                            # copying every other open record's sources would lend the next wake
+                            # flows that never informed this decision, and rule 13 would withhold
+                            # commands that are fine (review #405 F6).
+                            event_sources=tuple(dict.fromkeys(event_sources)),
                             phase=phase,
                             question=ask_question(draft),
                         )
