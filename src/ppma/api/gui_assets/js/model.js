@@ -228,9 +228,10 @@ export function renderModel(root) {
       { class: "slot" },
       h("h3", { class: "slot-title" }, "Usage warning"),
       h("p", { class: "slot-sub" },
-        "Warn on the home screen after completed live model calls use this many tokens."),
+        "Warn on the home screen when this session's completed live model calls use this many " +
+        "tokens. A session starts when you save a change to the main Backend."),
       h("label", { class: "field" },
-        h("span", { class: "field-label" }, "Tokens since PPMA started"),
+        h("span", { class: "field-label" }, "Tokens this session"),
         input,
       ),
       h("div", { class: "usage-presets" },

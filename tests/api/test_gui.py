@@ -846,6 +846,11 @@ def test_usage_session_total_and_retrigger_multiple_are_pure() -> None:
       observed.restartSessionTokens = restart.session.tokens;
       observed.restartTotalTokens = restart.total.tokens;
       observed.unknown = usageCounters({tokens: null}, null);
+      // #838 F8: a session begun with the call count unknown cannot count its calls.
+      observed.unknownBaseCalls = usageCounters(
+        {tokens: 30000, calls: 12}, {tokens: 25000, calls: null}).session.calls;
+      beginUsageSession(25000, null);
+      observed.storedUnknownCalls = stored.get("ppma:usage-session:v1");
       // A save before the first poll never takes zero as the baseline: it waits for the counts.
       beginUsageSession(null, null);
       observed.pendingBaseline = stored.get("ppma:usage-session:v1");
@@ -888,6 +893,8 @@ def test_usage_session_total_and_retrigger_multiple_are_pure() -> None:
         "restartSessionTokens": 5,
         "restartTotalTokens": 5,
         "unknown": None,
+        "unknownBaseCalls": None,
+        "storedUnknownCalls": '{"tokens":25000,"calls":null}',
         "pendingBaseline": '{"pending":true}',
         "warnAt": True,
         "silentAfterDismiss": False,
