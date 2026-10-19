@@ -37,6 +37,10 @@ one **Since the last nightly** entry, through a PR, and moves them verbatim to
 `docs/status-log.md`; the ten newest summaries stay here. Each entry describes what was true on
 its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-19 — **Rule 13 lets PPMA give work back (#791, part of #718)**: a claim or release
+  (a tool tagged `holding`) whose args are only the URI of work its target app reported is not
+  flow-checked, so the Commander's `code.release_claim {work}` on a request from the unlabelled
+  `inbox` issues; one with any other arg is checked as before, and copied content still is.
 - 2026-10-19 — **ADR-0038 Amendment 1 accepted (owner, #738)**: every message PPMA sends the
   user reaches the feed and Notification Center, and a question also opens the question window,
   with one answer kept in sync across them (#740, #743, #746).
