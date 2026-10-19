@@ -317,6 +317,7 @@ def test_backup_move_refreshes_tray_on_every_exit(outcome: str) -> None:
           writeBackupDir: () => {{}},
           CONFIG_DIR: "/config",
           AUTH: "strict",
+          restartSidecar: async () => ({{ ok: true }}),
           applyMove: async () => {{
             sandbox.refreshTray(); // sidecar restarted while moving was true
             return {{ ok: {json.dumps(outcome == "success")}, reason: "move failed" }};
