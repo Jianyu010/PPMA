@@ -442,10 +442,7 @@ class EpistemicCore:
                         )
                         for record in available
                     ),
-                    *(
-                        Delta(record.key, {**record.value, "status": "gone"})
-                        for record in gone
-                    ),
+                    *(Delta(record.key, {**record.value, "status": "gone"}) for record in gone),
                 ),
                 expected_version=version,
             )
