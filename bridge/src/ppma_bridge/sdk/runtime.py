@@ -1202,7 +1202,12 @@ class AppRuntime:
             last = self._store.get_last_event_id(self._space)
             try:
                 async for frame in self._client.stream_frames(last_event_id=last):
-                    backoff = INITIAL_BACKOFF
+                    if frame.message is None and frame.id is None:
+                        # Without an SSE id no durable checkpoint is possible.
+                        # Retain reconnect backoff instead of resetting it.
+                        LOG.warning("invalid stream frame lacks SSE id; cannot checkpoint")
+                    else:
+                        backoff = INITIAL_BACKOFF
                     if frame.message is not None:
                         await self._handle_command(frame.message)
                     if frame.id is not None:
