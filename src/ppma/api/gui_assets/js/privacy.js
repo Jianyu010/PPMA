@@ -145,7 +145,7 @@ export function renderPrivacy(root) {
           h(
             "p",
             { class: "hint" },
-            `${name} doesn't read your data and nothing is sent to it now. PPMA held ${held} ${held === 1 ? "action" : "actions"} for ${name} (latest: ${list(types, "and")}, ${ago(latest.last_held_at)}) because they would draw on this information.`,
+            `${name} doesn't read your data and nothing is sent to it now. PPMA held back commands for ${name} ${held} ${held === 1 ? "time" : "times"} (latest: ${list(types, "and")}, ${ago(latest.last_held_at)}) because they would draw on this information.`,
           ),
           several &&
             group.items.map((item) =>
@@ -277,7 +277,7 @@ export function renderPrivacy(root) {
       h(
         "p",
         { class: "slot-sub" },
-        "May PPMA pass this kind of detail to this app? General information, and anything an app told PPMA itself, always go back to that app.",
+        "May PPMA use this kind of information when acting in this app? General information, and anything an app told PPMA itself, always go back to that app.",
       ),
       apps.length === 0
         ? h("p", { class: "hint grid-empty" }, "No app is linked yet.")

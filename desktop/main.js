@@ -63,7 +63,7 @@ const {
   verifyAttachedOwner,
 } = require("./sidecar");
 
-const CONFIG_DIR = path.join(os.homedir(), ".config", "ppma");
+const CONFIG_DIR = process.env.PPMA_CONFIG_DIR || path.join(os.homedir(), ".config", "ppma");
 const config = readConfig();
 const PORT = Number(process.env.PPMA_PORT || config.port || 8765);
 const AGENT = desktopAgent(config, process.env);
@@ -73,12 +73,12 @@ const AGENT_TRUST = process.env.PPMA_AGENT_TRUST || config.agent_trust || null;
 const AGENT_CLEAR = process.env.PPMA_AGENT_CLEAR || config.agent_clear || null;
 let backupDir = process.env.PPMA_BACKUP_DIR || config.backup_dir || null; // the page may move it
 // The sidecar's data directory: PPMA's default path (ADR-0031); the backup's disk is compared to it.
-const DATA_DIR = path.join(os.homedir(), ".local", "share", "ppma");
+const DATA_DIR = process.env.PPMA_DATA_DIR || path.join(os.homedir(), ".local", "share", "ppma");
 const AUTH = authMode(config, process.env);
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 const HOME_URL = `${ORIGIN}/app/`;
 const INSTALL = installInfo(config);
-const INSTALLER = path.join(__dirname, "install.sh"); // copied here by scripts/install.sh
+const INSTALLER = path.join(__dirname, process.platform === "win32" ? "install.ps1" : "install.sh");
 
 let win = null;
 let splash = null;
@@ -179,7 +179,7 @@ async function ensurePpma() {
     log = rotatingLog(logPath);
     log.write(`\n--- ${new Date().toISOString()} starting: ${command} ${args.join(" ")}\n`);
     const env = { ...process.env, PATH: sidecarPath(os.homedir(), process.env.PATH, config.path) };
-    sidecar = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], env });
+    sidecar = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], env, windowsHide: true });
   } catch (error) {
     log?.close();
     return { ok: false, logPath, reason: String(error) };
@@ -384,7 +384,7 @@ function createTray() {
         { type: "separator" },
         { label: `Running on 127.0.0.1:${PORT}${sidecar ? ` (${AUTH} auth)` : " (attached)"}`, enabled: false },
         { label: versionLabel(INSTALL), enabled: false },
-        process.platform !== "win32" && {
+        {
           // Only for the PPMA this shell started: quitting the app does not stop an attached one,
           // which would keep running from the environment the installer replaces.
           label: updating ? "Updating PPMA…" : sidecar ? updateLabel(INSTALL) : "Update (quit the attached PPMA first)",
@@ -447,17 +447,47 @@ async function updatePpma() {
   const logPath = path.join(app.getPath("logs"), "install.log");
   let script = null;
   let out = null;
+  let updateDir = null;
+  const cleanUpdateDir = () => {
+    if (!updateDir) return;
+    fs.rmSync(updateDir, { recursive: true, force: true });
+    updateDir = null;
+  };
   try {
     fs.mkdirSync(path.dirname(logPath), { recursive: true });
-    script = fs.openSync(INSTALLER, "r");
+    if (process.platform === "win32") {
+      // The installer replaces $ProgramDir, so neither the script nor cwd may be inside it.
+      updateDir = fs.mkdtempSync(path.join(os.tmpdir(), "ppma-update-"));
+      const updateInstaller = path.join(updateDir, "install.ps1");
+      fs.copyFileSync(INSTALLER, updateInstaller);
+    } else {
+      script = fs.openSync(INSTALLER, "r");
+    }
     out = fs.openSync(logPath, "w");
     const env = updateEnv(INSTALL, { ...process.env, PATH: sidecarPath(os.homedir(), process.env.PATH, config.path) });
-    const child = spawn("/bin/sh", ["-s"], { detached: true, stdio: [script, out, out], env });
+    const updateCommand = process.platform === "win32" ? "powershell.exe" : "/bin/sh";
+    const updateArgs = process.platform === "win32"
+      ? ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(updateDir, "install.ps1")]
+      : ["-s"];
+    const child = spawn(updateCommand, updateArgs, {
+      detached: true,
+      cwd: updateDir || undefined,
+      stdio: [process.platform === "win32" ? "ignore" : script, out, out],
+      windowsHide: true,
+      env,
+    });
     // Reached only if the installer ends without quitting the app; a non-zero exit is a failure.
-    child.on("exit", (code) => failed(code === 0 ? null : `See ${logPath}.`));
-    child.on("error", (error) => failed(String(error.message ?? error)));
+    child.on("exit", (code) => {
+      cleanUpdateDir();
+      failed(code === 0 ? null : `See ${logPath}.`);
+    });
+    child.on("error", (error) => {
+      cleanUpdateDir();
+      failed(String(error.message ?? error));
+    });
     child.unref();
   } catch (error) {
+    cleanUpdateDir();
     failed(String(error.message ?? error));
   } finally {
     for (const fd of [script, out]) if (fd !== null) fs.closeSync(fd);
@@ -746,7 +776,10 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.setName("PPMA");
-  app.on("second-instance", showWindow);
+  app.on("second-instance", (_event, argv) => {
+    if (argv.includes("--quit")) app.quit();
+    else showWindow();
+  });
   app.on("activate", showWindow);
   // Quit waits for the sidecar to stop (SIGKILL after a grace period), then quits for real.
   app.on("before-quit", (event) => {
@@ -778,6 +811,10 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
+    if (process.argv.includes("--quit")) {
+      app.quit();
+      return;
+    }
     createTray();
     const hidden = process.argv.includes("--hidden") || app.getLoginItemSettings().wasOpenedAtLogin === true;
     if (!hidden) showStartup();

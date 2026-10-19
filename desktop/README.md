@@ -58,4 +58,8 @@ Run it during development, without installing (needs Node):
 npx electron@44.4.5 desktop
 ```
 
-Install it for real: `PPMA_SOURCE=. sh scripts/install.sh` (see the repo README).
+Install it for real: `PPMA_SOURCE=. sh scripts/install.sh` on macOS/Linux, or
+`$env:PPMA_SOURCE='.'; ./scripts/install.ps1` on Windows (see the repo README). Windows installs
+the Electron runtime as `%LOCALAPPDATA%\Programs\PPMA\PPMA.exe` and creates Start menu and desktop
+shortcuts. The bundled GUI is still PPMA's `/app/`; Electron owns the native window and starts the
+backend sidecar.
