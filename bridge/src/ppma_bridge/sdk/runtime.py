@@ -68,6 +68,9 @@ type ResourceReader = Callable[[str], Awaitable[Any]]
 type ReconcileHandler = Callable[[Message], Awaitable[CommandOutcomePayload]]
 """Recovery hook for an interrupted external effect: reconciles with the outside world."""
 
+type NewInstallHandler = Callable[[sqlite3.Connection], None]
+"""Reset app-owned sensing state inside the SDK store's install-switch transaction (#554)."""
+
 INITIAL_BACKOFF = 0.5
 MAX_BACKOFF = 30.0
 OUTBOX_BATCH_SIZE = 100
@@ -156,6 +159,7 @@ class AppRuntime:
         self._questions: set[str] = set()
         self._resources: list[tuple[str, ResourceReader]] = []
         self._reconciles: dict[str, ReconcileHandler] = {}
+        self._on_new_install: NewInstallHandler | None = None
         self._outbox_wake = asyncio.Event()
         self._delivery_lock = asyncio.Lock()
         self._store.seed_policy(PolicyEntry.from_tool(tool) for tool in manifest.tools)
@@ -169,6 +173,23 @@ class AppRuntime:
         handled = {*self._standards, *self._questions}
         ui = tuple(sorted(name for name in handled if name.startswith("ui.")))
         return self._manifest.model_copy(update={"ui_commands": ui})
+
+    def on_new_install(self, handler: NewInstallHandler) -> NewInstallHandler:
+        """Register a synchronous reset for a move to another linked PPMA installation.
+
+        The callback receives the SDK's open SQLite transaction. It should reset the app's
+        imported/sensing tables using that connection, without committing or starting tasks.
+        Raising aborts both the reset and the new install identity. Called before the newly
+        paired runtime starts, not on first link, same-URL reconnect or process restart.
+        """
+        if self._on_new_install is not None:
+            raise ValueError("on_new_install handler already registered")
+        self._on_new_install = handler
+        return handler
+
+    def prepare_install(self, ppma_url: str) -> bool:
+        """Complete the install switch under one SDK transaction (#554)."""
+        return self._store.prepare_install(self._space, ppma_url, self._on_new_install)
 
     # ---------------------------------------------------------------- registration
 
