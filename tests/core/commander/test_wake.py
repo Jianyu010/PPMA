@@ -494,6 +494,7 @@ def test_rule_2_does_not_claim_an_unplaced_entry_rule_12_must_tell() -> None:
     assert len(bodies) == 2
     assert any("an invitation PPMA sent" in body for body in bodies)
 
+
 def test_decide_sees_live_mission_capabilities_without_vendor_names() -> None:
     async def scenario() -> None:
         state = InMemoryStateStore(clock=clock)
@@ -511,8 +512,13 @@ def test_decide_sees_live_mission_capabilities_without_vendor_names() -> None:
         from ppma.core.plugins.registry import PluginRegistry
 
         actor = Commander(
-            state, agent, PluginRegistry(state), clock=clock, ids=lambda: "id",
-            expiry=ExpiryPolicy(), dispatch_capabilities=capabilities,
+            state,
+            agent,
+            PluginRegistry(state),
+            clock=clock,
+            ids=lambda: "id",
+            expiry=ExpiryPolicy(),
+            dispatch_capabilities=capabilities,
         )
         await actor.wake(SPACE, woke())
         assert len(seen) == 1
@@ -545,8 +551,13 @@ def test_decide_capability_lookup_error_does_not_abort_the_wake() -> None:
         from ppma.core.plugins.registry import PluginRegistry
 
         actor = Commander(
-            state, agent, PluginRegistry(state), clock=clock, ids=lambda: "id",
-            expiry=ExpiryPolicy(), dispatch_capabilities=broken,
+            state,
+            agent,
+            PluginRegistry(state),
+            clock=clock,
+            ids=lambda: "id",
+            expiry=ExpiryPolicy(),
+            dispatch_capabilities=broken,
         )
         proposal = await actor.wake(SPACE, woke())
         assert proposal.skipped is None
