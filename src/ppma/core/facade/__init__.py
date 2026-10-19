@@ -24,6 +24,7 @@ from ppma.core.core import Handled, Ingested, ResumedDispatch
 from ppma.core.credentials import Credentials, Issued, Revoked
 from ppma.core.decisions import ActivationDecision, BasisRef, Delta
 from ppma.core.expiry import ExpiryPolicy
+from ppma.core.facade.bursts import Bursts
 from ppma.core.facade.catch_up import CatchUp
 from ppma.core.facade.commits import Commit, decision
 from ppma.core.facade.events import PPMA_MISSION_REPORTED, REFUSALS_PREFIX, Events, mission_message
@@ -147,6 +148,7 @@ class EpistemicCore:
         )
         self._commit = commit
         reads = IntakeReads(commit, ingestor)
+        self._bursts = Bursts()
         self._events = Events(
             commit,
             ingestor,
@@ -154,6 +156,8 @@ class EpistemicCore:
             ids=ids,
             trim_threshold=trim_threshold,
             ledger=ledger,
+            bursts=self._bursts,
+            lock=self._ingest_lock,
             reads=reads,
             fast=fast_events,
         )
@@ -617,7 +621,11 @@ class EpistemicCore:
         # Every event, the session markers included, takes the space's ingest lock, so an open
         # and a close never interleave. The lock does not order them: a finish that gets it first
         # opens the session from the ledger itself (``Imports.finished``, #384). An event from an
-        # urgent lane (a user waiting) is let in before queued background work (#688).
+        # urgent lane (a user waiting) is let in before queued background work (#688). A plain
+        # app event on a non-urgent lane prepares outside the lock instead and is judged with
+        # its burst: gate and extract in parallel, one jurisdiction per burst (#859).
+        if not reread and not urgent and self._events.may_burst(message):
+            return await self._events.ingest_burst(space, message, seq)
         async with self._ingest_lock(space).hold(urgent=urgent):
             if reread:
                 return await self._events.ingest(space, message, reread=True)

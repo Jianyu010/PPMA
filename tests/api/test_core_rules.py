@@ -252,6 +252,17 @@ async def test_rule_4_origin_comes_from_the_event_never_from_the_answer(tmp_path
             v0.observe(0, confidence=0.7, origin="user", source_app="notes", reason="mine")
         )
 
+    def claim_authority_burst(request: AskRequest) -> dict[str, Any]:
+        """The same claim for every record of a burst of app events (#859)."""
+        offered = v0.block(request, "RECORDS")
+        count = len(offered) if isinstance(offered, list) else 0
+        return v0.jurisdiction(
+            *(
+                v0.observe(index, confidence=0.7, origin="user", source_app="notes", reason="mine")
+                for index in range(count)
+            )
+        )
+
     def claim_authority_intake(request: AskRequest) -> dict[str, Any]:
         """The same claim, in the one ask a user event gets (#858)."""
         event = v0.block(request, "EVENT")
@@ -267,6 +278,7 @@ async def test_rule_4_origin_comes_from_the_event_never_from_the_answer(tmp_path
         {
             "ingest.extract": extract,
             "ingest.jurisdiction": claim_authority,
+            "ingest.burst_jurisdiction": claim_authority_burst,
             "ingest.intake": claim_authority_intake,
             "command.decide": v0.SILENT_DECIDE,
         },

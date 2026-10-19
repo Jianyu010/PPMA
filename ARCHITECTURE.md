@@ -210,10 +210,13 @@ The persistent, doorbell-triggered daemon.
   and diagnostic failures never affect lane processing. This distinguishes queue delay from
   `core ask completed` wall time; it does not alter priorities or record durable state.
   A lane's profile may be `urgent` (`interactive` is): the Core's per-space ingest lock, held
-  across an intake's model calls, then lets its events in before queued background work, never
-  interrupting the holder (`core/facade/locks.py`, #688). An import's close, which holds it over
-  every chunk, lets urgent work in between two chunk commits, so a request waits one chunk, not
-  the whole import. Which lane is urgent stays the profile's choice.
+  across a judgment's model calls and every commit, then lets its events in before queued
+  background work, never interrupting the holder (`core/facade/locks.py`, #688). A plain app
+  event's gate and extract run before that lock, and the ready events of a space are judged by
+  one `ingest.burst_jurisdiction` per burst of at most 8, in ledger order (#859,
+  `core/facade/bursts.py`); a user event never joins a burst. An import's close, which holds
+  the lock over every chunk, lets urgent work in between two chunk commits, so a request waits
+  one chunk, not the whole import. Which lane is urgent stays the profile's choice.
 - **Early wake and owed continuations (#405, off by default)** — an event whose gate verdict says
   the user is waiting stops at the gate, and the rest of its ingestion is handed back as a durable
   continuation (`ContinuationTrigger`) rather than run inline. The Runtime queues the surface

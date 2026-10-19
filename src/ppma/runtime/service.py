@@ -67,6 +67,11 @@ from ppma_contracts.ids import new_ulid
 
 logger = logging.getLogger(__name__)
 
+BACKGROUND_WORKERS = 4
+"""The background lane's workers (#859): a plain app event's gate and extract run before the
+space's ingest lock, so up to four intakes read their event at once (jurisdiction, commits and
+every other lane stay as they were)."""
+
 _UNKNOWN_APP_VERSION = "0.0.0"
 
 SETTLE_QUIET_CHECKS = 3
@@ -176,7 +181,7 @@ class Runtime:
             BACKGROUND.name: Lane(
                 BACKGROUND.name,
                 BACKGROUND,
-                2,
+                BACKGROUND_WORKERS,
                 self._handle,
                 on_failure=self._record_failure,
                 retry=retry,

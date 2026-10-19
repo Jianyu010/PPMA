@@ -121,8 +121,10 @@ evidence        replicas: event id, when, a one-line summary   ← never rendere
 
 ## 6. The Ingestor
 
-One event at a time per space, in ledger order. Gate calls may run ahead in parallel; jurisdiction
-is sequential, so each decision sees the surface the previous one committed.
+One event at a time per space, in ledger order. Gate and extract calls may run ahead in
+parallel; jurisdiction is sequential, so each decision sees the surface the previous one
+committed. App events that arrive together go further: their gate and extract run before the
+ingest lock and their jurisdictions are asked once, as a burst (§6.3a, #859).
 
 ### 6.0 Reading the event's own resources first (ADR-0036)
 
@@ -148,9 +150,10 @@ the event with each read resource re-pointed to its stored file, and deletes the
   one of PPMA's own queries (a tool declared `effect: none`, or `resources.read`) and an
   `expired` or `failed` outcome reach no model: they leave a skeleton node and a wake, no entry.
   So does a `ui.notify` or `ui.deliver_brief` its app reported `executed` on its own (`auto`)
-  with no result or detail: it says only that it was shown (#688). Intake runs under the space's
-  ingest lock; an event of an urgent lane (a user waiting) is let in before queued background
-  work, and an import's close lets it in between two chunk commits (#688).
+  with no result or detail: it says only that it was shown (#688). Judgment and every commit run
+  under the space's ingest lock (a plain app event's gate and extract run before it, §6.3a); an
+  event of an urgent lane (a user waiting) is let in before queued background work, and an
+  import's close lets it in between two chunk commits (#688).
   Any other outcome (an executed effect, a rejection or modification, an answer to a `ui.ask`)
   goes to extract with the command it answers (`COMMAND`), and jurisdiction runs only when
   extract found something beyond the command having run. A `ui.ask` answer is the user's own
@@ -187,7 +190,8 @@ the event with each read resource re-pointed to its stored file, and deletes the
   measured 6.8 s vs 12.7 s p50 on the same requests (offline replay, DeepSeek-V4.1-Flash;
   issue #858) — with the same results.
 - **What keeps two calls:** app events, outcomes (a `command` is set), continuations resuming
-  from a gate checkpoint, and imports (batch intake). A permanent failure of the intake ask
+  from a gate checkpoint, and imports (batch intake). An app event's jurisdiction may still be
+  one shared ask over a burst (§6.3a). A permanent failure of the intake ask
   fails the whole ingestion for good, and rule 2 still surfaces a `user.request`.
 
 ### 6.3 Jurisdiction
@@ -220,6 +224,51 @@ the event with each read resource re-pointed to its stored file, and deletes the
   commit wakes the Commander (wake kind `unplaced`). The mark is
   committed state, rendered on the entry; it is never cleared in place: an entry that supersedes
   it (the user or a record accounted for it) starts placed. Batch intake does not ask it.
+
+### 6.3a One jurisdiction per burst of app events (#859)
+
+App events often arrive in bursts (a sync, a batch of notifications), and one jurisdiction call
+over all their records answers what several calls in a row would — measured offline
+(DeepSeek-V4.1-Flash, issue #859): 22.4 s vs 41.5 s for three events, with the same verbs,
+deviations and `unplaced` attribution. User events never join a burst: they stay one at a time,
+urgent first, on §6.2a's one ask (#858).
+
+- **Eligible events.** A plain app event on the ordinary path: not a `user.*` event, not a
+  `command.outcome`, not an `app.holder` fact, not a first `ok` stream status, no checkpointed
+  progress, not held for its picture reads (ADR-0036), not an import marker or member, and the
+  early-wake setting off (`PPMA_FAST_EVENTS=on` keeps today's path). Everything else is
+  unchanged.
+- **Prepare before the lock.** The event's gate (on the surfaces as they are) and extract run
+  *before* the space's ingest lock, so app events that arrive together prepare in parallel. A
+  prepare that ends in a final proposal (the gate says noise, or a stage fails for good) is
+  committed alone under the lock, as today; noise never joins a burst.
+- **Ordering.** Each eligible event registers in a per-space registry with its ledger `seq`
+  before it starts preparing. The first caller to take the ingest lock gathers every `ready`
+  event whose `seq` is lower than the lowest `seq` still `preparing` (at most 8, in `seq`
+  order) and judges them as one burst; a caller whose own event is not among them releases the
+  lock and waits. A later event is never judged before an earlier one of the same space, and an
+  event taken by another holder's burst is never handled twice: its call returns that burst's
+  `Handled`.
+- **The ask.** One `ingest.burst_jurisdiction` over two or more prepared events: the
+  single-event jurisdiction framing plus a burst addition, `NOW`, both surfaces, an `EVENTS`
+  block (each event's id, type, app, time and gate summary, in the order they happened), all
+  the records indexed across the burst (each naming its `event_id`), the verbs and the
+  categories, with one output budget. A burst of one asks exactly today's `ingest.jurisdiction`
+  — byte-identical request. The answer carries `apply` and `deviations` as ever, and
+  `unplaced` per event (`{event_id, what}`).
+- **Applying.** An application bound to a record acts as that record's event's actor, else as
+  the first event's (like a chunk's rules); each event's `unplaced` items mark the entries its
+  own event created.
+- **One commit.** The burst is judged under the lock, committed once and followed by the
+  post-entry hooks once. The commit writes the burst's decision for the first member and, for
+  every other member, a decision record naming that member as its trigger, plus every member's
+  durable progress record — so a restart owes no member its intake.
+- **Failures.** A permanent failure of the burst ask (an answer-shape failure included) judges
+  each member alone, in `seq` order, under the same lock hold, each with its own commit —
+  today's path. Any other exception releases the members to handle themselves and re-raises
+  for the holder.
+- **Urgent work still goes first.** The ingest lock is unchanged (§6.1): a user event queued
+  during a burst's judgment is let in before it.
 
 ### 6.4 Commit
 
@@ -661,6 +710,11 @@ These hold whatever the model answers. They are the guarantee tests (§17).
 
 ## 15. Concurrency, ordering, failures
 
+- The ingest lock covers what must not interleave: jurisdiction, every commit, the post-entry
+  hooks, outcomes, continuations, resumes, import closes and command-expiry timers. Since #859
+  it no longer covers a plain app event's gate and extract, which run before it (§6.3a): up to
+  as many app events as the background lane has workers prepare at once, while the lock still
+  hands jurisdiction and commits one at a time per space, in ledger order, urgent work first.
 - The Commander reads a surface version. It commits unless an entry it relied on (its `about`
   and the entries its review cited) or an open work record it saw changed meanwhile. Any change to
   the surface is not enough to discard it. Otherwise it reruns on the newer version. A notice or
