@@ -348,7 +348,10 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
           this.tag = tag; this.text = text; this.children = []; this.attrs = {};
           this.events = {}; this.isConnected = true;
         }
-        setAttribute(k, v) { this.attrs[k] = v; }
+        setAttribute(k, v) {
+          this.attrs[k] = v;
+          if (k === "hidden") this.hidden = true;
+        }
         set disabled(v) { if (v) this.attrs.disabled = ""; else delete this.attrs.disabled; }
         get disabled() { return "disabled" in this.attrs; }
         addEventListener(k, fn) { this.events[k] = fn; }
@@ -399,6 +402,7 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
         {slot:"system1",kind:null,status:"not_configured"},
       ];
       const calls = [];
+      const windowsDetail = "Windows CLI isolation is unavailable";
       globalThis.fetch = async (url, options = {}) => {
         const method = options.method ?? "GET";
         const body = options.body ? JSON.parse(options.body) : null;
@@ -409,6 +413,10 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
           return new Response(JSON.stringify({
             slot:"main",kind:"openai",status:"works",model:body.model,
             base_url:body.base_url,has_api_key:true,
+          }), {status:200});
+        if (url === "/_local/engines/main/test")
+          return new Response(JSON.stringify({
+            slot:"main",kind:"claude-code",status:"failing",detail:windowsDetail,
           }), {status:200});
         throw new Error("Unexpected endpoint: " + url);
       };
@@ -464,10 +472,97 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
       const editedBadge = another.querySelector('[data-engine-status="main"]').textContent;
       const preservedInput = another.flatten().includes(savedInput);
       const hiddenOldDetail = another.querySelector('[data-engine-detail="main"]').hidden;
+      // #800: a saved CLI test returns the same diagnostic as its persisted EngineView.
+      // It must render once; do not obscure the Disconnected status or the test button.
+      initial[0] = {slot:"main",kind:"claude-code",status:"failing",detail:windowsDetail};
+      const windows = new TestNode("root");
+      renderModel(windows);
+      await new Promise(r => setImmediate(r));
+      const visibleErrors = () => windows.flatten().filter(n =>
+        (n.attrs["data-engine-detail"] === "main" ||
+         n.attrs["data-engine-message"] === "main") &&
+        !n.hidden && n.textContent.includes(windowsDetail)).length;
+      const beforeCount = visibleErrors();
+      const windowsTest = windows.querySelector('[data-engine-test="main"]');
+      const windowsTestEnabled = !windowsTest.disabled;
+      await windowsTest.events.click();
+      const afterCount = visibleErrors();
+      const detailStillInDom = !!windows.querySelector('[data-engine-detail="main"]');
+      const windowsModel = windows.flatten().find(n => n.tag === "input"
+        && n.attrs.name === "model");
+      windowsModel.events.input({target:{value:"new-model"}});
+      const afterEditCount = visibleErrors();
+      windowsModel.events.input({target:{value:""}});
+      const afterRevertCount = visibleErrors();
+      const windowsBadge = windows.querySelector('[data-engine-status="main"]').textContent;
+      // F3: a changed health status clears the operation message. Its updated saved detail
+      // must replace the hidden duplicate without needing a full redraw.
+      await windows.querySelector('[data-engine-test="main"]').events.click();
+      const secondTestCount = visibleErrors();
+      initial[0] = {slot:"main",kind:"claude-code",status:"untested",
+                    detail:"New health diagnostic"};
+      await tick();
+      const polledDetail = windows.querySelector('[data-engine-detail="main"]');
+      const pollRestoresDetail = polledDetail.hidden === false
+        && polledDetail.textContent === "New health diagnostic";
+      const pollClearsMessage = !windows.querySelector('[data-engine-message="main"]');
+      // F4: status can be unchanged while details change; an edit can overlap the poll.
+      initial[0] = {slot:"main",kind:"claude-code",status:"untested",
+                    detail:"Same-status updated detail"};
+      await tick();
+      const sameStatusUpdated = polledDetail.textContent === "Same-status updated detail";
+      const latestModel = windows.flatten().find(n => n.tag === "input"
+        && n.attrs.name === "model");
+      latestModel.events.input({target:{value:"unsaved-model"}});
+      initial[0] = {slot:"main",kind:"claude-code",status:"failing",
+                    detail:"Changed during edit"};
+      await tick();
+      const hiddenDuringEdit = polledDetail.hidden === true
+        && polledDetail.textContent === "Changed during edit";
+      latestModel.events.input({target:{value:""}});
+      const freshAfterRevert = polledDetail.hidden === false
+        && polledDetail.textContent === "Changed during edit";
+      // F7: refreshing saved settings while a same-provider model edit is unsaved must
+      // retain a hidden detail node, so poll + revert can restore current diagnostics.
+      latestModel.events.input({target:{value:"pending-redraw"}});
+      const refreshControl = windows.flatten().find(n => n.tag === "button"
+        && n.textContent === "Refresh saved settings");
+      await refreshControl.events.click();
+      await new Promise(r => setImmediate(r));
+      const redrawnDetail = windows.querySelector('[data-engine-detail="main"]');
+      const dormantDuringRedraw = redrawnDetail?.hidden === true;
+      initial[0] = {slot:"main",kind:"claude-code",status:"failing",
+                    detail:"Health changed after refresh"};
+      await tick();
+      const latestAfterRedraw = redrawnDetail?.textContent === "Health changed after refresh"
+        && redrawnDetail.hidden === true;
+      const refreshedModel = windows.flatten().find(n => n.tag === "input"
+        && n.attrs.name === "model");
+      refreshedModel.events.input({target:{value:""}});
+      const restoredAfterRedraw = redrawnDetail?.hidden === false
+        && redrawnDetail.textContent === "Health changed after refresh";
+      // F6: a configured model starts without detail, then gains one through a health poll.
+      initial[0] = {slot:"main",kind:"claude-code",status:"works",detail:null};
+      const noDetailInitially = new TestNode("root");
+      renderModel(noDetailInitially);
+      await new Promise(r => setImmediate(r));
+      const newDetail = noDetailInitially.querySelector('[data-engine-detail="main"]');
+      const preparedForFirstError = newDetail?.hidden === true;
+      initial[0] = {slot:"main",kind:"claude-code",status:"failing",
+                    detail:"New failure after startup"};
+      await tick();
+      const firstErrorAppears = newDetail?.hidden === false
+        && newDetail.textContent === "New failure after startup";
+      const testCalls = calls.filter(c => c.url === "/_local/engines/main/test").length;
       console.log(JSON.stringify({
         disabledBefore, enabledAfter, previewMessage, retainedMessage,
         keyRetained, messageAfterEdit, badgeAfterEdit, writes,
         savedBadge, editedBadge, preservedInput, hiddenOldDetail,
+        beforeCount, afterCount, afterEditCount, afterRevertCount, secondTestCount,
+        pollRestoresDetail, pollClearsMessage, sameStatusUpdated,
+        hiddenDuringEdit, freshAfterRevert, dormantDuringRedraw, latestAfterRedraw,
+        restoredAfterRedraw, preparedForFirstError, firstErrorAppears,
+        detailStillInDom, windowsTestEnabled, windowsBadge, testCalls,
         probe:probe?.body, requests:calls.length,
       }));
     """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
@@ -492,6 +587,25 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
     assert found["editedBadge"] == "Not saved"
     assert found["preservedInput"]
     assert found["hiddenOldDetail"]
+    assert found["beforeCount"] == 1
+    assert found["afterCount"] == 1
+    assert found["afterEditCount"] == 0
+    assert found["afterRevertCount"] == 1
+    assert found["detailStillInDom"]
+    assert found["secondTestCount"] == 1
+    assert found["pollRestoresDetail"]
+    assert found["pollClearsMessage"]
+    assert found["sameStatusUpdated"]
+    assert found["hiddenDuringEdit"]
+    assert found["freshAfterRevert"]
+    assert found["dormantDuringRedraw"]
+    assert found["latestAfterRedraw"]
+    assert found["restoredAfterRedraw"]
+    assert found["preparedForFirstError"]
+    assert found["firstErrorAppears"]
+    assert found["windowsTestEnabled"]
+    assert found["windowsBadge"] == "Disconnected"
+    assert found["testCalls"] == 2
     assert found["writes"] == 0
     assert found["probe"] == {
         "kind": "openai",

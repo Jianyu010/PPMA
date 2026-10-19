@@ -150,8 +150,14 @@ def tasks(agent: FakeAgent) -> list[str]:
     return [request.task for request in agent.requests]
 
 
-def gate(verdict: str = "digest", categories: Iterable[str] = ("fact",), reason: str = "r") -> Any:
-    return {"verdict": verdict, "categories": list(categories), "reason": reason}
+def gate(
+    verdict: str = "digest",
+    categories: Iterable[str] = ("fact",),
+    reason: str = "r",
+    *,
+    fast: bool = False,
+) -> Any:
+    return {"verdict": verdict, "categories": list(categories), "reason": reason, "fast": fast}
 
 
 def extract(*records: Mapping[str, Any], other: Iterable[str] = ()) -> Any:

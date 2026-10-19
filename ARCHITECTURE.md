@@ -102,6 +102,7 @@ API ──────► Core        register_manifest(manifest); views: memory
 Runtime ──► Core        core.ingest(message)                   record an accepted message
                         core.handle(trigger, profile) → Handled{ActivationDecision}
                         triggers: Event · UserMessage · Timer · DispatchResult · SurfaceChanged
+                                  · Continuation (owed ingestion, #405)
 Core ─────► Runtime     ActivationDecision {NOOP | UPDATE_STATE | ISSUE_COMMAND | DISPATCH}
                         + committed timer intents (the scheduler reads them back from state)
 Runtime ──► Missions    start a mission (envelope from the decision) → staged result
@@ -209,6 +210,17 @@ The persistent, doorbell-triggered daemon.
   interrupting the holder (`core/facade/locks.py`, #688). An import's close, which holds it over
   every chunk, lets urgent work in between two chunk commits, so a request waits one chunk, not
   the whole import. Which lane is urgent stays the profile's choice.
+- **Early wake and owed continuations (#405, off by default)** — an event whose gate verdict says
+  the user is waiting stops at the gate, and the rest of its ingestion is handed back as a durable
+  continuation (`ContinuationTrigger`) rather than run inline. The Runtime queues the surface
+  change that runs the early Commander wake **first** and the continuation after it, with a reserved
+  single-worker response lane: the early Commander wake finishes before extraction starts, while
+  response capacity stays reserved, under the ordinary version checks and flow policy. `Runtime.start` re-queues
+  what a restart still owes from the durable per-event progress record, in the same order (owed
+  wakes, then owed continuations), so a crash between the gate and the ingestion loses neither the
+  event nor the early answer. With `PPMA_FAST_EVENTS` off every event is one trigger and one
+  commit, exactly as before.
+
 - **Trigger failures** — a lane retries a *transient* south-port failure (`TransientInferenceError`:
   timeout, 429, dropped connection) with bounded exponential backoff measured on **wall time**
   (`retry_sleep`), never the domain sleeper a test may freeze; an attempt that already forwarded a reply delta is
@@ -317,13 +329,27 @@ modules and their record shapes; its §12 lists where the code deviates from the
   stage one `ask`; `user.*`, outcomes and mission reports skip the gate; jurisdiction's verbs are
   validated against the primitives and the invalid ones dropped with their reason; batch intake
   (an import session) chunks the history and runs extract and jurisdiction per chunk; the trimming
-  pass runs when the rendered surface passes the threshold (64k estimated tokens).
+  pass runs when the rendered surface passes the threshold (64k estimated tokens). With
+  `PPMA_FAST_EVENTS` on (#405, off by default) a digest verdict the gate marked `fast` stops the
+  run there: the commit records the verdict in a durable per-event progress record
+  (`core/ingestor/progress.py`, `ingest/<event_id>`: the gate checkpoint, the early branch's
+  status, the ingestion's status) and owes extract and jurisdiction as a continuation, which
+  resumes from the checkpoint instead of asking the gate a second time. With the setting off the
+  checkpoint is not kept at all — nothing will resume it.
 - **Commander** (`core/commander/`) ─ wakes on an external surface change, an answer or outcome,
   a due plan step, an entry's `until`, or a finished batch; one `ask` with the surface, the open
   work, the tools (manifests, usage instructions, the standard `ui.*` commands) and the guide;
   per-command validation records an unknown tool as an unmet capability and issues the rest;
   `about` binds commands, dispatches and plans to entries; plans are committed timers (effect
-  steps issue with no model call); the exit check decides keep, act or let go.
+  steps issue with no model call); the exit check decides keep, act or let go. An **early wake**
+  (#405) is the same wake with bounded raw event content: a wake record whose kind is `fast_event` is
+  decided on the gate's verdict alone, so `core/commander/allowlist.py` lets it issue only
+  `ui.notify`, `ui.ask`, `resources.read` or a manifest tool declared `effect: none` — never a
+  mutation, a brief, a plan or a dispatch, each recorded as unmet with its reason — and its
+  emitted confidence comes from the calibrator's fast phase, with `phase` in the decision's basis.
+  `core/commander/receipts.py` keeps one durable `receipts/<event_id>/<digest>` per effect an
+  event caused, so the wake that follows the finished ingestion withholds an exact duplicate of
+  what the early wake already issued, however settled its work record is by then.
 - **Copied-content provenance** (`core/flow/content.py`, #448) supplements Commander bindings
   with visible entries whose complete claim, structured text value (at least eight characters),
   quoted span or measurement appears in command arguments/rationale or dispatch goal/context.
@@ -359,7 +385,10 @@ modules and their record shapes; its §12 lists where the code deviates from the
   plus an explainable NOOP); every NOOP is a committed decision, so `explain` answers for each id
   the Runtime sees. `Core.start()` runs before the Runtime routes anything, on every generation:
   it restores the open-import flag from state and seeds the configured plug-ins. `handle` is the
-  single entry point for every trigger (ADR-0009 as amended by ADR-0026); `core/core.py` is the
+  single entry point for every trigger (ADR-0009 as amended by ADR-0026); a handle returns what it
+  still owes as typed triggers (`Handled.continuations()`, #405), which the Runtime queues, and
+  `owed_continuations(space)` re-derives that from the progress records after a restart;
+  `core/core.py` is the
   `Core` seam the Runtime and the API hold. `core/asking.py` is the Core's side of `ask`: the
   preamble, typed JSON asks, and the cost and answering agents per decision (`cost` and `model`
   basis refs, #368).
@@ -646,7 +675,9 @@ enter prompts as untrusted text; the primitives bound what they can cause.
 
 Two modules of the Core that run asynchronously (ADR-0026). Both commit only through
 `core.commit`; the facade `EpistemicCore.handle` is the single entry point and commits once per
-call with an optimistic version (plan §9.1).
+call with an optimistic version (plan §9.1) — an event the early path split into a gate commit and
+an ingestion commit is two calls, one commit each, and never a second commit per call
+(ADR-0026 Amendment 1, #405).
 
 - **Ingestor** — one event at a time per space, in ledger order: **gate** (noise or digest, which
   categories; `user.*` events, outcomes, answers and mission reports skip it), **extract** (records
@@ -668,6 +699,22 @@ call with an optimistic version (plan §9.1).
   returns a review, commands, a dispatch, plans or a reason for silence. `about` binds each to the
   entries it serves, and answers come back to those entries' open work, so the next wake continues
   instead of re-deriving.
+- **Early wake and the durable continuation (#405, off by default).** The gate is the first thing
+  the Ingestor asks, and its verdict already says whether the user is waiting; the latency that
+  matters is everything after it. With `PPMA_FAST_EVENTS` on, a digest verdict the gate marked
+  `fast` commits the gate checkpoint and the early Commander wake and **stops**: extract and
+  jurisdiction are owed as a typed, durable continuation (`ingest/<event_id>`), which the Runtime
+  queues after the wake on that same single-worker response lane and re-queues on restart for as long as the record says the ingestion is
+  unfinished. The event is never re-routed and the gate is never asked twice for it, and a crash
+  between the two commits loses neither the event nor the early answer. The early wake is decided
+  on the verdict alone, so it may tell or ask the user and nothing else
+  (`core/commander/allowlist.py`: `ui.notify`, `ui.ask`, `resources.read`, or a manifest tool
+  declared `effect: none`; a plan, a dispatch, a brief or a mutation is recorded as unmet and
+  waits for the wake the finished ingestion brings), its confidence comes from the calibrator's
+  `fast` phase with `phase` in the basis, and the effect it issued is remembered against that
+  event (`core/commander/receipts.py`) so the later wake does not repeat it. Rules 1 and 12 are
+  untouched: user events, answers and outcomes never stop at a gate, and a batch import owes no
+  continuation.
 - **Per-command validation, never a whole-decision gate.** An unknown `(target, type)`, or a
   standard command whose args fail its payload model, is an **unmet capability**: recorded in the
   basis, visible, and the other commands still issue (rule 9). A user request whose wake issued
@@ -812,3 +859,19 @@ API updates that proxy for subsequent calls without restarting PPMA. Credentials
 live in the native OS vault, configuration JSON contains no provider keys, and the
 settings API uses the same owner token as strict auth. `--profile fake` remains
 offline. See `docs/specs/hyperagent-runtime-settings.md`.
+
+### Experimental fast-event rollout (#405)
+
+`PPMA_FAST_EVENTS=on` opts into early low-risk Commander responses; unset keeps normal intake.
+Response work has one reserved worker independent of slow intake. The Commander reads at most
+8 early events per round (16,000 text characters each, attachments through the usual mechanism),
+with their original source privacy labels. Fast asks expire 30 seconds after the wake was committed;
+this is an execution bound, not a measured response SLO. Calibration TOML accepts `fast = 0.25`
+(the default fixed prior), independent of the ordinary per-type priors.
+
+Full ingestion persists its owed post-commit hook version with the memory writes; recovery pays
+those hooks without repeating extraction. Duplicate event triggers reuse their checkpoint.
+Exact `(target, type, arguments)` receipts survive settled work and follow query-answer chains;
+receipts are shown in later response context. Reworded actions are not semantic duplicates:
+richer explicit intent amendments, admission/backpressure and measured rollout gates remain open.
+The north wire schema is unchanged. ADR-0026 Amendment 1 is Proposed; keep this rollout opt-in.

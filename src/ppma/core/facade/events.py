@@ -26,13 +26,14 @@ from ppma.core.facade.commits import Commit, decision, label_delta
 from ppma.core.facade.reads import IntakeReads, complete, held_key, repointed
 from ppma.core.facade.streams import stream_delta, stream_status
 from ppma.core.flow.labels import SENSITIVE
+from ppma.core.ingestor import progress as ingest_progress
 from ppma.core.ingestor.ingestor import Ingestor, event_summary
 from ppma.core.ingestor.proposal import SurfaceProposal, WakeNote, event_app_refs
 from ppma.core.ingestor.surfaces import wake_key
 from ppma.core.records import INBOX_APP, flow_sources
 from ppma.core.surface.entry import UNKNOWN_SOURCE, JsonValue
 from ppma.core.surface.render import render_surface, split
-from ppma.core.triggers import TimerTrigger
+from ppma.core.triggers import ContinuationTrigger, TimerTrigger
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.errors import InferenceError, TransientInferenceError
 from ppma.hyper_agent.ports.harness import DispatchResult
@@ -190,6 +191,7 @@ class Events:
         trim_threshold: int,
         ledger: EventLedgerReader,
         reads: IntakeReads | None = None,
+        fast: bool = False,
     ) -> None:
         self._commit = commit
         self._ingestor = ingestor
@@ -199,10 +201,27 @@ class Events:
         self._ids = ids
         self._trim_threshold = trim_threshold
         self._trimming: set[str] = set()
+        self._fast = fast
+        """Whether an early wake is allowed at all (#405). Off unless the setting turns it on: a
+        gate verdict that asks for one is then simply a digest verdict like any other."""
 
     # ------------------------------------------------------------------ intake
     async def ingest(self, space: str, message: Message) -> Handled:
-        """A plain app or user event: gate (unless rule 1), extract, jurisdiction, one commit."""
+        """A plain app or user event: gate (unless rule 1), extract, jurisdiction, one commit.
+
+        With ``fast`` on, a gate verdict that says the user is waiting stops the run at the gate:
+        this commit records the verdict and the early wake, and the extract and jurisdiction it
+        left undone come back as the ``ContinuationTrigger`` on the returned ``Handled`` (#405).
+        """
+        previous = await self._commit.state.get(space, ingest_progress.progress_key(message.id))
+        progress = ingest_progress.parse(previous.value) if previous is not None else None
+        if progress is not None:
+            handled = await self._noop(
+                space, f"event {message.id} already checkpointed", trigger=message.id
+            )
+            if ingest_progress.resumable(progress):
+                return replace(handled, owed=(ContinuationTrigger(space, message.id),))
+            return handled
         status = stream_status(message)
         # The Core's copy of the app's stream state, in the same commit (TOOLS reads it, #609).
         streams = (stream_delta(status),) if status is not None else ()
@@ -230,12 +249,101 @@ class Events:
             if held is not None:
                 return held
             proposal = await self._ingestor.ingest(
-                space, message, skip_gate=skip_gate(message), decision_id=self._ids()
+                space,
+                message,
+                skip_gate=skip_gate(message),
+                decision_id=self._ids(),
+                fast=self._fast,
             )
         handled = await self._commit_proposal(
             space, message, proposal, decision_id=None, extra=streams
         )
         return await self.after_entries(space, handled, trigger=message.id)
+
+    async def continue_ingest(self, trigger: ContinuationTrigger) -> Handled:
+        """#405: the extract and jurisdiction an early wake left owed for one event.
+
+        The gate is not asked a second time — its verdict is the checkpoint on record — and the
+        early wake is not repeated: it is already committed, and its record is either consumed or
+        still due for the Runtime to queue. An event that owes nothing (its ingestion committed, or
+        it never got past nothing) gets a NOOP with the reason on record, so the trigger is never a
+        silent drop (rule 1). A run that fails for good is recorded as ``failed`` by the Ingestor's
+        own ``skipped`` path; one interrupted mid-run stays ``pending``, and the next start owes it
+        again — an unfinished ingestion is never lost.
+        """
+        space = trigger.space
+        event_id = trigger.event_id
+        record = await self._commit.state.get(space, ingest_progress.progress_key(event_id))
+        progress = ingest_progress.parse(record.value) if record is not None else None
+        entry = await self._ledger.get(space, event_id)
+        if progress is None or progress.gate is None or entry is None:
+            return await self._noop(
+                space,
+                f"no continuation is owed for {event_id}: "
+                + ("it is not on the ledger" if entry is None else "no gate verdict is on record"),
+                trigger=event_id,
+            )
+        if progress.hooks_version is not None:
+            await self.owed(space, version=progress.hooks_version, trigger=event_id)
+            updated = progress.model_copy(update={"hooks_version": None})
+            decision_id = self._ids()
+
+            async def acknowledge(version: int) -> ActivationDecision:
+                return decision(
+                    decision_id,
+                    rationale=f"post-ingestion hooks completed for {event_id}",
+                    basis=(BasisRef("event", event_id),),
+                    deltas=(ingest_progress.delta(updated),),
+                    expected_version=version,
+                )
+
+            return await self._commit.apply(space, acknowledge, trigger=f"hooks:{event_id}")
+        if not progress.owed():
+            return await self._noop(
+                space, f"the ingestion of {event_id} is already committed", trigger=event_id
+            )
+        if progress.gate.verdict == "noise":
+            # The gate called it noise; the early wake was the whole of what it owed.
+            return await self._noop(
+                space, f"the gate called {event_id} noise; nothing is owed", trigger=event_id
+            )
+        decision_id = self._ids()
+        proposal = await self._ingestor.ingest(
+            space,
+            entry.message,
+            skip_gate=False,
+            decision_id=decision_id,
+            gate=progress.gate,
+        )
+        early = progress.early
+        taken = (
+            early is not None
+            and await self._commit.state.get(space, wake_key(early.decision_id)) is None
+        )
+        handled = await self._commit_proposal(
+            space,
+            entry.message,
+            proposal,
+            decision_id=decision_id,
+            trigger=event_id,
+            prior=progress,
+            early=early.taken() if taken and early is not None else early,
+        )
+        return await self.after_entries(space, handled, trigger=event_id)
+
+    async def _noop(self, space: str, rationale: str, *, trigger: str) -> Handled:
+        """A NOOP decision for a trigger that needs no work, with its reason on record."""
+        decision_id = self._ids()
+
+        async def build(version: int) -> ActivationDecision:
+            return decision(
+                decision_id,
+                rationale=rationale,
+                basis=(BasisRef("continuation", trigger),),
+                expected_version=version,
+            )
+
+        return await self._commit.apply(space, build, trigger=trigger)
 
     async def resume(self, trigger: TimerTrigger) -> Handled:
         """ADR-0036: every read of a held event is in; run its intake with what was read."""
@@ -537,6 +645,10 @@ class Events:
 
         Nothing here may raise (rule 1): a trim that fails is logged and left to the next commit.
         """
+        record = await self._commit.state.get(space, ingest_progress.progress_key(trigger))
+        progress = ingest_progress.parse(record.value) if record is not None else None
+        if progress is not None and progress.hooks_version is not None:
+            return handled
         if handled.decision.kind.value == "noop":
             return handled
         touched = any(delta.key.startswith("surface/entries/") for delta in handled.decision.deltas)
@@ -604,7 +716,9 @@ class Events:
             # The failure is on record; the previous decision still names the wake records it
             # left, so the Runtime queues the Commander for them (rule 5).
             return previous
-        return handled
+        # The trim's own commit owes nothing, but the one it is trimming may: a continuation of
+        # the trimmed event rides along, exactly like the wake records above (#405).
+        return replace(handled, owed=previous.owed) if previous is not None else handled
 
     # ------------------------------------------------------------------ shared
     async def _commit_proposal(
@@ -617,15 +731,26 @@ class Events:
         trigger: str | None = None,
         answering: Answering | None = None,
         extra: tuple[Delta, ...] = (),
+        prior: ingest_progress.IngestProgress | None = None,
+        early: ingest_progress.EarlyWake | None = None,
     ) -> Handled:
         """Commit a proposal once; a skipped proposal is recorded as a failure (rule 9).
 
         ``answering`` adds the facade's own deltas to an answer's proposal and to every re-apply;
         a skipped answer still commits them, with a wake, beside the failure (#385).
+
+        Every commit also carries the event's durable progress record (#405 §2), built once here
+        and re-added on every rebuild like the rest of the facade's own deltas. ``prior`` is what
+        was on record before (a continuation's), and ``early`` the early-wake status to write;
+        neither is needed on the ordinary path, where this commit is the whole of the event.
         """
         trigger_ref = trigger or message.id
+        # #405: a run that stopped at the gate owes the rest of its ingestion. The Runtime queues
+        # the continuation after the early wake this same commit left due, never before it.
+        owed = (ContinuationTrigger(space=space, event_id=message.id),) if proposal.fast else ()
         if proposal.skipped is not None:
             failed_id = decision_id or self._ids()
+            progress = self._progress(message, proposal, failed_id, prior=prior, early=early)
             kept = (
                 answering.skipped(failed_id, at=self._commit.clock())
                 if answering is not None
@@ -638,22 +763,27 @@ class Events:
                 reason=proposal.skipped,
                 causation_id=message.id,
                 correlation_id=message.correlation_id,
-                extra=kept,
+                extra=(*kept, progress),
             )
             noop = decision(
                 failed_id,
                 rationale=f"could not decide on {trigger_ref} because {proposal.skipped}",
                 basis=proposal.basis,
-                deltas=kept,
+                deltas=(*kept, progress),
             )
-            return Handled(decision=noop, applied=applied)
+            return Handled(decision=noop, applied=applied, owed=owed)
+
+        chosen = decision_id or _decision_id_of(proposal) or self._ids()
+        # The progress record's early-wake branch names the decision that woke the Commander,
+        # which is the one this commit is written with. Built once, from the proposal the run
+        # returned: a re-apply drops the run's own fields, and the record must not follow it.
+        progress = self._progress(message, proposal, chosen, prior=prior, early=early)
 
         def prepared(proposal: SurfaceProposal) -> SurfaceProposal:
             proposal = with_requesting_app(proposal, message)
             proposal = answering.finish(proposal) if answering is not None else proposal
-            return replace(proposal, deltas=(*proposal.deltas, *extra)) if extra else proposal
+            return replace(proposal, deltas=(*proposal.deltas, progress, *extra))
 
-        chosen = decision_id or _decision_id_of(proposal) or self._ids()
         current = prepared(proposal)
 
         async def build(version: int) -> ActivationDecision:
@@ -661,6 +791,22 @@ class Events:
             if current.replay is not None and version != await self._commit.state.version(space):
                 current = prepared(
                     await self._ingestor.reapply(current, fresh=await self._commit.entries(space))
+                )
+            if prior is not None and any(
+                delta.key.startswith("surface/entries/") for delta in current.deltas
+            ):
+                progress_record = ingest_progress.parse(progress.value)
+                assert progress_record is not None
+                current = replace(
+                    current,
+                    deltas=tuple(
+                        ingest_progress.delta(
+                            progress_record.model_copy(update={"hooks_version": version + 1})
+                        )
+                        if delta.key == progress.key
+                        else delta
+                        for delta in current.deltas
+                    ),
                 )
             return decision(
                 chosen,
@@ -670,7 +816,7 @@ class Events:
                 expected_version=version,
             )
 
-        return await self._commit.apply(
+        handled = await self._commit.apply(
             space,
             build,
             trigger=trigger_ref,
@@ -679,6 +825,56 @@ class Events:
             # A retry re-applies the cached verbs with no model call, so it gets the attempts of
             # any model-free handler: with three, a wake and a dispatch's status updates landing
             # in the window could record a user's event as failed (rule 1).
+        )
+        if prior is not None and any(
+            delta.key.startswith("surface/entries/") for delta in handled.decision.deltas
+        ):
+            owed = (ContinuationTrigger(space, message.id),)
+        return replace(handled, owed=owed)
+
+    def _progress(
+        self,
+        message: Message,
+        proposal: SurfaceProposal,
+        decision_id: str,
+        *,
+        prior: ingest_progress.IngestProgress | None,
+        early: ingest_progress.EarlyWake | None,
+    ) -> Delta:
+        """The durable progress this commit records for its event (#405 §2).
+
+        The two branches are written independently: an early wake leaves ``ingestion: pending``,
+        and the continuation that finishes it writes ``committed`` (or ``failed``) without
+        touching the early branch. That is what lets a restart tell "an answer is out, the rest is
+        owed" from "this event is done" without reading a decision.
+        """
+        if proposal.fast:
+            if proposal.gate is None:
+                raise AssertionError("a fast proposal must carry the gate verdict it stopped on")
+            return ingest_progress.delta(
+                ingest_progress.IngestProgress(
+                    event_id=message.id,
+                    at=self._commit.clock(),
+                    gate=proposal.gate,
+                    early=ingest_progress.EarlyWake(decision_id=decision_id),
+                    ingestion=ingest_progress.Ingestion(status=ingest_progress.PENDING),
+                )
+            )
+        return ingest_progress.delta(
+            ingest_progress.IngestProgress(
+                event_id=message.id,
+                at=self._commit.clock(),
+                gate=proposal.gate or (prior.gate if prior is not None else None),
+                early=early if early is not None else (prior.early if prior is not None else None),
+                ingestion=ingest_progress.Ingestion(
+                    status=(
+                        ingest_progress.FAILED
+                        if proposal.skipped is not None
+                        else ingest_progress.COMMITTED
+                    ),
+                    reason=proposal.skipped or "",
+                ),
+            )
         )
 
 
