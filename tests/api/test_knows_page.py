@@ -134,3 +134,89 @@ def test_a_failing_dispatch_read_keeps_the_statements() -> None:
     page, told, *_ = json.loads(result.stdout)
     assert "Vegetarian." in told
     assert "store down" in page
+
+
+PLANS = [
+    {
+        "id": "p1",
+        "version": 2,
+        "status": "active",
+        "title": "Race on Saturday",
+        "about": ["Half-marathon on Saturday 24 October."],
+        "next_step": {"at": "2026-10-20T09:00:00Z", "what": "Did the easy run land?"},
+        "steps": 3,
+        "updated_at": "2026-10-17T08:00:00Z",
+    },
+    {
+        "id": "p2",
+        "version": 1,
+        "status": "ended",
+        "title": "Taper week",
+        "about": [],
+        "ends": "2026-10-16T09:00:00Z",
+        "next_step": None,
+        "steps": 4,
+        "updated_at": "2026-10-16T09:00:00Z",
+    },
+]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_active_plans_are_work_at_hand_and_finished_plans_are_work_done() -> None:
+    """#781: the Commander's plans join the work sections; only active plans are at hand."""
+    script = SCRIPT.replace(
+        'else if (path === "/v0/spaces/me/dispatches") body = { dispatches };',
+        'else if (path === "/v0/spaces/me/dispatches") body = { dispatches };\n'
+        '  else if (path === "/v0/spaces/me/plans") body = { items: plans };',
+    ).replace(
+        "const dispatches = [",
+        f"const plans = {json.dumps(PLANS)};\nconst dispatches = [",
+    )
+    script = script.replace(
+        "__CLIENT__", json.dumps((ASSETS / "js" / "client.js").as_uri())
+    ).replace("__KNOWS__", json.dumps((ASSETS / "js" / "knows.js").as_uri()))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    _, _, at_hand, done = json.loads(result.stdout)
+    for text in ("Race on Saturday", "Did the easy run land?", "Due", "Planned"):
+        assert text in at_hand, text
+    for text in ("Taper week", "Done"):
+        assert text in done, text
+    assert "Race on Saturday" not in done
+    assert "Taper week" not in at_hand
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_work_at_hand_is_empty_only_without_plans_and_running_dispatches() -> None:
+    """#781: an active plan keeps *Work at hand* from reading empty with no dispatch running."""
+    script = SCRIPT.replace(
+        'else if (path === "/v0/spaces/me/dispatches") body = { dispatches };',
+        'else if (path === "/v0/spaces/me/dispatches") body = { dispatches: [] };\n'
+        '  else if (path === "/v0/spaces/me/plans") body = { items: plans };',
+    ).replace(
+        "const dispatches = [",
+        f"const plans = {json.dumps(PLANS)};\nconst dispatches = [",
+    )
+    script = script.replace(
+        "__CLIENT__", json.dumps((ASSETS / "js" / "client.js").as_uri())
+    ).replace("__KNOWS__", json.dumps((ASSETS / "js" / "knows.js").as_uri()))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    _, _, at_hand, done = json.loads(result.stdout)
+    assert "Race on Saturday" in at_hand
+    assert "Nothing in progress." not in at_hand
+    assert "Taper week" in done

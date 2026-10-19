@@ -1093,6 +1093,143 @@
         "title": "PendingFlow",
         "type": "object"
       },
+      "PlanNextStep": {
+        "description": "The earliest upcoming step of a plan, as the user reads it.",
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the step is next due (UTC).",
+            "title": "At"
+          },
+          "what": {
+            "default": "",
+            "description": "Human-readable step: the question, or the effect.",
+            "title": "What",
+            "type": "string"
+          }
+        },
+        "title": "PlanNextStep",
+        "type": "object"
+      },
+      "PlanStatus": {
+        "description": "Lifecycle of a plan: active while its steps may run, else stopped or ended.",
+        "enum": [
+          "active",
+          "stopped",
+          "ended"
+        ],
+        "title": "PlanStatus",
+        "type": "string"
+      },
+      "PlanView": {
+        "description": "A plan as exposed to the owner (docs/contract.md §8).",
+        "properties": {
+          "about": {
+            "description": "The about entries' texts (never raw ids).",
+            "items": {
+              "type": "string"
+            },
+            "title": "About",
+            "type": "array"
+          },
+          "ends": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the plan ends (UTC).",
+            "title": "Ends"
+          },
+          "id": {
+            "default": "",
+            "description": "The plan's id.",
+            "title": "Id",
+            "type": "string"
+          },
+          "next_step": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanNextStep"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The earliest upcoming step, or null when none remains."
+          },
+          "status": {
+            "$ref": "#/components/schemas/PlanStatus",
+            "default": "active",
+            "description": "Current lifecycle status."
+          },
+          "steps": {
+            "default": 0,
+            "description": "How many steps the plan holds.",
+            "title": "Steps",
+            "type": "integer"
+          },
+          "title": {
+            "default": "",
+            "description": "Human title from the about entries and next step.",
+            "title": "Title",
+            "type": "string"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the plan last changed (UTC).",
+            "title": "Updated At"
+          },
+          "version": {
+            "default": 1,
+            "description": "The plan's version; an amend bumps it.",
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "title": "PlanView",
+        "type": "object"
+      },
+      "PlansResponse": {
+        "description": "A listing of a space's plans (docs/contract.md §8).",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PlanView"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "space": {
+            "default": "",
+            "description": "The space the plans belong to.",
+            "title": "Space",
+            "type": "string"
+          }
+        },
+        "title": "PlansResponse",
+        "type": "object"
+      },
       "ResourceDecl": {
         "description": "A resource the app owns, addressed by ``{app}://`` URI (MCP Resource-template shape).",
         "properties": {
@@ -2515,6 +2652,60 @@
           }
         ],
         "summary": "App → PPMA events, always as a MessageBatch."
+      }
+    },
+    "/v0/spaces/{space}/plans": {
+      "get": {
+        "operationId": "list_plans",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space",
+            "required": true,
+            "schema": {
+              "title": "Space",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlansResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "List the plans PPMA has installed; owner only."
       }
     },
     "/v0/spaces/{space}/stream": {

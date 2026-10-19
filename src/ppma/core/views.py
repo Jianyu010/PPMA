@@ -14,6 +14,8 @@ from typing import Any
 from pydantic import ValidationError
 
 from ppma.core import records
+from ppma.core.commander.plan_ops import parse_plans
+from ppma.core.commander.plans import PLANS_PREFIX, Plan, Step, first_occurrence
 from ppma.core.commander.tools import load_manifests
 from ppma.core.commit import CONVERSE_TURN
 from ppma.core.feed import feed_items
@@ -36,6 +38,7 @@ from ppma_contracts.memory import (
     Statement,
     StatementOrigin,
 )
+from ppma_contracts.plans import PlanNextStep, PlansResponse, PlanStatus, PlanView
 from ppma_contracts.standard import IMPORT_ITEM, UI_ASK, USER_REQUEST, UiAskResult
 
 ENTRIES_PREFIX = "surface/entries/"
@@ -137,6 +140,40 @@ class Views:
         if record is None:
             return None
         return self._dispatch_view(record)
+
+    async def plans(self, space: str) -> PlansResponse:
+        """``space``'s plans as the owner reads them: a human title, next step and due time."""
+        plans = parse_plans(await self._state.list(space, prefix=PLANS_PREFIX))
+        entries = {
+            record.key.removeprefix(ENTRIES_PREFIX): Entry.model_validate(record.value)
+            for record in await self._state.list(space, prefix=ENTRIES_PREFIX)
+        }
+        now = datetime.now(UTC)
+        items = [self._plan_view(plan, entries, now) for plan in plans.values()]
+        items.sort(key=lambda item: item.updated_at or now, reverse=True)
+        return PlansResponse(space=space, items=items)
+
+    @staticmethod
+    def _plan_view(plan: Plan, entries: Mapping[str, Entry], now: datetime) -> PlanView:
+        texts = [entries[ref].claim.text for ref in plan.about if ref in entries]
+        upcoming = [
+            (at, step) for step in plan.steps if (at := first_occurrence(step, now=now)) is not None
+        ]
+        next_step: PlanNextStep | None = None
+        if upcoming:
+            at, step = min(upcoming, key=lambda pair: pair[0])
+            next_step = PlanNextStep(at=at, what=_step_label(step))
+        return PlanView(
+            id=plan.plan_id,
+            version=plan.version,
+            status=PlanStatus(plan.status),
+            title=_plan_title(texts, next_step),
+            about=texts,
+            ends=plan.ends,
+            next_step=next_step,
+            steps=len(plan.steps),
+            updated_at=plan.updated_at,
+        )
 
     async def explanation(self, space: str, decision_id: str) -> Explanation | None:
         """The decision's rationale and basis plus the skeleton's readable summary and steps."""
@@ -387,3 +424,25 @@ class Views:
             decision_id=value.get("decision_id"),
             correlation_id=value.get("correlation_id"),
         )
+
+
+def _step_label(step: Step) -> str:
+    """A step as the user reads it: the review question, or the effect's human label."""
+    if step.kind == "review" and step.question:
+        return step.question.strip()
+    if step.command is not None:
+        for key in ("title", "summary", "text", "name"):
+            value = step.command.args.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        return f"{step.command.target}: {step.command.type}"
+    return "A step"
+
+
+def _plan_title(texts: Sequence[str], next_step: PlanNextStep | None) -> str:
+    """A human title: the about entries' texts, else the next step, never a raw id."""
+    if texts:
+        return "; ".join(texts[:3])
+    if next_step is not None:
+        return next_step.what
+    return "A plan"

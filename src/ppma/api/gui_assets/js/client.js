@@ -587,8 +587,9 @@ async function readEvents(path, onData, signal) {
 
 // ------------------------------------------------------------------ what PPMA knows (Core, #480)
 //
-// The owner's read of the space: the about_me memory view (statements with their origin) and the
-// dispatches (work at hand, work done). Both are owner-only routes of the north contract.
+// The owner's read of the space: the about_me memory view (statements with their origin), the
+// dispatches and the plans (work at hand, work done). All are owner-only routes of the north
+// contract.
 
 const MEMORY_SPACE = "me";
 
@@ -608,4 +609,14 @@ export const memory = {
     live("work", () => call("GET", `/v0/spaces/${MEMORY_SPACE}/dispatches`), preview.memory.dispatches, PROBE).then(
       (list) => list.dispatches,
     ),
+  /** The Commander's plans, or [] on a backend that doesn't serve the route yet. */
+  plans: async () => {
+    try {
+      const result = await live("work", () => call("GET", `/v0/spaces/${MEMORY_SPACE}/plans`), preview.memory.plans);
+      return result?.items ?? [];
+    } catch (error) {
+      if (error instanceof PpmaError && (error.status === 404 || error.status === 405)) return [];
+      throw error;
+    }
+  },
 };

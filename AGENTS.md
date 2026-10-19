@@ -21,6 +21,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-19 — **The Commander's plans reach Work at hand (#781)**: the owner-only `GET
+  /v0/spaces/{space}/plans` reads a space's plans as `PlanView`s — a human title from the
+  `about` entries and next step, the due time and step count, never raw ids. The About you panel
+  lists active plans next to in-flight dispatches and sends stopped/ended ones to Work done.
+
 - 2026-10-19 — **Desktop has a skippable startup screen (#680)**: an interactive launch shows a short animated PPMA intro while the backend starts; Skip opens the GUI immediately, startup errors replace the intro, and login/background launches stay hidden.
 - 2026-10-19 — **Extract answers without deliberating (#688)**: `EXTRACT_FRAMING` (and so the
   outcome, `ui.ask`-answer and batch variants) says "extract without deliberating", and both

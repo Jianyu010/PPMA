@@ -4,6 +4,14 @@ Semver. While on 0.x, a breaking change bumps the minor version. Consumers must 
 fields and message types (tolerant reader), so additive changes are non-breaking.
 
 ## Unreleased
+Additive (PPMA#781): the owner's read of the Commander's plans.
+- Owner-only route `GET /v0/spaces/{space}/plans` → `PlansResponse{space, items[PlanView]}`.
+  `PlanView{id?, version?, status?: active | stopped | ended, title?, about?: [text], ends?,
+  next_step?: PlanNextStep{at?, what?}, steps?, updated_at?}` is the plan as the user reads it:
+  `title` is derived from the `about` entries and the next step, never raw ids; `about` holds the
+  entries' texts. An app token gets 403. New models: `PlanStatus`, `PlanNextStep`, `PlanView`,
+  `PlansResponse`. Additive.
+
 Additive (ADR-0039, PPMA#732): who holds the work.
 - `app.holder {work, title?, holder: user | ppma | other | none | unknown, strength?: hard |
   soft, who?, offered?, closed?, until?, since?}`: an app reports who holds one piece of its work.

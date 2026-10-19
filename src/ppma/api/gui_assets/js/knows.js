@@ -1,12 +1,13 @@
 // What PPMA knows (#480 point 4): what you told PPMA, what it worked out (and what your apps
-// reported), and the work it has at hand and has done. Read-only: the about_me memory view and the
-// dispatches, both owner routes of the north contract, and the owner's requests PPMA is still on
-// (the feed's working "request" items, #662).
+// reported), and the work it has at hand and has done. Read-only: the about_me memory view, the
+// dispatches and the Commander's plans, all owner routes of the north contract, and the owner's
+// requests PPMA is still on (the feed's working "request" items, #662).
 
 import { feed, memory, sources } from "./client.js";
-import { ago, fill, h } from "./dom.js";
+import { ago, fill, h, inZone } from "./dom.js";
 
 const OPEN = new Set(["queued", "running", "reviewing"]);
+const ACTIVE_PLAN = "active";
 const STATUS_TEXT = {
   queued: "Waiting to start",
   running: "Working on it",
@@ -19,16 +20,20 @@ const STATUS_TEXT = {
 const DONE_SHOWN = 10;
 
 export function renderKnows(root) {
-  const state = { loaded: false, statements: [], dispatches: [], requests: [], error: null };
+  const state = { loaded: false, statements: [], dispatches: [], plans: [], requests: [], error: null };
 
   // Each read keeps its own result: one failing never hides what the other found.
   const load = async () => {
     const [view, dispatches, items] = await Promise.allSettled([memory.aboutMe(), memory.dispatches(), feed.list()]);
+    // Plans live in the "work" area too; read them after dispatch probing so the area is settled.
+    const [plans] = await Promise.allSettled([memory.plans()]);
     const errors = [];
     if (view.status === "fulfilled") state.statements = view.value.statements ?? [];
     else errors.push(`Couldn't read what PPMA knows: ${view.reason?.message ?? view.reason}`);
     if (dispatches.status === "fulfilled") state.dispatches = dispatches.value ?? [];
     else errors.push(`Couldn't read PPMA's work: ${dispatches.reason?.message ?? dispatches.reason}`);
+    if (plans.status === "fulfilled") state.plans = plans.value ?? [];
+    else errors.push(`Couldn't read PPMA's plans: ${plans.reason?.message ?? plans.reason}`);
     // The owner's requests PPMA is still on (#662): shown as work until PPMA has decided on them.
     if (items.status === "fulfilled") state.requests = (items.value ?? []).filter((i) => i.kind === "request" && i.status === "working");
     else errors.push(`Couldn't read your requests: ${items.reason?.message ?? items.reason}`);
@@ -44,13 +49,22 @@ export function renderKnows(root) {
     }
     const told = state.statements.filter((s) => s.origin === "user");
     const learned = state.statements.filter((s) => s.origin !== "user");
+    const activePlans = state.plans
+      .filter((p) => p.status === ACTIVE_PLAN)
+      .map((p) => ({ ...p, kind: "plan" }));
+    const finishedPlans = state.plans
+      .filter((p) => p.status !== ACTIVE_PLAN)
+      .map((p) => ({ ...p, kind: "plan" }));
     const atHand = [
-      ...state.requests.map((r) => ({ title: `You asked: ${r.body}`, summary: null, status: "request", updated_at: r.created_at })),
-      ...state.dispatches.filter((d) => OPEN.has(d.status)),
+      ...state.requests.map((r) => ({ kind: "request", title: `You asked: ${r.body}`, summary: null, status: "request", updated_at: r.created_at })),
+      ...activePlans,
+      ...state.dispatches.filter((d) => OPEN.has(d.status)).map((d) => ({ ...d, kind: "dispatch" })),
     ];
-    const done = state.dispatches
-      .filter((d) => !OPEN.has(d.status))
-      .sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)))
+    const done = [
+      ...finishedPlans,
+      ...state.dispatches.filter((d) => !OPEN.has(d.status)).map((d) => ({ ...d, kind: "dispatch" })),
+    ]
+      .sort((a, b) => String(b.updated_at ?? "").localeCompare(String(a.updated_at ?? "")))
       .slice(0, DONE_SHOWN);
     fill(
       root,
@@ -116,7 +130,11 @@ function statement(s, tag) {
   );
 }
 
-function work(d) {
+function work(item) {
+  return item.kind === "plan" ? plan(item) : dispatchWork(item);
+}
+
+function dispatchWork(d) {
   return h(
     "li",
     { class: "knows-item" },
@@ -124,4 +142,30 @@ function work(d) {
     d.summary && h("p", { class: "knows-sub" }, d.summary),
     h("p", { class: "knows-meta" }, h("span", { class: `knows-tag work-${d.status}` }, STATUS_TEXT[d.status] ?? d.status), ago(d.updated_at)),
   );
+}
+
+const PLAN_STATUS = { active: "Planned", stopped: "Stopped", ended: "Done" };
+
+function plan(p) {
+  const next = p.next_step;
+  const what = [next?.what, next?.at && `Due ${when(next.at)}`].filter(Boolean).join(" · ");
+  return h(
+    "li",
+    { class: "knows-item" },
+    h("p", { class: "knows-text" }, p.title || "A plan"),
+    what && h("p", { class: "knows-sub" }, what),
+    h(
+      "p",
+      { class: "knows-meta" },
+      h("span", { class: `knows-tag work-${p.status}` }, PLAN_STATUS[p.status] ?? "Plan"),
+      ago(p.updated_at),
+    ),
+  );
+}
+
+/** A future time in the user's timezone (the zone page times are shown in, #668). */
+function when(iso) {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return "";
+  return at.toLocaleString(undefined, inZone({ weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }));
 }
