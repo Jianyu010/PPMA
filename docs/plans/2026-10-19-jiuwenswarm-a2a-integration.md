@@ -38,7 +38,11 @@ documents an **opt-in** Gateway A2A server, normally listening at
 `/.well-known/agent-card.json`. The guide shows JSON-RPC `SendMessage` and
 `SendStreamingMessage`. The *currently documented* `a2a-sdk` optional installation,
 protocol version and message/artifact response shapes must be checked against a pinned
-JiuwenSwarm version before implementing a transport. The ordinary JiuwenSwarm web UI port
+JiuwenSwarm version before implementing a transport. Upstream currently documents
+`A2A_SERVER_EXPOSE_REASONING=true` as the default: the gateway can emit thinking content as
+working-state events. A client must not save or surface such events as a final report, evidence,
+provenance, or logs. Prefer requiring this server option to be disabled, and filter defensively
+on the PPMA side as well. The ordinary JiuwenSwarm web UI port
 and its model `api_base` are **not** the A2A endpoint.
 
 The [model configuration guide](https://github.com/openJiuwen-ai/jiuwenswarm/blob/develop/docs/en/Configuration.md)
@@ -75,14 +79,21 @@ write storage, or impersonate PPMA-owned apps.
   profile enforced on the JiuwenSwarm side, **or** a separately reviewed, owner-approved
   delegation policy which explicitly grants those effects. If neither is available, refuse
   to enable the backend. Merely telling the agent "do not use tools" is not enforcement.
-- **Trust and data flow:** The Core's flow check and HyperAgent's `ClearedAgent` must
-  authorize all context, attachment and free-text sensitivity labels *before* transport.
-  Never infer `local` trust from a 127.0.0.1 URL. Changing endpoint, identity, or
-  model/agent profile invalidates a previously pinned clearance.
+- **Trust and data flow:** The Core's flow check must authorize the entire outgoing
+  `DispatchEnvelope` (goal, criteria, context, attachments and free text) *before* transport.
+  **Do not assume `ClearedAgent` covers this:** it guards the `Agent.ask` port, while the
+  proposed A2A adapter would implement the separate `Harness.run` port. Explicitly implement
+  and test a fail-closed harness-level clearance guard using the existing `EngineTrust` and
+  sensitivity-label semantics, including `None`/unlabelled sensitivity. Never infer `local`
+  trust from a 127.0.0.1 URL. Changing endpoint, identity, or model/agent profile invalidates
+  a previously pinned clearance.
 - **Endpoint:** Require an explicit owner-configured A2A URL. Prefer loopback; require HTTPS
   for remote traffic, with any insecure remote HTTP opt-in subject to the existing URL policy.
   Reject URL-embedded credentials, fragments, redirect chains and non-HTTP(S) schemes.
-  Protect against untrusted Agent Cards redirecting requests to another host.
+  Validate the actual resolved/connected address against the configured destination to guard
+  against DNS rebinding, private-network/metadata access and hostname aliases; re-check after
+  endpoint changes. Do not follow Agent Card-supplied URLs without explicit same-origin and
+  endpoint-policy validation. No automatic fallback to an untrusted A2A server.
 - **Credentials:** Store bearer tokens only in the existing native OS keychain, never in
   `engines.json`, logs, cassettes or A2A payloads. A draft probe must not silently reuse a
   saved secret when the endpoint changes. Do not load credentials from the external agent's
@@ -91,15 +102,23 @@ write storage, or impersonate PPMA-owned apps.
   unrelated dispatch inherits a prior agent's conversation or workspace. Do not send the PPMA
   owner token, app tokens, data directory path, or raw unapproved file URIs.
 - **Budgets and failures:** Bound connect/read/wall time and response bytes, count calls and
-  expose provenance. Classify network loss, timeout, 429 and 5xx as transient *for the caller*,
-  but do **not** automatically replay a possibly accepted agent task: retries of stateful
-  executions may repeat tool effects. Establish a recover/status/cancel protocol or
-  fail closed when submission outcome is ambiguous. Non-success terminal states and malformed
-  responses must never be interpreted as successful empty output.
+  expose provenance. A remote agent can spend tokens or money **outside** PPMA's `Agent.ask`
+  policy: `missions.worker` only post-checks reported usage and cannot pre-authorize remote
+  spend. Before submission, reject dispatches with hard cost/token ceilings unless the pinned
+  JiuwenSwarm deployment proves it can enforce them server-side; absent trustworthy usage,
+  never represent a budget-limited run as within budget. Classify network loss, timeout, 429
+  and 5xx as transient *for diagnosis*, but do **not** automatically replay a possibly
+  accepted agent task through *any* layer of PPMA's retry/resume path: stateful executions can
+  repeat tool effects. Establish a recover/status/cancel protocol or fail closed when submission
+  outcome is ambiguous. Cancellation of local waiting is **not** evidence that the remote job
+  stopped. Non-success terminal states and malformed responses must never become a successful
+  empty output.
 - **Output authority:** Remote text, proposed actions, tool transcripts and attachments are
-  untrusted. Stage them as mission output only; the existing Core reviews/commits. Never accept
-  remote claims of calibrated confidence, completed app commands, trusted provenance, or
-  already-authorized side effects.
+  untrusted. Stage only *final, validated* results as mission output; the existing Core
+  reviews/commits. Do not turn A2A working-state/reasoning/streaming events into PPMA evidence,
+  persistent diagnostic logs or user-visible answers. Apply bounds/redaction before staging,
+  and never accept remote claims of calibrated confidence, completed app commands, trusted
+  provenance, or already-authorized side effects.
 
 A product decision allowing a side-effecting external harness without these guardrails
 requires a new *proposed* ADR and the owner's acceptance; it cannot be smuggled into an
@@ -123,9 +142,14 @@ adapter PR.
       existing `Harness` port, with transport injection for deterministic tests.
 - [ ] Keep A2A SDK imports (if needed) inside `hyper_agent.adapters`, under an optional
       `pyproject.toml` extra; no new `core`, `missions` or contract imports of vendor SDKs.
-- [ ] Map mission envelope -> fresh A2A request; map final response -> proposal, diagnostics,
-      provenance and usage when reported. Preserve the existing `DispatchResult` validation
-      and mission lifecycle. Do not invent token counts for providers that omit them.
+- [ ] Map mission envelope -> fresh A2A request; map terminal response -> proposal, bounded
+      diagnostics, provenance and usage when reported. Preserve the existing `DispatchResult`
+      validation and mission lifecycle; do not invent token counts for providers that omit them.
+      Reuse `EngineTrust` clearance semantics **at the harness boundary** (not by wrapping
+      `ClearedAgent`, which protects only `ask`) and fail closed before any HTTP request.
+- [ ] Define attempt identity and reconciliation across worker timeout, Core re-dispatch and
+      process restart, or keep retries/recovery disabled for ambiguous remote submissions.
+      Ensure this cannot accidentally reuse a remote task/context identity.
 - [ ] Enforce the connection, payload, task and cancellation bounds above.
 - [ ] Reuse the `tests/hyper_agent/conformance` approach with a fake A2A transport.
 
@@ -153,11 +177,15 @@ per `AGENTS.md` invariant 12.
 | Malformed envelope, missing text, nonterminal status | Typed permanent failure; no Core commit |
 | HTTP 429 / 5xx, transport timeout | Typed transient failure; no automatic duplicate submission |
 | Ambiguous submission (disconnect after send) | No re-send until remote task identity is reconciled |
-| Cancel/deadline during a long task | Stop waiting; attempt bounded remote cancellation where supported |
+| Cancel/deadline during a long task | Stop waiting; attempt bounded remote cancellation where supported, never assert it succeeded without proof |
+| Remote spend unknown, hard token/cost budget set | Refuse preflight unless deployment enforces the budget, never silently report zero spend |
+| Untrusted A2A Agent Card or rebinding address | Refuse cross-origin/private-network/metadata egress before disclosure |
 | Overlarge payload/response, unsupported media | Reject before disclosure / reject bounded response |
+| Harness-level `EngineTrust` rejects labels, including unknown sensitivity | Zero HTTP requests (the `Agent.ask`-only `ClearedAgent` is not sufficient) |
 | Flow policy refuses health/personal context | No outbound A2A request; no sensitive data leak |
 | Saved endpoint/key changed | Old trust pin and credential never silently reused |
 | Two concurrent tasks | Separate A2A context IDs; no cross-task history or result mixing |
+| Working-state stream includes reasoning/tool traces | Excluded from final proposal, evidence, logs and user feed; final-only output |
 | Untrusted remote tool claims a command was executed | Still only a proposal; PPMA does not mark an app outcome |
 | Offline/disconnected JiuwenSwarm | Honest status and diagnostics, no fake "Connected" |
 | Existing fake/OpenAI/CLI adapters | No behavior or GUI regression |
