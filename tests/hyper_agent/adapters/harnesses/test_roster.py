@@ -538,7 +538,8 @@ async def test_decide_capabilities_describe_each_configured_fallback() -> None:
     from ppma.hyper_agent.ports.harness import Harness
 
     source = FixedSource([_cli("claude-code", trust=CLOUD)])
-    now = lambda: datetime.now(UTC)
+    def now() -> datetime:
+        return datetime.now(UTC)
 
     def with_fallback(fallback: Harness) -> RosterHarness:
         return RosterHarness(
