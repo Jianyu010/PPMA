@@ -4,14 +4,19 @@ Days are UTC issuance/recording cohorts, including days with no activity. Outcom
 observed through a fixed ledger head, so unanswered commands are censored, not failures.
 An executed/rejected/modified outcome is only a proxy for correctness, not a user rating.
 Tool effects use the current manifest snapshot; unknown tools are reported separately.
+
+The scan costs O(entries in the space), never O(``days``): an outcome inside the window may answer
+a command issued long before it, so every command must be seen for late answers to be censored
+correctly. ``days`` bounds the reported window and ``PAGE_SIZE`` the memory of one read, not the
+total work.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from ppma.core.records import SYSTEM_SPACE
-from ppma.storage.ports.read import EventLedgerReader, LedgerEntry, StateReader
+from ppma.storage.ports.read import EventLedgerReader, LedgerEntry, StateReader, StateRecord
 from ppma_contracts.envelope import Kind, Message
 
 PAGE_SIZE = 500
@@ -19,6 +24,30 @@ PAGE_SIZE = 500
 
 def _day(at: datetime) -> str:
     return at.astimezone(UTC).date().isoformat()
+
+
+def _effects(records: Sequence[StateRecord]) -> dict[tuple[str, str], str]:
+    """``(app, tool) -> effect`` from the current manifests (``apps/<app>/manifest``).
+
+    A record value is opaque state, so every field is read defensively: one malformed manifest
+    record (older, partial, or written by something other than a manifest) is skipped rather than
+    raising through the whole snapshot. Its tools then fall into ``unknown_tools``, the same
+    bucket as tools no readable manifest declares.
+    """
+    effects: dict[tuple[str, str], str] = {}
+    for record in records:
+        if not record.key.endswith("/manifest"):
+            continue
+        app, tools = record.value.get("app"), record.value.get("tools")
+        if not isinstance(app, str) or not isinstance(tools, list):
+            continue
+        for tool in tools:
+            if not isinstance(tool, dict):
+                continue
+            name, effect = tool.get("name"), tool.get("effect")
+            if isinstance(name, str) and isinstance(effect, str):
+                effects[(app, name)] = effect
+    return effects
 
 
 def _empty() -> dict[str, Any]:
@@ -61,10 +90,12 @@ def _finish(counts: dict[str, Any]) -> dict[str, Any]:
 class AttentionMetrics:
     """Read-only, restart-independent cohorts.
 
-    The ledger is scanned in bounded pages through a captured head. Manifests are read
-    once, separately: this is explicitly a current-tool classification, not a historical
-    manifest reconstruction. Memory holds window commands plus ids/targets of historical
-    commands awaiting their first outcome. No payload text or command ids leave the report.
+    The whole ledger is scanned in bounded pages through a captured head, because a windowed
+    outcome may answer a command issued before the window; ``days`` sizes the report, not the
+    scan. Manifests are read once, separately: this is explicitly a current-tool classification,
+    not a historical manifest reconstruction. Memory holds window commands plus ids/targets of
+    historical commands awaiting their first outcome. No payload text or command ids leave the
+    report.
     """
 
     def __init__(
@@ -83,21 +114,21 @@ class AttentionMetrics:
         now = self._clock().astimezone(UTC)
         start = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=days - 1)
         daily = {_day(start + timedelta(days=i)): _empty() for i in range(days)}
-        effects = {
-            (str(record.value["app"]), str(tool["name"])): str(tool["effect"])
-            for record in await self._state.list(SYSTEM_SPACE, prefix="apps/")
-            if record.key.endswith("/manifest")
-            for tool in record.value.get("tools", [])
-        }
+        effects = _effects(await self._state.list(SYSTEM_SPACE, prefix="apps/"))
         head = await self._ledger.head(space)
         commands: dict[str, LedgerEntry] = {}
         outcomes: dict[str, Message] = {}
         awaiting: dict[str, str | None] = {}
         cursor = 0
+        truncated = False
         while cursor < head:
             page = await self._ledger.read(space, after=cursor, limit=PAGE_SIZE)
             if not page:
-                raise RuntimeError("ledger ended before captured metrics head")
+                # A conforming ledger is gapless up to its head, so an empty page here means
+                # entries it counted are unreadable now (retention) or head and read disagree.
+                # Report the entries that were readable, flagged, not a failed endpoint.
+                truncated = True
+                break
             for entry in page:
                 if entry.seq > head:
                     break
@@ -183,6 +214,7 @@ class AttentionMetrics:
         return {
             "space": space,
             "head": head,
+            "truncated": truncated,
             "from": start.isoformat(),
             "as_of": now.isoformat(),
             "timezone": "UTC",

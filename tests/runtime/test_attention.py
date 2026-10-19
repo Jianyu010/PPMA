@@ -7,9 +7,12 @@ from typing import Any
 import pytest
 
 from ppma.core.commit import Committer
+from ppma.core.records import SYSTEM_SPACE
 from ppma.runtime.observe.attention import AttentionMetrics
 from ppma.storage.adapters.memory import InMemoryEventLedger, InMemoryStateStore
 from ppma.storage.adapters.sqlite import SqliteEventLedger, SqliteStateStore
+from ppma.storage.ports.read import CommitProvenance
+from ppma.storage.ports.write import StateChange
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
 from ppma_contracts.manifest import ToolDecl, ToolEffect
@@ -160,8 +163,57 @@ async def test_bounded_pages_and_fixed_head(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(ledger, "read", growing_read)
     result = await AttentionMetrics(ledger, state, clock=lambda: NOW).snapshot("me")
     assert result["head"] == 5
+    assert result["truncated"] is False
     assert result["totals"]["explicit_inputs"] == 5
     assert calls == [2, 2, 2]
+
+
+@pytest.mark.anyio
+async def test_unreadable_page_returns_a_flagged_report(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ledger that cannot read up to its own head yields the readable report, flagged.
+
+    A conforming ledger is gapless, so this is a retention or head/read mismatch: the observer
+    endpoint still answers instead of raising through the route (review F3).
+    """
+    ledger, state = InMemoryEventLedger(clock=lambda: NOW), InMemoryStateStore()
+    for _ in range(3):
+        await ledger.append("me", event("user.request"))
+
+    async def empty_read(space: str, *, after: int = 0, limit: int = 100) -> Any:
+        return []
+
+    monkeypatch.setattr(ledger, "read", empty_read)
+    result = await AttentionMetrics(ledger, state, clock=lambda: NOW).snapshot("me", days=1)
+    assert result["head"] == 3
+    assert result["truncated"] is True
+    assert result["totals"]["explicit_inputs"] == 0
+
+
+@pytest.mark.anyio
+async def test_malformed_manifest_records_are_skipped() -> None:
+    """A ``.../manifest`` record that is not a manifest costs its own tools, not the report.
+
+    Every field of the opaque record value is read defensively, so a partial or non-manifest
+    record is skipped and its tools are counted as unknown (review F2).
+    """
+    ledger, state = InMemoryEventLedger(clock=lambda: NOW), InMemoryStateStore()
+    manifest = helpers.manifest("notes")
+    tool = ToolDecl(
+        name="notes.create", description="Create", input_schema={}, effect="create", reversible=True
+    )
+    await Committer(ledger, state).register_manifest(manifest.model_copy(update={"tools": (tool,)}))
+    provenance = CommitProvenance(actor="test", trigger="test", decision_id=None, basis=(), at=NOW)
+    for key, value in [
+        ("apps/no_app/manifest", {"tools": [{"name": "no_app.create", "effect": "create"}]}),
+        ("apps/odd_tools/manifest", {"app": "odd_tools", "tools": ["not-a-tool", 7]}),
+        ("apps/no_effect/manifest", {"app": "no_effect", "tools": [{"name": "no_effect.create"}]}),
+    ]:
+        await state.commit(SYSTEM_SPACE, [StateChange(key=key, value=value)], provenance)
+    await ledger.append("me", command("notes.create"))
+    await ledger.append("me", command("no_app.create"))
+    result = await AttentionMetrics(ledger, state, clock=lambda: NOW).snapshot("me", days=1)
+    assert result["totals"]["actions_issued"] == 1
+    assert result["totals"]["unknown_tools"] == 1
 
 
 @pytest.mark.anyio
