@@ -831,7 +831,8 @@ def test_usage_session_total_and_retrigger_multiple_are_pure() -> None:
     script = """
       const stored = new Map();
       globalThis.window = { location: { search: "" },
-        localStorage: { getItem: (k) => stored.get(k) ?? null, setItem: (k, v) => stored.set(k, v) },
+        localStorage: {
+          getItem: (k) => stored.get(k) ?? null, setItem: (k, v) => stored.set(k, v) },
         dispatchEvent: () => {} };
       const {usageCounters, shouldWarn, acknowledgedMultipleFor, formatTokenCount,
         backendSettingsChanged, beginUsageSession} = await import(__USAGE__);
@@ -1743,7 +1744,10 @@ def test_usage_layout_places_display_greeting_and_warning() -> None:
     assert "bottom:" in display_rule
     assert "right:" in display_rule
     greeting_rule = styles.split(".greeting-row {", 1)[1].split("}", 1)[0]
-    assert "justify-content: center" in greeting_rule
+    # The greeting holds the middle of three columns, so a warning beside it never moves it.
+    assert "grid-template-columns: 1fr auto 1fr" in greeting_rule
+    assert ".greeting-row > .greeting { grid-column: 2; }" in styles
+    assert ".usage-warning-slot { grid-column: 3;" in styles
     assert ".usage-warning {" in styles
     assert 'class: "usage-display"' in main
     assert '"data-usage-display"' in main

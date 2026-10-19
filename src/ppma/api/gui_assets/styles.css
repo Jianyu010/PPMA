@@ -113,8 +113,22 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .feed { max-width: 660px; margin: 0 auto; padding: 28px 24px 120px; }
 .feed-head { margin: 20px 0 28px; text-align: center; }
 .eyebrow { margin: 0 0 4px; font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); }
-/* The greeting is always top and centered; the usage warning rides to its right. */
-.greeting-row { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 12px; }
+/* The greeting is always top and centered; the usage warning rides to its right (#779). The
+   middle column holds the greeting, so a warning never moves it. Wide windows lend the row the
+   page margins, so the warning fits beside the greeting; narrower ones put it under it. */
+.greeting-row { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; column-gap: 16px; }
+.greeting-row > .greeting { grid-column: 2; }
+.usage-warning-slot { grid-column: 3; justify-self: start; min-width: 0; max-width: 230px; text-align: left; }
+.usage-warning-slot:empty { display: none; }
+@media (min-width: 1400px) {
+  /* The borrowed margins must not catch clicks meant for what lies under them (the orbit). */
+  .greeting-row { margin-inline: -150px; pointer-events: none; }
+  .greeting-row > * { pointer-events: auto; }
+}
+@media (max-width: 1399px) {
+  .greeting-row { grid-template-columns: 1fr; row-gap: 8px; }
+  .greeting-row > .greeting, .usage-warning-slot { grid-column: 1; justify-self: center; }
+}
 .greeting { margin: 0; font: 400 40px/1.1 var(--serif); letter-spacing: -0.01em; }
 .lede { margin: 8px 0 0; color: var(--muted); font-size: 16px; }
 .usage-warning {
@@ -123,7 +137,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
   gap: 8px;
   padding: 4px 4px 4px 12px;
   border: 1px solid var(--orange);
-  border-radius: 999px;
+  border-radius: 14px;
+  line-height: 1.35;
   background: var(--surface);
   color: var(--orange);
   font-size: 13px;
