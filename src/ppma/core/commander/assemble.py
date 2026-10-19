@@ -43,7 +43,8 @@ Rule 15 (ADR-0039): an effect bound to a ``commitment`` someone else holds is wi
 with the holder named (a ``holder_hold`` basis ref, no Core notice); work nobody holds, or work
 handed to PPMA, is claimed first when the app has a claim tool, and the Core adds the claim, rule
 15's ``ui.ask``, an internal claim's notice and the release of work PPMA's failed dispatch held
-(``commander.holding``). Claims, releases, ``ui.*`` and queries are never checked.
+or a won claim this wake left unused (``commander.holding``). Claims, releases, ``ui.*`` and
+queries are never checked.
 
 Asks in a row (#494): a ``ui.ask`` decided on the answer to a ``ui.ask`` counts one more than the
 longest such chain that woke the Commander. Past ``MAX_ASKS_IN_ROW`` it is withheld as unmet: an
@@ -319,8 +320,10 @@ class _Assembly:
         if reason is None and not to_user:
             reason = self._effect_note(answered.about)
         bound = self.rule15.bound((*answered.about, *answered.premises), (answered.args,))
-        if reason is None and not self.rule15.exempt(answered.target, answered.type):
-            reason = self.rule15.check(bound, confidence=answered.confidence)
+        if not self.rule15.exempt(answered.target, answered.type):
+            self.rule15.used.update(bound)
+            if reason is None:
+                reason = self.rule15.check(bound, confidence=answered.confidence)
         asks_in_row = self._asks_in_row() if answered.type == UI_ASK else 0
         if reason is None and asks_in_row > MAX_ASKS_IN_ROW:
             reason = (
@@ -441,6 +444,8 @@ class _Assembly:
         # copied content under its true flow; HyperAgent checks the engine.
         copied = self.content.copied_from({"goal": answered.goal, "context": answered.context})
         self.content_dependencies.update(copied)
+        holds = self.rule15.bound(answered.about, (answered.goal, answered.context))
+        self.rule15.used.update(holds)
         now = self._settings.now
         deadline = answered.deadline or now + self._settings.default_deadline
         seconds = int((deadline - now).total_seconds())
@@ -464,7 +469,6 @@ class _Assembly:
         if held is not None:
             self.miss("dispatch", held)
             return None
-        holds = self.rule15.bound(answered.about, (answered.goal, answered.context))
         held = self.rule15.check(holds, confidence=CLAIM_CONFIDENCE)
         if held is not None:
             self.miss("dispatch", held)
@@ -561,6 +565,7 @@ class _Assembly:
         if not commands:
             return None
         bound = self.rule15.bound(op.about, [command.args for command in commands])
+        self.rule15.used.update(bound)
         return self.rule15.check(bound, confidence=CLAIM_CONFIDENCE)
 
     def holding(self) -> None:
@@ -571,7 +576,12 @@ class _Assembly:
             self.holds.append(HoldChange(entry_id, "internal"))
             self._tell(entry_id, "PPMA took on work", taken_notice(self._view.entries[entry_id]))
         commanded = [change.entry_id for change in self.holds if change.kind == "release"]
-        for owed in self.rule15.releases(self._view.work.values(), commanded):
+        owed_releases = self.rule15.releases(self._view.work.values(), commanded)
+        released = [*commanded, *(o if isinstance(o, str) else o.entry_id for o in owed_releases)]
+        owed_releases += self.rule15.dropped(
+            self._woke_by.plain_refs, self._view.work, self._view.plans.values(), released
+        )
+        for owed in owed_releases:
             if isinstance(owed, Wanted):
                 self._issue(owed)
                 continue

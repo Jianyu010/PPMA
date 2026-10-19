@@ -21,6 +21,13 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-19 — **No dangling claims; held work keeps one entry (#792)**: a won claim the
+  wake on its outcome leaves unused (no command, dispatch or plan bound to the work, no other
+  open work or plan on it) is released (ADR-0039 point 6). A commitment that carries a holder
+  changes only by its own app: the model's verbs may add evidence but never supersede, replace
+  or retire it, and an `observe` naming its `work` reinforces it; a request that hands the work
+  back reaches the Commander, which releases.
+
 - 2026-10-19 — **Copied-content provenance (#448, #578)**: command arguments/rationale,
   effect plans and dispatch goal/context inherit matched visible entries' transitive sources.
   Dispatch engine sensitivity and mission sources include copied entries; optimistic validation

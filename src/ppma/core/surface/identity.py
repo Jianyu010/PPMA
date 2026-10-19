@@ -68,6 +68,29 @@ def differs(
     return any(_comparable(data[field]) != _comparable(other[field]) for field in shared)
 
 
+def find_held(
+    entries: Iterable[Entry], category: Category, data: Mapping[str, JsonValue]
+) -> Entry | None:
+    """The active entry carrying a holder record for the work ``data`` names, if any.
+
+    Only under a category whose hint names ``work`` (ADR-0039): held work is one entry, and
+    whatever else a record says about it is evidence for that entry (#792).
+    """
+    if WORK_FIELD not in category.identity_hint:
+        return None
+    work = _normalise(data.get(WORK_FIELD))
+    if work is None:
+        return None
+    return next(
+        (
+            entry
+            for entry in entries
+            if entry.active and entry.hold is not None and _normalise(entry.hold.work) == work
+        ),
+        None,
+    )
+
+
 def find_same(
     entries: Iterable[Entry], category: Category, data: Mapping[str, JsonValue]
 ) -> Entry | None:
