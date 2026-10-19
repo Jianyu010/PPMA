@@ -149,8 +149,10 @@ the event with each read resource re-pointed to its stored file, and deletes the
   become entries only when they can change a belief about the user or their world. The answer to
   one of PPMA's own queries (a tool declared `effect: none`, or `resources.read`) and an
   `expired` or `failed` outcome reach no model: they leave a skeleton node and a wake, no entry.
-  So does a `ui.notify` or `ui.deliver_brief` its app reported `executed` on its own (`auto`)
-  with no result or detail: it says only that it was shown (#688). Judgment and every commit run
+  A `ui.notify` or `ui.deliver_brief` its app reported `executed` on its own (`auto`) with no
+  result or detail also reaches no model (#688), and leaves a skeleton node, answered work and
+  calibration label **without** a wake (#721): its only news is that the notice was shown.
+  The next substantive wake may see and settle that work (§8.2). Judgment and every commit run
   under the space's ingest lock (a plain app event's gate and extract run before it, §6.3a); an
   event of an urgent lane (a user waiting) is let in before queued background work, and an
   import's close lets it in between two chunk commits (#688).
@@ -400,7 +402,7 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
 | Trigger | Example |
 |---|---|
 | An external surface change | a situation entry created, updated or retired; an entry crossing into the external surface |
-| An answer or outcome tied to open work | a query answer, an answered ask, a mission report, a command that went silent |
+| An answer or outcome tied to open work | a query answer, an answered ask, a mission report, a command that went silent; not a plain shown notice (§6.1, #721) |
 | A plan step falling due | "review the readings every 12 h"; "set monitoring back to normal on Tue 10:00" |
 | An entry's `until` passing | the exit check (§9) |
 | Batch intake finished | §6.5 |
@@ -427,9 +429,11 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
 - **Open work** (#377) is the Commander's record of what PPMA did and what came of it: one record
   per issued command or dispatch, written by the facade (never a model) and never on `about_me`.
   Its status is `open`, `answered` (an outcome or report came back), `silent` (the deadline passed
-  with no outcome, ADR-0011) or `settled`. The wake an answer or a silence causes shows that
-  record in `WOKE_BY`; every record not yet settled is in `OPEN_WORK` and in its entries'
-  `open_work`. The decision that saw a finished record (`answered` or `silent`) settles it, unless
+  with no outcome, ADR-0011) or `settled`. Except for a plain shown notice (§6.1, #721),
+  an answer or silence wakes the Commander with that record in `WOKE_BY`; a plain shown notice
+  stays `answered` and appears in `OPEN_WORK` on the next substantive wake instead. Every record
+  not yet settled is in `OPEN_WORK` and in its entries' `open_work`. The decision that saw a
+  finished record (`answered` or `silent`) settles it, unless
   work of the decision that issued it is still open, so the answers a held mission waits for
   stay together (§8.6). The skeleton keeps every record for good.
 - **Asked before** (#690): a settled `ui.ask` record keeps its question, and every decide sees
@@ -724,7 +728,9 @@ These hold whatever the model answers. They are the guarantee tests (§17).
   the surface is not enough to discard it. Otherwise it reruns on the newer version. A notice or
   brief (`ui.notify`, `ui.deliver_brief`) it saw open and that the app reported `executed` on its
   own with no result or detail meanwhile (§6.1) does not count: that answer says only that it was
-  shown, and its own `answer` wake shows it to the next decision (#834).
+  shown, and creates no separate `answer` wake (#721). Its answered work remains in `OPEN_WORK`
+  until the next substantive wake lets the Commander see and settle it (§8.2); a decision already
+  made while it was open is still valid (#834).
 - One Commander wake at a time per space. Triggers arriving during a wake are coalesced into the
   next one.
 - **An answer that breaks its schema is re-asked once**, with the validation error. If the second

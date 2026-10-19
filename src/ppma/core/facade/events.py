@@ -139,18 +139,22 @@ class Answering:
     """
 
     work_id: str
-    wake_kind: str
+    wake_kind: str | None
+    """No wake for a plain shown notice: its answer waits for the next substantive wake (#721)."""
     extra: tuple[Delta, ...]
     message: Message | None = None
     """The answer itself: its app is named on a skipped intake's wake (``came_in``, #434)."""
 
     def finish(self, proposal: SurfaceProposal) -> SurfaceProposal:
         """The proposal with the work id on its wake record and the facade's deltas."""
-        proposal = with_wake_ref(proposal, self.work_id)
+        if self.wake_kind is not None:
+            proposal = with_wake_ref(proposal, self.work_id)
         return replace(proposal, deltas=(*proposal.deltas, *self.extra))
 
     def skipped(self, decision_id: str, *, at: datetime) -> tuple[Delta, ...]:
         """The facade's deltas and a wake on the answered work, for a skipped intake."""
+        if self.wake_kind is None:
+            return self.extra
         apps = event_app_refs((self.message,)) if self.message is not None else ()
         note = WakeNote(kinds=(self.wake_kind,), refs=(self.work_id, *apps), at=at)
         return (*self.extra, Delta(key=wake_key(decision_id), value=note.model_dump(mode="json")))
@@ -809,6 +813,7 @@ class Events:
         work = (await self._commit.work(space)).get(command_id)
         command = await self._command(space, work)
         manifests = await load_manifests(self._commit.state)
+        shown = shown_only(payload, work)
         reason = stays_on_work(payload, work, manifests)
         if reason is None and work is None and await self._reads.issued_read(space, command_id):
             # A late answer to an intake read whose event already resumed (ADR-0036): its content
@@ -820,7 +825,7 @@ class Events:
                 message,
                 decision_id=decision_id,
                 summary=f"{event_summary(message)}: {reason}",
-                wake_kinds=("answer",),
+                wake_kinds=() if shown else ("answer",),
             )
         else:
             proposal = await self._ingestor.ingest(
@@ -864,7 +869,7 @@ class Events:
             message,
             proposal,
             decision_id=decision_id,
-            answering=Answering(command_id, "answer", tuple(extra), message),
+            answering=Answering(command_id, None if shown else "answer", tuple(extra), message),
         )
         return await self.after_entries(space, handled, trigger=message.id)
 

@@ -111,8 +111,9 @@ def shown_meanwhile(seen: WorkRecord, now: WorkRecord | None) -> bool:
     Commander read it, answered by a plain "shown" outcome (``WorkRecord.shown``, #834).
 
     Such a command asks nothing: that answer says it was shown, which a decision taken while it
-    was open already assumed, and its own ``answer`` wake shows it to the next decision (#377). A
-    ``failed`` or ``expired`` answer, or one with a result or detail, can change what to do, so it
+    was open already assumed. It creates no separate ``answer`` wake (#721); the next substantive
+    wake sees the answered record. A ``failed`` or ``expired`` answer, or one with a result or
+    detail, can change what to do, so it
     still makes the Commander ask again, as does any other change to the record.
     """
     if now is None or not now.shown or seen.finished:

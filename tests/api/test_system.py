@@ -67,16 +67,28 @@ async def test_an_event_becomes_an_entry_and_a_command(tmp_path: Path) -> None:
         assert explanation.summary, explanation
         assert "no_such_tool" not in (explanation.summary or "")
 
-        # the answer reaches the open work and wakes the Commander again (one more decide ask)
+        # A plain shown notice answers the work but causes no redundant decide (#721).
         decides_before = len(v0.requests_for(agent, "command.decide"))
         await v0.post(app, v0.outcome(command))
+
+        async def answered() -> bool:
+            work = await v0.records(app, "surface/work/")
+            return str(work[f"surface/work/{command.id}"]["status"]) == "answered"
+
+        await v0.wait_for(answered)
+        assert len(v0.requests_for(agent, "command.decide")) == decides_before
+        assert await v0.records(app, "surface/wake/") == {}
+
+        # A later *real* event wakes the Commander, which sees and closes the work.
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Next"}))
         await v0.stream_until(app, lambda m: m.type == UI_NOTIFY and m.id != command.id)
-        assert len(v0.requests_for(agent, "command.decide")) > decides_before
+        assert len(v0.requests_for(agent, "command.decide")) == decides_before + 1
         tasks = [r.task for r in agent.requests]
         assert tasks[:3] == ["ingest.gate", "ingest.extract", "ingest.jurisdiction"]
-        woke_by = v0.block(v0.requests_for(agent, "command.decide")[-1], "WOKE_BY")
-        assert [item["status"] for item in woke_by["work"]] == ["answered"]
-        # the decision that saw the answer closed the record; the answer stays on it
+        decided = v0.requests_for(agent, "command.decide")[-1]
+        assert v0.block(decided, "WOKE_BY")["work"] == []
+        work = v0.block(decided, "OPEN_WORK")
+        assert [(item["id"], item["status"]) for item in work] == [(command.id, "answered")]
         record = await v0.work_settled(app, command.id)
         assert record["answer"]["status"] == "executed"
 
