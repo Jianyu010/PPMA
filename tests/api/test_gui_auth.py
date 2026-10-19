@@ -245,6 +245,24 @@ def test_desktop_authenticates_attached_server_before_loading_gui() -> None:
     }
 
 
+def test_desktop_shows_a_skippable_startup_screen_before_starting_ppma() -> None:
+    main = (DESKTOP / "main.js").read_text(encoding="utf-8")
+    startup = main.index("if (!hidden) showStartup();")
+    ensure = main.index("const started = await ensurePpma();", startup)
+    assert startup < ensure
+    assert "function startupPage()" in main
+    assert "onclick=\"window.ppmaStartup.skip()\"" in main
+    assert "function closeStartup()" in main
+    assert "closeStartup();\n      showStartError(started);" in main
+    assert 'process.argv.includes("--hidden")' in main
+    assert 'event.sender !== splash.webContents' in main
+    assert 'if (!hidden) {\n      closeStartup();\n      createWindow();' in main
+    assert 'else {\n      closeStartup();\n    }' in main
+    preload = (DESKTOP / "startuppreload.js").read_text(encoding="utf-8")
+    assert 'contextBridge.exposeInMainWorld("ppmaStartup", {' in preload
+    assert 'ipcRenderer.send("ppma-startup:skip")' in preload
+
+
 def test_desktop_only_releases_the_setup_token_after_authentication() -> None:
     main = (DESKTOP / "main.js").read_text(encoding="utf-8")
     assert 'ipcMain.handle("ppma:setup-token", async (event) =>' in main

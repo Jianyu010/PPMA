@@ -81,6 +81,7 @@ const INSTALL = installInfo(config);
 const INSTALLER = path.join(__dirname, "install.sh"); // copied here by scripts/install.sh
 
 let win = null;
+let splash = null;
 let tray = null;
 let refreshTray = () => {}; // rebuilds the tray menu once it exists
 let sidecar = null; // the PPMA process we started, if any
@@ -260,6 +261,68 @@ function createWindow() {
   });
   win.loadURL(HOME_URL);
 }
+
+function startupPage() {
+  return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PPMA</title><style>
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;overflow:hidden;
+  color:#f4f0e6;background:#171914;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+.scene{position:relative;width:100%;height:100vh;display:grid;place-items:center;isolation:isolate}
+.glow{position:absolute;width:260px;height:260px;border:1px solid #d1dfb233;border-radius:50%;
+  box-shadow:0 0 90px #b5ca7920,inset 0 0 70px #b5ca7912;animation:breathe 3s ease-in-out infinite}
+.glow:before,.glow:after{content:"";position:absolute;inset:24px;border:1px solid #d1dfb22b;border-radius:50%;animation:breathe 3s ease-in-out infinite reverse}
+.glow:after{inset:50px;animation-delay:.5s}.mark{z-index:1;width:18px;height:18px;border-radius:50%;background:#bed18b;
+  box-shadow:0 0 32px 10px #b5ca7950}.content{position:absolute;top:calc(50% + 150px);text-align:center;letter-spacing:.12em}
+h1{font:400 25px/1.2 ui-serif,Georgia,serif;letter-spacing:.22em;margin:0 0 10px}.status{color:#b9b8aa;font-size:11px;letter-spacing:.16em}
+button{position:absolute;right:22px;bottom:18px;color:#c7c5b8;background:transparent;border:0;padding:8px 10px;
+  font:inherit;font-size:12px;cursor:pointer;opacity:.75}button:hover{opacity:1}
+@keyframes breathe{50%{transform:scale(1.06);opacity:.65}}
+@media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important}}
+</style><main class="scene"><div class="glow"></div><div class="mark"></div><div class="content"><h1>PPMA</h1><div class="status">A MOMENT, THEN WE BEGIN</div></div>
+<button type="button" onclick="window.ppmaStartup.skip()">Skip</button></main>`;
+}
+
+function showStartup() {
+  splash = new BrowserWindow({
+    width: 640,
+    height: 420,
+    minWidth: 480,
+    minHeight: 340,
+    title: "PPMA",
+    frame: false,
+    resizable: false,
+    show: false,
+    backgroundColor: "#171914",
+    webPreferences: {
+      preload: path.join(__dirname, "startuppreload.js"),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+    },
+  });
+  splash.webContents.on("will-navigate", (event) => event.preventDefault());
+  splash.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  splash.on("closed", () => {
+    const dismissedByUser = splash === splashWindow;
+    if (dismissedByUser) splash = null;
+    if (dismissedByUser && !quitting && !win) createWindow();
+  });
+  const splashWindow = splash;
+  splash.once("ready-to-show", () => splash?.show());
+  splash.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(startupPage()));
+}
+
+function closeStartup() {
+  const current = splash;
+  splash = null;
+  if (current && !current.isDestroyed()) current.close();
+}
+
+ipcMain.on("ppma-startup:skip", (event) => {
+  if (!splash || event.sender !== splash.webContents) return;
+  closeStartup();
+  createWindow();
+});
 
 const escapeHtml = (text) =>
   String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -705,9 +768,12 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady().then(async () => {
     createTray();
+    const hidden = process.argv.includes("--hidden") || app.getLoginItemSettings().wasOpenedAtLogin === true;
+    if (!hidden) showStartup();
     const started = await ensurePpma();
     refreshTray(); // the sidecar (and its auth mode) is known only now
     if (!started.ok) {
+      closeStartup();
       showStartError(started);
       return;
     }
@@ -729,7 +795,11 @@ if (!app.requestSingleInstanceLock()) {
     });
     // Started at login: stay in the tray. (Electron 44 dropped openAsHidden/wasOpenedAsHidden;
     // macOS reports wasOpenedAtLogin, Windows passes the --hidden arg we registered.)
-    const hidden = process.argv.includes("--hidden") || app.getLoginItemSettings().wasOpenedAtLogin === true;
-    if (!hidden) createWindow();
+    if (!hidden) {
+      closeStartup();
+      createWindow();
+    } else {
+      closeStartup();
+    }
   });
 }
