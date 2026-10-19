@@ -31,6 +31,7 @@ def test_windows_uninstall_keeps_owner_settings_and_data() -> None:
         "$sourceDir = $null", maxsplit=1
     )[0]
     assert "Remove-Item -LiteralPath $ProgramDir" in uninstall
+    assert "Remove-Item -LiteralPath $CacheDir" in uninstall
     assert "Remove-Item -LiteralPath $StartMenu,$DesktopShortcut" in uninstall
     assert "$ConfigDir" in uninstall
     assert "kept" in uninstall
@@ -122,3 +123,9 @@ def test_windows_installer_parses_with_powershell() -> None:
         timeout=30,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_windows_installer_always_removes_temporary_work_directory() -> None:
+    script = INSTALLER.read_text(encoding="utf-8")
+    assert "} finally {\n    Remove-Item -LiteralPath $workDir" in script
+    assert "if (-not $env:PPMA_SOURCE) { Remove-Item -LiteralPath $workDir" not in script

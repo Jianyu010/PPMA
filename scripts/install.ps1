@@ -145,6 +145,7 @@ if ($Uninstall) {
     Stop-InstalledPpma
     Write-Step 'Removing PPMA desktop app and shortcuts'
     Remove-Item -LiteralPath $ProgramDir -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $CacheDir -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $StartMenu,$DesktopShortcut -Force -ErrorAction SilentlyContinue
     $uv = Get-UvPath
     if ($uv) {
@@ -322,5 +323,5 @@ try {
     Write-Host "PPMA $version installed. Launch PPMA.exe or use the Start menu shortcut."
     if (-not $env:PPMA_NO_OPEN) { Start-Process (Join-Path $ProgramDir 'PPMA.exe') }
 } finally {
-    if (-not $env:PPMA_SOURCE) { Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue }
+    Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
 }
