@@ -417,21 +417,35 @@ class EpistemicCore:
         async def build(version: int) -> ActivationDecision:
             nonlocal claimed
             records = (await self._refused_candidates(space))[:limit]
-            claimed = [record.key.removeprefix(REFUSALS_PREFIX) for record in records]
+            available: list[StateRecord] = []
+            gone: list[StateRecord] = []
+            for record in records:
+                event_id = record.key.removeprefix(REFUSALS_PREFIX)
+                if await self._ledger.get(space, event_id) is None:
+                    gone.append(record)
+                else:
+                    available.append(record)
+            claimed = [record.key.removeprefix(REFUSALS_PREFIX) for record in available]
             return decision(
                 decision_id,
-                rationale=f"owner requested a re-read of {len(records)} clearance-refused events",
+                rationale=f"owner requested a re-read of {len(available)} clearance-refused events",
                 basis=(BasisRef("clearance_reread", "owner"),),
-                deltas=tuple(
-                    Delta(
-                        record.key,
-                        {
-                            **record.value,
-                            "status": "queued",
-                            "request_decision_id": decision_id,
-                        },
-                    )
-                    for record in records
+                deltas=(
+                    *(
+                        Delta(
+                            record.key,
+                            {
+                                **record.value,
+                                "status": "queued",
+                                "request_decision_id": decision_id,
+                            },
+                        )
+                        for record in available
+                    ),
+                    *(
+                        Delta(record.key, {**record.value, "status": "gone"})
+                        for record in gone
+                    ),
                 ),
                 expected_version=version,
             )
