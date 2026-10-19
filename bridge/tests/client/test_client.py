@@ -140,9 +140,9 @@ async def test_stream_frames_preserve_validated_message_contract() -> None:
     first = _command()
     second = _command()
     body = (
-        f"id: 1\\ndata: {first.model_dump_json()}\\n\\n"
-        "id: 2\\ndata: {bad-json}\\n\\n"
-        f"id: 3\\ndata: {second.model_dump_json()}\\n\\n"
+        f"id: 1\ndata: {first.model_dump_json()}\n\n"
+        "id: 2\ndata: {bad-json}\n\n"
+        f"id: 3\ndata: {second.model_dump_json()}\n\n"
     ).encode()
 
     def handler(request: httpx.Request) -> httpx.Response:
