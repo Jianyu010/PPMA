@@ -209,7 +209,7 @@ def test_desktop_authenticates_attached_server_before_loading_gui() -> None:
         f"""
         const main = require('node:fs').readFileSync({source}, 'utf8');
         const start = main.indexOf('async function ensurePpma()');
-        const end = main.indexOf('\\nfunction createWindow()', start);
+        const end = main.indexOf('\\nfunction createWindow(', start);
         if (start < 0 || end < 0) throw new Error('Missing desktop startup function');
         const build = new Function(
           'ppmaIsUp', 'ownerToken', 'verifyAttachedOwner',
