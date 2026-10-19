@@ -110,6 +110,13 @@ export function renderModel(root) {
             if (matchesDraft && previous?.status !== next.status && state.message?.slot === slot && !state.message?.probe) {
               state.message = null;
               root.querySelector(`[data-engine-message="${slot}"]`)?.remove();
+              // Keep the saved diagnostic in sync when a health poll replaces test feedback.
+              const detail = root.querySelector(`[data-engine-detail="${slot}"]`);
+              if (detail) {
+                detail.hidden = !next.detail;
+                detail.className = `detail status-${next.status}`;
+                if (next.detail) detail.textContent = next.detail;
+              }
             }
           }
         } catch {
