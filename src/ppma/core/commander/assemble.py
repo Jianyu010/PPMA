@@ -115,7 +115,7 @@ class _Assembly:
             )
         )
         self.external_ids = tuple(entry.entry_id for entry in space_view.external)
-        self.answers = answer_sources(space_view.work.values())
+        self.answers = (*answer_sources(space_view.work.values()), *space_view.event_sources)
 
     def _entry_ids(self, refs: Iterable[str]) -> tuple[str, ...]:
         """The entries ``refs`` name: an entry id itself, a work record its ``about``."""

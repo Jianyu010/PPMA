@@ -46,9 +46,17 @@ unusual compared with the user's goals, patterns or preferences, or something th
 to act on. Relevance can be distant: an event can matter because of an entry it does not
 mention directly. It is noise if it adds nothing PPMA would ever use.
 
-If it is worth digesting, list the categories its content touches."""
+If it is worth digesting, list the categories its content touches.
 
-GATE_QUESTION = "Is this event noise, or worth digesting? If worth digesting, which categories?"
+Set `fast` to true for an event the user is waiting on a response to *now*: something that just
+happened to them or that they just did, and that plainly deserves a short notice or question on
+its own — not for an event that is only worth remembering, however useful it is later. `fast` is
+a judgement about timing alone; it never changes whether the event is worth digesting."""
+
+GATE_QUESTION = (
+    "Is this event noise, or worth digesting? If worth digesting, which categories? Is the user "
+    "waiting on a response to it right now?"
+)
 
 EXTRACT_FRAMING = """\
 Extract what this event says, as records of the given categories. Use only what the event and

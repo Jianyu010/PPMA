@@ -138,13 +138,21 @@ class OpenAIAgent:
             if reask is not None:
                 messages.append({"role": "assistant", "content": reask.previous})
                 messages.append({"role": "user", "content": reask.text})
+            timeout = request.budget.max_seconds
+            if request.deadline is not None:
+                remaining = (request.deadline - self._clock()).total_seconds()
+                if remaining <= 0:
+                    raise PermanentInferenceError(
+                        f"openai task={request.task}: deadline already passed"
+                    )
+                timeout = min(timeout, remaining) if timeout is not None else remaining
             try:
                 completion = await self._client.complete(
                     request.task,
                     messages,
                     json_mode=json_mode,
                     max_tokens=request.budget.max_tokens,
-                    timeout=request.budget.max_seconds,
+                    timeout=timeout,
                 )
             except LLMTransientError:
                 raise

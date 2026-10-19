@@ -10,22 +10,30 @@ wake records are consumed, so a dead wake never loops.
 """
 
 import logging
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
 
+from ppma.core.calibration import FAST, NORMAL
+from ppma.core.commander import allowlist, receipts
 from ppma.core.commander.commander import Commander
 from ppma.core.commander.plan_ops import apply_ops
+from ppma.core.commander.plans import PlanOp
 from ppma.core.commander.proposal import CommandProposal
-from ppma.core.commander.tools import MANIFESTS_PREFIX
+from ppma.core.commander.tools import MANIFESTS_PREFIX, load_manifests
 from ppma.core.commander.wakes import WAKE_PREFIX, woke_by_from
 from ppma.core.commander.work import WorkRecord, closed
 from ppma.core.commit import PPMA_TRIGGER_FAILED, command_id
 from ppma.core.core import Handled
-from ppma.core.decisions import ActivationDecision, BasisRef, DecisionKind, Delta
+from ppma.core.decisions import ActivationDecision, BasisRef, CommandDraft, DecisionKind, Delta
 from ppma.core.facade.commits import Commit, decision, decision_kind
 from ppma.core.flow import state as flow_state
+from ppma.core.ingestor.progress import FAST_WAKE, progress_key
+from ppma.core.ingestor.progress import parse as parse_progress
 from ppma.core.records import SYSTEM_SPACE
-from ppma.storage.ports.read import StateRecord
+from ppma.core.surface.entry import EventSource
+from ppma.storage.ports.read import EventLedgerReader, StateRecord
+from ppma_contracts.manifest import AppManifest
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +41,23 @@ RERUNS = 3
 """How often a wake reruns its ask because a relied-on key changed meanwhile (spec §15)."""
 
 COMMAND_EXPIRY = "command_expiry"
+
+
+def _events_of(wakes: Sequence[StateRecord]) -> tuple[str, ...]:
+    """The event ids the wake records name, once, in order: what the receipts link to (#405 §3).
+
+    A record written before ``WakeNote.events`` has none, and the wake then consults no receipt —
+    the old behaviour, not a wrong one.
+    """
+    found: list[str] = []
+    for record in wakes:
+        named = record.value.get("events")
+        if not isinstance(named, list):
+            continue
+        for event_id in named:
+            if isinstance(event_id, str) and event_id not in found:
+                found.append(event_id)
+    return tuple(found)
 
 
 class ReliedOnChanged(Exception):
@@ -57,28 +82,93 @@ NO_INPUT = WakeInput()
 class Wake:
     """Runs and commits Commander wakes for the facade."""
 
-    def __init__(self, commit: Commit, commander: Commander, *, ids: Callable[[], str]) -> None:
+    def __init__(
+        self,
+        commit: Commit,
+        commander: Commander,
+        *,
+        ids: Callable[[], str],
+        ledger: EventLedgerReader | None = None,
+    ) -> None:
         self._commit = commit
         self._commander = commander
         self._ids = ids
+        self._ledger = ledger
 
     async def due(self, space: str) -> list[StateRecord]:
         """The wake records of ``space``."""
         return list(await self._commit.state.list(space, prefix=WAKE_PREFIX))
 
     async def run(self, space: str, *, trigger: str, extra: WakeInput = NO_INPUT) -> Handled | None:
-        """One wake; ``None`` when nothing woke the Commander (no records, nothing extra)."""
+        """One wake; ``None`` when nothing woke the Commander (no records, nothing extra).
+
+        The wake's phase comes from its own records (#405): a record whose kinds name a
+        ``fast_event`` is an early wake, decided on a gate verdict before the event's content was
+        read. It is offered a restricted tool set, its commands pass the Core's allowlist, its
+        effects get a durable receipt, and its work records carry the phase.
+        """
         for _ in range(RERUNS):
             wakes = await self.due(space)
             if not wakes and not extra.kinds:
                 return None
+            fast_wakes = [wake for wake in wakes if FAST_WAKE in wake.value.get("kinds", [])]
+            if fast_wakes:
+                # Consume only early wakes: unrelated normal work must retain its full review.
+                wakes = fast_wakes[:8]
             woke_by = woke_by_from(wakes, kinds=extra.kinds, refs=extra.refs, text=extra.text)
+            phase = FAST if FAST_WAKE in woke_by.kinds else NORMAL
+            events = _events_of(wakes)
+            work = await self._commit.work(space)
+            events = tuple(
+                dict.fromkeys(
+                    (
+                        *events,
+                        *(
+                            event_id
+                            for ref in woke_by.plain_refs
+                            if ref in work
+                            for event_id in work[ref].event_ids
+                        ),
+                    )
+                )
+            )
+            # An answer to an early query must not unlock mutations while the original
+            # event still awaits jurisdiction. Carry the restriction through its intent.
+            for event_id in events:
+                progress_record = await self._commit.state.get(space, progress_key(event_id))
+                progress = (
+                    parse_progress(progress_record.value) if progress_record is not None else None
+                )
+                if progress is not None and progress.early is not None and progress.owed():
+                    phase = FAST
+                    break
             # The versions the Commander reads are taken *before* the ask: an entry intake rewrites
             # while the model is thinking must rerun the ask, not pass the pre-commit check.
             before = await self._surface_versions(space)
             manifests = await self._manifest_versions()
+            tools = await load_manifests(self._commit.state) if phase == FAST else {}
+            already = await self._receipts(space, events) if events else {}
             flows = await flow_state.versions(self._commit.state, space)
-            proposal = await self._commander.wake(space, woke_by)
+            original_events = []
+            if phase == FAST and self._ledger is not None:
+                for event_id in events:
+                    entry = await self._ledger.get(space, event_id)
+                    if entry is not None:
+                        original_events.append(entry.message)
+            receipt_text = "\n".join(receipt.model_dump_json() for receipt in already.values())
+            proposal = await self._commander.wake(
+                space,
+                woke_by,
+                fast=phase == FAST,
+                events=original_events,
+                receipt_text=receipt_text,
+                deadline=(
+                    min(datetime.fromisoformat(str(wake.value["at"])) for wake in wakes)
+                    + timedelta(seconds=30)
+                )
+                if phase == FAST
+                else None,
+            )
             snapshot: dict[str, int | None] = {}
             for key in proposal.relied_on:
                 if key in before:
@@ -95,6 +185,10 @@ class Wake:
                     wakes,
                     snapshot,
                     manifests=manifests,
+                    tools=tools,
+                    already=already,
+                    events=events,
+                    phase=phase,
                     flows=flows,
                     trigger=trigger,
                     extra=extra,
@@ -102,6 +196,17 @@ class Wake:
             except ReliedOnChanged:
                 logger.info("v0 wake on %s: a relied-on entry changed; asking again", trigger)
         raise AssertionError("unreachable")
+
+    async def _receipts(self, space: str, events: Sequence[str]) -> dict[str, receipts.Receipt]:
+        """The effects the waking events have already caused, by effect digest (#405 §3)."""
+        found: dict[str, receipts.Receipt] = {}
+        for event_id in events:
+            prefix = f"{receipts.RECEIPTS_PREFIX}{event_id}/"
+            for record in await self._commit.state.list(space, prefix=prefix):
+                receipt = receipts.parse(record.value)
+                if receipt is not None:
+                    found.setdefault(receipt.digest, receipt)
+        return found
 
     async def _versions(self, space: str, keys: Sequence[str]) -> dict[str, int | None]:
         found: dict[str, int | None] = {}
@@ -128,6 +233,10 @@ class Wake:
         snapshot: dict[str, int | None],
         *,
         manifests: dict[str, int],
+        tools: Mapping[str, AppManifest],
+        already: Mapping[str, receipts.Receipt],
+        events: Sequence[str],
+        phase: str,
         flows: dict[str, int],
         trigger: str,
         extra: WakeInput,
@@ -142,36 +251,80 @@ class Wake:
         # The decision that woke us (the Ingestor's) is the readable cause of this one; a timer
         # or a surface version has no node to read.
         decision_id = self._ids()
-        issued = self._commit.issue(proposal.commands)
+        drafts: Sequence[CommandDraft] = proposal.commands
+        plans: Sequence[PlanOp] = proposal.plans
+        dispatch = proposal.dispatch
+        event_sources = []
+        if self._ledger is not None:
+            for event_id in events:
+                entry = await self._ledger.get(space, event_id)
+                if entry is not None:
+                    event_sources.append(
+                        EventSource(app=entry.message.source.app, type=entry.message.type)
+                    )
+        blocked: tuple[str, ...] = ()
+        if phase == FAST:
+            # §4: an early wake tells the user or asks them, and nothing else. A plan or a
+            # mission is decided on content nobody has read yet, so both wait for the wake the
+            # finished ingestion brings; the reasons are named, never silently dropped.
+            drafts, blocked = allowlist.withheld(drafts, tools)
+            if plans:
+                blocked = (*blocked, "a plan cannot be installed before the event is read")
+                plans = ()
+            if dispatch is not None:
+                blocked = (*blocked, "a mission cannot be dispatched before the event is read")
+                dispatch = None
+        # §3: an effect this event already caused is not issued again, however settled its work
+        # record is by now (the early wake's answer is long in by the time ingestion finishes).
+        drafts, duplicates = receipts.withheld(drafts, already)
+        issued = self._commit.issue(drafts, phase=phase)
         now = self._commit.clock()
         command_ids = [command_id(decision_id, index) for index in range(len(issued.commands))]
-        # ``nodes`` aligns ids with the proposal's drafts: a withheld draft keeps its position.
-        aligned = [""] * len(proposal.commands)
+        # ``nodes`` aligns ids with the drafts the decision kept: a withheld draft keeps its place.
+        aligned = [""] * len(drafts)
         for issued_id, position in zip(command_ids, issued.kept, strict=True):
             aligned[position] = issued_id
-        dispatch_id = self._ids() if proposal.dispatch is not None else None
+        dispatch_id = self._ids() if dispatch is not None else None
         plan_result = await apply_ops(
-            self._commit.state, space, proposal.plans, decision_id=decision_id, now=now
+            self._commit.state, space, plans, decision_id=decision_id, now=now
         )
         rationale = proposal.rationale
+        if blocked:
+            rationale = f"{rationale} — not issued on an early wake: {'; '.join(blocked)}"
+        if duplicates:
+            rationale = f"{rationale} — already issued for this event: {'; '.join(duplicates)}"
         if issued.withheld:
             rationale = f"{rationale} — not issued: {'; '.join(issued.withheld)}"
         if plan_result.notes:
             rationale = f"{rationale} — plans: {'; '.join(plan_result.notes)}"
         basis = (*proposal.basis, *plan_result.unmet)
+        if phase == FAST:
+            # Provenance (§4): how this decision was reached is part of the decision, and the
+            # wake that follows the ingestion reads it rather than guessing.
+            basis = (*basis, BasisRef("phase", FAST))
 
         async def build(version: int) -> ActivationDecision:
             if await self._versions(space, tuple(snapshot)) != snapshot:
                 raise ReliedOnChanged
-            if (issued.commands or proposal.plans) and await self._manifest_versions() != manifests:
+            if (issued.commands or plans) and await self._manifest_versions() != manifests:
                 # An app re-registered while the model was thinking: its tools may have changed.
                 raise ReliedOnChanged
             if (
-                issued.commands or proposal.plans or proposal.dispatch or proposal.flow_pending
+                issued.commands or plans or dispatch or proposal.flow_pending
             ) and await flow_state.versions(self._commit.state, space) != flows:
                 # The owner changed a clearance or a label: rule 13 must see the new answer.
                 raise ReliedOnChanged
             deltas: list[Delta] = [*extra.deltas, *consumed, *plan_result.deltas]
+            if (phase == FAST or already) and issued.commands:
+                deltas.extend(
+                    receipts.deltas(
+                        issued.commands,
+                        command_ids,
+                        events,
+                        decision_id=decision_id,
+                        at=now,
+                    )
+                )
             if proposal.flow_pending:
                 current = await flow_state.load(self._commit.state, space)
                 deltas.extend(flow_state.pending_deltas(proposal.flow_pending, current, at=now))
@@ -193,28 +346,45 @@ class Wake:
                             decision_id=decision_id,
                             expires_at=draft.expires_at,
                             asks_in_row=draft.asks_in_row,
+                            event_ids=tuple(events),
+                            event_sources=tuple(
+                                dict.fromkeys(
+                                    (
+                                        *event_sources,
+                                        *(
+                                            source
+                                            for record in proposal.work
+                                            for source in record.event_sources
+                                        ),
+                                    )
+                                )
+                            ),
+                            phase=phase,
                         )
                     )
                 )
                 if draft.expires_at is not None:
                     deltas.append(self._commit.expiry_timer(issued_id, draft.expires_at))
-            if proposal.dispatch is not None and dispatch_id is not None:
+            if dispatch is not None and dispatch_id is not None:
                 deltas.append(
                     self._commit.work_delta(
                         WorkRecord(
                             kind="dispatch",
                             id=dispatch_id,
-                            about=proposal.dispatch.sources,
-                            goal=proposal.dispatch.goal,
-                            title=proposal.dispatch.title,
+                            about=dispatch.sources,
+                            goal=dispatch.goal,
+                            title=dispatch.title,
                             issued_at=now,
                             decision_id=decision_id,
-                            expires_at=proposal.dispatch.deadline,
+                            expires_at=dispatch.deadline,
+                            phase=phase,
                         )
                     )
                 )
-            kind = decision_kind(deltas, issued.commands, proposal.dispatch)
-            nodes = proposal.nodes(
+            kind = decision_kind(deltas, issued.commands, dispatch)
+            nodes = replace(
+                proposal, commands=tuple(drafts), plans=tuple(plans), dispatch=dispatch
+            ).nodes(
                 decision_id,
                 kind.value,
                 caused_by=wakes[0].key.removeprefix(WAKE_PREFIX) if wakes else trigger,
@@ -230,7 +400,7 @@ class Wake:
                 basis=basis,
                 deltas=deltas,
                 commands=issued.commands,
-                dispatch=proposal.dispatch,
+                dispatch=dispatch,
                 expected_version=version,
             )
 

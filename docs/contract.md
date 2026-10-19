@@ -169,6 +169,25 @@ PPMA emits instructions + confidence. **The app decides auto-execute vs ask** (A
   is correct as issued. A backend whose confidence is not calibrated (e.g. raw LLM self-report)
   must calibrate before emitting. This keeps user thresholds meaningful across backend swaps.
 
+### Experimental early responses (#405)
+
+With `PPMA_FAST_EVENTS=on` (default off), an admitted app event whose gate requests an early
+response wakes the existing Commander before extraction and jurisdiction. The Commander sees
+the original event and the external surface, under their usual privacy labels. Apps receive
+ordinary commands with the same deadlines and outcome contract.
+
+The Core permits only `ui.notify`, `ui.ask`, `resources.read` and registered `effect: none`
+tools on that wake. Plans, dispatches and mutations wait for full ingestion. Fast commands use
+an explicit fixed calibration prior (`fast` in calibration TOML, default 0.25); this is a
+configured prior, not an empirically learned probability. The decision basis names `phase=fast`.
+
+The gate checkpoint and unfinished ingestion are committed together. Recovery resumes without
+repeating the gate, including when the switch has since been disabled. Full ingestion commits
+its owed announcement/size-hook version alongside memory changes. Exact effect receipts keyed
+by event, target, type and canonical arguments prevent duplicate delivery after work settles;
+query-answer chains retain the event association. Reworded actions are outside this exact-match
+guarantee. The opt-in rollout and its remaining measurement work are described below.
+
 ### Silence (ADR-0011)
 
 PPMA's only actionable output is a decision, delivered as commands with a deadline. Silence is
@@ -213,7 +232,7 @@ steps?[{kind, ref, summary}]}`. `basis` is the machine-readable evidence (at lea
 `kind` is extensible). A decision that asked a model records a `cost` item (`calls=… in=… out=…`)
 and one `model` item per agent that answered, `<adapter>/<model>`, marked `record:` for a live
 answer recorded into a cassette and `replay:` for one played back from it (e.g.
-`record:claude_code/claude-sonnet-5-5`). `summary` is one readable paragraph: what woke the decision, what it
+`record:claude_code/claude-sonnet-5-5`); an early wake also records `phase` = `fast` (§6). `summary` is one readable paragraph: what woke the decision, what it
 decided, what it relied on, what it issued. `steps` is one hop of the decision's provenance,
 each step one readable line about one thing the decision is linked to (an event, a memory entry,
 a command, …). Both are optional and may be absent or empty; consumers tolerate that (§3).
@@ -471,3 +490,19 @@ settle; repeated failures keep the settle barrier unsuccessful until its timeout
 The Apps projection can be read while a transition is being recorded. Its cursor is
 in memory: each restart rebuilds the projection from the full ledger history of
 known spaces; subsequent reads scan only new records.
+
+### Experimental fast-event rollout (#405)
+
+`PPMA_FAST_EVENTS=on` opts into early low-risk Commander responses; unset keeps normal intake.
+Response work has one reserved worker independent of slow intake. The Commander reads at most
+8 early events per round (16,000 text characters each, attachments through the usual mechanism),
+with their original source privacy labels. Fast asks expire 30 seconds after the wake was committed;
+this is an execution bound, not a measured response SLO. Calibration TOML accepts `fast = 0.25`
+(the default fixed prior), independent of the ordinary per-type priors.
+
+Full ingestion persists its owed post-commit hook version with the memory writes; recovery pays
+those hooks without repeating extraction. Duplicate event triggers reuse their checkpoint.
+Exact `(target, type, arguments)` receipts survive settled work and follow query-answer chains;
+receipts are shown in later response context. Reworded actions are not semantic duplicates:
+richer explicit intent amendments, admission/backpressure and measured rollout gates remain open.
+The north wire schema is unchanged. ADR-0026 Amendment 1 is Proposed; keep this rollout opt-in.

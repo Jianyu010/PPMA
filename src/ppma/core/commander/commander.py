@@ -8,7 +8,7 @@ contained here: a proposal with ``skipped`` set and nothing issued; a
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import datetime
 
@@ -20,10 +20,13 @@ from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.wakes import WokeBy
 from ppma.core.decisions import BasisRef, CommandDraft
 from ppma.core.expiry import ExpiryPolicy
+from ppma.core.ingestor import prompts as event_prompts
 from ppma.core.plugins.registry import PluginRegistry
-from ppma.hyper_agent.ports.ask import Agent
+from ppma.core.surface.entry import EventSource
+from ppma.hyper_agent.ports.ask import Agent, AskBudget
 from ppma.hyper_agent.ports.errors import TransientInferenceError
 from ppma.storage.ports.read import StateReader
+from ppma_contracts.envelope import Message
 
 logger = logging.getLogger(__name__)
 
@@ -55,11 +58,51 @@ class Commander:
         self._expiry = expiry
         self._mission_seconds = mission_seconds
 
-    async def wake(self, space: str, woke_by: WokeBy) -> CommandProposal:
-        """One ``command.decide`` ask over the space; the proposal the facade commits."""
+    async def wake(
+        self,
+        space: str,
+        woke_by: WokeBy,
+        *,
+        fast: bool = False,
+        events: Sequence[Message] = (),
+        receipt_text: str = "",
+        deadline: datetime | None = None,
+    ) -> CommandProposal:
+        """One ``command.decide`` ask over the space; the proposal the facade commits.
+
+        ``fast`` is an early wake (#405): the ask is offered the restricted ``TOOLS`` block and
+        answers for it, so it is never asked for a command the allowlist would withhold.
+        """
         now = self._clock()
         space_view = await call.view(self._state, self._registry, space)
-        blocks = call.decide_blocks(space_view, woke_by, now=now)
+        space_view = replace(
+            space_view,
+            event_sources=tuple(
+                EventSource(app=event.source.app, type=event.type) for event in events
+            ),
+        )
+        blocks = call.decide_blocks(space_view, woke_by, now=now, fast=fast)
+        if events:
+            event_blocks = tuple(event_prompts.event_block(event) for event in events)
+            blocks = (
+                *blocks,
+                *(
+                    replace(
+                        block,
+                        content=block.content[:16000]
+                        + (
+                            "\n[truncated event; full ingestion retains the original]"
+                            if len(block.content) > 16000
+                            else ""
+                        ),
+                    )
+                    for block in event_blocks
+                ),
+            )
+        if receipt_text:
+            from ppma.core.asking import text_block
+
+            blocks = (*blocks, text_block("RESPONSE_RECEIPTS", receipt_text))
         try:
             asks = self._asks.labelled(call.decide_labels(space_view, woke_by))
             answer, raw = await asks.json(
@@ -68,6 +111,15 @@ class Commander:
                 prompts.DECIDE_QUESTION,
                 CommanderAnswer,
                 context=blocks,
+                budget=AskBudget(max_seconds=max(0.001, (deadline - now).total_seconds()))
+                if deadline is not None
+                else AskBudget(),
+                deadline=deadline,
+                attachments=tuple(
+                    attachment
+                    for event in events
+                    for attachment in event_prompts.message_attachments(event)
+                ),
             )
         except TransientInferenceError:
             raise

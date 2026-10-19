@@ -7,7 +7,8 @@ instructions (a plug-in), and the standard ``ui.*`` commands every app accepts. 
 standard command whose arguments its payload model rejects is an unmet capability; a manifest
 tool passes as declared (arg shape is the app's concern). Any command to an app no user sees
 (``records.NO_USER_APPS``: the importer, which reads no ``/stream``) is unmet too, and TOOLS
-marks that app (#508).
+marks that app (#508). ``fast`` renders the early wake's restricted block (#405 §4): what an
+early wake may issue is decided in ``allowlist``, never here.
 """
 
 import json
@@ -18,6 +19,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from ppma.core import records
+from ppma.core.commander.allowlist import FAST_EXCLUDED_STANDARD, FAST_NOTE, fast_allowed_tool
 from ppma.storage.ports.read import StateReader
 from ppma_contracts.base import RESERVED_NAMESPACES
 from ppma_contracts.envelope import Kind
@@ -61,12 +63,23 @@ async def load_manifests(state: StateReader) -> dict[str, AppManifest]:
     return found
 
 
-def render_tools(manifests: Mapping[str, AppManifest], usage: Mapping[str, str]) -> str:
+def render_tools(
+    manifests: Mapping[str, AppManifest], usage: Mapping[str, str], *, fast: bool = False
+) -> str:
     """The ``TOOLS`` block: JSON text, apps by id with their tools and usage, then the standard
-    commands every app accepts."""
+    commands every app accepts.
+
+    ``fast`` renders the early wake's restricted block (#405 §4): only the user-facing standards
+    and tools declared ``effect: none``, with a note saying why. The Core applies the same policy
+    to the proposal (``allowlist.fast_withheld``), so the block never offers what would be
+    withheld.
+    """
     apps: list[dict[str, Any]] = []
     for app in sorted(manifests):
         manifest = manifests[app]
+        tools = [tool for tool in manifest.tools if not fast or fast_allowed_tool(tool)]
+        if fast and not tools:
+            continue  # an app with nothing to offer on an early wake is not worth naming
         apps.append(
             {
                 "app": app,
@@ -81,7 +94,7 @@ def render_tools(manifests: Mapping[str, AppManifest], usage: Mapping[str, str])
                         "effect": tool.effect.value,
                         "requires_confirmation": tool.requires_confirmation,
                     }
-                    for tool in manifest.tools
+                    for tool in tools
                 ],
             }
         )
@@ -92,6 +105,7 @@ def render_tools(manifests: Mapping[str, AppManifest], usage: Mapping[str, str])
             "args": STANDARD_TYPES[name].payload_model.model_json_schema(),
         }
         for name, description in STANDARD_COMMANDS.items()
+        if not fast or name not in FAST_EXCLUDED_STANDARD
     ]
     block = {
         "apps": apps,
@@ -102,6 +116,8 @@ def render_tools(manifests: Mapping[str, AppManifest], usage: Mapping[str, str])
             "never a command name, and `type` the tool or standard command name."
         ),
     }
+    if fast:
+        block["note"] = f"{block['note']} {FAST_NOTE}"
     return json.dumps(block, ensure_ascii=False, sort_keys=True)
 
 

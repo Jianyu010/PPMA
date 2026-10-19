@@ -41,6 +41,7 @@ from ppma.core.records import SPACES_PREFIX, SYSTEM_SPACE
 from ppma.core.surface.size import DEFAULT_TRIM_THRESHOLD
 from ppma.core.triggers import (
     COMMAND_EXPIRY,
+    ContinuationTrigger,
     DispatchResultTrigger,
     EventTrigger,
     Profile,
@@ -118,6 +119,7 @@ class EpistemicCore:
         trim_threshold: int = DEFAULT_TRIM_THRESHOLD,
         import_idle: timedelta = timedelta(minutes=10),
         plugins: Sequence[PluginSeed] = (),
+        fast_events: bool = False,
     ) -> None:
         self._committer = committer
         self._state = state
@@ -144,8 +146,9 @@ class EpistemicCore:
             trim_threshold=trim_threshold,
             ledger=ledger,
             reads=reads,
+            fast=fast_events,
         )
-        self._wake = Wake(commit, commander, ids=ids)
+        self._wake = Wake(commit, commander, ids=ids, ledger=ledger)
         self._flows = Flows(commit, ids=ids)
         self._timers = Timers(commit, ingestor, commander, self._wake, ids=ids, reads=reads)
         self._catch_up = CatchUp(commit, self._timers)
@@ -330,6 +333,17 @@ class EpistemicCore:
             self._imports.note_recorded(entry.message, seq=entry.seq)
         return owed
 
+    async def owed_continuations(self, space: str) -> list[ContinuationTrigger]:
+        """The event ingestions ``space`` still owes from before a restart (#405 §2); no model call.
+
+        Read from the durable per-event progress records, not from the ledger: an event whose
+        early wake is out and whose ingestion has not committed yet is *handled* (so
+        :meth:`unhandled` rightly leaves it alone) but not finished, and dropping it would lose the
+        rest of an event the user is already waiting on. The Runtime queues each one after
+        ``start`` has re-queued everything else, in event order.
+        """
+        return await self._recovery.owed_continuations(space)
+
     def resumed_dispatches(self) -> list[ResumedDispatch]:
         """The dispatches ``start`` re-queued after a restart; handed over once (#171)."""
         resumed, self._resumed = self._resumed, []
@@ -381,6 +395,11 @@ class EpistemicCore:
         match trigger:
             case EventTrigger(message=message, seq=seq):
                 return await self._event(space, message, seq)
+            case ContinuationTrigger():
+                # #405: the rest of an event's ingestion, under the same lock as its intake, so a
+                # continuation and the ordinary intake of a later event never interleave.
+                async with self._ingest_lock(space):
+                    return await self._events.continue_ingest(trigger)
             case UserMessageTrigger(turn_id=turn_id, request=request):
                 return await self._events.converse(
                     space, turn_id, request, on_delta=on_delta if profile.stream else None
@@ -515,6 +534,9 @@ class EpistemicCore:
         match trigger:
             case EventTrigger(space=space, message=message):
                 return space, message.id, message.correlation_id, message.id
+            case ContinuationTrigger(space=space, event_id=event_id):
+                # The event is the cause of its own continuation, so a failed one reads back to it.
+                return space, event_id, None, event_id
             case UserMessageTrigger(space=space, turn_id=turn_id, request=request):
                 return space, turn_id, request.correlation_id, turn_id
             case DispatchResultTrigger(space=space, dispatch_id=dispatch_id):

@@ -23,7 +23,7 @@ from ppma.core.commander.work import WorkRecord, answer_sources, load_work, open
 from ppma.core.flow import state as flow_state
 from ppma.core.flow.labels import Labeller, entry_sources
 from ppma.core.plugins.registry import PluginRegistry
-from ppma.core.surface.entry import Entry
+from ppma.core.surface.entry import Entry, EventSource
 from ppma.core.surface.render import OpenWorkItem, split
 from ppma.hyper_agent.ports.ask import ContextBlock
 from ppma.storage.ports.read import StateReader, StateRecord
@@ -73,6 +73,8 @@ class SpaceView:
     plugin_refs: tuple[str, ...]
     flow: flow_state.FlowState = field(default_factory=flow_state.FlowState)
     """The space's clearances, the owner's labels and the pending flows (ADR-0033)."""
+
+    event_sources: tuple[EventSource, ...] = ()
 
     @property
     def labeller(self) -> Labeller:
@@ -124,9 +126,13 @@ async def view(state: StateReader, registry: PluginRegistry, space: str) -> Spac
 
 
 def decide_blocks(
-    space_view: SpaceView, woke_by: WokeBy, *, now: datetime
+    space_view: SpaceView, woke_by: WokeBy, *, now: datetime, fast: bool = False
 ) -> tuple[ContextBlock, ...]:
-    """The ``command.decide`` context in the prompts doc's order."""
+    """The ``command.decide`` context in the prompts doc's order.
+
+    ``fast`` renders the early wake's restricted ``TOOLS`` block (#405 §4): the ask offers only
+    what the Core would let the early wake issue.
+    """
     blocks = [
         now_block(now),
         prompts.surface_block(space_view.external, space_view.open_work),
@@ -137,7 +143,7 @@ def decide_blocks(
             plans=space_view.plans,
         ),
         prompts.open_work_block(space_view.work, space_view.active_plans()),
-        prompts.tools_block(render_tools(space_view.manifests, space_view.usage)),
+        prompts.tools_block(render_tools(space_view.manifests, space_view.usage, fast=fast)),
     ]
     if space_view.guide:
         blocks.append(prompts.guide_block(space_view.guide))
@@ -155,5 +161,6 @@ def decide_labels(space_view: SpaceView, woke_by: WokeBy) -> frozenset[str]:
     sources = (
         *entry_sources(space_view.entries, shown),
         *answer_sources(space_view.work.values()),
+        *space_view.event_sources,
     )
     return space_view.labeller.sensitivity(sources)

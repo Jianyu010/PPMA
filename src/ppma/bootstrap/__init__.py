@@ -52,6 +52,7 @@ from ppma.bootstrap.wiring import (
     AGENT_HIDDEN_PATHS,
     AGENTS,
     build_agent,
+    fast_events_enabled,
     is_live,
     load_plugin_dir,
     mission_harness,
@@ -154,6 +155,9 @@ def load_calibration(path: Path) -> FixedCalibrator:
     except OSError as exc:
         raise ValueError(f"cannot read calibration file {path}: {exc}") from exc
     default = document.get("default", 0.5)
+    fast = document.get("fast", 0.25)
+    if isinstance(fast, bool) or not isinstance(fast, (int, float)):
+        raise ValueError("calibration `fast` must be a number")
     per_type = document.get("per_type", {})
     if isinstance(default, bool) or not isinstance(default, (int, float)):
         raise ValueError("calibration `default` must be a number")
@@ -164,7 +168,7 @@ def load_calibration(path: Path) -> FixedCalibrator:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValueError(f"calibration value for {key!r} must be a number")
         values[str(key)] = float(value)
-    return FixedCalibrator(default=float(default), per_type=values)
+    return FixedCalibrator(default=float(default), per_type=values, fast=float(fast))
 
 
 def _utcnow() -> datetime:
@@ -250,6 +254,9 @@ def _wire(
         ids=new_ulid,
         plugins=plugins,
         harness=harness,
+        # #405: off unless the owner opted in; the durable progress and continuation below are
+        # written either way, so turning it on changes no stored shape.
+        fast_events=fast_events_enabled(os.environ),
     )
     parking = sleep if isinstance(sleep, ParkingSleep) else ParkingSleep(sleep or default_sleep)
     activity = ActivityBoard(clock=clock, state=state)

@@ -14,6 +14,11 @@ is re-queued as a new run attempt in its sandbox and the Runtime runs it again (
 reviewed. A record that predates the kept envelope, one whose envelope caps cost or tokens (the
 cut-off attempt's spend is not on record), or one a restart already cut off ``MAX_ATTEMPTS``
 times, is marked failed instead.
+
+An event a fast branch answered early (#405) is the one case where a decision naming an event does
+not mean the event is handled. Its durable progress record says so, and ``owed_continuations``
+hands the Runtime the continuation that finishes it; ``unhandled`` leaves it out, so the gate is
+never asked twice for one event.
 """
 
 import logging
@@ -25,7 +30,10 @@ from ppma.core.commit import CONVERSE_TURN, Committer
 from ppma.core.core import ResumedDispatch
 from ppma.core.decisions import Delta, DispatchRequest
 from ppma.core.facade.imports import IMPORTS_PREFIX
+from ppma.core.ingestor.progress import INGEST_PREFIX, parse
+from ppma.core.ingestor.progress import resumable as progress_resumable
 from ppma.core.liveness import STREAM_STATUS
+from ppma.core.triggers import ContinuationTrigger
 from ppma.storage.ports.read import EventLedgerReader, LedgerEntry, StateReader
 from ppma_contracts.dispatches import DispatchStatus
 
@@ -51,13 +59,20 @@ class Recovery:
         self._ledger = ledger
 
     async def unhandled(self, space: str) -> list[LedgerEntry]:
-        """Recorded app events after the cursor with no decision and outside every import."""
+        """Recorded app events after the cursor with no decision and outside every import.
+
+        An event a fast branch left with ingestion owed is *not* owed here: a decision already
+        names it (the gate's), so re-routing it as an event would ask the gate a second time and
+        wake the Commander twice. It is owed a continuation instead (``owed_continuations``), and
+        is skipped from the cursor so the next start scans only what came after it (#405).
+        """
         marker = await self._state.get(records.SYSTEM_SPACE, records.space_key(space))
         after = int(marker.value.get(CURSOR, 0)) if marker is not None else 0
         decided = {
             str(record.value.get("trigger"))
             for record in await self._state.list(space, prefix="decisions/")
         }
+        owed_continuations = {trigger.event_id for trigger in await self.owed_continuations(space)}
         members = _members(
             record.value for record in await self._state.list(space, prefix=IMPORTS_PREFIX)
         )
@@ -69,7 +84,8 @@ class Recovery:
             for entry in page:
                 message = entry.message
                 if (
-                    (message.source.app == "ppma" and message.type != STREAM_STATUS)
+                    message.id in owed_continuations
+                    or (message.source.app == "ppma" and message.type != STREAM_STATUS)
                     or message.type == CONVERSE_TURN
                     or message.id in decided
                     or message.id in members
@@ -77,6 +93,26 @@ class Recovery:
                     continue
                 owed.append(entry)
             after = page[-1].seq
+
+    async def owed_continuations(self, space: str) -> list[ContinuationTrigger]:
+        """The continuations ``space`` still owes: an event whose ingestion never committed (#405).
+
+        Read from the progress records, not from the recovery cursor: a fast branch's ingestion is
+        unfinished until extract and jurisdiction commit, whatever the cursor says. A record no
+        continuation could finish is not owed here (``progress.resumable``), so it cannot pin its
+        event out of the re-route above.
+        """
+        found: list[ContinuationTrigger] = []
+        for record in await self._state.list(space, prefix=INGEST_PREFIX):
+            progress = parse(record.value)
+            if progress is not None and progress_resumable(progress):
+                found.append(ContinuationTrigger(space=space, event_id=progress.event_id))
+        ordered = []
+        for trigger in found:
+            entry = await self._ledger.get(space, trigger.event_id)
+            if entry is not None:
+                ordered.append((entry.seq, trigger))
+        return [trigger for _, trigger in sorted(ordered, key=lambda item: item[0])]
 
     async def resume_dispatches(self, space: str) -> list[ResumedDispatch]:
         """Re-queue each dispatch still in flight when PPMA stopped as its next run attempt.
