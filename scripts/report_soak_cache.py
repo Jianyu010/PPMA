@@ -19,9 +19,7 @@ ASK = re.compile(
 )
 # Cache fields can be omitted, reordered or separated by new diagnostic fields.
 # Parse only the suffix of a matched Core completion, never arbitrary unrelated lines.
-CACHE_FIELD = re.compile(
-    r"(?:^|\s)(cache_read_tokens|cache_write_tokens)=(unknown|\d+)(?=\s|$)"
-)
+CACHE_FIELD = re.compile(r"(?:^|\s)(cache_read_tokens|cache_write_tokens)=(unknown|\d+)(?=\s|$)")
 
 
 def _cache(value: str | None) -> int | None:
@@ -73,9 +71,7 @@ def report(log: str, *, status: dict[str, Any] | None = None) -> dict[str, Any]:
     result: dict[str, dict[str, int | float | None]] = {}
     for task, row in sorted(rows.items()):
         reads = row["cache_read_tokens_reported"]
-        read_known = (
-            row["cache_read_unknown_asks"] == 0 and reads <= row["input_tokens"]
-        )
+        read_known = row["cache_read_unknown_asks"] == 0 and reads <= row["input_tokens"]
         result[task] = {
             **row,
             "cache_miss_tokens": row["input_tokens"] - reads if read_known else None,
@@ -142,9 +138,7 @@ def main() -> None:
     snapshot = json.loads(args.status.read_text(encoding="utf-8")) if args.status else None
     result = report(args.log.read_text(encoding="utf-8"), status=snapshot)
     if args.before:
-        result["comparison"] = compare(
-            json.loads(args.before.read_text(encoding="utf-8")), result
-        )
+        result["comparison"] = compare(json.loads(args.before.read_text(encoding="utf-8")), result)
     output = json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)
