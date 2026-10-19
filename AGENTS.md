@@ -28,6 +28,10 @@ one **Since the last nightly** entry, through a PR, and moves them verbatim to
 `docs/status-log.md`; the ten newest summaries stay here. Each entry describes what was true on
 its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-19 — **The soak answers the PPMA inbox (#758)**: a stand-in user (`tests/soak/apps.py`
+  `InboxUser`) reads `/_local/feed` and answers each open inbox question (first option, else a
+  short reply) through `POST /_local/feed/{id}/answer`; the settle waits for its answers too.
+
 - 2026-10-19 — **HyperAgent hardening (#754)**: JSON answers reject non-finite numbers (including nested/structured values and overflowing exponents); unresolved local schema references fail closed.
 
 - 2026-10-19 — **HyperAgent hardening (#755)**: Status observers cannot alter inference results or mask typed failures; stale in-flight adapters cannot update the new slot's health.

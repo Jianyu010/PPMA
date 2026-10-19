@@ -7,6 +7,11 @@ on the ``auto`` path with ``{"ok": true}``. The rule never looks at what PPMA as
 run stays trace-flexible. An outcome's id is derived from the command id and its time is the
 command's, so a recorded night replays with the same questions.
 
+PPMA's own app, ``inbox`` (#599), has no stream to read: PPMA runs it and the user answers its
+questions in the home feed. ``InboxUser`` stands in for that user (#758): it reads ``/_local/feed``
+as the owner and answers each open question through ``POST /_local/feed/{id}/answer`` by the same
+rule (``answer_for``). The inbox app itself writes the outcome, so its id and time are its own.
+
 The health suite's apps are not used: the suite is not on ``main`` until the bridge (#137).
 """
 
@@ -24,6 +29,8 @@ from tests.api import helpers
 from tests.soak.scenario import SPACE
 
 HEADERS = {**helpers.AUTH, **helpers.JSON_HEADERS}
+INBOX_POLL_S = 0.25
+"""How often the stand-in user looks at the feed for an open question."""
 
 
 def outcome_id(command_id: str) -> str:
@@ -118,3 +125,63 @@ class StandInApp:
                 )
         finally:
             self.in_flight -= 1
+
+
+@dataclass
+class InboxUser:
+    """The user at the PPMA app's feed: answers every open ``inbox`` question (#758).
+
+    ``run`` reads the feed until cancelled; ``sweep`` reads it once, so the driver can answer what
+    is open before it settles. A question is answered once; ``in_flight`` counts answers on the
+    wire, as a stand-in app counts its outcomes."""
+
+    name: str = "inbox"
+    answers: dict[str, dict[str, Any]] = field(default_factory=dict)
+    """Each answered question's answer, by command id, in the order answered."""
+    problems: list[str] = field(default_factory=list)
+    in_flight: int = 0
+    _sweeping: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    async def run(self, app: Any) -> None:
+        """Answer open questions until cancelled."""
+        while True:
+            await self.sweep(app)
+            await asyncio.sleep(INBOX_POLL_S)
+
+    async def sweep(self, app: Any) -> None:
+        """Answer every question the feed lists as open and this user has not answered yet."""
+        async with self._sweeping:
+            self.in_flight += 1
+            try:
+                await self._sweep(app)
+            finally:
+                self.in_flight -= 1
+
+    async def _sweep(self, app: Any) -> None:
+        response = await helpers.request(app, "GET", "/_local/feed", headers=helpers.AUTH)
+        if response.status != 200:
+            self.problems.append(f"{self.name}: /_local/feed answered {response.status}")
+            return
+        for item in response.json():
+            if item.get("kind") != "question" or item.get("status") != "pending":
+                continue
+            command_id = str(item["id"])
+            if command_id in self.answers:
+                continue  # answered; the feed lists it as pending until the outcome is in
+            answer = answer_for({"options": item.get("options")})
+            self.answers[command_id] = answer
+            answered = await helpers.request(
+                app,
+                "POST",
+                f"/_local/feed/{command_id}/answer",
+                headers=HEADERS,
+                body=helpers.json_body(answer),
+                start_timeout=None,
+            )
+            if answered.status == 409:  # not open here yet (or closed meanwhile): read it again
+                del self.answers[command_id]
+            elif answered.status != 202:
+                self.problems.append(
+                    f"{self.name}: answer to {command_id} answered {answered.status}: "
+                    f"{answered.body[:200]!r}"
+                )

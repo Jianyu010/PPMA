@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from ppma.bootstrap import build
+from ppma.core.records import INBOX_APP
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports import AskRequest, PermanentInferenceError
 from tests.api import system_helpers as v0
@@ -59,6 +60,80 @@ async def test_a_night_with_a_command_passes_and_is_measured(tmp_path: Path) -> 
     # The night reports how often the flow policy blocked (#437); the fake agent is local.
     assert seen.status["flow"]["holds"] is not None
     assert metrics["engine_refusals"] == 0
+
+
+def _ask_inbox(options: list[str] | None) -> Any:
+    """A Commander that asks the user one question in the PPMA inbox, then stays silent (#758)."""
+    asked = False
+
+    def answer(request: AskRequest) -> dict[str, Any]:
+        nonlocal asked
+        if asked:
+            return v0.SILENT_DECIDE
+        asked = True
+        args: dict[str, Any] = {"question": "Move the run to Saturday?"}
+        if options is not None:
+            args["options"] = options
+        ask = {
+            "target": INBOX_APP,
+            "type": "ui.ask",
+            "args": args,
+            "about": [],
+            "confidence": 0.9,
+            "reason": "the choice is the user's",
+            "expires_at": None,
+        }
+        return v0.decide([ask])
+
+    return answer
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        (["Saturday", "Keep Friday"], {"answer": "Saturday", "option_index": 0}),
+        (None, {"answer": "Yes, go ahead with what you suggest.", "option_index": None}),
+    ],
+)
+async def test_a_question_to_the_inbox_is_answered_and_the_night_passes(
+    tmp_path: Path, options: list[str] | None, expected: dict[str, Any]
+) -> None:
+    agent = FakeAgent({"command.decide": _ask_inbox(options)}, clock=v0.utcnow)
+    seen = await _night(tmp_path, agent)
+    assert [check.name for check in run_checks(seen) if not check.ok] == []
+    (ask,) = [e for e in seen.ledger if e["kind"] == "command" and e["type"] == "ui.ask"]
+    assert ask["target"] == INBOX_APP
+    (outcome,) = [
+        e
+        for e in seen.ledger
+        if e.get("command_id") == ask["command_id"] and e["kind"] == "outcome"
+    ]
+    assert outcome["source_app"] == INBOX_APP
+    assert (outcome["status"], outcome["path"]) == ("executed", "asked")
+    assert outcome["result"] == expected
+
+
+@pytest.mark.anyio
+async def test_without_the_inbox_user_the_question_stalls_the_night(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def away(self: apps.InboxUser, app: Any) -> None:
+        return None
+
+    monkeypatch.setattr(apps.InboxUser, "sweep", away)
+    agent = FakeAgent({"command.decide": _ask_inbox(["Saturday"])}, clock=v0.utcnow)
+    app = build(
+        "default",
+        data_dir=tmp_path / "data",
+        agent_instance=agent,
+        inference="record",
+        cassette=tmp_path / "night.cassette.json",
+    )
+    async with app.router.lifespan_context(app):
+        seen = await driver.play(app, stall_seconds=1.0, phase_timeout=60.0, drain_timeout=0.5)
+    failed = {check.name for check in run_checks(seen) if not check.ok}
+    assert {"no_stall", "ends_idle"} <= failed, failed
 
 
 @pytest.mark.anyio
