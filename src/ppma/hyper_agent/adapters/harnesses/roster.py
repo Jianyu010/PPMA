@@ -232,9 +232,13 @@ class RosterHarness:
         elif workspaces:
             ability = "A checked-in mission agent can read and edit files, but not run commands"
         elif usable:
-            ability = "Checked-in mission agents can research and draft, but not edit files or run commands"
+            ability = (
+                "Checked-in mission agents can research and draft, but not edit files or run commands"
+            )
         else:
-            ability = "No checked-in mission agent is available with file editing or command execution"
+            ability = (
+                "No checked-in mission agent is available with file editing or command execution"
+            )
         return (
             f"{ability}. Mission workspaces start empty: no repository checkout, "
             "GitHub credentials or access to the owner's files is implied. "
