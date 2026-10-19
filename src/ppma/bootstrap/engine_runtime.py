@@ -687,7 +687,22 @@ class EngineManager:
                 if (verified is False and result[0]) or revoked:
                     self._cli_verified[slot] = None
             self._status[slot] = "works" if result[0] else "failing"
-            self._detail[slot] = result[1]
+            # A Windows sandbox refusal is not a login failure. Preserve definitive
+            # missing-executable/logout evidence, and never mask a verified real ask.
+            detail = result[1]
+            inconclusive = detail in {
+                "CLI login check unavailable or timed out",
+                "CLI login check unavailable or failed",
+            }
+            if (
+                not result[0]
+                and config["kind"] in {"claude-code", "codex", "opencode"}
+                and sys.platform == "win32"
+                and os.environ.get("PPMA_AGENT_SANDBOX") != "off"
+                and inconclusive
+            ):
+                detail = _connection_failure_detail(config["kind"], sys.platform, None)
+            self._detail[slot] = detail
             self._last_health[slot] = time.monotonic()
 
     async def refresh_health(self) -> list[EngineView]:

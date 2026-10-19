@@ -152,8 +152,8 @@ def test_windows_cli_requires_session_warning_and_scoped_sidecar_restart() -> No
 def test_windows_cli_isolation_and_update_are_mutually_exclusive() -> None:
     """The update cannot slip in while the confirmation dialog or restart is pending."""
     shell = (DESKTOP / "main.js").read_text(encoding="utf-8")
-    assert "enabled: !updating && !changingCliIsolation && sidecar !== null" in shell
-    assert "if (updating || changingCliIsolation || sidecar === null) return;" in shell
+    assert "enabled: !updating && !moving && !changingCliIsolation && sidecar !== null" in shell
+    assert "if (updating || moving || changingCliIsolation || sidecar === null) return;" in shell
 
     toggle = shell.split("async function toggleWindowsCliIsolation()", 1)[1].split(
         "async function updatePpma()", 1
@@ -168,6 +168,251 @@ def test_windows_cli_isolation_and_update_are_mutually_exclusive() -> None:
     assert "if (response !== 1) {" in toggle
     assert toggle.count("changingCliIsolation = false;") >= 3
     assert "finally {" in toggle
+
+
+@pytest.mark.parametrize("recovery_throws", [False, True])
+def test_windows_cli_isolation_recovers_after_thrown_restart(recovery_throws: bool) -> None:
+    """F12: a throw after stopping the backend restores the env and retries recovery."""
+    shell = (DESKTOP / "main.js").read_text(encoding="utf-8")
+    after_lock = shell.split("let updating = false;", 1)[1]
+    block = "let updating = false;" + after_lock.split("/**\n * Update within the channel:", 1)[0]
+    scenario = _node(
+        f"""
+        const vm = require("node:vm");
+        const calls = [];
+        const dialogs = [];
+        const sandbox = {{
+          process: {{ platform: "win32", env: {{}} }},
+          moving: false,
+          sidecar: {{ pid: 1 }},
+          win: null,
+          refreshTray: () => {{}},
+          dialog: {{
+            showMessageBox: async (options) => {{
+              dialogs.push(options);
+              return {{ response: 1 }};
+            }},
+          }},
+          restartSidecar: async () => {{
+            calls.push(sandbox.process.env.PPMA_AGENT_SANDBOX ?? null);
+            if (calls.length === 1) {{
+              sandbox.sidecar = null;
+              throw new Error("failure after stopping backend");
+            }}
+            if ({json.dumps(recovery_throws)}) throw new Error("recovery failed");
+            sandbox.sidecar = {{ pid: 2 }};
+            return {{ ok: true }};
+          }},
+        }};
+        vm.createContext(sandbox);
+        vm.runInContext({json.dumps(block)}, sandbox);
+        (async () => {{
+          await vm.runInContext("toggleWindowsCliIsolation()", sandbox);
+          console.log(JSON.stringify({{
+            calls,
+            restored: sandbox.process.env.PPMA_AGENT_SANDBOX ?? null,
+            locked: vm.runInContext("changingCliIsolation", sandbox),
+            dialogs: dialogs.map((x) => x.detail || ""),
+            sidecarPid: sandbox.sidecar?.pid ?? null,
+          }}));
+        }})().catch((e) => {{ console.error(e); process.exitCode = 1; }});
+        """,
+        module=False,
+    )
+    assert isinstance(scenario, dict)
+    assert scenario["calls"] == ["off", None]
+    assert scenario["restored"] is None
+    assert scenario["locked"] is False
+    assert "failure after stopping backend" in scenario["dialogs"][-1]
+    if recovery_throws:
+        assert scenario["sidecarPid"] is None
+        assert "Previous settings could not be restarted" in scenario["dialogs"][-1]
+    else:
+        assert scenario["sidecarPid"] == 2
+
+
+def test_sidecar_restart_serializes_competing_backup_and_cli_operations() -> None:
+    """F13: the common restart gate permits one stop/spawn and releases on failure."""
+    shell = (DESKTOP / "main.js").read_text(encoding="utf-8")
+    block = shell.split("let restartingSidecar = false;", 1)[1].split(
+        "/**\n * Is the backup at", 1
+    )[0]
+    scenario = _node(
+        f"""
+        const vm = require("node:vm");
+        let resumeStop;
+        const waiting = new Promise((resolve) => {{ resumeStop = resolve; }});
+        let stopped = 0;
+        let started = 0;
+        const sandbox = {{
+          sidecar: {{ pid: 1 }},
+          stopSidecar: async () => {{ stopped += 1; await waiting; }},
+          portAnswers: async () => false,
+          ensurePpma: async () => {{ started += 1; return {{ ok: true }}; }},
+          refreshTray: () => {{}},
+        }};
+        vm.createContext(sandbox);
+        vm.runInContext({json.dumps("let restartingSidecar = false;" + block)}, sandbox);
+        (async () => {{
+          const first = vm.runInContext("restartSidecar()", sandbox);
+          const second = await vm.runInContext("restartSidecar()", sandbox);
+          resumeStop();
+          const completed = await first;
+          console.log(JSON.stringify({{ second, completed, stopped, started,
+            locked: vm.runInContext("restartingSidecar", sandbox) }}));
+        }})().catch((e) => {{ console.error(e); process.exitCode = 1; }});
+        """,
+        module=False,
+    )
+    assert isinstance(scenario, dict)
+    assert scenario["second"] == {"ok": False, "reason": "PPMA is already restarting."}
+    assert scenario["completed"] == {"ok": True}
+    assert scenario["stopped"] == 1
+    assert scenario["started"] == 1
+    assert scenario["locked"] is False
+
+    toggle = shell.split("async function toggleWindowsCliIsolation()", 1)[1].split(
+        "/**\n * Update within the channel:", 1
+    )[0]
+    assert "|| moving || changingCliIsolation" in toggle
+    assert "if (updating || moving || changingCliIsolation || sidecar === null)" in shell
+    assert "if (updating || changingCliIsolation || restartingSidecar)" in shell
+
+
+@pytest.mark.parametrize("outcome", ["success", "cancelled", "failed"])
+def test_backup_move_refreshes_tray_on_every_exit(outcome: str) -> None:
+    """F1: the menu recovers after a successful, cancelled or failed move."""
+    shell = (DESKTOP / "main.js").read_text(encoding="utf-8")
+    block = (
+        "let moving = false;"
+        + shell.split("let moving = false;", 1)[1].split(
+            "// ------------------------------------------------------------------ "
+            "connectors' notices",
+            1,
+        )[0]
+    )
+    scenario = _node(
+        f"""
+        const vm = require("node:vm");
+        const states = [];
+        const handlers = {{}};
+        const sandbox = {{
+          ipcMain: {{ handle: (name, callback) => {{ handlers[name] = callback; }} }},
+          fromPage: () => true,
+          updating: false,
+          changingCliIsolation: false,
+          restartingSidecar: false,
+          sidecar: {{ pid: 1 }},
+          process: {{ env: {{}} }},
+          win: {{}},
+          dialog: {{ showOpenDialog: async () => ({{
+            canceled: {json.dumps(outcome == "cancelled")},
+            filePaths: ["/new"],
+          }}) }},
+          backupFolder: (dir) => dir + "/ppma-backup",
+          checkMove: () => ({{ ok: true }}),
+          DATA_DIR: "/old",
+          config: {{ backup_dir: null }},
+          backupDir: null,
+          writeBackupDir: () => {{}},
+          CONFIG_DIR: "/config",
+          AUTH: "strict",
+          restartSidecar: async () => ({{ ok: true }}),
+          applyMove: async () => {{
+            sandbox.refreshTray(); // sidecar restarted while moving was true
+            return {{ ok: {json.dumps(outcome == "success")}, reason: "move failed" }};
+          }},
+          sameDisk: () => false,
+          refreshTray: () => states.push(vm.runInContext("moving", sandbox)),
+        }};
+        vm.createContext(sandbox);
+        vm.runInContext({json.dumps(block)}, sandbox);
+        (async () => {{
+          const result = await handlers["ppma:move-backup"]({{}});
+          console.log(JSON.stringify({{
+            result, states, moving: vm.runInContext("moving", sandbox),
+          }}));
+        }})().catch((error) => {{ console.error(error); process.exitCode = 1; }});
+        """,
+        module=False,
+    )
+    assert isinstance(scenario, dict)
+    assert scenario["moving"] is False
+    assert scenario["states"][0] is True  # locked at the start
+    assert scenario["states"][-1] is False  # menu re-enabled on every exit
+    if outcome == "success":
+        assert scenario["states"] == [True, True, False]
+        assert scenario["result"]["ok"] is True
+    elif outcome == "failed":
+        assert scenario["states"] == [True, True, False]
+        assert scenario["result"]["ok"] is False
+    else:
+        assert scenario["states"] == [True, False]
+        assert scenario["result"]["cancelled"] is True
+
+
+@pytest.mark.parametrize("failure", ["reload", "dialog"])
+def test_windows_cli_isolation_does_not_leak_ui_rejections(failure: str) -> None:
+    """F2: post-restart UI errors must not corrupt the backend setting or escape."""
+    shell = (DESKTOP / "main.js").read_text(encoding="utf-8")
+    after_lock = shell.split("let updating = false;", 1)[1]
+    block = "let updating = false;" + after_lock.split("/**\n * Update within the channel:", 1)[0]
+    scenario = _node(
+        f"""
+        const vm = require("node:vm");
+        const calls = [];
+        const dialogs = [];
+        const errors = [];
+        const failure = {json.dumps(failure)};
+        const sandbox = {{
+          process: {{ platform: "win32", env: {{}} }},
+          moving: false,
+          sidecar: {{ pid: 1 }},
+          win: {{
+            isDestroyed: () => false,
+            webContents: {{ reload: () => {{ throw new Error("reload failed"); }} }},
+          }},
+          console: {{ error: (...args) => errors.push(args.join(" ")) }},
+          refreshTray: () => {{}},
+          dialog: {{
+            showMessageBox: async (...args) => {{
+              const options = args.at(-1);
+              dialogs.push(options.message);
+              if (failure === "dialog" && options.type === "error")
+                throw new Error("error dialog failed");
+              return {{ response: 1 }};
+            }},
+          }},
+          restartSidecar: async () => {{
+            calls.push(sandbox.process.env.PPMA_AGENT_SANDBOX ?? null);
+            return {{ ok: failure !== "dialog" || calls.length !== 1,
+              reason: "first restart failed" }};
+          }},
+        }};
+        vm.createContext(sandbox);
+        vm.runInContext({json.dumps(block)}, sandbox);
+        (async () => {{
+          await vm.runInContext("toggleWindowsCliIsolation()", sandbox);
+          console.log(JSON.stringify({{
+            calls, dialogs, errors,
+            setting: sandbox.process.env.PPMA_AGENT_SANDBOX ?? null,
+            locked: vm.runInContext("changingCliIsolation", sandbox),
+          }}));
+        }})().catch((error) => {{ console.error(error); process.exitCode = 1; }});
+        """,
+        module=False,
+    )
+    assert isinstance(scenario, dict)
+    assert scenario["locked"] is False
+    assert scenario["errors"]  # a non-sensitive diagnostic was logged
+    if failure == "reload":
+        assert scenario["calls"] == ["off"]
+        assert scenario["setting"] == "off"  # keep the successfully restarted backend in sync
+        assert any("couldn't refresh its window" in s for s in scenario["dialogs"])
+    else:
+        assert scenario["calls"] == ["off", None]
+        assert scenario["setting"] is None
+        assert any("couldn't show the CLI isolation result" in s for s in scenario["dialogs"])
 
 
 def test_windows_sidecar_stops_only_its_child_tree() -> None:
