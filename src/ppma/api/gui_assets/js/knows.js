@@ -23,7 +23,7 @@ const STATUS_TEXT = {
 };
 
 export function renderKnows(root) {
-  const state = { loaded: false, statements: [], dispatches: [], requests: [], error: null, open: null };
+  const state = { loaded: false, statements: [], dispatches: [], requests: [], error: null, open: null, focus: null };
 
   // Each read keeps its own result: one failing never hides what the other found.
   const load = async () => {
@@ -62,7 +62,8 @@ export function renderKnows(root) {
         hint: null,
         empty: "Nothing yet. When you correct PPMA or tell it something, it shows up here and PPMA never overrides it.",
         preview: told[0]?.text ?? null,
-        rows: told.map((s) => statement(s, null)),
+        items: told,
+        row: (s) => statement(s, null),
       },
       {
         key: "learned",
@@ -70,10 +71,11 @@ export function renderKnows(root) {
         hint: "From your apps' records, and patterns PPMA noticed. The bar is how sure it is.",
         empty: "Nothing yet. PPMA learns as your apps tell it what happens.",
         preview: learned[0]?.text ?? null,
-        rows: learned.map((s) => statement(s, s.origin === "app" ? "From your apps" : "Noticed")),
+        items: learned,
+        row: (s) => statement(s, s.origin === "app" ? "From your apps" : "Noticed"),
       },
-      { key: "hand", title: "Work at hand", hint: null, empty: "Nothing in progress.", preview: atHand[0]?.title ?? null, rows: atHand.map(work) },
-      { key: "done", title: "Work done", hint: null, empty: "Nothing finished yet.", preview: done[0]?.title ?? null, rows: done.map(work) },
+      { key: "hand", title: "Work at hand", hint: null, empty: "Nothing in progress.", preview: atHand[0]?.title ?? null, items: atHand, row: work },
+      { key: "done", title: "Work done", hint: null, empty: "Nothing finished yet.", preview: done[0]?.title ?? null, items: done, row: work },
     ];
     const open = sections.find((s) => s.key === state.open);
     fill(
@@ -85,8 +87,15 @@ export function renderKnows(root) {
         sources.work.mode === "preview" &&
         h("div", { class: "note" }, h("strong", {}, "Work isn't shown. "), "This PPMA doesn't list its work yet (", sources.work.reason, ")."),
       state.error && h("p", { class: "message error" }, state.error),
-      open ? openList(open, () => { state.open = null; draw(); }) : cardGrid(sections, (key) => { state.open = key; draw(); }),
+      open
+        ? openList(open, () => { state.focus = state.open; state.open = null; draw(); })
+        : cardGrid(sections, (key) => { state.open = key; state.focus = "back"; draw(); }),
     );
+    // Redrawing removes the button that had focus: put it where the user is now, so a keyboard
+    // user lands on Back after opening a card and on that card after Back (#824 review F2).
+    const target = state.focus === "back" ? ".knows-back" : state.focus && `[data-knows-card="${state.focus}"]`;
+    state.focus = null;
+    if (target) root.querySelector?.(target)?.focus?.();
   };
 
   draw();
@@ -101,20 +110,21 @@ function cardGrid(sections, open) {
     sections.map((section) =>
       h(
         "button",
-        { class: "knows-card", type: "button", onclick: () => open(section.key) },
+        { class: "knows-card", type: "button", "data-knows-card": section.key, onclick: () => open(section.key) },
         h(
           "span",
           { class: "knows-card-head" },
           h("span", { class: "knows-card-title" }, section.title),
-          h("span", { class: "knows-card-count" }, String(section.rows.length)),
+          h("span", { class: "knows-card-count" }, String(section.items.length)),
         ),
-        h("span", { class: "knows-card-preview" }, section.rows.length ? section.preview : section.empty),
+        h("span", { class: "knows-card-preview" }, section.items.length ? section.preview : section.empty),
       ),
     ),
   );
 }
 
-// One section's full list, with a Back control to the cards.
+// One section's full list, with a Back control to the cards. Only the open section's rows are
+// built: a long history costs nothing while the cards are shown (#824 review F1).
 function openList(section, back) {
   return h(
     "section",
@@ -124,10 +134,10 @@ function openList(section, back) {
       "div",
       { class: "knows-open-head" },
       h("h3", { class: "slot-title" }, section.title),
-      h("span", { class: "knows-card-count" }, String(section.rows.length)),
+      h("span", { class: "knows-card-count" }, String(section.items.length)),
     ),
-    section.rows.length
-      ? [section.hint && h("p", { class: "slot-sub" }, section.hint), h("ul", { class: "knows-list" }, section.rows)]
+    section.items.length
+      ? [section.hint && h("p", { class: "slot-sub" }, section.hint), h("ul", { class: "knows-list" }, section.items.map(section.row))]
       : h("p", { class: "slot-sub" }, section.empty),
   );
 }
