@@ -119,7 +119,11 @@ class BridgeProxy:
                 )
             )
         except BridgeError as exc:
-            raise _said(exc, LINK_REFUSED) from exc
+            # Only reinterpret a refusal actually returned by the Bridge, not
+            # this proxy's own transport, URL-validation or discovery errors.
+            if str(exc) == "Bridge refused the management operation.":
+                raise _said(exc, LINK_REFUSED) from exc
+            raise
         except ValueError as exc:
             raise BridgeError("Bridge returned an invalid link.") from exc
 
