@@ -27,6 +27,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   bound). On DeepSeek-V4.1-Flash live extract output fell p50 638 → 435, max 1,141 → 883 tokens,
   with the same commitments.
 
+- 2026-10-19 — **A hand-over reaches the model (#718 live check)**: a commitment the user handed
+  to PPMA (`handed_over`) is rendered with a note that PPMA may take it, and the decide framing
+  says what `handed_over` means; before, the model read `holder: user` and stayed silent on work
+  handed to it.
+
 - 2026-10-19 — **Copied-content provenance (#448, #578)**: command arguments/rationale,
   effect plans and dispatch goal/context inherit matched visible entries' transitive sources.
   Dispatch engine sensitivity and mission sources include copied entries; optimistic validation
@@ -43,6 +48,22 @@ one **Since the last nightly** entry, through a PR, and moves them verbatim to
 `docs/status-log.md`; the ten newest summaries stay here. Each entry describes what was true on
 its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-19 — **Rule 13 lets PPMA give work back (#791, part of #718)**: a claim or release
+  (a tool tagged `holding`) whose args are only the URI of work its target app reported is not
+  flow-checked, so the Commander's `code.release_claim {work}` on a request from the unlabelled
+  `inbox` issues; one with any other arg is checked as before, and copied content still is.
+- 2026-10-19 — **ADR-0038 Amendment 1 accepted (owner, #738)**: every message PPMA sends the
+  user reaches the feed and Notification Center, and a question also opens the question window,
+  with one answer kept in sync across them (#740, #743, #746).
+- 2026-10-19 — **Prompt-cache tokens are measured (#776, part of #677)**: `Usage` carries
+  `cache_read_tokens` and `cache_write_tokens` (`None`: not reported, not zero); `input_tokens`
+  still counts all prompt tokens. Filled from the Claude Code result, OpenAI-compatible
+  `prompt_tokens_details.cached_tokens` (or DeepSeek's `prompt_cache_hit_tokens`), Codex
+  `turn.completed` and opencode `step_finish`; Codex and opencode now also report their input and
+  output totals (were 0). A malformed count, or a run where not every report carries it, is
+  unknown. The `core ask completed` log line and the `/_local/status` inference tally
+  (`cache_unreported` counts asks that did not report) show them.
+
 - 2026-10-19 — **Shorter reasoning for jurisdiction and decide (#688)**: `NOW` is
   `{"time", "weekday"}` (the weekday in the user's zone), and both framings say "decide without
   deliberating"; on replays this halved the reasoning tail with the same decisions.
@@ -54,6 +75,10 @@ its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 - 2026-10-19 — **The soak answers the PPMA inbox (#758)**: a stand-in user (`tests/soak/apps.py`
   `InboxUser`) reads `/_local/feed` and answers each open inbox question (first option, else a
   short reply) through `POST /_local/feed/{id}/answer`; the settle waits for its answers too.
+
+- 2026-10-19 — **Actionable requests advance work (#685)**: when the Commander is asked which work
+  is actionable, its prompt directs it to take a safe next step for clearly actionable items,
+  dispatch multi-step work, and explain blockers instead of only returning a list.
 
 - 2026-10-19 — **HyperAgent hardening (#754)**: JSON answers reject non-finite numbers (including nested/structured values and overflowing exponents); unresolved local schema references fail closed.
 

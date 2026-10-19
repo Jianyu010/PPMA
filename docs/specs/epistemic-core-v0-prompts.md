@@ -264,8 +264,10 @@ labels. Merging these tasks without protecting that privacy boundary is not
 a safe cost optimization.
 
 `Cost.calls` and each decision's `cost` basis count successful answered asks;
-`core ask completed task=… calls=… input_tokens=… output_tokens=…` is the existing
-no-prompt log for real agent usage. Offline FakeAgent returns zero usage tokens,
+`core ask completed task=… calls=… input_tokens=… output_tokens=… cache_read_tokens=…
+cache_write_tokens=…` is the existing no-prompt log for real agent usage; the cache counts are
+the part of `input_tokens` the engine reports as prompt-cache reads and writes, `unknown` when
+it does not report them (#776). Offline FakeAgent returns zero usage tokens,
 so these tests **do not establish live token savings, spend, or total fan-out
 frequency**. Retries and model shape-reasks can increase live costs; measure
 their actual task counts on a representative, consented trace before
@@ -281,6 +283,10 @@ lately), `TOOLS`, `GUIDE`.
 > user, hand a larger piece of work to a mission, install or change a plan, or do nothing.
 >
 > - Act when acting helps the user now; doing nothing is a valid answer, with a reason.
+> - When the user explicitly asks which work is actionable, treat it as an instruction to move
+>   suitable work forward: take a safe next step for every actionable item, usually by
+>   dispatching multi-step work instead of listing it. If a holder, policy or missing user
+>   decision blocks an item, explain the specific blocker and ask only for what is needed.
 > - Continue open work instead of starting it over: if commands are already out or answered, build
 >   on their answers.
 > - Use only tools listed in `TOOLS`, with exactly the app id as `target` and the tool name as
@@ -309,7 +315,9 @@ lately), `TOOLS`, `GUIDE`.
 >   that had happened: tell or ask the user (`ui.*`) instead.
 > - An entry with a `holder` is a piece of an app's work someone may be responsible for. When you
 >   act on it, bind it in `about`. PPMA does not do work someone else holds, and it claims the
->   work first when nobody does. Telling, asking and reading are always allowed.
+>   work first when nobody does. `handed_over` means the user gave this work to PPMA: take it,
+>   unless someone else formally holds it; each entry's `note` says what you may do.
+>   Telling, asking and reading are always allowed.
 > - Give each command your `confidence` that it is correct as issued (0–1).
 > - Follow the guide's procedures where they apply.
 > - Decide without deliberating: when two choices fit, pick the simpler one and move on. Do not

@@ -313,7 +313,14 @@ def add_usage(first: Usage, second: Usage) -> Usage:
         cost_usd=first.cost_usd + second.cost_usd,
         # Re-ask cost is known only if every physical attempt reports it.
         cost_known=first.cost_known and second.cost_known,
+        cache_read_tokens=_known_sum(first.cache_read_tokens, second.cache_read_tokens),
+        cache_write_tokens=_known_sum(first.cache_write_tokens, second.cache_write_tokens),
     )
+
+
+def _known_sum(first: int | None, second: int | None) -> int | None:
+    """A cache count summed over attempts: unknown if any attempt did not report it."""
+    return None if first is None or second is None else first + second
 
 
 def to_answer(

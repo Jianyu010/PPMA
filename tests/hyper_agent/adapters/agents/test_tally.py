@@ -47,8 +47,9 @@ def _request(question: str = "q") -> AskRequest:
 class _Costly:
     """A live agent whose every answer costs one call, 10 tokens in and 2 out."""
 
-    def __init__(self) -> None:
+    def __init__(self, usage: Usage | None = None) -> None:
         self._inner = FakeAgent({"ingest.gate": {"verdict": "noise"}}, clock=lambda: FIXED_TIME)
+        self._usage = usage or Usage(input_tokens=10, output_tokens=2, cost_usd=0.01)
 
     @property
     def name(self) -> str:
@@ -62,7 +63,7 @@ class _Costly:
             options=answer.options,
             calibrated=answer.calibrated,
             provenance=answer.provenance,
-            usage=Usage(input_tokens=10, output_tokens=2, cost_usd=0.01),
+            usage=self._usage,
         )
 
 
@@ -78,6 +79,9 @@ def test_live_mode_counts_every_answer_as_live() -> None:
         "calls": 2,
         "input_tokens": 20,
         "output_tokens": 4,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cache_unreported": {"read": 2, "write": 2},
     }
     assert snapshot["hits"]["asks"] == 0
     assert snapshot["misses"] == 0
@@ -95,6 +99,23 @@ def test_live_mode_counts_every_answer_as_live() -> None:
     assert tally.name == "costly"
 
 
+def test_cache_tokens_sum_the_reported_asks_and_count_the_rest() -> None:
+    # #776: a reported zero is a zero; an unreported count is unknown and only counted as such.
+    reported = TallyAgent(
+        _Costly(Usage(input_tokens=10, cache_read_tokens=8, cache_write_tokens=2))
+    )
+    asyncio.run(reported.ask(_request()))
+    asyncio.run(reported.ask(_request()))
+    live = reported.snapshot()["live"]
+    assert (live["cache_read_tokens"], live["cache_write_tokens"]) == (16, 4)
+    assert live["cache_unreported"] == {"read": 0, "write": 0}
+    reads_only = TallyAgent(_Costly(Usage(input_tokens=10, cache_read_tokens=0)))
+    asyncio.run(reads_only.ask(_request()))
+    live = reads_only.snapshot()["live"]
+    assert (live["cache_read_tokens"], live["cache_write_tokens"]) == (0, 0)
+    assert live["cache_unreported"] == {"read": 0, "write": 1}
+
+
 def test_record_mode_counts_live_calls_and_hits_apart(tmp_path: Path) -> None:
     store = CassetteStore.open(tmp_path / "take.json", mode="record")
     tally = TallyAgent(ReplayAgent(store, _Costly()), mode="record", cassette=store)
@@ -109,6 +130,9 @@ def test_record_mode_counts_live_calls_and_hits_apart(tmp_path: Path) -> None:
         "calls": 1,
         "input_tokens": 10,
         "output_tokens": 2,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cache_unreported": {"read": 1, "write": 1},
     }
     assert snapshot["tasks"]["ingest.gate"]["live"] == 2
     assert snapshot["tasks"]["ingest.gate"]["hits"] == 1

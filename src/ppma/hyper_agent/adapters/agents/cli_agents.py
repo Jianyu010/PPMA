@@ -57,6 +57,10 @@ class _EventCollector:
         self.request_id: str | None = None
         self.completed = False
         self.error: PermanentInferenceError | None = None
+        self.input = _Count()
+        self.output = _Count()
+        self.cache_read = _Count()
+        self.cache_write = _Count()
 
     def feed(self, line: bytes) -> None:
         # Remember failures even when an injected runner incorrectly swallows
@@ -90,6 +94,7 @@ class _EventCollector:
         if self.kind == "codex":
             if event_type == "turn.completed":
                 self.completed = True
+                self._turn_usage(event.get("usage"))
             if event_type == "item.completed":
                 item = event.get("item")
                 if isinstance(item, dict) and item.get("type") == "agent_message":
@@ -104,7 +109,45 @@ class _EventCollector:
                 if not isinstance(part, dict) or not isinstance(part.get("text"), str):
                     raise PermanentInferenceError("opencode: malformed text event")
                 self._add(part["text"])
+            if event_type == "step_finish":
+                self._step_usage(event.get("part"))
             self.request_id = str(event["sessionID"]) if event.get("sessionID") else self.request_id
+
+    def _turn_usage(self, usage: object) -> None:
+        """Codex's turn totals: ``input_tokens`` already holds the cached part; no writes (#776)."""
+        usage = usage if isinstance(usage, dict) else {}
+        self.input.add(usage.get("input_tokens"))
+        self.output.add(usage.get("output_tokens"))
+        self.cache_read.add(usage.get("cached_input_tokens"))
+
+    def _step_usage(self, part: object) -> None:
+        """One opencode step: its ``input`` excludes the cache, so the cache is added (#776)."""
+        tokens = part.get("tokens") if isinstance(part, dict) else None
+        tokens = tokens if isinstance(tokens, dict) else {}
+        cache = tokens.get("cache")
+        cache = cache if isinstance(cache, dict) else {}
+        self.input.add(tokens.get("input"))
+        self.input.add(cache.get("read"))
+        self.input.add(cache.get("write"))
+        self.output.add(tokens.get("output"))
+        self.output.add(tokens.get("reasoning"))
+        self.cache_read.add(cache.get("read"))
+        self.cache_write.add(cache.get("write"))
+
+    def usage(self) -> Usage:
+        """The reported tokens; a cache count is unknown unless every report carried it (#776).
+
+        ``input_tokens`` is a plain count (a missing report adds 0, as in every adapter), so a
+        cache count is also unknown when the input total is incomplete: a known cache count
+        always comes with a complete total to divide it by.
+        """
+        complete = self.input.known() is not None
+        return Usage(
+            input_tokens=self.input.total,
+            output_tokens=self.output.total,
+            cache_read_tokens=self.cache_read.known() if complete else None,
+            cache_write_tokens=self.cache_write.known() if complete else None,
+        )
 
     def _add(self, text: str) -> None:
         self.count += 1
@@ -125,6 +168,26 @@ class _EventCollector:
         if not self.parts or (self.kind == "codex" and not self.completed):
             raise PermanentInferenceError(f"{self.kind}: no completed model answer")
         return "".join(self.parts), self.request_id
+
+
+class _Count:
+    """A token count summed over a run's usage reports; any missing or malformed one is noted."""
+
+    def __init__(self) -> None:
+        self.total = 0
+        self.seen = False
+        self.missing = False
+
+    def add(self, value: object) -> None:
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            self.total += value
+            self.seen = True
+        else:
+            self.missing = True
+
+    def known(self) -> int | None:
+        """The sum, or ``None`` when no report or not every report carried the count."""
+        return self.total if self.seen and not self.missing else None
 
 
 def parse_events(kind: CliKind, stdout: bytes) -> tuple[str, str | None]:
@@ -234,7 +297,7 @@ class CliAgent:
                 answer, request_id = events.result(dropped_events=result.dropped_events)
                 return RawAnswer(
                     text=answer,
-                    usage=Usage(input_tokens=0, output_tokens=0),
+                    usage=events.usage(),
                     provenance=ModelProvenance(
                         adapter=self.kind,
                         model=self._model,
