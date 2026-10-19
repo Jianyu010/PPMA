@@ -120,9 +120,17 @@ class SurfaceProposal:
     file (the facade merges), so a re-apply that drops this field changes nothing."""
     fast: bool = False
     """This run stopped at the gate: the full ingestion is owed as a continuation (#405)."""
+    refusal: tuple[str, tuple[str, ...]] | None = None
+    """Structured engine identity/missing labels, only for a NotClearedError (#560)."""
 
 
-def skipped(reason: str, *, basis: Iterable[BasisRef], cost: Cost) -> SurfaceProposal:
+def skipped(
+    reason: str,
+    *,
+    basis: Iterable[BasisRef],
+    cost: Cost,
+    refusal: tuple[str, tuple[str, ...]] | None = None,
+) -> SurfaceProposal:
     """A proposal for a stage that failed for good: recorded, nothing applied (spec §15)."""
     return SurfaceProposal(
         deltas=(),
@@ -133,6 +141,7 @@ def skipped(reason: str, *, basis: Iterable[BasisRef], cost: Cost) -> SurfacePro
         external_changed=False,
         wake=None,
         skipped=reason,
+        refusal=refusal,
     )
 
 

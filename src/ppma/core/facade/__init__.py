@@ -26,7 +26,7 @@ from ppma.core.decisions import ActivationDecision, BasisRef, Delta
 from ppma.core.expiry import ExpiryPolicy
 from ppma.core.facade.catch_up import CatchUp
 from ppma.core.facade.commits import Commit, decision
-from ppma.core.facade.events import PPMA_MISSION_REPORTED, Events, mission_message
+from ppma.core.facade.events import PPMA_MISSION_REPORTED, REFUSALS_PREFIX, Events, mission_message
 from ppma.core.facade.flow import Flows
 from ppma.core.facade.holding_policy import HoldingPolicies
 from ppma.core.facade.imports import IMPORT_IDLE, LATE_OPEN, Imports
@@ -385,6 +385,79 @@ class EpistemicCore:
             space, data, mime_type=mime_type, origin_uri=origin_uri
         )
 
+    async def _refused_candidates(self, space: str) -> list[StateRecord]:
+        """Newest seven days of unresolved engine refusals, oldest first (#560)."""
+        cutoff = self._clock() - timedelta(days=7)
+        found: list[StateRecord] = []
+        for record in await self._state.list(space, prefix=REFUSALS_PREFIX):
+            if record.value.get("status") != "refused":
+                continue
+            try:
+                at = datetime.fromisoformat(str(record.value["at"]))
+                if at.tzinfo is None or at < cutoff:
+                    continue
+            except (KeyError, TypeError, ValueError):
+                continue
+            found.append(record)
+        return sorted(found, key=lambda item: (str(item.value["at"]), item.key))
+
+    async def available_refusals(self, space: str) -> int:
+        """How many owner-readable app events could be attempted again."""
+        return len(await self._refused_candidates(space))
+
+    async def claim_refusals(self, space: str, *, limit: int = 25) -> list[str]:
+        """Persist bounded replay intents before Runtime queues anything (restart safe)."""
+        if not 1 <= limit <= 25:
+            raise ValueError("re-read limit must be between 1 and 25")
+        if not await self._refused_candidates(space):
+            return []
+        claimed: list[str] = []
+        decision_id = self._ids()
+
+        async def build(version: int) -> ActivationDecision:
+            nonlocal claimed
+            records = (await self._refused_candidates(space))[:limit]
+            available: list[StateRecord] = []
+            gone: list[StateRecord] = []
+            for record in records:
+                event_id = record.key.removeprefix(REFUSALS_PREFIX)
+                if await self._ledger.get(space, event_id) is None:
+                    gone.append(record)
+                else:
+                    available.append(record)
+            claimed = [record.key.removeprefix(REFUSALS_PREFIX) for record in available]
+            return decision(
+                decision_id,
+                rationale=f"owner requested a re-read of {len(available)} clearance-refused events",
+                basis=(BasisRef("clearance_reread", "owner"),),
+                deltas=(
+                    *(
+                        Delta(
+                            record.key,
+                            {
+                                **record.value,
+                                "status": "queued",
+                                "request_decision_id": decision_id,
+                            },
+                        )
+                        for record in available
+                    ),
+                    *(Delta(record.key, {**record.value, "status": "gone"}) for record in gone),
+                ),
+                expected_version=version,
+            )
+
+        await self._commit.apply(space, build, trigger="clearance:reread_requested")
+        return claimed
+
+    async def queued_refusals(self, space: str) -> list[str]:
+        """Replay work persisted before a crash but not yet committed as done."""
+        return [
+            record.key.removeprefix(REFUSALS_PREFIX)
+            for record in await self._state.list(space, prefix=REFUSALS_PREFIX)
+            if record.value.get("status") == "queued"
+        ]
+
     async def unhandled(self, space: str) -> list[LedgerEntry]:
         """Accepted events a restart must still handle (``recovery``); no model call. Their
         import markers are noted as when they were recorded, so a replayed finish handled before
@@ -424,15 +497,42 @@ class EpistemicCore:
             timer_key = str(raw) if raw else None
             fired = trigger.payload.get("timer_version")
             timer_version = fired if isinstance(fired, int) else None
+        decision_id = self._ids()
+        extra: tuple[Delta, ...] = ()
+        explain_basis: tuple[BasisRef, ...] = ()
+        if isinstance(trigger, EventTrigger) and trigger.reread:
+            # Do not bury an exhausted transient retry until a process restart: return
+            # the original refusal to the owner-actionable pool, never auto-loop.
+            record = await self._state.get(space, f"{REFUSALS_PREFIX}{trigger.message.id}")
+            ref = f"reread:{trigger.message.id}"
+            if record is not None and record.value.get("status") == "queued":
+                next_value = (
+                    {**record.value, "status": "done", "decision_id": decision_id}
+                    if permanent
+                    else {**record.value, "status": "refused", "at": self._clock().isoformat()}
+                )
+                extra = (Delta(record.key, next_value),)
+                explain_basis = (
+                    BasisRef(
+                        "reread",
+                        str(record.value.get("original_failure_id") or trigger.message.id),
+                    ),
+                    BasisRef(
+                        "reread_request",
+                        str(record.value.get("request_decision_id") or "unknown"),
+                    ),
+                )
         applied = await self._committer.record_failure(
             space,
-            decision_id=self._ids(),
+            decision_id=decision_id,
             trigger=ref,
             reason=reason,
             timer_key=timer_key,
             timer_version=timer_version,
             causation_id=causation_id,
             correlation_id=correlation_id,
+            extra=extra,
+            explain_basis=explain_basis,
         )
         if permanent:
             import_id = self._import_of(trigger)
@@ -470,7 +570,10 @@ class EpistemicCore:
     ) -> Handled:
         space = trigger.space
         match trigger:
+            case EventTrigger(message=message, seq=seq, reread=True):
+                return await self._event(space, message, seq, urgent=profile.urgent, reread=True)
             case EventTrigger(message=message, seq=seq):
+                # Keep ordinary calls compatible with handlers wrapping this existing seam.
                 return await self._event(space, message, seq, urgent=profile.urgent)
             case ContinuationTrigger():
                 # #405: the rest of an event's ingestion, under the same lock as its intake, so a
@@ -508,12 +611,16 @@ class EpistemicCore:
                 return handled
         raise TypeError(f"unhandled trigger type: {type(trigger).__name__}")
 
-    async def _event(self, space: str, message: Message, seq: int, *, urgent: bool) -> Handled:
+    async def _event(
+        self, space: str, message: Message, seq: int, *, urgent: bool, reread: bool = False
+    ) -> Handled:
         # Every event, the session markers included, takes the space's ingest lock, so an open
         # and a close never interleave. The lock does not order them: a finish that gets it first
         # opens the session from the ledger itself (``Imports.finished``, #384). An event from an
         # urgent lane (a user waiting) is let in before queued background work (#688).
         async with self._ingest_lock(space).hold(urgent=urgent):
+            if reread:
+                return await self._events.ingest(space, message, reread=True)
             if message.type == IMPORT_STARTED:
                 return await self._imports.started(space, message, seq=seq)
             if message.type == IMPORT_FINISHED:

@@ -36,7 +36,7 @@ from ppma.core.surface.entry import Entries, EventSource, JsonValue
 from ppma.core.surface.render import DEFAULT_THRESHOLD
 from ppma.core.surface.verb_types import VerbApplication
 from ppma.hyper_agent.ports.ask import Agent
-from ppma.hyper_agent.ports.errors import PermanentInferenceError
+from ppma.hyper_agent.ports.errors import NotClearedError, PermanentInferenceError
 from ppma.storage.ports.read import StateReader
 from ppma_contracts.envelope import Message
 
@@ -242,7 +242,12 @@ class Ingestor:
             cost = cost.add(spent)
         except PermanentInferenceError as exc:
             if message.type != USER_REQUEST:
-                return skipped(f"{stage}: {exc}", basis=basis, cost=cost)
+                refusal = (
+                    (exc.engine or "unknown", tuple(sorted(exc.missing)))
+                    if isinstance(exc, NotClearedError)
+                    else None
+                )
+                return skipped(f"{stage}: {exc}", basis=basis, cost=cost, refusal=refusal)
             # Rule 2 (spec §14): a user request surfaces even when the model stage failed for
             # good; the deterministic fallback runs alone and the failure stays on record.
             failure = f"{stage}: {exc}"

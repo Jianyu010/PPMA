@@ -135,6 +135,7 @@ class Runtime:
         self._core = core
         self._engine_ready = engine_ready
         self._engine_sleep = engine_sleep
+        self._ledger = ledger
         self.backups = backups
         self._router = router
         self._harness = harness
@@ -301,6 +302,9 @@ class Runtime:
                 continuation_lane = RESPONSES.name if fast_wake_pending else BACKGROUND.name
                 for continuation in await self._core.owed_continuations(space):
                     self._lanes[continuation_lane].submit_detached(LaneItem(trigger=continuation))
+                # A read-again claim was committed before queueing; a crash may cut the handoff.
+                for event_id in await self._core.queued_refusals(space):
+                    await self._queue_refused_event(space, event_id)
         # A dispatch a restart cut off runs again from the envelope its record kept (#171).
         for resumed in resumed_dispatches:
             task = asyncio.create_task(self._dispatches.resume_dispatch(resumed))
@@ -308,6 +312,28 @@ class Runtime:
             task.add_done_callback(self._tasks.discard)
         if self.backups is not None:
             self.backups.start()
+
+    async def reread_available(self, space: str) -> int:
+        """Number of refused app events the owner can ask to re-read (#560)."""
+        return await self._core.available_refusals(space)
+
+    async def reread_refused(self, space: str) -> int:
+        """Claim at most 25 events durably, then queue on the ordinary intake lane."""
+        claimed = await self._core.claim_refusals(space)
+        for event_id in claimed:
+            await self._queue_refused_event(space, event_id)
+        return len(claimed)
+
+    async def _queue_refused_event(self, space: str, event_id: str) -> None:
+        entry = await self._ledger.get(space, event_id)
+        if entry is None:
+            logger.error("clearance reread: missing ledger event %s in %s", event_id, space)
+            return
+        # Do not pass through doorbell: its dedupe is correct. This is a new Core trigger with
+        # the kept event, not a second app message or a bypass of the engine trust check.
+        self._lanes[BACKGROUND.name].submit_detached(
+            LaneItem(trigger=EventTrigger(space, entry.seq, entry.message, reread=True))
+        )
 
     async def wake_due(self, space: str, *, kind: str | None = None) -> bool:
         """Queue a Commander wake for ``space``'s wake records, if it has any; ``True`` if queued.

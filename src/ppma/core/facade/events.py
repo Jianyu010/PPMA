@@ -65,6 +65,8 @@ PPMA_SURFACE_OVERSIZE = "ppma.surface_oversize"
 
 USER_NAMESPACE = "user."
 EXPIRY_PREFIX = "scheduler/timers/expiry:"
+REFUSALS_PREFIX = "refusals/"
+"""An event's re-readable clearance failure, persisted with the failing decision (#560)."""
 
 CONVERSE_FRAMING = (
     "The user is talking to PPMA. Answer in a few sentences from what the surface and the open "
@@ -215,7 +217,7 @@ class Events:
         gate verdict that asks for one is then simply a digest verdict like any other."""
 
     # ------------------------------------------------------------------ intake
-    async def ingest(self, space: str, message: Message) -> Handled:
+    async def ingest(self, space: str, message: Message, *, reread: bool = False) -> Handled:
         """A plain app or user event: gate (unless rule 1), extract, jurisdiction, one commit.
 
         With ``fast`` on, a gate verdict that says the user is waiting stops the run at the gate:
@@ -224,7 +226,12 @@ class Events:
         """
         previous = await self._commit.state.get(space, ingest_progress.progress_key(message.id))
         progress = ingest_progress.parse(previous.value) if previous is not None else None
-        if progress is not None:
+        marker = await self._commit.state.get(space, f"{REFUSALS_PREFIX}{message.id}")
+        if reread and (marker is None or marker.value.get("status") != "queued"):
+            return await self._noop(
+                space, f"no queued re-read for {message.id}", trigger=f"reread:{message.id}"
+            )
+        if progress is not None and not reread:
             handled = await self._noop(
                 space, f"event {message.id} already checkpointed", trigger=message.id
             )
@@ -265,7 +272,13 @@ class Events:
                 fast=self._fast,
             )
         handled = await self._commit_proposal(
-            space, message, proposal, decision_id=None, extra=streams
+            space,
+            message,
+            proposal,
+            decision_id=None,
+            trigger=f"reread:{message.id}" if reread else None,
+            extra=streams,
+            allow_reread=True,
         )
         return await self.after_entries(space, handled, trigger=message.id)
 
@@ -337,6 +350,7 @@ class Events:
             trigger=event_id,
             prior=progress,
             early=early.taken() if taken and early is not None else early,
+            allow_reread=True,
         )
         return await self.after_entries(space, handled, trigger=event_id)
 
@@ -445,6 +459,7 @@ class Events:
             decision_id=None,
             trigger=trigger_ref,
             extra=(Delta(key=hold.key, value=None), *done),
+            allow_reread=True,
         )
         return await self.after_entries(space, handled, trigger=message.id)
 
@@ -743,6 +758,7 @@ class Events:
         extra: tuple[Delta, ...] = (),
         prior: ingest_progress.IngestProgress | None = None,
         early: ingest_progress.EarlyWake | None = None,
+        allow_reread: bool = False,
     ) -> Handled:
         """Commit a proposal once; a skipped proposal is recorded as a failure (rule 9).
 
@@ -755,6 +771,22 @@ class Events:
         neither is needed on the ordinary path, where this commit is the whole of the event.
         """
         trigger_ref = trigger or message.id
+        refusal_key = f"{REFUSALS_PREFIX}{message.id}"
+        refused = await self._commit.state.get(space, refusal_key) if allow_reread else None
+        original_failure = (
+            str(refused.value.get("original_failure_id")) if refused is not None else None
+        )
+        reread_basis: tuple[BasisRef, ...] = ()
+        if refused is not None and refused.value.get("status") == "queued":
+            # The reread attempt is a separate decision, linked to the original refusal.
+            reread_basis = (
+                BasisRef("reread", original_failure or message.id),
+                BasisRef(
+                    "reread_request",
+                    str(refused.value.get("request_decision_id") or "unknown"),
+                ),
+            )
+            proposal = replace(proposal, basis=(*proposal.basis, *reread_basis))
         # #405: a run that stopped at the gate owes the rest of its ingestion. The Runtime queues
         # the continuation after the early wake this same commit left due, never before it.
         owed = (ContinuationTrigger(space=space, event_id=message.id),) if proposal.fast else ()
@@ -766,6 +798,30 @@ class Events:
                 if answering is not None
                 else ()
             ) + extra
+            refusal_deltas: tuple[Delta, ...] = ()
+            if allow_reread and proposal.refusal is not None:
+                engine, missing = proposal.refusal
+                refusal_deltas = (
+                    Delta(
+                        refusal_key,
+                        {
+                            "status": "refused",
+                            "original_failure_id": original_failure or failed_id,
+                            "latest_failure_id": failed_id,
+                            "engine": engine,
+                            "missing": list(missing),
+                            # Retain original failure ID for provenance but refresh
+                            # the eligibility window on each newly denied attempt.
+                            "at": self._commit.clock().isoformat(),
+                        },
+                    ),
+                )
+            elif refused is not None and refused.value.get("status") == "queued":
+                refusal_deltas = (
+                    Delta(
+                        refusal_key, {**refused.value, "status": "done", "decision_id": failed_id}
+                    ),
+                )
             applied = await self._commit.committer.record_failure(
                 space,
                 decision_id=failed_id,
@@ -773,13 +829,16 @@ class Events:
                 reason=proposal.skipped,
                 causation_id=message.id,
                 correlation_id=message.correlation_id,
-                extra=(*kept, progress),
+                extra=(*kept, progress, *refusal_deltas),
+                explain_basis=tuple(
+                    item for item in proposal.basis if item.kind in ("reread", "reread_request")
+                ),
             )
             noop = decision(
                 failed_id,
                 rationale=f"could not decide on {trigger_ref} because {proposal.skipped}",
                 basis=proposal.basis,
-                deltas=(*kept, progress),
+                deltas=(*kept, progress, *refusal_deltas),
             )
             return Handled(decision=noop, applied=applied, owed=owed)
 
@@ -788,11 +847,23 @@ class Events:
         # which is the one this commit is written with. Built once, from the proposal the run
         # returned: a re-apply drops the run's own fields, and the record must not follow it.
         progress = self._progress(message, proposal, chosen, prior=prior, early=early)
+        settled = (
+            (Delta(refusal_key, {**refused.value, "status": "done", "decision_id": chosen}),)
+            if refused is not None and refused.value.get("status") == "queued"
+            else ()
+        )
 
         def prepared(proposal: SurfaceProposal) -> SurfaceProposal:
             proposal = with_requesting_app(proposal, message)
             proposal = answering.finish(proposal) if answering is not None else proposal
-            return replace(proposal, deltas=(*proposal.deltas, progress, *extra))
+            # A stale-version reapply builds from replay.basis and may drop late
+            # provenance refs. Restore them for every rebuilt commit candidate.
+            add_basis = tuple(item for item in reread_basis if item not in proposal.basis)
+            return replace(
+                proposal,
+                basis=(*proposal.basis, *add_basis),
+                deltas=(*proposal.deltas, progress, *settled, *extra),
+            )
 
         current = prepared(proposal)
 

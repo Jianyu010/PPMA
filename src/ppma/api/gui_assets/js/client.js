@@ -157,6 +157,13 @@ async function live(area, attempt, fallback, { probe = false } = {}) {
 
 const PROBE = { probe: true };
 
+// Re-read a bounded set of kept app events after the owner clears an engine (#560).
+// Never fall back to a preview for this mutation: it must be committed by the Core.
+export const appEvents = {
+  count: () => call("GET", "/_local/events/refusals"),
+  again: () => call("POST", "/_local/events/read-again"),
+};
+
 // ------------------------------------------------------------------ engines (HyperAgent, #289)
 //
 // EngineView   { slot: "main"|"system1", kind, base_url, model, has_api_key,

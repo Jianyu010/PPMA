@@ -7,7 +7,7 @@
 // Pressing *Read again* takes that row away at once (#611): the server then offers it on the new
 // import only, and only if that read fails too, so a failed re-read brings the card back.
 
-import { engines, imports, refusals } from "./client.js";
+import { appEvents, engines, imports, refusals } from "./client.js";
 import { ago, fill, h } from "./dom.js";
 
 const POLL_MS = 15_000;
@@ -20,6 +20,7 @@ export function renderBlocks(root, { openPrivacy }) {
   let refused = [];
   let views = [];
   let jobs = [];
+  let eventCount = 0;
   let message = null;
   let shown = null;
   // Imports read again from here → the new import (null until posted): hidden until the server
@@ -28,8 +29,11 @@ export function renderBlocks(root, { openPrivacy }) {
   let statusTimer = null;
 
   const refresh = async () => {
-    const [r, e, j] = await Promise.allSettled([refusals(), engines.list(), imports.list()]);
+    const [r, e, j, a] = await Promise.allSettled([
+      refusals(), engines.list(), imports.list(), appEvents.count(),
+    ]);
     if (r.status === "fulfilled") refused = r.value;
+    if (a.status === "fulfilled") eventCount = a.value.available ?? 0;
     if (e.status === "fulfilled") views = e.value.filter((view) => view.kind);
     if (j.status === "fulfilled") {
       jobs = j.value;
@@ -38,7 +42,7 @@ export function renderBlocks(root, { openPrivacy }) {
         if (!jobs.some((job) => job.import_id === id && job.can_read_again) || (next && ended(next))) sent.delete(id);
       }
     }
-    const json = JSON.stringify([refused, views.map((v) => [v.slot, v.cleared]), jobs.map((x) => [x.import_id, x.can_read_again])]);
+    const json = JSON.stringify([refused, eventCount, views.map((v) => [v.slot, v.cleared]), jobs.map((x) => [x.import_id, x.can_read_again])]);
     if (json !== shown) {
       shown = json;
       draw();
@@ -63,7 +67,7 @@ export function renderBlocks(root, { openPrivacy }) {
     const again = jobs.filter((job) => job.can_read_again && !sent.has(job.import_id));
     const status = message && h("p", { class: `message ${message.tone}`, "data-blocks": "status" }, message.text);
     if (blocked.length) fill(root, blockedCard(blocked));
-    else if (again.length) fill(root, againCard(again, status));
+    else if (again.length || eventCount > 0) fill(root, againCard(again, status));
     else fill(root, status || []);
   };
 
@@ -103,11 +107,18 @@ export function renderBlocks(root, { openPrivacy }) {
     h(
       "article",
       { class: "card notice-card", "data-blocks": "again" },
-      h("h3", { class: "card-title" }, again.length === 1 ? "Read this import again?" : "Read these imports again?"),
+      h("h3", { class: "card-title" }, eventCount ? "Read missed app events again?" : again.length === 1 ? "Read this import again?" : "Read these imports again?"),
       h(
         "p",
         { class: "card-body" },
-        "PPMA's agent skipped part of what you imported, so PPMA may have missed what is in it. PPMA still has the files, so nothing needs uploading.",
+        eventCount
+          ? "Some app events were refused before the engine was cleared. PPMA kept the events; reading them again may add what it missed."
+          : "PPMA's agent skipped part of what you imported, so PPMA may have missed what is in it. PPMA still has the files, so nothing needs uploading.",
+      ),
+      eventCount > 0 && h(
+        "div", { class: "again-row" },
+        h("span", { class: "again-name" }, `${eventCount} app event(s) from the last 7 days`),
+        h("button", { class: "btn", type: "button", onclick: readEventsAgain }, "Read again"),
       ),
       again.map((job) =>
         h(
@@ -135,6 +146,17 @@ export function renderBlocks(root, { openPrivacy }) {
         draw();
       }
     }, STATUS_MS);
+  };
+
+  const readEventsAgain = async () => {
+    try {
+      const result = await appEvents.again();
+      say("ok", `Queued ${result.queued} app event(s) for re-reading.`);
+    } catch (error) {
+      say("error", `Couldn't read app events again: ${String(error?.message ?? error)}`);
+    }
+    shown = null;
+    await refresh();
   };
 
   const readAgain = async (job) => {
