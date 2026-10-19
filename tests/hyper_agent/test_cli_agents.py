@@ -333,6 +333,104 @@ def test_opencode_ignores_the_effort_it_cannot_take() -> None:
     assert agent._argv(_budgeted("low")) == agent._argv(_budgeted(None))
 
 
+# ------------------------------------------------------------------ a mission's workspace (#855)
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected"),
+    [
+        (
+            "codex",
+            (
+                "codex",
+                "exec",
+                "--json",
+                "--ephemeral",
+                "--sandbox",
+                "workspace-write",
+                "--skip-git-repo-check",
+                "--model",
+                "cfg-model",
+                "-c",
+                'model_reasoning_effort="high"',
+                "-",
+            ),
+        ),
+        (
+            "opencode",
+            ("opencode", "run", "--format", "json", "--agent", "build", "--model", "cfg-model"),
+        ),
+    ],
+)
+def test_cli_workspace_argv_edits_files_in_the_workspace(
+    kind: Literal["codex", "opencode"], expected: tuple[str, ...]
+) -> None:
+    agent = CliAgent(
+        kind, clock=lambda: datetime.now(UTC), hidden=(), model="cfg-model", workspace=True
+    )
+    assert agent._argv(_budgeted("high")) == expected
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected"),
+    [
+        (
+            "codex",
+            (
+                "codex",
+                "exec",
+                "--json",
+                "--ephemeral",
+                "--sandbox",
+                "read-only",
+                "--skip-git-repo-check",
+                "-",
+            ),
+        ),
+        ("opencode", ("opencode", "run", "--format", "json", "--agent", "plan")),
+    ],
+)
+def test_cli_argv_without_workspace_stays_read_only(
+    kind: Literal["codex", "opencode"], expected: tuple[str, ...]
+) -> None:
+    agent = CliAgent(kind, clock=lambda: datetime.now(UTC), hidden=())
+    assert agent._argv(_budgeted(None)) == expected
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["codex", "opencode"])
+async def test_cli_workspace_run_uses_the_given_cwd_and_keeps_it(
+    kind: Literal["codex", "opencode"], tmp_path: Path
+) -> None:
+    """A mission's dispatch runs in its workspace: the CLI works there and PPMA never removes it."""
+    events = (
+        [
+            {"type": "item.completed", "item": {"type": "agent_message", "text": "OK"}},
+            {"type": "turn.completed"},
+        ]
+        if kind == "codex"
+        else [{"type": "text", "part": {"type": "text", "text": "OK"}}]
+    )
+    invocations: list[Invocation] = []
+
+    async def fake_runner(call: Invocation) -> CompletedRun:
+        invocations.append(call)
+        return _streamed(call, ("\n".join(json.dumps(e) for e in events)).encode())
+
+    agent = CliAgent(
+        kind,
+        clock=lambda: datetime.now(UTC),
+        hidden=(),
+        run=fake_runner,
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
+        cwd=tmp_path,
+        workspace=True,
+    )
+    assert (await agent.ask(_request())).text == "OK"
+    assert invocations[0].cwd == tmp_path
+    assert tmp_path.exists(), "the workspace belongs to the mission, not to the ask"
+
+
 _CODEX_ANSWER = {"type": "item.completed", "item": {"type": "agent_message", "text": "OK"}}
 _OPENCODE_ANSWER = {"type": "text", "part": {"type": "text", "text": "OK"}}
 

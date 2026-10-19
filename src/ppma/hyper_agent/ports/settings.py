@@ -57,6 +57,30 @@ class TrustUpdate(BaseModel):
     cleared: list[Label] | None = None
 
 
+class DispatchAgentView(BaseModel):
+    """One dispatch agent of the roster: a detected CLI or a configured openai slot (#855).
+
+    ``id`` is the CLI kind (``claude-code``, ``codex``, ``opencode``) or the slot name of an
+    ``openai`` engine; ``workspace`` says whether it can edit files in a dispatch workspace.
+    No credentials and no model choice travel here.
+    """
+
+    id: str
+    kind: Kind
+    available: bool
+    checked_in: bool = False
+    detail: str | None = None
+    workspace: bool = False
+
+
+class DispatchCheckIn(BaseModel):
+    """The owner's check-in of one dispatch agent; the next dispatch reads it, no restart."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    checked_in: bool
+
+
 class EngineSettings(Protocol):
     """Only the operations the local settings HTTP router needs."""
 
@@ -65,6 +89,10 @@ class EngineSettings(Protocol):
     def update(self, slot: Slot, change: EngineUpdate) -> EngineView: ...
 
     def set_trust(self, slot: Slot, change: TrustUpdate) -> EngineView: ...
+
+    def dispatch_agents(self) -> list[DispatchAgentView]: ...
+
+    def set_dispatch(self, agent_id: str, change: DispatchCheckIn) -> DispatchAgentView: ...
 
     async def test(self, slot: Slot) -> EngineView: ...
 
