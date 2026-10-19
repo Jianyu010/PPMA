@@ -186,6 +186,12 @@ def test_noncompleted_states_are_never_accepted_or_retried(tmp_path: Path, state
             artifacts=[{"name": "response", "parts": [{"file": "remote"}]}]
         ),
         lambda r: r["result"]["task"].update(
+            artifacts=[{"name": "response", "parts": [{"text": "safe", "file": "remote"}]}]
+        ),
+        lambda r: r["result"]["task"].update(
+            artifacts=[{"name": "response", "parts": [{"text": "safe", "data": {"x": 1}}]}]
+        ),
+        lambda r: r["result"]["task"].update(
             artifacts=[
                 {
                     "name": "response",
@@ -237,6 +243,7 @@ def test_transport_disconnection_is_ambiguous_and_not_retried(tmp_path: Path) ->
 def test_distinct_concurrent_dispatches_get_isolated_contexts(tmp_path: Path) -> None:
     fake = FakeTransport()
     harness = _harness(fake)
+
     async def run_both() -> tuple[Any, Any]:
         return await asyncio.gather(
             harness.run(_envelope(tmp_path, dispatch_id="a")),
@@ -259,6 +266,8 @@ def test_worker_returns_failed_proposal_on_remote_rejection(tmp_path: Path) -> N
     assert len(fake.calls) == 1
     assert "PRIVATE_GOAL_TEXT" not in result.log
     assert "CONTEXT_SECRET" not in result.log
+
+
 def test_remote_claim_to_have_executed_tool_is_not_authoritative(tmp_path: Path) -> None:
     fake = FakeTransport(
         lambda req: _result(
