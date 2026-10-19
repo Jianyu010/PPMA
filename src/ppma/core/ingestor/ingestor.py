@@ -1,23 +1,26 @@
 """``Ingestor``: the class the facade holds (plan §7).
 
 ``ingest`` runs one event through gate → extract → jurisdiction and returns a
-:class:`SurfaceProposal`; ``ingest_chunk`` (``batch``) and ``trim`` (``trim``) are the batch and
-trimming paths; ``let_go`` and ``keep`` are the exit check's two memory outcomes, made as the
-Core actor; ``reapply`` repeats a proposal's verb applications on fresh entries after a stale
-commit, with no model call. A stage that fails for good (``AnswerShapeError`` or any other
-``PermanentInferenceError``) yields a ``skipped`` proposal (spec §14 rule 11); a
+:class:`SurfaceProposal`; ``prepare`` and ``judge`` split that path for a burst of app events
+(#859): gate and extract run before the ingest lock, then one jurisdiction ask judges every
+prepared event of the burst together. ``ingest_chunk`` (``batch``) and ``trim`` (``trim``) are
+the batch and trimming paths; ``let_go`` and ``keep`` are the exit check's two memory outcomes,
+made as the Core actor; ``reapply`` repeats a proposal's verb applications on fresh entries
+after a stale commit, with no model call. A stage that fails for good (``AnswerShapeError`` or
+any other ``PermanentInferenceError``) yields a ``skipped`` proposal (spec §14 rule 11); a
 ``TransientInferenceError`` propagates for the lane to retry.
 """
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 
-from ppma.core.asking import Cost
+from ppma.core.asking import Asks, Cost
 from ppma.core.decisions import BasisRef
 from ppma.core.flow.import_labels import source_for
 from ppma.core.ingestor import batch, prompts, trim
 from ppma.core.ingestor.applying import (
+    PPMA_APP,
     USER_REQUEST,
     Pending,
     UnplacedEvent,
@@ -27,21 +30,22 @@ from ppma.core.ingestor.applying import (
 from ppma.core.ingestor.extract import run_extract
 from ppma.core.ingestor.gate import Gated, run_gate
 from ppma.core.ingestor.intake import run_intake
-from ppma.core.ingestor.jurisdiction import run_jurisdiction
+from ppma.core.ingestor.jurisdiction import run_burst_jurisdiction, run_jurisdiction
 from ppma.core.ingestor.progress import FAST_WAKE, GateCheckpoint
 from ppma.core.ingestor.proposal import SurfaceProposal, skipped, until_timer_id
-from ppma.core.ingestor.runner import Runner
+from ppma.core.ingestor.runner import Registered, Runner
+from ppma.core.ingestor.surfaces import Surfaces
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.categories import Category
 from ppma.core.surface.entry import Entries, EventSource, JsonValue
 from ppma.core.surface.render import DEFAULT_THRESHOLD
-from ppma.core.surface.verb_types import VerbApplication
+from ppma.core.surface.verb_types import ExtractRecord, VerbApplication
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.errors import NotClearedError, PermanentInferenceError
 from ppma.storage.ports.read import StateReader
 from ppma_contracts.envelope import Message
 
-__all__ = ["DEFAULT_THRESHOLD", "Ingestor"]
+__all__ = ["DEFAULT_THRESHOLD", "Ingestor", "Prepared"]
 
 
 def event_summary(message: Message) -> str:
@@ -81,8 +85,40 @@ def _resume_from(
     return offered
 
 
+@dataclass(frozen=True, slots=True)
+class Prepared:
+    """One app event through gate and extract, ready for jurisdiction (#859).
+
+    Built before the ingest lock; :meth:`Ingestor.judge` asks jurisdiction over one or several
+    of these under it.
+    """
+
+    message: Message
+    summary: str
+    """Why the gate digested the event (the burst's ``EVENTS`` block shows it)."""
+    records: tuple[ExtractRecord, ...]
+    notes: tuple[str, ...]
+    """What the stages noted so far: the gate's unknown categories, extract's drops."""
+    cost: Cost
+    sources: tuple[EventSource, ...]
+    """The event's own sources, as flow policy labels them (ADR-0033)."""
+    own: frozenset[str]
+    """The sensitivity labels of the event alone (its extract is stamped with these)."""
+
+
+def _refusal_of(exc: PermanentInferenceError) -> tuple[str, tuple[str, ...]] | None:
+    """A permanent failure's structured refusal, when it is an engine-clearance one (#560)."""
+    if not isinstance(exc, NotClearedError):
+        return None
+    return (exc.engine or "unknown", tuple(sorted(exc.missing)))
+
+
 class Ingestor:
-    """One event at a time per space: propose what it does to memory (spec §6)."""
+    """One event at a time per space: propose what it does to memory (spec §6).
+
+    A burst of app events is the one exception (#859): ``prepare`` runs each event's gate and
+    extract before the ingest lock, and ``judge`` asks one jurisdiction over all of them.
+    """
 
     def __init__(
         self,
@@ -265,12 +301,7 @@ class Ingestor:
                 cost = cost.add(spent)
         except PermanentInferenceError as exc:
             if message.type != USER_REQUEST:
-                refusal = (
-                    (exc.engine or "unknown", tuple(sorted(exc.missing)))
-                    if isinstance(exc, NotClearedError)
-                    else None
-                )
-                return skipped(f"{stage}: {exc}", basis=basis, cost=cost, refusal=refusal)
+                return skipped(f"{stage}: {exc}", basis=basis, cost=cost, refusal=_refusal_of(exc))
             # Rule 2 (spec §14): a user request surfaces even when the model stage failed for
             # good; the deterministic fallback runs alone and the failure stays on record.
             failure = f"{stage}: {exc}"
@@ -315,6 +346,270 @@ class Ingestor:
             cost=cost,
             notes=notes,
             unplaced=unplaced,
+        )
+
+    async def prepare(
+        self, space: str, message: Message, *, decision_id: str
+    ) -> Prepared | SurfaceProposal:
+        """An app event's gate and extract, run before the ingest lock (#859).
+
+        The gate sees the surfaces as they are now (spec §6 already lets gate run ahead);
+        extract never sees them. Returns a final :class:`SurfaceProposal` exactly where
+        ``ingest`` returns one — the gate calling the event noise, or a stage failing for
+        good — else the :class:`Prepared` that :meth:`judge` asks jurisdiction over. A
+        transient failure propagates for the lane to retry. Only the facade's burst-eligible
+        events come here: a plain app event on the ``else`` branch, no outcome, no user event,
+        no checkpoint to resume, the fast setting off.
+        """
+        runner = self._runner
+        registered = await runner.snapshot()
+        surfaces = await runner.surfaces(space, registered)
+        now = runner.clock()
+        attachments = prompts.message_attachments(message)
+        basis = (BasisRef("event", message.id),)
+        cost = Cost()
+        notes: list[str] = []
+        labeller = await runner.labeller(space)
+        sources = (await source_for(runner.state, space, message),)
+        own = labeller.sensitivity(sources)
+        seen = own | await runner.surface_labels(space, labeller, surfaces)
+        stage = prompts.GATE
+        try:
+            if message.source.app == PPMA_APP:
+                # Rule 1 keeps a PPMA-sourced event from the gate, as ``skip_gate`` does today.
+                offered = list(registered.categories.values())
+                summary = event_summary(message)
+            else:
+                gated, spent = await run_gate(
+                    runner.asks.labelled(seen),
+                    now=now,
+                    message=message,
+                    attachments=attachments,
+                    surfaces=surfaces,
+                    categories=registered.categories,
+                )
+                cost = cost.add(spent)
+                if gated.unknown:
+                    notes.append("gate named unknown categories: " + ", ".join(gated.unknown))
+                if gated.noise:
+                    reason = f"noise: {gated.reason}"
+                    return await runner.finish(
+                        surfaces,
+                        registered,
+                        space=space,
+                        decision_id=decision_id,
+                        caused_by=message.id,
+                        events=(message,),
+                        summaries=(reason,),
+                        basis=basis,
+                        cost=cost,
+                        notes=[reason, *notes],
+                    )
+                offered = list(gated.categories)
+                summary = gated.reason
+            stage = prompts.EXTRACT
+            extracted, spent = await run_extract(
+                runner.asks.labelled(own),
+                now=now,
+                message=message,
+                attachments=attachments,
+                offered=offered,
+                categories=registered.categories,
+            )
+            cost = cost.add(spent)
+            notes.extend(extracted.notes)
+        except PermanentInferenceError as exc:
+            return skipped(f"{stage}: {exc}", basis=basis, cost=cost, refusal=_refusal_of(exc))
+        return Prepared(
+            message=message,
+            summary=summary,
+            records=extracted.records,
+            notes=tuple(notes),
+            cost=cost,
+            sources=sources,
+            own=own,
+        )
+
+    async def judge(
+        self, space: str, prepared: Sequence[Prepared], *, decision_id: str
+    ) -> SurfaceProposal:
+        """Jurisdiction over one or several prepared events, under the ingest lock (#859).
+
+        One prepared event asks exactly today's ``ingest.jurisdiction`` — same task, framing,
+        context and budget — and returns today's proposal, a permanent failure contained the
+        same way. Two or more ask once, ``ingest.burst_jurisdiction``: both surfaces, every
+        event with its gate summary, all the records indexed across the burst (each naming its
+        ``event_id``), one output budget. An application acts as the event of the record it
+        binds, else as the first event's; each event's ``unplaced`` items mark its own entries.
+        A permanent failure of the burst ask propagates: the facade judges each member alone.
+        """
+        if not prepared:
+            raise ValueError("a burst needs at least one prepared event")
+        runner = self._runner
+        registered = await runner.snapshot()
+        surfaces = await runner.surfaces(space, registered)
+        now = runner.clock()
+        labeller = await runner.labeller(space)
+        seen = frozenset().union(*(item.own for item in prepared)) | await runner.surface_labels(
+            space, labeller, surfaces
+        )
+        asks = runner.asks.labelled(seen)
+        if len(prepared) == 1:
+            return await self._judge_alone(
+                asks,
+                space,
+                prepared[0],
+                surfaces=surfaces,
+                registered=registered,
+                now=now,
+                decision_id=decision_id,
+            )
+        return await self._judge_burst(
+            asks,
+            space,
+            tuple(prepared),
+            surfaces=surfaces,
+            registered=registered,
+            now=now,
+            decision_id=decision_id,
+        )
+
+    async def _judge_alone(
+        self,
+        asks: Asks,
+        space: str,
+        item: Prepared,
+        *,
+        surfaces: Surfaces,
+        registered: Registered,
+        now: datetime,
+        decision_id: str,
+    ) -> SurfaceProposal:
+        """Today's single-event jurisdiction over one prepared event (#859)."""
+        message = item.message
+        basis = (BasisRef("event", message.id),)
+        try:
+            answer, spent = await run_jurisdiction(
+                asks,
+                now=now,
+                message=message,
+                summary=item.summary,
+                records=item.records,
+                surfaces=surfaces,
+                verbs=registered.verbs,
+                categories=registered.categories,
+            )
+        except PermanentInferenceError as exc:
+            return skipped(
+                f"{prompts.JURISDICTION}: {exc}",
+                basis=basis,
+                cost=item.cost,
+                refusal=_refusal_of(exc),
+            )
+        cost = item.cost.add(spent)
+        notes = [
+            *item.notes,
+            *(f"deviation: {line}" for line in answer.deviations),
+            *(f"unplaced: {line}" for line in answer.unplaced),
+        ]
+        actor = actor_for(message, at=now, sources=item.sources)
+        pending = tuple(Pending(actor, application, item.records) for application in answer.apply)
+        said = "; ".join(record.text for record in item.records if record.text.strip())
+        presupposes = tuple(line.strip() for line in answer.unplaced if line.strip())
+        unplaced = (
+            UnplacedEvent(message, actor, presupposes, said or item.summary)
+            if presupposes
+            else None
+        )
+        return await self._runner.finish(
+            surfaces,
+            registered,
+            space=space,
+            decision_id=decision_id,
+            caused_by=message.id,
+            events=(message,),
+            summaries=(item.summary,),
+            pending=pending,
+            basis=basis,
+            cost=cost,
+            notes=notes,
+            unplaced=unplaced,
+        )
+
+    async def _judge_burst(
+        self,
+        asks: Asks,
+        space: str,
+        items: tuple[Prepared, ...],
+        *,
+        surfaces: Surfaces,
+        registered: Registered,
+        now: datetime,
+        decision_id: str,
+    ) -> SurfaceProposal:
+        """One ``ingest.burst_jurisdiction`` ask over every prepared event of the burst (#859)."""
+        runner = self._runner
+        messages = tuple(item.message for item in items)
+        records: list[ExtractRecord] = []
+        for item in items:
+            records.extend(
+                record.model_copy(update={"event_id": item.message.id}) for record in item.records
+            )
+        answer, spent = await run_burst_jurisdiction(
+            asks,
+            now=now,
+            messages=messages,
+            summaries=tuple(item.summary for item in items),
+            records=records,
+            surfaces=surfaces,
+            verbs=registered.verbs,
+            categories=registered.categories,
+        )
+        cost = spent
+        for item in items:
+            cost = cost.add(item.cost)
+        by_id = {item.message.id: item for item in items}
+        first = actor_for(items[0].message, at=now, sources=items[0].sources)
+        pending: list[Pending] = []
+        for application in answer.apply:
+            bound = batch.bound_record(registered.verbs.get(application.verb), application, records)
+            actor = first
+            if bound is not None and bound.event_id in by_id:
+                item = by_id[bound.event_id]
+                actor = actor_for(item.message, at=now, sources=item.sources)
+            pending.append(Pending(actor, application, tuple(records)))
+        notes = [line for item in items for line in item.notes]
+        notes.extend(f"deviation: {line}" for line in answer.deviations)
+        notes.extend(
+            f"dropped unplaced item of an event not in the burst {entry.event_id!r}"
+            for entry in answer.unplaced
+            if entry.event_id not in by_id
+        )
+        unplaced: list[UnplacedEvent] = []
+        for item in items:
+            presupposes = tuple(
+                line.what.strip()
+                for line in answer.unplaced
+                if line.event_id == item.message.id and line.what.strip()
+            )
+            if not presupposes:
+                continue
+            actor = actor_for(item.message, at=now, sources=item.sources)
+            said = "; ".join(record.text for record in item.records if record.text.strip())
+            unplaced.append(UnplacedEvent(item.message, actor, presupposes, said or item.summary))
+        return await runner.finish(
+            surfaces,
+            registered,
+            space=space,
+            decision_id=decision_id,
+            caused_by=messages[0].id,
+            events=messages,
+            summaries=tuple(item.summary for item in items),
+            pending=pending,
+            basis=tuple(BasisRef("event", message.id) for message in messages),
+            cost=cost,
+            notes=notes,
+            unplaced=tuple(unplaced),
         )
 
     async def record(

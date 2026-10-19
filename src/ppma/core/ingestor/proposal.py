@@ -95,9 +95,10 @@ class Replay:
     """Basis refs computed over the entries as they stand after applying (trim's ``size``)."""
     may_wake: bool = True
     """False during batch intake: the facade wakes the Commander once when the batch ends."""
-    unplaced: UnplacedEvent | None = None
-    """An app event jurisdiction said presupposes something PPMA has no record of (rule 12,
-    #262); the run marks the entries it created and applies no verb to an existing entry."""
+    unplaced: tuple[UnplacedEvent, ...] = ()
+    """The app events jurisdiction said presuppose something PPMA has no record of (rule 12,
+    #262): each is marked on the entries its own event created, and no verb is applied to an
+    existing entry for it. One per event of a burst (#859), at most one otherwise."""
 
 
 @dataclass(frozen=True)

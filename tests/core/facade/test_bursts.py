@@ -1,0 +1,528 @@
+"""#859: app events prepare outside the ingest lock, then one jurisdiction per burst.
+
+The concurrency is the point, so these tests drive the real Core (no Runtime) with concurrent
+``handle`` calls over a fake agent that can hold chosen asks back: each test decides when an
+event becomes ready and what was asked while another was still preparing. What they pin, in
+order: the ordering (a later event is never judged before an earlier one of the space), the
+no-double-handling (an event taken by a burst is handled once, by one decision) and the restart
+recovery (every member of a committed burst is settled in the same commit). A burst ask that
+fails for good falls back to today's one-event path per member; gate noise never joins a burst;
+a user event queued during a burst still takes the lock first and never joins one.
+"""
+
+import asyncio
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+
+from ppma.bootstrap.wiring import wire_core
+from ppma.core.calibration import FixedCalibrator
+from ppma.core.commit import Committer
+from ppma.core.core import Handled
+from ppma.core.facade import EpistemicCore
+from ppma.core.ingestor import progress as ingest_progress
+from ppma.core.triggers import (
+    BACKGROUND,
+    INTERACTIVE,
+    SURFACE_TRIGGER_PREFIXES,
+    EventTrigger,
+    SurfaceChangedTrigger,
+)
+from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma.hyper_agent.adapters.agents.fake import block_value as _block_value
+from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest
+from ppma.hyper_agent.ports.errors import PermanentInferenceError
+from ppma.storage.adapters.memory import InMemoryEventLedger, InMemoryStateStore
+from ppma.storage.ports.read import StateRecord
+from ppma_contracts.envelope import Kind, Message, Source
+from ppma_contracts.ids import new_ulid
+
+pytestmark = pytest.mark.anyio
+
+NOW = datetime(2026, 10, 19, 9, 0, tzinfo=UTC)
+SPACE = "space1"
+
+GATE = {
+    "verdict": "digest",
+    "categories": ["fact"],
+    "reason": "a logged meal",
+}
+NOISE = {"verdict": "noise", "categories": [], "reason": "a routine reading"}
+EXTRACT = {
+    "records": [{"category": "fact", "text": "Lunch of 1200 kcal", "data": {}, "asserted": False}],
+    "other_categories": [],
+}
+JURISDICTION = {
+    "apply": [{"verb": "observe", "args": {"record": 0, "confidence": 0.7}, "reason": "new"}],
+    "deviations": [],
+}
+INTAKE = {
+    "records": [{"category": "fact", "text": "I liked the run", "data": {}, "asserted": False}],
+    "other_categories": [],
+    "apply": [{"verb": "observe", "args": {"record": 0, "confidence": 0.7}, "reason": "new"}],
+    "deviations": [],
+}
+SILENT: dict[str, Any] = {
+    "review": "nothing to do",
+    "commands": [],
+    "dispatch": None,
+    "plans": [],
+    "unmet": [],
+    "silence": "nothing worth doing",
+}
+
+
+def _block(request: AskRequest, label: str) -> Any:
+    """A parsed JSON context block of ``request`` (never ``None`` in these tests)."""
+    value = _block_value(request, label)
+    assert value is not None
+    return value
+
+
+def burst_answer(count: int) -> dict[str, Any]:
+    """One ``ingest.burst_jurisdiction`` answer: every record observed, nothing unplaced."""
+    return {
+        "apply": [
+            {"verb": "observe", "args": {"record": index, "confidence": 0.7}, "reason": "new"}
+            for index in range(count)
+        ],
+        "deviations": [],
+        "unplaced": [],
+    }
+
+
+def meal(index: int, *, app: str = "diet") -> Message:
+    return Message(
+        id=f"01J0000000000000000000EV{index:02d}",
+        kind=Kind.EVENT,
+        type=f"{app}.meal_logged",
+        space=SPACE,
+        source=Source(app=app, app_version="0.1.0"),
+        occurred_at=NOW,
+        payload={"kcal": 1200, "meal": "lunch"},
+    )
+
+
+def user_words() -> Message:
+    return Message(
+        id="01J0000000000000000000ME01",
+        kind=Kind.EVENT,
+        type="user.correction",
+        space=SPACE,
+        source=Source(app="diet", app_version="0.1.0"),
+        occurred_at=NOW,
+        payload={"text": "That was not lunch"},
+    )
+
+
+class Waiting(FakeAgent):
+    """A fake agent that holds chosen asks back until their release is set (#859 tests).
+
+    ``releases`` maps ``(task, event_id)`` to the ``asyncio.Event`` that lets the ask through:
+    a gate's or extract's event id is read from its ``EVENT`` block, a burst jurisdiction's from
+    each item of its ``EVENTS`` block. Every arrival lands in ``arrived``, so a test can wait
+    until an event has reached a stage without answering it yet.
+    """
+
+    def __init__(
+        self,
+        script: Mapping[str, Any] | None = None,
+        *,
+        releases: Mapping[tuple[str, str], asyncio.Event] | None = None,
+    ) -> None:
+        super().__init__(script, clock=lambda: NOW)
+        self._releases = dict(releases or {})
+        self.arrived: set[tuple[str, str]] = set()
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        for key in self._keys(request):
+            self.arrived.add(key)
+            release = self._releases.get(key)
+            if release is not None:
+                await release.wait()
+        return await super().ask(request)
+
+    @staticmethod
+    def _keys(request: AskRequest) -> tuple[tuple[str, str], ...]:
+        if request.task in ("ingest.gate", "ingest.extract"):
+            event = _block(request, "EVENT")
+            if isinstance(event, Mapping) and isinstance(event.get("id"), str):
+                return ((request.task, str(event["id"])),)
+            return ()
+        if request.task == "ingest.burst_jurisdiction":
+            events = _block(request, "EVENTS")
+            if isinstance(events, list):
+                return tuple(
+                    (request.task, str(item["id"]))
+                    for item in events
+                    if isinstance(item, Mapping) and isinstance(item.get("id"), str)
+                )
+        return ()
+
+
+@dataclass
+class Built:
+    """A real Core over in-memory stores, plus handles on what it wrote."""
+
+    core: EpistemicCore
+    ledger: InMemoryEventLedger
+    state: InMemoryStateStore
+    committer: Committer
+    agent: Waiting
+
+
+def _core(built: Built) -> EpistemicCore:
+    return wire_core(
+        built.committer,
+        built.state,
+        built.ledger,
+        built.agent,
+        calibrator=FixedCalibrator(),
+        clock=lambda: NOW,
+        ids=new_ulid,
+    ).core
+
+
+async def _build(agent: Waiting) -> Built:
+    ledger = InMemoryEventLedger(clock=lambda: NOW)
+    state = InMemoryStateStore(clock=lambda: NOW)
+    committer = Committer(ledger, state, clock=lambda: NOW)
+    built = Built(
+        core=wire_core(
+            committer,
+            state,
+            ledger,
+            agent,
+            calibrator=FixedCalibrator(),
+            clock=lambda: NOW,
+            ids=new_ulid,
+        ).core,
+        ledger=ledger,
+        state=state,
+        committer=committer,
+        agent=agent,
+    )
+    return built
+
+
+async def _handle(built: Built, message: Message, *, urgent: bool = False) -> Handled:
+    ingested = await built.core.ingest(message)
+    profile = INTERACTIVE if urgent else BACKGROUND
+    return await built.core.handle(EventTrigger(SPACE, ingested.entry.seq, message), profile)
+
+
+def _tasks_of(built: Built) -> list[str]:
+    return [request.task for request in built.agent.requests]
+
+
+async def _records(built: Built, prefix: str) -> list[StateRecord]:
+    return list(await built.state.list(SPACE, prefix=prefix))
+
+
+async def _until(built: Built, keys: set[tuple[str, str]]) -> None:
+    """Wait until every ``(task, event_id)`` ask has reached the agent (still held or not)."""
+    for _ in range(500):
+        if keys <= built.agent.arrived:
+            return
+        await asyncio.sleep(0.01)
+    missing = sorted(keys - built.agent.arrived)
+    raise AssertionError(f"asks never arrived: {missing}")
+
+
+async def _triggers_of(built: Built) -> dict[str, list[str]]:
+    """The decision ids naming each trigger: an event is handled once its id is among them."""
+    found: dict[str, list[str]] = {}
+    for record in await _records(built, "decisions/"):
+        found.setdefault(str(record.value.get("trigger")), []).append(
+            record.key.removeprefix("decisions/")
+        )
+    return found
+
+
+async def _burst_of_three(script: Mapping[str, Any]) -> tuple[Built, list[Message], list[Handled]]:
+    """Three app events handled concurrently, their extracts held and released highest-seq
+    first, so the three prepares finish in that order and the lowest-seq event's call gathers
+    every ready member into one burst."""
+    events = [meal(1), meal(2), meal(3)]
+    releases = {("ingest.extract", message.id): asyncio.Event() for message in events}
+    built = await _build(Waiting(script, releases=releases))
+    entries = [await built.core.ingest(message) for message in events]
+    tasks = [
+        asyncio.create_task(
+            built.core.handle(EventTrigger(SPACE, entry.entry.seq, message), BACKGROUND)
+        )
+        for message, entry in zip(events, entries, strict=True)
+    ]
+    await _until(built, {("ingest.extract", message.id) for message in events})
+    for message in reversed(events):
+        releases[("ingest.extract", message.id)].set()
+    handled = list(await asyncio.gather(*tasks))
+    return built, events, handled
+
+
+# ------------------------------------------------------- one ask, one commit, one decision
+
+
+async def test_three_events_posted_together_take_one_burst_jurisdiction_ask() -> None:
+    built, events, handled = await _burst_of_three(
+        {
+            "ingest.gate": GATE,
+            "ingest.extract": EXTRACT,
+            "ingest.burst_jurisdiction": burst_answer(3),
+            "command.decide": SILENT,
+        }
+    )
+
+    assert _tasks_of(built).count("ingest.burst_jurisdiction") == 1
+    assert _tasks_of(built).count("ingest.jurisdiction") == 0, "no member was judged alone"
+    (asked,) = [
+        request for request in built.agent.requests if request.task == "ingest.burst_jurisdiction"
+    ]
+    events_block = _block(asked, "EVENTS")
+    assert [item["id"] for item in events_block] == [message.id for message in events]
+    records_block = _block(asked, "RECORDS")
+    assert [item["event_id"] for item in records_block] == [message.id for message in events]
+    assert [item["index"] for item in records_block] == [0, 1, 2]
+
+    # Never handled twice: one decision names each event, and every handle shares it.
+    triggers = await _triggers_of(built)
+    for message in events:
+        assert len(triggers.get(message.id, [])) == 1, message.id
+    (first_decision,) = {item.decision.decision_id for item in handled}
+    for message in events[1:]:
+        (decision_id,) = triggers[message.id]
+        record = await built.state.get(SPACE, f"decisions/{decision_id}")
+        assert record is not None
+        assert record.value["rationale"] == f"taken in with burst {first_decision}"
+        assert record.value["trigger"] == message.id
+
+    # One Commander wake for the whole burst, and it runs once.
+    wakes = await _records(built, "surface/wake/")
+    assert len(wakes) == 1
+    assert wakes[0].value["events"] == [message.id for message in events]
+    changed = tuple(
+        delta.key
+        for delta in handled[0].decision.deltas
+        if delta.key.startswith(SURFACE_TRIGGER_PREFIXES)
+    )
+    wake = await built.core.handle(
+        SurfaceChangedTrigger(SPACE, changed, NOW, handled[0].applied.version, (events[0].id,)),
+        BACKGROUND,
+    )
+    assert wake is not None
+    assert _tasks_of(built).count("command.decide") == 1
+    assert await _records(built, "surface/wake/") == [], "the one wake record is consumed"
+
+
+# ------------------------------------------------------- ordering
+
+
+async def test_a_ready_event_waits_for_an_earlier_one_still_preparing() -> None:
+    """Event 2 is ready while event 1 still prepares: nothing judges 2 first — no jurisdiction
+    ask of any kind happens until 1 is ready, and one burst then judges both, in seq order."""
+    first, second = meal(1), meal(2)
+    releases = {("ingest.extract", first.id): asyncio.Event()}
+    built = await _build(
+        Waiting(
+            {
+                "ingest.gate": GATE,
+                "ingest.extract": EXTRACT,
+                "ingest.burst_jurisdiction": burst_answer(2),
+                "command.decide": SILENT,
+            },
+            releases=releases,
+        )
+    )
+    entries = [await built.core.ingest(message) for message in (first, second)]
+    tasks = [
+        asyncio.create_task(
+            built.core.handle(EventTrigger(SPACE, entry.entry.seq, message), BACKGROUND)
+        )
+        for message, entry in zip((first, second), entries, strict=True)
+    ]
+    await _until(built, {("ingest.extract", second.id)})
+    await asyncio.sleep(0)  # the ready event's gather runs and blocks on the earlier one
+    assert "ingest.jurisdiction" not in _tasks_of(built)
+    assert "ingest.burst_jurisdiction" not in _tasks_of(built)
+
+    releases[("ingest.extract", first.id)].set()
+    await asyncio.gather(*tasks)
+
+    (asked,) = [
+        request for request in built.agent.requests if request.task == "ingest.burst_jurisdiction"
+    ]
+    assert [item["id"] for item in _block(asked, "EVENTS")] == [first.id, second.id]
+    triggers = await _triggers_of(built)
+    assert len(triggers[first.id]) == 1
+    assert len(triggers[second.id]) == 1
+
+
+# ------------------------------------------------------- failures
+
+
+async def test_a_burst_ask_that_fails_for_good_judges_each_member_alone() -> None:
+    """The burst answer breaks its shape: each member is judged alone, in seq order, each with
+    its own commit — today's path under the same lock hold."""
+    built, events, handled = await _burst_of_three(
+        {
+            "ingest.gate": GATE,
+            "ingest.extract": EXTRACT,
+            "ingest.burst_jurisdiction": PermanentInferenceError("the answer broke its shape"),
+            "ingest.jurisdiction": JURISDICTION,
+            "command.decide": SILENT,
+        }
+    )
+
+    assert _tasks_of(built).count("ingest.burst_jurisdiction") == 1
+    solo = [request for request in built.agent.requests if request.task == "ingest.jurisdiction"]
+    asked_ids = []
+    for request in solo:
+        event = _block(request, "EVENT")
+        assert isinstance(event, Mapping)
+        asked_ids.append(str(event.get("id")))
+    assert asked_ids == [message.id for message in events], "members are judged in seq order"
+    triggers = await _triggers_of(built)
+    for message in events:
+        assert len(triggers.get(message.id, [])) == 1, message.id
+    assert len({item.decision.decision_id for item in handled}) == 3
+
+
+async def test_gate_noise_is_committed_alone_and_never_joins_a_burst() -> None:
+    first, second = meal(1), meal(2)
+
+    def gate(request: AskRequest) -> Mapping[str, Any]:
+        event = _block(request, "EVENT")
+        noisy = isinstance(event, Mapping) and event.get("id") == first.id
+        return NOISE if noisy else GATE
+
+    releases = {("ingest.gate", first.id): asyncio.Event()}
+    built = await _build(
+        Waiting(
+            {
+                "ingest.gate": gate,
+                "ingest.extract": EXTRACT,
+                "ingest.jurisdiction": JURISDICTION,
+                "command.decide": SILENT,
+            },
+            releases=releases,
+        )
+    )
+    entries = [await built.core.ingest(message) for message in (first, second)]
+    tasks = [
+        asyncio.create_task(
+            built.core.handle(EventTrigger(SPACE, entry.entry.seq, message), BACKGROUND)
+        )
+        for message, entry in zip((first, second), entries, strict=True)
+    ]
+    await _until(built, {("ingest.extract", second.id)})
+    await asyncio.sleep(0)
+    assert "ingest.jurisdiction" not in _tasks_of(built), "the later event waits too"
+
+    releases[("ingest.gate", first.id)].set()
+    (noise, _) = await asyncio.gather(*tasks)
+
+    assert "ingest.burst_jurisdiction" not in _tasks_of(built), "noise never joins a burst"
+    assert noise.decision.deltas, "the noise event is committed on its own"
+    assert "noise: a routine reading" in noise.decision.rationale
+    solo = [request for request in built.agent.requests if request.task == "ingest.jurisdiction"]
+    assert len(solo) == 1
+    event = _block(solo[0], "EVENT")
+    assert isinstance(event, Mapping)
+    assert event.get("id") == second.id, "the digesting event was judged alone"
+    triggers = await _triggers_of(built)
+    assert len(triggers[first.id]) == 1
+    assert len(triggers[second.id]) == 1
+
+
+# ------------------------------------------------------- urgent work goes first
+
+
+async def test_a_user_event_queued_during_a_burst_takes_the_lock_first() -> None:
+    """While a burst's jurisdiction ask holds the ingest lock, a later app event and a user
+    event queue on it: the user event (urgent) is let in first, and it never joins a burst."""
+    first, second, third = meal(1), meal(2), meal(3)
+    burst_release = asyncio.Event()
+    releases = {
+        ("ingest.extract", first.id): asyncio.Event(),
+        ("ingest.burst_jurisdiction", first.id): burst_release,
+    }
+    built = await _build(
+        Waiting(
+            {
+                "ingest.gate": GATE,
+                "ingest.extract": EXTRACT,
+                "ingest.burst_jurisdiction": burst_answer(2),
+                "ingest.jurisdiction": JURISDICTION,
+                "ingest.intake": INTAKE,
+                "command.decide": SILENT,
+            },
+            releases=releases,
+        )
+    )
+    entries = [await built.core.ingest(message) for message in (first, second)]
+    tasks = [
+        asyncio.create_task(
+            built.core.handle(EventTrigger(SPACE, entry.entry.seq, message), BACKGROUND)
+        )
+        for message, entry in zip((first, second), entries, strict=True)
+    ]
+    await _until(built, {("ingest.extract", second.id)})
+    releases[("ingest.extract", first.id)].set()  # the burst [first, second] forms and blocks
+    await _until(built, {("ingest.burst_jurisdiction", first.id)})
+
+    # The later app event readies and queues behind the holder; the user event queues urgent.
+    later = asyncio.create_task(_handle(built, third))
+    urgent = asyncio.create_task(_handle(built, user_words(), urgent=True))
+    await _until(built, {("ingest.extract", third.id)})
+    await asyncio.sleep(0)
+
+    burst_release.set()
+    await asyncio.gather(*tasks, later, urgent)
+
+    (asked,) = [
+        request for request in built.agent.requests if request.task == "ingest.burst_jurisdiction"
+    ]
+    assert [item["id"] for item in _block(asked, "EVENTS")] == [first.id, second.id]
+    order = _tasks_of(built)
+    assert order.index("ingest.intake") > order.index("ingest.burst_jurisdiction")
+    assert order.index("ingest.jurisdiction") > order.index("ingest.intake"), (
+        "the queued user event was let in before the queued background one"
+    )
+    assert order.count("ingest.intake") == 1, "the user event kept its own one-ask intake"
+
+
+# ------------------------------------------------------- what a restart owes
+
+
+async def test_a_restart_owes_no_member_of_a_committed_burst() -> None:
+    built, events, handled = await _burst_of_three(
+        {
+            "ingest.gate": GATE,
+            "ingest.extract": EXTRACT,
+            "ingest.burst_jurisdiction": burst_answer(3),
+            "command.decide": SILENT,
+        }
+    )
+    assert len({item.decision.decision_id for item in handled}) == 1
+
+    for message in events:
+        record = await built.state.get(SPACE, ingest_progress.progress_key(message.id))
+        assert record is not None, "every member leaves a durable progress record"
+        progress = ingest_progress.parse(record.value)
+        assert progress is not None
+        assert progress.ingestion is not None
+        assert progress.ingestion.status == ingest_progress.COMMITTED
+
+    restarted = Built(
+        core=_core(built),
+        ledger=built.ledger,
+        state=built.state,
+        committer=built.committer,
+        agent=built.agent,
+    )
+    await restarted.core.start()
+    assert await restarted.core.unhandled(SPACE) == [], "no member is owed its intake again"
+    assert await restarted.core.owed_continuations(SPACE) == []

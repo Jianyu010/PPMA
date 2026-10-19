@@ -124,9 +124,13 @@ class Runner:
         notes: Sequence[str] = (),
         extra_basis: Callable[[Surfaces], tuple[BasisRef, ...]] | None = None,
         may_wake: bool = True,
-        unplaced: UnplacedEvent | None = None,
+        unplaced: UnplacedEvent | Sequence[UnplacedEvent] | None = None,
     ) -> SurfaceProposal:
-        """Apply the pending applications and the fallback, then build the proposal."""
+        """Apply the pending applications and the fallback, then build the proposal.
+
+        ``unplaced`` is one event or several (a burst names one per member, #859); ``None``
+        and an empty sequence mean none.
+        """
         replay = Replay(
             space=space,
             decision_id=decision_id,
@@ -141,7 +145,7 @@ class Runner:
             notes=tuple(notes),
             extra_basis=extra_basis,
             may_wake=may_wake,
-            unplaced=unplaced,
+            unplaced=_unplaced_of(unplaced),
         )
         return await self.replay(replay, surfaces, registered)
 
@@ -178,10 +182,9 @@ class Runner:
             entry = user_request_fallback(surfaces.entries, message, actor, ids=self.ids, now=now)
             if entry is not None:
                 lines.append(f"rule 2: episode {entry.entry_id} holds the user's request")
-        if replay.unplaced is not None:
-            marked = mark_unplaced(
-                surfaces.entries, surfaces.before, replay.unplaced, ids=self.ids, now=now
-            )
+        for event in replay.unplaced:
+            # Rule 12 (#262): each event's own entries carry its mark, in its event's burst too.
+            marked = mark_unplaced(surfaces.entries, surfaces.before, event, ids=self.ids, now=now)
             if marked:
                 held = ", ".join(entry.entry_id for entry in marked)
                 lines.append(f"rule 12: {held} responds to something PPMA has no record of")
@@ -194,3 +197,14 @@ class Runner:
             used=registered.versions,
             relied_on=applications.relied_on,
         )
+
+
+def _unplaced_of(
+    unplaced: UnplacedEvent | Sequence[UnplacedEvent] | None,
+) -> tuple[UnplacedEvent, ...]:
+    """``finish``'s ``unplaced`` argument as the tuple ``Replay`` keeps (#859)."""
+    if unplaced is None:
+        return ()
+    if isinstance(unplaced, UnplacedEvent):
+        return (unplaced,)
+    return tuple(unplaced)

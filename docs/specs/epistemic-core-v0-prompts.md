@@ -273,6 +273,35 @@ shortened by the "decide without deliberating" paragraph and the weekday in `NOW
  "unplaced": ["what the event takes for granted that PPMA has no record of, or empty"]}
 ```
 
+## 3a. Burst jurisdiction (`ingest.burst_jurisdiction`)
+
+App events that arrived together are judged in one ask (#859): the framing of §3 with its
+single-event paragraph, plus this addition.
+
+Context: `CATEGORIES`, `VERBS`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, `EVENTS`, `RECORDS`,
+`NOW`. `EVENTS` lists each event's id, type, app, time and gate summary, in the order they
+happened; `RECORDS` holds every event's records, indexed across the whole burst, each naming
+its `event_id`.
+
+> These events arrived together and are listed in EVENTS in the order they happened. Judge them in
+> that order, as if each came alone: what an earlier event in the list establishes counts as held
+> when a later one refers to it ("that reminder" may be a record of an earlier event here, not an
+> entry). Every record names its `event_id`. `unplaced` is per event: give each item's `event_id`.
+
+A burst of one asks §3's `ingest.jurisdiction` exactly (byte-identical request); two or more ask
+this. Budget: `max_tokens` 8192 and effort `low` (`BURST_JURISDICTION_BUDGET`) — the caps of the
+calls it replaces, like §2a's.
+
+```json
+{"apply": [{"verb": "...", "args": {}, "reason": "..."}],
+ "deviations": ["one line each, or empty"],
+ "unplaced": [{"event_id": "...", "what": "what that event takes for granted, or empty"}]}
+```
+
+An application bound to a record acts as that record's event's app, one without a record as the
+first event's; each event's `unplaced` items mark the entries its own event created (spec §14
+rule 12). A permanent failure of the ask judges each member alone on §3's path.
+
 ## 4. Batch intake (`ingest.batch_extract`, `ingest.batch_jurisdiction`)
 
 Same as 2 and 3, with `CHUNK` instead of `EVENT`, and these additions.
@@ -325,6 +354,7 @@ dollar price of any route:
 | `ui.ask` answer | extract → jurisdiction | 2 |
 | User event (gate bypass, #858) | `ingest.intake` | 1 |
 | Ordinary event with no extract records | gate → extract → jurisdiction | 3 |
+| Burst of N app events arriving together (#859) | N × (gate → extract) + one burst jurisdiction | 2N+1 |
 
 The final row **must not** use the history batch shortcut: single-event
 jurisdiction can identify an unplaced earlier PPMA action or deviations even

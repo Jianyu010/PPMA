@@ -208,8 +208,9 @@ class GateHeld(FakeAgent):
 
 @pytest.mark.anyio
 async def test_a_request_goes_before_queued_background_intake(tmp_path: Path) -> None:
-    """#688: the space's ingest lock let waiters in by arrival, so a request waited for every
-    background intake queued before it, each one or more model calls."""
+    """#688, after #859: a user request still never waits behind background intakes. The
+    background events' gates and extracts run before the ingest lock now, so what queues on
+    the lock is their judgment: the request's one ask runs before that of the burst behind it."""
     agent = GateHeld()
     async with v0.v0_backend(tmp_path, agent) as app:
         await v0.register(app, v0.manifest("notes"))
@@ -218,7 +219,7 @@ async def test_a_request_goes_before_queued_background_intake(tmp_path: Path) ->
             for t in ("A", "B")
         )
         await v0.post(app, first, second, space=LOCAL_SPACE)
-        await v0.wait_for(lambda: agent.order)  # the first holds the lock, the second waits
+        await v0.wait_for(lambda: agent.order)  # the first gate holds; the second prepares
         await asyncio.sleep(0.2)
         assert (await _ask(app, b'{"text": "Plan my week"}')).status == 202
         await asyncio.sleep(0.2)
@@ -231,7 +232,9 @@ async def test_a_request_goes_before_queued_background_intake(tmp_path: Path) ->
         await v0.wait_for(lambda: asked(USER_REQUEST))
         background = [i for i, (t, k) in enumerate(agent.order) if t == "ingest.gate"]
         assert len(background) == 2
-        assert asked(USER_REQUEST)[0] < background[1]
+        burst = [i for i, (t, _) in enumerate(agent.order) if t == "ingest.burst_jurisdiction"]
+        assert len(burst) == 1
+        assert asked(USER_REQUEST)[0] < burst[0], "the request is never stuck behind the burst"
 
 
 @pytest.mark.anyio

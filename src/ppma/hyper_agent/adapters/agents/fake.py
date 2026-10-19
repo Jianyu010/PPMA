@@ -139,7 +139,11 @@ def default_answer(request: AskRequest) -> Any:
             ],
             "deviations": [],
         }
-    if task in (Task.INGEST_JURISDICTION, Task.INGEST_BATCH_JURISDICTION):
+    if task in (
+        Task.INGEST_JURISDICTION,
+        Task.INGEST_BURST_JURISDICTION,
+        Task.INGEST_BATCH_JURISDICTION,
+    ):
         offered = block_value(request, "RECORDS")
         count = len(offered) if isinstance(offered, list) else 0
         return {
@@ -152,6 +156,7 @@ def default_answer(request: AskRequest) -> Any:
                 for index in range(count)
             ],
             "deviations": [],
+            "unplaced": [],
         }
     if task == Task.INGEST_TRIM:
         return {"apply": [], "deviations": []}

@@ -11,7 +11,7 @@ from datetime import datetime
 
 from ppma.core.asking import Asks, Cost, json_block, now_block
 from ppma.core.ingestor import prompts
-from ppma.core.ingestor.answers import JurisdictionAnswer
+from ppma.core.ingestor.answers import BurstJurisdictionAnswer, JurisdictionAnswer
 from ppma.core.ingestor.surfaces import Surfaces
 from ppma.core.surface.categories import Category
 from ppma.core.surface.verb_types import ExtractRecord, Verb
@@ -65,6 +65,61 @@ def chunk_summary_block(messages: Sequence[Message]) -> ContextBlock:
             for message in messages
         ],
     )
+
+
+def burst_events_block(messages: Sequence[Message], summaries: Sequence[str]) -> ContextBlock:
+    """``EVENTS`` as burst jurisdiction sees it: ``CHUNK``'s fields plus each event's gate
+    summary, in the order the events happened (#859, prompts doc §3a)."""
+    return json_block(
+        "EVENTS",
+        [
+            {
+                "id": message.id,
+                "type": message.type,
+                "source": message.source.app,
+                "occurred_at": message.occurred_at.isoformat(),
+                "summary": summary,
+            }
+            for message, summary in zip(messages, summaries, strict=True)
+        ],
+    )
+
+
+async def run_burst_jurisdiction(
+    asks: Asks,
+    *,
+    now: datetime,
+    messages: Sequence[Message],
+    summaries: Sequence[str],
+    records: Sequence[ExtractRecord],
+    surfaces: Surfaces,
+    verbs: Mapping[str, Verb],
+    categories: Mapping[str, Category],
+) -> tuple[BurstJurisdictionAnswer, Cost]:
+    """One ``ingest.burst_jurisdiction`` ask over a burst's records and both surfaces (#859).
+
+    ``records`` are indexed across the whole burst and each names its ``event_id``; the answer's
+    ``unplaced`` is per event too. A permanent failure propagates to the facade, which judges
+    each member alone on today's path.
+    """
+    external, internal = surfaces.blocks()
+    answer, raw = await asks.json(
+        prompts.BURST_JURISDICTION,
+        prompts.BURST_JURISDICTION_FRAMING,
+        prompts.JURISDICTION_QUESTION,
+        BurstJurisdictionAnswer,
+        context=[
+            now_block(now),
+            external,
+            internal,
+            burst_events_block(messages, summaries),
+            prompts.records_block(records),
+            prompts.verbs_block(verbs.values()),
+            prompts.categories_block(categories.values(), full=True),
+        ],
+        budget=prompts.BURST_JURISDICTION_BUDGET,
+    )
+    return answer, Cost().plus(raw)
 
 
 async def run_batch_jurisdiction(

@@ -188,8 +188,7 @@ def test_default_intake_records_each_category_and_observes_it() -> None:
 
 def test_default_jurisdiction_observes_each_record() -> None:
     context = (ContextBlock("RECORDS", '[{"category": "fact"}, {"category": "goal"}]'),)
-    answer = _ask(FakeAgent(), _request("ingest.jurisdiction", JsonShape(APPLY_SCHEMA), context))
-    assert answer.json == {
+    expected = {
         "apply": [
             {
                 "verb": "observe",
@@ -203,7 +202,14 @@ def test_default_jurisdiction_observes_each_record() -> None:
             },
         ],
         "deviations": [],
+        "unplaced": [],
     }
+    answer = _ask(FakeAgent(), _request("ingest.jurisdiction", JsonShape(APPLY_SCHEMA), context))
+    assert answer.json == expected
+    burst = _ask(
+        FakeAgent(), _request("ingest.burst_jurisdiction", JsonShape(APPLY_SCHEMA), context)
+    )
+    assert burst.json == expected, "a burst's default answer observes each record too (#859)"
 
 
 def test_default_trim_commander_exit_check_and_mission() -> None:

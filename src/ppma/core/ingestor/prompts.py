@@ -33,6 +33,7 @@ GATE = Task.INGEST_GATE
 EXTRACT = Task.INGEST_EXTRACT
 JURISDICTION = Task.INGEST_JURISDICTION
 INTAKE = Task.INGEST_INTAKE
+BURST_JURISDICTION = Task.INGEST_BURST_JURISDICTION
 BATCH_EXTRACT = Task.INGEST_BATCH_EXTRACT
 BATCH_JURISDICTION = Task.INGEST_BATCH_JURISDICTION
 TRIM = Task.INGEST_TRIM
@@ -58,6 +59,11 @@ relation). The framing's "extract without deliberating" shortened it with the sa
 INTAKE_BUDGET = AskBudget(max_tokens=8192, effort="low")
 """``ingest.intake``'s output budget (prompts doc §2a), a runaway bound: extract's and
 jurisdiction's caps together, since the one answer does both jobs (#858)."""
+
+BURST_JURISDICTION_BUDGET = AskBudget(max_tokens=8192, effort="low")
+"""``ingest.burst_jurisdiction``'s output budget (prompts doc §3a), a runaway bound like
+``INTAKE_BUDGET``: one answer does jurisdiction for several events at once, so it carries the
+caps of the calls it replaces (#859)."""
 
 # ------------------------------------------------------------------ framings (§1-§4, §7)
 GATE_FRAMING = """\
@@ -197,6 +203,17 @@ BATCH_JURISDICTION_FRAMING = f"{JURISDICTION_FRAMING}\n\n{BATCH_JURISDICTION_ADD
 
 SINGLE_JURISDICTION_FRAMING = f"{JURISDICTION_FRAMING}\n\n{RESPONDS_ADDITION}"
 """What ``ingest.jurisdiction`` is asked with: the base framing plus ``RESPONDS_ADDITION``."""
+
+BURST_ADDITION = """\
+These events arrived together and are listed in EVENTS in the order they happened. Judge them in
+that order, as if each came alone: what an earlier event in the list establishes counts as held
+when a later one refers to it ("that reminder" may be a record of an earlier event here, not an
+entry). Every record names its `event_id`. `unplaced` is per event: give each item's `event_id`.
+"""
+"""The burst addition to the single-event jurisdiction framing (prompts doc §3a, #859)."""
+
+BURST_JURISDICTION_FRAMING = f"{SINGLE_JURISDICTION_FRAMING}\n\n{BURST_ADDITION}"
+"""What ``ingest.burst_jurisdiction`` is asked with over a burst of app events (#859)."""
 
 USER_WORDS_ADDITION = """\
 This event is the user's own words to PPMA. A question or a one-off ask ("what model are you
