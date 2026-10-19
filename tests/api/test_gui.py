@@ -490,13 +490,25 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
       windowsModel.events.input({target:{value:""}});
       const afterRevertCount = visibleErrors();
       const windowsBadge = windows.querySelector('[data-engine-status="main"]').textContent;
+      // F3: a changed health status clears the operation message. Its updated saved detail
+      // must replace the hidden duplicate without needing a full redraw.
+      await windows.querySelector('[data-engine-test="main"]').events.click();
+      const secondTestCount = visibleErrors();
+      initial[0] = {slot:"main",kind:"claude-code",status:"untested",
+                    detail:"New health diagnostic"};
+      await tick();
+      const polledDetail = windows.querySelector('[data-engine-detail="main"]');
+      const pollRestoresDetail = polledDetail.hidden === false
+        && polledDetail.textContent === "New health diagnostic";
+      const pollClearsMessage = !windows.querySelector('[data-engine-message="main"]');
       const testCalls = calls.filter(c => c.url === "/_local/engines/main/test").length;
       console.log(JSON.stringify({
         disabledBefore, enabledAfter, previewMessage, retainedMessage,
         keyRetained, messageAfterEdit, badgeAfterEdit, writes,
         savedBadge, editedBadge, preservedInput, hiddenOldDetail,
-        beforeCount, afterCount, afterEditCount, afterRevertCount,
-        detailStillInDom, windowsTestEnabled, windowsBadge, testCalls,
+        beforeCount, afterCount, afterEditCount, afterRevertCount, secondTestCount,
+        pollRestoresDetail, pollClearsMessage, detailStillInDom,
+        windowsTestEnabled, windowsBadge, testCalls,
         probe:probe?.body, requests:calls.length,
       }));
     """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
@@ -526,9 +538,12 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
     assert found["afterEditCount"] == 0
     assert found["afterRevertCount"] == 1
     assert found["detailStillInDom"]
+    assert found["secondTestCount"] == 1
+    assert found["pollRestoresDetail"]
+    assert found["pollClearsMessage"]
     assert found["windowsTestEnabled"]
     assert found["windowsBadge"] == "Disconnected"
-    assert found["testCalls"] == 1
+    assert found["testCalls"] == 2
     assert found["writes"] == 0
     assert found["probe"] == {
         "kind": "openai",
