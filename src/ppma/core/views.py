@@ -156,8 +156,12 @@ class Views:
     @staticmethod
     def _plan_view(plan: Plan, entries: Mapping[str, Entry], now: datetime) -> PlanView:
         texts = [entries[ref].claim.text for ref in plan.about if ref in entries]
+        # Only an active plan has a next step, and never one after the plan ends.
         upcoming = [
-            (at, step) for step in plan.steps if (at := first_occurrence(step, now=now)) is not None
+            (at, step)
+            for step in (plan.steps if plan.active else ())
+            if (at := first_occurrence(step, now=now)) is not None
+            and (plan.ends is None or at <= plan.ends)
         ]
         next_step: PlanNextStep | None = None
         if upcoming:
