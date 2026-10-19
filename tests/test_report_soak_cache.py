@@ -98,7 +98,7 @@ def test_invalid_read_is_detected_per_ask_not_hidden_by_healthy_asks() -> None:
     anomalous = (
         "core ask completed task=ingest.gate wall_s=1 calls=1 "
         "input_tokens=10 output_tokens=1 cache_read_tokens=30 "
-        "cache_write_tokens=0 token=none\\n"
+        "cache_write_tokens=0 token=none\n"
         "core ask completed task=ingest.gate wall_s=1 calls=1 "
         "input_tokens=100 output_tokens=1 cache_read_tokens=40 "
         "cache_write_tokens=0 token=none"
