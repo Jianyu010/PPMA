@@ -7,9 +7,9 @@ as SSE) and report exactly one outcome per command (docs/contract.md §4, §6). 
 ``ppma_contracts`` model, so the wire shapes cannot drift from the contract.
 """
 
+import logging
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
-import logging
 from datetime import UTC, datetime
 from types import TracebackType
 from typing import Any
@@ -161,7 +161,7 @@ class ContractClient:
                     except ValidationError:
                         # Expose the cursor to the runtime so a malformed frame cannot
                         # trap reconnects at the same Last-Event-ID indefinitely.
-                        LOG.warning("discarding invalid command stream frame id=%r", event.id)
+                        LOG.error("discarding invalid command stream frame id=%r", event.id)
                         yield StreamFrame(id=event.id, message=None)
                         continue
                     yield StreamFrame(id=event.id, message=message)
