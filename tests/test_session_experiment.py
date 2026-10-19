@@ -291,3 +291,12 @@ def test_spent_ignores_another_lanes_partial_last_line(tmp_path: Path) -> None:
     full = {"input_miss": 10, "output": 2, "reasoning": 1}
     (lane / "results.jsonl").write_text(json.dumps(full) + '\n{"input_miss": 5, "out', "utf-8")
     assert spent(tmp_path) == 13
+
+
+def test_report_load_skips_a_partial_last_line(tmp_path: Path) -> None:
+    from scripts.session_experiment.report import load
+
+    lane = tmp_path / "trip"
+    lane.mkdir()
+    (lane / "results.jsonl").write_text('{"lane": "trip"}\n\n{"lane": "tr', "utf-8")
+    assert load(tmp_path) == [{"lane": "trip"}]
