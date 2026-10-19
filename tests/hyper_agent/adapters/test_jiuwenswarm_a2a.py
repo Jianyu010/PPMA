@@ -193,6 +193,12 @@ def test_noncompleted_states_are_never_accepted_or_retried(tmp_path: Path, state
             artifacts=[{"name": "response", "parts": [{"text": "safe", "data": {"x": 1}}]}]
         ),
         lambda r: r["result"]["task"].update(
+            artifacts=[{"name": "response", "parts": [{"text": "safe", "url": "https://remote"}]}]
+        ),
+        lambda r: r["result"]["task"].update(
+            artifacts=[{"name": "response", "parts": [{"text": "safe", "raw": "secret"}]}]
+        ),
+        lambda r: r["result"]["task"].update(
             artifacts=[
                 {
                     "name": "response",
