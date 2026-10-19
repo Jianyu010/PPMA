@@ -812,11 +812,9 @@ class Events:
                             "latest_failure_id": failed_id,
                             "engine": engine,
                             "missing": list(missing),
-                            "at": (
-                                refused.value["at"]
-                                if refused is not None
-                                else self._commit.clock().isoformat()
-                            ),
+                            # Retain original failure ID for provenance but refresh
+                            # the eligibility window on each newly denied attempt.
+                            "at": self._commit.clock().isoformat(),
                         },
                     ),
                 )
