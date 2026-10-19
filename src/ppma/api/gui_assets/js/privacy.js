@@ -273,7 +273,7 @@ export function renderPrivacy(root) {
     return h(
       "section",
       { class: "slot", "data-privacy": "clearances" },
-      h("h3", { class: "slot-title" }, "What each app may receive"),
+      h("h3", { class: "slot-title" }, "What PPMA may use in each app"),
       h(
         "p",
         { class: "slot-sub" },
@@ -305,10 +305,10 @@ export function renderPrivacy(root) {
   const setClearance = (label, target, level) =>
     run("clearances", () => flow.setClearance(label, target, level), () =>
       level === "ask"
-        ? `PPMA will ask before ${labelText(label)} reach ${appName(target)}.`
+        ? `PPMA will ask before using your ${infoText(label)} information in ${appName(target)}.`
         : level === "full"
-          ? `${appName(target)} may receive ${labelText(label)}.`
-          : `${appName(target)} will never receive ${labelText(label)}.`,
+          ? `PPMA may use your ${infoText(label)} information when acting in ${appName(target)}.`
+          : `PPMA will never use your ${infoText(label)} information when acting in ${appName(target)}.`,
     );
 
   // --------------------------------------------------------------- event-type labels
