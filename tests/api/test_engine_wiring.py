@@ -251,3 +251,6 @@ def test_configured_engines_retry_inside_the_runtime_agent(
         assert not isinstance(agent, CallPolicyAgent), "no retry around the outage translation"
         agent = agent._inner
     assert isinstance(agent._wrap(agent.selected("main")), CallPolicyAgent)
+    tester = agent.retrying(agent.selected("main"))
+    assert isinstance(tester, CallPolicyAgent)
+    assert tester._policy.max_attempts == 2, "Test connection answers within seconds"
