@@ -780,7 +780,14 @@ class Events:
             # The reread attempt is a separate decision, linked to the original refusal.
             proposal = replace(
                 proposal,
-                basis=(*proposal.basis, BasisRef("reread", original_failure or message.id)),
+                basis=(
+                    *proposal.basis,
+                    BasisRef("reread", original_failure or message.id),
+                    BasisRef(
+                        "reread_request",
+                        str(refused.value.get("request_decision_id") or "unknown"),
+                    ),
+                ),
             )
         # #405: a run that stopped at the gate owes the rest of its ingestion. The Runtime queues
         # the continuation after the early wake this same commit left due, never before it.
@@ -827,6 +834,11 @@ class Events:
                 causation_id=message.id,
                 correlation_id=message.correlation_id,
                 extra=(*kept, progress, *refusal_deltas),
+                explain_basis=tuple(
+                    item
+                    for item in proposal.basis
+                    if item.kind in ("reread", "reread_request")
+                ),
             )
             noop = decision(
                 failed_id,
