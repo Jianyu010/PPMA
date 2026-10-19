@@ -40,9 +40,9 @@ def test_the_decide_framing_keeps_answered_and_silent_asks_closed() -> None:
 def test_actionable_work_requests_move_items_forward() -> None:
     # #685: reporting actionable items should also advance work that can safely proceed.
     framing = prompts.DECIDE_FRAMING
-    assert "asks which work is actionable" in framing
-    assert "concrete safe next step" in framing
-    assert "instead of only listing it" in framing
+    assert "user explicitly asks which work is actionable" in framing
+    assert "safe next step for every actionable item" in framing
+    assert "instead of listing it" in framing
     assert "missing user" in framing
 
 
