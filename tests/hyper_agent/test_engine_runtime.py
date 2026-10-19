@@ -814,7 +814,7 @@ def test_failed_keychain_persist_never_swaps_agent(
     manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
     monkeypatch.setattr(manager, "_build", lambda value, secret: ReplyAgent("next"))
 
-    def failing_write(next_config: dict[str, dict[str, object]]) -> None:
+    def failing_write(next_config: dict[str, dict[str, object]], dispatch: dict[str, bool]) -> None:
         raise OSError("disk full")
 
     monkeypatch.setattr(manager, "_persist", failing_write)

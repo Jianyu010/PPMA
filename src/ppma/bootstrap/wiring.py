@@ -49,6 +49,7 @@ from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
 from ppma.hyper_agent.adapters.agents.routing import RoutingAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.harnesses.ask import AskHarness
+from ppma.hyper_agent.adapters.harnesses.roster import Candidate
 from ppma.hyper_agent.adapters.harnesses.workspace import WorkspaceHarness
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
 from ppma.hyper_agent.ports.ask import Agent
@@ -61,6 +62,9 @@ logger = logging.getLogger(__name__)
 
 AGENTS = ("fake", "claude-code", "codex", "opencode", "openai")
 """The agents ``--agent`` can name; Codex and opencode are follow-ups (spec §13.2)."""
+
+CLI_COMMANDS = {"claude-code": "claude", "codex": "codex", "opencode": "opencode"}
+"""The executable each CLI agent kind runs; the engine manager shares it for detection (#855)."""
 
 DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-5"
 """The model the headless Claude Code agent asks for unless ``--agent-model`` says otherwise."""
@@ -119,6 +123,17 @@ def engine_reads(command: str = "claude") -> tuple[Path, ...]:
     return (*CLAUDE_ENGINE_READS, *extra)
 
 
+CODEX_ENGINE_STATE = (Path.home() / ".codex",)
+"""Directories the codex CLI writes to run: its config, its login and its session state."""
+
+OPENCODE_ENGINE_STATE = (
+    Path.home() / ".config" / "opencode",
+    Path.home() / ".local" / "share" / "opencode",
+    Path.home() / ".auth",
+)
+"""Directories the opencode CLI writes to run: its config, its data and its credential store."""
+
+
 def check_agent_sandbox() -> None:
     """Run ``true`` inside the agent sandbox once, so a missing or unusable one fails at startup.
 
@@ -170,9 +185,15 @@ def check_mission_sandbox(workspace_root: Path, hidden: Sequence[Path]) -> None:
         probe_file.unlink(missing_ok=True)
 
 
-def mission_sandbox(workspace: Path, reads: Sequence[Path]) -> Sandboxer:
+def mission_sandbox(
+    workspace: Path,
+    reads: Sequence[Path],
+    *,
+    engine_state: Sequence[Path] = CLAUDE_ENGINE_STATE,
+    engine_files: Sequence[Path] = CLAUDE_ENGINE_FILES,
+) -> Sandboxer:
     """The ``Sandboxer`` of a mission's agent: ``confined`` to ``workspace`` and the engine's own
-    state, the home closed but ``reads`` (#164)."""
+    state, the home closed but ``reads`` (#164). Another CLI engine passes its own state."""
 
     def sandbox(
         argv: Sequence[str], hidden: Sequence[Path], *, environ: Mapping[str, str]
@@ -180,8 +201,8 @@ def mission_sandbox(workspace: Path, reads: Sequence[Path]) -> Sandboxer:
         return confined(
             argv,
             hidden,
-            writable=(workspace, *CLAUDE_ENGINE_STATE),
-            writable_prefixes=CLAUDE_ENGINE_FILES,
+            writable=(workspace, *engine_state),
+            writable_prefixes=engine_files,
             # The rest of the user's files are not the mission's: no ~/.ssh, no Documents.
             private=(Path.home(),),
             readable=reads,
@@ -189,6 +210,21 @@ def mission_sandbox(workspace: Path, reads: Sequence[Path]) -> Sandboxer:
         )
 
     return sandbox
+
+
+def cli_mission_sandbox(kind: str, workspace: Path) -> Sandboxer:
+    """The mission sandbox of a codex or opencode dispatch (#855): Claude Code's wall with the
+    CLI's own state writable instead, and the directory its binary lives in readable."""
+    state: tuple[Path, ...]
+    if kind == "codex":
+        state = CODEX_ENGINE_STATE
+    elif kind == "opencode":
+        state = OPENCODE_ENGINE_STATE
+    else:
+        raise ValueError(f"not a CLI mission engine: {kind!r}")
+    command = shutil.which(CLI_COMMANDS[kind])
+    reads = (Path(os.path.realpath(command)).parent,) if command is not None else ()
+    return mission_sandbox(workspace, reads, engine_state=state, engine_files=())
 
 
 def _run_probe(probe: Sequence[str]) -> None:
@@ -259,6 +295,34 @@ def build_agent(
     return RoutingAgent({}, inner)
 
 
+def mission_agent_for(
+    *,
+    clock: Callable[[], datetime],
+    hidden: Sequence[Path],
+    reads: Sequence[Path],
+    files: FileResolver | None = None,
+) -> Callable[[Path, str | None], Agent]:
+    """The tool-using Claude Code agent of a mission's workspace (#164, #855).
+
+    ``agent_for(workspace, model)`` builds the bare agent — file tools, its fixed ``cwd``, the
+    mission sandbox — with no trust check and no call policy: ``mission_harness`` and the roster
+    harness each add their own, so the engine a dispatch runs on is checked as itself.
+    """
+
+    def agent_for(workspace: Path, model: str | None = None) -> Agent:
+        return ClaudeCodeAgent(
+            model=model or DEFAULT_CLAUDE_MODEL,
+            clock=clock,
+            hidden=hidden,
+            files=files,
+            cwd=workspace,
+            tools=MISSION_TOOLS,
+            sandbox=mission_sandbox(workspace, reads),
+        )
+
+    return agent_for
+
+
 def mission_harness(
     *,
     clock: Callable[[], datetime],
@@ -274,25 +338,41 @@ def mission_harness(
     to the workspace and the engine's own state, behind the call policy (ADR-0028 §6). The
     sandbox is tried once now (``workspace_root`` holds the workspaces), so a host where it does
     not run fails at startup. ``wrap`` adds what every agent gets (the call tally); ``trust`` is
-    the engine's (ADR-0033), else ``claude-code``'s default."""
+    the engine's (ADR-0033), else ``claude-code``'s default. The agent factory itself is
+    ``mission_agent_for``, shared with the roster harness (#855)."""
     check_mission_sandbox(workspace_root, hidden)
-    reads = engine_reads()
+    bare = mission_agent_for(clock=clock, hidden=hidden, files=files, reads=engine_reads())
 
     def agent_for(workspace: Path) -> Agent:
-        agent = ClaudeCodeAgent(
-            model=model or DEFAULT_CLAUDE_MODEL,
-            clock=clock,
-            hidden=hidden,
-            files=files,
-            cwd=workspace,
-            tools=MISSION_TOOLS,
-            sandbox=mission_sandbox(workspace, reads),
-        )
+        agent = bare(workspace, model)
         # The mission's engine is the same engine: the same trust check, before anything is sent.
         cleared = ClearedAgent(agent, engine_trust("claude-code") if trust is None else trust)
         return wrap(CallPolicyAgent(cleared, clock=clock))
 
     return WorkspaceHarness(agent_for, clock=clock)
+
+
+class CheckedInClaude:
+    """``--agent claude-code``: the CLI is the one dispatch agent, checked in implicitly (#855).
+
+    The check-in lives in this run only and is never persisted: there is no engine manager to
+    read or write it, and the owner asked for this engine on the command line.
+    """
+
+    def __init__(self, trust: EngineTrust) -> None:
+        self._trust = trust
+
+    async def dispatch_candidates(self) -> list[Candidate]:
+        return [
+            Candidate(
+                id="claude-code",
+                kind="claude-code",
+                available=True,
+                checked_in=True,
+                workspace=True,
+                trust=self._trust,
+            )
+        ]
 
 
 @dataclass(frozen=True, slots=True)
