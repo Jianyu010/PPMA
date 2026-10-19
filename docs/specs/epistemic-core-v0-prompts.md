@@ -98,9 +98,10 @@ descriptions of the categories the gate picked). No surface.
 > record's `text`, and list it in `data` under `seen`. Do not estimate numbers the event does not
 > give (an amount, a size, a total): measuring is the source app's job, and its record says it.
 >
-> Extract without deliberating: when a record could go either way (its category, `asserted`, one
-> record or two), pick the plainer reading and move on. Do not re-check dates, weekdays or
-> arithmetic, and do not weigh how the answer will be judged.
+> Extract without deliberating: when a record could fit two categories, pick the plainer one; when
+> unsure whether something is a record of its own, include it, since jurisdiction decides what is
+> kept. Do not re-check dates, weekdays or arithmetic, and do not weigh how the answer will be
+> judged.
 
 ```json
 {"records": [{"category": "...", "text": "...", "data": {}, "asserted": false}],
@@ -112,8 +113,10 @@ overrides a `user.*` event (plan §12 deviation 1).
 
 Budget (#688): `max_tokens` 4096 and effort `low` (`EXTRACT_BUDGET`, both passes), a runaway
 bound as for jurisdiction. On #688 extract's reasoning weighed `asserted` and whether "my
-mother" is also a relation; the "extract without deliberating" paragraph shortened its tail with
-the same commitments (the borderline relation came less often). `ingest.batch_extract` shares the framing and keeps the default budget.
+mother" is also a relation; the "extract without deliberating" paragraph shortened it with the
+same records. It leaves `asserted` to its rule above, and says "include it" because a bare "pick
+the plainer reading" dropped such relations. `ingest.batch_extract` shares the framing and keeps
+the default budget.
 
 For a `command.outcome` that reaches extract (spec §6.1, #297), the framing adds:
 
