@@ -103,7 +103,7 @@ def _routes(
         status = answers.pop(0) if len(answers) > 1 else answers[0]
         return helpers.Response(status, [], b"no")
 
-    monkeypatch.setattr(apps.helpers, "request", request)
+    monkeypatch.setattr(helpers, "request", request)
     return posted
 
 
@@ -149,7 +149,7 @@ async def test_a_sweep_that_hangs_is_given_up(monkeypatch: pytest.MonkeyPatch) -
         await asyncio.Event().wait()
         raise AssertionError
 
-    monkeypatch.setattr(apps.helpers, "request", hangs)
+    monkeypatch.setattr(helpers, "request", hangs)
     monkeypatch.setattr(apps, "INBOX_TIMEOUT_S", 0.05)
     user = InboxUser()
     await user.sweep(None)
