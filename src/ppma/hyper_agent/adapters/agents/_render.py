@@ -139,16 +139,20 @@ def reask_text(error: str) -> str:
     )
 
 
+class _NonFiniteJSONError(ValueError):
+    """A malformed number must not trigger extraction of an inner fragment."""
+
+
 def _reject_json_constant(value: str) -> None:
     """Python's NaN/Infinity extensions are not valid JSON."""
-    raise ValueError("non-finite JSON constant")
+    raise _NonFiniteJSONError("non-finite JSON constant")
 
 
 def _finite_json_float(value: str) -> float:
     """Reject numbers such as 1e999 that overflow to infinity in Python."""
     number = float(value)
     if not math.isfinite(number):
-        raise ValueError("non-finite JSON number")
+        raise _NonFiniteJSONError("non-finite JSON number")
     return number
 
 
@@ -159,6 +163,8 @@ def extract_json(raw_text: str) -> Any:
         return json.loads(
             text, parse_constant=_reject_json_constant, parse_float=_finite_json_float
         )
+    except _NonFiniteJSONError:
+        raise
     except ValueError:
         pass
     fenced = _FENCE.search(text)
@@ -169,6 +175,8 @@ def extract_json(raw_text: str) -> Any:
                 parse_constant=_reject_json_constant,
                 parse_float=_finite_json_float,
             )
+        except _NonFiniteJSONError:
+            raise
         except ValueError:
             pass
     decoder = json.JSONDecoder(
@@ -180,6 +188,8 @@ def extract_json(raw_text: str) -> Any:
             continue
         try:
             value, _end = decoder.raw_decode(text, index)
+        except _NonFiniteJSONError:
+            raise
         except ValueError:
             continue
         return value
