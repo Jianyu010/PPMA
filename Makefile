@@ -9,9 +9,9 @@ PPMA_UV_LOCK ?= --locked
 RUN := uv run $(PPMA_UV_LOCK)
 
 .DEFAULT_GOAL := check
-.PHONY: check lint fmt types arch test hygiene secrets nightly soak live conformance-fake conformance-default conformance-linking conformance-connectors contracts contracts-check contracts-breaking conformance contracts-ts review-tool-test security-suppressions
+.PHONY: check lint fmt types arch test hygiene secrets nightly soak live conformance-profiles conformance-fake conformance-default conformance-linking conformance-connectors contracts contracts-check contracts-breaking conformance contracts-ts review-tool-test security-suppressions
 
-check: lint types arch test review-tool-test conformance-fake conformance-default conformance-linking conformance-connectors contracts-check contracts-breaking security-suppressions ## Full gate = CI
+check: lint types arch test review-tool-test conformance-profiles conformance-linking conformance-connectors contracts-check contracts-breaking security-suppressions ## Full gate = CI
 
 security-suppressions: ## Reject blanket nosec escapes in locked workspace source packages
 	$(RUN) python scripts/ci_suppression_gate.py
@@ -30,8 +30,8 @@ types: ## Static types (mypy --strict)
 arch: ## Import boundaries (AGENTS.md §4 invariants 3-7, layer order)
 	$(RUN) lint-imports
 
-test: ## Unit + integration tests, fake adapters only
-	$(RUN) pytest
+test: ## Unit + integration tests, fake adapters only; emit 30 slowest for CI profiling
+	$(RUN) pytest --durations=30
 
 review-tool-test: ## Unit tests of the OpenCode PR reviewer (tools/opencode-review, stdlib only)
 	cd tools/opencode-review && python3 -m unittest discover -q tests
@@ -74,6 +74,9 @@ contracts-ts: ## Generate the TS SDK types from openapi.json (not in make check)
 	$(RUN) python contracts/scripts/sync_ts.py
 	npm --prefix contracts/ts ci
 	npm --prefix contracts/ts run build
+
+conformance-profiles: ## Both isolated backends concurrently (two CPU-bounded profile groups)
+	$(RUN) python scripts/ci_conformance_profiles.py --workers 2
 
 conformance-fake: ## Phase 2: boot the fake backend and run the conformance suite, dev then strict auth
 	$(RUN) python scripts/conformance_serve.py --auth dev
