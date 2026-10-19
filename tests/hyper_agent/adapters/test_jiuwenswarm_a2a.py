@@ -18,6 +18,7 @@ from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_a2a import (
     JiuwenSwarmA2AHarness,
 )
 from ppma.hyper_agent.ports.errors import (
+    BudgetExhaustedError,
     NotClearedError,
     PermanentInferenceError,
 )
@@ -92,14 +93,13 @@ class FakeTransport:
         return self._handler(payload)
 
 
-def _harness(fake: FakeTransport, **kwargs: Any) -> JiuwenSwarmA2AHarness:
+def _harness(fake: FakeTransport) -> JiuwenSwarmA2AHarness:
     ids = count()
     return JiuwenSwarmA2AHarness(
         fake,
         trust=EngineTrust.of(TrustLevel.CLOUD),
         new_id=lambda: f"request{next(ids)}",
         clock=lambda: datetime(2026, 10, 19, tzinfo=UTC),
-        **kwargs,
     )
 
 
@@ -152,10 +152,20 @@ def test_preflight_refusal_has_zero_egress(
     assert exc.value.calls == 0
     assert "PRIVATE_GOAL_TEXT" not in str(exc.value)
     assert "CONTEXT_SECRET" not in str(exc.value)
+    if "budget" in updates:
+        assert isinstance(exc.value, BudgetExhaustedError)
 
 
-@pytest.mark.parametrize("state", ["TASK_STATE_WORKING", "TASK_STATE_SUBMITTED", "TASK_STATE_FAILED",
-                                   "TASK_STATE_CANCELED", "TASK_STATE_INPUT_REQUIRED"])
+@pytest.mark.parametrize(
+    "state",
+    [
+        "TASK_STATE_WORKING",
+        "TASK_STATE_SUBMITTED",
+        "TASK_STATE_FAILED",
+        "TASK_STATE_CANCELED",
+        "TASK_STATE_INPUT_REQUIRED",
+    ],
+)
 def test_noncompleted_states_are_never_accepted_or_retried(tmp_path: Path, state: str) -> None:
     fake = FakeTransport(lambda req: _result(req, state=state))
     with pytest.raises(PermanentInferenceError, match="not completed"):
@@ -169,12 +179,33 @@ def test_noncompleted_states_are_never_accepted_or_retried(tmp_path: Path, state
         lambda r: r.update(id="wrong-rpc-id"),
         lambda r: r["result"]["task"].update(contextId="other-context"),
         lambda r: r["result"]["task"].update(artifacts=[]),
-        lambda r: r["result"]["task"].update(artifacts=[{"name": "trace", "parts": [{"text": "oops"}]}]),
-        lambda r: r["result"]["task"].update(artifacts=[{"name": "response", "parts": [{"file": "remote"}]}]),
-        lambda r: r["result"]["task"].update(artifacts=[{"name": "response", "parts": [{"text": "leak", "metadata": {"jiuwen_thought": True}}]}]),
-        lambda r: r["result"]["task"].update(artifacts=[{"name": "response", "metadata": {"jiuwen_thought": True}, "parts": [{"text": "leak"}]}]),
+        lambda r: r["result"]["task"].update(
+            artifacts=[{"name": "trace", "parts": [{"text": "oops"}]}]
+        ),
+        lambda r: r["result"]["task"].update(
+            artifacts=[{"name": "response", "parts": [{"file": "remote"}]}]
+        ),
+        lambda r: r["result"]["task"].update(
+            artifacts=[
+                {
+                    "name": "response",
+                    "parts": [{"text": "leak", "metadata": {"jiuwen_thought": True}}],
+                }
+            ]
+        ),
+        lambda r: r["result"]["task"].update(
+            artifacts=[
+                {
+                    "name": "response",
+                    "metadata": {"jiuwen_thought": True},
+                    "parts": [{"text": "leak"}],
+                }
+            ]
+        ),
         lambda r: r.update(error={"code": 429, "message": "PRIVATE_REMOTE_ERROR"}),
-        lambda r: r["result"]["task"].update(artifacts=[{"name": "response", "parts": [{"text": "x" * (MAX_REPORT_BYTES + 1)}]}]),
+        lambda r: r["result"]["task"].update(
+            artifacts=[{"name": "response", "parts": [{"text": "x" * (MAX_REPORT_BYTES + 1)}]}]
+        ),
     ],
 )
 def test_malformed_or_untrusted_remote_result_fails_closed(
