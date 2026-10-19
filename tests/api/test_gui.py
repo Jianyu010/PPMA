@@ -179,8 +179,8 @@ def test_engine_preview_cannot_claim_successful_save_or_test() -> None:
     model = (ASSETS / "js" / "model.js").read_text(encoding="utf-8")
     assert 'if (sources.engines.mode === "preview") await engines.list();' in client
     assert 'if (sources.engines.mode !== "live") {' in client
-    assert 'return call("PUT", `/_local/engines/${slot}`, change);' in client
-    assert 'return call("POST", `/_local/engines/${slot}/test`);' in client
+    assert 'return call("PUT", `/_local/engines/${slot}`, change).then(enginesChanged);' in client
+    assert 'return call("POST", `/_local/engines/${slot}/test`).then(enginesChanged);' in client
     assert 'return call("POST", `/_local/engines/${slot}/probe`, change);' in client
     assert "preview.engines.update(slot, change)" not in client
     assert "preview.engines.test(slot)" not in client

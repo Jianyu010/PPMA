@@ -204,6 +204,7 @@ def _wire(
     harness: Harness | None = None,
     backups: BackupTimer | None = None,
     default_zone: str = "UTC",
+    engine_ready: Callable[[], bool] | None = None,
 ) -> Wired:
     """Wire one server: the Core, its views and harness, a Runtime over the stores, observers.
 
@@ -280,6 +281,7 @@ def _wire(
         owed=owed,
         retry=LLM_LANE_RETRY if live else DEFAULT_RETRY,
         backups=backups,
+        engine_ready=engine_ready,
     )
     exporter = Exporter(state, ledger, file_store, wired.views, clock=clock)
     return Wired(
@@ -616,6 +618,7 @@ def build(
         harness=missions,
         backups=backups,
         default_zone=default_zone,
+        engine_ready=(lambda: manager.agent.selected("main") is not None) if manager else None,
     )
     return _app(
         wired,

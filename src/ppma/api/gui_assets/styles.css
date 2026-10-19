@@ -170,6 +170,10 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .listening { position: relative; width: 132px; height: 132px; margin: 0 auto 28px; }
 .listening .ring, .listening .dot { position: absolute; inset: 0; margin: auto; border-radius: 50%; }
 .listening .dot { width: 14px; height: 14px; background: var(--accent); }
+body[data-model-state="waiting"] .listening .dot { background: var(--orange); }
+body[data-model-state="unknown"] .listening .dot,
+body[data-model-state="preview"] .listening .dot { background: var(--muted); }
+body[data-model-state]:not([data-model-state="ready"]) .listening .ring { animation: none; display: none; }
 .listening .ring { border: 1.5px solid var(--accent); opacity: 0; animation: ripple 3.6s ease-out infinite; }
 .listening .r1 { width: 132px; height: 132px; }
 .listening .r2 { width: 132px; height: 132px; animation-delay: 1.2s; }

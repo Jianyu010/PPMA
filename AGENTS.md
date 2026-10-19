@@ -21,6 +21,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-19 — **Model outages keep observations pending (#679)**: a configured engine's
+  connection, authentication or provider failure parks its trigger while ingress keeps recording.
+  Reconnection resumes with a fresh Core view; a restart uses the existing ledger recovery.
+  The home dot turns orange without ripples and says it is waiting for its model. A successful
+  `/models` probe no longer clears a failed generation; System-1 outages fall back to main.
+
 - 2026-10-19 — **SQLite shutdown drains completed work (#825)**: closing a store explicitly
   removes the futures it has awaited, so a delayed completion callback cannot leave shutdown
   spinning on already-finished work. Cancellation shielding and connection ownership are unchanged.

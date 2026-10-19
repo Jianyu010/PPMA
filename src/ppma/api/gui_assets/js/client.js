@@ -165,8 +165,8 @@ const PROBE = { probe: true };
 //               refused with a 422 until then, which the page shows in plain words)
 
 export const engines = {
-  list: () => live("engines", () => call("GET", "/_local/engines"), preview.engines.list, PROBE),
-  health: () => live("engines", () => call("GET", "/_local/engines/health"), preview.engines.list),
+  list: (signal) => live("engines", () => call("GET", "/_local/engines", undefined, { signal }), preview.engines.list, PROBE),
+  health: (signal) => live("engines", () => call("GET", "/_local/engines/health", undefined, { signal }), preview.engines.list),
   models: (kind) => {
     if (sources.engines.mode !== "live") {
       throw new PpmaError(503, "Connect PPMA before listing available CLI models.");
@@ -180,7 +180,7 @@ export const engines = {
     if (sources.engines.mode !== "live") {
       throw new PpmaError(503, "PPMA is not ready. Open or restart its desktop app and retry Save.");
     }
-    return call("PUT", `/_local/engines/${slot}`, change);
+    return call("PUT", `/_local/engines/${slot}`, change).then(enginesChanged);
   },
   /** Pin what this slot's engine may see: { trust: "local"|"approved-cloud"|"cloud"|null, cleared? }. */
   setTrust: async (slot, change) => {
@@ -200,9 +200,14 @@ export const engines = {
     if (sources.engines.mode !== "live") {
       throw new PpmaError(503, "PPMA is not ready. Save your model in the desktop app before testing.");
     }
-    return call("POST", `/_local/engines/${slot}/test`);
+    return call("POST", `/_local/engines/${slot}/test`).then(enginesChanged);
   },
 };
+
+function enginesChanged(result) {
+  window.dispatchEvent?.(new Event("ppma:engines-changed"));
+  return result;
+}
 
 // ------------------------------------------------------------------ inference usage (read-only status, #677)
 // The existing owner-only local status route reports completed live calls and tokens.

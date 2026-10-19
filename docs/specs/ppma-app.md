@@ -1,5 +1,18 @@
 # PPMA app: the GUI shell and the seams it expects
 
+Model availability (#679) is separate from HTTP connectivity. The home screen reads the existing
+non-generating engine health endpoint, uses the main slot's readiness, and shows an orange static
+dot with "PPMA is waiting for its model" when it is disconnected. Optional System-1 failure does
+not disable main. Unknown health and preview use explicit text and a static gray dot; preview
+never promises event recording. Saved model changes refresh the indicator immediately.
+
+For configured engines, ingress continues recording while main is disconnected or a provider
+reports a connection, authentication or execution failure. Runtime workers wait for configuration
+or retry an unavailable trigger every 30 seconds. A fresh Core view is used on resumption; its
+existing ledger/wake/timer recovery survives a restart. Format, clearance and per-ask budget
+failures still follow the normal failure rules. This uses the existing event path and does not
+open an import session or change the north contract.
+
 Status: shell built (feed, model setup, linked apps, privacy, import, backup and export); import
 (#354), privacy (#433) and backup and export (#464) are live, the other backends are pending.
 Tracker #283.

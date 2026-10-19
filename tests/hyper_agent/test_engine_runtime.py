@@ -17,13 +17,14 @@ from ppma.api.engine_settings import router_for
 from ppma.bootstrap.engine_runtime import EngineManager
 from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent
 from ppma.hyper_agent.ports.ask import (
+    Agent,
     AskAnswer,
     AskBudget,
     AskRequest,
     OptionsShape,
     TextShape,
 )
-from ppma.hyper_agent.ports.errors import PermanentInferenceError
+from ppma.hyper_agent.ports.errors import EngineUnavailableError
 from ppma.hyper_agent.ports.settings import EngineUpdate, Kind, Slot
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
@@ -82,7 +83,7 @@ def _ask(*, s1: bool = False) -> AskRequest:
 
 def test_missing_main_is_not_silently_replaced_with_fake() -> None:
     switch = RuntimeAgent()
-    with pytest.raises(PermanentInferenceError, match="No AI engine"):
+    with pytest.raises(EngineUnavailableError, match="No AI engine"):
         asyncio.run(switch.ask(_ask()))
 
 
@@ -99,6 +100,27 @@ def test_runtime_switch_and_system1_fallback() -> None:
     assert asyncio.run(switch.ask(_ask())).provenance.adapter == "main-v2"
     switch.replace("system1", None)
     assert asyncio.run(switch.ask(_ask(s1=True))).provenance.adapter == "main-v2"
+
+
+@pytest.mark.anyio
+async def test_model_discovery_cannot_clear_generation_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("ppma.bootstrap.engine_runtime._model_ready", lambda *args: (True, None))
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    manager.update(
+        "main", EngineUpdate(kind="openai", base_url="https://example.test/v1", model="stub")
+    )
+    manager._record("main", False)
+    assert (await manager.refresh_health())[0].status == "failing"
+
+    async def success(selected: Agent) -> bool:
+        return True
+
+    monkeypatch.setattr(EngineManager, "_connection_probe", staticmethod(success))
+    assert (await manager.test("main")).status == "works"
+    manager._last_health["main"] = 0
+    assert (await manager.refresh_health())[0].status == "works"
 
 
 def test_secrets_never_enter_settings_file_and_survive_restart(tmp_path: Path) -> None:
