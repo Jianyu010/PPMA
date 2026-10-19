@@ -43,7 +43,9 @@ view of memory current.
 **Cache facts** (csi gateway, GLM-5.3, measured 2026-10-19). The prefix cache is keyed by content,
 not by session: `user` and `prompt_cache_key` change nothing. It matches whole messages from the
 start of the request and stops at the first message that differs. Text appended inside a message
-never hits. TTL: _placeholder, measured on #786_.
+never hits. A changed second message keeps the hit for the first. **Lifetime:** a 26k-token
+prefix still hit (25,920 of 25,950 cached) after 120 s, 300 s and 600 s idle; each probe reused
+it, so a prefix lasts at least 10 minutes after its last use, and the upper limit is not measured.
 
 Alternatives considered: live sessions per work item (rejected by #784's numbers and the isolation
 cost); one rolling session per space or per domain (the "same domain" and "unrelated" rows);
@@ -262,8 +264,8 @@ length and size, and the age of the oldest live watermark.
   `/_local/status`. Each step is its own issue under #677 phase 2.
 - `ARCHITECTURE.md` (§2.3, §3 Missions) is updated when the first step lands, not by this
   proposal.
-- Open, to settle with data: the cache TTL and the layered-delta layout (point 9); the idle timeout
-  and capacity defaults (one user, three days of data so far); whether a snapshot should be
+- Open, to settle with data: the cache lifetime beyond 10 minutes and the layered-delta layout
+  (point 9); the idle timeout and capacity defaults (one user, three days of data so far); whether a snapshot should be
   scoped to the work's linked entries rather than the whole external surface; how mail reports a
   resolved thread; whether the dispatch roster (#855) should prefer a Worker's engine to avoid
   model resets.
