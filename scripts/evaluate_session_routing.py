@@ -111,11 +111,16 @@ def _best(scores: dict[str, float], *, minimum: float, margin: float) -> str:
     return ranked[0][0]
 
 
-def skeleton_route(touched: tuple[str, ...], sessions: tuple[Session, ...]) -> str:
-    """Route using only links to session anchors; ambiguous matches start fresh."""
+def _linked_sessions(touched: tuple[str, ...], sessions: tuple[Session, ...]) -> tuple[str, ...]:
+    """Return every linked session; evidence for two sessions is a conflict."""
     touched_set = set(touched)
-    scores = {s.id: float(len(touched_set & s.anchors)) for s in sessions}
-    return _best(scores, minimum=1.0, margin=1.0)
+    return tuple(session.id for session in sessions if touched_set & session.anchors)
+
+
+def skeleton_route(touched: tuple[str, ...], sessions: tuple[Session, ...]) -> str:
+    """Return a single linked session; abstain on missing or conflicting anchors."""
+    matches = _linked_sessions(touched, sessions)
+    return matches[0] if len(matches) == 1 else FRESH
 
 
 def semantic_route(
@@ -140,9 +145,13 @@ def semantic_route(
 def route(method: Method, case: Case, sessions: tuple[Session, ...]) -> str:
     """Return one session or fresh; never consult case.expected."""
     if method in ("skeleton", "hybrid"):
-        linked = skeleton_route(case.touched, sessions)
-        if method == "skeleton" or linked != FRESH:
-            return linked
+        matches = _linked_sessions(case.touched, sessions)
+        # A conflicting skeleton is positive *ambiguous* evidence, not absence
+        # of evidence. Hybrid may fall back to text only when no links matched.
+        if matches:
+            return matches[0] if len(matches) == 1 else FRESH
+        if method == "skeleton":
+            return FRESH
     field: Literal["summary", "latest"] = "latest" if method == "latest" else "summary"
     return semantic_route(case.text, sessions, case.phase, field=field)
 
