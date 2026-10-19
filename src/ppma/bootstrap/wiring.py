@@ -14,7 +14,7 @@ import logging
 import os
 import shutil
 import subprocess
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -415,6 +415,7 @@ def wire_core(
     trim_threshold: int = DEFAULT_TRIM_THRESHOLD,
     plugins: Sequence[PluginSeed] = (),
     harness: Harness | None = None,
+    dispatch_capabilities: Callable[[frozenset[str]], Awaitable[str]] | None = None,
     fast_events: bool = False,
     default_zone: str = "UTC",
 ) -> WiredCore:
@@ -431,7 +432,10 @@ def wire_core(
     registry = PluginRegistry(state)
     policy = expiry or ExpiryPolicy()
     ingestor = Ingestor(state, agent, registry, clock=clock, ids=ids)
-    commander = Commander(state, agent, registry, clock=clock, ids=ids, expiry=policy)
+    commander = Commander(
+        state, agent, registry, clock=clock, ids=ids, expiry=policy,
+        dispatch_capabilities=dispatch_capabilities,
+    )
     core = EpistemicCore(
         committer,
         state,
