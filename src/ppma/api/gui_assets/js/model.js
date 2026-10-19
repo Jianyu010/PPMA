@@ -100,6 +100,13 @@ export function renderModel(root) {
             if (!next) continue;
             const previous = state[slot];
             state[slot] = next;
+            // A read-only summary reads back what is stored: keep it current in place (#818 F2).
+            const summary = root.querySelector(`[data-engine-summary="${slot}"]`);
+            if (summary && !editing[slot] && summaryKey(previous) !== summaryKey(next)) {
+              form[slot] = { kind: next.kind ?? null };
+              const meta = MAIN_KINDS.find((k) => k.kind === next.kind);
+              summary.replaceWith?.(modelSummary(slot, next, meta));
+            }
             const pill = root.querySelector(`[data-engine-status="${slot}"]`);
             const matchesDraft = !isDirty(slot);
             if (pill && matchesDraft) {
@@ -300,6 +307,9 @@ export function renderModel(root) {
       h("span", { class: "summary-value" }, value),
     );
 
+  const summaryKey = (view) =>
+    JSON.stringify([view?.kind, view?.base_url, view?.model, Boolean(view?.has_api_key)]);
+
   const modelSummary = (slot, view, meta) => {
     const rows = [summaryRow("Backend", meta?.label ?? "Not configured")];
     if (view.kind === "openai") {
@@ -443,6 +453,20 @@ export function renderModel(root) {
         "div",
         { class: "row" },
         h("button", { class: "btn btn-primary", type: "button", disabled: state.busy !== null, onclick: () => save(slot) }, state.busy === `save-${slot}` ? "Saving…" : "Save"),
+        // Update opened this editor over a saved slot: Cancel drops the edits and goes back to
+        // the read-only summary without saving (#818 F1).
+        editing[slot] && view.kind && h("button", {
+          class: "btn", type: "button",
+          disabled: state.busy !== null,
+          "data-engine-cancel": slot,
+          onclick: () => {
+            editing[slot] = false;
+            form[slot] = { kind: view.kind };
+            if (slot === "main") kindTouched = false;
+            state.message = null;
+            draw();
+          },
+        }, "Cancel"),
         h("button", {
           class: "btn", type: "button",
           disabled: state.busy !== null || !isTestable(slot),

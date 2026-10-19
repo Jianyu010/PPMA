@@ -1356,7 +1356,11 @@ def test_saved_model_shows_read_only_summary_until_update() -> None:
         }
         setAttribute(k, v) { this.attrs[k] = v; }
         addEventListener(name, cb) { this.events[name] = cb; }
-        append(child) { this.children.push(child); }
+        append(child) { this.children.push(child); if (child) child.parent = this; }
+        replaceWith(node) {
+          const at = this.parent.children.indexOf(this);
+          this.parent.children[at] = node; node.parent = this.parent;
+        }
         replaceChildren() { this.children = []; }
         closest() { return null; }
         querySelector(query) {
@@ -1374,8 +1378,10 @@ def test_saved_model_shows_read_only_summary_until_update() -> None:
       globalThis.Node = TestNode;
       globalThis.document = {createElement: tag => new TestNode(tag),
         createTextNode: text => new TestNode("text", text)};
+      let poll = null;
       globalThis.window = {location:{search:""},
-        setInterval: () => 1, clearInterval: () => {}};
+        setInterval: (cb) => { poll = cb; return 1; }, clearInterval: () => {}};
+      let health = [];
       let payload = null;
       globalThis.fetch = async (url, options) => {
         if (url === "/_local/engines") return new Response(JSON.stringify([
@@ -1383,6 +1389,8 @@ def test_saved_model_shows_read_only_summary_until_update() -> None:
            model:"saved-model",has_api_key:true,status:"works"},
           {slot:"system1",kind:null,status:"not_configured"},
         ]), {status:200});
+        if (url === "/_local/engines/health") return new Response(JSON.stringify(health),
+          {status:200});
         if (url === "/_local/engines/main" && options.method === "PUT") {
           payload = JSON.parse(options.body);
           return new Response(JSON.stringify({slot:"main",kind:"openai",
@@ -1408,6 +1416,12 @@ def test_saved_model_shows_read_only_summary_until_update() -> None:
       const readOnlyBefore = editableFieldCount() === 0
         && Boolean(find("button", n => n.textContent === "Update"))
         && !find("button", n => n.textContent === "Save");
+      // #818 F1: Cancel leaves the editor without saving and drops the edit.
+      find("button", n => n.textContent === "Update").events.click();
+      find("input", n => n.attrs.name === "model").events.input({target:{value:"typo"}});
+      find("button", n => n.textContent === "Cancel").events.click();
+      const cancelled = editableFieldCount() === 0 && payload === null
+        && root.textContent.includes("saved-model") && !root.textContent.includes("typo");
       find("button", n => n.textContent === "Update").events.click();
       const modelInput = find("input", n => n.attrs.name === "model");
       const editableAfter = editableFieldCount() === 4
@@ -1417,8 +1431,15 @@ def test_saved_model_shows_read_only_summary_until_update() -> None:
       await find("button", n => n.textContent === "Save").events.click();
       const readOnlyAfter = editableFieldCount() === 0
         && Boolean(find("button", n => n.textContent === "Update"));
-      console.log(JSON.stringify({summaryBefore, readOnlyBefore, editableAfter,
-        readOnlyAfter, payload}));
+      // #818 F2: a poll that reads back other stored settings refreshes the summary in place.
+      health = [{slot:"main",kind:"openai",base_url:"https://api.example.test/v1",
+                 model:"changed-elsewhere",has_api_key:true,status:"works"},
+                {slot:"system1",kind:null,status:"not_configured"}];
+      await poll();
+      const polled = root.textContent.includes("changed-elsewhere")
+        && editableFieldCount() === 0;
+      console.log(JSON.stringify({summaryBefore, readOnlyBefore, cancelled, editableAfter,
+        readOnlyAfter, polled, payload}));
     """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
     result = subprocess.run(
         ["node", "--input-type=module"],
@@ -1432,8 +1453,10 @@ def test_saved_model_shows_read_only_summary_until_update() -> None:
     assert json.loads(result.stdout) == {
         "summaryBefore": True,
         "readOnlyBefore": True,
+        "cancelled": True,
         "editableAfter": True,
         "readOnlyAfter": True,
+        "polled": True,
         "payload": {
             "kind": "openai",
             "base_url": "https://api.example.test/v1",
