@@ -686,16 +686,17 @@ class EngineManager:
             # A Windows sandbox refusal is not a login failure. Preserve definitive
             # missing-executable/logout evidence, and never mask a verified real ask.
             detail = result[1]
+            inconclusive = detail in {
+                "CLI login check unavailable or timed out",
+                "CLI login check unavailable or failed",
+                "Readiness probe failed",
+            }
             if (
                 not result[0]
                 and config["kind"] in {"claude-code", "codex", "opencode"}
                 and sys.platform == "win32"
                 and os.environ.get("PPMA_AGENT_SANDBOX") != "off"
-                and detail in {
-                    "CLI login check unavailable or timed out",
-                    "CLI login check unavailable or failed",
-                    "Readiness probe failed",
-                }
+                and inconclusive
             ):
                 detail = _connection_failure_detail(config["kind"], sys.platform, None)
             self._detail[slot] = detail
