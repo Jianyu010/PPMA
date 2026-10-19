@@ -202,8 +202,10 @@ def ollama_embedder(model: str, url: str, cache_dir: Path) -> Callable[[Sequence
     host = urllib.parse.urlparse(url).hostname or ""
     if host not in LOOPBACK:
         raise SystemExit(f"refusing non-loopback embedding host {host!r}: data stays local")
-    if not cache_dir.exists():
-        cache_dir.mkdir(parents=True, mode=0o700)
+    try:
+        cache_dir.mkdir(parents=True, mode=0o700, exist_ok=True)  # an existing dir keeps its mode
+    except (FileExistsError, NotADirectoryError):
+        raise SystemExit(f"--cache-dir {cache_dir} is not a directory") from None
     cache_path = cache_dir / f"{re.sub(r'[^A-Za-z0-9_.-]', '_', model)}.json"
     cache: dict[str, list[float]] = (
         json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.exists() else {}

@@ -175,3 +175,10 @@ def test_an_existing_cache_dir_keeps_its_mode(tmp_path: Path) -> None:
     fresh = tmp_path / "new"
     ollama_embedder("bge-m3", "http://127.0.0.1:11434", fresh)
     assert fresh.stat().st_mode & 0o777 == 0o700
+
+
+def test_a_cache_dir_that_is_a_file_is_a_usage_error(tmp_path: Path) -> None:
+    path = tmp_path / "file"
+    path.write_text("")
+    with pytest.raises(SystemExit, match="not a directory"):
+        ollama_embedder("bge-m3", "http://127.0.0.1:11434", path)
