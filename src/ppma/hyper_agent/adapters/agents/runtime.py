@@ -50,6 +50,10 @@ class RuntimeAgent:
         """Run every slot's call through ``wrap`` (the call policy) before judging its health."""
         self._wrap = wrap
 
+    def wrapped(self, agent: Agent) -> Agent:
+        """``agent`` behind the installed call policy, as every ask through a slot is."""
+        return self._wrap(agent) if self._wrap is not None else agent
+
     def replace(self, slot: str, agent: Agent | None) -> None:
         """Atomically switch future requests; never cancel an in-flight model call."""
         if slot == "main":
@@ -98,7 +102,7 @@ class RuntimeAgent:
 
     async def _invoke(self, slot: str, agent: Agent, request: AskRequest) -> AskAnswer:
         try:
-            answer = await (self._wrap(agent) if self._wrap is not None else agent).ask(request)
+            answer = await self.wrapped(agent).ask(request)
         except Exception as exc:
             try:
                 _unavailable(exc)

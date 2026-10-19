@@ -1369,3 +1369,36 @@ async def test_parallel_health_keeps_new_cli_success_after_stale_auth_probe(
     assert manager.views()[0].status == "works"
     assert manager.views()[0].detail is None
     assert manager.views()[1].status == "works"
+
+
+@pytest.mark.anyio
+async def test_connection_test_retries_a_rate_limit_like_any_ask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#852: one 429 during Test connection does not leave the slot failing."""
+    from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
+    from ppma.hyper_agent.ports.errors import TransientInferenceError
+
+    class RateLimitedOnce(ReplyAgent):
+        async def ask(self, request: AskRequest) -> AskAnswer:
+            if not self.fail:
+                self.fail = True
+                raise TransientInferenceError("HTTP 429")
+            self.fail = False
+            return await super().ask(request)
+
+    async def no_wait(delay: float) -> None:
+        return None
+
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(
+        manager,
+        "_build",
+        lambda value, secret: RateLimitedOnce(value["kind"]) if value["kind"] else None,
+    )
+    manager.agent.wrap_calls(
+        lambda inner: CallPolicyAgent(inner, clock=lambda: datetime.now(UTC), sleep=no_wait)
+    )
+    manager.update("main", EngineUpdate(kind="claude-code"))
+    assert (await manager.test("main")).status == "works"
+    assert (await manager.probe("main", EngineUpdate(kind="claude-code"))).status == "works"
