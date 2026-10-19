@@ -149,6 +149,27 @@ def test_windows_cli_requires_session_warning_and_scoped_sidecar_restart() -> No
     assert "restore();" in shell
 
 
+def test_windows_cli_isolation_and_update_are_mutually_exclusive() -> None:
+    """The update cannot slip in while the confirmation dialog or restart is pending."""
+    shell = (DESKTOP / "main.js").read_text(encoding="utf-8")
+    assert "enabled: !updating && !changingCliIsolation && sidecar !== null" in shell
+    assert "if (updating || changingCliIsolation || sidecar === null) return;" in shell
+
+    toggle = shell.split("async function toggleWindowsCliIsolation()", 1)[1].split(
+        "async function updatePpma()", 1
+    )[0]
+    # Reserve the lock *before* the asynchronous confirmation, not only after it.
+    assert toggle.index("changingCliIsolation = true;") < toggle.index(
+        "await dialog.showMessageBox(currentWindow, question)"
+    )
+    assert toggle.index("changingCliIsolation = true;") < toggle.index(
+        "await dialog.showMessageBox(question)"
+    )
+    assert "if (response !== 1) {" in toggle
+    assert toggle.count("changingCliIsolation = false;") >= 3
+    assert "finally {" in toggle
+
+
 def test_windows_sidecar_stops_only_its_child_tree() -> None:
     """Exercise Windows branch on any Node host without invoking real taskkill."""
     sidecar = json.dumps(str(DESKTOP / "sidecar.js"))
