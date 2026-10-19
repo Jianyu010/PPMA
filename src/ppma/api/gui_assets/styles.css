@@ -294,6 +294,40 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .knows-btn:hover { background: var(--surface-2); color: var(--ink); }
 .in-shell.os-darwin .knows-btn { left: 80px; }
+/* Four compact cards (#778): one preview line keeps a growing section from pushing the others away. */
+.knows-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-top: 4px; }
+.knows-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 92px;
+  padding: 14px 16px;
+  overflow: hidden;
+  text-align: left;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  cursor: pointer;
+}
+.knows-card:hover { background: var(--surface-2); }
+.knows-card:active { transform: translateY(1px); }
+.knows-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.knows-card-title { font-size: 14px; font-weight: 650; color: var(--ink); }
+.knows-card-count {
+  flex: 0 0 auto;
+  min-width: 22px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+  text-align: center;
+}
+.knows-card-preview { overflow: hidden; font-size: 13px; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.knows-back { margin-bottom: 8px; }
+.knows-open-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .knows-list { list-style: none; margin: 10px 0 0; padding: 0; }
 .knows-item { padding: 10px 0; border-top: 1px solid var(--line); }
 .knows-text { margin: 0; font-size: 14px; }
@@ -603,3 +637,24 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .choice-label { display: block; }
 .choice .hint { display: block; margin: 2px 0 0; }
 #zone-pin { margin: 4px 0 8px 26px; max-width: calc(100% - 26px); }
+
+/* Settings → Proactivity (#820): a five-stop dial and what PPMA did in the last week. */
+.dial { margin: 14px 0 6px; }
+.dial-range { --fill: 50%; width: 100%; height: 6px; margin: 8px 0 4px; appearance: none; -webkit-appearance: none; border-radius: 999px; background: linear-gradient(to right, var(--accent) var(--fill), var(--line) var(--fill)); cursor: pointer; }
+.dial-range:disabled { cursor: default; opacity: 0.6; }
+.dial-range::-webkit-slider-thumb { -webkit-appearance: none; width: 20px; height: 20px; border-radius: 50%; background: var(--accent); border: 3px solid var(--surface); box-shadow: 0 0 0 1px var(--accent), var(--shadow); }
+.dial-range::-moz-range-thumb { width: 16px; height: 16px; border-radius: 50%; background: var(--accent); border: 3px solid var(--surface); box-shadow: 0 0 0 1px var(--accent); }
+.dial-range:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--accent-soft); }
+.dial-stops { display: grid; grid-template-columns: repeat(5, 1fr); margin: 0 -6px; }
+.dial-stop { padding: 6px 2px; border: 0; background: none; font: inherit; font-size: 12px; color: var(--muted); cursor: pointer; text-align: center; }
+.dial-stop:first-child { text-align: left; padding-left: 6px; }
+.dial-stop:last-child { text-align: right; padding-right: 6px; }
+.dial-stop.is-current { color: var(--accent); font-weight: 650; }
+.dial-stop:disabled { cursor: default; }
+.dial-summary { margin: 6px 0 16px; font-size: 14px; }
+.dial-counts-title { margin: 0 0 8px; font-size: 12px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+.dial-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px; }
+.dial-count { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); }
+.dial-count.is-held { border-style: dashed; background: none; }
+.dial-count-value { display: block; font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.dial-count-label { display: block; font-size: 12px; color: var(--muted); }

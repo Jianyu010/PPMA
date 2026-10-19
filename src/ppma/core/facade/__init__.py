@@ -31,6 +31,7 @@ from ppma.core.facade.flow import Flows
 from ppma.core.facade.holding_policy import HoldingPolicies
 from ppma.core.facade.imports import IMPORT_IDLE, LATE_OPEN, Imports
 from ppma.core.facade.locks import UrgentFirstLock
+from ppma.core.facade.proactivity import Proactivity
 from ppma.core.facade.reads import INTAKE_RESUME, IntakeReads
 from ppma.core.facade.recovery import Recovery
 from ppma.core.facade.streams import MIGRATION as STREAMS_MIGRATION
@@ -160,6 +161,7 @@ class EpistemicCore:
         self._flows = Flows(commit, ids=ids)
         self._holding = HoldingPolicies(commit, ids=ids)
         self._zones = Zones(commit, ids=ids, default=default_zone)
+        self._proactivity = Proactivity(commit, ids=ids)
         self._timers = Timers(commit, ingestor, commander, self._wake, ids=ids, reads=reads)
         self._catch_up = CatchUp(commit, self._timers)
         self._imports = Imports(
@@ -327,6 +329,14 @@ class EpistemicCore:
     async def pin_timezone(self, space: str, name: str | None) -> UserZone:
         """Pin the user's zone in ``space`` (``None`` unpins; owner only)."""
         return await self._zones.pin(space, name)
+
+    async def proactivity(self, space: str) -> dict[str, Any]:
+        """How readily PPMA acts on its own in ``space``, and the last week's counts (#820)."""
+        return await self._proactivity.get(space)
+
+    async def set_proactivity(self, space: str, value: float) -> dict[str, Any]:
+        """Set the dial to the stop nearest ``value`` (``ValueError`` outside [0, 1]; owner)."""
+        return await self._proactivity.pin(space, value)
 
     async def label_import(
         self, space: str, messages: Sequence[Message], sensitivity: Sensitivity
