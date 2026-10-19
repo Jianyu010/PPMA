@@ -26,7 +26,8 @@ def test_connector_test_account_is_optional_and_legacy_config_remains_valid() ->
 
     ordinary = ConnectorSpec(account="code-local")
     assert ordinary.test_account is False
-    assert ConnectorSpec.model_validate({"account": "code-local", "test_account": False}) == ordinary
+    explicit = ConnectorSpec.model_validate({"account": "code-local", "test_account": False})
+    assert explicit == ordinary
     assert ConnectorSpec.model_validate({"account": "calendar", "test_account": True}).test_account
     with pytest.raises(ValidationError):
         ConnectorSpec(account="invalid", test_account="not-a-boolean")
