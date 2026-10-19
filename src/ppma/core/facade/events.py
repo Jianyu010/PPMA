@@ -776,19 +776,17 @@ class Events:
         original_failure = (
             str(refused.value.get("original_failure_id")) if refused is not None else None
         )
+        reread_basis: tuple[BasisRef, ...] = ()
         if refused is not None and refused.value.get("status") == "queued":
             # The reread attempt is a separate decision, linked to the original refusal.
-            proposal = replace(
-                proposal,
-                basis=(
-                    *proposal.basis,
-                    BasisRef("reread", original_failure or message.id),
-                    BasisRef(
-                        "reread_request",
-                        str(refused.value.get("request_decision_id") or "unknown"),
-                    ),
+            reread_basis = (
+                BasisRef("reread", original_failure or message.id),
+                BasisRef(
+                    "reread_request",
+                    str(refused.value.get("request_decision_id") or "unknown"),
                 ),
             )
+            proposal = replace(proposal, basis=(*proposal.basis, *reread_basis))
         # #405: a run that stopped at the gate owes the rest of its ingestion. The Runtime queues
         # the continuation after the early wake this same commit left due, never before it.
         owed = (ContinuationTrigger(space=space, event_id=message.id),) if proposal.fast else ()
@@ -858,7 +856,14 @@ class Events:
         def prepared(proposal: SurfaceProposal) -> SurfaceProposal:
             proposal = with_requesting_app(proposal, message)
             proposal = answering.finish(proposal) if answering is not None else proposal
-            return replace(proposal, deltas=(*proposal.deltas, progress, *settled, *extra))
+            # A stale-version reapply builds from replay.basis and may drop late
+            # provenance refs. Restore them for every rebuilt commit candidate.
+            add_basis = tuple(item for item in reread_basis if item not in proposal.basis)
+            return replace(
+                proposal,
+                basis=(*proposal.basis, *add_basis),
+                deltas=(*proposal.deltas, progress, *settled, *extra),
+            )
 
         current = prepared(proposal)
 
