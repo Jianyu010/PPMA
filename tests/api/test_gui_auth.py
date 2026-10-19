@@ -142,7 +142,7 @@ def test_windows_cli_requires_session_warning_and_scoped_sidecar_restart() -> No
     shell = (DESKTOP / "main.js").read_text(encoding="utf-8")
     assert 'process.platform === "win32"' in shell
     assert "Allow unisolated CLI for this session" in shell
-    assert 'defaultId: 0' in shell
+    assert "defaultId: 0" in shell
     assert "sidecar === launched" in shell
     assert "await stopSidecar(old)" in shell
     assert "if (await portAnswers())" in shell
