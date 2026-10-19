@@ -173,6 +173,56 @@ def test_held_work_changes_only_by_its_own_app() -> None:
     assert not retire(entries, code, "c1", "closed").active
 
 
+def test_held_work_with_no_app_is_not_changed_by_an_actor_with_no_app() -> None:
+    """F4: rule 9 needs a named app; a PPMA actor (no app) does not match an entry with none."""
+    from ppma.core.surface.primitives import retire
+
+    entries: Entries = {}
+    core = Actor(event_id="t", at=T0, source_app=None, user=False, core=True)
+    create_entry(
+        entries,
+        core,
+        entry_id="c1",
+        category="commitment",
+        claim=Claim(text="Crash", data={"work": WORK}),
+        confidence=0.8,
+        tier=Tier.SITUATION,
+        until=None,
+        origin=Origin.INFERRED,
+        source_app=None,
+    )
+    set_holder(entries, core, "c1", report(None))
+    with pytest.raises(NotAuthorized):
+        retire(entries, Actor(event_id="e1", at=T0, source_app=None, user=False), "c1", "gone")
+
+
+def test_no_new_entry_names_held_work() -> None:
+    """F5: a contradict, or a supersede aimed elsewhere, cannot duplicate held work."""
+    entries: Entries = {}
+    code = Actor(event_id="e1", at=T0, source_app="code", user=False)
+    common: dict[str, Any] = {
+        "category": "commitment",
+        "confidence": 1.0,
+        "tier": Tier.SITUATION,
+        "until": None,
+    }
+    claim = Claim(text="Crash", data={"work": WORK})
+    create_entry(
+        entries, code, entry_id="c1", claim=claim, origin=Origin.APP, source_app="code", **common
+    )
+    set_holder(entries, code, "c1", report(None))
+    user = Actor(event_id="e2", at=T0, source_app=None, user=True)
+    copy = Claim(text="Crash, mine", data={"work": f" {WORK.upper()} "})
+    with pytest.raises(NotAuthorized):
+        create_entry(
+            entries, user, entry_id="c2", claim=copy, origin=Origin.USER, source_app=None, **common
+        )
+    other = Claim(text="Other", data={"work": f"{WORK}0"})
+    create_entry(
+        entries, user, entry_id="c3", claim=other, origin=Origin.USER, source_app=None, **common
+    )
+
+
 def test_the_note_tells_the_model_it_may_take_work_handed_over_to_it() -> None:
     from ppma.core.surface.render import hold_note
 

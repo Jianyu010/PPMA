@@ -604,7 +604,8 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     (`set_holder`, no verb names it), so no model answer can. A held commitment changes only by
     its own app (primitives rule 9, #792): the user's words, another app and the Core actor may
     add evidence and links, never supersede, replace, retire it or move its tier or `until`,
-    and an `observe` naming its `work` reinforces it, so the work keeps one entry and its
+    no new entry may name its `work` (a `contradict` is dropped), and an `observe` naming
+    it reinforces it, so the work keeps one entry and its
     holder. Words that hand work back reach the Commander, which releases. A report whose `causation_id`
     names PPMA's claim in force reads as `ppma`; a released claim's does not. In the Commander
     (`commander/holding.py`), a command, dispatch or plan effect step bound to a held commitment

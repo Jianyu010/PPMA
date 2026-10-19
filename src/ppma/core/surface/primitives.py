@@ -19,9 +19,9 @@ from the event, never from a model's arguments (spec §14 rules 4-6; plan §4.2 
    entry is, never through a verb (``set_holder`` is not a verb primitive);
 9. an entry that carries a holder record keeps its claim, tier and ``until`` and stays active
    until its own app changes them (a ``closed`` report retires it): the user, another app and
-   the Core actor (a let-go, a trim) may only add evidence and links (#792). So the model's
-   verbs reinforce held work but never supersede, replace or retire it, and the hold never
-   strays from the work it names.
+   the Core actor (a let-go, a trim) may only add evidence and links (#792), and no new entry
+   may name the same ``work``. So the model's verbs reinforce held work but never supersede,
+   replace, retire or duplicate it, and the hold never strays from the work it names.
 """
 
 import math
@@ -151,6 +151,25 @@ def _not_held(entry: Entry, actor: Actor) -> None:
     )
 
 
+def _fold(value: object) -> str | None:
+    """A work URI as identity compares it (``identity._normalise``), or None."""
+    if not isinstance(value, str):
+        return None
+    return " ".join(value.split()).casefold() or None
+
+
+def _not_held_work(entries: Entries, claim: Claim) -> None:
+    """Rule 9: a new entry never names work an entry already holds (one entry per held work)."""
+    work = _fold(claim.data.get("work"))
+    if work is None:
+        return
+    for entry in entries.values():
+        if entry.active and entry.hold is not None and _fold(entry.hold.work) == work:
+            raise NotAuthorized(
+                f"{entry.hold.work} is held on entry {entry.entry_id!r}: reinforce it instead"
+            )
+
+
 def _check_origin(actor: Actor, origin: Origin, source_app: str | None) -> None:
     """Rule 2: an origin is only what the actor can vouch for."""
     if origin is Origin.USER and not actor.user:
@@ -216,6 +235,7 @@ def create_entry(
     if not category:
         raise InvalidValue("category is required")
     _check_origin(actor, origin, source_app)
+    _not_held_work(entries, claim)
     value = _check_confidence(confidence)
     _check_until(tier, until)
     kept: list[Link] = []
