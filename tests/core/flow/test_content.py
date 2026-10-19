@@ -15,7 +15,7 @@ from ppma.core.flow.check import holds
 from ppma.core.flow.content import ContentIndex
 from ppma.core.flow.labels import Labeller
 from ppma.core.flow.state import FlowState
-from ppma.core.surface.entry import Claim, EventSource
+from ppma.core.surface.entry import Claim, EventSource, Unplaced
 from ppma_contracts.manifest import AppManifest, ToolDecl
 from tests.core.commander.helpers import NOW, entry, ids
 
@@ -219,6 +219,28 @@ def test_retired_entries_and_common_data_keys_are_not_fingerprints() -> None:
     )
     index = ContentIndex.build((private, entry("old", "150 bpm", retired=True)))
     assert not index.copied_from({"body": "name patient 150 bpm"})
+
+
+def test_dispatch_records_copied_entries_even_when_the_dispatch_is_held() -> None:
+    """A withheld dispatch names the entries its goal copied, as a withheld command and plan do:
+    the checks that hold it come after the dependency is recorded (review F9)."""
+    space = view()
+    space.entries["private"] = space.entries["private"].model_copy(
+        update={"unplaced": Unplaced(presupposes="a booking PPMA has no record of", app="health")}
+    )
+    result = assemble(
+        space,
+        WokeBy(kinds=("surface",), refs=("public",)),
+        CommanderAnswer(
+            dispatch=DispatchAnswer(goal="Follow up on 120/80 mmHg", about=["private"])
+        ),
+        cost=Cost(),
+        settings=Settings(
+            now=NOW, ids=ids(), default_deadline=timedelta(hours=1), mission_seconds=60
+        ),
+    )
+    assert result.dispatch is None
+    assert "surface/entries/private" in result.relied_on
 
 
 @pytest.mark.parametrize("field", ["goal", "context"])

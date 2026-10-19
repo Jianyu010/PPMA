@@ -436,6 +436,11 @@ class _Assembly:
     def dispatch(self, answered: DispatchAnswer | None) -> DispatchRequest | None:
         if answered is None:
             return None
+        # Copied content is a dependency of the decision whether or not the dispatch is held:
+        # the entries still shaped it, and later revocation reads its relied_on. Missions carry
+        # copied content under its true flow; HyperAgent checks the engine.
+        copied = self.content.copied_from({"goal": answered.goal, "context": answered.context})
+        self.content_dependencies.update(copied)
         now = self._settings.now
         deadline = answered.deadline or now + self._settings.default_deadline
         seconds = int((deadline - now).total_seconds())
@@ -465,8 +470,6 @@ class _Assembly:
             self.miss("dispatch", held)
             return None
         # Missions carry copied content under its true flow; HyperAgent checks the engine.
-        copied = self.content.copied_from({"goal": answered.goal, "context": answered.context})
-        self.content_dependencies.update(copied)
         bound = self._entry_ids((*answered.about, *holds)) or self.external_ids
         about = self.bind((*answered.about, *holds, *copied))
         sources = {
