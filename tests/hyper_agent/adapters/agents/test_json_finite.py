@@ -23,7 +23,6 @@ from ppma.hyper_agent.ports import (
     Usage,
 )
 
-
 SCHEMA = {
     "type": "object",
     "required": ["score"],
@@ -58,7 +57,7 @@ def _raw(text: str, *, structured: Any | None = None) -> RawAnswer:
     ],
 )
 def test_extract_json_rejects_non_finite_even_when_fenced_or_nested(raw: str) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="non-finite"):
         extract_json(raw)
 
 
