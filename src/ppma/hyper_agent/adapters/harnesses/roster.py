@@ -210,34 +210,61 @@ class RosterHarness:
         return "roster"
 
     async def capabilities(self, sensitivity: frozenset[str]) -> str:
-        """Vendor-free capability hints for the engine *actually picked* at each difficulty.
+        """Describe possible tools without assuming the decide and dispatch labels agree.
 
-        A dispatch can use sources not present in the decide prompt (#861). Advertise
-        workspace tools only when the candidate is cleared for all sensitive labels, as
-        well as the known decide labels; the eventual dispatch still checks its exact
-        envelope sensitivity. These hints never grant tool access.
+        A later dispatch can include additional sensitive sources (#861). Enumerate
+        their possible labels and use the same chooser as run(). A capability is
+        unconditional only if every resulting engine has that ability. The fallback
+        harness has its own tools and clearance; it is not necessarily text-only.
         """
         candidates = await self._source.dispatch_candidates()
-        conservative = frozenset(sensitivity) | SENSITIVE
+        labels_by_mission = [frozenset(sensitivity)]
+        for extra in sorted(SENSITIVE - sensitivity):
+            labels_by_mission += [labels | {extra} for labels in labels_by_mission]
+
         levels: list[str] = []
         for difficulty in ("easy", "medium", "hard"):
-            choice = choose(candidates, difficulty, conservative)
-            picked = next(
-                (item for item in candidates if choice is not None and item.id == choice.id),
-                None,
-            )
-            if picked is None:
-                ability = "no eligible checked-in engine; text-only fallback"
-            elif not picked.workspace or picked.kind == "openai":
-                ability = "can research and draft only; no file editing or commands"
-            elif picked.kind == "claude-code":
-                ability = "can read and edit files; no command execution"
+            outcomes: set[str] = set()
+            for labels in labels_by_mission:
+                choice = choose(candidates, difficulty, labels)
+                picked = next(
+                    (item for item in candidates if choice is not None and item.id == choice.id),
+                    None,
+                )
+                if picked is None:
+                    if isinstance(self._fallback, WorkspaceHarness):
+                        ability = (
+                            "no checked-in engine qualifies; the fallback can read and edit "
+                            "workspace files (subject to its own clearance), but not run commands"
+                        )
+                    elif isinstance(self._fallback, AskHarness):
+                        ability = (
+                            "no checked-in engine qualifies; text-only fallback can research "
+                            "and draft, but not edit files or run commands"
+                        )
+                    else:
+                        ability = (
+                            "no checked-in engine qualifies; fallback tools are unspecified"
+                        )
+                elif not picked.workspace or picked.kind == "openai":
+                    ability = "can research and draft only; no file editing or commands"
+                elif picked.kind == "claude-code":
+                    ability = "can read and edit files; no command execution"
+                else:
+                    ability = "can read and edit files and run commands"
+                outcomes.add(ability)
+            if len(outcomes) == 1:
+                description = next(iter(outcomes))
             else:
-                ability = "can read and edit files and run commands"
-            levels.append(f"{difficulty}: {ability}")
+                description = (
+                    "depends on mission sensitivity ("
+                    + "; ".join(sorted(outcomes))
+                    + "); the selected tool capability is not guaranteed until dispatch"
+                )
+            levels.append(f"{difficulty}: {description}")
         return (
-            f"Expected mission capabilities by difficulty: {'; '.join(levels)}. "
-            "The chosen engine depends on difficulty, and availability may change. "
+            f"Mission capabilities by difficulty: {'; '.join(levels)}. "
+            "Mission selection rechecks sensitivity and availability at dispatch. "
             "Mission workspaces start empty: no repository checkout, GitHub credentials "
             "or access to the owner's files is implied. "
             "A mission's result is a proposal for Core review."
