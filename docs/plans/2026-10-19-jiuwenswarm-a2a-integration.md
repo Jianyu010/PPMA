@@ -91,7 +91,8 @@ write storage, or impersonate PPMA-owned apps.
   for remote traffic, with any insecure remote HTTP opt-in subject to the existing URL policy.
   Reject URL-embedded credentials, fragments, redirect chains and non-HTTP(S) schemes.
   Validate the actual resolved/connected address against the configured destination to guard
-  against DNS rebinding, private-network/metadata access and hostname aliases; re-check after
+  against DNS rebinding and *unapproved* private-network/metadata access (a pinned
+  loopback endpoint is allowed); re-check after
   endpoint changes. Do not follow Agent Card-supplied URLs without explicit same-origin and
   endpoint-policy validation. No automatic fallback to an untrusted A2A server.
 - **Credentials:** Store bearer tokens only in the existing native OS keychain, never in
