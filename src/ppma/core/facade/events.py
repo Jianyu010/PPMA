@@ -40,7 +40,7 @@ from ppma.core.records import (
     COULD_NOT_ANSWER,
     INBOX_APP,
     NOTHING_TO_ADD,
-    decision_key,
+    decision_delta,
     flow_sources,
 )
 from ppma.core.surface.entry import UNKNOWN_SOURCE, JsonValue
@@ -518,14 +518,12 @@ class Events:
         for member in members[1:]:
             message = _prepared_of(member).message
             deltas.append(
-                Delta(
-                    key=decision_key(self._ids()),
-                    value={
-                        "kind": kind.value,
-                        "rationale": f"taken in with burst {decision_id}",
-                        "basis": [{"kind": "burst", "ref": decision_id, "note": None}],
-                        "trigger": message.id,
-                    },
+                decision_delta(
+                    self._ids(),
+                    kind=kind,
+                    rationale=f"taken in with burst {decision_id}",
+                    basis=(BasisRef("burst", decision_id),),
+                    trigger=message.id,
                 )
             )
             deltas.append(
