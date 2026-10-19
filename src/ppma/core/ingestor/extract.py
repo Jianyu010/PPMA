@@ -73,6 +73,7 @@ async def run_extract(
             prompts.categories_block(offered, full=True),
         ],
         attachments=attachments,
+        budget=prompts.EXTRACT_BUDGET,
     )
     cost = cost.plus(raw)
     records, notes = _keep_known(answer.records, categories)
@@ -95,6 +96,7 @@ async def run_extract(
                 prompts.categories_block(others, full=True),
             ],
             attachments=attachments,
+            budget=prompts.EXTRACT_BUDGET,
         )
         cost = cost.plus(raw)
         more, more_notes = _keep_known(second.records, categories)

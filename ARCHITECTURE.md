@@ -546,9 +546,10 @@ space. PPMA imposes no rate limits on engine calls (ADR-0028 Amendment 1).
 **Output budgets** (#688). A model call's time follows its output length, and a reasoning model's
 hidden reasoning is most of that output (DeepSeek-V4.1-Flash on #688: two thirds or more, and a
 70 s tail spent weighing verbs and working out the weekday). Two things shorten it: `NOW` names the
-weekday in the user's zone, and the jurisdiction and decide framings say "decide without
-deliberating". `AskBudget` carries `max_tokens` and `effort`; `ingest.jurisdiction` and
-`command.decide` set both (`JURISDICTION_BUDGET`, `DECIDE_BUDGET`). The cap bounds a runaway,
+weekday in the user's zone, and the extract, jurisdiction and decide framings say "without
+deliberating". `AskBudget` carries `max_tokens` and `effort`; `ingest.extract`,
+`ingest.jurisdiction` and `command.decide` set both (`EXTRACT_BUDGET`, `JURISDICTION_BUDGET`,
+`DECIDE_BUDGET`). The cap bounds a runaway,
 not a normal answer. The OpenAI-compatible client sends them as `max_tokens` and
 `reasoning_effort` (and stops sending them after an endpoint rejects them with HTTP 400). Codex
 gets `-c model_reasoning_effort=…` over the user's own `config.toml`, Claude Code `--effort`;
