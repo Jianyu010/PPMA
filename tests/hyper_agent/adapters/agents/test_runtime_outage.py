@@ -11,6 +11,7 @@ from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent
 from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest
 from ppma.hyper_agent.ports.errors import (
     AnswerShapeError,
+    AttachmentError,
     BudgetExhaustedError,
     EngineUnavailableError,
     NotClearedError,
@@ -72,13 +73,12 @@ async def test_optional_system1_outage_falls_back_to_main() -> None:
 
 @pytest.mark.anyio
 async def test_missing_attachment_is_not_an_engine_outage() -> None:
-    failure = PermanentInferenceError("attachment missing")
-    failure.__cause__ = FileNotFoundError("attachment")
+    failure = AttachmentError("attachment 'a.png': the stored file is not available")
     agent = RuntimeAgent()
     agent.replace("main", StubAgent("main", failure))
     seen: list[tuple[str, bool]] = []
     agent.bind_status(lambda slot, ok: seen.append((slot, ok)))
-    with pytest.raises(PermanentInferenceError) as caught:
+    with pytest.raises(AttachmentError) as caught:
         await agent.ask(_request())
     assert caught.value is failure
     assert seen == [], "#852: a missing attachment leaves the engine's health alone"
@@ -191,4 +191,18 @@ async def test_a_rejected_model_still_marks_the_slot_failing() -> None:
     with pytest.raises(PermanentInferenceError) as caught:
         await runtime.ask(_request())
     assert caught.value is failure
+    assert seen == [("main", False)]
+
+
+@pytest.mark.anyio
+async def test_a_missing_cli_executable_marks_the_slot_failing() -> None:
+    """#852 F7: a FileNotFoundError from the engine itself is not a request fault."""
+    failure = PermanentInferenceError("claude: executable not found")
+    failure.__cause__ = FileNotFoundError("claude")
+    runtime = RuntimeAgent()
+    runtime.replace("main", StubAgent("main", failure))
+    seen: list[tuple[str, bool]] = []
+    runtime.bind_status(lambda slot, ok: seen.append((slot, ok)))
+    with pytest.raises(PermanentInferenceError):
+        await runtime.ask(_request())
     assert seen == [("main", False)]

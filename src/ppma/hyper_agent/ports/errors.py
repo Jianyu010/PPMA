@@ -49,6 +49,11 @@ class AnswerShapeError(PermanentInferenceError):
     """An ``ask`` answer still broke its shape after the one re-ask (spec §15); permanent."""
 
 
+class AttachmentError(PermanentInferenceError):
+    """A request's attachment could not be used (gone, malformed or too big); the request's fault,
+    not the engine's, so it never marks an engine failing (#852)."""
+
+
 class BudgetExhaustedError(PermanentInferenceError):
     """The ask ran out of its money or token budget (ADR-0028 §5); permanent, never retried.
 

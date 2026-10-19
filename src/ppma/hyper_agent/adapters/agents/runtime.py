@@ -20,6 +20,7 @@ from dataclasses import replace
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, OptionsShape
 from ppma.hyper_agent.ports.errors import (
     AnswerShapeError,
+    AttachmentError,
     BudgetExhaustedError,
     EngineUnavailableError,
     InferenceError,
@@ -138,19 +139,12 @@ class RuntimeAgent:
 def _request_fault(exc: Exception) -> bool:
     """A failure of the request, not the engine: it leaves the slot's health alone (#852).
 
-    A privacy refusal, a reached call cap, a malformed answer or a missing attachment. Any other
+    A privacy refusal, a reached call cap, a malformed answer or an unusable attachment. Any other
     failure (a rejected model, a CLI that exits non-zero, an untyped crash) marks the slot failing.
     """
-    if isinstance(exc, (NotClearedError, BudgetExhaustedError, AnswerShapeError)):
-        return True
-    cause: BaseException | None = exc
-    seen: set[int] = set()
-    while cause is not None and id(cause) not in seen:
-        seen.add(id(cause))
-        if isinstance(cause, FileNotFoundError):
-            return True
-        cause = cause.__cause__
-    return False
+    return isinstance(
+        exc, (NotClearedError, BudgetExhaustedError, AnswerShapeError, AttachmentError)
+    )
 
 
 def _unavailable(exc: Exception) -> None:
