@@ -71,7 +71,7 @@ def differs(
 def find_held(
     entries: Iterable[Entry], category: Category, data: Mapping[str, JsonValue]
 ) -> Entry | None:
-    """The active entry carrying a holder record for the work ``data`` names, if any.
+    """The active entry of ``category`` carrying a holder record for the work ``data`` names.
 
     Only under a category whose hint names ``work`` (ADR-0039): held work is one entry, and
     whatever else a record says about it is evidence for that entry (#792).
@@ -85,7 +85,10 @@ def find_held(
         (
             entry
             for entry in entries
-            if entry.active and entry.hold is not None and _normalise(entry.hold.work) == work
+            if entry.active
+            and entry.category == category.name
+            and entry.hold is not None
+            and _normalise(entry.hold.work) == work
         ),
         None,
     )
