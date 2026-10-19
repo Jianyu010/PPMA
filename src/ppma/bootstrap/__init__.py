@@ -296,6 +296,9 @@ def _wire(
         ids=new_ulid,
         plugins=plugins,
         harness=harness,
+        dispatch_capabilities=(
+            harness.capabilities if isinstance(harness, RosterHarness) else None
+        ),
         # #405: off unless the owner opted in; the durable progress and continuation below are
         # written either way, so turning it on changes no stored shape.
         fast_events=fast_events_enabled(os.environ),
