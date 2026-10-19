@@ -64,8 +64,15 @@ async def test_cache_order_keeps_each_block_and_privacy_label_with_now_last() ->
     )
     context = agent.requests[-1].context
     assert [block.label for block in context] == [
-        "CATEGORIES", "VERBS", "TOOLS", "GUIDE", "SURFACE_EXTERNAL",
-        "SURFACE_INTERNAL", "EVENT", "RECORDS", "NOW",
+        "CATEGORIES",
+        "VERBS",
+        "TOOLS",
+        "GUIDE",
+        "SURFACE_EXTERNAL",
+        "SURFACE_INTERNAL",
+        "EVENT",
+        "RECORDS",
+        "NOW",
     ]
     assert {block.label: block.content for block in context} == {
         block.label: block.content for block in blocks
@@ -73,21 +80,19 @@ async def test_cache_order_keeps_each_block_and_privacy_label_with_now_last() ->
     assert next(block for block in context if block.label == "SURFACE_INTERNAL").sensitivity == (
         frozenset({"health"})
     )
-    assert all(block.label != "SURFACE_EXTERNAL" for block in
-               (json_block("CATEGORIES", {}), json_block("EVENT", {})))
 
 
 @pytest.mark.anyio
 async def test_text_ask_uses_stable_prefix_and_keeps_question_unchanged() -> None:
     agent = FakeAgent({"converse.reply": "hello"}, clock=_clock)
     await Asks(agent, clock=_clock).text(
-        "converse.reply", "Reply.", "answer me",
+        "converse.reply",
+        "Reply.",
+        "answer me",
         context=[now_block(NOW), text_block("TURN", "hello"), text_block("SURFACE_EXTERNAL", "x")],
     )
     request = agent.requests[-1]
-    assert [block.label for block in request.context] == [
-        "SURFACE_EXTERNAL", "TURN", "NOW"
-    ]
+    assert [block.label for block in request.context] == ["SURFACE_EXTERNAL", "TURN", "NOW"]
     assert request.question == "answer me"
 
 
