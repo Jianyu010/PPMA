@@ -97,7 +97,15 @@ async def test_two_days_become_two_chunks_through_the_batch_prompts() -> None:
     assert "These are past events" in agent.requests[0].instructions
     assert "history being imported" in agent.requests[1].instructions
     labels = [block.label for block in agent.requests[1].context]
-    assert labels == ["CATEGORIES", "VERBS", "SURFACE_EXTERNAL", "SURFACE_INTERNAL", "CHUNK", "RECORDS", "NOW"]
+    assert labels == [
+        "CATEGORIES",
+        "VERBS",
+        "SURFACE_EXTERNAL",
+        "SURFACE_INTERNAL",
+        "CHUNK",
+        "RECORDS",
+        "NOW",
+    ]
     assert '"kcal"' not in agent.requests[1].context[4].content  # summary only
 
     created = entries_of(proposal)
