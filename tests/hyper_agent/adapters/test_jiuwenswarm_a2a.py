@@ -324,7 +324,6 @@ def test_oversized_nonfinal_artifact_is_rejected_before_output(tmp_path: Path) -
     assert len(fake.calls) == 1
 
 
-
 def test_unknown_sensitivity_label_is_not_echoed_in_a2a_refusal(tmp_path: Path) -> None:
     secret_label = "PRIVATE_UNKNOWN_LABEL"
     fake = FakeTransport()

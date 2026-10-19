@@ -152,7 +152,6 @@ def test_worker_stages_a_trust_refusal_as_failed_without_disclosure(tmp_path: Pa
     assert "SENSITIVE_GOAL_MUST_NEVER_LEAK" not in result.log
 
 
-
 def test_refusal_logs_neither_dispatch_identity_nor_unknown_label(tmp_path: Path) -> None:
     probe = CountingHarness()
     guarded = ClearedHarness(probe, EngineTrust.of(TrustLevel.CLOUD))
