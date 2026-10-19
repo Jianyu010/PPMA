@@ -210,39 +210,36 @@ class RosterHarness:
         return "roster"
 
     async def capabilities(self, sensitivity: frozenset[str]) -> str:
-        """Describe *usable* dispatch capabilities to the Commander, without engine names.
+        """Vendor-free capability hints for the engine *actually picked* at each difficulty.
 
-        Check-in and trust are read afresh for every decide ask (#861), just as the roster
-        does for each dispatch. This is guidance, not permission: the run still applies
-        ``choose`` and the engine's own clearance check.
+        A dispatch can use sources not present in the decide prompt (#861). Advertise
+        workspace tools only when the candidate is cleared for all sensitive labels, as
+        well as the known decide labels; the eventual dispatch still checks its exact
+        envelope sensitivity. These hints never grant tool access.
         """
         candidates = await self._source.dispatch_candidates()
-        usable = [
-            item
-            for item in candidates
-            if item.checked_in
-            and item.available
-            and item.kind in (*CLI_KINDS, "openai")
-            and not item.trust.missing(sensitivity)
-        ]
-        workspaces = [item for item in usable if item.workspace and item.kind in CLI_KINDS]
-        can_run_commands = any(item.kind in ("codex", "opencode") for item in workspaces)
-        if can_run_commands:
-            ability = "A checked-in mission agent can read and edit files and run commands"
-        elif workspaces:
-            ability = "A checked-in mission agent can read and edit files, but not run commands"
-        elif usable:
-            ability = (
-                "Checked-in mission agents can research and draft, "
-                "but not edit files or run commands"
+        conservative = frozenset(sensitivity) | SENSITIVE
+        levels: list[str] = []
+        for difficulty in ("easy", "medium", "hard"):
+            choice = choose(candidates, difficulty, conservative)
+            picked = next(
+                (item for item in candidates if choice is not None and item.id == choice.id),
+                None,
             )
-        else:
-            ability = (
-                "No checked-in mission agent is available with file editing or command execution"
-            )
+            if picked is None:
+                ability = "no eligible checked-in engine; text-only fallback"
+            elif not picked.workspace or picked.kind == "openai":
+                ability = "can research and draft only; no file editing or commands"
+            elif picked.kind == "claude-code":
+                ability = "can read and edit files; no command execution"
+            else:
+                ability = "can read and edit files and run commands"
+            levels.append(f"{difficulty}: {ability}")
         return (
-            f"{ability}. Mission workspaces start empty: no repository checkout, "
-            "GitHub credentials or access to the owner's files is implied. "
+            f"Expected mission capabilities by difficulty: {'; '.join(levels)}. "
+            "The chosen engine depends on difficulty, and availability may change. "
+            "Mission workspaces start empty: no repository checkout, GitHub credentials "
+            "or access to the owner's files is implied. "
             "A mission's result is a proposal for Core review."
         )
 
