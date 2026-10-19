@@ -16,9 +16,17 @@ def _work(type_: str = "ui.notify", **update: object) -> WorkRecord:
     return record.model_copy(update=update)
 
 
-def _answered(status: str, type_: str = "ui.notify") -> WorkRecord:
+def _answered(
+    status: str, type_: str = "ui.notify", *, result: object = None, shown: bool | None = None
+) -> WorkRecord:
+    """As ``events.outcome`` answers it: ``shown`` only for a plain executed notice."""
+    plain = status == "executed" and result is None and type_.startswith("ui.")
     return _work(
-        type_, status="answered", answer={"status": status, "result": None}, answered_at=LATER
+        type_,
+        status="answered",
+        answer={"status": status, "result": result},
+        answered_at=LATER,
+        shown=plain if shown is None else shown,
     )
 
 
@@ -35,6 +43,11 @@ def test_a_notice_the_commander_already_read_as_shown_still_holds() -> None:
 @pytest.mark.parametrize("status", ["failed", "expired"])
 def test_a_notice_that_failed_meanwhile_does_not_hold(status: str) -> None:
     assert not still_holds(_work(), _answered(status))
+
+
+def test_a_notice_answered_with_a_result_meanwhile_does_not_hold() -> None:
+    """Review F2: a result (or detail) can change beliefs, so it is not "only shown"."""
+    assert not still_holds(_work(), _answered("executed", result={"user_reply": "No thanks"}))
 
 
 def test_another_command_answered_meanwhile_does_not_hold() -> None:

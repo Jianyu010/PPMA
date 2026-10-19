@@ -143,6 +143,20 @@ SHOWN_TYPES = (UI_NOTIFY, UI_DELIVER_BRIEF)
 """Commands whose plain automatic ``executed`` outcome means only "shown to the user" (#688)."""
 
 
+def shown_only(payload: CommandOutcomePayload, work: WorkRecord | None) -> bool:
+    """Whether ``payload`` says only that a notice or brief was shown: ``executed`` by the app
+    on its own (``auto``) with no result or detail (#688)."""
+    return (
+        work is not None
+        and work.kind == "command"
+        and work.type in SHOWN_TYPES
+        and payload.status is OutcomeStatus.EXECUTED
+        and payload.path is OutcomePath.AUTO
+        and payload.result is None
+        and payload.detail is None
+    )
+
+
 def stays_on_work(
     payload: CommandOutcomePayload,
     work: WorkRecord | None,
@@ -162,13 +176,7 @@ def stays_on_work(
         return f"outcome {payload.status.value}: kept on its work record"
     if work is None or work.kind != "command" or work.target is None or work.type is None:
         return None
-    if (
-        work.type in SHOWN_TYPES
-        and payload.status is OutcomeStatus.EXECUTED
-        and payload.path is OutcomePath.AUTO
-        and payload.result is None
-        and payload.detail is None
-    ):
+    if shown_only(payload, work):
         return f"{work.type} shown: kept on its work record"
     if holding_tool(work.target, work.type, manifests) is not None:
         # ADR-0039: a claim's or release's outcome says who holds the work (the holder step).
@@ -488,6 +496,7 @@ class Events:
                     "status": "answered",
                     "answer": {"status": payload.status.value, "result": payload.result},
                     "answered_at": self._commit.clock(),
+                    "shown": shown_only(payload, work),
                 }
             )
             extra.append(self._commit.work_delta(answered))

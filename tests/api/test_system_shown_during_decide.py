@@ -2,7 +2,7 @@
 
 The Commander relies on every open work record it saw. A notice or brief an app reports
 ``executed`` says only that it was shown, which the decision already assumed, so it does not make
-the Commander ask again; a ``failed`` notice still does.
+the Commander ask again; a ``failed`` notice, or one with a result, still does.
 """
 
 import asyncio
@@ -60,14 +60,16 @@ class GatedAgent(FakeAgent):
         return await super().ask(request)
 
 
-async def _outcome_during_second_decide(app: Any, agent: GatedAgent, status: str) -> None:
+async def _outcome_during_second_decide(
+    app: Any, agent: GatedAgent, status: str, result: dict[str, Any] | None = None
+) -> None:
     await v0.register(app, v0.manifest("notes"))
     await v0.post(app, v0.event("notes.page_saved", payload={"title": "Plan"}))
     notice: Message = (await v0.stream_until(app, lambda m: m.type == "ui.notify"))[-1]
 
     await v0.post(app, v0.event("notes.page_saved", payload={"title": "Week"}))
     await asyncio.wait_for(agent.started.wait(), 10)
-    await v0.post(app, v0.outcome(notice, status=status))
+    await v0.post(app, v0.outcome(notice, status=status, result=result))
 
     async def labelled() -> bool:
         labels = await v0.records(app, "calibration/labels/")
@@ -93,10 +95,15 @@ async def test_a_shown_notice_does_not_make_the_commander_ask_again(tmp_path: Pa
 
 
 @pytest.mark.anyio
-async def test_a_failed_notice_still_makes_the_commander_ask_again(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("status", "result"), [("failed", None), ("executed", {"user_reply": "Not now"})]
+)
+async def test_a_notice_that_says_more_than_shown_still_makes_the_commander_ask_again(
+    tmp_path: Path, status: str, result: dict[str, Any] | None
+) -> None:
     agent = GatedAgent()
     async with v0.v0_backend(tmp_path, agent) as app:
-        await _outcome_during_second_decide(app, agent, "failed")
+        await _outcome_during_second_decide(app, agent, status, result)
 
         # The second decide's answer is dropped; the rerun (the third decide) is silent.
         await v0.wait_for(lambda: agent.decides >= 3)
