@@ -64,10 +64,13 @@ def report(log: str, *, status: dict[str, Any] | None = None) -> dict[str, Any]:
     input_total = sum(row["input_tokens"] for row in rows.values())
     result: dict[str, dict[str, int | float | None]] = {}
     for task, row in sorted(rows.items()):
-        read_known = row["cache_read_unknown_asks"] == 0
         reads = row["cache_read_tokens_reported"]
+        read_known = (
+            row["cache_read_unknown_asks"] == 0 and reads <= row["input_tokens"]
+        )
         result[task] = {
             **row,
+            "cache_miss_tokens": row["input_tokens"] - reads if read_known else None,
             "cache_hit_ratio": _ratio(reads, row["input_tokens"]) if read_known else None,
             "input_token_share": _ratio(row["input_tokens"], input_total),
         }
