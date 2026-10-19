@@ -53,7 +53,7 @@ async function boot() {
   const feedRoot = h("main", { class: "feed", id: "feed" });
   const orbitRoot = h("aside", { class: "orbit-side" });
   const blocksRoot = h("div", { class: "blocks", role: "status" });
-  const home = h("div", { class: "home" }, orbitRoot, feedRoot);
+  const home = h("div", { class: "home" }, feedRoot, orbitRoot);
   const usageRoot = h("div", { class: "usage-alert-host" });
   const status = h("div", { class: "conn", role: "status" });
   const menu = h("div", { class: "menu", role: "menu", hidden: true });
@@ -181,7 +181,7 @@ async function boot() {
 
   renderUsageWarning(usageRoot, () => openSheet("model"));
 
-  // With an app linked, the home screen splits: the orbit of linked apps left, the feed right.
+  // With an app linked, the home screen splits: the feed left, the orbit of linked apps right.
   let linked = null; // unknown until the orbit's first app list
   const feedView = renderFeed(feedRoot, { openApps: () => openSheet("apps"), linked: () => linked, notice: blocksRoot });
   // What PPMA set aside (#530): its button opens Privacy and scrolls to the engines.
