@@ -59,14 +59,14 @@ async def test_linking_another_install_resets_sdk_state_and_calls_app_hook(
         conn.execute("DELETE FROM sensed")
 
     try:
-        await pairing.connect(Connection(ppma_url=OLD_URL, token="first"))
+        await pairing.connect(Connection(ppma_url=OLD_URL, space="me", token="first"))
         assert runtime._store.get_value("linked_install:me") == OLD_URL
         assert changed == []
         _old_work(runtime)
         runtime._store.set_last_event_id("me", "old-stream-cursor")
 
         # Same-install credential rotation does not forget the app's observations.
-        await pairing.connect(Connection(ppma_url=OLD_URL, token="replacement"))
+        await pairing.connect(Connection(ppma_url=OLD_URL, space="me", token="replacement"))
         assert runtime._store.get_command("me", "old-command") is not None
         assert len(runtime._store.pending_messages(space="me")) == 1
         assert changed == []
@@ -74,7 +74,7 @@ async def test_linking_another_install_resets_sdk_state_and_calls_app_hook(
         await pairing.disconnect()
         # Unlink removes the token, not the remembered install identity.
         assert runtime._store.get_value("linked_install:me") == OLD_URL
-        await pairing.connect(Connection(ppma_url=NEW_URL, token="new-install"))
+        await pairing.connect(Connection(ppma_url=NEW_URL, space="me", token="new-install"))
         assert changed == ["switched"]
         assert runtime._store.get_value("linked_install:me") == NEW_URL
         assert runtime._store.get_command("me", "old-command") is None
@@ -87,7 +87,7 @@ async def test_linking_another_install_resets_sdk_state_and_calls_app_hook(
 
         # A process restart / reconnection to the new install does not invoke the hook again.
         await pairing.disconnect()
-        await pairing.connect(Connection(ppma_url=NEW_URL, token="again"))
+        await pairing.connect(Connection(ppma_url=NEW_URL, space="me", token="again"))
         assert changed == ["switched"]
     finally:
         await pairing._stop()
@@ -103,7 +103,7 @@ async def test_failing_sensing_hook_rolls_back_install_change(
     monkeypatch.setattr(runtime, "run", _idle_runtime)
 
     try:
-        await pairing.connect(Connection(ppma_url=OLD_URL, token="first"))
+        await pairing.connect(Connection(ppma_url=OLD_URL, space="me", token="first"))
         _old_work(runtime)
         await pairing.disconnect()
 
@@ -113,7 +113,7 @@ async def test_failing_sensing_hook_rolls_back_install_change(
             raise RuntimeError("sensing migration failed")
 
         with pytest.raises(RuntimeError, match="sensing migration failed"):
-            await pairing.connect(Connection(ppma_url=NEW_URL, token="second"))
+            await pairing.connect(Connection(ppma_url=NEW_URL, space="me", token="second"))
         assert pairing.connection is None
         assert runtime._store.get_value("linked_install:me") == OLD_URL
         assert runtime._store.get_command("me", "old-command") is not None
@@ -135,7 +135,7 @@ async def test_first_link_keeps_offline_messages(
 
     try:
         _old_work(runtime)
-        await pairing.connect(Connection(ppma_url=OLD_URL, token="first"))
+        await pairing.connect(Connection(ppma_url=OLD_URL, space="me", token="first"))
         assert runtime._store.get_command("me", "old-command") is not None
         assert len(runtime._store.pending_messages(space="me")) == 1
         assert runtime._store.get_value("linked_install:me") == OLD_URL
