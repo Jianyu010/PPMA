@@ -188,6 +188,16 @@ def local_router(dependencies: Sequence[Depends]) -> APIRouter:
             ),
         }
 
+    @router.get("/_local/events/refusals")
+    async def event_refusals(request: Request, space: str = LOCAL_SPACE) -> dict[str, int]:
+        """Owner-only count of clearance-refused app events eligible for a re-read (#560)."""
+        return {"available": await _runtime(request).reread_available(space)}
+
+    @router.post("/_local/events/read-again")
+    async def read_events_again(request: Request, space: str = LOCAL_SPACE) -> dict[str, int]:
+        """Request bounded, durable re-ingestion of refused app events (#560)."""
+        return {"queued": await _runtime(request).reread_refused(space)}
+
     @router.post("/_local/settle")
     async def settle(
         request: Request, space: str = LOCAL_SPACE, body: SettleRequest | None = None
