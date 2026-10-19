@@ -423,7 +423,15 @@ class EpistemicCore:
                 rationale=f"owner requested a re-read of {len(records)} clearance-refused events",
                 basis=(BasisRef("clearance_reread", "owner"),),
                 deltas=tuple(
-                    Delta(record.key, {**record.value, "status": "queued"}) for record in records
+                    Delta(
+                        record.key,
+                        {
+                            **record.value,
+                            "status": "queued",
+                            "request_decision_id": decision_id,
+                        },
+                    )
+                    for record in records
                 ),
                 expected_version=version,
             )
