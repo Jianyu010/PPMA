@@ -1,6 +1,7 @@
 """A clearance-refused app event can be read again without doorbell redelivery (#560)."""
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -230,3 +231,91 @@ async def test_real_clearance_guard_refuses_unsent_then_allows_reread(tmp_path: 
         assert inner.requests, "the cleared agent must receive the reread"
     finally:
         await runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_transient_reread_lane_failure_remains_queued_for_restart(tmp_path: Path) -> None:
+    """A temporary failure never consumes the owner's durable re-read claim (#560 F1)."""
+    built = helpers.build_runtime(tmp_path, agent=_agent())
+    await built.runtime.start()
+    message = helpers.event("s1", "notes.page_saved", payload={"title": "Planning"})
+    try:
+        await built.runtime.doorbell.ingest("s1", MessageBatch(messages=[message]))
+        refused = await _refused(built, message.id)
+        assert await built.core.claim_refusals("s1") == [message.id]
+        entry = await built.ledger.get("s1", message.id)
+        assert entry is not None
+        await built.runtime._record_failure(
+            LaneItem(trigger=EventTrigger("s1", entry.seq, message, reread=True)),
+            TimeoutError("temporary outage"),
+            transient=True,
+        )
+        marker = await built.state.get("s1", f"refusals/{message.id}")
+        assert marker is not None
+        assert marker.value["status"] == "queued"
+        assert marker.value["original_failure_id"] == refused["original_failure_id"]
+        assert await built.core.queued_refusals("s1") == [message.id]
+        assert await built.core.claim_refusals("s1") == []
+    finally:
+        await built.runtime.stop()
+
+    resumed = Runtime(
+        built.core,
+        built.router,
+        built.ledger,
+        built.runtime._harness,
+        Sandbox(tmp_path),
+        state=built.state,
+    )
+    await resumed.start()
+    try:
+        done = await _done(built, message.id)
+        assert done["original_failure_id"] == refused["original_failure_id"]
+        assert await built.core.queued_refusals("s1") == []
+    finally:
+        await resumed.stop()
+
+
+@pytest.mark.anyio
+async def test_renewed_refusal_extends_window_but_keeps_original_failure(tmp_path: Path) -> None:
+    """Re-refusal updates eligibility time without rewriting its first failure (#560 F3)."""
+    now = [datetime(2026, 10, 1, tzinfo=UTC)]
+
+    def clock() -> datetime:
+        return now[0]
+
+    refusals = [
+        NotClearedError(
+            "health not cleared",
+            engine="fake",
+            level="cloud",
+            missing=frozenset({"health"}),
+        )
+        for _ in range(2)
+    ]
+    agent = helpers.fake_agent({"ingest.gate": refusals}, clock=clock)
+    built = helpers.build_runtime(tmp_path, agent=agent, clock=clock)
+    await built.runtime.start()
+    try:
+        message = helpers.event("s1", "notes.page_saved", payload={"title": "Planning"})
+        await built.runtime.doorbell.ingest("s1", MessageBatch(messages=[message]))
+        first = await _refused(built, message.id)
+        assert first["at"] == now[0].isoformat()
+        now[0] += timedelta(days=6, hours=23)
+        assert await built.runtime.reread_refused("s1") == 1
+        with anyio.fail_after(5):
+            while True:
+                rerefused = await built.state.get("s1", f"refusals/{message.id}")
+                if (
+                    rerefused is not None
+                    and rerefused.value.get("status") == "refused"
+                    and rerefused.value.get("latest_failure_id") != first["latest_failure_id"]
+                ):
+                    break
+                await anyio.sleep(0.01)
+        assert rerefused is not None
+        assert rerefused.value["at"] == now[0].isoformat()
+        assert rerefused.value["original_failure_id"] == first["original_failure_id"]
+        assert await built.runtime.reread_available("s1") == 1
+    finally:
+        await built.runtime.stop()
