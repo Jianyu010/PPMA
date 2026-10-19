@@ -24,6 +24,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 - 2026-10-19 — **Windows installation handles Unicode profile paths (#823)**: uv tool paths are
   captured as UTF-8 before PowerShell uses them, avoiding mojibake under Windows PowerShell 5.1.
 
+- 2026-10-19 — **Calendar events are labelled (#813)**: `gcal.*` declares `personal`, as `code.*` and `eventkit.*` already did. `gmail.*` stays unlabelled on purpose: a mailbox mixes financial, health and personal mail and a manifest carries one label. The suite apps are still unlabelled.
 - 2026-10-19 — **Windows gets a native PPMA desktop executable (#336)**: `scripts/install.ps1`
   installs PPMA's backend and checksum-verified Electron runtime as `PPMA.exe`, with Start menu
   and desktop shortcuts; the app owns the GUI and starts the backend sidecar.
