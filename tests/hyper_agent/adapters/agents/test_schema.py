@@ -158,9 +158,7 @@ def test_wrong_top_level_type(value: Any) -> None:
 def test_boolean_subschemas_validate_without_crashing() -> None:
     schema = {"type": "object", "properties": {"allowed": True, "blocked": False}}
     assert validate(schema, {"allowed": {"arbitrary": [1, 2]}}) == []
-    assert validate(schema, {"blocked": "value"}) == [
-        "$.blocked: rejected by false JSON Schema"
-    ]
+    assert validate(schema, {"blocked": "value"}) == ["$.blocked: rejected by false JSON Schema"]
     assert validate({"anyOf": [False, {"type": "integer"}]}, 1) == []
     assert validate({"anyOf": [False, {"type": "string"}]}, 1) == [
         "$: 1 matches none of schema | string"
