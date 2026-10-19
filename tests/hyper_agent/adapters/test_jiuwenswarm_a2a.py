@@ -259,3 +259,47 @@ def test_worker_returns_failed_proposal_on_remote_rejection(tmp_path: Path) -> N
     assert len(fake.calls) == 1
     assert "PRIVATE_GOAL_TEXT" not in result.log
     assert "CONTEXT_SECRET" not in result.log
+def test_remote_claim_to_have_executed_tool_is_not_authoritative(tmp_path: Path) -> None:
+    fake = FakeTransport(
+        lambda req: _result(
+            req,
+            artifacts=[{"name": "response", "parts": [{"text": "I sent the message already"}]}],
+        )
+    )
+    result = asyncio.run(_harness(fake).run(_envelope(tmp_path)))
+    assert result.outcome is DispatchOutcome.COMPLETED
+    assert result.report == "I sent the message already"
+    assert result.proposed_delta is None
+    assert result.evidence == ()
+    assert result.artifacts == ()
+
+
+def test_auxiliary_tool_artifact_cannot_contaminate_final_answer(tmp_path: Path) -> None:
+    def response(payload: dict[str, Any]) -> dict[str, Any]:
+        return _result(
+            payload,
+            artifacts=[
+                {"name": "tool_trace", "parts": [{"text": "HIDDEN_TOOL_TRACE"}]},
+                {"name": "response", "parts": [{"text": "final"}]},
+            ],
+        )
+
+    result = asyncio.run(_harness(FakeTransport(response)).run(_envelope(tmp_path)))
+    assert result.report == "final"
+    assert "HIDDEN_TOOL_TRACE" not in result.log
+
+
+def test_oversized_nonfinal_artifact_is_rejected_before_output(tmp_path: Path) -> None:
+    def response(payload: dict[str, Any]) -> dict[str, Any]:
+        return _result(
+            payload,
+            artifacts=[
+                {"name": "trace", "parts": [{"text": "SECRET" * 10_000}]},
+                {"name": "response", "parts": [{"text": "safe"}]},
+            ],
+        )
+
+    fake = FakeTransport(response)
+    with pytest.raises(PermanentInferenceError, match="byte size"):
+        asyncio.run(_harness(fake).run(_envelope(tmp_path)))
+    assert len(fake.calls) == 1
