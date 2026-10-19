@@ -15,10 +15,12 @@ from typing import Any
 ASK = re.compile(
     r"core ask completed task=(?P<task>[a-z][a-z0-9_.-]*) "
     r"wall_s=(?P<wall>[0-9.]+) calls=(?P<calls>\d+) "
-    r"input_tokens=(?P<input>\d+) output_tokens=(?P<output>\d+)"
-    r"(?: cache_read_tokens=(?P<read>\d+|unknown))?"
-    r"(?: cache_write_tokens=(?P<write>\d+|unknown))?"
-    r"(?: token=[a-z0-9]+)?"
+    r"input_tokens=(?P<input>\d+) output_tokens=(?P<output>\d+)(?=\\s|$)"
+)
+# Cache fields can be omitted, reordered or separated by new diagnostic fields.
+# Parse only the suffix of a matched Core completion, never arbitrary unrelated lines.
+CACHE_FIELD = re.compile(
+    r"(?:^|\\s)(cache_read_tokens|cache_write_tokens)=(unknown|\\d+)(?=\\s|$)"
 )
 
 
@@ -43,6 +45,7 @@ def report(log: str, *, status: dict[str, Any] | None = None) -> dict[str, Any]:
             "cache_write_tokens_reported": 0,
             "cache_read_unknown_asks": 0,
             "cache_write_unknown_asks": 0,
+            "cache_read_invalid_asks": 0,
         }
     )
     for line in log.splitlines():
@@ -52,10 +55,15 @@ def report(log: str, *, status: dict[str, Any] | None = None) -> dict[str, Any]:
         row = rows[match.group("task")]
         row["asks"] += 1
         row["calls"] += int(match.group("calls"))
-        row["input_tokens"] += int(match.group("input"))
+        input_tokens = int(match.group("input"))
+        row["input_tokens"] += input_tokens
         row["output_tokens"] += int(match.group("output"))
+        fields = dict(CACHE_FIELD.findall(line[match.end() :]))
         for field in ("read", "write"):
-            count = _cache(match.group(field))
+            count = _cache(fields.get(f"cache_{field}_tokens"))
+            if field == "read" and count is not None and count > input_tokens:
+                row["cache_read_invalid_asks"] += 1
+                count = None
             if count is None:
                 row[f"cache_{field}_unknown_asks"] += 1
             else:
