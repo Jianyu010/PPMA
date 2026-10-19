@@ -17,6 +17,7 @@ from tests.core.ingestor.helpers import (
     build,
     extract,
     gate,
+    intake,
     jurisdiction,
     message,
     record,
@@ -119,16 +120,18 @@ async def test_single_event_fanout_budget(
         assert "deviation: an unexpected reply" in proposal.rationale
 
 
-async def test_user_request_skips_gate_but_never_jurisdiction() -> None:
-    ingestor, agent, _ = build({"ingest.extract": extract(), "ingest.jurisdiction": jurisdiction()})
+async def test_user_request_skips_gate_and_takes_one_intake_ask() -> None:
+    """#858: a user request never reaches the gate, and its content is asked for once — the one
+    ``ingest.intake`` ask does extract's and jurisdiction's jobs together."""
+    ingestor, agent, _ = build({"ingest.intake": intake()})
     user = user_request()
     assert route_skip_gate(user) is True
     assert route_skip_gate(message()) is False
     proposal = await ingestor.ingest(
         SPACE, user, skip_gate=route_skip_gate(user), decision_id=DECISION
     )
-    assert tasks(agent) == ["ingest.extract", "ingest.jurisdiction"]
-    assert proposal.cost.calls == 2
+    assert tasks(agent) == ["ingest.intake"]
+    assert proposal.cost.calls == 1
     assert proposal.skipped is None
     assert proposal.wake is not None, "user request fallback must still surface"
 

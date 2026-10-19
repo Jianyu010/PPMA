@@ -77,6 +77,13 @@ JURISDICTION = {
     "apply": [{"verb": "observe", "args": {"record": 0, "confidence": 0.7}, "reason": "new"}],
     "deviations": [],
 }
+INTAKE = {
+    "records": [{"category": "fact", "text": "That was not lunch", "data": {}, "asserted": False}],
+    "other_categories": [],
+    "apply": [{"verb": "observe", "args": {"record": 0, "confidence": 0.7}, "reason": "new"}],
+    "deviations": [],
+}
+"""The one ``ingest.intake`` answer a user event's ingestion asks for (#858)."""
 
 
 def _meal() -> Message:
@@ -451,8 +458,7 @@ async def test_an_open_record_the_wake_is_not_about_lends_no_sources() -> None:
 async def test_a_user_event_never_stops_at_the_gate() -> None:
     built = await _build(
         {
-            "ingest.extract": EXTRACT,
-            "ingest.jurisdiction": JURISDICTION,
+            "ingest.intake": INTAKE,
             "command.decide": _decide(NOTIFY),
         }
     )
@@ -468,6 +474,7 @@ async def test_a_user_event_never_stops_at_the_gate() -> None:
     handled = await _handle(built, message)
 
     assert "ingest.gate" not in _tasks(built), "spec §14 rule 1: a user event is never noise"
+    assert "ingest.intake" in _tasks(built), "the user's words are read in one ask (#858)"
     assert handled.owed == ()
     progress = await _progress(built, message.id)
     assert progress.gate is None

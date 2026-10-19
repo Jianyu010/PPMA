@@ -598,11 +598,13 @@ def _give_back(request: AskRequest) -> dict[str, Any]:
     return v0.decide([release])
 
 
-def _verb_on_the_held(verb: str) -> Any:
-    """The extractor reads the user's words as a change to the held commitment: ``supersede``
-    with a holderless one, ``deactivate`` it, or ``observe`` a second one for the same work."""
+def _verb_on_the_held(verb: str) -> dict[str, Any]:
+    """The scripts that read the user's words as a change to the held commitment: ``supersede``
+    with a holderless one, ``deactivate`` it, or ``observe`` a second one for the same work. The
+    user event is asked once (#858), so the same attempt rides its ``ingest.intake`` answer;
+    ``ingest.jurisdiction`` keeps it for any other event that reaches that stage."""
 
-    def jurisdiction(request: AskRequest) -> dict[str, Any]:
+    def applications(request: AskRequest) -> list[dict[str, Any]]:
         held = [
             e["id"]
             for label in ("SURFACE_EXTERNAL", "SURFACE_INTERNAL")
@@ -610,7 +612,7 @@ def _verb_on_the_held(verb: str) -> Any:
             if e.get("holder")
         ]
         if verb == "observe" or not held:
-            return v0.jurisdiction(v0.observe(0, confidence=0.9))
+            return [v0.observe(0, confidence=0.9)]
         args: dict[str, Any] = {"entry": held[0], "reason": "the user takes the issue back"}
         if verb == "supersede":
             args = {
@@ -620,9 +622,18 @@ def _verb_on_the_held(verb: str) -> Any:
                 "data": {"work": WORK, "owner": "user", "what": "Crash on start"},
                 "record": 0,
             }
-        return v0.jurisdiction({"verb": verb, "args": args, "reason": "the user takes it back"})
+        return [{"verb": verb, "args": args, "reason": "the user takes it back"}]
 
-    return jurisdiction
+    def jurisdiction(request: AskRequest) -> dict[str, Any]:
+        return v0.jurisdiction(*applications(request))
+
+    def intake(request: AskRequest) -> dict[str, Any]:
+        return v0.intake(
+            v0.record("Crash on start: the user does it", category="commitment", work=WORK),
+            apply=applications(request),
+        )
+
+    return {"ingest.jurisdiction": jurisdiction, "ingest.intake": intake}
 
 
 @pytest.mark.anyio
@@ -640,7 +651,7 @@ async def test_a_held_commitment_is_not_superseded_and_a_give_back_releases(
             "ingest.extract": v0.extract(
                 v0.record("Crash on start: the user does it", category="commitment", work=WORK)
             ),
-            "ingest.jurisdiction": _verb_on_the_held(verb),
+            **_verb_on_the_held(verb),
         },
     )
     async with v0.v0_backend(tmp_path, agent) as app:

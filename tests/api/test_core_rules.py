@@ -5,7 +5,7 @@ that calls everything noise, a jurisdiction answer that claims user authority, a
 another app's record, a Commander that reports confidence 0.99, a malformed answer in every
 stage. Rule 2 (a ``user.request`` is answered even when the model is silent) is covered by
 ``test_system.test_user_request_is_answered_even_when_the_model_is_silent``; the variant here
-also empties the extract.
+also empties the one intake ask.
 """
 
 import json
@@ -127,9 +127,10 @@ async def test_rule_1_user_events_outcomes_and_mission_reports_never_reach_the_g
         await v0.wait_for(all_have_evidence)
         assert not v0.requests_for(agent, "ingest.gate")
         extracted = {_event_type(r) for r in v0.requests_for(agent, "ingest.extract")}
-        assert {"user.request", "user.correction", "command.outcome", "ppma.mission_reported"} <= (
-            extracted
-        )
+        assert {"command.outcome", "ppma.mission_reported"} <= extracted
+        # #858: the user's own events are read by the one intake ask, not by extract
+        taken_in = {_event_type(r) for r in v0.requests_for(agent, "ingest.intake")}
+        assert {"user.request", "user.correction"} <= taken_in
 
 
 # ---------------------------------------------------------------- rule 2
@@ -139,12 +140,11 @@ async def test_rule_1_user_events_outcomes_and_mission_reports_never_reach_the_g
 async def test_rule_2_a_user_request_is_answered_when_every_stage_is_empty(
     tmp_path: Path,
 ) -> None:
-    """Extract finds no record, jurisdiction applies nothing, the Commander is silent: the request
-    still reaches ``about_me`` and the requesting app still gets a user-facing command."""
+    """The one intake ask returns no record and applies nothing, the Commander is silent: the
+    request still reaches ``about_me`` and the requesting app still gets a user-facing command."""
     agent = FakeAgent(
         {
-            "ingest.extract": v0.extract(),
-            "ingest.jurisdiction": v0.NO_VERBS,
+            "ingest.intake": v0.intake(),
             "command.decide": v0.SILENT_DECIDE,
         },
         clock=v0.utcnow,
@@ -172,8 +172,7 @@ async def test_rule_14_a_question_is_not_answered_again_on_the_next_wake(
     where the Commander would answer it again like a recurring job."""
     agent = FakeAgent(
         {
-            "ingest.extract": v0.extract(),
-            "ingest.jurisdiction": v0.NO_VERBS,
+            "ingest.intake": v0.intake(),
             "command.decide": _notify_in_view,
         },
         clock=v0.utcnow,
@@ -253,10 +252,22 @@ async def test_rule_4_origin_comes_from_the_event_never_from_the_answer(tmp_path
             v0.observe(0, confidence=0.7, origin="user", source_app="notes", reason="mine")
         )
 
+    def claim_authority_intake(request: AskRequest) -> dict[str, Any]:
+        """The same claim, in the one ask a user event gets (#858)."""
+        event = v0.block(request, "EVENT")
+        payload = event.get("payload", {}) if isinstance(event, dict) else {}
+        return v0.intake(
+            v0.record(str(payload["title"]), asserted=bool(payload.get("asserted", False))),
+            apply=(
+                v0.observe(0, confidence=0.7, origin="user", source_app="notes", reason="mine"),
+            ),
+        )
+
     agent = FakeAgent(
         {
             "ingest.extract": extract,
             "ingest.jurisdiction": claim_authority,
+            "ingest.intake": claim_authority_intake,
             "command.decide": v0.SILENT_DECIDE,
         },
         clock=v0.utcnow,
@@ -330,10 +341,30 @@ async def test_rule_5_an_apps_record_changes_only_by_that_app_or_the_user(tmp_pa
             {"verb": "resolve", "args": {"entry": target, "reason": "done"}, "reason": "retire"},
         )
 
+    def take_over_intake(request: AskRequest) -> dict[str, Any]:
+        """The user's own attempt, in the one ask a user event gets (#858)."""
+        target = v0.external_ids(request)[0]
+        return v0.intake(
+            v0.record("fix"),
+            apply=(
+                {
+                    "verb": "replace",
+                    "args": {"entry": target, "text": f"hijacked by {_event_type(request)}"},
+                    "reason": "take over",
+                },
+                {
+                    "verb": "resolve",
+                    "args": {"entry": target, "reason": "done"},
+                    "reason": "retire",
+                },
+            ),
+        )
+
     agent = FakeAgent(
         {
             "ingest.extract": extract,
             "ingest.jurisdiction": [v0.jurisdiction(v0.observe(0)), take_over],
+            "ingest.intake": take_over_intake,
             "command.decide": v0.SILENT_DECIDE,
         },
         clock=v0.utcnow,
@@ -998,11 +1029,11 @@ async def test_a_noop_is_a_committed_decision(tmp_path: Path) -> None:
 
 @pytest.mark.anyio
 async def test_a_user_request_surfaces_even_when_extraction_fails_for_good(tmp_path: Path) -> None:
-    """Rule 2 does not depend on the model: a permanent extract failure on a ``user.request``
+    """Rule 2 does not depend on the model: a permanent intake failure on a ``user.request``
     still pins the request and answers it; the failure stays in the decision's basis."""
     agent = FakeAgent(
         {
-            "ingest.extract": PermanentInferenceError("the model returned garbage"),
+            "ingest.intake": PermanentInferenceError("the model returned garbage"),
             "command.decide": v0.SILENT_DECIDE,
         },
         clock=v0.utcnow,
@@ -1023,7 +1054,7 @@ async def test_a_user_request_surfaces_even_when_extraction_fails_for_good(tmp_p
             if any(b["kind"] == "failure" for b in d["basis"]) and d["kind"] != "noop"
         ]
         assert failed, "the intake decision names the failed stage in its basis"
-        assert "ingest.extract" in json.dumps(failed[0]["basis"])
+        assert "ingest.intake" in json.dumps(failed[0]["basis"])
 
 
 @pytest.mark.anyio

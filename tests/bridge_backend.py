@@ -49,23 +49,36 @@ def agent() -> FakeAgent:
             "silence": None if commands else "No test request.",
         }
 
-    def extract(request: AskRequest) -> dict[str, Any]:
+    def record(request: AskRequest) -> dict[str, Any]:
         event = block_value(request, "EVENT")
         payload = event.get("payload", {}) if isinstance(event, dict) else {}
         text = payload.get("text") if isinstance(payload, dict) else None
         return {
-            "records": [
-                {
-                    "category": "fact",
-                    "text": text or "Connector test observation.",
-                    "data": {},
-                    "asserted": False,
-                }
-            ],
-            "other_categories": [],
+            "category": "fact",
+            "text": text or "Connector test observation.",
+            "data": {},
+            "asserted": False,
         }
 
-    return FakeAgent({"command.decide": decide, "ingest.extract": extract})
+    def extract(request: AskRequest) -> dict[str, Any]:
+        return {"records": [record(request)], "other_categories": []}
+
+    def intake(request: AskRequest) -> dict[str, Any]:
+        """The one ask a ``user.*`` event gets (#858): the same record, observed once."""
+        return {
+            "records": [record(request)],
+            "other_categories": [],
+            "apply": [
+                {
+                    "verb": "observe",
+                    "args": {"record": 0, "confidence": 0.6},
+                    "reason": "fake agent: observe each record",
+                }
+            ],
+            "deviations": [],
+        }
+
+    return FakeAgent({"command.decide": decide, "ingest.extract": extract, "ingest.intake": intake})
 
 
 if __name__ == "__main__":

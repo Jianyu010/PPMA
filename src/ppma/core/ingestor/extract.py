@@ -29,9 +29,10 @@ class Extracted:
     notes: tuple[str, ...]
 
 
-def _keep_known(
+def keep_known(
     records: Sequence[ExtractRecord], categories: Mapping[str, Category]
 ) -> tuple[list[ExtractRecord], list[str]]:
+    """The records of categories the registry knows, with a note for each dropped one."""
     kept: list[ExtractRecord] = []
     notes: list[str] = []
     for record in records:
@@ -40,6 +41,10 @@ def _keep_known(
         else:
             notes.append(f"dropped record of unknown category {record.category!r}: {record.text}")
     return kept, notes
+
+
+_keep_known = keep_known
+"""The old name of :func:`keep_known` (#858 renamed it so intake can reuse it)."""
 
 
 async def run_extract(
@@ -76,7 +81,7 @@ async def run_extract(
         budget=prompts.EXTRACT_BUDGET,
     )
     cost = cost.plus(raw)
-    records, notes = _keep_known(answer.records, categories)
+    records, notes = keep_known(answer.records, categories)
     offered_names = {category.name for category in offered}
     others = [
         categories[name]
@@ -99,7 +104,7 @@ async def run_extract(
             budget=prompts.EXTRACT_BUDGET,
         )
         cost = cost.plus(raw)
-        more, more_notes = _keep_known(second.records, categories)
+        more, more_notes = keep_known(second.records, categories)
         records.extend(more)
         notes.extend(more_notes)
         notes.append("second extract pass: " + ", ".join(category.name for category in others))
@@ -135,5 +140,5 @@ async def run_batch_extract(
             in_chunk.append(record)
         else:
             notes.append(f"dropped record of an event not in the chunk {record.event_id!r}")
-    kept, more_notes = _keep_known(in_chunk, categories)
+    kept, more_notes = keep_known(in_chunk, categories)
     return Extracted(tuple(kept), (*notes, *more_notes)), Cost().plus(raw)

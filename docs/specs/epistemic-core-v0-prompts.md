@@ -84,7 +84,8 @@ Context: `CATEGORIES` (names and one-line descriptions only), `SURFACE_EXTERNAL`
 ```
 
 The Core never sends `user.*` events, answers to asks, outcomes of PPMA's commands or mission
-reports to the gate (spec §14 rule 1); they go straight to extract with all categories.
+reports to the gate (spec §14 rule 1); they go straight to extract with all categories (a
+`user.*` event to §2a's one ask instead, #858).
 
 ## 2. Extract (`ingest.extract`)
 
@@ -142,6 +143,65 @@ always runs:
 > This event is the user's answer to a question PPMA asked (`COMMAND` holds the question). The
 > answer is the user's own words: extract what it says about the user or their world.
 
+## 2a. One-call intake (`ingest.intake`)
+
+A `user.*` event that answers no command and resumes from no gate checkpoint is asked once, not
+twice (#858, spec §6.2a): the one answer carries §2's records and §3's applications together.
+Context: `CATEGORIES` (full descriptions; every registered category is offered, since a user
+event skips the gate), `VERBS`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, `EVENT` (with
+attachments), `NOW`. No `RECORDS` block: a verb's `record` argument indexes the answer's own
+`records` list (0-based).
+
+The framing is this records part, then §3's body (every paragraph after its first line — the
+records part's "Second…" already says what that line said), then §3's user-words addition
+(`USER_WORDS_ADDITION`):
+
+> Read this event, the user's own words to PPMA, and decide what it does to PPMA's memory, in one
+> answer with two parts.
+>
+> First, `records`: extract what the event says, as records of the given categories, exactly as
+> you would if no surface were shown. Use only what the event and its attachments contain. Do not
+> guess what it refers to elsewhere: write names and references as they appear ("Alex", "the usual
+> run", "that reminder"), and keep the source's numbers and times exactly. One record per distinct
+> thing, including what a surface already holds (the second part then reinforces that entry
+> instead) and a person the user names with their link to the user ("my mother"). Give each a
+> one-line `text` a person could read, and the structured `data` that matters (including the
+> category's identity hint fields where the event gives them). If the event clearly contains
+> things of other categories than those offered, name them in `other_categories`.
+>
+> If a picture is attached, say what is in it: name what you identify in the picture in the
+> record's `text`, and list it in `data` under `seen`. Do not estimate numbers the event does not
+> give (an amount, a size, a total).
+>
+> When a record could fit two categories, pick the plainer one.
+>
+> Second, `apply` and `deviations`: decide what these records do to PPMA's memory, using the verbs
+> offered. A verb's `record` argument is the index of the record in your own `records` list
+> (0-based). "Keep the answer short" below is about `apply`, never about `records`; and always fill
+> `deviations` when the words change or depart from something a surface holds.
+
+Question: "What records does this event contain, which verb applications do they call for, and
+what deviates?"
+
+```json
+{"records": [{"category": "...", "text": "...", "data": {}, "asserted": false}],
+ "other_categories": ["..."],
+ "apply": [{"verb": "...", "args": {}, "reason": "..."}],
+ "deviations": ["one line each, or empty"]}
+```
+
+The answer has no `unplaced` (rule 12: the user's own words are never a response PPMA must
+place). The Core still holds the fixed rules: a record of a category nobody registers is dropped
+with a note as in §2, each application's `record` index is remapped to the kept list (an
+application whose record was dropped is dropped with a note), and a non-empty `other_categories`
+never runs a second pass — every registered category was offered already; known names are noted,
+unknown ones dropped with a note.
+
+Budget (#858): `max_tokens` 8192 and effort `low` (`INTAKE_BUDGET`) — extract's and
+jurisdiction's caps together, a runaway bound like theirs. Measured on the offline replay of
+#858 (DeepSeek-V4.1-Flash), one ask answered a user request in 6.8 s p50 where the two asks
+took 12.7 s, with the same results.
+
 ## 3. Jurisdiction (`ingest.jurisdiction`)
 
 Context: `CATEGORIES`, `VERBS`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`,
@@ -184,8 +244,10 @@ The last paragraph is single-event only (`RESPONDS_ADDITION`); batch intake (§4
 paragraphs above it. A non-empty `unplaced` on an app event marks the entries the event created,
 or an `episode` the Core creates (spec §14 rule 12, #262).
 
-For a `user.*` event the last paragraph is this one instead (`USER_WORDS_ADDITION`, #691; the
-user's own words are never a response PPMA must place):
+For a `user.*` event that still reaches this stage — §2a's one ask replaced it elsewhere; a
+continuation resuming from a gate checkpoint (#405) keeps it — the last paragraph is this one
+instead (`USER_WORDS_ADDITION`, #691; the user's own words are never a response PPMA must
+place):
 
 > This event is the user's own words to PPMA. A question or a one-off ask ("what model are you
 > using?", "look into X", "any actionable items?") is not something to remember: create no entry
@@ -261,7 +323,7 @@ dollar price of any route:
 | App event requiring another category pass | gate → extract → extract → jurisdiction | 4 |
 | Non-`ui.ask` command outcome with no further records | extract | 1 |
 | `ui.ask` answer | extract → jurisdiction | 2 |
-| User request (gate bypass) | extract → jurisdiction | 2 |
+| User event (gate bypass, #858) | `ingest.intake` | 1 |
 | Ordinary event with no extract records | gate → extract → jurisdiction | 3 |
 
 The final row **must not** use the history batch shortcut: single-event
@@ -269,7 +331,9 @@ jurisdiction can identify an unplaced earlier PPMA action or deviations even
 when extraction produced no records. Gate and jurisdiction see both surfaces;
 ordinary event extraction deliberately sees only the event and its attachment
 labels. Merging these tasks without protecting that privacy boundary is not
-a safe cost optimization.
+a safe cost optimization. The one merge made is scoped to a fresh `user.*` event
+(§2a, #858): the user's own words, asked once with both surfaces; every app
+event keeps extract on the event alone.
 
 `Cost.calls` and each decision's `cost` basis count successful answered asks;
 `core ask completed task=… calls=… input_tokens=… output_tokens=… cache_read_tokens=…

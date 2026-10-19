@@ -83,7 +83,7 @@ async def test_an_event_becomes_an_entry_and_a_command(tmp_path: Path) -> None:
 
 @pytest.mark.anyio
 async def test_user_request_is_answered_even_when_the_model_is_silent(tmp_path: Path) -> None:
-    silent = {"command.decide": v0.SILENT_DECIDE, "ingest.jurisdiction": v0.NO_VERBS}
+    silent = {"command.decide": v0.SILENT_DECIDE, "ingest.intake": v0.intake()}
     agent = FakeAgent(silent, clock=v0.utcnow)
     async with v0.v0_backend(tmp_path, agent) as app:
         await v0.register(app, v0.manifest())

@@ -64,7 +64,14 @@ def _agent(command: Callable[[], dict[str, Any]]) -> FakeAgent:
         calls += 1
         return v0.decide([command()]) if calls == 1 else v0.SILENT_DECIDE
 
-    return FakeAgent({"ingest.extract": v0.extract_title, DECIDE: answer}, clock=v0.utcnow)
+    return FakeAgent(
+        {
+            "ingest.extract": v0.extract_title,
+            "ingest.intake": v0.intake_title,
+            DECIDE: answer,
+        },
+        clock=v0.utcnow,
+    )
 
 
 async def _saved(app: FastAPI) -> None:

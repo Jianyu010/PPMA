@@ -171,6 +171,21 @@ def jurisdiction(*apply: Mapping[str, Any], deviations: Sequence[str] = ()) -> d
     return {"apply": list(apply), "deviations": list(deviations)}
 
 
+def intake(
+    *records: Mapping[str, Any],
+    apply: Sequence[Mapping[str, Any]] = (),
+    deviations: Sequence[str] = (),
+    other: Sequence[str] = (),
+) -> dict[str, Any]:
+    """One ``ingest.intake`` answer (prompts doc §2a): records and applications together."""
+    return {
+        "records": [dict(record) for record in records],
+        "other_categories": list(other),
+        "apply": list(apply),
+        "deviations": list(deviations),
+    }
+
+
 def extract(*records: Mapping[str, Any]) -> dict[str, Any]:
     """One extract answer; each record needs ``category`` and ``text``."""
     return {"records": [dict(record) for record in records], "other_categories": []}
@@ -185,11 +200,22 @@ def record(
 
 def extract_title(request: AskRequest) -> dict[str, Any]:
     """An extract answer with one ``fact`` record whose text is the event payload's ``title``."""
+    return extract(record(_title_text(request)))
+
+
+def intake_title(request: AskRequest) -> dict[str, Any]:
+    """An intake answer with one ``fact`` record whose text is the event payload's ``title``,
+    observed once: the user-event counterpart of :func:`extract_title` (#858)."""
+    return intake(record(_title_text(request)), apply=(observe(),))
+
+
+def _title_text(request: AskRequest) -> str:
+    """The ``title`` (else the type) of the request's ``EVENT`` block."""
     event = block(request, "EVENT")
     payload = event.get("payload", {}) if isinstance(event, dict) else {}
     title = payload.get("title") if isinstance(payload, dict) else None
     kind = event.get("type", "event") if isinstance(event, dict) else "event"
-    return extract(record(str(title or kind)))
+    return str(title or kind)
 
 
 # ------------------------------------------------------------------ the app

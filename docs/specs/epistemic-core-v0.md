@@ -141,7 +141,8 @@ the event with each read resource re-pointed to its stored file, and deletes the
 - **Answer shape:** `{"verdict": "noise" | "digest", "categories": [...], "reason": "..."}`.
 - **Fixed rules:** `user.*` events, answers to PPMA's asks, outcomes of PPMA's commands and
   mission reports are never noise. The Core does not send them to the gate; they go straight to
-  extract with all categories.
+  extract with all categories (a `user.*` event that answers no command to §6.2a's one ask
+  instead, #858).
 - **Outcomes** (#297) live on their command's work record (§8.2), which the Commander sees; they
   become entries only when they can change a belief about the user or their world. The answer to
   one of PPMA's own queries (a tool declared `effect: none`, or `resources.read`) and an
@@ -160,7 +161,7 @@ the event with each read resource re-pointed to its stored file, and deletes the
 ### 6.2 Extract
 
 - **In:** the event (with attachments) and the descriptions of the categories the gate picked.
-  **No surface.**
+  **No surface (but see §6.2a).**
 - **Asks:** extract records for each category; report any other categories present.
 - **Answer shape:** `{"records": [{"category", "text", "data"}], "other_categories": [...]}`.
 - Extract never resolves identity (which Alex, "the usual run"). Jurisdiction does that.
@@ -168,6 +169,26 @@ the event with each read resource re-pointed to its stored file, and deletes the
   `data.seen`, and estimates no numbers the event does not give (§13.3, #370).
 - **One call by default.** A category plug-in may ask for its own call (e.g. a different agent).
   A non-empty `other_categories` triggers one second pass with those descriptions.
+
+### 6.2a One call for the user's own words (#858)
+
+- A `user.*` event that answers no command (`command` is `None`) and resumes from no gate
+  checkpoint is asked **once**, task `ingest.intake`, instead of extract then jurisdiction.
+- **In:** the event (with attachments), both surfaces, the verbs and the categories (full
+  descriptions; every registered category is offered, since a user event skips the gate). There
+  is no `RECORDS` block: a verb's `record` argument indexes the answer's own `records` list.
+- **Answer shape:** records plus what they do to memory in one answer —
+  `{"records": [...], "other_categories": [...], "apply": [...], "deviations": [...]}` — with no
+  `unplaced` (rule 12: the user's own words are never a response PPMA must place).
+- The Core still drops records of unknown categories with a note, remaps each application's
+  `record` index to the kept list (dropping an application whose record was dropped), and notes
+  `other_categories` without a second pass: every registered category was offered already.
+- **Why:** one ask instead of two halves the latency the user feels on their own words —
+  measured 6.8 s vs 12.7 s p50 on the same requests (offline replay, DeepSeek-V4.1-Flash;
+  issue #858) — with the same results.
+- **What keeps two calls:** app events, outcomes (a `command` is set), continuations resuming
+  from a gate checkpoint, and imports (batch intake). A permanent failure of the intake ask
+  fails the whole ingestion for good, and rule 2 still surfaces a `user.request`.
 
 ### 6.3 Jurisdiction
 

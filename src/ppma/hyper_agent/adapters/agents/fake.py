@@ -119,6 +119,26 @@ def default_answer(request: AskRequest) -> Any:
                     record["event_id"] = event_id
                 records.append(record)
         return {"records": records, "other_categories": []}
+    if task == Task.INGEST_INTAKE:
+        events = _events(request) or [{}]
+        intake_records = [
+            {"category": category, "text": _event_type(event), "data": {}}
+            for event in events
+            for category in categories
+        ]
+        return {
+            "records": intake_records,
+            "other_categories": [],
+            "apply": [
+                {
+                    "verb": "observe",
+                    "args": {"record": index, "confidence": 0.6},
+                    "reason": "fake agent: observe each record",
+                }
+                for index in range(len(intake_records))
+            ],
+            "deviations": [],
+        }
     if task in (Task.INGEST_JURISDICTION, Task.INGEST_BATCH_JURISDICTION):
         offered = block_value(request, "RECORDS")
         count = len(offered) if isinstance(offered, list) else 0

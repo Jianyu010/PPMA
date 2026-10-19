@@ -39,7 +39,12 @@ async def _call(app: FastAPI, method: str, path: str, body: Any = None) -> helpe
 
 def _agent() -> FakeAgent:
     return FakeAgent(
-        {"ingest.extract": v0.extract_title, DECIDE: v0.SILENT_DECIDE}, clock=v0.utcnow
+        {
+            "ingest.extract": v0.extract_title,
+            "ingest.intake": v0.intake_title,
+            DECIDE: v0.SILENT_DECIDE,
+        },
+        clock=v0.utcnow,
     )
 
 

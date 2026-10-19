@@ -33,9 +33,7 @@ OWNER = "o" * 40
 
 
 def _silent() -> FakeAgent:
-    return FakeAgent(
-        {"ingest.extract": v0.extract_title, DECIDE: v0.SILENT_DECIDE}, clock=v0.utcnow
-    )
+    return FakeAgent({"ingest.intake": v0.intake_title, DECIDE: v0.SILENT_DECIDE}, clock=v0.utcnow)
 
 
 class Held(FakeAgent):
@@ -43,7 +41,7 @@ class Held(FakeAgent):
 
     def __init__(self) -> None:
         super().__init__(
-            {"ingest.extract": v0.extract_title, DECIDE: v0.SILENT_DECIDE}, clock=v0.utcnow
+            {"ingest.intake": v0.intake_title, DECIDE: v0.SILENT_DECIDE}, clock=v0.utcnow
         )
         self.go = asyncio.Event()
 
@@ -189,7 +187,12 @@ class GateHeld(FakeAgent):
 
     def __init__(self) -> None:
         super().__init__(
-            {"ingest.extract": v0.extract_title, DECIDE: v0.SILENT_DECIDE}, clock=v0.utcnow
+            {
+                "ingest.extract": v0.extract_title,
+                "ingest.intake": v0.intake_title,
+                DECIDE: v0.SILENT_DECIDE,
+            },
+            clock=v0.utcnow,
         )
         self.go = asyncio.Event()
         self.order: list[tuple[str, str]] = []
@@ -261,12 +264,12 @@ async def test_a_working_request_is_not_found_by_listing_every_decision(
 
 
 class ExtractHeld(FakeAgent):
-    """Intake's extract waits for ``go``; converse answers from the surface at once."""
+    """The request's intake ask waits for ``go``; converse answers from the surface at once."""
 
     def __init__(self) -> None:
         super().__init__(
             {
-                "ingest.extract": v0.extract_title,
+                "ingest.intake": v0.intake_title,
                 "converse.reply": "You run three times a week.",
                 DECIDE: v0.SILENT_DECIDE,
             },
@@ -275,7 +278,7 @@ class ExtractHeld(FakeAgent):
         self.go = asyncio.Event()
 
     async def ask(self, request: AskRequest) -> AskAnswer:
-        if request.task == "ingest.extract":
+        if request.task == "ingest.intake":
             await self.go.wait()
         return await super().ask(request)
 
@@ -363,7 +366,7 @@ class FirstChunkHeld(FakeAgent):
         super().__init__(
             {
                 "ingest.batch_extract": _batch_extract_one,
-                "ingest.extract": v0.extract_title,
+                "ingest.intake": v0.intake_title,
                 DECIDE: v0.SILENT_DECIDE,
             },
             clock=v0.utcnow,
@@ -415,9 +418,9 @@ async def test_a_request_does_not_wait_for_a_whole_import(tmp_path: Path) -> Non
         agent.go.set()
 
         await v0.wait_for(lambda: agent.tasks.count("ingest.batch_extract") >= 3)
-        await v0.wait_for(lambda: "ingest.extract" in agent.tasks)
+        await v0.wait_for(lambda: "ingest.intake" in agent.tasks)
         chunks = [i for i, task in enumerate(agent.tasks) if task == "ingest.batch_extract"]
-        assert agent.tasks.index("ingest.extract") < chunks[1]
+        assert agent.tasks.index("ingest.intake") < chunks[1]
 
 
 @pytest.mark.anyio
@@ -426,7 +429,7 @@ async def test_a_restart_keeps_the_request_and_its_answer(tmp_path: Path) -> Non
     request and its answer are read back from the ledger when the inbox starts again."""
     agent = FakeAgent(
         {
-            "ingest.extract": v0.extract_title,
+            "ingest.intake": v0.intake_title,
             "converse.reply": "You run three times a week.",
             DECIDE: v0.SILENT_DECIDE,
         },
@@ -577,7 +580,7 @@ class AnswerWhileDeciding(FakeAgent):
     def __init__(self) -> None:
         super().__init__(
             {
-                "ingest.extract": v0.extract_title,
+                "ingest.intake": v0.intake_title,
                 "converse.reply": ANSWER,
                 DECIDE: v0.decide([_again()]),
             },

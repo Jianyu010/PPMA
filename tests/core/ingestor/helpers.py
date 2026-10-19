@@ -174,6 +174,21 @@ def jurisdiction(*apply: Mapping[str, Any], deviations: Iterable[str] = ()) -> A
     return {"apply": list(apply), "deviations": list(deviations)}
 
 
+def intake(
+    *records: Mapping[str, Any],
+    apply: Iterable[Mapping[str, Any]] = (),
+    deviations: Iterable[str] = (),
+    other: Iterable[str] = (),
+) -> Any:
+    """One ``ingest.intake`` answer (#858): records and applications in one."""
+    return {
+        "records": list(records),
+        "other_categories": list(other),
+        "apply": list(apply),
+        "deviations": list(deviations),
+    }
+
+
 def observe(record_index: int = 0, confidence: float = 0.7, **args: Any) -> dict[str, Any]:
     return {
         "verb": "observe",

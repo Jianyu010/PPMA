@@ -22,6 +22,7 @@ from tests.core.ingestor.helpers import (
     entry,
     extract,
     gate,
+    intake,
     jurisdiction,
     keys,
     message,
@@ -192,8 +193,10 @@ async def test_a_dropped_application_leaves_the_others_applied_and_is_named() ->
 async def test_a_user_event_ignores_model_origin_and_confidence() -> None:
     ingestor, _, _ = build(
         {
-            "ingest.extract": extract(record("preference", "Prefers morning runs")),
-            "ingest.jurisdiction": jurisdiction(observe(0, 0.3, origin="app", source_app="diet")),
+            "ingest.intake": intake(
+                record("preference", "Prefers morning runs"),
+                apply=(observe(0, 0.3, origin="app", source_app="diet"),),
+            )
         }
     )
     proposal = await ingestor.ingest(
@@ -236,7 +239,7 @@ async def test_an_asserted_app_record_is_the_apps_own_entry() -> None:
 
 
 async def test_rule_2_fallback_keeps_a_user_request_the_model_ignored() -> None:
-    ingestor, _, _ = build({"ingest.extract": extract(), "ingest.jurisdiction": jurisdiction()})
+    ingestor, _, _ = build({"ingest.intake": intake()})
     proposal = await ingestor.ingest(
         SPACE, user_request("Book a dentist"), skip_gate=True, decision_id=DECISION
     )
@@ -256,10 +259,7 @@ async def test_rule_2_fallback_keeps_a_user_request_the_model_ignored() -> None:
 
 async def test_rule_2_does_not_double_an_entry_the_verbs_made() -> None:
     ingestor, _, _ = build(
-        {
-            "ingest.extract": extract(record("commitment", "Dentist, Friday")),
-            "ingest.jurisdiction": jurisdiction(observe(0, 0.9)),
-        }
+        {"ingest.intake": intake(record("commitment", "Dentist, Friday"), apply=(observe(0, 0.9),))}
     )
     proposal = await ingestor.ingest(
         SPACE, user_request("Book a dentist"), skip_gate=True, decision_id=DECISION
