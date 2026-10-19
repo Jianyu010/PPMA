@@ -23,6 +23,8 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 - 2026-10-19 — **Privacy questions say which way data flows (#812)**: "Allow financial details in Git & GitHub?" is now "Let PPMA use your financial information when acting in Git & GitHub?", with the held action types; a target's pending labels are one question (per-label Allow/Never, Allow all). The clearance API is unchanged.
 
+
+- 2026-10-19 — **Calendar events are labelled (#813)**: `gcal.*` declares `personal`, as `code.*` and `eventkit.*` already did. `gmail.*` stays unlabelled on purpose: a mailbox mixes financial, health and personal mail and a manifest carries one label. The suite apps are still unlabelled.
 - 2026-10-19 — **Windows gets a native PPMA desktop executable (#336)**: `scripts/install.ps1`
   installs PPMA's backend and checksum-verified Electron runtime as `PPMA.exe`, with Start menu
   and desktop shortcuts; the app owns the GUI and starts the backend sidecar.
