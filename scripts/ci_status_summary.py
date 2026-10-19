@@ -123,9 +123,23 @@ def _section(agents: str) -> tuple[list[str], int, int]:
     return lines, start, end
 
 
+def _real_date(text: str | None) -> bool:
+    try:
+        date.fromisoformat(str(text))
+    except ValueError:
+        return False
+    return True
+
+
 def _due(item: list[str], on: str | None) -> bool:
+    """A dated §2 entry no summary holds; one with no real date stays where it is."""
     found = _date(item)
-    return found is not None and not SUMMARY.match(item[0]) and on in (None, found)
+    return (
+        found is not None
+        and _real_date(found)
+        and not SUMMARY.match(item[0])
+        and on in (None, found)
+    )
 
 
 Files = dict[str, str]
@@ -151,14 +165,6 @@ def file_entry(name: str, text: str) -> list[str]:
     first = lines[0].removeprefix("- ").strip()
     rest = [f"  {line}" if line.strip() else "" for line in lines[1:]]
     return [f"- {name[:10]} — {first}", *rest]
-
-
-def _real_date(text: str | None) -> bool:
-    try:
-        date.fromisoformat(str(text))
-    except ValueError:
-        return False
-    return True
 
 
 def _file_items(files: Files | None, on: str | None) -> list[tuple[str, list[str]]]:

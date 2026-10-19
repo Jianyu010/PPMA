@@ -346,3 +346,12 @@ def test_an_entry_file_with_no_real_date_is_left_in_place() -> None:
     result = fold(agents(summary("2026-10-16")), None, None, "One.", files=files)
     assert result.removed == ("2026-10-18-a.md",)
     assert "Bad" not in result.log
+
+
+def test_a_section_entry_with_no_real_date_stays_in_place() -> None:
+    bad = entry("2026-10-99", "Bad (#8)")
+    text = agents(bad, entry("2026-10-18", "A (#3)"), summary("2026-10-16"))
+    result = fold(text, None, None, "One.")
+    assert result.folded == 1
+    assert "Bad (#8)" in status(result.agents)
+    assert "Bad (#8)" not in result.log
