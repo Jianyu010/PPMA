@@ -35,6 +35,10 @@ INBOX_APP = "inbox"
 """The app id of the PPMA app's own feed (``api.inbox``, #599): it shows the standard ``ui.*``
 commands sent to it and answers them like any app."""
 
+COULD_NOT_ANSWER = "I could not answer this here."
+"""How the inbox's converse answer to a request begins when the engine could not answer it
+(ADR-0040): no answer, so the Commander may still tell the user (#810)."""
+
 BUILT_IN_APPS = frozenset({IMPORTER_APP, INBOX_APP})
 """App ids PPMA's own server claims: no linked app may register their manifest or hold a token,
 so no other app can read their stream or answer for them (#607)."""

@@ -13,6 +13,11 @@ space showed the request at once (#695) and answered it from what PPMA holds whi
 entry of the space are dropped from the binding (nothing dangles); the kept ones are cited as
 ``memory`` basis refs.
 
+A request from the request box was answered from memory in the feed (ADR-0040): on its own wake
+(kinds ``user_request`` and ``surface_change`` only) the facade passes that reply in
+``WokeBy.answered``, and a decision whose only moves are ``ui.notify`` or ``ui.deliver_brief`` to
+the inbox is not issued: it would answer the user twice, maybe differently (#810).
+
 Rule 12 (#262): an entry marked ``unplaced`` responds to something PPMA has no record of, so
 only the user may be told or asked about it. A non-``ui.*`` command, a dispatch or an effect plan
 bound to one is withheld as unmet; on a wake about one, an effect that names no entry it serves
@@ -93,10 +98,11 @@ from ppma.core.decisions import BasisRef, CommandDraft, DispatchRequest
 from ppma.core.flow import check as flow_check
 from ppma.core.flow.content import ContentIndex
 from ppma.core.flow.labels import Pair, entry_sources, flow_of
+from ppma.core.records import INBOX_APP
 from ppma.core.surface.entry import EventSource, Unplaced
 from ppma.core.surface.holding import INTERNAL_PREFIX
 from ppma.hyper_agent.ports.harness import Budget, ContextItem
-from ppma_contracts.standard import UI_ASK, UI_NOTIFY, USER_REQUEST
+from ppma_contracts.standard import UI_ASK, UI_DELIVER_BRIEF, UI_NOTIFY, USER_REQUEST
 
 logger = logging.getLogger(__name__)
 
@@ -749,6 +755,30 @@ def replace_about(op: PlanOp, about: Sequence[str]) -> PlanOp:
     return op.model_copy(update={"about": tuple(about)})
 
 
+REQUEST_WAKE_KINDS = frozenset({USER_REQUEST_KIND, "surface_change"})
+"""The wake kinds a request's own intake raises: a wake with any other kind may be about
+something else the user should be told."""
+
+
+def _repeats_feed_answer(space_view: SpaceView, woke_by: WokeBy, answer: CommanderAnswer) -> bool:
+    """Whether ``answer`` only tells the inbox again what it already answered (#810).
+
+    A request from the request box is answered from memory in the feed (ADR-0040). On its own
+    wake, a decision whose every move is a ``ui.notify`` or ``ui.deliver_brief`` to the inbox
+    makes no move but a second answer, which may contradict the first: it is not issued.
+    """
+    if not woke_by.answered or not set(woke_by.kinds) <= REQUEST_WAKE_KINDS:
+        return False
+    if not answer.commands or answer.dispatch is not None or answer.plans:
+        return False
+    return all(
+        command.type in (UI_NOTIFY, UI_DELIVER_BRIEF)
+        and user_target(command.target, command.type, space_view.manifests, space_view.space)
+        == INBOX_APP
+        for command in answer.commands
+    )
+
+
 def assemble(
     space_view: SpaceView,
     woke_by: WokeBy,
@@ -759,8 +789,13 @@ def assemble(
 ) -> CommandProposal:
     """The proposal for ``answer`` over ``space_view``."""
     work = _Assembly(space_view, woke_by, settings)
-    for answered in answer.commands:
-        work.command(answered)
+    if _repeats_feed_answer(space_view, woke_by, answer):
+        work.notes.append(
+            "rule 2: the PPMA inbox already answered this request in the feed; not told twice"
+        )
+    else:
+        for answered in answer.commands:
+            work.command(answered)
     dispatch = work.dispatch(answer.dispatch)
     plans = work.plans(answer)
     work.holding()

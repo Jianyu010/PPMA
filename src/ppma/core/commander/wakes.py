@@ -68,6 +68,9 @@ class WokeBy(BaseModel):
     kinds: tuple[str, ...]
     refs: tuple[str, ...]
     text: str = ""
+    answered: tuple[str, ...] = ()
+    """What the PPMA inbox already answered the waking requests from memory (ADR-0040): the
+    user has read it, so the Commander neither repeats nor contradicts it (#810)."""
 
     @property
     def requesting_apps(self) -> tuple[str, ...]:
@@ -179,6 +182,8 @@ def render_woke_by(
         block["requesting_apps"] = list(woke_by.requesting_apps)
     if woke_by.event_apps:
         block["came_in"] = list(woke_by.event_apps)
+    if woke_by.answered:
+        block["answered_in_feed"] = list(woke_by.answered)
     block["entries"] = changed
     block["work"] = answered
     block["plans"] = due_plans

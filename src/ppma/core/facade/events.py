@@ -30,7 +30,7 @@ from ppma.core.ingestor import progress as ingest_progress
 from ppma.core.ingestor.ingestor import Ingestor, event_summary
 from ppma.core.ingestor.proposal import SurfaceProposal, WakeNote, event_app_refs
 from ppma.core.ingestor.surfaces import wake_key
-from ppma.core.records import INBOX_APP, flow_sources
+from ppma.core.records import COULD_NOT_ANSWER, INBOX_APP, flow_sources
 from ppma.core.surface.entry import UNKNOWN_SOURCE, JsonValue
 from ppma.core.surface.render import render_surface, split
 from ppma.core.triggers import ContinuationTrigger, TimerTrigger
@@ -616,7 +616,7 @@ class Events:
             reason = f"{type(exc).__name__}: {exc}"
             basis.append(BasisRef("failure", Task.CONVERSE_REPLY, reason))
             rationale = f"Could not answer in conversation: {reason}"
-            text = f"I could not answer this here. {exc}"
+            text = f"{COULD_NOT_ANSWER} {exc}"
 
         reply = text or "I have nothing to add yet."
         if on_delta is not None:
