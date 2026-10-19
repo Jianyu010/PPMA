@@ -193,7 +193,10 @@ async def test_a_meal_over_target_becomes_an_entry_and_a_decision(tmp_path: Path
                 "meal": "lunch",
                 "kcal": 1450,
                 "daily_target_kcal": 1900,
-                "logged_at": (_utcnow() - timedelta(minutes=30)).isoformat(),
+                "logged_at": max(
+                    _utcnow().replace(hour=0, minute=0, second=0, microsecond=0),
+                    _utcnow() - timedelta(minutes=30),
+                ).isoformat(),
                 "items": ["cheeseburger", "fries", "cola"],
             },
         )
@@ -256,10 +259,15 @@ async def test_a_meal_over_target_becomes_an_entry_and_a_decision(tmp_path: Path
                 ),
                 timeout=240.0,
             )
+            # The replay also carries earlier decisions' commands; judge only the last one's.
             streamed = [
-                Message.model_validate_json(sse.data)
-                for sse in command_events
-                if sse.event == "command"
+                message
+                for message in (
+                    Message.model_validate_json(sse.data)
+                    for sse in command_events
+                    if sse.event == "command"
+                )
+                if message.decision_id == last_id
             ]
             print("[live] commands on stream:", len(streamed))
             assert streamed, "the last decision issued a command but none reached the stream"
