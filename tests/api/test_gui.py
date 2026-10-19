@@ -517,6 +517,25 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
       latestModel.events.input({target:{value:""}});
       const freshAfterRevert = polledDetail.hidden === false
         && polledDetail.textContent === "Changed during edit";
+      // F7: refreshing saved settings while a same-provider model edit is unsaved must
+      // retain a hidden detail node, so poll + revert can restore current diagnostics.
+      latestModel.events.input({target:{value:"pending-redraw"}});
+      const refreshControl = windows.flatten().find(n => n.tag === "button"
+        && n.textContent === "Refresh saved settings");
+      await refreshControl.events.click();
+      await new Promise(r => setImmediate(r));
+      const redrawnDetail = windows.querySelector('[data-engine-detail="main"]');
+      const dormantDuringRedraw = redrawnDetail?.hidden === true;
+      initial[0] = {slot:"main",kind:"claude-code",status:"failing",
+                    detail:"Health changed after refresh"};
+      await tick();
+      const latestAfterRedraw = redrawnDetail?.textContent === "Health changed after refresh"
+        && redrawnDetail.hidden === true;
+      const refreshedModel = windows.flatten().find(n => n.tag === "input"
+        && n.attrs.name === "model");
+      refreshedModel.events.input({target:{value:""}});
+      const restoredAfterRedraw = redrawnDetail?.hidden === false
+        && redrawnDetail.textContent === "Health changed after refresh";
       // F6: a configured model starts without detail, then gains one through a health poll.
       initial[0] = {slot:"main",kind:"claude-code",status:"works",detail:null};
       const noDetailInitially = new TestNode("root");
@@ -536,8 +555,9 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
         savedBadge, editedBadge, preservedInput, hiddenOldDetail,
         beforeCount, afterCount, afterEditCount, afterRevertCount, secondTestCount,
         pollRestoresDetail, pollClearsMessage, sameStatusUpdated,
-        hiddenDuringEdit, freshAfterRevert, preparedForFirstError,
-        firstErrorAppears, detailStillInDom, windowsTestEnabled, windowsBadge, testCalls,
+        hiddenDuringEdit, freshAfterRevert, dormantDuringRedraw, latestAfterRedraw,
+        restoredAfterRedraw, preparedForFirstError, firstErrorAppears,
+        detailStillInDom, windowsTestEnabled, windowsBadge, testCalls,
         probe:probe?.body, requests:calls.length,
       }));
     """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
@@ -573,6 +593,9 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
     assert found["sameStatusUpdated"]
     assert found["hiddenDuringEdit"]
     assert found["freshAfterRevert"]
+    assert found["dormantDuringRedraw"]
+    assert found["latestAfterRedraw"]
+    assert found["restoredAfterRedraw"]
     assert found["preparedForFirstError"]
     assert found["firstErrorAppears"]
     assert found["windowsTestEnabled"]
