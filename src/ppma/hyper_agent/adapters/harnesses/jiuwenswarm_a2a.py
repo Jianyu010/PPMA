@@ -101,7 +101,7 @@ def _parse_final(response: object, request_id: str, context_id: str) -> str:
                 raise PermanentInferenceError("A2A part marked as reasoning")
             # A2A parts are a tagged union: a text value cannot launder a file
             # or structured payload attached to the same untrusted part.
-            if "file" in part or "data" in part:
+            if any(field in part for field in ("file", "data", "url", "raw")):
                 raise PermanentInferenceError("A2A response includes unsupported non-text data")
             value = part.get("text")
             if not isinstance(value, str) or not value.strip():
