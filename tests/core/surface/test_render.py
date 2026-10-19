@@ -130,7 +130,8 @@ def test_render_surface_is_creation_ordered_without_any_replica() -> None:
         assert SECRET_EVENT not in text
         assert "evidence_count" in text
         parsed = json.loads(text)
-        assert [item["id"] for item in parsed] == [e.entry_id for e in sorted(surface, key=lambda e: (e.times.first_seen, e.entry_id))]
+        expected = sorted(surface, key=lambda entry: (entry.times.first_seen, entry.entry_id))
+        assert [item["id"] for item in parsed] == [entry.entry_id for entry in expected]
         assert all("evidence" not in item for item in parsed)
     assert render_surface(external, work) == render_surface(list(reversed(external)), work)
     assert render_surface([], {}) == "[]"
