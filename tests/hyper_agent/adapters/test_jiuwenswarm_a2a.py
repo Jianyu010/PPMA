@@ -1,0 +1,230 @@
+"""Offline JiuwenSwarm A2A Harness contract/negative regressions (#807).
+
+The adapter has no real HTTP backend or production bootstrap path. These tests
+exercise JSON-RPC protocol parsing and preflight with a fake async transport only.
+"""
+
+import asyncio
+from collections.abc import Callable
+from datetime import UTC, datetime
+from itertools import count
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from ppma.hyper_agent.adapters.harnesses.jiuwenswarm_a2a import (
+    MAX_REPORT_BYTES,
+    JiuwenSwarmA2AHarness,
+)
+from ppma.hyper_agent.ports.errors import (
+    NotClearedError,
+    PermanentInferenceError,
+)
+from ppma.hyper_agent.ports.harness import (
+    Budget,
+    ContextItem,
+    DispatchEnvelope,
+    DispatchOutcome,
+)
+from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
+from ppma.missions.worker import run_dispatch
+
+
+def _envelope(tmp_path: Path, **updates: Any) -> DispatchEnvelope:
+    fields: dict[str, Any] = {
+        "dispatch_id": "d1",
+        "goal": "PRIVATE_GOAL_TEXT",
+        "completion_criteria": ("answer briefly",),
+        "context": (ContextItem("resource://private", "CONTEXT_SECRET", frozenset()),),
+        "tool_scope": (),
+        "budget": Budget(max_wall_seconds=20),
+        "deadline": None,
+        "stop_conditions": (),
+        "workspace": tmp_path,
+        "sensitivity": frozenset(),
+    }
+    fields.update(updates)
+    return DispatchEnvelope(**fields)
+
+
+def _result(
+    payload: dict[str, Any],
+    *,
+    state: str = "TASK_STATE_COMPLETED",
+    artifacts: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    message = payload["params"]["message"]
+    return {
+        "jsonrpc": "2.0",
+        "id": payload["id"],
+        "result": {
+            "task": {
+                "id": "server-task-1",
+                "contextId": message["contextId"],
+                "status": {
+                    "state": state,
+                    "message": {
+                        "parts": [
+                            {"text": "PRIVATE-REASONING", "metadata": {"jiuwen_thought": True}}
+                        ]
+                    },
+                },
+                "artifacts": artifacts
+                if artifacts is not None
+                else [{"name": "response", "parts": [{"text": "final answer"}]}],
+            }
+        },
+    }
+
+
+class FakeTransport:
+    """Record egress count and return a handler-produced response without network access."""
+
+    def __init__(self, handler: Callable[[dict[str, Any]], object] | None = None) -> None:
+        self.calls: list[dict[str, Any]] = []
+        self._handler = handler
+
+    async def __call__(self, payload: dict[str, Any]) -> object:
+        self.calls.append(payload)
+        if self._handler is None:
+            return _result(payload)
+        return self._handler(payload)
+
+
+def _harness(fake: FakeTransport, **kwargs: Any) -> JiuwenSwarmA2AHarness:
+    ids = count()
+    return JiuwenSwarmA2AHarness(
+        fake,
+        trust=EngineTrust.of(TrustLevel.CLOUD),
+        new_id=lambda: f"request{next(ids)}",
+        clock=lambda: datetime(2026, 10, 19, tzinfo=UTC),
+        **kwargs,
+    )
+
+
+def test_completed_task_yields_only_final_text_and_unknown_usage(tmp_path: Path) -> None:
+    fake = FakeTransport()
+    result = asyncio.run(_harness(fake).run(_envelope(tmp_path)))
+    assert result.outcome is DispatchOutcome.COMPLETED
+    assert result.report == "final answer"
+    assert result.evidence == ()
+    assert result.proposed_delta is None
+    assert result.artifacts == ()
+    assert result.usage.cost_known is False
+    assert result.provenance.adapter == "jiuwenswarm-a2a"
+    assert result.provenance.request_id == "request0"
+    assert len(fake.calls) == 1
+    request = fake.calls[0]
+    assert request["method"] == "SendMessage"
+    assert request["params"]["message"]["role"] == "ROLE_USER"
+    payload_text = request["params"]["message"]["parts"][0]["text"]
+    assert "PRIVATE_GOAL_TEXT" in payload_text
+    assert "CONTEXT_SECRET" in payload_text
+    assert "resource://private" not in payload_text  # raw ref/URI not disclosed
+    assert "PRIVATE-REASONING" not in result.report
+    assert "PRIVATE-REASONING" not in result.log
+
+
+@pytest.mark.parametrize(
+    ("updates", "error_type"),
+    [
+        ({"sensitivity": None}, NotClearedError),
+        (
+            {"context": (ContextItem("x", "secret", frozenset({"health"})),)},
+            NotClearedError,
+        ),
+        ({"budget": Budget(max_wall_seconds=10, max_tokens=100)}, PermanentInferenceError),
+        ({"budget": Budget(max_wall_seconds=10, max_cost_usd=0.5)}, PermanentInferenceError),
+        ({"budget": Budget(max_wall_seconds=0)}, PermanentInferenceError),
+        ({"tool_scope": ("mail.send",)}, PermanentInferenceError),
+        ({"goal": "X" * 20_000}, PermanentInferenceError),
+    ],
+)
+def test_preflight_refusal_has_zero_egress(
+    tmp_path: Path, updates: dict[str, Any], error_type: type[Exception]
+) -> None:
+    fake = FakeTransport()
+    with pytest.raises(error_type) as exc:
+        asyncio.run(_harness(fake).run(_envelope(tmp_path, **updates)))
+    assert fake.calls == []
+    assert isinstance(exc.value, PermanentInferenceError)
+    assert exc.value.calls == 0
+    assert "PRIVATE_GOAL_TEXT" not in str(exc.value)
+    assert "CONTEXT_SECRET" not in str(exc.value)
+
+
+@pytest.mark.parametrize("state", ["TASK_STATE_WORKING", "TASK_STATE_SUBMITTED", "TASK_STATE_FAILED",
+                                   "TASK_STATE_CANCELED", "TASK_STATE_INPUT_REQUIRED"])
+def test_noncompleted_states_are_never_accepted_or_retried(tmp_path: Path, state: str) -> None:
+    fake = FakeTransport(lambda req: _result(req, state=state))
+    with pytest.raises(PermanentInferenceError, match="not completed"):
+        asyncio.run(_harness(fake).run(_envelope(tmp_path)))
+    assert len(fake.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda r: r.update(id="wrong-rpc-id"),
+        lambda r: r["result"]["task"].update(contextId="other-context"),
+        lambda r: r["result"]["task"].update(artifacts=[]),
+        lambda r: r["result"]["task"].update(artifacts=[{"name": "trace", "parts": [{"text": "oops"}]}]),
+        lambda r: r["result"]["task"].update(artifacts=[{"name": "response", "parts": [{"file": "remote"}]}]),
+        lambda r: r["result"]["task"].update(artifacts=[{"name": "response", "parts": [{"text": "leak", "metadata": {"jiuwen_thought": True}}]}]),
+        lambda r: r["result"]["task"].update(artifacts=[{"name": "response", "metadata": {"jiuwen_thought": True}, "parts": [{"text": "leak"}]}]),
+        lambda r: r.update(error={"code": 429, "message": "PRIVATE_REMOTE_ERROR"}),
+        lambda r: r["result"]["task"].update(artifacts=[{"name": "response", "parts": [{"text": "x" * (MAX_REPORT_BYTES + 1)}]}]),
+    ],
+)
+def test_malformed_or_untrusted_remote_result_fails_closed(
+    tmp_path: Path, change: Callable[[dict[str, Any]], None]
+) -> None:
+    def broken(payload: dict[str, Any]) -> dict[str, Any]:
+        result = _result(payload)
+        change(result)
+        return result
+
+    fake = FakeTransport(broken)
+    with pytest.raises(PermanentInferenceError) as exc:
+        asyncio.run(_harness(fake).run(_envelope(tmp_path)))
+    assert len(fake.calls) == 1
+    assert "PRIVATE_REMOTE_ERROR" not in str(exc.value)
+
+
+def test_transport_disconnection_is_ambiguous_and_not_retried(tmp_path: Path) -> None:
+    def disconnect(payload: dict[str, Any]) -> object:
+        raise OSError("UPSTREAM_SECRET_AFTER_ACCEPT")
+
+    fake = FakeTransport(disconnect)
+    with pytest.raises(PermanentInferenceError, match="ambiguous") as exc:
+        asyncio.run(_harness(fake).run(_envelope(tmp_path)))
+    assert "UPSTREAM_SECRET" not in str(exc.value)
+    assert len(fake.calls) == 1
+
+
+def test_distinct_concurrent_dispatches_get_isolated_contexts(tmp_path: Path) -> None:
+    fake = FakeTransport()
+    harness = _harness(fake)
+    async def run_both() -> tuple[Any, Any]:
+        return await asyncio.gather(
+            harness.run(_envelope(tmp_path, dispatch_id="a")),
+            harness.run(_envelope(tmp_path, dispatch_id="b")),
+        )
+    a, b = asyncio.run(run_both())
+    assert {a.dispatch_id, b.dispatch_id} == {"a", "b"}
+    ids = [req["params"]["message"]["contextId"] for req in fake.calls]
+    assert len(set(ids)) == 2
+    assert len(fake.calls) == 2
+
+
+def test_worker_returns_failed_proposal_on_remote_rejection(tmp_path: Path) -> None:
+    fake = FakeTransport(lambda req: _result(req, state="TASK_STATE_FAILED"))
+    result = asyncio.run(run_dispatch(_harness(fake), _envelope(tmp_path)))
+    assert result.outcome is DispatchOutcome.FAILED
+    assert result.proposed_delta is None
+    assert result.report == ""
+    assert result.artifacts == ()
+    assert len(fake.calls) == 1
+    assert "PRIVATE_GOAL_TEXT" not in result.log
+    assert "CONTEXT_SECRET" not in result.log
