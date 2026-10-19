@@ -287,10 +287,15 @@ class Runtime:
                 # v0 wakes are state: a wake record left behind by a crash is re-queued here.
                 await self.wake_due(space)
                 # #405: after the wakes, an ingestion a crash interrupted. Its early wake is
-                # already on record (queued just above, if it is still due), so the extraction it
-                # owes can never overtake the Commander's early answer.
+                # queued just above when still due. Keep its continuation on that same
+                # single-worker lane while the fast wake record remains outstanding.
+                pending_wakes = await self._state.list(space, prefix=WAKE_PREFIX)
+                fast_wake_pending = any(
+                    "fast_event" in record.value.get("kinds", ()) for record in pending_wakes
+                )
+                continuation_lane = RESPONSES.name if fast_wake_pending else BACKGROUND.name
                 for continuation in await self._core.owed_continuations(space):
-                    self._lanes[BACKGROUND.name].submit_detached(LaneItem(trigger=continuation))
+                    self._lanes[continuation_lane].submit_detached(LaneItem(trigger=continuation))
         # A dispatch a restart cut off runs again from the envelope its record kept (#171).
         for resumed in resumed_dispatches:
             task = asyncio.create_task(self._dispatches.resume_dispatch(resumed))
@@ -428,6 +433,7 @@ class Runtime:
             )
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
+        fast_wake = False
         if self._scheduler is not None:
             await self._scheduler.refresh(trigger.space)
             if not isinstance(trigger, SurfaceChangedTrigger):

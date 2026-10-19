@@ -15,8 +15,9 @@ import pytest
 from ppma.bootstrap.wiring import wire_core
 from ppma.core.calibration import FixedCalibrator
 from ppma.core.commander.wakes import WAKE_PREFIX
-from ppma.core.commit import Committer
+from ppma.core.commit import Applied, Committer
 from ppma.core.core import Handled
+from ppma.core.decisions import ActivationDecision, DecisionKind
 from ppma.core.ingestor import progress as ingest_progress
 from ppma.core.triggers import (
     BACKGROUND,
@@ -185,17 +186,55 @@ async def test_a_restart_queues_the_owed_wake_before_the_owed_continuation(
     assert handled.owed == (ContinuationTrigger(space=_SPACE, event_id=message.id),)
 
     restarted = _restart(built, tmp_path)
-    queued = _recorder(restarted.runtime, monkeypatch)
+    queued: dict[str, list[LaneItem]] = {BACKGROUND.name: [], RESPONSES.name: []}
+    for lane_name in queued:
+        monkeypatch.setattr(
+            restarted.runtime._lanes[lane_name],
+            "submit_detached",
+            queued[lane_name].append,
+        )
     await restarted.runtime.start()
     try:
-        assert [type(item.trigger).__name__ for item in queued] == [
+        assert [type(item.trigger).__name__ for item in queued[RESPONSES.name]] == [
             "SurfaceChangedTrigger",
             "ContinuationTrigger",
-        ], "the wake still due first, then the extraction; the event is not routed again"
-        assert queued[1].trigger == ContinuationTrigger(space=_SPACE, event_id=message.id)
+        ], "the due fast wake and continuation share the reserved lane after restart"
+        assert queued[RESPONSES.name][1].trigger == ContinuationTrigger(
+            space=_SPACE, event_id=message.id
+        )
+        assert queued[BACKGROUND.name] == []
         assert _tasks(built) == ["ingest.gate"], "the restart asked the model nothing"
     finally:
         await restarted.runtime.stop()
+
+
+async def test_a_continuation_without_surface_deltas_is_still_queued(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A delta-less handled result still queues its continuation without a wake record."""
+    built = helpers.build_runtime(tmp_path, fast_events=True)
+    message = helpers.event(_SPACE, "notes.logged", payload={"text": "Lunch"})
+    continuation = ContinuationTrigger(space=_SPACE, event_id=message.id)
+    handled = Handled(
+        decision=ActivationDecision(
+            decision_id="d1", kind=DecisionKind.NOOP, rationale="recovered", basis=()
+        ),
+        applied=Applied(version=1, commands=(), events=()),
+        owed=(continuation,),
+    )
+
+    async def handle(*_args: Any, **_kwargs: Any) -> Handled:
+        return handled
+
+    monkeypatch.setattr(built.runtime._core, "handle", handle)
+    queued: list[LaneItem] = []
+    monkeypatch.setattr(built.runtime._lanes[BACKGROUND.name], "submit_detached", queued.append)
+
+    await built.runtime._handle(
+        EventTrigger(space=_SPACE, seq=1, message=message), BACKGROUND, None
+    )
+
+    assert [item.trigger for item in queued] == [continuation]
 
 
 # ---------------------------------------------------------------- the whole path
