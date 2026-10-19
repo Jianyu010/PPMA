@@ -26,6 +26,9 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   (ADR-0040), and the decide framing says not to answer again. A decision whose only moves are a
   `ui.notify` or `ui.deliver_brief` to the inbox is not issued on that wake. A reply that could
   not answer is no answer, so the Commander may still tell the user then.
+- 2026-10-19 — **Windows gets a native PPMA desktop executable (#336)**: `scripts/install.ps1`
+  installs PPMA's backend and checksum-verified Electron runtime as `PPMA.exe`, with Start menu
+  and desktop shortcuts; the app owns the GUI and starts the backend sidecar.
 
 - 2026-10-19 — **Desktop has a skippable startup screen (#680)**: an interactive launch shows a short animated PPMA intro while the backend starts; Skip opens the GUI immediately, startup errors replace the intro, and login/background launches stay hidden.
 - 2026-10-19 — **Extract answers without deliberating (#688)**: `EXTRACT_FRAMING` (and so the
