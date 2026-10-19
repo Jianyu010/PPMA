@@ -46,9 +46,12 @@ def report(log: str, *, status: dict[str, Any] | None = None) -> dict[str, Any]:
             "cache_read_invalid_asks": 0,
         }
     )
+    unparsed = 0
     for line in log.splitlines():
         match = ASK.search(line)
         if match is None:
+            if "core ask completed " in line:
+                unparsed += 1
             continue
         row = rows[match.group("task")]
         row["asks"] += 1
@@ -87,12 +90,15 @@ def report(log: str, *, status: dict[str, Any] | None = None) -> dict[str, Any]:
         "tasks": result,
         "totals": {
             "asks": log_total,
+            "unparsed_core_completed_lines": unparsed,
             "calls": sum(row["calls"] for row in rows.values()),
             "input_tokens": input_total,
             "output_tokens": sum(row["output_tokens"] for row in rows.values()),
             "status_live_asks": status_total,
             "status_consistent": (
-                log_total == status_total if isinstance(status_total, int) else None
+                unparsed == 0 and log_total == status_total
+                if isinstance(status_total, int)
+                else None
             ),
         },
         "event_type_calls": None,
