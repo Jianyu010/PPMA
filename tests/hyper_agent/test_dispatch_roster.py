@@ -167,6 +167,7 @@ async def test_candidates_carry_trust_and_opencode_models(
         return ["vendor/mini", "vendor/pro"], "CLI-reported models"
 
     monkeypatch.setattr(engine_runtime, "_cli_models", fake_models)
+    monkeypatch.setattr(engine_runtime, "_cli_ready", lambda kind, hidden: (True, None))
     candidates = {item.id: item for item in await manager.dispatch_candidates()}
     # Not checked in: opencode's catalog is not listed at all.
     assert listed == []
@@ -181,6 +182,71 @@ async def test_candidates_carry_trust_and_opencode_models(
     assert candidates["opencode"].models == ("vendor/mini", "vendor/pro")
     assert candidates["main"].agent is not None
     assert candidates["main"].model == "m"
+
+
+@pytest.mark.anyio
+async def test_a_logged_out_cli_is_unavailable_and_probes_are_cached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#860 review F2/F3: a checked-in CLI that reports a logout is not picked, an
+    inconclusive probe keeps it, and neither the login nor opencode's models are re-probed on
+    every dispatch."""
+    manager = _manager(tmp_path, monkeypatch)
+    _which(monkeypatch, "claude", "codex", "opencode")
+    probes: list[str] = []
+    listed: list[str] = []
+    answers = {
+        "claude-code": (False, "claude is not logged in"),
+        "codex": (False, "CLI login check unavailable or timed out"),
+        "opencode": (True, None),
+    }
+
+    def fake_ready(kind: str, hidden: Path) -> tuple[bool, str | None]:
+        probes.append(kind)
+        return answers[kind]
+
+    def fake_models(kind: str, hidden: Path) -> tuple[list[str], str]:
+        listed.append(kind)
+        return ["vendor/mini"], "CLI-reported models"
+
+    monkeypatch.setattr(engine_runtime, "_cli_ready", fake_ready)
+    monkeypatch.setattr(engine_runtime, "_cli_models", fake_models)
+    for kind in ("claude-code", "codex", "opencode"):
+        manager.set_dispatch(kind, DispatchCheckIn(checked_in=True))
+
+    first = {item.id: item for item in await manager.dispatch_candidates()}
+    second = {item.id: item for item in await manager.dispatch_candidates()}
+    assert sorted(probes) == ["claude-code", "codex", "opencode"]
+    assert listed == ["opencode"]
+    for candidates in (first, second):
+        assert candidates["claude-code"].available is False
+        assert candidates["codex"].available is True
+        assert candidates["opencode"].models == ("vendor/mini",)
+    views = {view.id: view for view in manager.dispatch_agents()}
+    assert views["claude-code"].detail == "claude is not logged in"
+
+    # Checking a CLI in again (the owner just logged in) probes it afresh.
+    answers["claude-code"] = (True, None)
+    manager.set_dispatch("claude-code", DispatchCheckIn(checked_in=True))
+    third = {item.id: item for item in await manager.dispatch_candidates()}
+    assert third["claude-code"].available is True
+    assert probes.count("claude-code") == 2
+
+
+@pytest.mark.anyio
+async def test_no_cli_is_available_when_the_mission_sandbox_does_not_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#860 review F1: the startup probe's failure makes every CLI unavailable, with why."""
+    manager = _manager(tmp_path, monkeypatch)
+    _which(monkeypatch, "claude")
+    monkeypatch.setattr(engine_runtime, "_cli_ready", lambda kind, hidden: (True, None))
+    manager.set_dispatch("claude-code", DispatchCheckIn(checked_in=True))
+    manager.set_mission_sandbox_problem("The mission sandbox does not run on this host")
+    (candidate,) = await manager.dispatch_candidates()
+    assert candidate.available is False
+    (view,) = manager.dispatch_agents()
+    assert view.detail == "The mission sandbox does not run on this host"
 
 
 def test_dispatch_routes_are_owner_only_and_check_agents_in(

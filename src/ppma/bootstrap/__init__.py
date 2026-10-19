@@ -55,6 +55,7 @@ from ppma.bootstrap.wiring import (
     AGENTS,
     CheckedInClaude,
     build_agent,
+    check_mission_sandbox,
     cli_mission_sandbox,
     engine_reads,
     fast_events_enabled,
@@ -641,6 +642,14 @@ def build(
             clock=_utcnow, hidden=hidden, files=files.resolve, reads=engine_reads()
         )
         if manager is not None:
+            # Probe the mission sandbox once now, as ``--agent claude-code`` does (#164): on a
+            # host where it does not run, every CLI is unavailable for dispatch with the reason,
+            # instead of each mission failing late. Not fatal: URL engines need no sandbox.
+            try:
+                check_mission_sandbox(sandbox_root, hidden)
+            except ValueError as exc:
+                logger.warning("dispatch: workspace missions unavailable: %s", exc)
+                manager.set_mission_sandbox_problem("The mission sandbox does not run on this host")
             missions = RosterHarness(
                 manager,
                 fallback=AskHarness(built_agent, clock=_utcnow),

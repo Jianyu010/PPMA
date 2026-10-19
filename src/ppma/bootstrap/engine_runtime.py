@@ -72,6 +72,9 @@ CLI_KINDS: tuple[str, ...] = ("claude-code", "codex", "opencode")
 HEALTH_HTTP_TIMEOUT = 3.0
 HEALTH_CLI_TIMEOUT = 5.0
 HEALTH_INTERVAL = 1.0
+# The dispatch roster re-checks a CLI's login and re-lists opencode's models at most this often:
+# both change only when the owner logs in or out or edits the CLI's providers (#855 review).
+DISPATCH_PROBE_TTL = 300.0
 # Health probes never invoke a billable inference prompt.
 
 
@@ -436,6 +439,12 @@ class EngineManager:
         # The dispatch roster's check-ins (#855): {CLI kind or openai slot id: checked in}.
         # Only these booleans are persisted; no credential ever is.
         self._dispatch: dict[str, bool] = {}
+        # Per CLI kind: (ready, detail, monotonic time checked), and opencode's model listing
+        # with its time; reused for DISPATCH_PROBE_TTL so a dispatch spawns no probe (#855).
+        self._cli_login: dict[str, tuple[bool, str | None, float]] = {}
+        self._opencode_models: tuple[tuple[str, ...], float] | None = None
+        # Why a workspace mission cannot run on this host, if the startup probe said so.
+        self._mission_sandbox_problem: str | None = None
         self.agent = RuntimeAgent()
         self.agent.bind_status(self._record)
         self._config: dict[str, dict[str, Any]] = {slot: {"kind": None} for slot in SLOTS}
@@ -580,7 +589,7 @@ class EngineManager:
                 Candidate(
                     id=kind,
                     kind=kind,
-                    available=True,
+                    available=self._cli_problem(kind, named) is None,
                     checked_in=self._dispatch.get(kind, False),
                     workspace=True,
                     trust=self._trust(config) if config is not None else self._default_trust,
@@ -610,8 +619,12 @@ class EngineManager:
         with self._guard:
             views: list[DispatchAgentView] = []
             for entry in self._dispatch_base():
-                # An openai slot shows its health detail; a detected CLI needs none.
-                detail = self._detail.get(entry.id) if entry.kind == "openai" else None
+                # An openai slot shows its health detail; a CLI why it cannot run, if known.
+                detail = (
+                    self._detail.get(entry.id)
+                    if entry.kind == "openai"
+                    else self._cli_problem(entry.kind, None)
+                )
                 views.append(
                     DispatchAgentView(
                         id=entry.id,
@@ -630,13 +643,55 @@ class EngineManager:
         the event loop: a bounded, non-generating CLI call (invariant 12)."""
         with self._guard:
             base = self._dispatch_base()
+        now = time.monotonic()
+        stale = [
+            entry.kind
+            for entry in base
+            if entry.kind in CLI_KINDS
+            and entry.checked_in
+            and now - self._cli_login.get(entry.kind, (True, None, -DISPATCH_PROBE_TTL))[2]
+            >= DISPATCH_PROBE_TTL
+        ]
+        for kind in stale:
+            ready, detail = await asyncio.to_thread(_cli_ready, kind, self.path.parent)
+            with self._guard:
+                self._cli_login[kind] = (ready, detail, time.monotonic())
+        if stale:
+            with self._guard:
+                base = self._dispatch_base()
         models: tuple[str, ...] = ()
         if any(entry.kind == "opencode" and entry.checked_in and entry.available for entry in base):
-            found, _detail = await asyncio.to_thread(_cli_models, "opencode", self.path.parent)
-            models = tuple(found)
+            cached = self._opencode_models
+            if cached is not None and now - cached[1] < DISPATCH_PROBE_TTL:
+                models = cached[0]
+            else:
+                found, _detail = await asyncio.to_thread(_cli_models, "opencode", self.path.parent)
+                models = tuple(found)
+                self._opencode_models = (models, time.monotonic())
         return [
             entry if entry.kind != "opencode" else replace(entry, models=models) for entry in base
         ]
+
+    def set_mission_sandbox_problem(self, problem: str | None) -> None:
+        """Record why a workspace mission cannot run on this host (the startup probe), so every
+        CLI is unavailable for dispatch with that reason instead of failing per mission (#855)."""
+        with self._guard:
+            self._mission_sandbox_problem = problem
+
+    def _cli_problem(self, kind: str, slot: Slot | None) -> str | None:
+        """Why a detected CLI cannot run a mission now, or ``None``. Under the guard.
+
+        The host's mission sandbox comes first; then a completed model call in a slot naming
+        the kind (stronger evidence than a login probe); then the last login probe. A probe
+        that could not run is inconclusive and never makes a CLI unavailable."""
+        if self._mission_sandbox_problem is not None:
+            return self._mission_sandbox_problem
+        if slot is not None and self._cli_verified[slot] is True:
+            return None
+        ready, detail, _at = self._cli_login.get(kind, (True, None, 0.0))
+        if ready or (detail or "").startswith("CLI login check unavailable"):
+            return None
+        return detail or f"{kind} is not ready"
 
     def set_dispatch(self, agent_id: str, change: DispatchCheckIn) -> DispatchAgentView:
         """Check one dispatch agent in or out; the next dispatch reads it (#855)."""
@@ -653,6 +708,10 @@ class EngineManager:
             self._persist(config, dispatch)
             with self._guard:
                 self._dispatch = dispatch
+                # A new check-in is probed afresh: the owner may have just logged in.
+                self._cli_login.pop(agent_id, None)
+                if agent_id == "opencode":
+                    self._opencode_models = None
                 return next(view for view in self.dispatch_agents() if view.id == agent_id)
 
     async def discover_models(self, kind: Kind) -> dict[str, list[str] | str]:
