@@ -110,6 +110,17 @@ def test_malformed_http_envelope_through_client_is_permanent_without_retry(body:
     assert opener.call_count == 1
 
 
+def test_deeply_nested_json_envelope_is_permanent_without_retry() -> None:
+    # Some JSON decoders report excessive nesting as RecursionError, not JSONDecodeError.
+    raw = b"[" * 20_000 + b"]" * 20_000
+    response, (call, opener) = _http_post(raw)
+    client = LLMClient(base_url="https://example.invalid/v1", model="m", post=lambda *args: call())
+    with pytest.raises(LLMError, match="invalid JSON or UTF-8"):
+        _complete(client)
+    assert opener.call_count == 1
+    assert response.closed
+
+
 def test_valid_http_envelope_flows_through_client_without_retry() -> None:
     encoded = b'{"model":"m","id":"r","choices":[{"message":{"content":"ok"}}]}'
     response, (call, opener) = _http_post(encoded)
