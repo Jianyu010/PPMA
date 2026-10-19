@@ -139,7 +139,7 @@ def test_completed_task_yields_only_final_text_and_unknown_usage(tmp_path: Path)
         ({"budget": Budget(max_wall_seconds=0)}, PermanentInferenceError),
         ({"tool_scope": ("mail.send",)}, PermanentInferenceError),
         ({"goal": "X" * 20_000}, PermanentInferenceError),
-        ({"goal": "bad\\ud800text"}, PermanentInferenceError),
+        ({"goal": "bad\ud800text"}, PermanentInferenceError),
     ],
 )
 def test_preflight_refusal_has_zero_egress(
@@ -214,7 +214,7 @@ def test_noncompleted_states_are_never_accepted_or_retried(tmp_path: Path, state
             artifacts=[{"name": "response", "parts": [{"text": "x" * (MAX_REPORT_BYTES + 1)}]}]
         ),
         lambda r: r["result"]["task"].update(
-            artifacts=[{"name": "response", "parts": [{"text": "bad\\ud800text"}]}]
+            artifacts=[{"name": "response", "parts": [{"text": "bad\ud800text"}]}]
         ),
     ],
 )
