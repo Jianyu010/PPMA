@@ -15,12 +15,12 @@ from typing import Any
 ASK = re.compile(
     r"core ask completed task=(?P<task>[a-z][a-z0-9_.-]*) "
     r"wall_s=(?P<wall>[0-9.]+) calls=(?P<calls>\d+) "
-    r"input_tokens=(?P<input>\d+) output_tokens=(?P<output>\d+)(?=\\s|$)"
+    r"input_tokens=(?P<input>\d+) output_tokens=(?P<output>\d+)(?=\s|$)"
 )
 # Cache fields can be omitted, reordered or separated by new diagnostic fields.
 # Parse only the suffix of a matched Core completion, never arbitrary unrelated lines.
 CACHE_FIELD = re.compile(
-    r"(?:^|\\s)(cache_read_tokens|cache_write_tokens)=(unknown|\\d+)(?=\\s|$)"
+    r"(?:^|\s)(cache_read_tokens|cache_write_tokens)=(unknown|\d+)(?=\s|$)"
 )
 
 
