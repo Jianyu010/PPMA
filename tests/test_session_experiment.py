@@ -143,24 +143,26 @@ def _csv(rows: list[list[str]]) -> str:
 def _put(root: Path, rel: str, value: object) -> None:
     path = root / rel
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(value if isinstance(value, str) else json.dumps(value))
+    path.write_text(value if isinstance(value, str) else json.dumps(value), encoding="utf-8")
 
 
 def _solve(lane: str, task: str, root: Path, base: str = "") -> None:
     """Write a correct answer for one task into the workspace."""
     pkg = root / "project/invoicing"
     if task == "code.seed":
-        (pkg / "money.py").write_text(MONEY_SEED)
-        (pkg / "tax.py").write_text(TAX)
-        src = (pkg / "invoice.py").read_text()
+        (pkg / "money.py").write_text(MONEY_SEED, encoding="utf-8")
+        (pkg / "tax.py").write_text(TAX, encoding="utf-8")
+        src = (pkg / "invoice.py").read_text(encoding="utf-8")
         src = src.replace("Fraction(line.quantity * line.unit_price) * rate(region)",
                           "line_net(line) * rate(region)")  # fmt: skip
-        (pkg / "invoice.py").write_text(src)
+        (pkg / "invoice.py").write_text(src, encoding="utf-8")
     elif task == "code.credit":
-        (pkg / "money.py").write_text(MONEY)
-        (pkg / "lines.py").write_text(LINES)
+        (pkg / "money.py").write_text(MONEY, encoding="utf-8")
+        (pkg / "lines.py").write_text(LINES, encoding="utf-8")
     elif task == "code.render":
-        (pkg / "invoice.py").write_text((pkg / "invoice.py").read_text() + INVOICE_EXTRA)
+        (pkg / "invoice.py").write_text(
+            (pkg / "invoice.py").read_text(encoding="utf-8") + INVOICE_EXTRA
+        )
     elif task == "code.slug":
         _put(root, f"{base}/slugkit/slugkit.py", SLUG)
     elif task == "trip.seed":
@@ -266,3 +268,26 @@ def test_parse_events_sums_steps_tools_and_cache() -> None:
     parse_events([json.dumps(e) for e in events] + ["not json"], run)
     assert (run.session, run.steps, run.tools, run.text) == ("ses_1", 2, 1, "DONE")
     assert (run.input_miss, run.cache_read, run.cache_write, run.output) == (110, 1900, 7, 6)
+
+
+def test_verifiers_reject_malformed_items_instead_of_raising() -> None:
+    from scripts.session_experiment.lane_health import check_plan, check_week
+
+    meals = [{"name": n, "items": ["oats", ["rice"]]} for n in ("breakfast", "lunch", "dinner")]
+    assert not check_plan({"meals": meals}, vegetarian=False)[0]
+    days = [{"day": d, "exercises": [["jog"]]} for d in ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat")]
+    days.append({"day": "Sun", "exercises": []})
+    assert not check_week({"days": days})[0]
+    trip = {"days": [{"date": "2026-11-02", "items": [["fushimi-inari"], "station-ramen"]}]}
+    brief = lane_trip.KYOTO_BRIEF
+    assert not lane_trip.check_itinerary(trip, lane_trip.KYOTO, lane_trip.KYOTO_TRANSIT, brief)[0]
+
+
+def test_spent_ignores_another_lanes_partial_last_line(tmp_path: Path) -> None:
+    from scripts.session_experiment.harness import spent
+
+    lane = tmp_path / "code"
+    lane.mkdir()
+    full = {"input_miss": 10, "output": 2, "reasoning": 1}
+    (lane / "results.jsonl").write_text(json.dumps(full) + '\n{"input_miss": 5, "out', "utf-8")
+    assert spent(tmp_path) == 13

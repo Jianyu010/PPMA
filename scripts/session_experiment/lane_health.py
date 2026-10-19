@@ -79,6 +79,8 @@ def check_plan(data: Any, vegetarian: bool) -> tuple[bool, str]:
         if not isinstance(items, list) or not 2 <= len(items) <= 5:
             return False, f"{meal['name']}: needs 2-5 items"
         for item in items:
+            if not isinstance(item, dict):
+                return False, f"{meal['name']}: item {item!r:.40} is not an object"
             food, grams = item.get("food"), item.get("grams")
             if food not in table:
                 return False, f"unknown food {food!r}"
@@ -133,7 +135,11 @@ def _shopping(root: Path, before: Path) -> tuple[bool, str]:
     path = root / "project/health/shopping.csv"
     if not path.is_file():
         return False, "missing shopping.csv"
-    got = [[c.strip() for c in r] for r in csv.reader(io.StringIO(path.read_text())) if r]
+    got = [
+        [c.strip() for c in r]
+        for r in csv.reader(io.StringIO(path.read_text(encoding="utf-8")))
+        if r
+    ]
     return (True, "ok") if got == want else (False, f"rows differ: {got[:3]}")
 
 
@@ -221,7 +227,9 @@ def check_week(data: Any) -> tuple[bool, str]:
     high_prev = False
     for d in days:
         ids = d.get("exercises")
-        if not isinstance(ids, list) or len(set(map(str, ids))) != len(ids):
+        if not isinstance(ids, list) or not all(isinstance(x, str) for x in ids):
+            return False, f"{d['day']}: exercises must be a list of ids"
+        if len(set(ids)) != len(ids):
             return False, f"{d['day']}: bad or repeated exercises"
         if not ids:
             rest += 1

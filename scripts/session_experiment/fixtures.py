@@ -52,4 +52,4 @@ def write_workspace(lane: Lane, root: Path) -> None:
     for rel, text in lane.files.items():
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
+        path.write_text(text, encoding="utf-8")

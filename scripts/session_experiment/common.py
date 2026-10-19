@@ -48,7 +48,7 @@ def read_json(path: Path) -> tuple[Any, str]:
     if not path.is_file():
         return None, f"missing {path.name}"
     try:
-        return json.loads(path.read_text()), ""
+        return json.loads(path.read_text(encoding="utf-8")), ""
     except (ValueError, UnicodeDecodeError) as exc:
         return None, f"bad json in {path.name}: {exc}"
 

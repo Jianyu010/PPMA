@@ -25,7 +25,11 @@ def load(out: Path) -> list[dict[str, Any]]:
     """Every recorded run in the directory."""
     rows: list[dict[str, Any]] = []
     for path in sorted(out.glob("*/results.jsonl")):
-        rows += [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+        rows += [
+            json.loads(line)
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
     return rows
 
 

@@ -274,7 +274,7 @@ def run_unittests(cwd: Path, path: str) -> tuple[bool, str]:
 
 def _unchanged(root: Path, rel: str, original: str) -> bool:
     path = root / rel
-    return path.is_file() and path.read_text() == original
+    return path.is_file() and path.read_text(encoding="utf-8") == original
 
 
 def _seed(root: Path, before: Path) -> tuple[bool, str]:

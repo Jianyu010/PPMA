@@ -132,7 +132,7 @@ def check_itinerary(
         weekday = (brief.start + timedelta(days=i)).strftime("%A")
         hours = 0.0
         for j, item in enumerate(items):
-            if item not in table:
+            if not isinstance(item, str) or item not in table:
                 return False, f"{want}: unknown place {item!r}"
             if item in seen:
                 return False, f"{item} visited twice"
@@ -255,7 +255,11 @@ def _budget(root: Path, before: Path) -> tuple[bool, str]:
     path = root / "project/trip/budget.csv"
     if not path.is_file():
         return False, "missing budget.csv"
-    got = [[c.strip() for c in r] for r in csv.reader(io.StringIO(path.read_text())) if r]
+    got = [
+        [c.strip() for c in r]
+        for r in csv.reader(io.StringIO(path.read_text(encoding="utf-8")))
+        if r
+    ]
     return (True, "ok") if got == want else (False, f"budget rows differ: {got[:3]}")
 
 

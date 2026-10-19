@@ -198,7 +198,11 @@ def _deadlines(root: Path, before: Path) -> tuple[bool, str]:
     path = root / "project/mail/deadlines.csv"
     if not path.is_file():
         return False, "missing deadlines.csv"
-    got = [[c.strip() for c in r] for r in csv.reader(io.StringIO(path.read_text())) if r]
+    got = [
+        [c.strip() for c in r]
+        for r in csv.reader(io.StringIO(path.read_text(encoding="utf-8")))
+        if r
+    ]
     want = deadline_rows()
     return (True, "ok") if got == want else (False, f"rows differ: {len(got)} vs {len(want)}")
 

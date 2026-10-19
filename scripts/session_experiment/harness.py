@@ -117,7 +117,7 @@ def opencode(
             continue
         break
     run.rc = rc
-    log.write_text(out + ("\n#STDERR\n" + err[-4000:] if err else ""))
+    log.write_text(out + ("\n#STDERR\n" + err[-4000:] if err else ""), encoding="utf-8")
     parse_events(out.splitlines(), run)
     if rc:
         run.errors.append(f"rc={rc}: {err.strip()[-300:]}")
@@ -133,8 +133,11 @@ def spent(out: Path) -> int:
     """Uncached input plus output tokens over every lane so far (the spend cap's measure)."""
     total = 0
     for path in out.glob("*/results.jsonl"):
-        for line in path.read_text().splitlines():
-            row = json.loads(line)
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                break  # another lane is mid-append; its last line is not complete yet
             total += row["input_miss"] + row["output"] + row["reasoning"]
     return total
 
@@ -179,7 +182,7 @@ def run_lane(lane: Lane, out: Path, model: str, reps: int, timeout: int, cap: in
     note = Run(lane.name, "handoff_note", "", "handoff", 0, lane.seed.id)
     opencode(ws, HANDOFF_ASK, model, seed.session, timeout, logs / "handoff.jsonl", note)
     record(out, lane, note)
-    (base / "handoff.md").write_text(note.text + "\n")
+    (base / "handoff.md").write_text(note.text + "\n", encoding="utf-8")
 
     for rep in range(1, reps + 1):
         for grade in GRADES:

@@ -171,7 +171,11 @@ def grades_rows(
 def _check_csv(path: Path, want: list[list[str]]) -> tuple[bool, str]:
     if not path.is_file():
         return False, f"missing {path.name}"
-    got = [[c.strip() for c in r] for r in csv.reader(io.StringIO(path.read_text())) if r]
+    got = [
+        [c.strip() for c in r]
+        for r in csv.reader(io.StringIO(path.read_text(encoding="utf-8")))
+        if r
+    ]
     if got == want:
         return True, "ok"
     wrong = sum(1 for a, b in zip(got, want, strict=False) if a != b) + abs(len(got) - len(want))
