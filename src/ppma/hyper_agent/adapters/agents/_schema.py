@@ -108,8 +108,12 @@ def _alternative_name(schema: Mapping[str, Any]) -> str:
 
 
 def _check(
-    raw: Mapping[str, Any], value: Any, path: str, root: Mapping[str, Any], out: list[str]
+    raw: Mapping[str, Any] | bool, value: Any, path: str, root: Mapping[str, Any], out: list[str]
 ) -> None:
+    if isinstance(raw, bool):
+        if not raw:
+            out.append(f"{path}: rejected by false JSON Schema")
+        return
     schema = _resolve(raw, root)
     if schema is None:
         out.append(f"{path}: unresolved JSON Schema $ref")
