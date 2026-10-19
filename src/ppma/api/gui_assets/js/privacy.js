@@ -175,7 +175,12 @@ export function renderPrivacy(root) {
     return run(
       "pending",
       async () => {
-        for (const item of items) await flow.setClearance(item.label, item.target, level);
+        try {
+          for (const item of items) await flow.setClearance(item.label, item.target, level);
+        } finally {
+          // A failure partway leaves the earlier labels set: show the card as it now stands.
+          state.policy = await flow.get().catch(() => state.policy);
+        }
       },
       () =>
         level === "full"
@@ -292,7 +297,7 @@ export function renderPrivacy(root) {
                 return h(
                   "span",
                   { class: "grid-cell", "data-clearance": key },
-                  levelSelect(level.get(key) ?? "ask", (next) => setClearance(label, app, next), `${labelText(label)} to ${appName(app)}`),
+                  levelSelect(level.get(key) ?? "ask", (next) => setClearance(label, app, next), `PPMA using your ${infoText(label)} information in ${appName(app)}`),
                   held.has(key) && h("span", { class: "held" }, `${held.get(key)} held`),
                 );
               }),
