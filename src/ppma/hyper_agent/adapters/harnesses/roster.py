@@ -233,7 +233,8 @@ class RosterHarness:
             ability = "A checked-in mission agent can read and edit files, but not run commands"
         elif usable:
             ability = (
-                "Checked-in mission agents can research and draft, but not edit files or run commands"
+                "Checked-in mission agents can research and draft, "
+                "but not edit files or run commands"
             )
         else:
             ability = (
