@@ -28,6 +28,12 @@ one **Since the last nightly** entry, through a PR, and moves them verbatim to
 `docs/status-log.md`; the ten newest summaries stay here. Each entry describes what was true on
 its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-19 — **Output budgets for jurisdiction and decide (#688)**: `AskBudget.effort` added;
+  `ingest.jurisdiction` and `command.decide` ask with `max_tokens` and effort `low`, and their
+  framings ask for short answers. OpenAI-compatible endpoints get `max_tokens`/`reasoning_effort`
+  (dropped after a 400), Codex `model_reasoning_effort` over the user's config, Claude Code
+  `--effort`. An answer cut off at the cap is re-asked once, shorter, then fails as a shape error.
+
 - 2026-10-19 — **HyperAgent hardening (#754)**: JSON answers reject non-finite numbers (including nested/structured values and overflowing exponents); unresolved local schema references fail closed.
 
 - 2026-10-19 — **HyperAgent hardening (#755)**: Status observers cannot alter inference results or mask typed failures; stale in-flight adapters cannot update the new slot's health.

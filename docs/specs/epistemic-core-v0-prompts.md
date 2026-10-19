@@ -176,6 +176,9 @@ user's own words are never a response PPMA must place):
 The Core holds the same lines whatever the model answers (spec §14 rule 14): the request's own
 episode is retired once answered, a contradicted entry is superseded, a restatement is merged.
 
+Budget (#688): `max_tokens` 4096 and effort `low` (`JURISDICTION_BUDGET`). The cap counts a
+reasoning model's hidden reasoning too; it stops the long tail, not a normal answer.
+
 ```json
 {"apply": [{"verb": "...", "args": {}, "reason": "..."}],
  "deviations": ["one line each, or empty"],
@@ -313,6 +316,8 @@ lately), `TOOLS`, `GUIDE`.
 
 `dispatch` may be `null`; empty lists are fine.
 
+Budget (#688): `max_tokens` 6144 and effort `low` (`DECIDE_BUDGET`), as for jurisdiction.
+
 The Core withholds as unmet a `ui.ask` that repeats a recent ask the user dismissed or left
 unanswered (`expired`, `silent`): one whose question shares at least three content words with it,
 most of the shorter question's, or, on an entry that ask served (`about`), two and half of them
@@ -392,6 +397,13 @@ Appended to the same request once (spec §15):
 
 > Your previous answer did not match the required shape: {validation error}. Answer again with
 > JSON in exactly the requested shape.
+
+When the endpoint stopped the answer at the ask's output budget (`finish_reason: length`) and it
+does not parse, the re-ask says so instead (#688):
+
+> Your previous answer did not match the required shape: the answer was cut off at the output
+> limit before it was complete. Think briefly, keep every reason to a few words, and answer again
+> with JSON in exactly the requested shape.
 
 ## 10. Converse (`converse.reply`)
 
