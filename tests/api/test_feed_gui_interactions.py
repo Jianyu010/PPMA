@@ -1,0 +1,495 @@
+"""Browser-free Feed UI regression tests for duplicate reasons and question replies (#683/#686)."""
+
+import json
+import shutil
+import subprocess
+
+import pytest
+
+from ppma.api.gui import ASSETS
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_feed_deduplicates_only_identical_basis_entries() -> None:
+    feed = (ASSETS / "js" / "feed.js").as_uri()
+    script = """
+      globalThis.window = {location:{search:""}};
+      const {distinctBasis} = await import(__FEED__);
+      const a = {kind:"event", ref:"event-1", note:"Same source"};
+      const b = {kind:"event", ref:"event-2", note:"Same source"};
+      const c = {kind:"decision", ref:"event-1", note:"Same source"};
+      const result = distinctBasis([a, {...a}, b, c, {...b}]);
+      console.log(JSON.stringify(result));
+    """.replace("__FEED__", json.dumps(feed))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == [
+        {"kind": "event", "ref": "event-1", "note": "Same source"},
+        {"kind": "event", "ref": "event-2", "note": "Same source"},
+        {"kind": "decision", "ref": "event-1", "note": "Same source"},
+    ]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission() -> None:
+    feed = (ASSETS / "js" / "feed.js").as_uri()
+    client = (ASSETS / "js" / "client.js").as_uri()
+    script = """
+      import assert from "node:assert/strict";
+
+      class TestNode {
+        constructor(tag, text = null) {
+          this.tag = tag; this.text = text; this.children = [];
+          this.attrs = {}; this.events = {}; this.dataset = {}; this.style = {};
+          this.className = ""; this.selectionStart = 0; this.selectionEnd = 0;
+        }
+        append(child) { this.children.push(child); }
+        replaceChildren() { this.children = []; }
+        setAttribute(k, v) { this.attrs[k] = v; }
+        addEventListener(k, fn) { this.events[k] = fn; }
+        flatten() { return [this, ...this.children.flatMap(c => c.flatten())]; }
+        get textContent() {
+          return this.text ?? this.children.map(c => c.textContent).join("");
+        }
+        get value() {
+          return this._value ?? (this.tag === "textarea"
+            ? this.textContent : this.attrs.value ?? "");
+        }
+        set value(value) { this._value = value; }
+        get scrollHeight() { return 70 + this.value.length; }
+        focus() { document.activeElement = this; }
+        setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
+        querySelectorAll(query) {
+          if (query === ".free-text textarea")
+            return this.flatten().filter(n => n.tag === "textarea");
+          throw Error("Unexpected selector: " + query);
+        }
+        querySelector(query) {
+          const match = query.match(/^\\[data-draft="(.*)"\\]$/);
+          if (match) return this.flatten().find(n => n.dataset.draft === match[1]) ?? null;
+          return null;
+        }
+        scrollIntoView() {}
+      }
+      globalThis.Node = TestNode;
+      globalThis.document = {
+        activeElement: null,
+        createElement: tag => new TestNode(tag),
+        createElementNS: (_, tag) => new TestNode(tag),
+        createTextNode: text => new TestNode("text", text),
+      };
+      globalThis.CSS = {escape: value => value};
+      const timers = new Map();
+      const timerDelays = [];
+      let timerId = 0;
+      globalThis.window = {
+        location: {search:""},
+        setTimeout: (fn, delay) => {
+          timerDelays.push(delay); timers.set(++timerId, fn); return timerId;
+        },
+        clearTimeout: id => { timers.delete(id); },
+      };
+
+      const question = {
+        id: "ask-1", kind: "question", status: "pending", severity: "info",
+        title: "What should PPMA do?", body: "", options: null, allow_free_text: true,
+        decision_id: "decision-1", created_at: "2026-10-18T11:00:00Z",
+      };
+      let upstream = [question], posts = 0, postResolve, streamController;
+      let sentBody, stuckPosts = 0, dismissPosts = 0, dismissResolve;
+      const optionBodies = [];
+      const whyCalls = new Map();
+      let rejectMissingAnswer;
+      globalThis.fetch = async (url, options) => {
+        if (url === "/_local/feed") return Response.json(upstream);
+        if (url === "/_local/feed/ask-1/why") return Response.json({
+          rationale: "Needs an answer", basis: [
+            {kind:"event",ref:"1",note:"same"}, {kind:"event",ref:"1",note:"same"},
+            {kind:"event",ref:"2",note:"same"},
+          ],
+        });
+        if (/^\\/_local\\/feed\\/cache-\\d+\\/why$/.test(url)) {
+          const id = url.split("/")[3];
+          whyCalls.set(id, (whyCalls.get(id) ?? 0) + 1);
+          return Response.json({rationale:"Cache reason", basis:[]});
+        }
+        if (url === "/_local/feed/events") {
+          return new Response(new ReadableStream({
+            start(controller) { streamController = controller; },
+          }), {status:200, headers: {"Content-Type":"text/event-stream"}});
+        }
+        if (url === "/_local/feed/ask-1/answer") {
+          posts++; sentBody = JSON.parse(options.body);
+          return await new Promise(resolve => { postResolve = resolve; });
+        }
+        if (url === "/_local/feed/ask-2/answer") {
+          stuckPosts++;
+          return await new Promise(() => {}); // a hung server
+        }
+        if (url === "/_local/feed/ask-3/dismiss") {
+          dismissPosts++;
+          return await new Promise(resolve => { dismissResolve = resolve; });
+        }
+        if (url === "/_local/feed/ask-4/dismiss") {
+          return Response.json({id:"ask-4",status:"dismissed"}, {status:202});
+        }
+        if (url === "/_local/feed/ask-5/answer") {
+          optionBodies.push(JSON.parse(options.body));
+          return Response.json({id:"ask-5",status:"pending"}, {status:202});
+        }
+        if (url === "/_local/feed/ask-6/answer") {
+          return Response.json({id:"ask-6",status:"pending"}, {status:202});
+        }
+        if (url === "/_local/feed/ask-7/answer") {
+          return await new Promise((_, reject) => { rejectMissingAnswer = reject; });
+        }
+        if (/^\\/_local\\/feed\\/discard-\\d+\\/dismiss$/.test(url)) {
+          return Response.json({status:"dismissed"}, {status:202});
+        }
+        throw Error("Unexpected " + url);
+      };
+      const {setSetupToken} = await import(__CLIENT__);
+      setSetupToken("owner");
+      const {renderFeed} = await import(__FEED__);
+      const root = new TestNode("root");
+      const app = renderFeed(root, {openApps:() => {}, linked:() => 1});
+      const flush = async () => { await new Promise(resolve => setImmediate(resolve)); };
+      const find = (tag, className) => root.flatten().find(n =>
+        n.tag === tag && (!className || n.className === className));
+
+      await flush(); await flush();
+      const why = root.flatten().find(n => n.tag === "button" && n.textContent === "Why?");
+      assert.ok(why);
+      why.events.click();
+      await flush();
+      const evidence = root.flatten().filter(n => n.tag === "li");
+      assert.equal(evidence.length, 2, "Why keeps distinct refs, not repeated triples");
+      assert.ok(evidence[0].textContent.includes("ref: 1"));
+      assert.ok(evidence[1].textContent.includes("ref: 2"));
+      assert.notEqual(evidence[0].textContent, evidence[1].textContent,
+        "F13: same-note, distinct-ref evidence must not render identical rows");
+
+      const area = find("textarea");
+      assert.ok(area, "answer is a multiline textarea");
+      area.value = "A detailed answer with multiple lines\\nand a second line";
+      area.events.input({target:area});
+      assert.equal(area.style.height.endsWith("px"), true, "input grows");
+      const form = find("form", "free-text");
+      assert.ok(form);
+      form.events.submit({preventDefault() {}});
+      form.events.submit({preventDefault() {}});
+      assert.equal(posts, 1, "double send is suppressed");
+      assert.equal(timerDelays.at(-1), 30000, "F9: HTTP send has a 30 s bound");
+      assert.equal(find("textarea"), undefined, "answered field hides immediately");
+      assert.ok(root.textContent.includes("Sending your reply"));
+      assert.deepEqual(sentBody, {answer:area.value, option_index:null});
+
+      postResolve(Response.json({...question,status:"answered",answer:sentBody}, {status:202}));
+      await flush(); await flush();
+      assert.ok(root.textContent.includes("Reply submitted"),
+        "a stale pending read cannot restore the input");
+      assert.equal(timerDelays.at(-1), 90000,
+        "F9: accepted outcome gets a separate 90 s window");
+      assert.equal(find("textarea"), undefined);
+      // An incomplete/empty frame also cannot clear the accepted-reply guard.
+      upstream = [];
+      assert.ok(streamController);
+      streamController.enqueue(new TextEncoder().encode("data: []\\n\\n"));
+      await flush(); await flush();
+      assert.ok(root.textContent.includes("Reply submitted"));
+      assert.equal(find("textarea"), undefined);
+      // A fresh server snapshot that still lists it as pending shows the bounded warning.
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify([question]) + "\\n\\n"));
+      await flush(); await flush();
+      // Missing durable outcome cannot leave the question locked forever.
+      assert.equal(timers.size, 1);
+      [...timers.values()][0]();
+      assert.ok(root.textContent.includes("has not confirmed"));
+      assert.equal(find("textarea").value, area.value, "retry retains the original draft");
+      assert.equal(posts, 1, "a timeout never auto-resends");
+      upstream = [{...question,status:"answered",answer:sentBody}];
+      assert.ok(streamController, "live feed stream connected");
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify(upstream) + "\\n\\n"));
+      await flush(); await flush();
+      assert.ok(root.textContent.includes("You answered:"));
+      assert.ok(!root.textContent.includes("has not confirmed"),
+        "late confirmation clears the stale warning");
+      assert.equal(find("textarea"), undefined);
+      // A late stale pending frame must not roll back an observed terminal answer.
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify([question]) + "\\n\\n"));
+      await flush(); await flush();
+      assert.ok(root.textContent.includes("You answered:"));
+      assert.equal(find("textarea"), undefined);
+
+      // The HTTP sending phase is also bounded, even when the POST never settles.
+      const ask2 = {...question, id:"ask-2"};
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify([ask2]) + "\\n\\n"));
+      await flush(); await flush();
+      const second = find("textarea");
+      assert.ok(second);
+      second.value = "still awaiting HTTP";
+      second.events.input({target:second});
+      find("form", "free-text").events.submit({preventDefault() {}});
+      assert.equal(stuckPosts, 1);
+      assert.ok(root.textContent.includes("Sending your reply"));
+      assert.equal(timers.size, 1);
+      [...timers.values()][0]();
+      assert.ok(root.textContent.includes("Reply status unknown"));
+      assert.equal(find("textarea").value, second.value);
+      assert.equal(stuckPosts, 1, "timeout does not retry the request");
+
+      // Dismiss uses the same guarded pending lifecycle; stale frames cannot reopen it.
+      const ask3 = {...question, id:"ask-3"};
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify([ask3]) + "\\n\\n"));
+      await flush(); await flush();
+      const dismiss = root.flatten().find(n => n.tag === "button" &&
+        n.textContent === "Dismiss");
+      assert.ok(dismiss);
+      dismiss.events.click();
+      dismiss.events.click();
+      assert.equal(dismissPosts, 1, "rapid dismiss clicks are idempotently suppressed");
+      assert.ok(root.textContent.includes("Dismissing this question"));
+      dismissResolve(Response.json({...ask3,status:"dismissed"}, {status:202}));
+      await flush(); await flush();
+      assert.ok(root.textContent.includes("Dismissal submitted"));
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify([{...ask3,status:"dismissed"}]) + "\\n\\n"));
+      await flush(); await flush();
+      assert.equal(find("textarea"), undefined);
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify([ask3]) + "\\n\\n"));
+      await flush(); await flush();
+      assert.equal(find("textarea"), undefined, "dismissed cannot re-open on a stale frame");
+      assert.ok(!root.flatten().some(n => n.tag === "button" &&
+        n.textContent === "Dismiss"), "dismissed stays non-actionable");
+
+      // If a pending submission is absent on the wire, temporarily retain it only until timeout.
+      const ask4 = {...question, id:"ask-4"};
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify([ask4]) + "\\n\\n"));
+      await flush(); await flush();
+      const dismiss4 = root.flatten().find(n => n.tag === "button" &&
+        n.textContent === "Dismiss");
+      assert.ok(dismiss4);
+      dismiss4.events.click();
+      await flush(); await flush();
+      streamController.enqueue(new TextEncoder().encode("data: []\\n\\n"));
+      await flush(); await flush();
+      assert.ok(root.textContent.includes("Dismissal submitted"));
+      assert.equal(timers.size, 1);
+      [...timers.values()][0]();
+      assert.ok(!root.textContent.includes("Dismissal submitted"),
+        "timed-out reinjected ghost card disappears");
+      assert.equal(find("textarea"), undefined);
+      assert.ok(root.textContent.includes("Could not confirm dismissal"),
+        "F11: the removed ghost card must leave a visible warning");
+      assert.ok(root.flatten().some(n => n.attrs.role === "alert" &&
+        n.textContent.includes("ask-4") === false &&
+        n.textContent.includes("What should PPMA do?")),
+        "F11: an orphaned error is visible with the question title");
+
+      // F12: choosing an option must not turn into free-text when its outcome times out.
+      const ask5 = {...question, id:"ask-5", options:["Approve", "Reject"]};
+      upstream = [ask5];
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify(upstream) + "\\n\\n"));
+      await flush(); await flush();
+      const approve = root.flatten().find(n => n.tag === "button" && n.textContent === "Approve");
+      assert.ok(approve);
+      approve.events.click();
+      await flush(); await flush();
+      assert.deepEqual(optionBodies, [{answer:"Approve", option_index:0}]);
+      assert.equal(timerDelays.at(-1), 90000);
+      assert.equal(timers.size, 1);
+      [...timers.values()][0]();
+      assert.equal(find("textarea").value, "",
+        "F12: option answers must not become a free-text draft after timeout");
+      assert.ok(root.textContent.includes("has not confirmed"));
+      const retryOption = root.flatten().find(n => n.tag === "button" &&
+        n.textContent === "Approve");
+      retryOption.events.click();
+      await flush(); await flush();
+      assert.deepEqual(optionBodies, [
+        {answer:"Approve", option_index:0}, {answer:"Approve", option_index:0},
+      ], "F12: a deliberate option retry keeps its original option_index");
+
+      // F17: an accepted but unconfirmed reply times out while still on the wire.
+      // Repeated visible snapshots must not lose the warning once the card leaves later.
+      const ask6 = {...question, id:"ask-6", title:"Delayed warning"};
+      upstream = [ask6];
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify(upstream) + "\\n\\n"));
+      await flush(); await flush();
+      const draft6 = find("textarea");
+      assert.ok(draft6);
+      draft6.value = "Needs confirmation";
+      draft6.events.input({target:draft6});
+      find("form", "free-text").events.submit({preventDefault() {}});
+      await flush(); await flush();
+      assert.equal(timerDelays.at(-1), 90000, "accepted reply starts outcome timer");
+      [...timers.values()].at(-1)();
+      assert.ok(root.textContent.includes("has not confirmed"),
+        "F17: uncertainty is visible on a still-listed card");
+      const extra = {...question, id:"extra-keep", kind:"notification", status:"done"};
+      upstream = [ask6, extra];
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify(upstream) + "\\n\\n"));
+      await flush(); await flush();
+      upstream = [];
+      streamController.enqueue(new TextEncoder().encode("data: []\\n\\n"));
+      await flush(); await flush();
+      assert.ok(root.flatten().some(n => n.attrs.role === "alert" &&
+        n.textContent.includes("Delayed warning") &&
+        n.textContent.includes("has not confirmed")),
+        "F17: a later omitted card retains its accessible uncertainty notice");
+      upstream = [{...ask6, status:"answered",
+        answer:{answer:"Needs confirmation", option_index:null}}];
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify(upstream) + "\\n\\n"));
+      await flush(); await flush();
+      assert.ok(!root.textContent.includes("has not confirmed"),
+        "F17: a delayed terminal outcome clears the orphaned warning");
+
+      // F10: recent terminal statuses stay protected but the cache cannot grow unbounded.
+      const terminal = Array.from({length:260}, (_, i) => ({
+        ...question, id:`closed-${i}`, status:"answered",
+        answer:{answer:"Recorded", option_index:null},
+      }));
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify(terminal) + "\\n\\n"));
+      await flush(); await flush();
+      const stale = [0, 259].map(i => ({...terminal[i], status:"pending"}));
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify(stale) + "\\n\\n"));
+      await flush(); await flush();
+      assert.equal(root.flatten().filter(n => n.tag === "textarea").length, 1,
+        "F10: oldest cache entry evicts while recent terminal state remains guarded");
+
+      // F14: a POST failure after the Feed omits the card must leave a visible error.
+      const ask7 = {...question, id:"ask-7"};
+      upstream = [ask7];
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify(upstream) + "\\n\\n"));
+      await flush(); await flush();
+      const missingArea = find("textarea");
+      assert.ok(missingArea);
+      missingArea.value = "Keep this draft";
+      missingArea.events.input({target:missingArea});
+      find("form", "free-text").events.submit({preventDefault() {}});
+      assert.ok(rejectMissingAnswer);
+      upstream = [];
+      streamController.enqueue(new TextEncoder().encode("data: []\\n\\n"));
+      await flush(); await flush();
+      // client.js normalizes a rejected fetch into "PPMA is not reachable" before Feed sees it.
+      rejectMissingAnswer(new Error("offline"));
+      await flush(); await flush();
+      assert.ok(root.textContent.includes("Not sent: PPMA is not reachable"),
+        "F14: the failed send warning survives a follow-up empty read");
+      assert.ok(root.flatten().some(n => n.attrs.role === "alert" &&
+        n.textContent.includes("Not sent: PPMA is not reachable")));
+
+      // F15: evicting an orphan notice also evicts its unreachable error entry.
+      for (let i = 0; i < 22; i++) {
+        const gone = {...question, id:`discard-${i}`, title:`Dropped ${i}`};
+        upstream = [gone];
+        streamController.enqueue(new TextEncoder().encode(
+          "data: " + JSON.stringify(upstream) + "\\n\\n"));
+        await flush(); await flush();
+        const dismissButton = root.flatten().find(n => n.tag === "button" &&
+          n.textContent === "Dismiss");
+        assert.ok(dismissButton);
+        dismissButton.events.click();
+        await flush(); await flush();
+        upstream = [];
+        streamController.enqueue(new TextEncoder().encode("data: []\\n\\n"));
+        await flush(); await flush();
+        [...timers.values()].at(-1)();
+      }
+      assert.ok(!root.textContent.includes("Dropped 0:"),
+        "F15: first detached notice is evicted when the cache exceeds 20");
+      assert.ok(root.textContent.includes("Dropped 21:"));
+      const first = {...question, id:"discard-0", title:"Dropped 0"};
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify([first]) + "\\n\\n"));
+      await flush(); await flush();
+      const firstCard = root.flatten().find(n => n.tag === "article" &&
+        n.dataset.item === "discard-0");
+      assert.ok(firstCard);
+      assert.ok(!firstCard.textContent.includes("Could not confirm dismissal"),
+        "F15: the evicted item must not resurrect an orphaned error");
+      // F18: only 250 Why? requests are retained by the client-side cache.
+      for (let i = 0; i < 252; i++) {
+        const item = {...question, id:`cache-${i}`};
+        upstream = [item];
+        streamController.enqueue(new TextEncoder().encode(
+          "data: " + JSON.stringify(upstream) + "\\n\\n"));
+        await flush(); await flush();
+        const cacheCard = root.flatten().find(n => n.tag === "article" &&
+          n.dataset.item === item.id);
+        const whyButton = cacheCard?.flatten().find(n => n.tag === "button" &&
+          n.textContent === "Why?");
+        assert.ok(whyButton, "F18: open Why? on the target card, not an older pending card");
+        whyButton.events.click();
+        await flush();
+        whyButton.events.click();
+      }
+      assert.equal(whyCalls.get("cache-0"), 1);
+      upstream = [{...question, id:"cache-0"}];
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify(upstream) + "\\n\\n"));
+      await flush(); await flush();
+      const oldestCard = root.flatten().find(n => n.tag === "article" &&
+        n.dataset.item === "cache-0");
+      const again = oldestCard?.flatten().find(n => n.tag === "button" &&
+        n.textContent === "Why?");
+      assert.ok(again);
+      again.events.click();
+      await flush();
+      assert.equal(whyCalls.get("cache-0"), 2,
+        "F18: an evicted explanation is fetched again, not cached without bound");
+
+      // F19: an opened Why? panel is forgotten when its card leaves the Feed.
+      // Returning cards must not auto-open explanations from a stale ID set.
+      const openCard = root.flatten().find(n => n.tag === "article" &&
+        n.dataset.item === "cache-0");
+      assert.ok(openCard?.flatten().some(n => n.className === "why"),
+        "F19: the open panel renders on the new DOM tree");
+      upstream = [];
+      streamController.enqueue(new TextEncoder().encode("data: []\\n\\n"));
+      await flush(); await flush();
+      upstream = [{...question, id:"cache-0"}];
+      streamController.enqueue(new TextEncoder().encode(
+        "data: " + JSON.stringify(upstream) + "\\n\\n"));
+      await flush(); await flush();
+      const returned = root.flatten().find(n => n.tag === "article" &&
+        n.dataset.item === "cache-0");
+      assert.ok(returned);
+      assert.ok(!returned.flatten().some(n => n.className === "why"),
+        "F19: a disappeared-and-returned card has its Why panel closed");
+
+      app.dispose();
+      streamController.close();
+      console.log("ok");
+    """.replace("__FEED__", json.dumps(feed)).replace("__CLIENT__", json.dumps(client))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
