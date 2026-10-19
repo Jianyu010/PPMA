@@ -163,6 +163,9 @@ class LLMClient:
         first = choices[0]
         message = first.get("message") if isinstance(first, dict) else None
         content = message.get("content") if isinstance(message, dict) else None
+        truncated = isinstance(first, dict) and first.get("finish_reason") == "length"
+        if content is None and truncated:
+            content = ""  # a reasoning model that spent the whole cap thinking: re-asked shorter
         if not isinstance(content, str):
             raise LLMError("chat-completions response has no text content")
         raw_usage = payload.get("usage")
@@ -170,7 +173,7 @@ class LLMClient:
         model = payload.get("model")
         request_id = payload.get("id")
         return Completion(
-            truncated=isinstance(first, dict) and first.get("finish_reason") == "length",
+            truncated=truncated,
             text=content,
             model=model if isinstance(model, str) else None,
             request_id=request_id if isinstance(request_id, str) else None,

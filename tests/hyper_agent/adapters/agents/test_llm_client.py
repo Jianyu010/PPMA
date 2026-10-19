@@ -191,3 +191,22 @@ def test_a_transient_failure_with_budget_fields_is_not_resent_without_them() -> 
     with pytest.raises(LLMTransientError):
         _budgeted(_client(transport))
     assert len(transport.calls) == 1
+
+
+@pytest.mark.parametrize("message", [{"role": "assistant", "content": None}, {"role": "assistant"}])
+def test_a_cap_spent_on_reasoning_is_a_truncated_empty_answer(message: dict[str, Any]) -> None:
+    # PR #770 review F1: no content at all, stopped at the limit, is re-asked, not permanent.
+    cut = _response()
+    cut["choices"][0] = {"message": message, "finish_reason": "length"}
+    completion = _budgeted(_client(FakeTransport([cut])))
+    assert (completion.text, completion.truncated) == ("", True)
+
+
+def test_no_content_without_the_limit_is_still_an_error() -> None:
+    empty = _response()
+    empty["choices"][0] = {
+        "message": {"role": "assistant", "content": None},
+        "finish_reason": "stop",
+    }
+    with pytest.raises(LLMError, match="no text content"):
+        _budgeted(_client(FakeTransport([empty])))
