@@ -83,4 +83,8 @@ class RuntimeAgent:
     def _observe(self, slot: str, used: Agent, ok: bool) -> None:
         # A superseded in-flight call must not change the NEW engine's health.
         if self.selected(slot) is used and self._on_result is not None:
-            self._on_result(slot, ok)
+            try:
+                self._on_result(slot, ok)
+            except Exception:
+                # Health reporting is best effort; never replace an inference result/error.
+                pass
