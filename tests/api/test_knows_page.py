@@ -316,3 +316,12 @@ def test_a_plan_titled_by_its_next_step_says_it_once() -> None:
     observed = _plans_run([], [titled_by_step])
     assert observed["atHand"].count(step) == 1
     assert "Due" in observed["atHand"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_a_plan_without_updated_at_shows_no_date() -> None:
+    """#836 review F3: ``updated_at`` is optional; a null one must not read as 1 January 1970."""
+    observed = _plans_run([], [{**PLANS[0], "updated_at": None}])
+    assert "1970" not in observed["atHand"]
+    assert "Jan 1" not in observed["atHand"]
+    assert "Race on Saturday" in observed["atHand"]

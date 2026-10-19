@@ -204,7 +204,7 @@ function plan(p) {
       "p",
       { class: "knows-meta" },
       h("span", { class: `knows-tag work-${p.status}` }, PLAN_STATUS[p.status] ?? "Plan"),
-      ago(p.updated_at),
+      p.updated_at ? ago(p.updated_at) : null, // null would read as 1970 (#836 F3)
     ),
   );
 }
