@@ -25,6 +25,7 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   installs PPMA's backend and checksum-verified Electron runtime as `PPMA.exe`, with Start menu
   and desktop shortcuts; the app owns the GUI and starts the backend sidecar.
 
+- 2026-10-19 — **Desktop has a skippable startup screen (#680)**: an interactive launch shows a short animated PPMA intro while the backend starts; Skip opens the GUI immediately, startup errors replace the intro, and login/background launches stay hidden.
 - 2026-10-19 — **Extract answers without deliberating (#688)**: `EXTRACT_FRAMING` (and so the
   outcome, `ui.ask`-answer and batch variants) says "extract without deliberating", and both
   `ingest.extract` passes ask with `EXTRACT_BUDGET` (`max_tokens` 4096, effort `low`, a runaway

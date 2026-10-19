@@ -4,12 +4,14 @@ import { feed, sources } from "./client.js";
 import { ago, fill, h, icon, inZone } from "./dom.js";
 
 const KIND_ICON = { notification: "bell", question: "ask", brief: "brief", request: "check", answer: "brief" };
+const BODY_PREVIEW_LIMIT = 240;
 
 export function renderFeed(root, { openApps, linked = () => 0, notice = null }) {
   // linked() is null until the app list first answers: the feed then shows no empty state yet,
   // so a returning user never sees "Link your apps" flash before their apps are known.
   let items = [];
   const openWhy = new Set();
+  const openDetails = new Set();
   const reasons = new Map(); // id -> Promise<Explanation>, so redraws don't refetch
   const drafts = new Map(); // id -> free-text answer being typed, so redraws don't lose it
   const submitting = new Map(); // id -> { answer, state }, held until the outcome reaches the feed
@@ -176,6 +178,9 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
   const card = (item) => {
     const answered = item.status === "answered";
     const expired = item.status === "expired";
+    const fullBody = typeof item.body === "string" ? item.body : "";
+    const longBody = fullBody.length > BODY_PREVIEW_LIMIT;
+    const detailsId = `feed-details-${item.id}`;
     return h(
       "article",
       {
@@ -190,7 +195,8 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
         item.severity !== "info" && h("span", { class: `sev-pill sev-${item.severity}` }, item.severity),
       ),
       h("h3", { class: "card-title" }, item.title),
-      item.body && h("p", { class: "card-body" }, item.body),
+      fullBody && h("p", { class: `card-body${longBody && !openDetails.has(item.id) ? " card-body-preview" : ""}` },
+        longBody && !openDetails.has(item.id) ? `${fullBody.slice(0, BODY_PREVIEW_LIMIT).trimEnd()}…` : fullBody),
       item.kind === "question" && item.status === "pending" &&
         (submitting.has(item.id)
           ? h(
@@ -238,10 +244,23 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
             },
             "Why?",
           ),
+        longBody && h("button", {
+          class: "link-btn",
+          type: "button",
+          "aria-expanded": openDetails.has(item.id) ? "true" : "false",
+          "aria-describedby": detailsId,
+          onclick: () => {
+            if (openDetails.has(item.id)) openDetails.delete(item.id);
+            else openDetails.add(item.id);
+            draw();
+          },
+        }, openDetails.has(item.id) ? "Show less" : "Details"),
         item.kind === "question" &&
           item.status === "pending" && !submitting.has(item.id) &&
           h("button", { class: "link-btn", type: "button", onclick: () => submitDismiss(item.id) }, "Dismiss"),
       ),
+      longBody && h("span", { id: detailsId, class: "sr-only" },
+        openDetails.has(item.id) ? "Full message is shown above." : "Opens the full message."),
       openWhy.has(item.id) && whyPanel(item),
     );
   };
@@ -472,6 +491,9 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
     const visibleIds = new Set(displayed.map((item) => item.id));
     for (const id of openWhy) {
       if (!visibleIds.has(id)) openWhy.delete(id);
+    }
+    for (const id of openDetails) {
+      if (!visibleIds.has(id)) openDetails.delete(id);
     }
     items = displayed;
     draw();

@@ -1,4 +1,4 @@
-"""Browser-free Feed UI regression tests for duplicate reasons and question replies (#683/#686)."""
+"""Browser-free Feed UI regression tests for disclosure, reasons and replies (#683/#686/#788)."""
 
 import json
 import shutil
@@ -7,6 +7,99 @@ import subprocess
 import pytest
 
 from ppma.api.gui import ASSETS
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_feed_long_body_details_preserve_content_and_open_state_across_updates() -> None:
+    feed = (ASSETS / "js" / "feed.js").as_uri()
+    client = (ASSETS / "js" / "client.js").as_uri()
+    script = """
+      import assert from "node:assert/strict";
+      class TestNode {
+        constructor(tag, text = null) {
+          this.tag = tag; this.text = text; this.children = []; this.attrs = {};
+          this.events = {}; this.dataset = {}; this.style = {}; this.className = "";
+        }
+        append(child) { this.children.push(child); }
+        replaceChildren() { this.children = []; }
+        setAttribute(k, v) { this.attrs[k] = v; }
+        addEventListener(k, fn) { this.events[k] = fn; }
+        flatten() { return [this, ...this.children.flatMap(c => c.flatten())]; }
+        get textContent() { return this.text ?? this.children.map(c => c.textContent).join(""); }
+        querySelectorAll(q) { if (q === ".free-text textarea") return []; throw Error(q); }
+        querySelector(q) { return null; }
+        scrollIntoView() {}
+      }
+      globalThis.Node = TestNode;
+      globalThis.document = {activeElement:null, createElement:t=>new TestNode(t),
+        createElementNS:(_,t)=>new TestNode(t), createTextNode:t=>new TestNode("text",t)};
+      globalThis.CSS = {escape:v=>v};
+      let streamController;
+      globalThis.window = {location:{search:""}, setTimeout, clearTimeout};
+      const long = "A real pending question with enough context. " + "x".repeat(260) +
+        "\\nSecond paragraph contains the full tail.";
+      const short = {id:"short",kind:"notification",status:"done",severity:"info",
+        title:"Short",body:"brief",created_at:"2026-10-18T11:00:00Z"};
+      const edge = {...short,id:"edge",title:"At the preview limit",body:"e".repeat(240)};
+      const html = {...short,id:"html",title:"Text stays text",body:"<script>alert(1)</script>"};
+      const question = {id:"long",kind:"question",status:"pending",severity:"warning",
+        title:"Choose a plan",body:long,options:["Keep it","Change it"],allow_free_text:false,
+        decision_id:"d1",created_at:"2026-10-18T11:00:00Z"};
+      let upstream = [short, edge, html, question];
+      globalThis.fetch = async url => {
+        if (url === "/_local/feed") return Response.json(upstream);
+        if (url === "/_local/feed/events") return new Response(new ReadableStream({
+          start(controller) { streamController = controller; },
+        }), {status:200,headers:{"Content-Type":"text/event-stream"}});
+        throw Error("Unexpected " + url);
+      };
+      const {setSetupToken} = await import(__CLIENT__); setSetupToken("owner");
+      const {renderFeed} = await import(__FEED__);
+      const root = new TestNode("root");
+      const app = renderFeed(root,{openApps:()=>{},linked:()=>1});
+      const flush = async () => { await new Promise(resolve => setImmediate(resolve)); };
+      const card = id => root.flatten().find(n=>n.tag==="article"&&n.dataset.item===id);
+      const button = (node,text) => node.flatten().find(n=>n.tag==="button"&&n.textContent===text);
+      await flush(); await flush();
+      assert.equal(button(card("short"),"Details"),undefined,"short body has no toggle");
+      assert.equal(button(card("edge"),"Details"),undefined,"threshold itself has no toggle");
+      assert.equal(button(card("html"),"Details"),undefined,"markup-looking text stays plain text");
+      assert.ok(card("html").textContent.includes("<script>alert(1)</script>"));
+      assert.ok(button(card("long"),"Details"),"long question also gets Details");
+      assert.ok(button(card("long"),"Keep it"));
+      let body = card("long").flatten().find(n=>n.className.includes("card-body"));
+      assert.ok(body.textContent.length < long.length);
+      assert.ok(!body.textContent.includes("Second paragraph"));
+      assert.ok(body.className.includes("preview"));
+      let details = button(card("long"),"Details");
+      assert.equal(details.attrs["aria-expanded"],"false");
+      assert.ok(details.attrs["aria-describedby"]);
+      details.events.click();
+      body = card("long").flatten().find(n=>n.className.includes("card-body"));
+      assert.equal(body.textContent,long,"Details reveals the exact complete plain text safely");
+      assert.ok(button(card("long"),"Show less"));
+      assert.equal(button(card("long"),"Why?") !== undefined,true,"Why remains independent");
+      upstream = [{...question,title:"Updated title"},short];
+      const frame = "data: " + JSON.stringify(upstream) + "\\n\\n";
+      streamController.enqueue(new TextEncoder().encode(frame));
+      await flush(); await flush();
+      body = card("long").flatten().find(n=>n.className.includes("card-body"));
+      assert.equal(body.textContent,long,"SSE redraw preserves open Details state by item id");
+      assert.equal(button(card("long"),"Show less").attrs["aria-expanded"],"true");
+      button(card("long"),"Show less").events.click();
+      assert.ok(button(card("long"),"Details"));
+      app.dispose(); streamController.close(); console.log("ok");
+    """.replace("__FEED__", json.dumps(feed)).replace("__CLIENT__", json.dumps(client))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
