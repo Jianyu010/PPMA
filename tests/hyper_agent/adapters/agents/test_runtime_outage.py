@@ -175,3 +175,20 @@ async def test_request_failures_leave_the_engine_health_alone(failure: Exception
     with pytest.raises(type(failure)):
         await runtime.ask(_request())
     assert seen == []
+
+
+@pytest.mark.anyio
+async def test_a_rejected_model_still_marks_the_slot_failing() -> None:
+    """A permanent engine failure (e.g. HTTP 404 for a retired model) is not a request fault."""
+    failure = PermanentInferenceError("model not found")
+    failure.__cause__ = urllib.error.HTTPError(
+        "https://example.test", 404, "not found", Message(), None
+    )
+    runtime = RuntimeAgent()
+    runtime.replace("main", StubAgent("main", failure))
+    seen: list[tuple[str, bool]] = []
+    runtime.bind_status(lambda slot, ok: seen.append((slot, ok)))
+    with pytest.raises(PermanentInferenceError) as caught:
+        await runtime.ask(_request())
+    assert caught.value is failure
+    assert seen == [("main", False)]

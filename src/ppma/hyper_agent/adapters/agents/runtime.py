@@ -6,8 +6,8 @@ An absent main engine is explicit, not a silent fake-model fallback.
 
 The call policy runs per slot, inside this agent (#852): a 429, timeout or 5xx is retried first,
 and only a failure that outlasts the retries, or a refused key or provider, makes the engine
-unavailable. A typed request failure (a privacy refusal, a reached call cap, a malformed answer,
-a missing attachment) never marks a slot failing.
+unavailable. A failure of the request (a privacy refusal, a reached call cap, a malformed answer,
+a missing attachment) never marks a slot failing; any other failure does.
 """
 
 from __future__ import annotations
@@ -19,6 +19,8 @@ from dataclasses import replace
 
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, OptionsShape
 from ppma.hyper_agent.ports.errors import (
+    AnswerShapeError,
+    BudgetExhaustedError,
     EngineUnavailableError,
     InferenceError,
     NotClearedError,
@@ -117,10 +119,7 @@ class RuntimeAgent:
             except EngineUnavailableError:
                 self._observe(slot, agent, False)
                 raise
-            # A typed failure the engine is not at fault for (a privacy refusal, a reached cap, a
-            # malformed answer, a missing attachment) leaves its health alone; an untyped crash
-            # of the adapter does not.
-            if not isinstance(exc, InferenceError):
+            if not _request_fault(exc):
                 self._observe(slot, agent, False)
             raise
         self._observe(slot, agent, True)
@@ -134,6 +133,24 @@ class RuntimeAgent:
             except Exception as exc:
                 # Never expose callback error messages (they may contain credentials).
                 _log.warning("status observer failed (%s)", type(exc).__name__)
+
+
+def _request_fault(exc: Exception) -> bool:
+    """A failure of the request, not the engine: it leaves the slot's health alone (#852).
+
+    A privacy refusal, a reached call cap, a malformed answer or a missing attachment. Any other
+    failure (a rejected model, a CLI that exits non-zero, an untyped crash) marks the slot failing.
+    """
+    if isinstance(exc, (NotClearedError, BudgetExhaustedError, AnswerShapeError)):
+        return True
+    cause: BaseException | None = exc
+    seen: set[int] = set()
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        if isinstance(cause, FileNotFoundError):
+            return True
+        cause = cause.__cause__
+    return False
 
 
 def _unavailable(exc: Exception) -> None:
