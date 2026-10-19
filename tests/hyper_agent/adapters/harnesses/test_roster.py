@@ -535,14 +535,15 @@ async def test_decide_capabilities_describe_each_configured_fallback() -> None:
     # has file tools. The URL fallback has no workspace tools.
     from ppma.hyper_agent.adapters.harnesses.ask import AskHarness
     from ppma.hyper_agent.adapters.harnesses.workspace import WorkspaceHarness
+    from ppma.hyper_agent.ports.harness import Harness
 
     source = FixedSource([_cli("claude-code", trust=CLOUD)])
     now = lambda: datetime.now(UTC)
 
-    def with_fallback(fallback: object) -> RosterHarness:
+    def with_fallback(fallback: Harness) -> RosterHarness:
         return RosterHarness(
             source,
-            fallback,  # type: ignore[arg-type]
+            fallback,
             clock=now,
             claude=lambda workspace, model: RecordingAgent("unused"),
             cli_sandbox=lambda kind, workspace: lambda argv, hidden, *, environ: tuple(argv),
