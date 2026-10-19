@@ -625,8 +625,9 @@ async function readEvents(path, onData, signal) {
 
 // ------------------------------------------------------------------ what PPMA knows (Core, #480)
 //
-// The owner's read of the space: the about_me memory view (statements with their origin) and the
-// dispatches (work at hand, work done). Both are owner-only routes of the north contract.
+// The owner's read of the space: the about_me memory view (statements with their origin), the
+// dispatches and the plans (work at hand, work done). All are owner-only routes of the north
+// contract.
 
 const MEMORY_SPACE = "me";
 
@@ -646,4 +647,19 @@ export const memory = {
     live("work", () => call("GET", `/v0/spaces/${MEMORY_SPACE}/dispatches`), preview.memory.dispatches, PROBE).then(
       (list) => list.dispatches,
     ),
+  /**
+   * The Commander's plans, or [] on a backend that doesn't serve the route yet. Its own read, not
+   * gated on the dispatches probe, so the panel reads it beside the others (#836 review F2); with
+   * no PPMA to reach it shows the samples, like the rest of the page.
+   */
+  plans: async () => {
+    try {
+      const result = await call("GET", `/v0/spaces/${MEMORY_SPACE}/plans`);
+      return result?.items ?? [];
+    } catch (error) {
+      if (!(error instanceof Missing)) throw error;
+      if (error.status === 404 || error.status === 405) return [];
+      return (await preview.memory.plans()).items ?? [];
+    }
+  },
 };

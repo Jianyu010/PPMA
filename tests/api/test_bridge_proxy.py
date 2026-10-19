@@ -216,3 +216,102 @@ async def test_cancelling_a_sign_in_reaches_the_bridge() -> None:
     with pytest.raises(BridgeError) as refused:
         await proxy.cancel_account("gmail")
     assert str(refused.value) == "Add this connector before connecting its account."
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [
+        (404, "No PPMA-compatible App was discovered"),
+        (422, "Invalid local App address"),
+        (401, "management credential was rejected"),
+        (403, "Bridge rejected this management request"),
+        (502, "pairing handshake failed"),
+    ],
+)
+async def test_link_refusals_explain_safe_next_steps_without_leaking_bridge_body(
+    status: int, expected: str
+) -> None:
+    """The address field is not a generic URL connect; missing discovery is actionable."""
+
+    async def endpoint() -> tuple[str, str]:
+        return "http://127.0.0.1:8787", "bridge-key"
+
+    secret = "bridge-private-key-should-not-be-shown"
+    seen: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(status, json={"detail": secret})
+
+    proxy = BridgeProxy(endpoint, transport=httpx.MockTransport(respond))
+    with pytest.raises(BridgeError) as caught:
+        await proxy.link(
+            LinkRequest(address="http://127.0.0.1:8801"), "http://localhost:8765", "owner"
+        )
+    assert caught.value.status == status
+    assert expected in str(caught.value)
+    assert secret not in str(caught.value)
+    assert seen[0].url.path == "/apps"
+    assert seen[0].headers["X-PPMA-URL"] == "http://127.0.0.1:8765"
+    assert seen[0].headers["X-PPMA-Owner-Token"] == "owner"
+    assert json.loads(seen[0].content) == {"candidate_id": None, "address": "http://127.0.0.1:8801"}
+
+
+@pytest.mark.anyio
+async def test_link_unknown_bridge_failure_is_still_credential_free() -> None:
+    """Unknown daemon statuses retain the generic error rather than echoing its text."""
+
+    async def endpoint() -> tuple[str, str]:
+        return "http://127.0.0.1:8787", "bridge-key"
+
+    proxy = BridgeProxy(
+        endpoint,
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(418, json={"detail": "do not expose this token"})
+        ),
+    )
+    with pytest.raises(BridgeError) as caught:
+        await proxy.link(
+            LinkRequest(address="http://127.0.0.1:8801"), "http://localhost:8765", "owner"
+        )
+    assert caught.value.status == 418
+    assert str(caught.value) == "Bridge refused the management operation."
+
+
+@pytest.mark.anyio
+async def test_link_bridge_transport_failure_is_not_reported_as_app_pairing() -> None:
+    """A dead Bridge is different from a reachable Bridge rejecting the app handshake."""
+
+    async def endpoint() -> tuple[str, str]:
+        return "http://127.0.0.1:8787", "bridge-key"
+
+    def unavailable(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("private local address", request=request)
+
+    proxy = BridgeProxy(endpoint, transport=httpx.MockTransport(unavailable))
+    with pytest.raises(BridgeError) as caught:
+        await proxy.link(
+            LinkRequest(address="http://127.0.0.1:8801"), "http://localhost:8765", "owner"
+        )
+    assert caught.value.status == 502
+    assert str(caught.value) == "Bridge is unavailable or returned an invalid response."
+    assert "private local address" not in str(caught.value)
+
+
+@pytest.mark.anyio
+async def test_link_invalid_ppma_origin_keeps_proxy_validation_error() -> None:
+    """A bad owner origin must not be confused with the app address."""
+
+    async def endpoint() -> tuple[str, str]:
+        return "http://127.0.0.1:8787", "bridge-key"
+
+    proxy = BridgeProxy(
+        endpoint, transport=httpx.MockTransport(lambda _: httpx.Response(201, json={}))
+    )
+    with pytest.raises(BridgeError) as caught:
+        await proxy.link(
+            LinkRequest(address="http://127.0.0.1:8801"), "https://elsewhere.example", "owner"
+        )
+    assert caught.value.status == 422
+    assert str(caught.value) == "Bridge management requires a local HTTP address."

@@ -68,6 +68,10 @@ class WorkRecord(BaseModel):
     mistaken for a considered one; ``"normal"`` on records written before it."""
     question: str = ""
     """For a ``ui.ask``: its question, kept for the ``ASKED`` block once it is settled (#690)."""
+    shown: bool = False
+    """Answered by a plain "shown" outcome: a notice or brief the app reported ``executed`` on its
+    own with no result or detail (#688, spec §6.1). A decision taken while it was open still holds
+    (#834). Not rendered."""
 
     @property
     def key(self) -> str:

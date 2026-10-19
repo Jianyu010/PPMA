@@ -1470,8 +1470,23 @@ def test_saved_model_shows_read_only_summary_until_update() -> None:
       await poll();
       const polled = root.textContent.includes("changed-elsewhere")
         && editableFieldCount() === 0;
+      // #818 F6: the saved backend changes while the editor is open; Cancel returns to the
+      // read-only summary of what is saved now.
+      find("button", n => n.textContent === "Update").events.click();
+      health = [{slot:"main",kind:"claude-code",model:"cli-model",status:"works"},
+                {slot:"system1",kind:null,status:"not_configured"}];
+      await poll();
+      find("button", n => n.textContent === "Cancel").events.click();
+      const cancelLive = Boolean(find("button", n => n.textContent === "Update"))
+        && root.textContent.includes("cli-model");
+      // #818 F5: removed elsewhere, the read-only card gives way to the editor.
+      health = [{slot:"main",kind:null,status:"not_configured"},
+                {slot:"system1",kind:null,status:"not_configured"}];
+      await poll();
+      const removed = !find("button", n => n.textContent === "Update")
+        && Boolean(find("button", n => n.textContent === "Save"));
       console.log(JSON.stringify({summaryBefore, readOnlyBefore, cancelled, editableAfter,
-        readOnlyAfter, polled, payload}));
+        readOnlyAfter, polled, cancelLive, removed, payload}));
     """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
     result = subprocess.run(
         ["node", "--input-type=module"],
@@ -1489,6 +1504,8 @@ def test_saved_model_shows_read_only_summary_until_update() -> None:
         "editableAfter": True,
         "readOnlyAfter": True,
         "polled": True,
+        "cancelLive": True,
+        "removed": True,
         "payload": {
             "kind": "openai",
             "base_url": "https://api.example.test/v1",

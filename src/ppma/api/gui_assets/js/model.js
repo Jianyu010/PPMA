@@ -105,7 +105,11 @@ export function renderModel(root) {
             state[slot] = next;
             // A read-only summary reads back what is stored: keep it current in place (#818 F2).
             const summary = root.querySelector(`[data-engine-summary="${slot}"]`);
-            if (summary && !editing[slot] && summaryKey(previous) !== summaryKey(next)) {
+            if (summary && !editing[slot] && !next.kind) {
+              // Removed elsewhere: no saved settings to read back, so the editor again (#818 F5).
+              form[slot] = { kind: null };
+              draw();
+            } else if (summary && !editing[slot] && summaryKey(previous) !== summaryKey(next)) {
               form[slot] = { kind: next.kind ?? null };
               const meta = MAIN_KINDS.find((k) => k.kind === next.kind);
               summary.replaceWith?.(modelSummary(slot, next, meta));
@@ -464,7 +468,8 @@ export function renderModel(root) {
           "data-engine-cancel": slot,
           onclick: () => {
             editing[slot] = false;
-            form[slot] = { kind: view.kind };
+            // The live saved state: a poll may have changed it since this card was drawn (#818 F6).
+            form[slot] = { kind: state[slot]?.kind ?? null };
             if (slot === "main") kindTouched = false;
             state.message = null;
             draw();

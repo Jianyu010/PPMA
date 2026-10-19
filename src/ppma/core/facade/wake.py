@@ -88,6 +88,33 @@ def _events_of(wakes: Sequence[StateRecord]) -> tuple[str, ...]:
     return tuple(found)
 
 
+def still_holds(seen: WorkRecord, now: WorkRecord | None) -> bool:
+    """Whether a decision taken on ``seen`` still holds for the record as it is ``now`` (#834):
+    the Commander read it as it is (it changed only before that read), or it was a notice or
+    brief since reported shown (:func:`shown_meanwhile`)."""
+    return now == seen or shown_meanwhile(seen, now)
+
+
+def shown_meanwhile(seen: WorkRecord, now: WorkRecord | None) -> bool:
+    """Whether the only change from ``seen`` to ``now`` is a notice or brief, open when the
+    Commander read it, answered by a plain "shown" outcome (``WorkRecord.shown``, #834).
+
+    Such a command asks nothing: that answer says it was shown, which a decision taken while it
+    was open already assumed, and its own ``answer`` wake shows it to the next decision (#377). A
+    ``failed`` or ``expired`` answer, or one with a result or detail, can change what to do, so it
+    still makes the Commander ask again, as does any other change to the record.
+    """
+    if now is None or not now.shown or seen.finished:
+        return False
+    update = {
+        "status": now.status,
+        "answer": now.answer,
+        "answered_at": now.answered_at,
+        "shown": now.shown,
+    }
+    return seen.model_copy(update=update) == now
+
+
 class ReliedOnChanged(Exception):
     """A key the Commander relied on changed between its read and the commit."""
 
@@ -255,6 +282,22 @@ class Wake:
             found[key] = None if record is None else record.version
         return found
 
+    async def _relied_on_changed(
+        self, space: str, snapshot: Mapping[str, int | None], seen: Sequence[WorkRecord]
+    ) -> bool:
+        """Whether a key the Commander relied on changed since its read. ``snapshot`` holds the
+        versions taken before the ask, so a work record is judged by the copy the Commander read
+        (:func:`still_holds`, #834)."""
+        current = await self._versions(space, tuple(snapshot))
+        changed = [key for key in snapshot if current[key] != snapshot[key]]
+        if not changed:
+            return False
+        by_key = {record.key: record for record in seen}
+        if any(key not in by_key for key in changed):
+            return True
+        now = await self._commit.work(space)
+        return not all(still_holds(by_key[key], now.get(by_key[key].id)) for key in changed)
+
     async def _manifest_versions(self) -> dict[str, int]:
         """Every app manifest's version: the tools a proposal was validated against."""
         found = await self._commit.state.list(SYSTEM_SPACE, prefix=MANIFESTS_PREFIX)
@@ -345,7 +388,7 @@ class Wake:
             basis = (*basis, BasisRef("phase", FAST))
 
         async def build(version: int) -> ActivationDecision:
-            if await self._versions(space, tuple(snapshot)) != snapshot:
+            if await self._relied_on_changed(space, snapshot, proposal.work):
                 raise ReliedOnChanged
             if (issued.commands or plans) and await self._manifest_versions() != manifests:
                 # An app re-registered while the model was thinking: its tools may have changed.
