@@ -415,6 +415,72 @@ async def test_no_release_tool_tells_the_user_once(tmp_path: Path) -> None:
         assert (await _commitment(app))["hold"]["holder"] == "none"
 
 
+def _dispatch_then_silence(request: AskRequest) -> dict[str, Any]:
+    """Dispatch on the work; on the claim's outcome, decide no work after all (#792)."""
+    woke = v0.block(request, "WOKE_BY")
+    if "answer" in woke.get("kinds", []):
+        return v0.decide(silence="the user is already on the branch; nothing for PPMA to do")
+    return _dispatch_on_it(request)
+
+
+@pytest.mark.anyio
+async def test_a_won_claim_no_work_uses_is_released(tmp_path: Path) -> None:
+    """#792: the dispatch was held for the claim; on its outcome the Commander chose silence,
+    so the won claim is dropped work and the Core releases it (point 6)."""
+    agent = _agent(_dispatch_then_silence)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _manifest())
+        await post(app, holder("none"))
+        claim = await _claim_of(app)
+        await post(app, v0.outcome(claim, app="code"))
+        release = (await v0.stream_until(app, lambda m: m.type == RELEASE, app_id="code"))[-1]
+        assert release.payload == {"work": WORK}
+        hold = (await _commitment(app))["hold"]
+        assert hold["holder"] == "none"
+        assert claim.id in hold["released"]
+        await post(app, v0.outcome(release, app="code"))
+        assert [t for t in await _types(app) if t == RELEASE] == [RELEASE], "released once"
+        assert not await v0.records(app, "dispatches/"), "no work was started"
+
+
+def _dispatch_then_tell(request: AskRequest) -> dict[str, Any]:
+    """Dispatch on the work; on the claim's outcome, only tell the user about it."""
+    woke = v0.block(request, "WOKE_BY")
+    if "answer" in woke.get("kinds", []):
+        held = [e["id"] for e in v0.surface_entries(request) if e.get("holder")]
+        return v0.decide([v0.notify(held, target="code", title="On it")])
+    return _dispatch_on_it(request)
+
+
+@pytest.mark.anyio
+async def test_a_won_claim_the_wake_tells_the_user_about_is_kept(tmp_path: Path) -> None:
+    """Telling or asking about the claimed work on its outcome wake is a use: no release."""
+    agent = _agent(_dispatch_then_tell)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _manifest())
+        await post(app, holder("none"))
+        claim = await _claim_of(app)
+        await post(app, v0.outcome(claim, app="code"))
+        await _decides(agent, 2)
+        await _settle(app)
+        assert RELEASE not in await _types(app)
+        assert (await _commitment(app))["hold"]["holder"] == "ppma"
+
+
+@pytest.mark.anyio
+async def test_a_won_claim_the_wake_works_on_is_kept(tmp_path: Path) -> None:
+    """The same wake with work on the claimed commitment keeps the claim: nothing released."""
+    agent = _agent(act)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _manifest())
+        await post(app, holder("none"))
+        claim = await _claim_of(app)
+        await post(app, v0.outcome(claim, app="code"))
+        await v0.wait_for(lambda: _has(app, FIX))
+        assert RELEASE not in await _types(app)
+        assert (await _commitment(app))["hold"]["holder"] == "ppma"
+
+
 # ---------------------------------------------------------------- hand-over and take_open
 
 
@@ -513,6 +579,95 @@ async def test_a_hand_over_survives_a_refresh_of_the_hold_it_was_given_over(
         hold = (await _commitment(app))["hold"]
         assert hold["handover_kind"] == "request", "a refresh is not a new hold"
         assert hold["claim"] == claim.id
+
+
+def _give_back(request: AskRequest) -> dict[str, Any]:
+    """The user's words wake the Commander, which releases; every other wake works on it."""
+    woke = v0.block(request, "WOKE_BY")
+    if "user_request" not in woke.get("kinds", []):
+        return act(request)
+    release = {
+        "target": "code",
+        "type": RELEASE,
+        "args": {"work": WORK},
+        "about": [],
+        "confidence": 0.9,
+        "reason": "the user takes it back",
+        "expires_at": None,
+    }
+    return v0.decide([release])
+
+
+def _verb_on_the_held(verb: str) -> Any:
+    """The extractor reads the user's words as a change to the held commitment: ``supersede``
+    with a holderless one, ``deactivate`` it, or ``observe`` a second one for the same work."""
+
+    def jurisdiction(request: AskRequest) -> dict[str, Any]:
+        held = [
+            e["id"]
+            for label in ("SURFACE_EXTERNAL", "SURFACE_INTERNAL")
+            for e in v0.surface_entries(request, label)
+            if e.get("holder")
+        ]
+        if verb == "observe" or not held:
+            return v0.jurisdiction(v0.observe(0, confidence=0.9))
+        args: dict[str, Any] = {"entry": held[0], "reason": "the user takes the issue back"}
+        if verb == "supersede":
+            args = {
+                "entry": held[0],
+                "text": "Crash on start: the user does it",
+                "confidence": 0.9,
+                "data": {"work": WORK, "owner": "user", "what": "Crash on start"},
+                "record": 0,
+            }
+        return v0.jurisdiction({"verb": verb, "args": args, "reason": "the user takes it back"})
+
+    return jurisdiction
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("verb", ["supersede", "deactivate", "observe"])
+async def test_a_held_commitment_is_not_superseded_and_a_give_back_releases(
+    tmp_path: Path, verb: str
+) -> None:
+    """#792: who holds the work is Core state (point 2). The model's supersede of the held
+    commitment is dropped, no holderless duplicate appears, and the user's request reaches the
+    Commander, whose release lets go of the work. Retiring it is dropped too, and a second
+    commitment for the same work reinforces the held one."""
+    agent = _agent(
+        _give_back,
+        **{
+            "ingest.extract": v0.extract(
+                v0.record("Crash on start: the user does it", category="commitment", work=WORK)
+            ),
+            "ingest.jurisdiction": _verb_on_the_held(verb),
+        },
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _manifest())
+        await post(app, holder("none"))
+        claim = await _claim_of(app)
+        await post(app, v0.outcome(claim, app="code"))
+        await v0.wait_for(lambda: _has(app, FIX))
+        held_id = (await _commitment(app))["entry_id"]
+
+        text = f"give {WORK} back to me and remove your claim"
+        # from the app itself, so rule 13 has nothing to hold (#791 is the flow check's part)
+        await post(app, v0.event("user.request", app="code", payload={"text": text}))
+        release = (await v0.stream_until(app, lambda m: m.type == RELEASE, app_id="code"))[-1]
+        assert release.payload == {"work": WORK}
+        entries = await v0.records(app, "surface/entries/")
+        active = [
+            e
+            for e in entries.values()
+            if e["category"] == "commitment"
+            and e["lifecycle"]["state"] == "active"
+            and e["claim"]["data"].get("work") == WORK
+        ]
+        assert [e["entry_id"] for e in active] == [held_id], "no holderless duplicate"
+        hold = active[0]["hold"]
+        assert hold["holder"] == "none"
+        assert claim.id in hold["released"]
 
 
 # ---------------------------------------------------------------- PPMA's own initiative

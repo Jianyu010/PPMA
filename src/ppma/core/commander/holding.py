@@ -20,6 +20,13 @@ it and holds the effect as unmet until its outcome, which wakes the Commander (t
 mechanism); a pending or lost claim keeps it held. An app with no claim tool gets an internal
 claim: the Core commits PPMA as the holder and tells the user it took the work.
 
+A won claim no work uses is dropped work (point 6, #792): on the wake its outcome caused, when
+the decision binds no command (a ``ui.*`` or a query included, but not a claim or release),
+dispatch or plan (whatever its steps) to the claimed work, issued or withheld, and no
+other open work or active plan hangs on it, the Core releases it. The effect the claim was for
+was held by this rule and is not kept anywhere to start by itself: the decision on the outcome
+wake is what PPMA does with the work, and silence there means none.
+
 Claim and release commands, ``ui.*`` and queries (``effect: none``, ``resources.read``) are
 never checked. A hold is a ``holder_hold`` basis ref, never a Core notice. Work PPMA set itself
 that binds no held commitment is not touched: it runs exactly as before this rule.
@@ -127,6 +134,9 @@ class Rule15:
     refs: list[BasisRef] = field(default_factory=list)
     wanted: dict[str, Wanted] = field(default_factory=dict)
     internal: list[str] = field(default_factory=list)
+    used: set[str] = field(default_factory=set)
+    """Held commitments this wake's answer binds a command (not a claim or release), dispatch
+    or plan to, whether issued or withheld."""
 
     def held(self) -> dict[str, Entry]:
         return {
@@ -253,24 +263,86 @@ class Rule15:
             if str(record.answer.get("outcome", "")) not in ENDED:
                 continue
             for entry_id in record.about:
-                entry = self.entries.get(entry_id)
-                hold = entry.hold if entry is not None and entry.active else None
-                if entry is None or hold is None or entry_id in done:
-                    continue
-                if hold.holder != "ppma" or hold.claim is None:
-                    continue
-                done.add(entry_id)
-                app = entry.source_app or ""
-                tool = holding_tool_of(self.manifests.get(app), ToolHolding.RELEASE)
-                if tool is None or hold.claim.startswith(INTERNAL_PREFIX):
-                    owed.append(entry_id)
-                    continue
-                owed.append(
-                    Wanted(
-                        entry_id, app, tool, {"work": hold.work}, 1.0, RELEASE_RATIONALE, "release"
-                    )
-                )
+                if entry_id not in done and (release := self._release(entry_id)) is not None:
+                    done.add(entry_id)
+                    owed.append(release)
         return owed
+
+    def dropped(
+        self,
+        woke: Iterable[str],
+        work: Mapping[str, Any],
+        plans: Iterable[Any],
+        released: Iterable[str],
+    ) -> list[Wanted | str]:
+        """Releases owed for claims won on this wake that no work uses (point 6, #792).
+
+        ``woke`` are the wake's refs: a claim command's work record among them is the claim's
+        outcome. Its won claim is released unless this answer bound an effect to the work
+        (``used``), or other open work (a running dispatch, a command awaiting its outcome) or
+        an active plan hangs on it. ``released`` are entries already released on this wake.
+        """
+        owed: list[Wanted | str] = []
+        done = set(released) | self.used
+        for ref in woke:
+            record = work.get(ref)
+            if record is None or record.kind != "command" or not record.finished:
+                continue
+            if holding_tool(record.target or "", record.type or "", self.manifests) is not (
+                ToolHolding.CLAIM
+            ):
+                continue
+            for entry_id in record.about:
+                entry = self.entries.get(entry_id)
+                hold = entry.hold if entry is not None else None
+                if entry_id in done or hold is None or hold.claim != record.id:
+                    continue
+                if hold.claim_state != "won" or self._in_use(entry_id, record.id, work, plans):
+                    continue
+                if (release := self._release(entry_id)) is not None:
+                    done.add(entry_id)
+                    owed.append(release)
+        return owed
+
+    def _in_use(
+        self, entry_id: str, claim: str, work: Mapping[str, Any], plans: Iterable[Any]
+    ) -> bool:
+        """Whether open work other than the claim itself, or an active plan, hangs on it: bound
+        as rule 15 binds, by ``about`` or by the work's URI in a dispatch's goal or a plan step's
+        args (a command's args are not kept on its work record, and none on this work can
+        predate the claim: rule 15 withheld them until it was won)."""
+        for record in work.values():
+            if record.id == claim or record.finished:
+                continue
+            if record.kind == "command" and holding_tool(
+                record.target or "", record.type or "", self.manifests
+            ):
+                continue
+            if entry_id in self.bound(record.about, (record.goal or "",)):
+                return True
+        return any(
+            plan.active
+            and entry_id
+            in self.bound(
+                plan.about,
+                [step.command.args for step in plan.steps if step.command is not None],
+            )
+            for plan in plans
+        )
+
+    def _release(self, entry_id: str) -> Wanted | str | None:
+        """The release of PPMA's hold on ``entry_id``: a ``Wanted`` release command when the app
+        declares a release tool, else the entry id (the Core lets go internally); ``None`` when
+        PPMA holds nothing there."""
+        entry = self.entries.get(entry_id)
+        hold = entry.hold if entry is not None and entry.active else None
+        if entry is None or hold is None or hold.holder != "ppma" or hold.claim is None:
+            return None
+        app = entry.source_app or ""
+        tool = holding_tool_of(self.manifests.get(app), ToolHolding.RELEASE)
+        if tool is None or hold.claim.startswith(INTERNAL_PREFIX):
+            return entry_id
+        return Wanted(entry_id, app, tool, {"work": hold.work}, 1.0, RELEASE_RATIONALE, "release")
 
     def released_by(self, target: str, type_: str, bound: Iterable[str]) -> list[str]:
         """The held entries a release command of the Commander's own lets go of."""
