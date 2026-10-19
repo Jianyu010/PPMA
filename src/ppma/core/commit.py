@@ -324,7 +324,7 @@ class Committer:
             except ConflictError:
                 continue
         else:
-            raise ConflictError("calibration tally commit conflicted five times")
+            raise ConflictError(version, await self._state.version(space))
         self._observed(
             StateObserved(
                 space=space,
