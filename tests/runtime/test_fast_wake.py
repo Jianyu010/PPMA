@@ -130,7 +130,7 @@ async def test_the_early_wake_and_continuation_share_the_reserved_lane(
         EventTrigger(space=_SPACE, seq=ingested.entry.seq, message=message), BACKGROUND, None
     )
 
-    assert built.runtime._lanes[RESPONSES.name].profile == RESPONSES
+    assert built.runtime._lanes[RESPONSES.name]._profile == RESPONSES
     assert built.runtime._lanes[RESPONSES.name]._concurrency == 1
     assert built.runtime._lanes[BACKGROUND.name].busy is False
     assert len(queued) == 2
