@@ -58,6 +58,36 @@ def test_uv_bootstrap_is_pinned_and_checksum_verified() -> None:
     assert "ec7846a5939b4654afee24f2d82bf6fde71bd7a6952d7748f1135ab301dd0a49" in script
 
 
+def test_installer_matches_wheels_with_powershell_wildcards() -> None:
+    script = INSTALLER.read_text(encoding="utf-8")
+    assert "-Filter 'ppma-*.whl'" in script
+    assert "Where-Object { $_.Name -match '^ppma-[0-9]' }" in script
+    assert "ppma-[0-9]*.whl" not in script
+
+
+def test_installer_uses_native_architecture_for_uv_and_electron() -> None:
+    script = INSTALLER.read_text(encoding="utf-8")
+    assert "$arch = if ($env:PROCESSOR_ARCHITEW6432)" in script
+    assert "switch -Regex ($arch)" in script
+    assert "$env:PROCESSOR_ARCHITECTURE)" not in script
+
+
+def test_installer_fallback_checks_process_before_reporting_kill_failure() -> None:
+    script = INSTALLER.read_text(encoding="utf-8")
+    assert "function Stop-ProcessTree" in script
+    assert "if ($LASTEXITCODE -ne 0 -and (Get-Process -Id $process.ProcessId" in script
+    assert "Stop-ProcessTree (Get-RunningProcessesAtPath $appExe) 'PPMA'" in script
+    assert "Stop-ProcessTree (Get-RunningProcessesAtPath $backend) 'PPMA backend'" in script
+
+
+def test_uninstall_skips_uv_tool_when_ppma_is_already_removed() -> None:
+    script = INSTALLER.read_text(encoding="utf-8")
+    uninstall = script.split("if ($Uninstall) {", maxsplit=1)[1].split(
+        "$sourceDir = $null", maxsplit=1
+    )[0]
+    assert "Test-Path (Join-Path $toolDir 'ppma')" in uninstall
+
+
 def test_windows_tray_update_uses_the_bundled_powershell_installer() -> None:
     main = MAIN.read_text(encoding="utf-8")
     assert 'process.platform !== "win32" && {' not in main

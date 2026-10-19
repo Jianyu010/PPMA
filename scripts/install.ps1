@@ -52,6 +52,17 @@ function Wait-ExecutableExit([string]$Executable, [int]$TimeoutSeconds) {
     }
     return -not (Get-RunningProcessesAtPath $Executable).Count
 }
+function Stop-ProcessTree([object[]]$Processes, [string]$Description) {
+    $taskkill = Join-Path $env:WINDIR 'System32\taskkill.exe'
+    foreach ($process in $Processes) {
+        # Electron has several same-image processes. /T may remove later snapshot entries too.
+        if (-not (Get-Process -Id $process.ProcessId -ErrorAction SilentlyContinue)) { continue }
+        & $taskkill /PID $process.ProcessId /T /F | Out-Null
+        if ($LASTEXITCODE -ne 0 -and (Get-Process -Id $process.ProcessId -ErrorAction SilentlyContinue)) {
+            throw "Could not stop the $Description process tree (pid $($process.ProcessId))."
+        }
+    }
+}
 function Stop-InstalledPpma {
     $appExe = Join-Path $ProgramDir 'PPMA.exe'
     if ((Test-Path $appExe) -and (Get-RunningProcessesAtPath $appExe).Count) {
@@ -60,11 +71,7 @@ function Stop-InstalledPpma {
         if (-not (Wait-ExecutableExit $appExe 12)) {
             # Older app builds do not recognize --quit. Kill only the exact installed app PID and
             # its children (the sidecar it started), then still verify both executable paths exit.
-            $taskkill = Join-Path $env:WINDIR 'System32\taskkill.exe'
-            foreach ($process in (Get-RunningProcessesAtPath $appExe)) {
-                & $taskkill /PID $process.ProcessId /T /F | Out-Null
-                if ($LASTEXITCODE -ne 0) { throw "Could not stop the PPMA process tree (pid $($process.ProcessId))." }
-            }
+            Stop-ProcessTree (Get-RunningProcessesAtPath $appExe) 'PPMA'
         }
         if (-not (Wait-ExecutableExit $appExe 8)) {
             throw 'PPMA did not exit. Close it from the tray, then retry; no files were replaced.'
@@ -75,11 +82,7 @@ function Stop-InstalledPpma {
     if ($backend -and (Get-RunningProcessesAtPath $backend).Count) {
         if (-not (Wait-ExecutableExit $backend 10)) {
             # A backend left by an older, force-closed app has no owner left to stop it cleanly.
-            $taskkill = Join-Path $env:WINDIR 'System32\taskkill.exe'
-            foreach ($process in (Get-RunningProcessesAtPath $backend)) {
-                & $taskkill /PID $process.ProcessId /T /F | Out-Null
-                if ($LASTEXITCODE -ne 0) { throw "Could not stop the PPMA backend process tree (pid $($process.ProcessId))." }
-            }
+            Stop-ProcessTree (Get-RunningProcessesAtPath $backend) 'PPMA backend'
         }
         if (-not (Wait-ExecutableExit $backend 8)) {
             throw "The PPMA backend is still running ($backend); no files were replaced."
@@ -145,8 +148,12 @@ if ($Uninstall) {
     Remove-Item -LiteralPath $StartMenu,$DesktopShortcut -Force -ErrorAction SilentlyContinue
     $uv = Get-UvPath
     if ($uv) {
-        & $uv tool uninstall ppma
-        if ($LASTEXITCODE -ne 0) { throw "uv could not remove the ppma tool (exit $LASTEXITCODE)." }
+        $toolDir = (& $uv tool dir).Trim()
+        if ($LASTEXITCODE -ne 0) { throw 'Could not locate uv tool installations.' }
+        if (Test-Path (Join-Path $toolDir 'ppma')) {
+            & $uv tool uninstall ppma
+            if ($LASTEXITCODE -ne 0) { throw "uv could not remove the ppma tool (exit $LASTEXITCODE)." }
+        }
     }
     Write-Host "Done. Settings in $ConfigDir and PPMA data were kept."
     exit 0
@@ -184,13 +191,16 @@ try {
     # Never replace the tool or app if either process cannot exit cleanly.
     Stop-InstalledPpma
 
+    # Use the native machine architecture even when this script runs under 32-bit PowerShell.
+    $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+
     $uv = Get-UvPath
     if (-not $uv) {
         Write-Step "Installing verified uv $UvVersion"
-        $uvArch = switch -Regex ($env:PROCESSOR_ARCHITECTURE) {
+        $uvArch = switch -Regex ($arch) {
             'ARM64' { 'aarch64'; break }
             'AMD64' { 'x86_64'; break }
-            default { throw "Unsupported Windows architecture for uv: $env:PROCESSOR_ARCHITECTURE" }
+            default { throw "Unsupported Windows architecture for uv: $arch" }
         }
         $uvZipName = "uv-$uvArch-pc-windows-msvc.zip"
         $uvHashes = @{
@@ -221,7 +231,8 @@ try {
     Write-Step 'Installing the PPMA backend'
     $contractWheel = (Get-ChildItem $wheelDir -Filter 'ppma_contracts-*.whl' | Select-Object -First 1).FullName
     $bridgeWheel = (Get-ChildItem $wheelDir -Filter 'ppma_bridge-*.whl' | Select-Object -First 1).FullName
-    $ppmaWheel = (Get-ChildItem $wheelDir -Filter 'ppma-[0-9]*.whl' | Select-Object -First 1).FullName
+    $ppmaWheel = (Get-ChildItem $wheelDir -Filter 'ppma-*.whl' |
+        Where-Object { $_.Name -match '^ppma-[0-9]' } | Select-Object -First 1).FullName
     if (-not $contractWheel -or -not $bridgeWheel -or -not $ppmaWheel) { throw 'PPMA wheels were not built.' }
     Invoke-Native $uv @('tool','install','--force','--python',$python,'--with','keyring>=25.0','--with',$contractWheel,'--with',$bridgeWheel,$ppmaWheel)
     $toolBin = (& $uv tool dir --bin).Trim()
@@ -237,7 +248,6 @@ try {
         }
     }
 
-    $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
     $electronArch = switch -Regex ($arch) { 'ARM64' { 'arm64'; break } 'AMD64' { 'x64'; break } default { throw "Unsupported Windows architecture: $arch" } }
     $zipName = "electron-v$ElectronVersion-win32-$electronArch.zip"
     $baseUrl = "https://github.com/electron/electron/releases/download/v$ElectronVersion"
