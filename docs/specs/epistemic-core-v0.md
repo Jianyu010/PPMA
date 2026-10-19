@@ -376,11 +376,15 @@ other commands of the same decision (#248).
 ### 8.4 Confidence on commands
 
 Each command carries the model's confidence. It passes through a **confidence step** before it
-is emitted (invariant 10): on Route A it is replaced by the suite's declared prior per command
-type (`FixedCalibrator`, ADR-0022 §4), which `LearnedCalibrator` then moves by the space's judged
-outcome labels per (phase, origin, app, type) and raw-confidence band, keeping the prior exactly
-until a bucket has enough labels (#821; ARCHITECTURE.md "Confidence"); on Route B a System-1 model
-answers it, calibrated on outcomes (#52, #160). The apps' execution policy decides auto vs ask from it (ADR-0006).
+is emitted (invariant 10). On Route A, `FixedCalibrator` supplies the suite's configured prior per
+command type (ADR-0022 §4). Before a normal model-origin bucket has enough judged outcomes,
+`LearnedCalibrator` uses the model's raw score only as a conservative cold-start signal: by
+default it moves halfway from that configured prior toward the raw score (#865), never emitting
+the raw self-report directly. Fast-phase and plan-origin commands keep their explicit priors. Once
+the bucket has enough labels, the existing outcome fit per (phase, origin, app, type) and
+raw-confidence band takes over (#821; ARCHITECTURE.md "Confidence"). On Route B a System-1 model
+answers with a calibrated probability (#52, #160). The apps' execution policy decides auto vs ask
+from the emitted value (ADR-0006).
 
 ### 8.5 Plans
 
