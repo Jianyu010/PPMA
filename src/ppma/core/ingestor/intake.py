@@ -29,12 +29,12 @@ def _remap(
     applications: Sequence[VerbApplication],
     records: Sequence[ExtractRecord],
     kept: Sequence[ExtractRecord],
+    verbs: Mapping[str, Verb],
 ) -> tuple[list[VerbApplication], list[str]]:
-    """The applications that point at kept records, their ``record`` indexes remapped.
+    """Remap record-typed arguments by each registered verb's specs, not their names.
 
-    An application whose record was dropped (a category nobody registers) is dropped with a note;
-    one with no ``record`` argument, or one out of range, passes unchanged for ``apply_verb`` to
-    judge.
+    An application whose referenced record was dropped is dropped with a note; wrong types,
+    out-of-range indices and unknown verbs pass unchanged for ``apply_verb`` to judge.
     """
     mapping: dict[int, int] = {}
     position = 0
@@ -45,19 +45,30 @@ def _remap(
     mapped: list[VerbApplication] = []
     notes: list[str] = []
     for application in applications:
-        index = application.args.get("record")
-        if isinstance(index, bool) or not isinstance(index, int):
-            mapped.append(application)
-        elif index in mapping:
-            if mapping[index] != index:
-                args = dict(application.args)
-                args["record"] = mapping[index]
-                application = application.model_copy(update={"args": args})
-            mapped.append(application)
-        elif 0 <= index < len(records):
-            notes.append(f"dropped {application.verb}: its record was of an unknown category")
-        else:
-            mapped.append(application)
+        verb = verbs.get(application.verb)
+        if verb is None:
+            mapped.append(application)  # unknown verb: let apply_verb reject it
+            continue
+        args = dict(application.args)
+        removed = False
+        for spec in verb.args:
+            if spec.type != "record":
+                continue
+            index = args.get(spec.name)
+            if isinstance(index, bool) or not isinstance(index, int):
+                continue  # let normal binding validation reject it
+            if index in mapping:
+                args[spec.name] = mapping[index]
+            elif 0 <= index < len(records):
+                notes.append(f"dropped {application.verb}: its record was of an unknown category")
+                removed = True
+                break
+        if not removed:
+            mapped.append(
+                application.model_copy(update={"args": args})
+                if args != application.args
+                else application
+            )
     return mapped, notes
 
 
@@ -94,7 +105,7 @@ async def run_intake(
         budget=prompts.INTAKE_BUDGET,
     )
     kept, notes = keep_known(answer.records, categories)
-    apply, dropped = _remap(answer.apply, answer.records, kept)
+    apply, dropped = _remap(answer.apply, answer.records, kept, verbs)
     notes.extend(dropped)
     others = [name for name in dict.fromkeys(answer.other_categories) if name in categories]
     if others:
