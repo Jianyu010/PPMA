@@ -141,3 +141,33 @@ def test_an_entry_without_a_hold_keeps_its_old_shape() -> None:
         source_app="code",
     )
     assert "hold" not in entry.model_dump(mode="json")
+
+
+def test_held_work_changes_only_by_its_own_app() -> None:
+    """Rule 9 (#792): the user, another app, PPMA (no app) and the Core may not retire it."""
+    from ppma.core.surface.primitives import retire
+
+    entries: Entries = {}
+    code = Actor(event_id="e1", at=T0, source_app="code", user=False)
+    create_entry(
+        entries,
+        code,
+        entry_id="c1",
+        category="commitment",
+        claim=Claim(text="Crash", data={"work": WORK}),
+        confidence=1.0,
+        tier=Tier.SITUATION,
+        until=None,
+        origin=Origin.APP,
+        source_app="code",
+    )
+    set_holder(entries, code, "c1", report(None))
+    for stranger in (
+        Actor(event_id="e2", at=T0, source_app="mail", user=False),
+        Actor(event_id="e3", at=T0, source_app=None, user=True),
+        Actor(event_id="e4", at=T0, source_app=None, user=False),
+        Actor(event_id="t", at=T0, source_app=None, user=False, core=True),
+    ):
+        with pytest.raises(NotAuthorized):
+            retire(entries, stranger, "c1", "gone")
+    assert not retire(entries, code, "c1", "closed").active

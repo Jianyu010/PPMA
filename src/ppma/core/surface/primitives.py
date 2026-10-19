@@ -142,7 +142,8 @@ def _not_held(entry: Entry, actor: Actor) -> None:
     """Rule 9: held work changes only by its own app."""
     if entry.hold is None:
         return
-    if not actor.user and not actor.core and actor.source_app == entry.source_app:
+    own_app = actor.source_app is not None and actor.source_app == entry.source_app
+    if own_app and not actor.user and not actor.core:
         return
     raise NotAuthorized(
         f"entry {entry.entry_id!r} carries who holds {entry.hold.work}: it changes only by "
