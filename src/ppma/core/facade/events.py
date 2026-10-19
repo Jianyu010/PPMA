@@ -506,42 +506,48 @@ class Events:
         lock hold, each with its own commit and hooks — today's path (#859).
 
         Each member is settled as soon as its own commit is in, before its hooks (review F2), so
-        a hook that fails never hands a committed member back to be judged again; only the
-        members not yet committed are released to handle themselves.
+        a hook that fails never hands a committed member back to be judged again. Another
+        member's failure is that member's alone (review F8): one not yet committed goes back to
+        ``ready`` and its own call judges it, one already committed keeps its result, and the
+        loop goes on, so the holder's own event is always reached. Only a failure of the
+        holder's own event, or a cancellation, stops the loop; the members not yet reached are
+        then released to handle themselves.
         """
         own_handled: Handled | None = None
 
-        async def give_up() -> Handled | None:
+        async def release_rest() -> None:
             await self._bursts.release(
                 space,
                 [item for item in members if item.state == TAKEN and item.event_id != own_id],
             )
-            own = next((item for item in members if item.event_id == own_id), None)
-            if own is not None and own.handled.done():
-                # The holder's own event was settled before the failure; its call returns what
-                # it got instead of recording a failure for a handled event.
-                return own.handled.result()
-            return None
 
         for member in members:
+            is_own = member.event_id == own_id
             try:
                 committed = await self._commit_one(space, member)
+            except Exception:
+                if is_own:
+                    await release_rest()
+                    raise
+                await self._bursts.release(space, (member,))
+                continue
             except BaseException:
-                settled = await give_up()
-                if settled is not None:
-                    return settled
+                await release_rest()
                 raise
             await self._bursts.settle(space, (member,), committed)
             try:
                 handled = await self.after_entries(
                     space, committed, trigger=_prepared_of(member).message.id
                 )
+            except Exception:
+                if is_own:
+                    await release_rest()
+                    raise
+                continue
             except BaseException:
-                settled = await give_up()
-                if settled is not None and member.event_id != own_id:
-                    return settled
+                await release_rest()
                 raise
-            if member.event_id == own_id:
+            if is_own:
                 own_handled = handled
         assert own_handled is not None, "the holder's own event is among the members"
         return own_handled

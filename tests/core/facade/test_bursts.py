@@ -741,3 +741,49 @@ def _fake_progress(space: str, key: str) -> StateRecord:
             actor="test", trigger="test", decision_id=None, basis=(), at=NOW
         ),
     )
+
+
+async def test_the_fallback_still_judges_the_holder_when_an_earlier_member_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review F8: the holder is the highest-seq member; the burst ask fails for good, and in the
+    one-by-one fallback the first member's commit fails. The holder's own event is still judged,
+    and the failed member goes back to handle itself."""
+    events = [meal(1), meal(2), meal(3)]
+    releases = {("ingest.extract", message.id): asyncio.Event() for message in events}
+    script = {**SCRIPT, "ingest.burst_jurisdiction": PermanentInferenceError("broke its shape")}
+    built = await _build(Waiting(script, releases=releases))
+    events_ = built.core._events
+    real_commit = events_._commit_one
+    failed: list[str] = []
+
+    async def failing_once(space: str, member: Any) -> Handled:
+        if member.event_id == events[0].id and not failed:
+            failed.append(member.event_id)
+            raise RuntimeError("storage hiccup on the first member's commit")
+        return await real_commit(space, member)
+
+    monkeypatch.setattr(events_, "_commit_one", failing_once)
+    entries = {message.id: await built.core.ingest(message) for message in events}
+
+    def start(message: Message) -> asyncio.Task[Handled]:
+        trigger = EventTrigger(SPACE, entries[message.id].entry.seq, message)
+        return asyncio.create_task(built.core.handle(trigger, BACKGROUND))
+
+    tasks = [start(message) for message in events]
+    await _until(built, {("ingest.extract", message.id) for message in events})
+    async with built.core._ingest_lock(SPACE).hold():
+        # Ready in the order 3, 1, 2 while the lock is held: event 3 queues at it first and
+        # becomes the holder of a burst whose first member is event 1.
+        for message in (events[2], events[0], events[1]):
+            releases[("ingest.extract", message.id)].set()
+            for _ in range(20):
+                await asyncio.sleep(0)
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+
+    assert failed == [events[0].id]
+    assert not [item for item in results if isinstance(item, BaseException)], results
+    triggers = await _triggers_of(built)
+    for message in events:
+        assert len(triggers.get(message.id, [])) == 1, message.id
+    assert built.core._bursts._spaces.get(SPACE, {}) == {}
