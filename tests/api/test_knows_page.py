@@ -6,6 +6,7 @@ Runs ``knows.js`` in node against a stubbed ``fetch`` (skipped without node).
 import json
 import shutil
 import subprocess
+from typing import Any
 
 import pytest
 
@@ -249,9 +250,13 @@ globalThis.fetch = async (path) => {
   return new Response(JSON.stringify(body), { status: 200 });
 };
 const root = await boot();
+const metas = {};
 const opened = (title) => {
   cardOf(root, title).events.click();
-  const text = root.flatten().find((n) => n.tag === "section").textContent;
+  const section = root.flatten().find((n) => n.tag === "section");
+  metas[title] = section.flatten().filter((n) => n.className === "knows-meta")
+    .map((n) => n.textContent);
+  const text = section.textContent;
   root.flatten().find((n) => n.tag === "button" && n.textContent === "Back").events.click();
   return text;
 };
@@ -261,17 +266,18 @@ console.log(JSON.stringify({
   handPreview: partOf(hand, "knows-card-preview"),
   atHand: opened("Work at hand"),
   done: opened("Work done"),
+  handMetas: metas["Work at hand"],
 }));
 """
 
 
 def _plans_run(
     dispatches: list[dict[str, str]], plans: list[dict[str, object]] = PLANS
-) -> dict[str, str]:
+) -> dict[str, Any]:
     script = PREFIX + PLANS_SCRIPT.replace("__PLANS__", json.dumps(plans)).replace(
         "__DISPATCHES__", json.dumps(dispatches)
     )
-    observed: dict[str, str] = json.loads(_run(script))
+    observed: dict[str, Any] = json.loads(_run(script))
     return observed
 
 
@@ -322,6 +328,6 @@ def test_a_plan_titled_by_its_next_step_says_it_once() -> None:
 def test_a_plan_without_updated_at_shows_no_date() -> None:
     """#836 review F3: ``updated_at`` is optional; a null one must not read as 1 January 1970."""
     observed = _plans_run([], [{**PLANS[0], "updated_at": None}])
-    assert "1970" not in observed["atHand"]
-    assert "Jan 1" not in observed["atHand"]
+    # The meta line is the status tag alone: no date in any timezone (#836 review F4).
+    assert observed["handMetas"] == ["Planned"]
     assert "Race on Saturday" in observed["atHand"]
