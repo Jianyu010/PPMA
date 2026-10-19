@@ -108,7 +108,7 @@ def test_cold_start_shrinks_raw_confidence_toward_the_configured_prior(
     assert record.value is not None
     assert record.value["raw"] == raw
     assert record.value["prior"] == 0.5
-    assert record.value["effective_prior"] == pytest.approx(expected)
+    assert record.value["cold_start_prior"] == pytest.approx(expected)
     assert record.value["confidence"] == pytest.approx(expected)
 
 
