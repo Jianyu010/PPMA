@@ -243,9 +243,7 @@ class RosterHarness:
                             "and draft, but not edit files or run commands"
                         )
                     else:
-                        ability = (
-                            "no checked-in engine qualifies; fallback tools are unspecified"
-                        )
+                        ability = "no checked-in engine qualifies; fallback tools are unspecified"
                 elif not picked.workspace or picked.kind == "openai":
                     ability = "can research and draft only; no file editing or commands"
                 elif picked.kind == "claude-code":
