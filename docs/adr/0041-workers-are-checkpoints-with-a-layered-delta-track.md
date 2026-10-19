@@ -101,6 +101,7 @@ A Worker's **state**:
 | `watermark` | the sequence number of the last delta this Worker has considered, appended or withheld by rule 13 (points 3, 4) |
 | `status` | `idle`, `running`, `pending` (inputs wait behind a running mission); a retired or archived Worker has no live record, only its skeleton node, which carries that status (point 8) |
 | `pending` | ledger event ids of inputs that arrived while a mission ran |
+| `owed` | a retirement, reset (with its target partition) or compaction that fell due while a mission ran, applied after that mission's review (point 8) |
 | `last_input_at`, `missions`, `size` | for the idle timer, capacity, compaction and observability |
 
 **Worker records are Core state** (ADR-0029 point 1: the Core owns mission records). They live
@@ -194,7 +195,7 @@ at a Worker's start is never used.
 ### 6. Compaction, in batches
 
 A transcript that passes a **size threshold** (tokens; default 4× the base, configurable) is
-**compacted once**: the last mission's handoff note (written for exactly this) and a new base
+**compacted once**: the Worker's `handoff_note` (the last note the Core accepted) and a new base
 rendered now replace the whole transcript, and the watermark becomes the current sequence number.
 Compaction is the one point where a Worker's prefix changes, so it happens in one batch, never a
 delta at a time (#871: re-basing on every pruned delta lost most of the hits). The next call
@@ -238,9 +239,9 @@ version; the loser re-reads and becomes pending. Once #170 adds the mailbox (ADR
 a running mission may instead be sent an input directly; until then, pending inputs wait.
 
 **Nothing changes a running Worker's transcript under its mission.** A reset (point 7), a
-compaction (point 6) or a retirement that falls due while a mission runs is committed on the
-Worker as owed and applied only after the Core has reviewed that mission's result and appended
-its report and verdict to the transcript it ran on. Then, in this order: the owed retirement
+compaction (point 6) or a retirement that falls due while a mission runs is committed in the
+Worker's `owed` field and applied only after the Core has reviewed that mission's result and
+appended its report and verdict to the transcript it ran on. Then, in this order: the owed retirement
 (pending inputs go back to the Commander), else the owed reset or compaction, then the next
 mission for the pending inputs, in the new partition if the reset changed it. The in-flight
 mission is never cancelled by any of these; stopping it stays the Core's ordinary decision.
@@ -281,10 +282,11 @@ fresh's cost, and keeps the correctness gain of explicit deltas.
 
 ### 10. Restart and observability
 
-Everything here is data: Worker records with their transcripts, pending inputs, the delta track
-and the idle timers are committed state, so a restart keeps all of it. A mission cut off by the
-restart resumes as ADR-0029 point 1 and #171 already say; its Worker stays `running` until the
-Core reviews that result, then starts the pending inputs.
+Everything here is data: Worker records with their transcripts, pending inputs and owed
+operations, the delta track and the idle timers are committed state, so a restart keeps all of
+it. A mission cut off by the restart resumes as ADR-0029 point 1 and #171 already say; its Worker
+stays `running` until the Core reviews that result, then applies what is owed and starts the
+pending inputs.
 
 `/_local/status` gains a `workers` block per space: counts by status (idle, running, pending),
 pending inputs, retired and archived today, compactions and resets by reason (size, revival,
