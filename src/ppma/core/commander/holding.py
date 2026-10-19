@@ -307,16 +307,28 @@ class Rule15:
     def _in_use(
         self, entry_id: str, claim: str, work: Mapping[str, Any], plans: Iterable[Any]
     ) -> bool:
-        """Whether open work other than the claim itself, or an active plan, hangs on it."""
+        """Whether open work other than the claim itself, or an active plan, hangs on it: bound
+        as rule 15 binds, by ``about`` or by the work's URI in a dispatch's goal or a plan step's
+        args (a command's args are not kept on its work record, and none on this work can
+        predate the claim: rule 15 withheld them until it was won)."""
         for record in work.values():
-            if record.id == claim or entry_id not in record.about or record.finished:
+            if record.id == claim or record.finished:
                 continue
             if record.kind == "command" and holding_tool(
                 record.target or "", record.type or "", self.manifests
             ):
                 continue
-            return True
-        return any(plan.active and entry_id in plan.about for plan in plans)
+            if entry_id in self.bound(record.about, (record.goal or "",)):
+                return True
+        return any(
+            plan.active
+            and entry_id
+            in self.bound(
+                plan.about,
+                [step.command.args for step in plan.steps if step.command is not None],
+            )
+            for plan in plans
+        )
 
     def _release(self, entry_id: str) -> Wanted | str | None:
         """The release of PPMA's hold on ``entry_id``: a ``Wanted`` release command when the app

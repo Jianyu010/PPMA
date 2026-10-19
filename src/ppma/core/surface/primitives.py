@@ -20,8 +20,9 @@ from the event, never from a model's arguments (spec §14 rules 4-6; plan §4.2 
 9. an entry that carries a holder record keeps its claim, tier and ``until`` and stays active
    until its own app changes them (a ``closed`` report retires it): the user, another app and
    the Core actor (a let-go, a trim) may only add evidence and links (#792), and no new entry
-   may name the same ``work``. So the model's verbs reinforce held work but never supersede,
-   replace, retire or duplicate it, and the hold never strays from the work it names.
+   (nor an existing one, rewritten) may name the same ``work``. So the model's verbs reinforce
+   held work but never supersede, replace, retire or duplicate it, and the hold never strays
+   from the work it names.
 """
 
 import math
@@ -158,12 +159,14 @@ def _fold(value: object) -> str | None:
     return " ".join(value.split()).casefold() or None
 
 
-def _not_held_work(entries: Entries, claim: Claim) -> None:
-    """Rule 9: a new entry never names work an entry already holds (one entry per held work)."""
+def _not_held_work(entries: Entries, claim: Claim, *, other_than: str | None = None) -> None:
+    """Rule 9: no other entry may name work an entry already holds (one entry per held work)."""
     work = _fold(claim.data.get("work"))
     if work is None:
         return
     for entry in entries.values():
+        if entry.entry_id == other_than:
+            continue
         if entry.active and entry.hold is not None and _fold(entry.hold.work) == work:
             raise NotAuthorized(
                 f"{entry.hold.work} is held on entry {entry.entry_id!r}: reinforce it instead"
@@ -269,6 +272,7 @@ def set_claim(entries: Entries, actor: Actor, entry_id: str, claim: Claim) -> En
     entry = _changeable(entries, entry_id)
     _authorized(entry, actor)
     _not_held(entry, actor)
+    _not_held_work(entries, claim, other_than=entry_id)
     return _changed(entries, entry, actor, claim=claim)
 
 

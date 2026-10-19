@@ -217,6 +217,20 @@ def test_no_new_entry_names_held_work() -> None:
         create_entry(
             entries, user, entry_id="c2", claim=copy, origin=Origin.USER, source_app=None, **common
         )
+    from ppma.core.surface.primitives import set_claim
+
+    create_entry(
+        entries,
+        user,
+        entry_id="c4",
+        claim=Claim(text="Lunch", data={}),
+        origin=Origin.USER,
+        source_app=None,
+        **common,
+    )
+    with pytest.raises(NotAuthorized):
+        set_claim(entries, user, "c4", copy)
+    assert set_claim(entries, code, "c1", Claim(text="Crash!", data={"work": WORK})).active
     other = Claim(text="Other", data={"work": f"{WORK}0"})
     create_entry(
         entries, user, entry_id="c3", claim=other, origin=Origin.USER, source_app=None, **common
