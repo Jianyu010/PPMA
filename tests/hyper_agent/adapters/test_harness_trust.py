@@ -1,6 +1,7 @@
 """Offline regression tests: a remote Harness cannot bypass engine clearances (#807)."""
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -149,3 +150,28 @@ def test_worker_stages_a_trust_refusal_as_failed_without_disclosure(tmp_path: Pa
     assert result.artifacts == ()
     assert probe.calls == 0
     assert "SENSITIVE_GOAL_MUST_NEVER_LEAK" not in result.log
+
+
+
+def test_refusal_logs_neither_dispatch_identity_nor_unknown_label(tmp_path: Path) -> None:
+    probe = CountingHarness()
+    guarded = ClearedHarness(probe, EngineTrust.of(TrustLevel.CLOUD))
+    secret_id = "PRIVATE_DISPATCH_ID"
+    secret_label = "PRIVATE_UNKNOWN_LABEL"
+    envelope = replace(
+        _envelope(tmp_path, sensitivity=frozenset({secret_label})),
+        dispatch_id=secret_id,
+    )
+    with pytest.raises(NotClearedError) as raised:
+        asyncio.run(guarded.run(envelope))
+    assert raised.value.missing == frozenset({secret_label})
+    assert raised.value.calls == 0
+    assert secret_id not in str(raised.value)
+    assert secret_label not in str(raised.value)
+    assert probe.calls == 0
+
+    staged = asyncio.run(run_dispatch(guarded, envelope))
+    assert staged.outcome is DispatchOutcome.FAILED
+    assert secret_id not in staged.log
+    assert secret_label not in staged.log
+    assert probe.calls == 0

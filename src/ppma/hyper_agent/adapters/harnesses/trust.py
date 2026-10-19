@@ -48,8 +48,8 @@ class ClearedHarness:
         missing = self._trust.missing(envelope_labels(envelope))
         if missing:
             raise NotClearedError(
-                f"dispatch={envelope.dispatch_id}: {self.name} ({self._trust.level.value}) "
-                f"is not cleared for {', '.join(sorted(missing))}; nothing was sent",
+                f"{self.name} ({self._trust.level.value}) "
+                "is not cleared for this dispatch; nothing was sent",
                 engine=self.name,
                 level=self._trust.level.value,
                 missing=missing,

@@ -322,3 +322,37 @@ def test_oversized_nonfinal_artifact_is_rejected_before_output(tmp_path: Path) -
     with pytest.raises(PermanentInferenceError, match="byte size"):
         asyncio.run(_harness(fake).run(_envelope(tmp_path)))
     assert len(fake.calls) == 1
+
+
+
+def test_unknown_sensitivity_label_is_not_echoed_in_a2a_refusal(tmp_path: Path) -> None:
+    secret_label = "PRIVATE_UNKNOWN_LABEL"
+    fake = FakeTransport()
+    with pytest.raises(NotClearedError) as raised:
+        asyncio.run(
+            _harness(fake).run(_envelope(tmp_path, sensitivity=frozenset({secret_label})))
+        )
+    assert raised.value.missing == frozenset({secret_label})
+    assert raised.value.calls == 0
+    assert secret_label not in str(raised.value)
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize("bad_metadata", [[], "", False, 0])
+@pytest.mark.parametrize("at_part", [False, True])
+def test_malformed_a2a_metadata_fails_closed(
+    tmp_path: Path, bad_metadata: object, at_part: bool
+) -> None:
+    def malformed(req: dict[str, Any]) -> dict[str, Any]:
+        response = _result(req)
+        artifact = response["result"]["task"]["artifacts"][0]
+        if at_part:
+            artifact["parts"][0]["metadata"] = bad_metadata
+        else:
+            artifact["metadata"] = bad_metadata
+        return response
+
+    fake = FakeTransport(malformed)
+    with pytest.raises(PermanentInferenceError):
+        asyncio.run(_harness(fake).run(_envelope(tmp_path)))
+    assert len(fake.calls) == 1

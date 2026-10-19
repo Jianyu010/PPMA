@@ -87,8 +87,10 @@ def _parse_final(response: object, request_id: str, context_id: str) -> str:
             # Tool traces, auxiliary artifacts and working-state data are not proposals.
             continue
         seen_response = True
-        metadata = artifact.get("metadata") or {}
-        if not isinstance(metadata, Mapping) or metadata.get("jiuwen_thought"):
+        metadata = artifact.get("metadata")
+        if metadata is not None and (
+            not isinstance(metadata, Mapping) or metadata.get("jiuwen_thought")
+        ):
             raise PermanentInferenceError("A2A response marked as reasoning")
         parts = artifact.get("parts")
         if not isinstance(parts, list) or not parts:
@@ -96,8 +98,10 @@ def _parse_final(response: object, request_id: str, context_id: str) -> str:
         for part in parts:
             if not isinstance(part, Mapping):
                 raise PermanentInferenceError("A2A malformed response part")
-            part_meta = part.get("metadata") or {}
-            if not isinstance(part_meta, Mapping) or part_meta.get("jiuwen_thought"):
+            part_meta = part.get("metadata")
+            if part_meta is not None and (
+                not isinstance(part_meta, Mapping) or part_meta.get("jiuwen_thought")
+            ):
                 raise PermanentInferenceError("A2A part marked as reasoning")
             # A2A parts are a tagged union: a text value cannot launder a file
             # or structured payload attached to the same untrusted part.
@@ -146,7 +150,7 @@ class JiuwenSwarmA2AHarness:
         missing = self._trust.missing(envelope_labels(envelope))
         if missing:
             raise NotClearedError(
-                f"{self.name} is not cleared for {', '.join(sorted(missing))}; nothing was sent",
+                f"{self.name} is not cleared for this dispatch; nothing was sent",
                 engine=self.name,
                 level=self._trust.level.value,
                 missing=missing,
