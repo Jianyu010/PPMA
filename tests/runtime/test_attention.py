@@ -11,7 +11,7 @@ from ppma.core.records import SYSTEM_SPACE
 from ppma.runtime.observe.attention import AttentionMetrics
 from ppma.storage.adapters.memory import InMemoryEventLedger, InMemoryStateStore
 from ppma.storage.adapters.sqlite import SqliteEventLedger, SqliteStateStore
-from ppma.storage.ports.read import CommitProvenance
+from ppma.storage.ports.read import CommitProvenance, LedgerEntry
 from ppma.storage.ports.write import StateChange
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
@@ -183,6 +183,31 @@ async def test_unreadable_page_returns_a_flagged_report(monkeypatch: pytest.Monk
         return []
 
     monkeypatch.setattr(ledger, "read", empty_read)
+    result = await AttentionMetrics(ledger, state, clock=lambda: NOW).snapshot("me", days=1)
+    assert result["head"] == 3
+    assert result["truncated"] is True
+    assert result["totals"]["explicit_inputs"] == 0
+
+
+@pytest.mark.anyio
+async def test_a_page_past_the_head_cannot_spin_the_scan(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A page holding only entries past the captured head ends the scan, flagged, at once.
+
+    ``cursor`` advances only past entries at or below the head, so a reader answering with
+    nothing but later entries would be handed the same page forever (review F4).
+    """
+    ledger, state = InMemoryEventLedger(clock=lambda: NOW), InMemoryStateStore()
+    for _ in range(3):
+        await ledger.append("me", event("user.request"))
+    calls = 0
+
+    async def beyond_head_read(space: str, *, after: int = 0, limit: int = 100) -> Any:
+        nonlocal calls
+        calls += 1
+        assert calls == 1, "the scan re-read a page it could not advance past"
+        return [LedgerEntry(space=space, seq=9, message=event("user.request"), recorded_at=NOW)]
+
+    monkeypatch.setattr(ledger, "read", beyond_head_read)
     result = await AttentionMetrics(ledger, state, clock=lambda: NOW).snapshot("me", days=1)
     assert result["head"] == 3
     assert result["truncated"] is True

@@ -129,9 +129,11 @@ class AttentionMetrics:
                 # Report the entries that were readable, flagged, not a failed endpoint.
                 truncated = True
                 break
+            advanced = False
             for entry in page:
                 if entry.seq > head:
                     break
+                advanced = True
                 cursor = entry.seq
                 if entry.recorded_at > now:
                     continue
@@ -166,6 +168,11 @@ class AttentionMetrics:
                             in {"executed", "rejected", "modified", "dismissed"}
                         ):
                             daily[_day(entry.recorded_at)]["explicit_inputs"] += 1
+            if not advanced:
+                # The page held only entries past the captured head, so ``cursor`` did not
+                # move and this page would be read again forever: head and read disagree.
+                truncated = True
+                break
         for command_id, entry in commands.items():
             message = entry.message
             counts = daily[_day(entry.recorded_at)]
