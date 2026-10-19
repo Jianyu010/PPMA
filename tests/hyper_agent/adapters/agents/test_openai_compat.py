@@ -386,9 +386,10 @@ def test_transport_envelope_errors_reach_agent_as_permanent(raw: bytes) -> None:
     response = io.BytesIO(raw)
     client = LLMClient(base_url="https://example.invalid/v1", model="test-model")
     agent = OpenAIAgent(client, clock=_fixed_clock)
-    with patch("urllib.request.urlopen", return_value=response) as opener, pytest.raises(
-        PermanentInferenceError
-    ) as info:
+    with (
+        patch("urllib.request.urlopen", return_value=response) as opener,
+        pytest.raises(PermanentInferenceError) as info,
+    ):
         asyncio.run(agent.ask(_request(TextShape())))
     assert not is_transient(info.value)
     assert opener.call_count == 1
@@ -405,9 +406,10 @@ def test_oversized_http_response_reaches_agent_as_permanent() -> None:
 
     response = io.BytesIO(b'{"x":"' + b"x" * MAX_RESPONSE_BYTES)
     client = LLMClient(base_url="https://example.invalid/v1", model="test-model")
-    with patch("urllib.request.urlopen", return_value=response) as opener, pytest.raises(
-        PermanentInferenceError, match="exceeds 8 MiB"
-    ) as info:
+    with (
+        patch("urllib.request.urlopen", return_value=response) as opener,
+        pytest.raises(PermanentInferenceError, match="exceeds 8 MiB") as info,
+    ):
         asyncio.run(OpenAIAgent(client, clock=_fixed_clock).ask(_request(TextShape())))
     assert not is_transient(info.value)
     assert opener.call_count == 1
