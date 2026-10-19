@@ -1,13 +1,14 @@
 """Starting at login: a plain LaunchAgent on the saved repositories, refused with none saved."""
 
 import plistlib
+import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
 from ppma_bridge.sdk.login import LoginAgent, LoginError
 
-from ppma_code import config, login
+from ppma_code import config, login, windows_login
 
 
 class Recorder:
@@ -34,7 +35,7 @@ def _agent(tmp_path: Path, *, no_dialogs: bool = False) -> LoginAgent:
 def test_the_agent_serves_the_saved_repos_without_naming_them(tmp_path: Path) -> None:
     info = plistlib.loads(_agent(tmp_path).plist())
     assert info["ProgramArguments"] == [
-        "/tool/bin/python",
+        str(Path("/tool/bin/python")),
         "-m",
         "ppma_code.main",
         "--port",
@@ -65,3 +66,54 @@ def test_turn_on_and_off_load_and_unload_the_agent(tmp_path: Path) -> None:
     assert login.turn_off(run=run, home=tmp_path, uid=501, platform="darwin")
     assert run.commands[-1] == ["/bin/launchctl", "bootout", f"gui/501/{login.LABEL}"]
     assert not path.exists()
+
+
+def test_windows_task_runs_for_the_interactive_user_and_restarts_are_bounded(
+    tmp_path: Path,
+) -> None:
+    info = ET.fromstring(windows_login.task_xml(_agent(tmp_path), "S-1-5-21-100"))
+    ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+    assert info.findtext("t:Principals/t:Principal/t:UserId", namespaces=ns) == "S-1-5-21-100"
+    assert (
+        info.findtext("t:Principals/t:Principal/t:LogonType", namespaces=ns) == "InteractiveToken"
+    )
+    assert info.findtext("t:Settings/t:RestartOnFailure/t:Count", namespaces=ns) == "3"
+    assert info.findtext("t:Settings/t:RestartOnFailure/t:Interval", namespaces=ns) == "PT1M"
+    assert info.findtext("t:Actions/t:Exec/t:Command", namespaces=ns) == str(
+        Path("/tool/bin/python")
+    )
+    assert "ppma_code.main" in (info.findtext("t:Actions/t:Exec/t:Arguments", namespaces=ns) or "")
+
+
+def test_windows_task_registers_runs_stops_and_deletes_only_its_task(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = tmp_path / "code"
+    config.save_repos(data, [tmp_path / "repo"])
+    commands: list[list[str]] = []
+    registered = False
+    monkeypatch.setattr(windows_login, "current_sid", lambda: "S-1-5-21-100")
+
+    def run(argv: Sequence[str]) -> int:
+        nonlocal registered
+        commands.append(list(argv))
+        if argv[1:2] == ["/Query"]:
+            return 0 if registered else 1
+        if argv[1:2] == ["/Create"]:
+            registered = True
+        if argv[1:2] == ["/Delete"]:
+            registered = False
+        return 0
+
+    assert login.turn_on(_agent(tmp_path), data, run=run, platform="win32") == Path(
+        windows_login.TASK_NAME
+    )
+    assert commands[0] == ["schtasks.exe", "/Query", "/TN", windows_login.TASK_NAME]
+    assert commands[1][1:4] == ["/Create", "/TN", windows_login.TASK_NAME]
+    assert commands[2] == ["schtasks.exe", "/Run", "/TN", windows_login.TASK_NAME]
+
+    commands.clear()
+    assert login.turn_off(run=run, platform="win32")
+    assert commands[0][1:2] == ["/Query"]
+    assert commands[1] == ["schtasks.exe", "/End", "/TN", windows_login.TASK_NAME]
+    assert commands[2] == ["schtasks.exe", "/Delete", "/TN", windows_login.TASK_NAME, "/F"]

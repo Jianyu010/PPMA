@@ -1,0 +1,52 @@
+# Install requested or already-installed standalone PPMA connectors on Windows (#851).
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$SourceDir,
+    [Parameter(Mandatory)][string]$WheelDir,
+    [Parameter(Mandatory)][string]$UvExecutable,
+    [Parameter(Mandatory)][string]$ToolBin
+)
+
+$ErrorActionPreference = 'Stop'
+
+function Invoke-Native([string]$File, [string[]]$Arguments) {
+    & $File @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "$File failed with exit code $LASTEXITCODE" }
+}
+
+$codeExe = Join-Path $ToolBin 'ppma-code.exe'
+$codeDir = Join-Path $SourceDir 'connectors\code'
+$taskName = "PPMA Git and GitHub - $env:USERNAME"
+
+$requested = @($env:PPMA_CONNECTORS -split '[,;\s]+' | Where-Object { $_ })
+$installed = Test-Path $codeExe
+if (-not $installed -and 'code' -notin $requested) { return }
+
+$null = & schtasks.exe /Query /TN $taskName 2>$null
+$taskWasInstalled = $LASTEXITCODE -eq 0
+if ($taskWasInstalled) { & schtasks.exe /End /TN $taskName 2>$null | Out-Null }
+
+$tempWheelDir = Join-Path ([IO.Path]::GetTempPath()) ("ppma-code-wheel-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $tempWheelDir | Out-Null
+try {
+    Invoke-Native $UvExecutable @('build','--quiet','--wheel','--python','3.12','--out-dir',$tempWheelDir,$codeDir)
+    $contractFile = Get-ChildItem $WheelDir -Filter 'ppma_contracts-*.whl' | Select-Object -First 1
+    $bridgeFile = Get-ChildItem $WheelDir -Filter 'ppma_bridge-*.whl' | Select-Object -First 1
+    $connectorFile = Get-ChildItem $tempWheelDir -Filter 'ppma_connector_code-*.whl' | Select-Object -First 1
+    $contractWheel = if ($contractFile) { $contractFile.FullName } else { $null }
+    $bridgeWheel = if ($bridgeFile) { $bridgeFile.FullName } else { $null }
+    $connectorWheel = if ($connectorFile) { $connectorFile.FullName } else { $null }
+    if (-not $contractWheel -or -not $bridgeWheel -or -not $connectorWheel) {
+        throw 'Could not build the code connector or locate its PPMA dependencies.'
+    }
+    Invoke-Native $UvExecutable @('tool','install','--force','--python','3.12','--with',$contractWheel,'--with',$bridgeWheel,$connectorWheel)
+} finally {
+    Remove-Item -LiteralPath $tempWheelDir -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+if ($taskWasInstalled) {
+    Invoke-Native $codeExe @('--login','refresh')
+} else {
+    Write-Host 'Git & GitHub connector installed. Configure it with ppma-code --set-token and --repo PATH.'
+    Write-Host 'Set PPMA_CONNECTORS=code before the next PPMA install to upgrade this connector with PPMA.'
+}
