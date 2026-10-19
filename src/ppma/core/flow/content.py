@@ -27,7 +27,7 @@ _QUOTED = re.compile(
 
 
 def normalize(text: str) -> str:
-    """Fold compatibility characters and case, and collapse whitespace."""
+    """Fold Unicode/case, trim surrounding punctuation and unify digit/letter spacing."""
     folded = " ".join(unicodedata.normalize("NFKC", text).casefold().split())
     folded = re.sub(r"(?<=\d)\s+(?=[^\W\d_]|%)|(?<=[^\W\d_])\s+(?=\d)", "", folded)
     return folded.strip(" .,!?:;\"'“”\u2018\u2019()[]{}。")
@@ -48,6 +48,7 @@ def texts(value: Any, *, keys: bool = True) -> Iterator[str]:
 
 
 def _contains(text: str, token: str) -> bool:
+    # Normalizing digit/letter spacing can join a measurement to adjacent prose.
     start = text.find(token)
     while start >= 0:
         end = start + len(token)
@@ -56,7 +57,12 @@ def _contains(text: str, token: str) -> bool:
             or start == 0
             or not text[start - 1].isalnum()
             or (token[0].isdigit() and text[start - 1].isalpha())
-        ) and (not token[-1].isalnum() or end == len(text) or not text[end].isalnum()):
+        ) and (
+            not token[-1].isalnum()
+            or end == len(text)
+            or not text[end].isalnum()
+            or (token[-1].isdigit() and text[end].isalpha())
+        ):
             return True
         start = text.find(token, start + 1)
     return False

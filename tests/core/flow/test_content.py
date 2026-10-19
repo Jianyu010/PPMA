@@ -234,6 +234,7 @@ def test_dispatch_copied_content_carries_sources_and_dependencies(
         ),
         ("Appointment is in Room 12.", "Appointment is in Room12", True),
         ("Appointment is in Room12.", "Appointment is in Room 12", True),
+        ("Appointment is in Room 12.", "Appointment is in Room12 today", True),
     ],
 )
 def test_quote_and_format_variations(text: str, outgoing: str, matched: bool) -> None:
