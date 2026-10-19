@@ -246,7 +246,9 @@ async def test_link_refusals_explain_safe_next_steps_without_leaking_bridge_body
 
     proxy = BridgeProxy(endpoint, transport=httpx.MockTransport(respond))
     with pytest.raises(BridgeError) as caught:
-        await proxy.link(LinkRequest(address="http://127.0.0.1:8801"), "http://localhost:8765", "owner")
+        await proxy.link(
+            LinkRequest(address="http://127.0.0.1:8801"), "http://localhost:8765", "owner"
+        )
     assert caught.value.status == status
     assert expected in str(caught.value)
     assert secret not in str(caught.value)
@@ -270,6 +272,8 @@ async def test_link_unknown_bridge_failure_is_still_credential_free() -> None:
         ),
     )
     with pytest.raises(BridgeError) as caught:
-        await proxy.link(LinkRequest(address="http://127.0.0.1:8801"), "http://localhost:8765", "owner")
+        await proxy.link(
+            LinkRequest(address="http://127.0.0.1:8801"), "http://localhost:8765", "owner"
+        )
     assert caught.value.status == 418
     assert str(caught.value) == "Bridge refused the management operation."
