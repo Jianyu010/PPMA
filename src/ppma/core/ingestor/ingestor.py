@@ -26,6 +26,7 @@ from ppma.core.ingestor.applying import (
 )
 from ppma.core.ingestor.extract import run_extract
 from ppma.core.ingestor.gate import Gated, run_gate
+from ppma.core.ingestor.intake import run_intake
 from ppma.core.ingestor.jurisdiction import run_jurisdiction
 from ppma.core.ingestor.progress import FAST_WAKE, GateCheckpoint
 from ppma.core.ingestor.proposal import SurfaceProposal, skipped, until_timer_id
@@ -109,7 +110,8 @@ class Ingestor:
         fast: bool = False,
     ) -> SurfaceProposal:
         """Gate (unless ``skip_gate`` or ``gate``), extract, jurisdiction; the proposal for one
-        event.
+        event. A ``user.*`` event that answers no command and resumes from no checkpoint takes
+        one ``ingest.intake`` ask instead of extract then jurisdiction (#858).
 
         ``wake_kinds`` are extra kinds the facade wants on the wake record (``answer`` for a
         ``command.outcome``, ``mission_report`` for a report); any of them forces a wake.
@@ -201,45 +203,66 @@ class Ingestor:
                     return replace(proposal, gate=checkpoint_, fast=True)
                 offered = list(gated.categories)
                 summary = gated.reason
-            stage = prompts.EXTRACT
-            extracted, spent = await run_extract(
-                event_only,
-                now=now,
-                message=message,
-                attachments=attachments,
-                offered=offered,
-                categories=registered.categories,
-                command=command,
-            )
-            cost = cost.add(spent)
-            notes.extend(extracted.notes)
-            if command is not None and not prompts.is_ask_answer(command) and not extracted.records:
-                # The outcome is on its command's work record; nothing in it changes a belief.
-                return await runner.finish(
-                    surfaces,
-                    registered,
-                    space=space,
-                    decision_id=decision_id,
-                    caused_by=message.id,
-                    events=(message,),
-                    summaries=(f"{summary}: nothing beyond the command having run",),
-                    wake_kinds=wake_kinds,
-                    basis=basis,
-                    cost=cost,
-                    notes=["outcome: no records beyond the command having run", *notes],
+            if prompts.single_intake(message, command) and gate is None:
+                # #858: the user's own words, no outcome and no checkpoint to resume: one ask
+                # (``ingest.intake``) for the records and what they do to memory, instead of
+                # extract then jurisdiction.
+                stage = prompts.INTAKE
+                extracted, answer, spent = await run_intake(
+                    with_surfaces,
+                    now=now,
+                    message=message,
+                    attachments=attachments,
+                    surfaces=surfaces,
+                    verbs=registered.verbs,
+                    categories=registered.categories,
                 )
-            stage = prompts.JURISDICTION
-            answer, spent = await run_jurisdiction(
-                with_surfaces,
-                now=now,
-                message=message,
-                summary=summary,
-                records=extracted.records,
-                surfaces=surfaces,
-                verbs=registered.verbs,
-                categories=registered.categories,
-            )
-            cost = cost.add(spent)
+                cost = cost.add(spent)
+                notes.extend(extracted.notes)
+            else:
+                stage = prompts.EXTRACT
+                extracted, spent = await run_extract(
+                    event_only,
+                    now=now,
+                    message=message,
+                    attachments=attachments,
+                    offered=offered,
+                    categories=registered.categories,
+                    command=command,
+                )
+                cost = cost.add(spent)
+                notes.extend(extracted.notes)
+                if (
+                    command is not None
+                    and not prompts.is_ask_answer(command)
+                    and not extracted.records
+                ):
+                    # The outcome is on its command's work record; nothing in it changes a belief.
+                    return await runner.finish(
+                        surfaces,
+                        registered,
+                        space=space,
+                        decision_id=decision_id,
+                        caused_by=message.id,
+                        events=(message,),
+                        summaries=(f"{summary}: nothing beyond the command having run",),
+                        wake_kinds=wake_kinds,
+                        basis=basis,
+                        cost=cost,
+                        notes=["outcome: no records beyond the command having run", *notes],
+                    )
+                stage = prompts.JURISDICTION
+                answer, spent = await run_jurisdiction(
+                    with_surfaces,
+                    now=now,
+                    message=message,
+                    summary=summary,
+                    records=extracted.records,
+                    surfaces=surfaces,
+                    verbs=registered.verbs,
+                    categories=registered.categories,
+                )
+                cost = cost.add(spent)
         except PermanentInferenceError as exc:
             if message.type != USER_REQUEST:
                 refusal = (

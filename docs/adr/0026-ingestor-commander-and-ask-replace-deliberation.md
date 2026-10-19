@@ -2,7 +2,8 @@
 
 - Status: Accepted (2026-10-16, owner, #305)
 - Amended: 2026-10-18 (Amendment 1, proposed, #405: one commit *per trigger*, not per event — the
-  early wake and the durable continuation it owes)
+  early wake and the durable continuation it owes); 2026-10-19 (Amendment 2, proposed, #858: one
+  ask for a user's own event)
 - Date: 2026-10-16
 - Supersedes: ADR-0017 (decomposition inside the one Deliberation), ADR-0019
   (intake and action as phases of Deliberation), ADR-0022 (the demo's temporary inference
@@ -119,3 +120,32 @@ The fixed fast prior defaults to 0.25 and can be set by calibration TOML; it is 
 Remaining rollout work: richer intent amendments beyond exact effect receipts, admission and
 backpressure, a shadow-classification mode, and adapter-specific latency/cost measurements (#407).
 This amendment remains Proposed; the early branch is experimental and off by default.
+
+## Amendment 2 (Proposed 2026-10-19, #858)
+
+**Context.** Decision 1 fixes the Ingestor's stages as "gate → extract → jurisdiction, each one
+`ask`", and extract's context is the event alone — no surface. A `user.*` event is never noise
+(rule 1), so it always pays both asks: extract over the event, then jurisdiction over the records
+and both surfaces. The user is waiting while this happens, and the two calls are serial: on #858's
+offline replay (DeepSeek-V4.1-Flash) the pair answered a user request in 12.7 s p50 where one
+merged call answered the same requests in 6.8 s with the same results. The split exists for the
+app-event path, where extract must not see the surfaces (ADR-0033: the event's own labels alone
+stamp it); a user's own words carry the user's labels either way, and the two calls send the same
+event twice.
+
+**Decision.** A `user.*` event that answers no command (`command` is `None`) and resumes from no
+gate checkpoint is asked once — task `ingest.intake` — with the event (and its attachments), both
+surfaces, the verbs and the full categories as context, and no `RECORDS` block. Its answer shape
+is extract's and jurisdiction's merged: `records`, `other_categories`, `apply`, `deviations`, and
+no `unplaced` (rule 12: the user's own words are never a response PPMA must place). A verb's
+`record` argument indexes the answer's own `records` list; the Core drops records of unknown
+categories, remaps each application's index to what stayed, and drops an application whose record
+was dropped. A non-empty `other_categories` is noted, never given a second pass: every registered
+category was offered already. Extract no longer always runs without the surfaces — on this one
+path it does not run at all. The output budget is `INTAKE_BUDGET` (`max_tokens` 8192, effort
+`low`): extract's and jurisdiction's runaway caps together.
+
+**Scope.** Everything else keeps the two calls: app events, outcomes (a `command` is set),
+continuations resuming from a gate checkpoint (Amendment 1), and batch imports. A permanent
+failure of the intake ask fails the ingestion for good, and rule 2 still surfaces a
+`user.request`, the failure basis naming stage `ingest.intake`.

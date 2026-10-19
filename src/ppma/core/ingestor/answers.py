@@ -54,6 +54,18 @@ class JurisdictionAnswer(_Answer):
     PPMA has no record of (spec §6.3, #262); empty when it responds to nothing or to known work."""
 
 
+class IntakeAnswer(_Answer):
+    """``ingest.intake``: a user event's records and what they do to memory, in one answer (#858).
+
+    A verb's ``record`` indexes ``records``.
+    """
+
+    records: list[ExtractRecord] = Field(default_factory=list)
+    other_categories: list[str] = Field(default_factory=list)
+    apply: list[VerbApplication] = Field(default_factory=list)
+    deviations: list[str] = Field(default_factory=list)
+
+
 class BatchRecord(ExtractRecord):
     """A record of batch extract: it names the event it came from (§4)."""
 

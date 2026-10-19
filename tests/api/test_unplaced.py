@@ -186,6 +186,28 @@ async def test_a_superseded_unplaced_entry_can_be_acted_on(tmp_path: Path) -> No
             }
         )
 
+    def intake_answer(request: AskRequest) -> dict[str, Any]:
+        """The user's correction, in the one ask a user event gets (#858): it supersedes the
+        unplaced entry with a placed one."""
+        unplaced = [e["id"] for e in v0.surface_entries(request) if e.get("unplaced")]
+        if not unplaced:
+            return v0.intake()
+        return v0.intake(
+            v0.record("I sent that invite"),
+            apply=(
+                {
+                    "verb": "supersede",
+                    "args": {
+                        "entry": unplaced[0],
+                        "text": "Alex accepted my invite",
+                        "confidence": 0.9,
+                        "record": 0,
+                    },
+                    "reason": "the user sent it",
+                },
+            ),
+        )
+
     def decide(request: AskRequest) -> dict[str, Any]:
         if _unplaced_ids(request):
             return v0.SILENT_DECIDE
@@ -196,6 +218,7 @@ async def test_a_superseded_unplaced_entry_can_be_acted_on(tmp_path: Path) -> No
         {
             "ingest.extract": v0.extract(v0.record("Alex: 2pm works")),
             "ingest.jurisdiction": jurisdiction,
+            "ingest.intake": intake_answer,
             "command.decide": decide,
         },
         clock=v0.utcnow,

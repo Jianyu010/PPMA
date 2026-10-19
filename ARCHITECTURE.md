@@ -338,7 +338,8 @@ modules and their record shapes; its §12 lists where the code deviates from the
   written in the same commit as the change; `explain` reads it and returns a readable `summary`
   and `steps` (contract: additive).
 - **Ingestor** (`core/ingestor/`) ─ gate → extract → jurisdiction → one commit per event, each
-  stage one `ask`; `user.*`, outcomes and mission reports skip the gate; jurisdiction's verbs are
+  stage one `ask`, except a `user.*` event that answers no command: one `ingest.intake` ask does
+  both jobs (#858); `user.*`, outcomes and mission reports skip the gate; jurisdiction's verbs are
   validated against the primitives and the invalid ones dropped with their reason; batch intake
   (an import session) chunks the history and runs extract and jurisdiction per chunk; the trimming
   pass runs when the rendered surface passes the threshold (64k estimated tokens). With
@@ -569,7 +570,8 @@ hidden reasoning is most of that output (DeepSeek-V4.1-Flash on #688: two thirds
 70 s tail spent weighing verbs and working out the weekday). Two things shorten it: `NOW` names the
 weekday in the user's zone, and the extract, jurisdiction and decide framings say "without
 deliberating". `AskBudget` carries `max_tokens` and `effort`; `ingest.extract`,
-`ingest.jurisdiction` and `command.decide` set both (`EXTRACT_BUDGET`, `JURISDICTION_BUDGET`,
+`ingest.jurisdiction`, `ingest.intake` (#858: the two caps together) and `command.decide` set
+both (`EXTRACT_BUDGET`, `JURISDICTION_BUDGET`, `INTAKE_BUDGET`,
 `DECIDE_BUDGET`). The cap bounds a runaway,
 not a normal answer. The OpenAI-compatible client sends them as `max_tokens` and
 `reasoning_effort` (and stops sending them after an endpoint rejects them with HTTP 400). Codex

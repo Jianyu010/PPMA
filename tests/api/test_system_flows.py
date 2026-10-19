@@ -647,7 +647,12 @@ async def test_an_idle_check_looks_at_the_newest_member_not_the_last_entry(
     """A member arrived recently but a ``user.request`` (not a member) was recorded after it: the
     idle timer re-arms instead of closing the session."""
     agent = FakeAgent(
-        {"ingest.extract": v0.extract_title, "command.decide": v0.SILENT_DECIDE}, clock=v0.utcnow
+        {
+            "ingest.extract": v0.extract_title,
+            "ingest.intake": v0.intake_title,
+            "command.decide": v0.SILENT_DECIDE,
+        },
+        clock=v0.utcnow,
     )
     async with v0.v0_backend(tmp_path, agent) as app:
         await v0.register(app, v0.manifest())
