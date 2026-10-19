@@ -13,11 +13,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from ppma_bridge.sdk.dialogs import NoAnswer
 
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
 from ppma_eventkit.connector import Connector
-from ppma_eventkit.dialogs import NoAnswer
 from ppma_eventkit.store import Event, FakeStore, Reminder
 
 from .conftest import FakeAsker, FakePpma
@@ -90,6 +90,10 @@ async def test_first_link_imports_history_as_one_session(ppma: FakePpma, tmp_pat
     ]
     session = ppma.posted[0]["payload"]["import_id"]
     assert {m["correlation_id"] for m in ppma.posted} == {session}
+    assert ppma.posted[0]["payload"]["source"] == "calendar and reminders history"
+    assert ppma.posted[0]["payload"]["expected"] == 2
+    assert ppma.posted[-1]["payload"] == {"import_id": session, "count": 2}
+    assert ppma.batch_sizes == [4]  # the SDK delivers the whole session in one POST
     assert ppma.posted[1]["occurred_at"].startswith("2026-10-09")  # creation time, not now
 
 
@@ -427,7 +431,8 @@ async def test_ui_notify_reaches_the_asker(ppma: FakePpma, tmp_path: Path) -> No
     note = _standard("ui.notify", {"title": "Hi", "body": "there", "severity": "warning"})
     await link.runtime._handle_command(note)
     await link.runtime.deliver_outbox()
-    assert asker.notifications == [("Hi", "there", "warning")]
+    assert asker.notifications == [("Hi", "there", "attention")]
+    assert asker.refs == [note.id]  # one notification per command with the feed's copy (#738)
     assert ppma.posted[-1]["payload"]["status"] == "executed"
 
 

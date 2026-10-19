@@ -201,6 +201,7 @@ def _wire(
     live: bool = False,
     harness: Harness | None = None,
     backups: BackupTimer | None = None,
+    default_zone: str = "UTC",
 ) -> Wired:
     """Wire one server: the Core, its views and harness, a Runtime over the stores, observers.
 
@@ -257,6 +258,7 @@ def _wire(
         # #405: off unless the owner opted in; the durable progress and continuation below are
         # written either way, so turning it on changes no stored shape.
         fast_events=fast_events_enabled(os.environ),
+        default_zone=default_zone,
     )
     parking = sleep if isinstance(sleep, ParkingSleep) else ParkingSleep(sleep or default_sleep)
     activity = ActivityBoard(clock=clock, state=state)
@@ -404,6 +406,7 @@ def build(
     backup_interval: float = DEFAULT_INTERVAL,
     max_calls: int | None = None,
     synthetic: bool = False,
+    default_zone: str = "UTC",
 ) -> FastAPI:
     """Wire the requested profile into a ready-to-serve FastAPI app (ADR-0031).
 
@@ -431,7 +434,8 @@ def build(
     engine calls of this process, every attempt counted (the nightly soak, #442; ``CallCap``).
     ``backup_dir`` turns on the automatic backup of the default path every ``backup_interval``
     seconds (``None``: off; the command line defaults it to ``<data dir>-backup``,
-    ``bootstrap.backups``).
+    ``bootstrap.backups``). ``default_zone`` is the user's timezone until the PPMA app reports
+    one (the command line passes the host's, ``bootstrap.host_zone``; #668).
     """
     if auth not in AUTH_MODES:
         raise ValueError(f"unknown auth {auth!r}; known: {', '.join(AUTH_MODES)}")
@@ -599,6 +603,7 @@ def build(
         live=live,
         harness=missions,
         backups=backups,
+        default_zone=default_zone,
     )
     return _app(
         wired,

@@ -66,6 +66,7 @@ nothing, so it never marks an engine as failing.
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/_local/engines` | Main/S1 settings and connection state |
+| GET | `/_local/engines/models?kind=…` | On-demand, no-inference CLI model suggestions (OpenCode) |
 | PUT | `/_local/engines/{slot}` | Save, replace or disconnect an engine |
 | PUT | `/_local/engines/{slot}/trust` | Pin what the slot's engine may see (#433) |
 | POST | `/_local/engines/{slot}/test` | Test the *saved* model and update its health |
@@ -177,6 +178,66 @@ The connection test accepts non-empty text from the real adapter rather than
 requiring an exact `OK`; draft tests do not change saved runtime health. The
 one-second UI cadence never performs automatic paid inference.
 
+
+### Model cost: explicit CLI choice (part of #677)
+
+Settings → Configure your model now shows **CLI model (optional)** for Claude
+Code, Codex and opencode, in addition to the existing API model field. The saved
+model is restored in the editor and goes through `EngineUpdate.model` into the
+CLI's `--model` argument; whitespace-only choices mean "use the CLI default".
+Switching provider clears the old provider's model rather than silently passing
+an incompatible model name to the new CLI. Saving a model change hot-swaps the
+adapter for future requests, following the trust-pin invalidation rule above.
+
+The CLI default can consume an expensive subscription or usage budget. PPMA
+displays a warning when the model is blank. The user can enter an exact model
+ID manually, or press **Find available models**. The owner-only,
+read-only `GET /_local/engines/models?kind=opencode` calls `opencode models`
+in the same protected CLI sandbox used by login checks, with a 5-second
+timeout, filtered output, and no inference prompt. Suggestions are not proof
+of subscription entitlement or pricing. Choosing a suggestion only changes
+the draft: **Save** applies it, **Test connection** may spend model tokens.
+
+Claude Code and Codex do not yet expose a stable documented, noninteractive
+account-specific listing compatible with this interface; they explicitly
+fall back to manual entry rather than inventing an outdated or unauthorised
+list. CLI versions without the supported OpenCode command also fall back.
+The endpoint is owner-token and loopback/origin protected, returns no CLI
+stderr or credentials, does not modify settings or health, and is outside
+the North Contract. Discovery is user-triggered instead of recurring or
+running during one-second health polls.
+
+This does not implement cheaper prompts, shared Claude sessions, complete
+billing accounting, or cross-request cache management. Those require separate,
+bounded work that preserves per-request trust and context isolation.
+
+### Token usage warning (#677 phase 2)
+
+The home screen checks the existing owner-only `GET /_local/status?space=me`
+once at load and at most every 30 seconds after each response. This is a
+read-only, non-generating request: it never calls a provider. When the tally's
+**completed live** input + output tokens since the PPMA process started reach
+the configured threshold, a warning appears above the home screen with the
+count and an **Adjust warning** shortcut to model settings.
+
+The status request has a five-second cancellation deadline. Turning warnings
+off immediately removes the banner and aborts any in-flight read; changing the
+threshold during a read applies the new level without waiting for the next
+periodic poll. Use **Refresh saved settings** in the model sheet to reload
+provider configuration without discarding unsaved model edits. A model field never edited in this sheet adopts the new server value on refresh; the refresh action is disabled while a read is outstanding. Deliberately aborted polling requests are not connectivity failures.
+
+The model settings sheet offers **Off**, 10k, 20k (default), 50k and 100k
+tokens. This is a browser-local UI preference; a second browser can have
+another threshold. Missing/malformed/unreachable inference data never claims
+usage is safe or triggers an alert. Warnings are advisory only: **no billing
+forecast, hard budget, paid health probe or automatic rate limit** is added.
+Counters reset when PPMA restarts and can omit failed/in-flight calls; they
+must not be interpreted as a subscription quota or a daily sum. Do not use
+cassette replay token counts as real current spend. Per-space durable budgets
+and retry-aware accounting remain tracked under #157.
+
+The #682 follow-up also preserves an unsaved CLI/API model edit during a
+settings reload; persisted values seed only a field that has not been edited.
 
 ### Review follow-up: removing Main without a Disconnect button
 

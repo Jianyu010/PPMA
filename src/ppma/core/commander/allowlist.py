@@ -47,7 +47,7 @@ def fast_allowed_tool(tool: ToolDecl) -> bool:
     ``effect: none`` is the manifest's own declaration that running the tool changes nothing;
     the fast block offers only these, and :func:`fast_withheld` accepts only these.
     """
-    return tool.effect is ToolEffect.NONE
+    return tool.effect is ToolEffect.NONE and tool.holding is None
 
 
 def fast_withheld(target: str, type_: str, manifests: Mapping[str, AppManifest]) -> str | None:

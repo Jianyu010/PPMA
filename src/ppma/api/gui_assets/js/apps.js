@@ -2,7 +2,7 @@
 // green connected, orange disconnected, red not supported. Linking and liveness are the bridge's
 // job (#290); this page only shows them.
 
-import { apps, connectors, PpmaError, sources } from "./client.js";
+import { apps, connectors, holding, PpmaError, sources } from "./client.js";
 import { ago, fill, h, icon } from "./dom.js";
 
 const STATUS = {
@@ -13,6 +13,35 @@ const STATUS = {
 
 // Display names for the connectors PPMA ships; another one shows its app id.
 const CONNECTOR_NAMES = { gcal: "Google Calendar", gmail: "Gmail" };
+
+// The Google API each connector reads, to enable in the owner's Cloud project (#658).
+const CONNECTOR_APIS = { gcal: "Google Calendar API", gmail: "Gmail API" };
+
+// Google refuses any account a Testing app does not list (Error 403: access_denied) and never
+// sends the browser back to PPMA, so this is said where the owner sees it, not only in a hint.
+const TEST_USER_NOTE =
+  "Google lets only listed test users sign in to your OAuth client. If Google says \"Error 403: access_denied\", add the Google address you sign in with under Test users (Google Auth Platform → Audience), then connect again.";
+
+// Why connectors can't be downloaded from this version's release (#543), in the owner's words.
+const DOWNLOAD_NOTE = {
+  rolling: "This is the rolling version: only the connectors that came with it can be added.",
+  no_release: "This version's release has no connectors to download.",
+  no_access: "Downloading connectors is unavailable: PPMA's releases are private, so sign in with \"gh auth login\" first.",
+  offline: "Downloading connectors is unavailable right now: GitHub can't be reached.",
+  unverified: "Downloads are turned away: this release's connector list did not verify.",
+};
+
+// How PPMA's writes appear in an app (its manifest's acts_as, ADR-0039 point 7).
+const ACTS_AS = {
+  user: { label: "PPMA acts as you", hint: "What PPMA does there shows under your name." },
+  own_account: { label: "PPMA acts as its own account", hint: "What PPMA does there shows under PPMA's own account, not yours." },
+};
+
+// Whether PPMA may take work nobody holds in an app (take_open, ADR-0039 point 7).
+const TAKE_OPEN = [
+  { value: true, label: "Take open work", hint: "Like a teammate: PPMA may pick up work nobody holds yet.", saved: "PPMA may now take open work in" },
+  { value: false, label: "Only what I hand over", hint: "Like a delegate: PPMA works only on what you hand over to it.", saved: "PPMA now works only on what you hand over in" },
+];
 
 const SOURCE_LABEL = { this_machine: "On this computer", network: "On your network", bridge: "Bridge connector" };
 
@@ -31,7 +60,28 @@ const stableLinks = (links) =>
   );
 
 export function renderApps(root) {
-  const state = { links: [], view: "grid", candidates: null, offers: [], selected: null, message: null, busy: false };
+  const state = {
+    links: [],
+    view: "grid",
+    candidates: null,
+    offers: [],
+    downloads: null,
+    // Per added connector: its account status from the bridge, and the connect form's values.
+    accounts: {},
+    drafts: {},
+    selected: null,
+    message: null,
+    busy: false,
+    // The selected app's watched folders (#663): { label, folders } or null when it has none.
+    folders: null,
+    folderDraft: "",
+    folderMessage: null,
+    // Who may take open work (ADR-0039): the space's HoldingPolicy, and the last save's message.
+    holding: null,
+    holdingMessage: null,
+    // The pin on its way, { app, take_open }, shown checked until the Core answers.
+    holdingPending: null,
+  };
   let disposed = false;
   let pollBusy = false;
   let mutationRevision = 0;
@@ -105,7 +155,13 @@ export function renderApps(root) {
               onclick: () => {
                 state.selected = link;
                 state.view = "detail";
+                state.folders = null;
+                state.folderMessage = null;
+                state.folderDraft = "";
+                state.holdingMessage = null;
                 draw();
+                loadFolders(link.app_id);
+                loadHolding(link.app_id);
               },
             },
             h("span", { class: "tile-mark", "aria-hidden": "true" }, initials(link.name)),
@@ -137,12 +193,87 @@ export function renderApps(root) {
       state.candidatesFailed = true;
       state.message = describe(error);
     }
-    state.offers = await loadOffers();
+    [state.offers, state.downloads] = await Promise.all([loadOffers(), loadDownloads()]);
     draw();
   };
 
   // A PPMA whose bridge predates connector installs (#543) lists none; the picker still works.
-  const loadOffers = () => connectors.list().catch(() => []);
+  const loadOffers = async () => {
+    const offers = await connectors.list().catch(() => []);
+    await loadAccounts(offers);
+    return offers;
+  };
+  const loadDownloads = () => connectors.downloads().catch(() => null);
+
+  const loadAccounts = async (offers) => {
+    const linked = new Set(state.links.map((l) => l.app_id));
+    const added = offers.filter((o) => o.installed && !linked.has(o.app));
+    const started = Date.now();
+    const read = await Promise.all(added.map((o) => connectors.account(o.app).catch(() => null)));
+    const now = Date.now();
+    const kept = new Set(added.map((o) => o.app));
+    for (const app of Object.keys(state.accounts)) if (!kept.has(app)) delete state.accounts[app];
+    for (const app of Object.keys(missingSince)) if (!kept.has(app)) delete missingSince[app];
+    added.forEach((o, i) => applyRead(o.app, read[i], started, now));
+    watchAccounts();
+  };
+
+  // A read that failed keeps the status it had, so a sign-in under way keeps its row and link,
+  // until reads have failed for long enough to show it as unreachable (afterRead).
+  const missingSince = {};
+  const applyRead = (app, read, started, now) => {
+    const next = afterRead({ status: state.accounts[app], missingSince: missingSince[app] ?? null }, read, started, now);
+    if (next.status) state.accounts[app] = next.status;
+    if (next.missingSince === null) delete missingSince[app];
+    else missingSince[app] = next.missingSince;
+  };
+
+  // While a sign-in is under way, or a connected account's connector is still starting, read the
+  // statuses and the candidates again until the connector shows up among the apps to link.
+  let accountTimer = null;
+  let accountRounds = 0;
+  let accountBusy = false;
+  const watchAccounts = () => {
+    if (accountTimer !== null) return;
+    accountRounds = 0;
+    accountTimer = setInterval(async () => {
+      const pending = stillWatched(Object.values(state.accounts), listedApps());
+      accountRounds += 1;
+      // A connected connector that never starts stops being watched after a minute.
+      const signingIn = pending.some((a) => a.state === "waiting");
+      if (disposed || state.view !== "pick" || pending.length === 0 || (!signingIn && accountRounds > 40)) {
+        clearInterval(accountTimer);
+        accountTimer = null;
+        return;
+      }
+      // A round still reading (a slow bridge) is not overlapped by the next one.
+      if (state.busy || accountBusy) return;
+      accountBusy = true;
+      try {
+        await accountRound(pending);
+      } finally {
+        accountBusy = false;
+      }
+    }, 1500);
+  };
+
+  const accountRound = async (pending) => {
+    const started = Date.now();
+    const read = await Promise.all(pending.map((a) => connectors.account(a.app).catch(() => null)));
+    const now = Date.now();
+    pending.forEach((a, i) => applyRead(a.app, read[i], started, now));
+    if (pending.some((a) => state.accounts[a.app]?.state === "connected")) {
+      try {
+        state.candidates = await apps.available();
+      } catch {
+        // The picker keeps the candidates it had.
+      }
+    }
+    if (!disposed && state.view === "pick" && !state.busy) draw();
+  };
+
+  // The bridge's candidate id is the app id; the preview's carries a source prefix.
+  const listedApps = () => new Set((state.candidates ?? []).map((c) => c.candidate_id.split(":").pop()));
 
   const picker = () => {
     const address = h("input", { class: "input", type: "url", placeholder: "http://127.0.0.1:8801", spellcheck: "false", "aria-label": "App address" });
@@ -212,19 +343,21 @@ export function renderApps(root) {
     );
   };
 
-  // Connectors this install ships (#543): Add installs one in the bridge. It appears among the
-  // apps above once its account is connected; until then it can be removed again.
+  // Connectors this install ships, or its own release offers as a signed download (#543): Add
+  // installs one in the bridge, Connect account signs it in. It appears among the apps above once
+  // its account is connected; until then it can be removed again.
   const offerList = () => {
     const linked = new Set(state.links.map((l) => l.app_id));
-    // The bridge's candidate id is the app id; the preview's carries a source prefix.
-    const listed = new Set((state.candidates ?? []).map((c) => c.candidate_id.split(":").pop()));
+    const listed = listedApps();
     const toAdd = state.offers.filter((o) => !o.installed);
     const waiting = state.offers.filter((o) => o.installed && !linked.has(o.app) && !listed.has(o.app));
-    if (toAdd.length === 0 && waiting.length === 0) return null;
+    const note = DOWNLOAD_NOTE[state.downloads?.state] ?? null;
+    if (toAdd.length === 0 && waiting.length === 0 && note === null) return null;
     return h(
       "div",
       { class: "pick-group" },
       h("p", { class: "section-title" }, "Add a connector"),
+      note === null ? null : h("p", { class: "hint", "data-downloads": state.downloads.state }, note),
       toAdd.map((offer) =>
         h(
           "button",
@@ -240,40 +373,274 @@ export function renderApps(root) {
             { class: "pick-text" },
             h("span", { class: "pick-name" }, offerName(offer)),
             h("span", { class: "pick-desc" }, offer.compatible ? offer.description : offer.reason),
+            offer.source === "download"
+              ? h("span", { class: "pick-desc" }, `Downloaded from ${state.downloads?.release ?? "this version's release"} and checked against its signature.`)
+              : null,
           ),
-          offer.compatible ? icon("plus", 18) : h("span", { class: "status-chip red" }, "Not supported"),
+          offer.compatible ? icon(offer.source === "download" ? "import" : "plus", 18) : h("span", { class: "status-chip red" }, "Not supported"),
         ),
       ),
-      waiting.map((offer) =>
+      waiting.map((offer) => addedRow(offer)),
+    );
+  };
+
+  // An added connector whose account isn't connected yet: the Connect account step (#543). The
+  // owner chooses the Google Desktop OAuth client file (kept by the bridge for the next connect),
+  // names the account and declares it a test account; the bridge opens Google's sign-in.
+  const addedRow = (offer) => {
+    const account = state.accounts[offer.app] ?? { state: "none", has_client: false };
+    const draft = (state.drafts[offer.app] ??= { open: false, account: "personal", file: null, client: null, test: false });
+    const name = offerName(offer);
+    const remove = h(
+      "button",
+      {
+        class: "link-btn",
+        type: "button",
+        disabled: state.busy,
+        title: signingIn(account) ? "Cancels the sign-in, then removes the connector" : null,
+        onclick: () => changeOffer(() => removeConnector(connectors, offer.app, account)),
+      },
+      "Remove",
+    );
+    const head = (desc, action) =>
+      h(
+        "div",
+        { class: "pick added", "data-connector": offer.app },
+        h("span", { class: "tile-mark small", "aria-hidden": "true" }, initials(name)),
+        h("span", { class: "pick-text" }, h("span", { class: "pick-name" }, `${name} added`), h("span", { class: "pick-desc" }, desc)),
+        action,
+        remove,
+      );
+
+    if (account.state === "waiting") {
+      return h(
+        "div",
+        { class: "connect-step", "data-account-state": "waiting" },
+        head(
+          [
+            `Signing in… finish in your browser with the Google address you added as a test user. `,
+            account.url && h("a", { href: account.url, target: "_blank", rel: "noopener noreferrer" }, "Open the sign-in page"),
+          ],
+          h("button", { class: "btn", type: "button", disabled: state.busy, onclick: () => cancelSignIn(offer.app) }, "Cancel sign-in"),
+        ),
+        h("p", { class: "test-user" }, TEST_USER_NOTE),
+      );
+    }
+    if (account.state === "unreachable") {
+      // Not a failed sign-in: its status couldn't be read, so the sign-in may still be running.
+      return h(
+        "div",
+        { class: "connect-step", "data-account-state": "unreachable" },
+        head(
+          `PPMA couldn't read how the sign-in as ${account.account} is going.`,
+          h(
+            "button",
+            {
+              class: "btn",
+              type: "button",
+              disabled: state.busy,
+              onclick: async () => {
+                state.busy = true;
+                draw();
+                const started = Date.now();
+                const read = await connectors.account(offer.app).catch(() => null);
+                applyRead(offer.app, read, started, Date.now());
+                state.busy = false;
+                draw();
+                watchAccounts();
+              },
+            },
+            "Check again",
+          ),
+        ),
+      );
+    }
+    if (account.state === "connected") {
+      return h(
+        "div",
+        { class: "connect-step", "data-account-state": "connected" },
+        head(`Signed in as ${account.account}. Starting ${name}; it shows up above to link in a moment.`, null),
+      );
+    }
+    const failed = account.state === "failed" && h("p", { class: "message error" }, account.detail ?? "Signing in failed; try again.");
+    if (!draft.open) {
+      return h(
+        "div",
+        { class: "connect-step", "data-account-state": account.state },
+        head(
+          "Connect its Google account, then it shows up above to link.",
+          h(
+            "button",
+            {
+              class: "btn",
+              type: "button",
+              disabled: state.busy,
+              onclick: () => {
+                draft.open = true;
+                draw();
+              },
+            },
+            "Connect account",
+          ),
+        ),
+        failed,
+      );
+    }
+
+    const needsFile = !account.has_client || draft.client !== null || draft.replace;
+    const file = h("input", {
+      class: "input file",
+      type: "file",
+      accept: "application/json,.json",
+      "aria-label": "Google OAuth client file",
+      onchange: async (event) => {
+        const chosen = event.target.files?.[0];
+        draft.file = chosen?.name ?? null;
+        draft.client = null;
+        draft.fileError = null;
+        if (chosen) {
+          try {
+            draft.client = JSON.parse(await chosen.text());
+          } catch {
+            draft.fileError = "That file isn't JSON. Choose the .json file Google offers to download.";
+          }
+        }
+        draw();
+      },
+    });
+    const ready = /^[a-z][a-z0-9_-]{0,47}$/.test(draft.account) && draft.test && (!needsFile || draft.client !== null);
+    return h(
+      "div",
+      { class: "connect-step open", "data-account-state": account.state },
+      head("Connect its Google account, then it shows up above to link.", null),
+      h(
+        "form",
+        {
+          class: "connect-form",
+          onsubmit: (event) => {
+            event.preventDefault();
+            if (ready) connect(offer.app, draft, needsFile);
+          },
+        },
         h(
-          "div",
-          { class: "pick added", "data-connector": offer.app },
-          h("span", { class: "tile-mark small", "aria-hidden": "true" }, initials(offerName(offer))),
+          "label",
+          { class: "field" },
+          h("span", { class: "field-label" }, "Account name"),
+          h("input", {
+            class: "input",
+            value: draft.account,
+            spellcheck: "false",
+            autocomplete: "off",
+            "aria-label": "Account name",
+            oninput: (event) => {
+              draft.account = event.target.value;
+              const button = event.target.form?.querySelector("button[type=submit]");
+              if (button) button.disabled = state.busy || !(/^[a-z][a-z0-9_-]{0,47}$/.test(draft.account) && draft.test && (!needsFile || draft.client !== null));
+            },
+          }),
+        ),
+        h("p", { class: "hint" }, "A short name for this account on this computer: lowercase letters, numbers, - or _."),
+        needsFile
+          ? [
+              h("label", { class: "field" }, h("span", { class: "field-label" }, "Google OAuth client file"), file),
+              h("p", { class: "hint" }, draft.file ? `Chosen: ${draft.file}. ` : "", "In Google Cloud Console, in one project:"),
+              h("ol", { class: "setup-steps" }, setupSteps(offer.app).map((step) => h("li", {}, step))),
+              draft.fileError && h("p", { class: "message error" }, draft.fileError),
+            ]
+          : h(
+              "p",
+              { class: "hint" },
+              "Uses the OAuth client file you chose before. ",
+              h(
+                "button",
+                {
+                  class: "link-btn",
+                  type: "button",
+                  onclick: () => {
+                    draft.replace = true;
+                    draw();
+                  },
+                },
+                "Use a different file",
+              ),
+            ),
+        h("p", { class: "test-user" }, TEST_USER_NOTE),
+        h(
+          "label",
+          { class: "check" },
+          h("input", {
+            type: "checkbox",
+            checked: draft.test,
+            onchange: (event) => {
+              draft.test = event.target.checked;
+              draw();
+            },
+          }),
           h(
             "span",
-            { class: "pick-text" },
-            h("span", { class: "pick-name" }, `${offerName(offer)} added`),
-            h(
-              "span",
-              { class: "pick-desc" },
-              "Signing in from here comes next; for now its account is connected with ",
-              h("code", {}, `ppma-bridge connect ${offer.app}`),
-              ". Then it shows up above to link.",
-            ),
+            {},
+            h("span", { class: "menu-label" }, "This is a test account"),
+            h("span", { class: "muted" }, "The Google address you sign in with is listed under Test users of your OAuth client."),
           ),
+        ),
+        failed,
+        h(
+          "div",
+          { class: "row" },
+          h("button", { class: "btn btn-primary", type: "submit", disabled: state.busy || !ready }, "Connect"),
           h(
             "button",
             {
               class: "link-btn",
               type: "button",
-              disabled: state.busy,
-              onclick: () => changeOffer(() => connectors.remove(offer.app)),
+              onclick: () => {
+                draft.open = false;
+                draw();
+              },
             },
-            "Remove",
+            "Cancel",
           ),
         ),
       ),
     );
+  };
+
+  const connect = async (app, draft, withFile) => {
+    state.busy = true;
+    state.message = null;
+    draw();
+    try {
+      state.accounts[app] = await connectors.connect(app, {
+        account: draft.account,
+        test_account: true,
+        client: withFile ? draft.client : null,
+      });
+      // A new sign-in starts with no failed reads behind it.
+      delete missingSince[app];
+      draft.open = false;
+      draft.client = null;
+      draft.file = null;
+      draft.replace = false;
+    } catch (error) {
+      state.message = describe(error);
+    }
+    state.busy = false;
+    draw();
+    watchAccounts();
+  };
+
+  const cancelSignIn = async (app) => {
+    state.busy = true;
+    state.message = null;
+    draw();
+    try {
+      state.accounts[app] = await connectors.cancel(app);
+      delete missingSince[app];
+    } catch (error) {
+      state.message = describe(error);
+    }
+    state.busy = false;
+    draw();
   };
 
   const changeOffer = async (change) => {
@@ -285,7 +652,7 @@ export function renderApps(root) {
     } catch (error) {
       state.message = describe(error);
     }
-    state.offers = await loadOffers();
+    [state.offers, state.downloads] = await Promise.all([loadOffers(), loadDownloads()]);
     try {
       state.candidates = await apps.available();
     } catch {
@@ -338,6 +705,8 @@ export function renderApps(root) {
         fact("Last heard from", link.last_seen_at ? ago(link.last_seen_at) : "never", { dataset: { appLastSeen: "" } }),
         fact("Linked", link.linked_at ? ago(link.linked_at) : "—"),
       ),
+      holdingSection(link),
+      folderSection(link),
       state.message && h("p", { class: "message error" }, state.message),
       h(
         "div",
@@ -369,6 +738,206 @@ export function renderApps(root) {
           "Unlink",
         ),
       ),
+    );
+  };
+
+  // ---------------------------------------------------------------- who holds the work (#735)
+
+  const loadHolding = async (appId) => {
+    let policy = null;
+    let message = null;
+    try {
+      policy = await holding.get();
+    } catch (error) {
+      message = { tone: "error", text: describe(error) };
+    }
+    if (!stillSelected(appId)) return;
+    state.holding = policy;
+    if (message) state.holdingMessage = message;
+    draw();
+  };
+
+  // An app the Core has no manifest for yet takes the space's default and says nothing of acts_as.
+  const holdingOf = (appId) =>
+    state.holding?.apps?.find((row) => row.app === appId) ?? {
+      app: appId,
+      take_open: state.holding?.default_take_open ?? true,
+      pinned: false,
+      set_at: null,
+      acts_as: null,
+    };
+
+  // While a pin is on its way, the radios show the owner's pick, not the value it replaces. Once
+  // the Core accepts it, the row becomes that pick, pinned: only `set_at` is taken from the answer
+  // (when it has one), so an answer of another shape never reads as a failed save. A refused pin
+  // leaves the row as it was.
+  const setTakeOpen = async (link, takeOpen) => {
+    state.busy = true;
+    state.holdingPending = { app: link.app_id, take_open: takeOpen };
+    state.holdingMessage = null;
+    draw();
+    let message;
+    try {
+      const answer = await holding.setTakeOpen(link.app_id, takeOpen);
+      const setAt = typeof answer?.set_at === "string" ? answer.set_at : new Date().toISOString();
+      const row = { ...holdingOf(link.app_id), take_open: takeOpen, pinned: true, set_at: setAt };
+      const policy = state.holding ?? { space: "me", default_take_open: true, apps: [] };
+      const others = (policy.apps ?? []).filter((item) => item.app !== link.app_id);
+      state.holding = { ...policy, apps: [...others, row] };
+      const chosen = TAKE_OPEN.find((option) => option.value === takeOpen);
+      message = { tone: "ok", text: `${chosen.saved} ${link.name}.` };
+    } catch (error) {
+      message = { tone: "error", text: describe(error) };
+    }
+    state.busy = false;
+    state.holdingPending = null;
+    if (stillSelected(link.app_id)) state.holdingMessage = message;
+    draw();
+  };
+
+  const holdingSection = (link) => {
+    if (!state.holding && !state.holdingMessage) return null;
+    const row = holdingOf(link.app_id);
+    const pending = state.holdingPending?.app === link.app_id ? state.holdingPending.take_open : null;
+    const shown = pending ?? row.take_open;
+    const acts = ACTS_AS[row.acts_as];
+    const live = sources.holding.mode === "live";
+    return h(
+      "section",
+      { class: "holding", "data-holding": link.app_id },
+      h("h4", { class: "sub-title" }, "Work in this app"),
+      acts && h("p", { class: "detail-line", "data-acts-as": row.acts_as }, h("strong", {}, acts.label), ". ", acts.hint),
+      state.holding &&
+        TAKE_OPEN.map((option) =>
+          h(
+            "label",
+            { class: "choice", "data-take-open": String(option.value) },
+            h("input", {
+              type: "radio",
+              name: `take-open-${link.app_id}`,
+              value: String(option.value),
+              checked: shown === option.value,
+              disabled: state.busy || !live,
+              onchange: () => setTakeOpen(link, option.value),
+            }),
+            h("span", {}, h("span", { class: "choice-label" }, option.label), h("span", { class: "hint" }, option.hint)),
+          ),
+        ),
+      state.holding &&
+        h(
+          "p",
+          { class: "hint", "data-take-open-source": row.pinned ? "pinned" : "default" },
+          row.pinned
+            ? `Your choice${row.set_at ? `, set ${ago(row.set_at)}` : ""}. PPMA never changes it on its own.`
+            : "PPMA's default. Pick one to make it your choice.",
+        ),
+      state.holding &&
+        !live &&
+        h("p", { class: "note" }, h("strong", {}, "Preview. "), "PPMA isn't connected (", sources.holding.reason, "), so this can't be changed."),
+      state.holdingMessage && h("p", { class: `message ${state.holdingMessage.tone}`, "data-holding-message": "" }, state.holdingMessage.text),
+    );
+  };
+
+  // ---------------------------------------------------------------- folders (#663)
+
+  // A load or an edit that answers after the owner opened another app is dropped.
+  const stillSelected = (appId) => !disposed && state.view === "detail" && state.selected?.app_id === appId;
+
+  const loadFolders = async (appId) => {
+    let folders = null;
+    try {
+      folders = await apps.folders(appId);
+    } catch {
+      // No folders to show: the app has none PPMA can change (404), or it can't be reached now
+      // (stopped, crashed, slow), which an app that never had folders cannot be told apart
+      // from. Either way the section stays away; only a failed edit says why.
+    }
+    if (!stillSelected(appId)) return;
+    state.folders = folders;
+    state.folderMessage = null;
+    draw();
+  };
+
+  const editFolders = async (appId, change) => {
+    state.busy = true;
+    state.folderMessage = null;
+    draw();
+    let folders = null;
+    let message = null;
+    try {
+      folders = await change();
+    } catch (error) {
+      message = describe(error);
+    }
+    state.busy = false;
+    if (stillSelected(appId)) {
+      if (folders) state.folders = folders;
+      if (!message) state.folderDraft = "";
+      state.folderMessage = message;
+    }
+    draw();
+  };
+
+  const folderSection = (link) => {
+    if (!state.folders && !state.folderMessage) return null;
+    const shell = window.ppmaShell;
+    const add = async () => {
+      const path = await chooseFolder(shell, state.folderDraft);
+      if (path) await editFolders(link.app_id, () => apps.addFolder(link.app_id, path));
+    };
+    const folders = state.folders?.folders ?? [];
+    return h(
+      "section",
+      { class: "folders" },
+      h("h4", { class: "sub-title" }, state.folders?.label ?? "Folders"),
+      folders.length > 0 &&
+        h(
+          "ul",
+          { class: "folder-list" },
+          folders.map((path) =>
+            h(
+              "li",
+              { class: "row" },
+              h("code", {}, path),
+              h(
+                "button",
+                {
+                  class: "link-btn",
+                  type: "button",
+                  disabled: state.busy || folders.length < 2,
+                  title: folders.length < 2 ? "Keep at least one; unlink the app to stop watching." : null,
+                  onclick: () => editFolders(link.app_id, () => apps.removeFolder(link.app_id, path)),
+                },
+                "Remove",
+              ),
+            ),
+          ),
+        ),
+      state.folderMessage && h("p", { class: "message error" }, state.folderMessage),
+      state.folders &&
+        h(
+          "div",
+          { class: "row" },
+          shell?.pickFolder
+            ? null
+            : h("input", {
+                class: "input",
+                type: "text",
+                spellcheck: "false",
+                placeholder: "/full/path/to/a/git/repository",
+                "aria-label": "Folder to add",
+                value: state.folderDraft,
+                oninput: (event) => {
+                  state.folderDraft = event.target.value;
+                },
+              }),
+          h(
+            "button",
+            { class: "btn", type: "button", disabled: state.busy, onclick: add },
+            shell?.pickFolder ? "Add a folder…" : "Add",
+          ),
+        ),
+      state.folders && h("p", { class: "hint" }, "A new one is watched from now on; its past is not imported."),
     );
   };
 
@@ -414,7 +983,83 @@ export function renderApps(root) {
       pollBusy = false;
     }
   }, 3000);
-  return () => { disposed = true; clearInterval(timer); };
+  return () => {
+    disposed = true;
+    clearInterval(timer);
+    if (accountTimer !== null) clearInterval(accountTimer);
+  };
+}
+
+/** How long the status of a sign-in under way may go unread before it shows as unreachable. */
+export const LOST_AFTER_MS = 12000;
+
+/**
+ * One read of a watched account's status (#543). `watch` is { status, missingSince }; `read` is
+ * the bridge's AccountStatus, or null when the read failed; `started` and `now` are when the read
+ * began and ended (ms). A read that answers replaces the status. Only a sign-in under way is
+ * bounded: its failed reads keep the status until they have failed for LOST_AFTER_MS of wall time
+ * from the start of the first one (a hung bridge's slow reads count by time, not by number), then
+ * it is "unreachable". Any other status (connected and starting, failed, none) is kept as it is.
+ */
+export function afterRead(watch, read, started, now, lostAfter = LOST_AFTER_MS) {
+  if (read) return { status: read, missingSince: null };
+  if (watch.status?.state !== "waiting") return watch;
+  const since = watch.missingSince ?? started;
+  if (now - since < lostAfter) return { status: watch.status, missingSince: since };
+  return { status: { ...watch.status, state: "unreachable", url: null }, missingSince: since };
+}
+
+/**
+ * The accounts the picker keeps reading: a sign-in under way, and a connected account whose
+ * connector isn't among the apps to link yet. With none left the watch stops; an unreachable
+ * sign-in is not read again until the owner asks to check again.
+ */
+export function stillWatched(accounts, listed) {
+  return accounts.filter((a) => a.state === "waiting" || (a.state === "connected" && !listed.has(a.app)));
+}
+
+/** Whether a sign-in may still be running: under way, or under way when its status was lost. */
+export function signingIn(status) {
+  return status?.state === "waiting" || status?.state === "unreachable";
+}
+
+/**
+ * Remove an added connector (#658). A sign-in Google refused never calls back, so one that may
+ * still run is cancelled first rather than waited out. A failed cancel still tries the removal:
+ * the bridge refuses it (423) while a sign-in runs, and says so.
+ */
+export async function removeConnector(connectors, app, status) {
+  if (signingIn(status)) {
+    try {
+      await connectors.cancel(app);
+    } catch {
+      // The removal below names why, if the sign-in still runs.
+    }
+  }
+  return connectors.remove(app);
+}
+
+/** The Cloud Console steps for a connector's Desktop OAuth client, in order (#658). */
+export function setupSteps(app) {
+  const api = CONNECTOR_APIS[app] ?? "the connector's Google API";
+  return [
+    `APIs & Services → Library: enable the ${api}.`,
+    "Google Auth Platform → Audience: keep the publishing status Testing, and under Test users add the Google address you will sign in with.",
+    "Google Auth Platform → Clients (or APIs & Services → Credentials): create an OAuth client ID of type Desktop app, then download its JSON. PPMA keeps it for the next account.",
+  ];
+}
+
+/**
+ * The folder to add (#663): the desktop shell's folder picker when there is one (null when
+ * cancelled), else the path typed into the field.
+ */
+export async function chooseFolder(shell, typed) {
+  if (shell?.pickFolder) {
+    const picked = await shell.pickFolder();
+    return typeof picked === "string" && picked ? picked : null;
+  }
+  const path = String(typed ?? "").trim();
+  return path || null;
 }
 
 function offerName(offer) {

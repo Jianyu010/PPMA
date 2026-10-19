@@ -2,8 +2,11 @@
 
 ``app.py`` owns what the SDK cannot: the polling loop that turns :class:`~ppma_code.sensor.Sensor`
 changes into queued events, one import session on the first report, and the confirmation loop that
-shows an asked command once and forwards the answer. It registers the three tools on the App SDK's
-runtime, which owns policy, expiry, the outbox and the single ``command.outcome`` per command.
+shows an asked command once and forwards the answer. :meth:`CodeApp.set_repos` changes the
+watched repositories while it runs (#663). After each poll it reports who holds each open item
+(``app.holder``, ADR-0039), with PPMA's claim command as ``causation_id`` on the holds its claims
+made. It registers the tools on the App SDK's runtime, which owns policy, expiry, the outbox and
+the single ``command.outcome`` per command.
 """
 
 import asyncio
@@ -11,30 +14,35 @@ import json
 import logging
 from collections.abc import Callable
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from ppma_bridge.sdk import (
     AppRuntime,
     Clock,
     Confirmation,
+    ImportItem,
     SystemClock,
     ToolCall,
     accept,
     reject,
 )
+from ppma_bridge.sdk.dialogs import (
+    ALLOW,
+    DONT_ALLOW,
+    LATER,
+    Asker,
+    NoAnswer,
+    Snooze,
+    confirm_question,
+    severity_kind,
+)
 
 from ppma_code.changes import Change
-from ppma_code.dialogs import Asker, NoAnswer
 from ppma_code.manifest import APP, MANIFEST
 from ppma_code.sensor import Sensor
 from ppma_code.tools import Tools
-from ppma_contracts.standard import (
-    IMPORT_FINISHED,
-    IMPORT_STARTED,
-    ImportFinishedPayload,
-    ImportStartedPayload,
-    UiNotifyArgs,
-)
+from ppma_contracts.standard import UiNotifyArgs
 
 logger = logging.getLogger(__name__)
 
@@ -85,10 +93,19 @@ class CodeApp:
         self.clock = clock or SystemClock()
         self.poll_seconds = poll_seconds
         self._shown: set[str] = set()
+        self._later = Snooze()
+        self._generation = 0
+        """Bumped by every repository edit; a poll that overlapped one is dropped and redone."""
         self._load()
+        self._save_repos()
         runtime.tool(f"{APP}.draft_review_comment")(self.draft_review_comment)
         runtime.tool(f"{APP}.discard_draft_review")(self.discard_draft_review)
         runtime.tool(f"{APP}.pr_status")(self.pr_status)
+        runtime.tool(f"{APP}.claim_issue")(self.claim_issue)
+        runtime.tool(f"{APP}.release_claim")(self.release_claim)
+        if tools is not None:
+            sensor.claims = lambda: tools.claims
+            sensor.acting = tools.acting_login
         runtime.standard("ui.notify")(self.notify)
 
     # ---------------------------------------------------------------- durable state
@@ -109,6 +126,21 @@ class CodeApp:
             if tools_raw is not None and self.tools is not None:
                 self.tools.load(json.loads(tools_raw))
 
+    def _save_repos(self, repos: list[Path] | None = None) -> None:
+        """Track ``repos`` (the sensor's own by default) and save its state."""
+        self.sensor.track(self.sensor.repos if repos is None else repos, from_now=not self.first)
+        with self.runtime.transaction() as conn:
+            _write(conn, SENSOR_KEY, json.dumps(self.sensor.dump()))
+
+    def set_repos(self, repos: list[Path]) -> None:
+        """Watch ``repos`` from the next poll on; a new one is sensed from now, not its history.
+
+        Before the first report a new one joins the history import instead. A poll still in
+        flight when this runs commits nothing (its cursors predate the change) and is redone.
+        """
+        self._generation += 1
+        self._save_repos(repos)
+
     # ---------------------------------------------------------------- tools
 
     async def draft_review_comment(self, call: ToolCall) -> Any:
@@ -120,22 +152,34 @@ class CodeApp:
     async def pr_status(self, call: ToolCall) -> Any:
         return await self._run_tool(call)
 
+    async def claim_issue(self, call: ToolCall) -> Any:
+        return await self._run_tool(call)
+
+    async def release_claim(self, call: ToolCall) -> Any:
+        return await self._run_tool(call)
+
     async def _run_tool(self, call: ToolCall) -> Any:
         if self.tools is None:
             raise Rejected("No GitHub token is set; run `ppma-code --set-token`.")
         name = call.tool.removeprefix(f"{APP}.")
-        status, result = await self.tools.run(name, call.args)
+        status, result = await self.tools.run(name, call.args, call.command_id)
         if status == "rejected":
             # TODO(#551): rejected once the SDK supports it
             raise Rejected(str(result))
-        if name in {"draft_review_comment", "discard_draft_review"}:
+        if name in {"draft_review_comment", "discard_draft_review", "claim_issue", "release_claim"}:
             with self.runtime.transaction() as conn:
                 _write(conn, TOOLS_KEY, json.dumps(self.tools.dump()))
         return result
 
     async def notify(self, call: ToolCall) -> dict[str, bool]:
         args = UiNotifyArgs.model_validate(call.args)
-        await self.asker.notify(args.title, args.body, subtitle=args.severity)
+        await self.asker.notify(
+            args.title,
+            args.body,
+            kind=severity_kind(args.severity),
+            app=APP,
+            ref=call.command_id,  # the feed lists this command too: shown once (#738)
+        )
         return {"shown": True}
 
     # ---------------------------------------------------------------- sensing
@@ -168,55 +212,56 @@ class CodeApp:
         """
         first = self.first
         now = self.clock.now()
+        generation = self._generation
         changes, adopt = await self.sensor.observe(first)
+        if generation != self._generation:
+            logger.info("The repositories changed during the poll; polling again next time.")
+            return 0
         before = self.sensor.dump()
         try:
-            self._commit(first, now, changes, adopt)
+            holders = self._commit(first, now, changes, adopt)
         except BaseException:
             # The transaction rolled back, so nothing was queued: put the sensor back where the
             # saved state is, or the next poll would start after changes PPMA never received.
             self.sensor.load(before)
             raise
         self.first = False
-        return len(changes)
+        return len(changes) + holders
 
     def _commit(
         self, first: bool, now: datetime, changes: list[Change], adopt: Callable[[], None]
-    ) -> None:
-        """Queue the changes (one import session when ``first``) and save the sensor state."""
+    ) -> int:
+        """Queue the changes (one import session when ``first``), then the holder changes as
+        plain events, and save the sensor state; return how many holder changes there were."""
         with self.runtime.transaction() as conn:
-            session = self.runtime.new_id(now) if first else None
-            if session is not None:
-                started = ImportStartedPayload(
-                    import_id=session, source="Git and GitHub history", expected=len(changes)
+            if first:
+                items = [
+                    ImportItem(
+                        type=change.type, payload=change.payload, occurred_at=change.occurred_at
+                    )
+                    for change in changes
+                ]
+                self.runtime.queue_import(
+                    conn, "Git and GitHub history", items, import_id=self.runtime.new_id(now)
                 )
-                self.runtime.queue_event(
-                    conn,
-                    IMPORT_STARTED,
-                    started.model_dump(mode="json"),
-                    occurred_at=now,
-                    correlation_id=session,
-                )
-            for change in changes:
+            else:
+                for change in changes:
+                    self.runtime.queue_event(
+                        conn, change.type, change.payload, occurred_at=change.occurred_at
+                    )
+            adopt()
+            holders = self.sensor.report_holders(now)
+            for change in holders:
                 self.runtime.queue_event(
                     conn,
                     change.type,
                     change.payload,
                     occurred_at=change.occurred_at,
-                    correlation_id=session,
+                    causation_id=change.causation_id,
                 )
-            if session is not None:
-                finished = ImportFinishedPayload(import_id=session, count=len(changes))
-                self.runtime.queue_event(
-                    conn,
-                    IMPORT_FINISHED,
-                    finished.model_dump(mode="json"),
-                    occurred_at=now,
-                    correlation_id=session,
-                )
-            adopt()
             _write(conn, SENSOR_KEY, json.dumps(self.sensor.dump()))
             _write(conn, FIRST_KEY, "false")
+        return len(holders)
 
     async def poll_loop(self, pairing: Any) -> None:
         """Poll on the world clock until cancelled; a failure never loses the saved state."""
@@ -237,39 +282,67 @@ class CodeApp:
         return await self.confirm_pending()
 
     async def confirm_pending(self) -> int:
-        """Show each new asked command once; return how many dialogs were shown."""
+        """Show each asked command not on screen yet; return how many dialogs were shown.
+
+        Only a decision (Allow or Don't allow) settles a command. A dialog closed without a
+        choice, timed out, not showable or failing in any other way leaves it asked, and it is
+        shown again on a later pass until the SDK expires it; *Ask me later* waits ten minutes
+        first. Ids no longer pending are forgotten.
+        """
+        pending = self.runtime.pending_confirmations()
+        ids = {item.command_id for item in pending}
+        self._shown &= ids
+        self._later.keep(ids)
+        now = self.clock.now().timestamp()
         shown = 0
-        for pending in self.runtime.pending_confirmations():
-            if pending.command_id in self._shown:
+        for item in pending:
+            if item.command_id in self._shown or not self._later.due(item.command_id, now):
                 continue
-            self._shown.add(pending.command_id)
+            self._shown.add(item.command_id)
             shown += 1
-            await self._ask(pending)
+            try:
+                answer = await self._ask(item)
+            except KeyError:
+                # It expired (or was answered elsewhere) while the dialog was open.
+                logger.info("Confirmation %s was no longer pending.", item.command_id)
+                continue
+            except Exception:
+                logger.exception("Asking about %s failed; asking again later.", item.command_id)
+                answer = None
+            if answer == LATER:
+                self._later.later(item.command_id, self.clock.now().timestamp())
+            if answer not in (ALLOW, DONT_ALLOW):
+                self._shown.discard(item.command_id)
         return shown
 
-    async def _ask(self, pending: Confirmation) -> None:
+    async def _ask(self, pending: Confirmation) -> str | None:
+        """Show one confirmation; the decision once the runtime has it, else what was answered."""
         tool = MANIFEST.tool(pending.tool)
-        description = tool.description if tool is not None else pending.tool
-        title = f"PPMA wants to: {description}"
-        lines = [f"{key}: {value}" for key, value in pending.args.items()]
-        if pending.rationale:
-            lines.append(f"Reason: {pending.rationale}")
+        question = confirm_question(
+            tool.description if tool is not None else pending.tool,
+            pending.args,
+            rationale=pending.rationale,
+            decision_id=pending.decision_id,
+            space=pending.space,
+        )
         try:
             answer = await self.asker.choose(
-                title,
-                "\n".join(lines),
-                ["Allow", "Don't allow"],
+                question.heading,
+                question.prompt,
+                question.choices,
                 self._seconds_left(pending.expires_at),
+                kind="decision",
+                why=question.why,
+                app=APP,
             )
         except NoAnswer:
             # Timed out (a dialog waits at most an hour) or no dialogs here: nobody answered.
-            # Show it again on a later pass; the SDK expires it at its deadline.
-            self._shown.discard(pending.command_id)
-            return
-        if answer == "Allow":
+            return None
+        if answer == ALLOW:
             await self.runtime.confirm(pending.command_id, accept)
-        elif answer == "Don't allow":
+        elif answer == DONT_ALLOW:
             await self.runtime.confirm(pending.command_id, reject)
+        return answer  # closed without a choice: silence is not a refusal
 
     def _seconds_left(self, expires_at: datetime | None) -> float:
         if expires_at is None:

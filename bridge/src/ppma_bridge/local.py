@@ -67,15 +67,26 @@ def discover(root: Path) -> list[Discovery]:
 
 
 async def request(
-    method: str, url: str, token: str, body: Any = None, *, pairing: bool = False
+    method: str,
+    url: str,
+    token: str,
+    body: Any = None,
+    *,
+    pairing: bool = False,
+    relay: bool = False,
 ) -> Any:
-    """Bounded local HTTP; credentials cannot follow redirects or environment proxies."""
+    """Bounded local HTTP; credentials cannot follow redirects or environment proxies.
+
+    With ``relay`` a refusal keeps its client-error status (404, 409, 422), so PPMA can say which
+    one it was; it never carries the peer's text.
+    """
     header = {"X-PPMA-Pairing-Key": token} if pairing else {"Authorization": f"Bearer {token}"}
     try:
         async with httpx.AsyncClient(timeout=4, trust_env=False, follow_redirects=False) as client:
             response = await client.request(method, url, headers=header, json=body)
         if not 200 <= response.status_code < 300:
-            raise BridgeError(f"Connection step refused (HTTP {response.status_code}).")
+            status = response.status_code if relay and 400 <= response.status_code < 500 else 502
+            raise BridgeError(f"Connection step refused (HTTP {response.status_code}).", status)
         return response.json() if response.content else None
     except (httpx.HTTPError, ValueError) as exc:
         raise BridgeError("App or PPMA is unreachable, or returned an invalid response.") from exc

@@ -1,7 +1,9 @@
 """#530: the home card for what PPMA set aside (``blocks.js``), in node with a stubbed ``fetch``.
 
 While an engine is still not cleared for a label it refused, the card says so; once it is
-cleared, the card offers to read the refused import again (skipped without node).
+cleared, the card offers to read the refused import again (skipped without node). Pressing
+*Read again* takes the row away at once and leaves a one-line status (#611); a failed request
+brings it back.
 """
 
 import json
@@ -18,11 +20,15 @@ SCRIPT = (
     + """
 const calls = [];
 const cleared = __CLEARED__;
+const mode = __MODE__;
 const recent = [{ at: "2026-10-17T16:23:33Z", task: "ingest.gate", engine: "claude_code",
   level: "cloud", missing: ["personal"] }];
 const job = { import_id: "01M54MKM4TANVHAQE6QXAE257B", file_name: "diet-history.json",
-  status: "done", detail: "0 things PPMA now holds from it; 1 part(s) could not be read",
-  can_read_again: true, created_at: "2026-10-17T09:55:36Z" };
+  status: "done", detail: "PPMA learned nothing from these files yet.",
+  reasons: ["chunk 1: raw"], can_read_again: true, created_at: "2026-10-17T09:55:36Z" };
+const fresh = { ...job, import_id: "01M55AZ0JDHWARFKEW5X680F76", status: "queued",
+  can_read_again: false, reasons: [] };
+let listed = [job];
 globalThis.fetch = async (path, init) => {
   calls.push({ path, method: init.method });
   let body = [];
@@ -30,8 +36,17 @@ globalThis.fetch = async (path, init) => {
   else if (path === "/_local/engines") body = [
     { slot: "main", kind: "claude-code", trust: "cloud", cleared, trust_source: "owner" },
     { slot: "system1", kind: null }];
-  else if (path === "/_local/imports" && init.method === "GET") body = [job];
-  else if (path.endsWith("/again")) body = { ...job, import_id: "01M55AZ0JDHWARFKEW5X680F76" };
+  else if (path === "/_local/imports" && init.method === "GET") body = listed;
+  else if (path.endsWith("/again")) {
+    if (mode === "fails") return new Response(JSON.stringify({ detail: "disk full" }),
+      { status: 500 });
+    // "superseded": the server hands the offer to the new import; "stale": it still lists it;
+    // "ended": the new import ended with no files, so the server offers the old one again.
+    listed = mode === "stale" ? [job, fresh]
+      : mode === "ended" ? [job, { ...fresh, status: "failed" }]
+      : [{ ...job, can_read_again: false }, fresh];
+    body = fresh;
+  }
   return new Response(JSON.stringify(body), { status: path.endsWith("/again") ? 202 : 200 });
 };
 const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -55,9 +70,10 @@ console.log(JSON.stringify({ before, after: root.textContent, opened,
 )
 
 
-def _run(cleared: list[str]) -> dict[str, object]:
+def _run(cleared: list[str], mode: str = "superseded") -> dict[str, object]:
     script = (
         SCRIPT.replace("__CLEARED__", json.dumps(cleared))
+        .replace("__MODE__", json.dumps(mode))
         .replace("__CLIENT__", json.dumps((ASSETS / "js" / "client.js").as_uri()))
         .replace("__BLOCKS__", json.dumps((ASSETS / "js" / "blocks.js").as_uri()))
     )
@@ -90,4 +106,27 @@ def test_once_cleared_the_card_offers_to_read_the_import_again() -> None:
     assert "set some things aside" not in str(seen["before"])
     assert "Read this import again?" in str(seen["before"])
     assert seen["again"] == ["POST /_local/imports/01M54MKM4TANVHAQE6QXAE257B/again"]
-    assert "Reading diet-history.json again" in str(seen["after"])
+    assert "skipped part of what you imported" in str(seen["before"])
+    after = str(seen["after"])
+    assert "Read this import again?" not in after
+    assert after == "Reading diet-history.json again."
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_a_read_again_row_stays_away_while_the_server_still_lists_it() -> None:
+    assert str(_run(["financial", "health", "personal"], "stale")["after"]) == (
+        "Reading diet-history.json again."
+    )
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_a_read_again_that_ended_brings_back_what_the_server_still_offers() -> None:
+    after = str(_run(["financial", "health", "personal"], "ended")["after"])
+    assert "Read this import again?" in after
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_a_failed_read_again_request_brings_the_row_back() -> None:
+    after = str(_run(["financial", "health", "personal"], "fails")["after"])
+    assert "Read this import again?" in after
+    assert "Couldn't read diet-history.json again: disk full" in after

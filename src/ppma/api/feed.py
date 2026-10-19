@@ -1,24 +1,43 @@
 """Owner-only PPMA home feed: read confirmed commands, do not invent replies.
 
-The Core decides whether to send ui.notify; this projects only successful
-commands targeted to the Megaentrance notification App. Interactive questions
-and action inbox semantics remain in scope of #286.
+The Core decides whether to send ``ui.*``; this lists what the feed apps confirmed
+(``core.feed``) and the PPMA app's own questions. Answers and dismissals go to the ``inbox``
+app (``api.inbox``, #599), which reports them as ``command.outcome`` like any app. The request
+box (``POST /_local/requests``, #653) has the same app post the owner's text as a
+``user.request``, and the feed lists that request at once as a ``request`` item (#695): accepted
+is all it says, so no model and no decision stand behind it.
 """
 
 import asyncio
 import json
 import time
-from collections.abc import AsyncIterator, Sequence
+import unicodedata
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from typing import Any, cast
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.params import Depends
 from fastapi.responses import StreamingResponse
 
+from ppma.api.inbox import Inbox, NotOpen, UnfitAnswer
 from ppma.api.local import LOCAL_SPACE
 from ppma.core.views import Views
+from ppma_contracts.standard import UiAskResult, UserRequestPayload
 
 FEED_REFRESH_SECONDS = 2.0
+
+
+BLANK_GLYPHS = frozenset("\u115f\u1160\u3164\uffa0\u2800")
+"""Letters and symbols by category that draw nothing (Hangul fillers, the blank Braille cell)."""
+
+
+def _readable(text: str) -> bool:
+    """Whether ``text`` holds a character to read: a letter, number, punctuation or symbol.
+
+    Spaces, controls, format characters and lone combining marks are not; nor are the few
+    letters and symbols that render blank.
+    """
+    return any(unicodedata.category(c)[0] in "LNPS" and c not in BLANK_GLYPHS for c in text)
 
 
 class _Snapshot:
@@ -34,15 +53,25 @@ class _Snapshot:
         self._reading = asyncio.Lock()
         self._serialised = ""
         self._read_at = float("-inf")
+        self._generation = 0  # moved by ``invalidate``; a read started before it is not fresh
 
-    async def current(self, views: Views) -> str:
+    async def current(self, read: Callable[[], Awaitable[list[dict[str, Any]]]]) -> str:
         """This window's items as JSON — the read this tick, or the one already inside it."""
         async with self._reading:
             now = time.monotonic()
             if now - self._read_at >= FEED_REFRESH_SECONDS:
-                self._serialised = json.dumps(await views.feed_items(LOCAL_SPACE), sort_keys=True)
-                self._read_at = now
+                generation = self._generation
+                self._serialised = json.dumps(await read(), sort_keys=True)
+                if generation == self._generation:
+                    self._read_at = now
             return self._serialised
+
+    def invalidate(self) -> None:
+        """Read afresh on the next tick: a stream must not send a list older than the GUI's own
+        read right after a request, or the request's card would vanish for a window. A read in
+        flight when this is called does not count as fresh (#720 review)."""
+        self._generation += 1
+        self._read_at = float("-inf")
 
 
 def _stopping(request: Request) -> asyncio.Event:
@@ -63,15 +92,24 @@ async def _waited_out_the_interval(stopping: asyncio.Event) -> bool:
     return True
 
 
-def feed_router(views: Views, dependencies: Sequence[Depends]) -> APIRouter:
+def feed_router(
+    views: Views, dependencies: Sequence[Depends], inbox: Inbox | None = None
+) -> APIRouter:
     """Use the same loopback and owner guards as the other local GUI routes."""
     router = APIRouter(tags=["local"], dependencies=list(dependencies))
     snapshot = _Snapshot()
 
+    async def listing() -> list[dict[str, Any]]:
+        listed = await views.feed_items(LOCAL_SPACE)
+        if inbox is None:
+            return listed
+        merged = [*listed, *await inbox.requests()]
+        return sorted(merged, key=lambda item: (item["created_at"], item["id"]))
+
     @router.get("/_local/feed")
     async def items(response: Response) -> list[dict[str, Any]]:
         response.headers["Cache-Control"] = "no-store"
-        return await views.feed_items(LOCAL_SPACE)
+        return await listing()
 
     @router.get("/_local/feed/events")
     async def events(request: Request) -> StreamingResponse:
@@ -80,7 +118,7 @@ def feed_router(views: Views, dependencies: Sequence[Depends]) -> APIRouter:
         async def frames() -> AsyncIterator[str]:
             previous: str | None = None
             while not stopping.is_set() and not await request.is_disconnected():
-                current = await snapshot.current(views)
+                current = await snapshot.current(listing)
                 if current != previous:
                     previous = current
                     yield f"data: {current}\n\n"
@@ -98,15 +136,60 @@ def feed_router(views: Views, dependencies: Sequence[Depends]) -> APIRouter:
     @router.get("/_local/feed/{item_id}/why")
     async def why(item_id: str, response: Response) -> dict[str, Any]:
         response.headers["Cache-Control"] = "no-store"
-        matched = next(
-            (item for item in await views.feed_items(LOCAL_SPACE) if item["id"] == item_id),
-            None,
-        )
+        matched = next((item for item in await listing() if item["id"] == item_id), None)
         if matched is None or not isinstance(matched["decision_id"], str):
             raise HTTPException(status_code=404, detail="No delivered item to explain.")
         explanation = await views.explanation(LOCAL_SPACE, matched["decision_id"])
         if explanation is None:
             raise HTTPException(status_code=404, detail="The decision is not available.")
         return explanation.model_dump(mode="json")
+
+    async def _item(item_id: str) -> dict[str, Any]:
+        found = (item for item in await views.feed_items(LOCAL_SPACE) if item["id"] == item_id)
+        item = next(found, None)
+        if item is None:
+            raise HTTPException(status_code=404, detail="No such feed item.")
+        return item
+
+    async def _closing(item_id: str) -> tuple[Inbox, dict[str, Any]]:
+        item = await _item(item_id)
+        if inbox is None or item["kind"] != "question" or item["status"] != "pending":
+            raise HTTPException(status_code=409, detail="This item takes no answer.")
+        await inbox.wait_open(item_id)  # listed before the follower reached it (a restart)
+        return inbox, item
+
+    # The outcome is recorded asynchronously, so a fresh read would still say ``pending``: the
+    # response is the item as the outcome leaves it, and the feed's stream carries the record.
+
+    @router.post("/_local/feed/{item_id}/answer", status_code=202)
+    async def answer(item_id: str, body: UiAskResult) -> dict[str, Any]:
+        try:
+            closing, item = await _closing(item_id)
+            await closing.answer(item_id, body)
+        except NotOpen as exc:
+            raise HTTPException(status_code=409, detail="This question is closed.") from exc
+        except UnfitAnswer as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return item | {"status": "answered", "answer": body.model_dump(mode="json")}
+
+    @router.post("/_local/feed/{item_id}/dismiss", status_code=202)
+    async def dismiss(item_id: str) -> dict[str, Any]:
+        try:
+            closing, item = await _closing(item_id)
+            await closing.dismiss(item_id)
+        except NotOpen as exc:
+            raise HTTPException(status_code=409, detail="This question is closed.") from exc
+        return item | {"status": "dismissed"}
+
+    @router.post("/_local/requests", status_code=202)
+    async def request(body: UserRequestPayload) -> dict[str, Any]:
+        if inbox is None:
+            raise HTTPException(status_code=409, detail="This server has no PPMA inbox.")
+        text = body.text.strip()
+        if not _readable(text):
+            raise HTTPException(status_code=422, detail="Say what PPMA should do.")
+        message = await inbox.request(body.model_copy(update={"text": text}))
+        snapshot.invalidate()
+        return {"id": message.id, "text": message.payload["text"]}
 
     return router

@@ -15,6 +15,7 @@ permanent. Nothing here knows which agent runs the prompt.
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass
@@ -138,25 +139,57 @@ def reask_text(error: str) -> str:
     )
 
 
+class _NonFiniteJSONError(ValueError):
+    """A malformed number must not trigger extraction of an inner fragment."""
+
+
+def _reject_json_constant(value: str) -> None:
+    """Python's NaN/Infinity extensions are not valid JSON."""
+    raise _NonFiniteJSONError("non-finite JSON constant")
+
+
+def _finite_json_float(value: str) -> float:
+    """Reject numbers such as 1e999 that overflow to infinity in Python."""
+    number = float(value)
+    if not math.isfinite(number):
+        raise _NonFiniteJSONError("non-finite JSON number")
+    return number
+
+
 def extract_json(raw_text: str) -> Any:
     """Parse the JSON in a raw answer, tolerating a fenced block or surrounding prose."""
     text = raw_text.strip()
     try:
-        return json.loads(text)
+        return json.loads(
+            text, parse_constant=_reject_json_constant, parse_float=_finite_json_float
+        )
+    except _NonFiniteJSONError:
+        raise
     except ValueError:
         pass
     fenced = _FENCE.search(text)
     if fenced is not None:
         try:
-            return json.loads(fenced.group(1).strip())
+            return json.loads(
+                fenced.group(1).strip(),
+                parse_constant=_reject_json_constant,
+                parse_float=_finite_json_float,
+            )
+        except _NonFiniteJSONError:
+            raise
         except ValueError:
             pass
-    decoder = json.JSONDecoder()
+    decoder = json.JSONDecoder(
+        parse_constant=_reject_json_constant,
+        parse_float=_finite_json_float,
+    )
     for index, char in enumerate(text):
         if char not in "{[":
             continue
         try:
             value, _end = decoder.raw_decode(text, index)
+        except _NonFiniteJSONError:
+            raise
         except ValueError:
             continue
         return value
@@ -257,6 +290,8 @@ def add_usage(first: Usage, second: Usage) -> Usage:
         input_tokens=first.input_tokens + second.input_tokens,
         output_tokens=first.output_tokens + second.output_tokens,
         cost_usd=first.cost_usd + second.cost_usd,
+        # Re-ask cost is known only if every physical attempt reports it.
+        cost_known=first.cost_known and second.cost_known,
     )
 
 
@@ -280,8 +315,9 @@ async def answer_with_reask(request: AskRequest, call: Call) -> AskAnswer:
 
     ``call(None)`` is the first model call; ``call(ReAsk(...))`` the second, which the adapter
     turns into "the same request plus the previous answer and the §9 text". Usage is summed over
-    both calls and the provenance is the last call's. A re-ask that fails raises with
-    ``calls = 2`` on the error.
+    both calls and the provenance is the last call's. A failing raw re-ask reports calls for
+    *that invocation only*; its error propagates with ``calls = 1 + failed.calls`` to include
+    the first reply, without inventing an egress for a rejected repair.
     """
     first = await call(None)
     try:
@@ -290,14 +326,16 @@ async def answer_with_reask(request: AskRequest, call: Call) -> AskAnswer:
         try:
             second = await call(ReAsk(previous=first.text, text=reask_text(str(exc))))
         except InferenceError as failed:
-            failed.calls = 2  # the first call was made too (the call policy counts both)
+            failed.calls += 1  # Account for the first reply; the failed re-ask may have sent 0.
             raise
         try:
             parsed = parse_shape(request, second.text, structured=second.structured)
         except AnswerShapeError as retry_exc:
-            raise AnswerShapeError(
+            failure = AnswerShapeError(
                 f"task={request.task}: answer broke its shape twice: {retry_exc}"
-            ) from retry_exc
+            )
+            failure.calls = 2  # Both model responses were received and rejected.
+            raise failure from retry_exc
         return to_answer(
             parsed,
             provenance=second.provenance,

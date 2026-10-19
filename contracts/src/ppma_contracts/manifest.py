@@ -54,6 +54,24 @@ class EventTypeDecl(ContractModel):
     )
 
 
+class ToolHolding(StrEnum):
+    """A tool's part in who holds a piece of work (ADR-0039 point 6)."""
+
+    CLAIM = "claim"
+    RELEASE = "release"
+
+
+class ActsAs(StrEnum):
+    """How PPMA's writes appear in the app (ADR-0039 point 7).
+
+    ``user``: PPMA acts with the user's credential, so its changes look like the user's.
+    ``own_account``: PPMA has its own identity in the app.
+    """
+
+    USER = "user"
+    OWN_ACCOUNT = "own_account"
+
+
 class ToolDecl(ContractModel):
     """A tool the app implements; its shape mirrors MCP's Tool.
 
@@ -101,6 +119,21 @@ class ToolDecl(ContractModel):
         ),
     )
 
+    holding: ToolHolding | None = Field(
+        default=None,
+        description=(
+            "PPMA extension: ``claim`` takes a piece of work for PPMA, ``release`` gives it up "
+            "(ADR-0039 point 6). The app settles a race and answers ``rejected`` when the claim "
+            "lost; its args name the work's URI."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _holding_tools_have_an_effect(self) -> Self:
+        if self.holding is not None and self.effect == ToolEffect.NONE:
+            raise ValueError("a claim or release tool changes the app: effect must not be 'none'")
+        return self
+
     @model_validator(mode="after")
     def _effect_none_is_never_confirmed(self) -> Self:
         if self.effect == ToolEffect.NONE and self.requires_confirmation:
@@ -139,6 +172,17 @@ class AppManifest(ContractModel):
     emits: tuple[EventTypeDecl, ...] = ()
     tools: tuple[ToolDecl, ...] = ()
     resources: tuple[ResourceDecl, ...] = ()
+    ui_commands: tuple[MessageType, ...] | None = Field(
+        default=None,
+        description=(
+            "The standard `ui.*` commands this app shows its user (e.g. `ui.notify`). Absent: "
+            "every standard `ui.*` command. PPMA sends an app no `ui.*` it does not list."
+        ),
+    )
+    acts_as: ActsAs = Field(
+        default=ActsAs.USER,
+        description="How PPMA's writes appear in the app (ADR-0039 point 7).",
+    )
 
     @model_validator(mode="after")
     def _validate_manifest(self) -> Self:
@@ -164,7 +208,17 @@ class AppManifest(ContractModel):
         resource_dups = _duplicates([resource.uri_template for resource in self.resources])
         if resource_dups:
             raise ValueError(f"duplicate resource uri_templates: {', '.join(resource_dups)}")
+        for command in self.ui_commands or ():
+            if not command.startswith("ui."):
+                raise ValueError(f"ui command '{command}' is outside the 'ui' namespace")
+        ui_dups = _duplicates(list(self.ui_commands or ()))
+        if ui_dups:
+            raise ValueError(f"duplicate ui commands: {', '.join(ui_dups)}")
         return self
+
+    def takes_ui(self, type_: str) -> bool:
+        """Whether this app shows the standard ``ui.*`` command ``type_`` (all, unless listed)."""
+        return self.ui_commands is None or type_ in self.ui_commands
 
     def tool(self, name: str) -> ToolDecl | None:
         """Return the tool named ``name``, or ``None`` if this app does not declare it."""

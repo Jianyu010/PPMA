@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from ppma.hyper_agent.adapters.agents._sandbox import SandboxUnavailable
+from ppma.hyper_agent.adapters.agents._subprocess import SystemProxies
 from ppma.hyper_agent.adapters.agents.claude_code import (
     SCRUBBED_ENV,
     ClaudeCodeAgent,
@@ -130,7 +131,9 @@ def test_json_shape_runs_the_cli_with_the_prompt_on_stdin() -> None:
     assert answer.text is None
     assert answer.calls == 1
     assert answer.calibrated is False
-    assert answer.usage == Usage(input_tokens=1110, output_tokens=7, cost_usd=0.005)
+    assert answer.usage == Usage(
+        input_tokens=1110, output_tokens=7, cost_usd=0.005, cost_known=True
+    )
     assert answer.provenance.adapter == "claude_code"
     assert answer.provenance.model == "claude-sonnet-4-5"
     assert answer.provenance.request_id == "sess-1"
@@ -174,6 +177,16 @@ def test_env_is_scrubbed_and_cwd_is_a_private_temp_dir() -> None:
     assert scrub_env({"CLAUDECODE": "1", "X": "y"}) == {"X": "y"}
 
 
+def test_the_system_proxy_reaches_the_cli_when_ppma_names_none() -> None:
+    # #581: the CLI reads no system proxy; without one, a network that needs it answers 403.
+    runner = StubRunner([_ok(_result(text="fine"))])
+    proxies = SystemProxies(http="http://127.0.0.1:7897", https="http://127.0.0.1:7897")
+    asyncio.run(_agent(runner, proxies=lambda: proxies).ask(_request(TextShape())))
+    (invocation,) = runner.invocations
+    assert invocation.env["HTTPS_PROXY"] == "http://127.0.0.1:7897"
+    assert invocation.env["HTTP_PROXY"] == "http://127.0.0.1:7897"
+
+
 def test_the_owner_token_never_reaches_an_agent_process() -> None:
     # ADR-0030: the owner token reads every space and mints app tokens; no agent may hold it.
     assert scrub_env({"PPMA_OWNER_TOKEN": "secret", "X": "y"}) == {"X": "y"}
@@ -210,7 +223,9 @@ def test_null_structured_output_falls_back_to_the_text_and_reasks_once() -> None
     answer = asyncio.run(_agent(runner).ask(_request()))
     assert answer.json == {"verdict": "noise"}
     assert answer.calls == 2
-    assert answer.usage == Usage(input_tokens=2220, output_tokens=14, cost_usd=0.01)
+    assert answer.usage == Usage(
+        input_tokens=2220, output_tokens=14, cost_usd=0.01, cost_known=True
+    )
     assert answer.provenance.request_id == "s2"
     second = runner.invocations[1].stdin.decode("utf-8")
     assert "### PREVIOUS ANSWER\nnot json\n\n" in second
@@ -589,7 +604,9 @@ def test_the_provenance_names_the_attachments_the_agent_opened() -> None:
     answer = asyncio.run(_agent(runner).ask(_photo_request()))
     assert answer.text == "a plate of salmon"
     assert answer.provenance.opened == ("lunch.jpg",)
-    assert answer.usage == Usage(input_tokens=1110, output_tokens=7, cost_usd=0.005)
+    assert answer.usage == Usage(
+        input_tokens=1110, output_tokens=7, cost_usd=0.005, cost_known=True
+    )
 
 
 def test_an_unopened_picture_is_logged_and_recorded(caplog: pytest.LogCaptureFixture) -> None:
@@ -703,3 +720,70 @@ def test_a_mission_agent_gets_its_tools_pre_approved_in_its_workspace(tmp_path: 
     assert argv[argv.index("--allowedTools") + 1] == "Read,Write"
     assert argv[argv.index("--add-dir") + 1] == str(tmp_path)
     assert runner.invocations[0].cwd == tmp_path
+
+
+def test_a_host_sessions_variables_never_reach_an_agent_process() -> None:
+    # #586: a sidecar started from a Claude Code session inherits its variables, among them a
+    # messaging token for the host and a flag saying a host refreshes auth.
+    host = {
+        "CLAUDE_CODE_MESSAGING_SOCKET": "/tmp/host.sock",
+        "CLAUDE_CODE_MESSAGING_TOKEN": "secret",
+        "CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH": "1",
+        "CLAUDE_CODE_OAUTH_SCOPES": "user:inference",
+        "CLAUDE_CODE_HOST_SESSION_ID": "h",
+        "CLAUDE_CODE_SESSION_ID": "s",
+        "CLAUDE_CODE_CHILD_SESSION": "1",
+        "CLAUDE_AGENT_SDK_VERSION": "0.9",
+        "CLAUDE_PID": "42",
+        "CLAUDE_EFFORT": "low",
+        "AI_AGENT": "claude-code",
+        "MCP_CONNECTION_NONBLOCKING": "true",
+        "MCP_SERVER_CONNECTION_BATCH_SIZE": "8",
+        "X": "y",
+    }
+    assert scrub_env(host) == {"X": "y"}
+
+
+def test_the_users_own_cli_configuration_is_kept() -> None:
+    kept = {
+        "CLAUDE_CONFIG_DIR": "/h/.claude-work",
+        "CLAUDE_CODE_OAUTH_TOKEN": "user-token",
+        "CLAUDE_CODE_USE_BEDROCK": "1",
+        "ANTHROPIC_BASE_URL": "https://gateway.example",
+        "MCP_TIMEOUT": "5000",
+    }
+    assert scrub_env(kept) == kept
+
+
+@pytest.mark.parametrize(
+    ("raw", "known", "amount"),
+    [
+        (0, True, 0.0),
+        (0.015, True, 0.015),
+        (None, False, 0.0),
+        ("0.02", False, 0.0),
+        (-0.01, False, 0.0),
+        (True, False, 0.0),
+        (float("nan"), False, 0.0),
+        (float("inf"), False, 0.0),
+        (10**400, False, 0.0),
+    ],
+)
+def test_claude_cost_provenance_does_not_turn_missing_cost_into_free_call(
+    raw: object, known: bool, amount: float
+) -> None:
+    from ppma.hyper_agent.adapters.agents.claude_code import _usage
+
+    usage = _usage({"total_cost_usd": raw, "usage": {"input_tokens": 7}})
+    assert usage.input_tokens == 7
+    assert usage.cost_usd == amount
+    assert usage.cost_known is known
+
+
+def test_claude_cost_provenance_is_unknown_when_absent() -> None:
+    from ppma.hyper_agent.adapters.agents.claude_code import _usage
+
+    usage = _usage({"usage": {"output_tokens": 2}})
+    assert usage.output_tokens == 2
+    assert usage.cost_usd == 0.0
+    assert not usage.cost_known

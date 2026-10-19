@@ -13,10 +13,10 @@ these routes answer with these shapes, and the GUI works with no GUI change.**
 
 | Screen | How you get there | What it does |
 |---|---|---|
-| **Feed** (home) | opening PPMA | PPMA's notices, questions and briefs, newest first, questions that need you on top. Answer, dismiss, "Why?". Empty state on day one: "PPMA is listening" + *Link your apps*. Once an app is linked (#480), the home splits: left, the listening dot with each linked app floating around it on a line (dashed and flowing when connected, red with a cross when not; a new app grows out of the dot, an unlinked one sinks into it, the rest glide to new places); right, the feed. Below 900 px the orbit stacks above the feed; reduced motion keeps the apps still. Under the greeting, *PPMA set some things aside* (#530) shows while an engine is still not cleared for a label it refused (`/_local/status` `flow.refused.recent`: the tally's last 50 refusals with task, engine, level and missing labels), with *Choose what it may see* (Privacy, at the engines); once cleared, it offers *Read again* for imports with `can_read_again`. |
+| **Feed** (home) | opening PPMA | PPMA's notices, questions and briefs, newest first, questions that need you on top. Answer, dismiss, "Why?". Under the greeting, a request box (*Ask PPMA to do something…*, #653): the text goes in as a `user.request` from the PPMA app, and PPMA's acknowledgement and replies come back as cards. Empty state on day one: "PPMA is listening" + *Link your apps*. Once an app is linked (#480), the home splits: left, the listening dot with each linked app floating around it on a line (dashed and flowing when connected, red with a cross when not; a new app grows out of the dot, an unlinked one sinks into it, the rest glide to new places); right, the feed. Below 900 px the orbit stacks above the feed; reduced motion keeps the apps still. Under the greeting, *PPMA set some things aside* (#530) shows while an engine is still not cleared for a label it refused (`/_local/status` `flow.refused.recent`: the tally's last 50 refusals with task, engine, level and missing labels), with *Choose what it may see* (Privacy, at the engines); once cleared, it offers *Read again* for imports with `can_read_again`. |
 | **What PPMA knows** | ☰ (top-left) | Read-only (#480): *What you told PPMA* (`about_me` statements with origin `user`), *What PPMA has worked out* (origin `app`, tagged "From your apps", and `inferred`, tagged "Noticed", each with a confidence bar), *Work at hand* (dispatches queued/running/reviewing) and *Work done* (the last 10 finished). Owner routes `GET /v0/spaces/me/memory/views[/about_me]` and `GET /v0/spaces/me/dispatches`. |
 | **Configure your model** | gear (bottom-left) → first item | Main agent: *Claude Code*, *Codex*, *opencode* (logged-in local CLIs) or *API: URL + API key* (+ model). Save, Test connection, status light. Checkbox *Include a System-1 model* → its own URL + key + model. |
-| **Link your apps** | gear → second item | Gray dashed `+` tile. `+` lists compatible apps by name (this computer, network, bridge connectors); a description that is only event types reads as words ("Tells PPMA when: event added, …"). Linking by address is folded away as *Can't find your app? Link it by address (for developers)* (#478). Each linked app is a tile with a light: 🟢 connected, 🟠 disconnected, 🔴 not supported. Tile → details, Unlink. |
+| **Link your apps** | gear → second item | Gray dashed `+` tile. `+` lists compatible apps by name (this computer, network, bridge connectors); a description that is only event types reads as words ("Tells PPMA when: event added, …"). Linking by address is folded away as *Can't find your app? Link it by address (for developers)* (#478). Each linked app is a tile with a light: 🟢 connected, 🟠 disconnected, 🔴 not supported. Tile → details, Unlink. The details' *Work in this app* (ADR-0039 point 7, #735) says how PPMA appears there, from the manifest's `acts_as` (*PPMA acts as you* / *PPMA acts as its own account*; nothing when the Core has no manifest), and whether PPMA may take work nobody holds: *Take open work* (teammate, `take_open: true`) or *Only what I hand over* (delegate), marked as PPMA's default or the owner's choice. Read from owner-only `GET /v0/spaces/me/holding`; a choice is pinned at once with `PUT /v0/spaces/me/holding/{app}`. Preview shows the choice disabled and saves nothing. |
 | **Privacy** | gear → third item | A warning when the setup silently blocks PPMA (an engine not cleared for labels the linked apps' events carry; apps that declare no sensitivity). *Questions for you*: each pending flow as an ask-once question ("Allow health details in Calendar?" *Allow fully* / *Never*). *What each app may receive*: a grid, one row per app, columns Health / Financial / Personal, each cell *Ask me* / *Allowed* / *Never*, with "N held" where flows wait (#480). *What kind of information each event is*: every registered event type, grouped by app, with its kind (the app's, or the owner's choice; undeclared reads "Not said: all three"). *What your AI engines may see*: per configured engine, its trust level and cleared labels. |
 | **Import** | gear → fourth item | A dashed drop zone (or *choose a file*) and the formats PPMA reads (calendar, spreadsheet, notes, PPMA backup), then past imports with status (queued / importing / done / failed) and how many facts came in. |
 | **Backup and export** | gear → fifth item | *Export*: *Export as zip* downloads the space, with a plain warning that the zip is not encrypted. *Automatic backup*: the last run (when, worked or failed and why, which copy stands), the location, and whether it is on the same disk as PPMA's data; in the desktop app, *Move to another disk…*. How to restore (`ppma restore`). |
@@ -111,32 +111,94 @@ AppCandidate { candidate_id, name, kind, source: this_machine | network | bridge
 - Open for #290: whether this lives in PPMA or `ppma-bridge` (the GUI doesn't care; same origin is
   needed, so PPMA proxies if the bridge is a separate process).
 
-### 3.3 Feed — bridge inbox (#137, #286; proposed here)
+### 3.3 Feed — the `inbox` app (#286, #599)
 
-The shapes are the health suite's mega-entrance feed (`apps/megaentrance/ui/src/api.ts`), so the
-inbox can move into the bridge unchanged.
+**Live.** PPMA serves these itself (`api/feed.py`). The shapes are the health suite's
+mega-entrance feed (`apps/megaentrance/ui/src/api.ts`).
 
 | Method | Path | Body | Returns |
 |---|---|---|---|
 | GET | `/_local/feed` | — | `FeedItem[]`, oldest first |
 | GET | `/_local/feed/events` | — | SSE; each `data:` frame is the whole `FeedItem[]` |
-| POST | `/_local/feed/{id}/answer` | `{answer, option_index}` | `FeedItem` |
-| POST | `/_local/feed/{id}/dismiss` | — | `FeedItem` |
+| POST | `/_local/feed/{id}/answer` | `{answer, option_index}` | `FeedItem` (202; 409 if not an open question) |
+| POST | `/_local/feed/{id}/dismiss` | — | `FeedItem` (202; 409 if not an open question) |
 | GET | `/_local/feed/{id}/why` | — | `Explanation` (north contract `explain`) |
+| POST | `/_local/requests` | `{text}` (`UserRequestPayload`) | `{id, text}` (202; 422 if `text` is empty or blank) |
 
 ```text
-FeedItem { id, kind: notification | question | brief, title, body,
-           status: pending | answered | dismissed | expired | delivered,
+FeedItem { id, app, kind: notification | question | brief | request | answer, title, body,
+           status: pending | answered | dismissed | expired | delivered | working | done | failed,
            severity: info | warning | critical, decision_id, created_at,
            options: string[] | null, allow_free_text, link, answer: {answer, option_index} | null }
 ```
 
-- The inbox is an ordinary app to PPMA (#137): it receives `ui.notify` / `ui.ask` commands on its
-  stream, turns them into `FeedItem`s, and reports `command.outcome` (answered → executed with the
-  answer; dismissed → `dismissed`; expired → `expired`). The GUI only reads the result.
+- Human answers and dismissals from the built-in inbox go to the Runtime's `interactive` lane
+  instead of waiting behind ordinary `command.outcome` traffic on `background` (#688). The
+  original Core handling, memory/provenance rules and command commits are unchanged; an
+  automatic acknowledgement, failed outcome or expiry stays on `background`.
+- The inbox is an ordinary app to PPMA (`api/inbox.py`, app id `inbox`, display name "PPMA"),
+  built into the server like the importer: it registers an empty manifest, so the standard `ui.*`
+  commands to it are in TOOLS, follows its own stream (space `me`) and posts `command.outcome` on
+  the one ingestion path. `ui.notify` / `ui.deliver_brief` are `executed` on receipt; a `ui.ask`
+  waits: answered → `executed` with the `UiAskResult`, dismissed → `dismissed`, still open at
+  `expires_at` → `expired`; any other command is `rejected`. An answer wakes the Commander like
+  any app's.
+- The request box (#653) is the inbox's one event of its own: `POST /_local/requests` (owner-only,
+  loopback, like every feed route) has `inbox` post the text, trimmed, as a `user.request` in space
+  `me` through the doorbell. The Commander wakes with `came_in: inbox`, so its replies go to the
+  feed. The feed shows the request at once (#695): a `request` item (title "Received", body the
+  text, `decision_id` null, so no *Why?*), `working` until PPMA has decided on it (a decision
+  names it and the Commander consumed its wake record), then `done`. It is the runtime's echo of
+  an accepted event, not a command, and no model writes it; the inbox keeps the newest 20 in
+  memory and, after a start, reads them and their answers back from the ledger (the request, and
+  the converse turns that share its id as correlation; the decisions once, for *Why?*). A request no intake could take in (a lane
+  gave up: a decision names it, no skeleton node) turns `failed`; that check lists every decision,
+  so it runs only for requests working over a minute, at most once a minute. While `working` the
+  request is also listed under ☰ *Work at hand* ("Taking it in").
+  **Answer first (ADR-0040; #662):** the inbox also asks the same text as a converse
+  turn (interactive lane, no ingest lock, one model call over the external surface, framed for
+  the request box). Its reply is an `answer` item (`id` `<request id>.answer`, `request_id`,
+  title "PPMA", `decision_id` the converse decision, so *Why?* shows its turn, cost and model).
+  A question is answered within one model call while the request is taken in. Acting stays the
+  Commander's, on the `user.request`, so the model spends no command on "received" and rule 2's
+  Core notice to the inbox is gone. This is the owner's way to ask PPMA, and to ask it to act
+  when no linked app takes requests (a personal install with only real connectors).
+- The feed (`core/feed.py`) lists every notice and brief PPMA issued for the user once issued,
+  whatever app it went to and whatever that app answers (#738; `app` names it; never the
+  importer, which has no user),
+  and the inbox's questions with their state. It is read from the Core's records, never from the
+  app. Which app a notice goes to is the Commander's choice; in space `me` every `ui.ask` goes to
+  `inbox`, the one place that can take its answer, and so does any `ui.*` its target does not
+  take (#738; plan steps too). Rule 13 (flow policy) applies to
+  `inbox` like any app: a notice about labelled information needs a clearance for `inbox`.
+- In the GUI, *Why?* displays each identical `(kind, ref, note)` basis once (#683);
+  evidence with distinct references remains visible and the persisted decision is unchanged.
+  A question's free-text answer uses a growing multiline field (#686). On Send, the GUI
+  immediately shows the submitted text as sending and disables resubmission/dismissal;
+  after the 202 response it reports accepted but awaits the recorded outcome. An observed
+  terminal answer, dismissal or expiry cannot revert to pending from a stale snapshot.
+  A stuck POST is bounded to 30 s; after 202 acceptance, an additional 90 s bounds the
+  outcome wait. An unconfirmed reply restores its draft with a check-before-retrying warning,
+  never auto-resends, and a later terminal outcome clears the warning. A card absent from the
+  server Feed is retained only while its submission is pending; stale optimistic cards expire.
+  The terminal cache is bounded. Dismiss is also guarded against double-clicks.
+  If sending fails, the draft remains editable.
 - The GUI reads the stream with `fetch` (not `EventSource`, which can't send headers), so the
   `X-PPMA-Setup-Token` header goes along like on every other route. Heartbeat comments are fine.
   If the stream drops, the GUI polls `GET /_local/feed` every 5 s and reconnects.
+- The desktop app announces the feed (ADR-0038 point 4, #629; `desktop/inbox.js`): it reads
+  `GET /_local/feed` as the owner every 5 s and shows each new pending question or delivered
+  notice once as a PPMA notification. A connector's notice is in the feed too, and the connector
+  shows it through `desktop/notices.js` with its command id. Both paths claim that id, so it is
+  shown once (#738) (the first look announces nothing; the ids seen are
+  kept per space, so a restart repeats nothing and a notice delivered late is still news; more than three at once become two and "N more").
+  A click opens the window and tells the page the item's id over IPC (`ppmaShell.onOpenItem`), and
+  the feed scrolls to that card. The notification never answers: the feed is the one place a question is answered.
+  A new open question also opens the question window (ADR-0038 Amendment 1). The window's answer
+  is posted to `/_local/feed/{id}/answer` as the owner, and a question answered, dismissed or
+  expired in the feed closes its window. *Ask me later* keeps the item open and opens the window
+  again in 10 minutes; closing the window is silence.
+  This replaces the `notify` connector (#548), which #650 removes.
 
 ### 3.4 Imports — built into PPMA (#345, #354)
 
@@ -153,8 +215,8 @@ the same shapes later.
 ```text
 ImportFormat { format_id, label, extensions: string[], description }
 ImportJob    { import_id, file_name, format_id, status: queued | importing | done | failed,
-               detail, events: int | null, created_at, finished_at,
-               can_read_again: bool }   # done/failed with parts that could not be read
+               detail, reasons: string[], events: int | null, created_at, finished_at,
+               can_read_again: bool }   # see "Read again" below
 ```
 
 - **One upload is one import.** The picker takes several files at once (`multiple`); they go up in
@@ -177,6 +239,19 @@ ImportJob    { import_id, file_name, format_id, status: queued | importing | don
 - Status: `queued` (recorded, not chunked yet), `importing` (`detail`: "reading part N of M"),
   `done` (`events` files read; `detail` how many entries carry evidence from them), `failed`
   (`detail` says why). A finished import is listed after a restart and never runs again.
+  `detail` is plain words for the owner (#611): "PPMA learned N things from these files" counts
+  the entries this import touched (other events and imports add their own to *What PPMA knows*),
+  and the parts PPMA's agent did not read are named with why ("PPMA's agent (openai) may not see
+  health or personal details, so PPMA skipped part 1 of 1 of these files. Nothing was sent.").
+  `reasons` keeps the Core's own failure text (the GUI shows it on hover).
+- **Read again** (#530, #611): `can_read_again` is true for a `done` or `failed` import with parts
+  that could not be read and kept files, unless a later import holds the same files (the same
+  set of kept `files://` URIs) or reads it again (the server notes each read-again it posts, so
+  the offer moves before the new session is even recorded). So reading again moves the offer to
+  the new import at once, and it is offered again only if that read fails too; a read-again that
+  ended before it was split into parts leaves the offer on the import it read. The files are
+  looked up only while some import offers. The home card hides a row as soon as *Read again* is pressed and shows a one-line
+  status; a failed request brings the row back.
 - Refused before anything is posted: a file PPMA can't read (`415`), a file over 20 MB, more
   than 98 files or an upload over 100 MB (`413`). The `detail` names the file. Uploads to one
   space run one at a time, so two import sessions never interleave.
@@ -258,6 +333,49 @@ BackupStatus { location, interval_s, last: {at, outcome: ok | failed, copy, ppma
 
 - Open (#345): import exports of other apps as their own events (the bridge, #137), progress
   within a big file, undo per import, a stable id per file so a re-import dedupes.
+
+### 3.7 Timezone — the Core's per-space setting (#668)
+
+PPMA writes times for the user in their timezone. On every load the page reports the browser's
+zone (`Intl.DateTimeFormat().resolvedOptions().timeZone`), so PPMA follows the user when they
+travel; Settings → *Timezone* offers *Automatic (detected: X)* or one pinned zone, which wins over
+detection. The page shows its own times in the pinned zone, else the browser's. Loopback, owner,
+space `me`; an unknown IANA name is a 422 and commits nothing.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/_local/timezone` | — | `UserZone` (the area's probe) |
+| POST | `/_local/timezone/detected` | `{zone}` | `UserZone` (a zone already held commits nothing) |
+| PUT | `/_local/timezone` | `{zone}` (`null`: automatic) | `UserZone` |
+
+```text
+UserZone { zone, source: pinned | detected | default, detected, detected_at, pinned, pinned_at }
+```
+
+`default` is the host's zone (`TZ`, else `/etc/localtime`; `bootstrap.host_zone`), UTC when
+neither names one.
+
+### 3.8 Who holds the work — the Core's take_open policy (#735, ADR-0039)
+
+*Link your apps* → an app's details → *Work in this app*. The north contract's owner routes
+(docs/contract.md §8), space `me`, with the owner token as the bearer, like Privacy's flow routes.
+An app the policy does not list (no manifest yet) shows `default_take_open`, unpinned, and no
+`acts_as` line. Once the Core accepts a pin, the row shows that choice as pinned (`set_at` from
+the answer when it carries one).
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/v0/spaces/me/holding` | — | `HoldingPolicy` (the area's probe) |
+| PUT | `/v0/spaces/me/holding/{app}` | `{take_open: boolean}` | `TakeOpenSetting` (now pinned) |
+
+```text
+HoldingPolicy   { space, default_take_open: boolean, apps: TakeOpenSetting[] }
+TakeOpenSetting { app, take_open: boolean, pinned: boolean, set_at, acts_as: user | own_account | null }
+```
+
+`take_open: true` is a teammate (*Take open work*), `false` a delegate (*Only what I hand
+over*); `acts_as` reads "PPMA acts as you" or "PPMA acts as its own account". Preview shows the
+choice disabled and sends nothing.
 
 ## 4. Not in v0
 

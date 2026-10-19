@@ -7,7 +7,17 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import TypeAdapter
 
-from ppma.api.app_links import AppCandidate, AppLink, ConnectorOffer, LinkRequest
+from ppma.api.app_links import (
+    AccountRequest,
+    AccountStatus,
+    AppCandidate,
+    AppLink,
+    ConnectorOffer,
+    DownloadState,
+    FolderRequest,
+    Folders,
+    LinkRequest,
+)
 
 
 def local_url(value: str) -> str:
@@ -59,6 +69,7 @@ class BridgeProxy:
         *,
         ppma_url: str = "",
         owner: str = "",
+        timeout: float = 10,
     ) -> Any:
         url, key = await self.endpoint()
         headers = {"Authorization": f"Bearer {key}"}
@@ -69,7 +80,7 @@ class BridgeProxy:
             async with httpx.AsyncClient(
                 trust_env=False,
                 follow_redirects=False,
-                timeout=10,
+                timeout=timeout,
                 transport=self.transport,
             ) as client:
                 response = await client.request(
@@ -114,19 +125,56 @@ class BridgeProxy:
         # App ids are validated by the GUI route before they enter a URL path.
         await self._request("DELETE", f"/apps/{app_id}", ppma_url=ppma_url, owner=owner)
 
+    async def folders(self, app_id: str) -> Folders:
+        try:
+            return Folders.model_validate(await self._request("GET", f"/apps/{app_id}/folders"))
+        except BridgeError as exc:
+            raise _said(exc, FOLDERS_REFUSED) from exc
+        except ValueError as exc:
+            raise BridgeError("Bridge returned an invalid folder list.") from exc
+
+    async def add_folder(self, app_id: str, folder: FolderRequest) -> Folders:
+        return await self._edit_folders(f"/apps/{app_id}/folders", folder, ADD_FOLDER_REFUSED)
+
+    async def remove_folder(self, app_id: str, folder: FolderRequest) -> Folders:
+        return await self._edit_folders(
+            f"/apps/{app_id}/folders/remove", folder, REMOVE_FOLDER_REFUSED
+        )
+
+    async def _edit_folders(
+        self, path: str, folder: FolderRequest, refused: dict[int, str]
+    ) -> Folders:
+        # The path travels in the body: it never lands in a URL or an access log.
+        try:
+            return Folders.model_validate(
+                await self._request("POST", path, folder.model_dump(mode="json"))
+            )
+        except BridgeError as exc:
+            raise _said(exc, {**FOLDERS_REFUSED, **refused}) from exc
+        except ValueError as exc:
+            raise BridgeError("Bridge returned an invalid folder list.") from exc
+
     async def connectors(self) -> list[ConnectorOffer]:
         try:
             return TypeAdapter(list[ConnectorOffer]).validate_python(
-                await self._request("GET", "/connectors")
+                await self._request("GET", "/connectors", timeout=DOWNLOAD_TIMEOUT_S)
             )
         except ValueError as exc:
             raise BridgeError("Bridge returned an invalid connector list.") from exc
+
+    async def connector_downloads(self) -> DownloadState:
+        try:
+            return DownloadState.model_validate(
+                await self._request("GET", "/connectors/downloads", timeout=DOWNLOAD_TIMEOUT_S)
+            )
+        except ValueError as exc:
+            raise BridgeError("Bridge returned an invalid download state.") from exc
 
     async def add_connector(self, app_id: str) -> ConnectorOffer:
         # App ids are validated by the GUI route before they enter a URL path.
         try:
             return ConnectorOffer.model_validate(
-                await self._request("POST", f"/connectors/{app_id}")
+                await self._request("POST", f"/connectors/{app_id}", timeout=DOWNLOAD_TIMEOUT_S)
             )
         except BridgeError as exc:
             raise _said(exc, ADD_REFUSED) from exc
@@ -139,15 +187,88 @@ class BridgeProxy:
         except BridgeError as exc:
             raise _said(exc, REMOVE_REFUSED) from exc
 
+    async def account(self, app_id: str) -> AccountStatus:
+        try:
+            return _signin_page(
+                AccountStatus.model_validate(
+                    await self._request("GET", f"/connectors/{app_id}/account")
+                )
+            )
+        except BridgeError as exc:
+            raise _said(exc, ACCOUNT_REFUSED) from exc
+        except ValueError as exc:
+            raise BridgeError("Bridge returned an invalid account status.") from exc
+
+    async def connect_account(self, app_id: str, request: AccountRequest) -> AccountStatus:
+        # Returns as soon as the sign-in has started; the GUI reads its status until it ends.
+        try:
+            return _signin_page(
+                AccountStatus.model_validate(
+                    await self._request(
+                        "POST", f"/connectors/{app_id}/account", request.model_dump(mode="json")
+                    )
+                )
+            )
+        except BridgeError as exc:
+            raise _said(exc, ACCOUNT_REFUSED) from exc
+        except ValueError as exc:
+            raise BridgeError("Bridge returned an invalid account status.") from exc
+
+    async def cancel_account(self, app_id: str) -> AccountStatus:
+        try:
+            return _signin_page(
+                AccountStatus.model_validate(
+                    await self._request("DELETE", f"/connectors/{app_id}/account")
+                )
+            )
+        except BridgeError as exc:
+            raise _said(exc, ACCOUNT_REFUSED) from exc
+        except ValueError as exc:
+            raise BridgeError("Bridge returned an invalid account status.") from exc
+
+
+def _signin_page(status: AccountStatus) -> AccountStatus:
+    """The GUI links only Google's own sign-in page, never another address the daemon names."""
+    if status.url is not None and not status.url.startswith(GOOGLE_SIGNIN):
+        status.url = None
+    return status
+
+
+GOOGLE_SIGNIN = "https://accounts.google.com/"
+
+
+# Listing and adding may read this install's release from GitHub (#543): a signed index, a wheel.
+DOWNLOAD_TIMEOUT_S = 120.0
 
 # The daemon's own text never reaches the browser, so each refusal the GUI can meet has its own.
 ADD_REFUSED = {
     404: "This install does not ship that connector.",
     409: "This connector can't be added to this PPMA; its listing says why.",
+    424: "The downloaded connector did not verify against this release, so it was not added.",
+    503: "PPMA could not download this connector now; try again later.",
 }
 REMOVE_REFUSED = {
     404: "That connector was not added here.",
     409: "Unlink this connector before removing it.",
+    423: "A sign-in to this connector is still running. Cancel it, then remove the connector.",
+}
+
+ACCOUNT_REFUSED = {
+    404: "Add this connector before connecting its account.",
+    409: "Signing in to this connector is already under way.",
+    422: "Choose the OAuth client file Google offers for a Desktop app (a .json file).",
+    503: "The bridge could not open its credential vault. Unlock the system keychain and retry.",
+}
+
+
+FOLDERS_REFUSED = {
+    404: "This app has no folders PPMA can change.",
+    503: "The app is not running. Start it, then try again.",
+}
+ADD_FOLDER_REFUSED = {422: "That folder is not a Git work tree (it has no .git)."}
+REMOVE_FOLDER_REFUSED = {
+    404: "That folder is not watched.",
+    409: "Keep at least one repository; unlink the app to stop watching.",
 }
 
 

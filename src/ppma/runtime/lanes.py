@@ -22,9 +22,19 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from hashlib import sha256
+from time import monotonic
 
 from ppma.core.core import Handled
-from ppma.core.triggers import Profile, Trigger
+from ppma.core.triggers import (
+    DispatchResultTrigger,
+    EventTrigger,
+    Profile,
+    SurfaceChangedTrigger,
+    TimerTrigger,
+    Trigger,
+    UserMessageTrigger,
+)
 from ppma.hyper_agent.ports.errors import is_transient
 from ppma.runtime.timers.activation import Sleeper, default_sleep
 
@@ -73,6 +83,24 @@ def _retrieve_outcome(future: asyncio.Future[Handled]) -> None:
         future.exception()
 
 
+def _trigger_token(trigger: Trigger) -> str | None:
+    """Hash direct-trigger ids only; a Commander wake may coalesce several requests."""
+    if isinstance(trigger, SurfaceChangedTrigger):
+        # A single entry in 'causes' is not an exclusive origin: pending wake
+        # records may coalesce after this trigger was submitted.
+        return None
+    raw: str | None = None
+    if isinstance(trigger, EventTrigger):
+        raw = str(trigger.message.id)
+    elif isinstance(trigger, UserMessageTrigger):
+        raw = trigger.turn_id
+    elif isinstance(trigger, TimerTrigger):
+        raw = trigger.timer_id
+    elif isinstance(trigger, DispatchResultTrigger):
+        raw = trigger.dispatch_id
+    return sha256(raw.encode("utf-8")).hexdigest()[:16] if raw is not None else None
+
+
 @dataclass(frozen=True, slots=True)
 class LaneItem:
     """One queued unit of work: a trigger plus an optional streamed-reply callback."""
@@ -106,7 +134,8 @@ class Lane:
         self._sleep = retry_sleep
         self._on_retry = on_retry
         self._on_retry_end = on_retry_end
-        self._queue: asyncio.Queue[tuple[LaneItem, asyncio.Future[Handled]]] = asyncio.Queue()
+        self._queue: asyncio.Queue[tuple[LaneItem, asyncio.Future[Handled], float]]
+        self._queue = asyncio.Queue()
         self._workers: list[asyncio.Task[None]] = []
         self._pending: set[asyncio.Future[Handled]] = set()
 
@@ -120,7 +149,7 @@ class Lane:
         future: asyncio.Future[Handled] = asyncio.get_running_loop().create_future()
         self._pending.add(future)
         future.add_done_callback(self._pending.discard)
-        self._queue.put_nowait((item, future))
+        self._queue.put_nowait((item, future, monotonic()))
         return future
 
     @property
@@ -188,10 +217,27 @@ class Lane:
                     self._on_retry_end(item.trigger)
                 attempt += 1
 
+    def _log_dequeue(self, item: LaneItem, queued_at: float) -> None:
+        """Record queue wait while keeping the diagnostic entirely failure-isolated."""
+        try:
+            wait_s = max(0.0, monotonic() - queued_at)
+            if self._name == "interactive" or wait_s >= 1.0:
+                logger.info(
+                    "lane dequeued lane=%s trigger=%s token=%s wait_s=%.3f",
+                    self._name,
+                    type(item.trigger).__name__,
+                    _trigger_token(item.trigger) or "none",
+                    wait_s,
+                )
+        except Exception:
+            # A failed diagnostic cannot strand the worker's already-dequeued future.
+            return
+
     async def _worker(self) -> None:
         while True:
-            item, future = await self._queue.get()
+            item, future, queued_at = await self._queue.get()
             try:
+                self._log_dequeue(item, queued_at)
                 try:
                     result = await self._attempt(item)
                 except Exception as exc:

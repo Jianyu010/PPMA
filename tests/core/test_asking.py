@@ -1,14 +1,26 @@
 """The Core's typed asks: preamble, context blocks, parsing and cost accounting."""
 
+import asyncio
 import json
+import logging
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 from pydantic import BaseModel
 
+from ppma.common.trace import TRACE_TOKEN
 from ppma.core.asking import PREAMBLE, Asks, Cost, instructions, json_block, now_block, text_block
+from ppma.core.user_zone import USER_ZONE
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
-from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest, JsonShape, TextShape
+from ppma.hyper_agent.ports.ask import (
+    AskAnswer,
+    AskRequest,
+    Attachment,
+    ContextBlock,
+    JsonShape,
+    TextShape,
+)
 from ppma.hyper_agent.ports.errors import AnswerShapeError
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
@@ -112,3 +124,160 @@ async def test_text_ask() -> None:
     text, _ = await Asks(agent, clock=_clock).text("converse.reply", "Reply.", "hi?")
     assert text == "hello"
     assert isinstance(agent.requests[-1].shape, TextShape)
+
+
+@pytest.mark.anyio
+async def test_labelled_asks_stamp_nested_content_without_downgrading_explicit_labels() -> None:
+    agent = FakeAgent({"ingest.gate": {"verdict": "digest"}}, clock=_clock)
+    asks = Asks(agent, clock=_clock).labelled({"general"})
+    await asks.json(
+        "ingest.gate",
+        "Decide.",
+        "noise?",
+        Verdict,
+        context=(
+            now_block(NOW),
+            ContextBlock("SECRET", "sensitive", sensitivity=frozenset({"health"})),
+        ),
+        attachments=(
+            Attachment("public.txt", "text/plain", data=b"public"),
+            Attachment(
+                "private.pdf",
+                "application/pdf",
+                uri="file:///private/document.pdf",
+                sensitivity=frozenset({"financial"}),
+            ),
+        ),
+    )
+    request = agent.requests[-1]
+    assert request.sensitivity == frozenset({"general"})
+    assert [block.sensitivity for block in request.context] == [
+        frozenset({"general"}),
+        frozenset({"health"}),
+    ]
+    assert [item.sensitivity for item in request.attachments] == [
+        frozenset({"general"}),
+        frozenset({"financial"}),
+    ]
+
+
+@pytest.mark.anyio
+async def test_ask_latency_logs_tasks_not_prompts_or_private_context(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    agent = FakeAgent(
+        {"ingest.gate": {"verdict": "digest", "reason": "new"}, "converse.reply": "ok"},
+        clock=_clock,
+    )
+    asks = Asks(agent, clock=_clock)
+    with caplog.at_level(logging.INFO, logger="ppma.core.asking"):
+        await asks.json("ingest.gate", "secret instructions", "private question", Verdict)
+        await asks.text("converse.reply", "secret instructions", "private question")
+
+    logged = [r.getMessage() for r in caplog.records if r.name == "ppma.core.asking"]
+    assert len(logged) == 2
+    assert "core ask completed task=ingest.gate wall_s=" in logged[0]
+    assert "core ask completed task=converse.reply wall_s=" in logged[1]
+    assert all("calls=1 input_tokens=" in line and "output_tokens=" in line for line in logged)
+    assert not any("secret" in line or "private question" in line for line in logged)
+
+
+@pytest.mark.anyio
+async def test_ask_failure_logs_only_exception_type_and_preserves_exception(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    failure = TimeoutError("private response details")
+    agent = FakeAgent({"converse.reply": failure}, clock=_clock)
+    with (
+        caplog.at_level(logging.WARNING, logger="ppma.core.asking"),
+        pytest.raises(TimeoutError) as exc,
+    ):
+        await Asks(agent, clock=_clock).text("converse.reply", "secret", "private question")
+    assert exc.value is failure
+    messages = [r.getMessage() for r in caplog.records if r.name == "ppma.core.asking"]
+    assert len(messages) == 1
+    assert "core ask failed task=converse.reply wall_s=" in messages[0]
+    assert "error_type=TimeoutError" in messages[0]
+    assert "private" not in messages[0]
+
+
+@pytest.mark.anyio
+async def test_cancelled_ask_logs_time_and_propagates_cancellation(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    cancelled = asyncio.CancelledError("private cancellation details")
+    agent = FakeAgent({"converse.reply": cancelled}, clock=_clock)
+    with (
+        caplog.at_level(logging.WARNING, logger="ppma.core.asking"),
+        pytest.raises(asyncio.CancelledError) as exc,
+    ):
+        await Asks(agent, clock=_clock).text("converse.reply", "private prompt", "question")
+    assert exc.value is cancelled
+    messages = [r.getMessage() for r in caplog.records if r.name == "ppma.core.asking"]
+    assert len(messages) == 1
+    assert "core ask failed task=converse.reply wall_s=" in messages[0]
+    assert "error_type=CancelledError" in messages[0]
+    assert "private" not in messages[0]
+
+
+@pytest.mark.anyio
+async def test_concurrent_model_asks_keep_trace_tokens_task_local(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    asks = Asks(FakeAgent({"converse.reply": "ok"}, clock=_clock), clock=_clock)
+
+    async def traced(token: str) -> None:
+        scope = TRACE_TOKEN.set(token)
+        try:
+            await asyncio.sleep(0)
+            await asks.text("converse.reply", "secret", "private answer")
+        finally:
+            TRACE_TOKEN.reset(scope)
+
+    with caplog.at_level(logging.INFO, logger="ppma.core.asking"):
+        await asyncio.gather(traced("a" * 16), traced("b" * 16))
+        await asks.text("converse.reply", "secret", "private answer")
+    messages = [r.getMessage() for r in caplog.records if r.name == "ppma.core.asking"]
+    assert len(messages) == 3
+    assert "token=" + "a" * 16 in messages[0]
+    assert "token=" + "b" * 16 in messages[1]
+    assert "token=none" in messages[2]
+    assert "private answer" not in "\n".join(messages)
+
+
+@pytest.mark.anyio
+async def test_asks_show_times_in_the_users_zone() -> None:
+    """#668: NOW, every block and the question read in the user's zone, with its offset."""
+    agent = FakeAgent({"ingest.gate": {"verdict": "digest"}}, clock=_clock)
+    token = USER_ZONE.set(ZoneInfo("Asia/Shanghai"))
+    try:
+        await Asks(agent, clock=_clock).json(
+            "ingest.gate",
+            "Decide.",
+            "anything before 2026-10-16T09:00:00+00:00?",
+            Verdict,
+            context=(now_block(NOW), json_block("EVENT", {"occurred_at": NOW})),
+        )
+    finally:
+        USER_ZONE.reset(token)
+    request = agent.requests[-1]
+    assert request.context[0].content == '"2026-10-16T16:00:00+08:00"'
+    assert request.context[1].content == '{"occurred_at": "2026-10-16T16:00:00+08:00"}'
+    assert request.question == "anything before 2026-10-16T17:00:00+08:00?"
+    assert request.instructions.startswith(instructions("Decide."))
+    assert "Asia/Shanghai" in request.instructions
+
+
+@pytest.mark.anyio
+async def test_asks_in_utc_are_unchanged() -> None:
+    agent = FakeAgent({"ingest.gate": {"verdict": "digest"}}, clock=_clock)
+    token = USER_ZONE.set(ZoneInfo("UTC"))
+    try:
+        await Asks(agent, clock=_clock).json(
+            "ingest.gate", "Decide.", "noise?", Verdict, context=[now_block(NOW)]
+        )
+    finally:
+        USER_ZONE.reset(token)
+    request = agent.requests[-1]
+    assert request.instructions == instructions("Decide.")
+    assert request.context[0].content == json.dumps(NOW.isoformat())

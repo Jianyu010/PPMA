@@ -1,7 +1,11 @@
 """Issue #289: offline coverage for engine settings, hot swapping and the local API."""
 
 import asyncio
+import io
 import json
+import shutil
+import subprocess
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -20,7 +24,7 @@ from ppma.hyper_agent.ports.ask import (
     TextShape,
 )
 from ppma.hyper_agent.ports.errors import PermanentInferenceError
-from ppma.hyper_agent.ports.settings import EngineUpdate, Kind
+from ppma.hyper_agent.ports.settings import EngineUpdate, Kind, Slot
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
 
@@ -227,6 +231,187 @@ async def test_cli_verified_result_is_not_overwritten_by_auth_status_poll(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("kind", "failure"),
+    [
+        ("claude-code", "claude is not logged in"),
+        ("codex", "codex is not logged in"),
+        ("opencode", "No authenticated opencode provider"),
+    ],
+)
+async def test_explicit_cli_logout_revokes_previous_success_and_recovers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: Kind, failure: str
+) -> None:
+    """A completed CLI answer cannot keep the health badge green after logout (#376)."""
+    from ppma.bootstrap import engine_runtime
+
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(
+        manager,
+        "_build",
+        lambda value, secret: ReplyAgent(value["kind"]) if value["kind"] else None,
+    )
+    monkeypatch.setattr(engine_runtime, "HEALTH_INTERVAL", 0.0)
+    manager.update("main", EngineUpdate(kind=kind))
+    assert (await manager.test("main")).status == "works"
+
+    # Unlike an inconclusive probe timeout, auth revocation is definitive.
+    monkeypatch.setattr(engine_runtime, "_cli_ready", lambda current, hidden: (False, failure))
+    disconnected = (await manager.refresh_health())[0]
+    assert disconnected.status == "failing"
+    assert disconnected.detail == failure
+
+    # A restored login is detected automatically without another paid inference.
+    monkeypatch.setattr(engine_runtime, "_cli_ready", lambda current, hidden: (True, None))
+    recovered = (await manager.refresh_health())[0]
+    assert recovered.status == "works"
+    assert recovered.detail is None
+
+
+@pytest.mark.parametrize(
+    ("kind", "returncode", "stdout", "stderr", "expected"),
+    [
+        (
+            "claude-code",
+            1,
+            b'{"loggedIn":false}',
+            b"",
+            (False, "claude is not logged in"),
+        ),
+        (
+            "claude-code",
+            1,
+            b"",
+            b"Temporary CLI auth status error",
+            (False, "CLI login check unavailable or failed"),
+        ),
+        ("codex", 1, b"", b"Not logged in\n", (False, "codex is not logged in")),
+        ("codex", 0, b"Not logged in\n", b"", (False, "codex is not logged in")),
+        (
+            "codex",
+            0,
+            b"Error: Not logged in - run codex login",
+            b"",
+            (False, "codex is not logged in"),
+        ),
+        (
+            "codex",
+            1,
+            b"",
+            b"Error checking login status: unreadable config",
+            (False, "CLI login check unavailable or failed"),
+        ),
+        (
+            "opencode",
+            0,
+            b"No credentials",
+            b"",
+            (False, "No authenticated opencode provider"),
+        ),
+        (
+            "opencode",
+            1,
+            b"",
+            b"Transient auth subprocess failure",
+            (False, "CLI login check unavailable or failed"),
+        ),
+        ("codex", 0, b"Logged in using ChatGPT", b"", (True, None)),
+        ("opencode", 0, b"10 credentials", b"", (True, None)),
+        ("opencode", 0, b"100 credentials", b"", (True, None)),
+        (
+            "opencode",
+            0,
+            b"Credentials file\n\xe2\x80\x94 0 credentials\n",
+            b"",
+            (False, "No authenticated opencode provider"),
+        ),
+        ("opencode", 0, b"\xe2\x80\x94 10 credentials", b"", (True, None)),
+        (
+            "opencode",
+            1,
+            b"error: no credentials file found",
+            b"",
+            (False, "CLI login check unavailable or failed"),
+        ),
+        (
+            "opencode",
+            1,
+            b"0 credentials",
+            b"",
+            (False, "No authenticated opencode provider"),
+        ),
+        (
+            "codex",
+            1,
+            b"Error checking if not logged in",
+            b"",
+            (False, "CLI login check unavailable or failed"),
+        ),
+        ("codex", 1, b"NOT LOGGED IN!\n", b"", (False, "codex is not logged in")),
+        (
+            "claude-code",
+            0,
+            b"",
+            b'{"loggedIn":false}\n',
+            (False, "claude is not logged in"),
+        ),
+        (
+            "claude-code",
+            1,
+            b'warning: refreshed\n{"loggedIn":false}\n',
+            b"",
+            (False, "claude is not logged in"),
+        ),
+        ("opencode", 0, b"", b"", (False, "CLI login check unavailable or failed")),
+    ],
+)
+def test_cli_login_status_only_claims_logout_from_explicit_evidence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    returncode: int,
+    stdout: bytes,
+    stderr: bytes,
+    expected: tuple[bool, str | None],
+) -> None:
+    """A CLI crash/non-zero exit is weaker than a prior verified model answer."""
+    import shutil
+    import subprocess
+
+    from ppma.bootstrap import engine_runtime
+
+    monkeypatch.setattr(shutil, "which", lambda executable: "/usr/bin/stub")
+    monkeypatch.setattr(engine_runtime, "sandboxed", lambda argv, hidden, *, environ: tuple(argv))
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda argv, **kwargs: subprocess.CompletedProcess(argv, returncode, stdout, stderr),
+    )
+    assert engine_runtime._cli_ready(kind, tmp_path) == expected
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["claude-code", "codex", "opencode"])
+async def test_inconclusive_cli_status_failure_preserves_verified_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: Kind
+) -> None:
+    """A status-command failure cannot override a previously successful real ask."""
+    from ppma.bootstrap import engine_runtime
+
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(manager, "_build", lambda value, secret: ReplyAgent(value["kind"]))
+    monkeypatch.setattr(engine_runtime, "HEALTH_INTERVAL", 0.0)
+    manager.update("main", EngineUpdate(kind=kind))
+    assert (await manager.test("main")).status == "works"
+    monkeypatch.setattr(
+        engine_runtime,
+        "_cli_ready",
+        lambda current, hidden: (False, "CLI login check unavailable or failed"),
+    )
+    assert (await manager.refresh_health())[0].status == "works"
+
+
+@pytest.mark.anyio
 async def test_in_flight_cli_readiness_cannot_undo_concurrent_successful_test(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -420,6 +605,36 @@ def test_cli_kinds_are_accepted_by_config_and_excluded_from_system1(
         assert not saved.has_api_key
     with pytest.raises(ValueError, match="System-1"):
         manager.update("system1", EngineUpdate(kind="codex"))
+
+
+@pytest.mark.parametrize("kind", ["claude-code", "codex", "opencode"])
+def test_cli_model_choice_survives_restart_and_reaches_invocation(
+    tmp_path: Path, kind: Kind
+) -> None:
+    """#677: the GUI's CLI model is actually passed to the headless process."""
+    from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
+    from ppma.hyper_agent.adapters.agents.cli_agents import CliAgent
+
+    path = tmp_path / "engines.json"
+    manager = EngineManager(path=path, secrets=MemorySecrets())
+    selected = "economical-test-model"
+    view = manager.update("main", EngineUpdate(kind=kind, model=f"  {selected}  "))
+    assert view.model == selected
+    assert json.loads(path.read_text())["slots"]["main"]["model"] == selected
+
+    restored = EngineManager(path=path, secrets=MemorySecrets())
+    assert restored.views()[0].model == selected
+    agent = restored._build({"kind": kind, "model": selected}, None)
+    if isinstance(agent, ClaudeCodeAgent):
+        argv = agent._argv(_ask(), tmp_path, with_files=False)
+    else:
+        assert isinstance(agent, CliAgent)
+        argv = agent._argv()
+    assert argv[argv.index("--model") + 1] == selected
+
+    cleared = restored.update("main", EngineUpdate(kind=kind, model="  "))
+    assert cleared.model is None
+    assert json.loads(path.read_text())["slots"]["main"]["model"] is None
 
 
 @pytest.mark.anyio
@@ -811,3 +1026,302 @@ def test_unsaved_probe_api_is_owner_only_and_never_leaks_credentials(
         assert "synthetic-credential" not in str(manager.views())
         assert client.get("/_local/engines").json()[0]["kind"] is None
         assert not manager.path.exists()
+
+
+@pytest.mark.parametrize(
+    ("output", "expected"),
+    [
+        (b"anthropic/claude-sonnet\nopenai/gpt-6\n", ["anthropic/claude-sonnet", "openai/gpt-6"]),
+        (b"openai/gpt-6\nopenai/gpt-6\nerror: secret=ignore\n", ["openai/gpt-6"]),
+        (b"\x1b[31mred\nmalformed\n", []),
+        (b"x" * 65_537, []),
+    ],
+)
+def test_cli_model_discovery_only_parses_bounded_opencode_model_ids(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    output: bytes,
+    expected: list[str],
+) -> None:
+    """#677: never display arbitrary diagnostics as selectable models."""
+    from ppma.bootstrap import engine_runtime
+
+    commands: list[tuple[str, ...]] = []
+
+    class StubProcess:
+        def __init__(self, argv: tuple[str, ...], **kwargs: object) -> None:
+            commands.append(tuple(argv))
+            processes.append(self)
+            self.terminated = False
+            assert kwargs["stdin"] == subprocess.DEVNULL
+            assert kwargs["stdout"] == subprocess.PIPE
+            assert kwargs["stderr"] == subprocess.DEVNULL
+            self.stdout = io.BytesIO(output)
+            self.returncode = 0
+
+        def wait(self, timeout: float) -> int:
+            assert timeout == engine_runtime.HEALTH_CLI_TIMEOUT
+            return self.returncode
+
+        def terminate(self) -> None:
+            self.terminated = True
+
+    processes: list[StubProcess] = []
+    monkeypatch.setattr(shutil, "which", lambda _: "/usr/bin/opencode")
+    monkeypatch.setattr(engine_runtime, "sandboxed", lambda cmd, hidden, **kw: tuple(cmd))
+    monkeypatch.setattr(engine_runtime, "windows_cli_argv", lambda argv: tuple(argv))
+    monkeypatch.setattr(subprocess, "Popen", StubProcess)
+    models, detail = engine_runtime._cli_models("opencode", tmp_path)
+    assert models == expected
+    assert len(commands) == 1
+    assert commands[0] == ("opencode", "models")
+    assert processes[0].terminated == (len(output) > 65_536)
+    assert "private" not in detail
+
+
+def test_cli_model_discovery_never_guesses_unlisted_providers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Neither Claude nor Codex starts a model session to discover choices."""
+    from ppma.bootstrap import engine_runtime
+
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *args, **kwargs: pytest.fail("model inference must not run"),
+    )
+    for kind in ("claude-code", "codex", "openai"):
+        models, detail = engine_runtime._cli_models(kind, tmp_path)
+        assert models == []
+        assert "noninteractive" in detail
+
+
+def test_cli_model_discovery_fails_closed_without_sandbox_or_on_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ppma.bootstrap import engine_runtime
+    from ppma.hyper_agent.adapters.agents._sandbox import SandboxUnavailable
+
+    monkeypatch.setattr(shutil, "which", lambda _: "/usr/bin/opencode")
+
+    def refuse(*args: object, **kwargs: object) -> tuple[str, ...]:
+        raise SandboxUnavailable("refuse")
+
+    monkeypatch.setattr(engine_runtime, "sandboxed", refuse)
+    assert engine_runtime._cli_models("opencode", tmp_path)[0] == []
+
+    monkeypatch.setattr(engine_runtime, "sandboxed", lambda cmd, hidden, **kw: tuple(cmd))
+
+    class HungProcess:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            self.stdout = io.BytesIO(b"")
+            self.returncode: int | None = None
+            self.stopped = False
+
+        def wait(self, timeout: float | None = None) -> int:
+            if not self.stopped:
+                raise subprocess.TimeoutExpired(cmd="opencode", timeout=5)
+            return -15
+
+        def terminate(self) -> None:
+            self.stopped = True
+
+    monkeypatch.setattr(subprocess, "Popen", HungProcess)
+    models, detail = engine_runtime._cli_models("opencode", tmp_path)
+    assert models == []
+    assert "timed out" in detail
+
+
+def test_model_discovery_route_is_owner_only_and_non_mutating(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Local model enumeration must not alter engine settings or auth pins."""
+    from ppma.bootstrap import engine_runtime
+
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(
+        engine_runtime,
+        "_cli_models",
+        lambda kind, hidden: (["anthropic/claude-sonnet"], "CLI models only"),
+    )
+    app = FastAPI()
+    app.include_router(router_for(manager, setup_token=manager.setup_token))
+    with TestClient(app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 12345)) as client:
+        route = "/_local/engines/models?kind=opencode"
+        assert client.get(route).status_code == 401
+        client.headers.update({"X-PPMA-Setup-Token": manager.setup_token})
+        assert client.get(route, headers={"origin": "https://evil.invalid"}).status_code == 403
+        response = client.get(route)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        assert response.json() == {
+            "models": ["anthropic/claude-sonnet"],
+            "detail": "CLI models only",
+        }
+        assert client.get("/_local/engines/models?kind=unknown").status_code == 422
+        assert manager.views()[0].kind is None
+
+
+def test_cli_model_discovery_bounded_kill_and_incomplete_reader(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#700 review: neither a stubborn child nor a stuck reader can hang or return partial IDs."""
+    from ppma.bootstrap import engine_runtime
+
+    monkeypatch.setattr(shutil, "which", lambda _: "/usr/bin/opencode")
+    monkeypatch.setattr(engine_runtime, "sandboxed", lambda cmd, hidden, **kw: tuple(cmd))
+    monkeypatch.setattr(engine_runtime, "windows_cli_argv", lambda argv: tuple(argv))
+
+    deadlines: list[float] = []
+
+    class StubbornProcess:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            self.stdout = io.BytesIO(b"")
+            self.returncode: int | None = None
+            self.terminated = False
+            self.killed = False
+
+        def wait(self, timeout: float) -> int:
+            deadlines.append(timeout)
+            raise subprocess.TimeoutExpired("opencode", timeout)
+
+        def terminate(self) -> None:
+            self.terminated = True
+
+        def kill(self) -> None:
+            self.killed = True
+
+    processes: list[StubbornProcess] = []
+
+    def spawn(*args: object, **kwargs: object) -> StubbornProcess:
+        process = StubbornProcess(*args, **kwargs)
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", spawn)
+    models, detail = engine_runtime._cli_models("opencode", tmp_path)
+    assert models == []
+    assert "timed out" in detail
+    assert processes[0].terminated
+    assert processes[0].killed
+    assert deadlines == [engine_runtime.HEALTH_CLI_TIMEOUT, 1, 1]
+
+    class FinishedProcess:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            self.stdout = io.BytesIO(b"openai/gpt-6\\n")
+            self.returncode = 0
+
+        def wait(self, timeout: float) -> int:
+            return 0
+
+    class StalledReader:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            self.joins: list[float] = []
+
+        def start(self) -> None:
+            return
+
+        def join(self, timeout: float) -> None:
+            self.joins.append(timeout)
+
+        def is_alive(self) -> bool:
+            return True
+
+    monkeypatch.setattr(subprocess, "Popen", FinishedProcess)
+    monkeypatch.setattr(threading, "Thread", StalledReader)
+    models, detail = engine_runtime._cli_models("opencode", tmp_path)
+    assert models == []
+    assert "incomplete" in detail
+
+
+@pytest.mark.anyio
+async def test_health_slots_probe_concurrently_without_waiting_for_main(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A slow main probe must not hold up the independent System-1 probe."""
+    import threading
+
+    from ppma.bootstrap import engine_runtime
+
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(manager, "_build", lambda value, secret: ReplyAgent(value["model"]))
+    main_entered = threading.Event()
+    release_main = threading.Event()
+    system1_finished = threading.Event()
+
+    def probe(url: str, model: str, key: str | None) -> tuple[bool, str | None]:
+        if model == "main-model":
+            main_entered.set()
+            if not release_main.wait(3):
+                return False, "main timed out"
+        else:
+            system1_finished.set()
+        return True, None
+
+    monkeypatch.setattr(engine_runtime, "_model_ready", probe)
+    configured_slots: tuple[tuple[Slot, str], ...] = (
+        ("main", "main-model"),
+        ("system1", "fast-model"),
+    )
+    for slot, model in configured_slots:
+        manager.update(
+            slot,
+            EngineUpdate(kind="openai", base_url="https://models.test/v1", model=model),
+        )
+
+    pending = asyncio.create_task(manager.refresh_health())
+    try:
+        assert await asyncio.to_thread(main_entered.wait, 3)
+        assert await asyncio.to_thread(system1_finished.wait, 1)
+        assert not pending.done()
+    finally:
+        release_main.set()
+        await pending
+    assert all(view.status == "works" for view in manager.views())
+
+
+@pytest.mark.anyio
+async def test_parallel_health_keeps_new_cli_success_after_stale_auth_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An in-flight CLI login check must not erase a newer real response (#376, #418)."""
+    from ppma.bootstrap import engine_runtime
+
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(
+        manager, "_build", lambda value, secret: ReplyAgent(value["kind"] or "unused")
+    )
+    manager.update("main", EngineUpdate(kind="claude-code"))
+    manager.update(
+        "system1",
+        EngineUpdate(kind="openai", base_url="https://models.test/v1", model="fast"),
+    )
+    entered, release, system1_finished = (
+        threading.Event(),
+        threading.Event(),
+        threading.Event(),
+    )
+
+    def stale_auth(kind: str, hidden: Path) -> tuple[bool, str | None]:
+        entered.set()
+        if not release.wait(3):
+            return False, "timed out"
+        return False, "CLI login check unavailable or failed"
+
+    def fast_probe(url: str, model: str, key: str | None) -> tuple[bool, str | None]:
+        system1_finished.set()
+        return True, None
+
+    monkeypatch.setattr(engine_runtime, "_cli_ready", stale_auth)
+    monkeypatch.setattr(engine_runtime, "_model_ready", fast_probe)
+    pending = asyncio.create_task(manager.refresh_health())
+    try:
+        assert await asyncio.to_thread(entered.wait, 3)
+        assert await asyncio.to_thread(system1_finished.wait, 1)
+        assert (await manager.test("main")).status == "works"
+    finally:
+        release.set()
+        await asyncio.wait_for(pending, 5)
+    assert manager.views()[0].status == "works"
+    assert manager.views()[0].detail is None
+    assert manager.views()[1].status == "works"

@@ -1,0 +1,298 @@
+// PPMA's inbox on this computer (#629, ADR-0038 point 4): the desktop app announces new feed
+// items as PPMA notifications, and a click opens PPMA at that item.
+//
+// The shell reads `GET /_local/feed` as the owner, like the page, every few seconds. An item is
+// news once: the ids of the items seen (every listed one, and the newest 1000 no longer listed) are
+// kept per space in ~/.local/share/ppma-desktop/inbox-seen.json (0600, folder 0700), so a restart
+// announces nothing twice, and the first look at a space announces nothing (what is already there
+// is not news).
+// Ids, not the newest item: a notice is listed only once its app reported it delivered, so it can
+// join the feed after a newer item and still be news.
+//
+// A notification never answers a question. The feed owns the answer (one answer per command), so
+// a question's notification only says there is one and opens the feed at it.
+//
+// Every place, once (#738, ADR-0038 Amendment 1): the feed lists a connector's notice too, and the
+// connector also shows it through notices.js with its command id. `claim(id)` is shared with
+// notices.js, so each command id is shown once, whichever path came first.
+// A new open question also opens the question window (`ask`). Its answer is the feed's answer
+// (`answer`, POST /_local/feed/{id}/answer as the owner). A question that stops being open in the
+// feed (answered there, dismissed, expired) closes its window. *Ask me later* closes the window,
+// keeps the item open in the feed, and opens the window again after ten minutes. An answer the
+// feed did not take (PPMA restarting) opens the window again on the next look. Closing the window
+// is silence, as for a connector's question.
+//
+// Plain node: no Electron here, so it is tested by tests/api/test_desktop_inbox.py. main.js
+// passes the function that reads the feed and the one that shows a notification.
+
+"use strict";
+
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { parseAsk } = require("./notices");
+
+const DEFAULT_SEEN = path.join(os.homedir(), ".local", "share", "ppma-desktop", "inbox-seen.json");
+const POLL_MS = 5000; // the page's own fallback poll (ppma-app.md §3.3)
+const MAX_SEEN = 1000; // ids of items no longer listed kept per space (every listed one is kept)
+const MAX_ANNOUNCED = 3; // more new items at once (PPMA was busy while the app was closed) get one summary
+const LATER_MS = 10 * 60 * 1000; // *Ask me later* opens the window again after this
+
+/** The feed's order (`core/feed.py`): created_at, then id. */
+const key = (item) => [String(item.created_at ?? ""), String(item.id ?? "")];
+const byFeedOrder = (a, b) => {
+  const [x, y] = [key(a), key(b)];
+  return x[0] === y[0] ? (x[1] < y[1] ? -1 : x[1] > y[1] ? 1 : 0) : x[0] < y[0] ? -1 : 1;
+};
+
+/** Is this item something to tell the person about: an open question, or a delivered notice? */
+function announceable(item) {
+  if (item.kind === "question") return item.status === "pending";
+  return (item.kind === "notification" || item.kind === "brief") && item.status === "delivered";
+}
+
+/**
+ * The items not among `seen` (the ids seen so far) worth a notification, in the feed's order, and
+ * the ids to remember now: every item listed, announced or not, and up to MAX_SEEN of the newest
+ * seen before that are not listed now. An item that leaves the feed (an empty read while PPMA
+ * starts) stays seen, and a listed item is never forgotten, however long the feed is.
+ * With no `seen` yet (never looked), nothing is fresh; a first look at an empty feed still
+ * remembers that it looked.
+ */
+function freshItems(items, seen) {
+  const list = (Array.isArray(items) ? items : []).filter(
+    (item) => item && typeof item === "object" && typeof item.id === "string" && item.id,
+  );
+  const known = seen ? new Set(seen) : null;
+  const fresh = known ? list.filter((item) => !known.has(item.id) && announceable(item)) : [];
+  fresh.sort(byFeedOrder);
+  const listed = new Set(list.map((item) => item.id));
+  const departed = (seen ?? []).filter((id) => !listed.has(id)).slice(-MAX_SEEN);
+  return { fresh, seen: [...departed, ...[...list].sort(byFeedOrder).map((item) => item.id)] };
+}
+
+const clip = (value, max) => (typeof value === "string" ? value.slice(0, max) : "");
+
+/** The notification for one item; `itemId` is what a click opens. */
+function noticeFor(item) {
+  const question = item.kind === "question";
+  return {
+    title: clip(item.title, 300).trim() || (question ? "PPMA has a question" : "PPMA update"),
+    subtitle: question ? "Answer in PPMA" : undefined,
+    body: clip(item.body, 4000),
+    kind: question ? "question" : item.severity === "warning" || item.severity === "critical" ? "attention" : "update",
+    itemId: item.id,
+  };
+}
+
+/** What to show for `fresh`: up to MAX_ANNOUNCED notices, and one that says how many more. */
+function noticesFor(fresh) {
+  if (fresh.length <= MAX_ANNOUNCED) return fresh.map(noticeFor);
+  const shown = fresh.slice(-(MAX_ANNOUNCED - 1)); // the newest ones
+  const more = fresh.length - shown.length;
+  return [
+    { title: `${more} more in PPMA`, body: "Open PPMA to see what it noticed and asked.", kind: "update", itemId: null },
+    ...shown.map(noticeFor),
+  ];
+}
+
+/**
+ * The question window for one open feed question (notices.parseAsk's shape), or null. It keeps
+ * the feed's own options and, per button, the option's index there: a blank option is no button
+ * and a long one is clipped, but the answer is still the feed's option at the feed's index.
+ */
+function questionFor(item, space) {
+  const options = Array.isArray(item.options) ? item.options.map(String) : [];
+  const kept = options.map((label, index) => ({ label, index })).filter((option) => option.label.trim());
+  const question = parseAsk({
+    heading: clip(item.title, 4000).trim() || "PPMA has a question",
+    prompt: clip(item.body, 20000),
+    choices: kept.map(({ label }) => ({ label, effect: `Answers PPMA: ${label.trim().slice(0, 200)}` })),
+    free_text: item.allow_free_text === true,
+    later: { label: "Ask me later", effect: "It stays open in PPMA. The window comes back in 10 minutes." },
+    why: { space, decision_id: item.decision_id ?? null },
+  });
+  return question && { ...question, options, optionIndexes: kept.map(({ index }) => index) };
+}
+
+/** The feed answer for what the person did in the window, or null when it is no answer. */
+function answerFor(question, result) {
+  if (!result || result.status !== "answered" || typeof result.answer !== "string") return null;
+  const button = question.choices.findIndex((choice) => choice.label === result.answer);
+  if (button < 0) return { answer: result.answer, option_index: null };
+  const index = question.optionIndexes?.[button] ?? button;
+  return { answer: question.options?.[index] ?? result.answer, option_index: index };
+}
+
+function readSeen(file) {
+  try {
+    const found = JSON.parse(fs.readFileSync(file, "utf8"));
+    const spaces = found && typeof found === "object" && found.spaces && typeof found.spaces === "object" ? found.spaces : {};
+    const marks = {};
+    for (const [space, mark] of Object.entries(spaces)) {
+      if (mark && Array.isArray(mark.ids)) marks[space] = mark.ids.filter((id) => typeof id === "string");
+    }
+    return marks;
+  } catch {
+    return {};
+  }
+}
+
+function writeSeen(file, marks) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const temp = `${file}.${process.pid}.tmp`;
+  const spaces = Object.fromEntries(Object.entries(marks).map(([space, ids]) => [space, { ids }]));
+  fs.writeFileSync(temp, JSON.stringify({ spaces }), { mode: 0o600 });
+  fs.renameSync(temp, file);
+}
+
+/**
+ * Watch the feed. `read(space)` resolves to the space's FeedItem list or null (could not read it:
+ * try again next time, nothing is marked seen); `announce(notice)` shows one notification;
+ * `claim(id)` is true the first time an id is shown on this computer (shared with notices.js);
+ * `ask(question, signal)` opens the question window and resolves to {status, answer?}; `answer(
+ * space, id, {answer, option_index})` gives the feed its answer. Without `ask`, no window opens.
+ * Returns {tick(), stop()}; `tick` is one look at every space (the timer calls it too).
+ */
+function watchInbox({
+  read,
+  announce,
+  claim = () => true,
+  ask = null,
+  answer = async () => false,
+  now = Date.now,
+  spaces = ["me"],
+  seen = DEFAULT_SEEN,
+  intervalMs = POLL_MS,
+  timers = true,
+}) {
+  const marks = readSeen(seen);
+  const windows = new Map(); // `${space}\n${id}` -> AbortController of its open question window
+  const later = new Map(); // `${space}\n${id}` -> when *Ask me later* shows the window again
+  let timer = null;
+  let running = null;
+  let stopped = false;
+  const open = (space, item) => {
+    const key = `${space}\n${item.id}`;
+    const question = ask && !windows.has(key) ? questionFor(item, space) : null;
+    if (!question) return;
+    later.delete(key);
+    const controller = new AbortController();
+    windows.set(key, controller);
+    Promise.resolve()
+      .then(() => ask(question, controller.signal))
+      .then(async (result) => {
+        if (windows.get(key) === controller) windows.delete(key);
+        if (result?.status === "later" && !stopped) later.set(key, now() + LATER_MS);
+        const body = answerFor(question, result);
+        if (!body) return;
+        let taken = false;
+        try {
+          taken = await answer(space, item.id, body);
+        } catch {
+          taken = false;
+        }
+        // Not taken (PPMA restarting, or the feed answered first): while the question is still
+        // open in the feed, the window comes back on the next look, so the answer is not lost.
+        if (!taken && !stopped) later.set(key, now());
+      })
+      .catch(() => {
+        if (windows.get(key) === controller) windows.delete(key);
+      });
+  };
+  const sync = (space, items, fresh) => {
+    const pending = new Map(
+      items.filter((item) => item?.kind === "question" && item.status === "pending").map((item) => [item.id, item]),
+    );
+    for (const [key, controller] of windows) {
+      const [where, id] = key.split("\n");
+      if (where === space && !pending.has(id)) {
+        windows.delete(key);
+        controller.abort(); // answered in the feed, dismissed or expired: close the window
+      }
+    }
+    for (const key of later.keys()) {
+      const [where, id] = key.split("\n");
+      if (where === space && !pending.has(id)) later.delete(key);
+    }
+    for (const item of fresh) if (item.kind === "question") open(space, item);
+    for (const [key, at] of later) {
+      const [where, id] = key.split("\n");
+      if (where === space && at <= now() && pending.has(id)) open(space, pending.get(id));
+    }
+  };
+  const look = async () => {
+    let changed = false;
+    for (const space of spaces) {
+      let items;
+      try {
+        items = await read(space);
+      } catch {
+        items = null;
+      }
+      if (stopped || !Array.isArray(items)) continue;
+      const { fresh, seen: ids } = freshItems(items, marks[space] ?? null);
+      const shown = fresh.filter((item) => {
+        try {
+          return claim(item.id);
+        } catch {
+          return true;
+        }
+      });
+      for (const notice of noticesFor(shown)) {
+        try {
+          announce(notice, space);
+        } catch {
+          /* one notification that cannot be shown does not stop the others */
+        }
+      }
+      sync(space, items, fresh);
+      if (marks[space] === undefined || marks[space].join("\n") !== ids.join("\n")) {
+        marks[space] = ids;
+        changed = true;
+      }
+    }
+    if (changed) {
+      try {
+        writeSeen(seen, marks);
+      } catch {
+        /* kept in memory; a restart may then announce these items again */
+      }
+    }
+  };
+  const tick = () => {
+    running ??= look().finally(() => {
+      running = null;
+    });
+    return running;
+  };
+  const schedule = () => {
+    if (stopped || !timers) return;
+    timer = setTimeout(() => tick().then(schedule), intervalMs);
+  };
+  if (timers) tick().then(schedule);
+  return {
+    tick,
+    stop: () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      for (const controller of windows.values()) controller.abort();
+      windows.clear();
+    },
+  };
+}
+
+module.exports = {
+  DEFAULT_SEEN,
+  LATER_MS,
+  MAX_ANNOUNCED,
+  MAX_SEEN,
+  announceable,
+  answerFor,
+  freshItems,
+  noticeFor,
+  noticesFor,
+  questionFor,
+  readSeen,
+  watchInbox,
+};

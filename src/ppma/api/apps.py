@@ -7,7 +7,17 @@ from typing import Protocol, runtime_checkable
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.params import Depends
 
-from ppma.api.app_links import AppCandidate, AppLink, ConnectorOffer, LinkRequest
+from ppma.api.app_links import (
+    AccountRequest,
+    AccountStatus,
+    AppCandidate,
+    AppLink,
+    ConnectorOffer,
+    DownloadState,
+    FolderRequest,
+    Folders,
+    LinkRequest,
+)
 from ppma.api.bridge_proxy import BridgeError, local_url
 from ppma.api.local import LOCAL_SPACE
 from ppma.runtime.observe.liveness import Liveness
@@ -27,11 +37,24 @@ class Apps(Protocol):
 
 @runtime_checkable
 class Connectors(Protocol):
-    """The connectors this install ships, added and removed by the owner (#543)."""
+    """The connectors this install ships: added, removed and their accounts connected (#543)."""
 
     async def connectors(self) -> list[ConnectorOffer]: ...
+    async def connector_downloads(self) -> DownloadState: ...
     async def add_connector(self, app_id: str) -> ConnectorOffer: ...
     async def remove_connector(self, app_id: str) -> None: ...
+    async def account(self, app_id: str) -> AccountStatus: ...
+    async def connect_account(self, app_id: str, request: AccountRequest) -> AccountStatus: ...
+    async def cancel_account(self, app_id: str) -> AccountStatus: ...
+
+
+@runtime_checkable
+class AppFolders(Protocol):
+    """The folders a linked app watches, changed from the GUI (#663)."""
+
+    async def folders(self, app_id: str) -> Folders: ...
+    async def add_folder(self, app_id: str, folder: FolderRequest) -> Folders: ...
+    async def remove_folder(self, app_id: str, folder: FolderRequest) -> Folders: ...
 
 
 def apps_router(
@@ -102,6 +125,30 @@ def apps_router(
             raise HTTPException(exc.status, str(exc)) from exc
         return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
+    if isinstance(service, AppFolders):
+        watched = service
+
+        @router.get("/_local/apps/{app_id}/folders")
+        async def folders(app_id: AppId) -> Folders:
+            try:
+                return await watched.folders(app_id)
+            except BridgeError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
+
+        @router.post("/_local/apps/{app_id}/folders")
+        async def add_folder(app_id: AppId, body: FolderRequest) -> Folders:
+            try:
+                return await watched.add_folder(app_id, body)
+            except BridgeError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
+
+        @router.post("/_local/apps/{app_id}/folders/remove")
+        async def remove_folder(app_id: AppId, body: FolderRequest) -> Folders:
+            try:
+                return await watched.remove_folder(app_id, body)
+            except BridgeError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
+
     if isinstance(service, Connectors):
         connectors = service
 
@@ -109,6 +156,13 @@ def apps_router(
         async def offered() -> list[ConnectorOffer]:
             try:
                 return await connectors.connectors()
+            except BridgeError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
+
+        @router.get("/_local/connectors/downloads")
+        async def downloads() -> DownloadState:
+            try:
+                return await connectors.connector_downloads()
             except BridgeError as exc:
                 raise HTTPException(exc.status, str(exc)) from exc
 
@@ -126,6 +180,29 @@ def apps_router(
             except BridgeError as exc:
                 raise HTTPException(exc.status, str(exc)) from exc
             return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+        @router.get("/_local/connectors/{app_id}/account")
+        async def account(app_id: AppId) -> AccountStatus:
+            try:
+                return await connectors.account(app_id)
+            except BridgeError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
+
+        @router.post("/_local/connectors/{app_id}/account", status_code=202)
+        async def connect(app_id: AppId, body: AccountRequest) -> AccountStatus:
+            # The bridge opens Google's sign-in in the system browser and keeps the tokens.
+            try:
+                return await connectors.connect_account(app_id, body)
+            except BridgeError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
+
+        @router.delete("/_local/connectors/{app_id}/account")
+        async def cancel(app_id: AppId) -> AccountStatus:
+            # Stops a sign-in Google refused and will never call back from (#658).
+            try:
+                return await connectors.cancel_account(app_id)
+            except BridgeError as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
 
     return router
 

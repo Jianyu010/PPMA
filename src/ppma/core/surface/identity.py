@@ -14,6 +14,9 @@ from collections.abc import Iterable, Mapping
 from ppma.core.surface.categories import Category
 from ppma.core.surface.entry import Entry, JsonValue
 
+WORK_FIELD = "work"
+"""The hint field naming a piece of an app's work by its URI (ADR-0039): it identifies alone."""
+
 
 def _normalise(value: JsonValue) -> str | None:
     """One hint field's normalised string, or None when it cannot identify a thing."""
@@ -32,8 +35,16 @@ def identity_key(category: Category, data: Mapping[str, JsonValue]) -> tuple[str
     """
     if not category.identity_hint:
         return None
+    if WORK_FIELD in category.identity_hint:
+        # A piece of an app's work is named by its URI alone (ADR-0039); without one, the
+        # other hint fields identify it.
+        work = _normalise(data.get(WORK_FIELD))
+        if work is not None:
+            return (WORK_FIELD, work)
     key: list[str] = []
     for field in category.identity_hint:
+        if field == WORK_FIELD:
+            continue
         normalised = _normalise(data.get(field))
         if normalised is None:
             return None
@@ -63,6 +74,8 @@ def find_same(
     """The active entry of ``category`` naming the same thing as ``data``, if any.
 
     Same identity key, and no other shared field with a different value (``differs``).
+
+    A ``work`` URI identifies alone (ADR-0039), so ``(owner, what)`` need not match then.
 
     Several matches tie-break by highest confidence, then smallest ``entry_id``.
     """

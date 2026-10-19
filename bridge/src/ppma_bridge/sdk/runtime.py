@@ -87,6 +87,9 @@ class Confirmation:
     args: dict[str, Any]
     rationale: str | None
     expires_at: datetime | None
+    decision_id: str | None = None
+    """The issuing decision, so a UI can offer "Why?" (``explain``, #621)."""
+    space: str | None = None
 
 
 @dataclass(frozen=True)
@@ -104,6 +107,7 @@ class Question:
     rationale: str | None
     expires_at: datetime | None
     decision_id: str | None
+    space: str | None = None
 
 
 class _Kind(StrEnum):
@@ -154,6 +158,16 @@ class AppRuntime:
         self._outbox_wake = asyncio.Event()
         self._delivery_lock = asyncio.Lock()
         self._store.seed_policy(PolicyEntry.from_tool(tool) for tool in manifest.tools)
+
+    @property
+    def manifest(self) -> AppManifest:
+        """The manifest this runtime registers: the app's, listing the ``ui.*`` commands it has
+        a handler for (``ui_commands``) unless the app listed them itself (#738)."""
+        if self._manifest.ui_commands is not None:
+            return self._manifest
+        handled = {*self._standards, *self._questions}
+        ui = tuple(sorted(name for name in handled if name.startswith("ui.")))
+        return self._manifest.model_copy(update={"ui_commands": ui})
 
     # ---------------------------------------------------------------- registration
 
@@ -487,6 +501,8 @@ class AppRuntime:
                     args=dict(command.payload),
                     rationale=command.rationale,
                     expires_at=command.expires_at,
+                    decision_id=command.decision_id,
+                    space=command.space,
                 )
             )
         return confirmations
@@ -506,6 +522,7 @@ class AppRuntime:
                     rationale=command.rationale,
                     expires_at=command.expires_at,
                     decision_id=command.decision_id,
+                    space=command.space,
                 )
             )
         return questions
@@ -628,7 +645,7 @@ class AppRuntime:
         backoff = INITIAL_BACKOFF
         while True:
             try:
-                await self._client.register_manifest(self._manifest)
+                await self._client.register_manifest(self.manifest)
                 return
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code < 500:

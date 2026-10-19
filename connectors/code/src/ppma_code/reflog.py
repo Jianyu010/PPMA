@@ -45,7 +45,8 @@ class Entry:
     occurred_at: datetime
 
 
-def _gitdir(root: Path) -> Path | None:
+def gitdir(root: Path) -> Path | None:
+    """The repository's common Git directory, or ``None`` when ``root`` is no Git work tree."""
     dot = root / ".git"
     if dot.is_dir():
         return dot
@@ -53,21 +54,25 @@ def _gitdir(root: Path) -> Path | None:
         text = dot.read_text("utf-8").strip()
         if text.startswith("gitdir:"):
             linked = Path(text.removeprefix("gitdir:").strip())
+            if not linked.is_absolute():
+                linked = (root / linked).resolve()
             common = linked / "commondir"
-            return (
-                (linked / common.read_text("utf-8").strip()).resolve() if common.exists() else None
-            )
+            if common.exists():  # a linked worktree: its repository's own directory
+                return (linked / common.read_text("utf-8").strip()).resolve()
+            # a submodule (or --separate-git-dir): the gitdir is the repository's directory
+            return linked if (linked / "HEAD").exists() else None
     return None
 
 
 def logs(root: Path) -> list[Log]:
     """The reflogs of a repo and all its worktrees (a linked worktree's path finds its repo)."""
-    gitdir = _gitdir(root)
-    if gitdir is None:
+    common = gitdir(root)
+    if common is None:
         return []
-    repo = gitdir.parent.name
-    found = [Log(repo, "main", gitdir / "logs" / "HEAD", gitdir / "HEAD")]
-    worktrees = gitdir / "worktrees"
+    # ``proj/.git`` names ``proj``; a submodule's ``.git/modules/<name>`` names ``<name>``
+    repo = common.parent.name if common.name == ".git" else common.name
+    found = [Log(repo, "main", common / "logs" / "HEAD", common / "HEAD")]
+    worktrees = common / "worktrees"
     if worktrees.is_dir():
         for tree in sorted(worktrees.iterdir()):
             found.append(Log(repo, tree.name, tree / "logs" / "HEAD", tree / "HEAD"))
@@ -163,3 +168,28 @@ def history(log: Log, since: datetime) -> tuple[list[Entry], dict[str, Any]]:
         lines, end = _complete(stream.read())
     found = entries(log, lines[-MAX_HISTORY:], current)
     return [e for e in found if e.occurred_at >= since], {"inode": inode, "offset": end}
+
+
+_REMOTE = re.compile(r"github\.com[:/](?P<repo>[\w.-]+/[\w.-]+?)(?:\.git)?/?$")
+
+
+def remote(root: Path) -> str | None:
+    """The repository's GitHub ``owner/name`` from its Git config (``origin`` first), if any."""
+    common = gitdir(root)
+    if common is None:
+        return None
+    try:
+        lines = (common / "config").read_text("utf-8").splitlines()
+    except OSError:
+        return None
+    found: dict[str, str] = {}
+    section = ""
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("["):
+            section = stripped
+        elif section.startswith('[remote "') and stripped.startswith("url"):
+            match = _REMOTE.search(stripped.partition("=")[2].strip())
+            if match:
+                found.setdefault(section[9:-2], match["repo"])
+    return found.get("origin") or next(iter(found.values()), None)

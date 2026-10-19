@@ -5,12 +5,21 @@ from typing import Any
 
 from ppma_bridge.google.http import GoogleHTTP
 
+# The first snapshot reads only this recent mail; history brings everything after it (#749).
+WINDOW_DAYS = 30
+
 
 class GmailAPI:
     """Only GET profile, message listing, message reads and incremental history."""
 
-    def __init__(self, http: GoogleHTTP) -> None:
-        self.http = http
+    def __init__(self, http: GoogleHTTP, *, window_days: int = WINDOW_DAYS) -> None:
+        if type(window_days) is not int or not 1 <= window_days <= 3650:
+            raise ValueError("window_days must be a whole number of days from 1 to 3650")
+        self.http, self.window_days = http, window_days
+
+    @property
+    def query(self) -> str:
+        return f"-in:sent -in:draft -in:spam -in:trash newer_than:{self.window_days}d"
 
     async def profile(self) -> dict[str, Any]:
         return await self.http.request("GET", "/users/me/profile")
@@ -18,7 +27,7 @@ class GmailAPI:
     async def messages(self, page: str | None) -> dict[str, Any]:
         params: dict[str, str | int] = {
             "maxResults": 100,
-            "q": "-in:sent -in:draft -in:spam -in:trash",
+            "q": self.query,
         }
         if page:
             params["pageToken"] = page

@@ -77,3 +77,12 @@ def test_owner_labels_are_read_back() -> None:
     policy = state.parse(_records(state.label_delta("diet.meal_logged", "health", at=T0)))
     assert policy.owner_labels() == {"diet.meal_logged": "health"}
     assert policy.level("health", "calendar") == "ask"
+
+
+def test_only_a_ui_command_to_the_inbox_in_the_owners_space_goes_to_the_owner() -> None:
+    """ADR-0033 Amendment 2, #609: the inbox follows only the owner's space; anywhere else
+    nothing shows a ``ui.*`` to it, so rule 13 checks it like any command."""
+    assert check.to_owner("inbox", "ui.ask", "me")
+    assert not check.to_owner("inbox", "ui.ask", "work")
+    assert not check.to_owner("inbox", "calendar.add_block", "me")
+    assert not check.to_owner("calendar", "ui.notify", "me")

@@ -146,6 +146,59 @@ class Unplaced(_Frozen):
     app: str | None = None
 
 
+HOLDERS = ("user", "ppma", "other", "none", "unknown")
+"""The holder values the Core knows; any other value reads as ``unknown`` (ADR-0024)."""
+
+type HandoverKind = Literal["offered", "request", "answer"]
+type ClaimState = Literal["pending", "won", "lost"]
+
+
+class Hold(_Frozen):
+    """The holder record of one piece of an app's work (ADR-0039 point 2)."""
+
+    work: str
+    holder: str
+    """``user``, ``ppma``, ``other``, ``none`` or ``unknown``, as the Core attributes it."""
+    strength: Literal["hard", "soft"] = "hard"
+    who: str | None = None
+    offered: bool = False
+    until: AwareUtc | None = None
+    event_id: str
+    """The report (or the Core's own trigger) that set the current state."""
+    held_since: AwareUtc
+    handover: str | None = None
+    """What handed the work to PPMA: the ``user.request``, the answer or the ``offered`` report."""
+    handover_kind: HandoverKind | None = None
+    handover_at: AwareUtc | None = None
+    claim: str | None = None
+    """PPMA's claim in force: the claim command's id, or ``internal:<decision>``."""
+    claim_state: ClaimState | None = None
+    claimed_as: tuple[str, str | None, str] | None = None
+    """The ``(holder, who, strength)`` the app reported for PPMA's claim: its refresh is PPMA's."""
+    released: tuple[str, ...] = ()
+    """Claim ids PPMA released: a report they caused no longer reads as ``ppma``."""
+    asked: str | None = None
+    """Rule 15's open ``ui.ask`` on this work (a soft hold of the user's)."""
+    asked_for: AwareUtc | None = None
+    """The ``held_since`` of the soft hold rule 15 asked about: never asked twice."""
+
+    @property
+    def triple(self) -> tuple[str, str | None, str]:
+        return (self.holder, self.who, self.strength)
+
+    def effective(self, now: datetime) -> str:
+        """The holder as rule 15 reads it: a lapsed soft hold, or an unknown value, is unknown."""
+        if self.holder not in HOLDERS:
+            return "unknown"
+        if self.strength == "soft" and self.until is not None and self.until <= now:
+            return "unknown"
+        return self.holder
+
+    @property
+    def handed_over_to_ppma(self) -> bool:
+        return self.handover is not None
+
+
 class Entry(_Frozen):
     """One thing PPMA holds: identity, current claim, origin, confidence, tier, links, evidence."""
 
@@ -168,6 +221,16 @@ class Entry(_Frozen):
     shaped_by: tuple[EventSource, ...] | None = None
     """The events that created, changed or evidenced the entry (ADR-0033); ``None`` on an entry
     stored before the field existed (unknown). Kept inside the Core, like the evidence."""
+    hold: Hold | None = None
+    """Who holds this piece of an app's work (ADR-0039): set only by the Core, never a verb."""
+
+    @model_serializer(mode="wrap")
+    def serialize_entry(self, handler: SerializerFunctionWrapHandler) -> dict[str, JsonValue]:
+        """No ``hold`` key on an entry that carries none: records keep their old shape."""
+        value: dict[str, JsonValue] = handler(self)
+        if self.hold is None:
+            value.pop("hold", None)
+        return value
 
     @model_validator(mode="after")
     def legacy_evidence_count(self) -> Self:

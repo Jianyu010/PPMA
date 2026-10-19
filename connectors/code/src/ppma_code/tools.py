@@ -1,17 +1,22 @@
-"""The connector's three tools, drafts only (PPMA#430).
+"""The connector's tools: drafts (PPMA#430), and claiming an issue (ADR-0039).
 
 ``draft_review_comment`` writes into a pending review the connector created; if the user already
 has their own pending review on that PR, it refuses rather than touch the user's draft.
 ``discard_draft_review`` deletes only a pending review the connector created. ``pr_status``
-reads. The runtime has applied the execution policy before any of these runs.
+reads. ``claim_issue`` and ``release_claim`` take an issue for PPMA and give it back
+(``claiming.py``); they are the only writes others see. The runtime has applied the execution
+policy before any of these runs.
 """
 
+import re
 from typing import Any, Literal
 
-from pydantic import Field, ValidationError
+from pydantic import Field, ValidationError, model_validator
 
 from ppma_code.changes import payload
-from ppma_code.github import GitHub, GitHubError
+from ppma_code.claiming import Claimer, Refused
+from ppma_code.github import GitHub, GitHubError, text
+from ppma_code.holders import Claim
 from ppma_contracts.base import ContractModel, NonEmptyStr
 
 
@@ -32,8 +37,25 @@ class DraftComment(OnPr):
     """The diff side a line comment is on: ``LEFT`` for a removed line, else ``RIGHT``."""
 
 
-class Refused(Exception):
-    """The tool will not do this; the message says why."""
+class OnIssue(OnPr):
+    """An issue (the claim tools refuse a pull request), named by its work URI as the Core
+    sends it (``{"work": "code://github/o/r/issues/7"}``, contract §5) or by repo and number."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _from_work(cls, raw: Any) -> Any:
+        if not isinstance(raw, dict) or raw.get("work") is None:
+            return raw
+        found = _WORK.match(str(raw["work"]))
+        if found is None:
+            raise ValueError("work must be code://github/<owner>/<repo>/issues/<number>")
+        repo, number = found["repo"], int(found["number"])
+        if raw.get("repo", repo) != repo or raw.get("number", number) != number:
+            raise ValueError("work names another issue than repo and number")
+        return {**raw, "repo": repo, "number": number}
+
+
+_WORK = re.compile(r"^code://github/(?P<repo>[\w.-]+/[\w.-]+)/issues/(?P<number>[1-9]\d*)$")
 
 
 class Tools:
@@ -44,19 +66,37 @@ class Tools:
     PPMA's draft from the user's.
     """
 
-    def __init__(self, github: GitHub) -> None:
+    def __init__(
+        self, github: GitHub, acting: GitHub | None = None, acting_login: str | None = None
+    ) -> None:
         self.github = github
+        self.claimer = Claimer(github, acting, acting_login)
         self.own_reviews: dict[str, int] = {}
+        self.claims: dict[str, Claim] = {}
+        """PPMA's claims, by item key; like its reviews, GitHub shows them as the user's."""
+
+    @property
+    def acting_login(self) -> str | None:
+        """The login of PPMA's own account, when claims are made with it."""
+        return self.claimer.acting_login
 
     def load(self, raw: dict[str, Any]) -> None:
         self.own_reviews = {str(k): int(v) for k, v in raw.get("own_reviews", {}).items()}
+        self.claims = {str(k): Claim(**v) for k, v in raw.get("claims", {}).items()}
 
     def dump(self) -> dict[str, Any]:
-        return {"own_reviews": dict(self.own_reviews)}
+        return {
+            "own_reviews": dict(self.own_reviews),
+            "claims": {k: vars(v) for k, v in self.claims.items()},
+        }
 
-    async def run(self, name: str, args: dict[str, Any]) -> tuple[str, Any]:
+    async def run(self, name: str, args: dict[str, Any], command_id: str = "") -> tuple[str, Any]:
         """``("executed", result)`` or ``("rejected", reason)``; GitHub failures raise."""
         try:
+            if name == "claim_issue":
+                return "executed", await self.claim(OnIssue.model_validate(args), command_id)
+            if name == "release_claim":
+                return "executed", await self.release(OnIssue.model_validate(args))
             if name == "draft_review_comment":
                 return "executed", await self.draft(DraftComment.model_validate(args))
             if name == "discard_draft_review":
@@ -104,6 +144,17 @@ class Tools:
         self.own_reviews.pop(args.key)
         return {"review_id": own, "discarded": True}
 
+    async def claim(self, args: OnIssue, command_id: str) -> dict[str, Any]:
+        held = self.claims.get(args.key)
+        claim = await self.claimer.claim(args.repo, args.number, command_id, held)
+        self.claims[args.key] = claim
+        return {"claimed": True, "work": _work(args), "via": claim.via, "command": claim.command}
+
+    async def release(self, args: OnIssue) -> dict[str, Any]:
+        await self.claimer.release(args.repo, args.number, self.claims.get(args.key))
+        self.claims.pop(args.key, None)
+        return {"released": True, "work": _work(args)}
+
     async def status(self, args: OnPr) -> dict[str, Any]:
         try:
             hit = await self.github.issue(args.repo, args.number)
@@ -113,8 +164,18 @@ class Tools:
             raise Refused(f"{args.key} is an issue, not a pull request.")
         item = await self.github.item(hit, detail=True)
         login = await self.github.me()
+        bodies = dict(item.review_text)
         return {
             **payload(item, login),
             "failing": list(item.failing),
-            "reviews": [{"reviewer": r, "state": s} for _, r, s in item.reviews],
+            "reviews": [_review(r, s, bodies.get(i)) for i, r, s in item.reviews],
         }
+
+
+def _work(args: OnIssue) -> str:
+    return f"code://github/{args.repo}/issues/{args.number}"
+
+
+def _review(reviewer: str, state: str, raw: str | None) -> dict[str, Any]:
+    body, truncated = text(raw)
+    return {"reviewer": reviewer, "state": state, "body": body, "truncated": truncated}

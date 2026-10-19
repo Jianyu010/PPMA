@@ -8,6 +8,8 @@
 //   flow     ->  Core         /v0/spaces/me/flow         (ADR-0033, owner routes of the contract)
 //                             /_local/flow/event-types   (#433, the manifests' event types)
 //   backup   ->  Runtime      /_local/status, /_local/export  (ADR-0035, #461, #462, #464)
+//   timezone ->  Core         /_local/timezone          (#668, the user's zone)
+//   holding  ->  Core         /v0/spaces/me/holding     (ADR-0039, #735: take_open per app)
 //
 // Each area is "live" when PPMA answers its collection route, and falls back to "preview" (in-memory
 // stand-in, labelled in the UI) when that route is missing (404/405) or PPMA is unreachable. Only
@@ -44,6 +46,8 @@ export const sources = {
   imports: { mode: "preview", reason: "not checked yet" },
   flow: { mode: "preview", reason: "not checked yet" },
   backup: { mode: "preview", reason: "not checked yet" },
+  timezone: { mode: "preview", reason: "not checked yet" },
+  holding: { mode: "preview", reason: "not checked yet" },
   memory: { mode: "preview", reason: "not checked yet" },
   work: { mode: "preview", reason: "not checked yet" },
 };
@@ -100,7 +104,7 @@ function headersFor(body) {
   return headers;
 }
 
-async function call(method, path, body) {
+async function call(method, path, body, { signal } = {}) {
   let response;
   try {
     response = await fetch(path, {
@@ -108,8 +112,12 @@ async function call(method, path, body) {
       headers: headersFor(body),
       body: body === undefined || body instanceof FormData ? body : JSON.stringify(body),
       cache: "no-store",
+      signal,
     });
-  } catch {
+  } catch (error) {
+    // Intentional cancellation is not a connectivity failure. In particular,
+    // read-only usage polling aborts on timeout or when the warning is turned off.
+    if (error?.name === "AbortError") throw error;
     throw new Missing("PPMA is not reachable");
   }
   if (response.status === 404 || response.status === 405) {
@@ -159,6 +167,12 @@ const PROBE = { probe: true };
 export const engines = {
   list: () => live("engines", () => call("GET", "/_local/engines"), preview.engines.list, PROBE),
   health: () => live("engines", () => call("GET", "/_local/engines/health"), preview.engines.list),
+  models: (kind) => {
+    if (sources.engines.mode !== "live") {
+      throw new PpmaError(503, "Connect PPMA before listing available CLI models.");
+    }
+    return call("GET", `/_local/engines/models?kind=${encodeURIComponent(kind)}`);
+  },
   // Engine settings are security-sensitive and must never claim to save or test
   // against an in-memory preview. Retry discovery when the backend comes online.
   update: async (slot, change) => {
@@ -188,6 +202,13 @@ export const engines = {
     }
     return call("POST", `/_local/engines/${slot}/test`);
   },
+};
+
+// ------------------------------------------------------------------ inference usage (read-only status, #677)
+// The existing owner-only local status route reports completed live calls and tokens.
+// Reading it costs no model tokens and changes no Core state.
+export const inference = {
+  tally: async (signal) => (await call("GET", "/_local/status?space=me", undefined, { signal }))?.inference ?? null,
 };
 
 // ------------------------------------------------------------------ flow policy (Core, ADR-0033)
@@ -220,6 +241,27 @@ export const flow = {
   setLabel: async (type, sensitivity) => {
     await liveFlow();
     return call("PUT", `${flowPath}/labels/${encodeURIComponent(type)}`, { sensitivity });
+  },
+};
+
+// ------------------------------------------------------------------ who holds the work (Core, ADR-0039)
+//
+// HoldingPolicy   { space, default_take_open: boolean,
+//                   apps: [{app, take_open, pinned, set_at, acts_as: "user"|"own_account"|null}] }
+// take_open true is a teammate (PPMA may claim work nobody holds), false a delegate (only what
+// the user hands over). The owner pins it per app; preview shows the shape and saves nothing.
+
+const holdingPath = `/v0/spaces/${FLOW_SPACE}/holding`;
+
+export const holding = {
+  get: () => live("holding", () => call("GET", holdingPath), preview.holding.get, PROBE),
+  /** Pin whether PPMA may take open work in `app`. Needs the live Core: preview saves nothing. */
+  setTakeOpen: async (app, takeOpen) => {
+    if (sources.holding.mode !== "live") await holding.get();
+    if (sources.holding.mode !== "live") {
+      throw new PpmaError(503, "PPMA is not connected, so nothing was saved. Open PPMA from its desktop app and retry.");
+    }
+    return call("PUT", `${holdingPath}/${encodeURIComponent(app)}`, { take_open: takeOpen });
   },
 };
 
@@ -261,6 +303,36 @@ export const backup = {
   },
 };
 
+// ------------------------------------------------------------------ timezone (Core, #668)
+//
+// UserZone { zone, source: "pinned"|"detected"|"default", detected, detected_at, pinned, pinned_at }
+// The page reports the browser's zone on every load (`detected`), so PPMA follows the user when
+// they travel; a pinned zone wins. Preview keeps nothing and sends nothing.
+
+const previewZone = (detected = null) => ({
+  zone: detected ?? "UTC",
+  source: detected ? "detected" : "default",
+  detected,
+  detected_at: null,
+  pinned: null,
+  pinned_at: null,
+});
+
+export const timezone = {
+  get: () => live("timezone", () => call("GET", "/_local/timezone"), () => previewZone(), PROBE),
+  /** Report the zone this page runs in; the answer is the zone PPMA now writes in. */
+  detected: (zone) =>
+    live("timezone", () => call("POST", "/_local/timezone/detected", { zone }), () => previewZone(zone), PROBE),
+  /** Pin `zone`, or `null` for automatic. Needs the live route: preview saves nothing. */
+  pin: async (zone) => {
+    if (sources.timezone.mode !== "live") await timezone.get();
+    if (sources.timezone.mode !== "live") {
+      throw new PpmaError(503, "PPMA is not connected, so nothing was saved. Open PPMA from its desktop app and retry.");
+    }
+    return call("PUT", "/_local/timezone", { zone });
+  },
+};
+
 // ------------------------------------------------------------------ apps (bridge, #290)
 //
 // AppLink      { app_id, name, kind: "native"|"connector", shares: string[],
@@ -292,17 +364,42 @@ export const apps = {
       () => call("DELETE", `/_local/apps/${encodeURIComponent(appId)}`),
       () => preview.apps.unlink(appId),
     ).then(appsChanged),
+  // Folders { label, folders: string[] }: what a linked app watches (the code connector's
+  // repositories, #663). A 404 means it has none PPMA can change; a preview has none. Paths travel
+  // in the body, never in the URL.
+  folders: (appId) =>
+    live("apps", () => call("GET", `/_local/apps/${encodeURIComponent(appId)}/folders`), () => null),
+  addFolder: (appId, path) =>
+    live(
+      "apps",
+      () => call("POST", `/_local/apps/${encodeURIComponent(appId)}/folders`, { path }),
+      () => null,
+    ),
+  removeFolder: (appId, path) =>
+    live(
+      "apps",
+      () => call("POST", `/_local/apps/${encodeURIComponent(appId)}/folders/remove`, { path }),
+      () => null,
+    ),
 };
 
 // ------------------------------------------------------------------ connectors (bridge, #543)
 //
 // ConnectorOffer { app, distribution, version, description, installed, installed_version,
-//                  compatible: boolean, reason }
-// The connectors this install ships. Adding one installs it in the bridge; it then shows up among
-// the apps to link once its account is connected.
+//                  compatible: boolean, reason, source: "shipped" | "download" }
+// DownloadState  { state: "available" | "rolling" | "no_release" | "no_access" | "offline"
+//                         | "unverified", release }
+// AccountStatus  { app, state: "none"|"waiting"|"connected"|"failed", account, has_client, url,
+//                  detail }
+// The connectors this install ships, and those its own release offers as signed downloads. Adding
+// one installs it in the bridge; it then shows up among the apps to link once its account is
+// connected. Connecting starts Google's sign-in in the system browser and returns at once; the
+// status says when it is done.
 
 export const connectors = {
   list: () => live("apps", () => call("GET", "/_local/connectors"), preview.connectors.list),
+  downloads: () =>
+    live("apps", () => call("GET", "/_local/connectors/downloads"), preview.connectors.downloads),
   add: (app) =>
     live(
       "apps",
@@ -314,6 +411,26 @@ export const connectors = {
       "apps",
       () => call("DELETE", `/_local/connectors/${encodeURIComponent(app)}`),
       () => preview.connectors.remove(app),
+    ),
+  account: (app) =>
+    live(
+      "apps",
+      () => call("GET", `/_local/connectors/${encodeURIComponent(app)}/account`),
+      () => preview.connectors.account(app),
+    ),
+  /** { account, test_account: true, client: <the Desktop OAuth client JSON> | null } */
+  connect: (app, request) =>
+    live(
+      "apps",
+      () => call("POST", `/_local/connectors/${encodeURIComponent(app)}/account`, request),
+      () => preview.connectors.connect(app, request),
+    ),
+  /** Stops a sign-in under way (#658): Google never calls back after refusing an account. */
+  cancel: (app) =>
+    live(
+      "apps",
+      () => call("DELETE", `/_local/connectors/${encodeURIComponent(app)}/account`),
+      () => preview.connectors.cancel(app),
     ),
 };
 
@@ -393,6 +510,8 @@ export const feed = {
       () => call("GET", `/_local/feed/${encodeURIComponent(id)}/why`),
       () => preview.feed.why(id),
     ),
+  /** Ask PPMA to do something (#653): the inbox posts it as a `user.request`; → { id, text }. */
+  ask: (text) => live("feed", () => call("POST", "/_local/requests", { text }), () => preview.feed.ask(text)),
 
   /**
    * Keep `onItems(items)` current: the full list, oldest first. Live over SSE

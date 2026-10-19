@@ -104,7 +104,7 @@ class Commander:
 
             blocks = (*blocks, text_block("RESPONSE_RECEIPTS", receipt_text))
         try:
-            asks = self._asks.labelled(call.decide_labels(space_view, woke_by))
+            asks = self._asks.labelled(call.decide_labels(space_view, woke_by, now=now))
             answer, raw = await asks.json(
                 prompts.DECIDE_TASK,
                 prompts.DECIDE_FRAMING,

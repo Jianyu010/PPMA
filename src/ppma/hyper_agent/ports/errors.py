@@ -13,9 +13,13 @@ recorded, never retried in a loop.
 class InferenceError(Exception):
     """Base class for a failure raised by a south-port adapter (model or harness).
 
-    ``calls`` is how many engine calls the failed ask made: 1 unless the adapter says otherwise
-    (a re-ask that failed after a shape-breaking first answer made 2). The call policy adds it to
-    the answer's ``calls`` when a retry succeeds, so the cost basis counts every call made.
+    ``calls`` counts engine calls made *within the invocation that raised this error*.
+    A raw failing transport attempt reports only its own egress (0 for a proven unsent
+    preflight refusal, otherwise 1 unless known more). An outer shape re-ask or retry wrapper
+    then adds calls already spent in earlier attempts. The default is conservatively 1 when
+    exact egress is unknown. Each failed invocation must raise its own exception instance:
+    wrappers update ``calls`` as they propagate it, so reusing an old error object across
+    independent invocations would double-count and violate this accounting contract.
     """
 
     calls: int = 1
@@ -47,6 +51,8 @@ class NotClearedError(PermanentInferenceError):
     ``engine``, ``level`` and ``missing`` say the refusal as data (names, never content,
     ADR-0028 decision 5), so the home screen can tell the owner what was set aside (#530).
     """
+
+    calls: int = 0  # Trust refusal is preflight: no engine call was sent.
 
     def __init__(
         self,

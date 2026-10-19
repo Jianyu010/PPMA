@@ -157,6 +157,29 @@ BATCH_JURISDICTION_FRAMING = f"{JURISDICTION_FRAMING}\n\n{BATCH_JURISDICTION_ADD
 SINGLE_JURISDICTION_FRAMING = f"{JURISDICTION_FRAMING}\n\n{RESPONDS_ADDITION}"
 """What ``ingest.jurisdiction`` is asked with: the base framing plus ``RESPONDS_ADDITION``."""
 
+USER_WORDS_ADDITION = """\
+This event is the user's own words to PPMA. A question or a one-off ask ("what model are you
+using?", "look into X", "any actionable items?") is not something to remember: create no entry
+for the asking itself. PPMA answers it, and the Core keeps the request only until then. Create
+entries for what the words say about the user or their world, and for a standing instruction
+("always…", "from now on…", "stop doing X") as one lasting entry, such as a procedure or a
+preference. When the words cancel or replace something either surface holds (an earlier
+instruction, a request, a plan), supersede it or resolve it; do not keep both. One entry per
+thing said: never add an episode that only restates the user's message."""
+"""The user-event addition to the jurisdiction framing (prompts doc §3, rule 14, #691)."""
+
+USER_JURISDICTION_FRAMING = f"{JURISDICTION_FRAMING}\n\n{USER_WORDS_ADDITION}"
+"""What ``ingest.jurisdiction`` is asked with for a ``user.*`` event: never ``unplaced`` (the
+user's own words are never a response PPMA must place, rule 12)."""
+
+
+def jurisdiction_framing(message: Message) -> str:
+    """The single-event jurisdiction framing: the user's words, or any other event's."""
+    if message.type.startswith("user."):
+        return USER_JURISDICTION_FRAMING
+    return SINGLE_JURISDICTION_FRAMING
+
+
 TRIM_FRAMING = """\
 The surface has grown past its size limit. Make it smaller without losing what matters:
 retire situations that no longer matter, merge entries that say the same thing, replace many

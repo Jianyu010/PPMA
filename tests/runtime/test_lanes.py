@@ -5,15 +5,24 @@ import gc
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from hashlib import sha256
 
 import pytest
 
 from ppma.core.commit import Applied
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, DecisionKind
-from ppma.core.triggers import BACKGROUND, Profile, TimerTrigger, Trigger
+from ppma.core.triggers import (
+    BACKGROUND,
+    EventTrigger,
+    Profile,
+    SurfaceChangedTrigger,
+    TimerTrigger,
+    Trigger,
+)
 from ppma.hyper_agent.ports import TransientInferenceError
-from ppma.runtime.lanes import Lane, LaneItem, RetryPolicy
+from ppma.runtime.lanes import Lane, LaneItem, RetryPolicy, _trigger_token
+from tests.runtime import helpers
 
 _NOW = datetime(2026, 10, 9, 12, 0, 0, tzinfo=UTC)
 
@@ -56,6 +65,110 @@ async def test_lane_processes_every_submitted_item() -> None:
     await lane.stop()
 
     assert sorted(seen) == ["t1", "t2"]
+
+
+@pytest.mark.anyio
+async def test_interactive_queue_wait_is_logged_without_private_content(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = [100.0]
+    monkeypatch.setattr("ppma.runtime.lanes.monotonic", lambda: now[0])
+    first_started = asyncio.Event()
+    release_first = asyncio.Event()
+
+    async def handler(
+        trigger: Trigger,
+        profile: Profile,
+        on_delta: Callable[[str], Awaitable[None]] | None,
+    ) -> Handled:
+        if isinstance(trigger, TimerTrigger) and trigger.timer_id == "first":
+            first_started.set()
+            await release_first.wait()
+        return _handled("ok")
+
+    lane = Lane("interactive", BACKGROUND, 1, handler)
+    await lane.start()
+    try:
+        with caplog.at_level(logging.INFO, logger="ppma.runtime.lanes"):
+            first = lane.submit(_item("first"))
+            await first_started.wait()
+            private_event = helpers.event(
+                "s1", "notes.page_saved", payload={"text": "private diary entry"}
+            )
+            second = lane.submit(LaneItem(EventTrigger(space="s1", seq=2, message=private_event)))
+            now[0] = 103.0
+            release_first.set()
+            await asyncio.gather(first, second)
+    finally:
+        release_first.set()
+        await lane.stop()
+
+    messages = [r.getMessage() for r in caplog.records if r.name == "ppma.runtime.lanes"]
+    assert len(messages) == 2
+    token = sha256(str(private_event.id).encode("utf-8")).hexdigest()[:16]
+    assert f"lane=interactive trigger=EventTrigger token={token} wait_s=" in messages[1]
+    assert float(messages[1].split("wait_s=")[1]) == 3.0
+    assert str(private_event.id) not in "\n".join(messages)
+    assert "private diary entry" not in "\n".join(messages)
+
+
+@pytest.mark.anyio
+async def test_diagnostic_exception_cannot_strand_lane_futures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken_token(trigger: Trigger) -> str:
+        raise ValueError("private diagnostics failure")
+
+    monkeypatch.setattr("ppma.runtime.lanes._trigger_token", broken_token)
+    seen: list[str] = []
+
+    async def handler(
+        trigger: Trigger,
+        profile: Profile,
+        on_delta: Callable[[str], Awaitable[None]] | None,
+    ) -> Handled:
+        assert isinstance(trigger, TimerTrigger)
+        seen.append(trigger.timer_id)
+        return _handled(trigger.timer_id)
+
+    lane = Lane("interactive", BACKGROUND, 1, handler)
+    await lane.start()
+    try:
+        results = await asyncio.wait_for(
+            asyncio.gather(lane.submit(_item("first")), lane.submit(_item("second"))),
+            timeout=3.0,
+        )
+    finally:
+        await lane.stop()
+
+    assert [result.decision.decision_id for result in results] == ["first", "second"]
+    assert seen == ["first", "second"]
+
+
+@pytest.mark.anyio
+async def test_background_lane_does_not_log_fast_queue_drains(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("ppma.runtime.lanes.monotonic", lambda: 1.0)
+
+    async def handler(
+        trigger: Trigger,
+        profile: Profile,
+        on_delta: Callable[[str], Awaitable[None]] | None,
+    ) -> Handled:
+        return _handled("ok")
+
+    lane = Lane("background", BACKGROUND, 1, handler)
+    await lane.start()
+    try:
+        with caplog.at_level(logging.INFO, logger="ppma.runtime.lanes"):
+            await lane.submit(_item("fast"))
+    finally:
+        await lane.stop()
+
+    assert not [r for r in caplog.records if r.name == "ppma.runtime.lanes"]
 
 
 @pytest.mark.anyio
@@ -239,3 +352,40 @@ async def test_permanent_failure_is_never_reported_as_a_retry() -> None:
 
     assert notices == []
     assert ended == []
+
+
+def test_coalesced_surface_wake_never_inherits_a_single_request_token() -> None:
+    user = helpers.event("s1", "user.request", payload={"text": "private"})
+    event = EventTrigger(space="s1", seq=1, message=user)
+    single = SurfaceChangedTrigger("s1", ("surface/wake/1",), _NOW, 1, (str(user.id),))
+    multiple = SurfaceChangedTrigger("s1", ("surface/wake/1",), _NOW, 1, (str(user.id), "other"))
+    assert _trigger_token(event) is not None
+    # Even one recorded cause cannot prove exclusivity: the Core can coalesce
+    # additional pending wake records after this trigger was submitted.
+    assert _trigger_token(single) is None
+    assert _trigger_token(multiple) is None
+
+
+@pytest.mark.anyio
+async def test_surface_wake_queue_log_uses_none_sentinel(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def handler(
+        trigger: Trigger,
+        profile: Profile,
+        on_delta: Callable[[str], Awaitable[None]] | None,
+    ) -> Handled:
+        return _handled("ok")
+
+    lane = Lane("interactive", BACKGROUND, 1, handler)
+    await lane.start()
+    try:
+        wake = SurfaceChangedTrigger("s1", ("surface/wake/1",), _NOW, 1, ("private-source",))
+        with caplog.at_level(logging.INFO, logger="ppma.runtime.lanes"):
+            await lane.submit(LaneItem(wake))
+    finally:
+        await lane.stop()
+
+    lines = [r.getMessage() for r in caplog.records if r.name == "ppma.runtime.lanes"]
+    assert any("trigger=SurfaceChangedTrigger token=none wait_s=" in line for line in lines)
+    assert not any("private-source" in line for line in lines)

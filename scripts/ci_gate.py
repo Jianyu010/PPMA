@@ -16,9 +16,10 @@ REST API with the workflow's ``GITHUB_TOKEN``.
 - **``ready`` added**: accepted only when the person who added it is a maintainer (repository role
   ``admin`` or ``maintain``), the PR is not a draft, GitHub has computed that it merges into its
   base without conflicts, and every tier-1 check (``REQUIRED_CHECKS``) passed on the head commit.
-  Otherwise the label is removed, the reason is commented and ``merge-gate`` fails. Accepted:
-  ``merge-gate`` goes pending and the scenario gate starts;
-- **``ready`` removed**: ``merge-gate`` fails.
+  Otherwise the label is removed, the reason is commented and the automatic route judges the PR
+  (``auto``). Accepted: ``merge-gate`` goes pending and the scenario gate starts;
+- **``ready`` removed**: the automatic route judges the PR (``ready`` is optional, ADR-0021
+  Amendment 6).
 
 ``finish --result success|failure`` (after the scenario gate) posts ``merge-gate`` on the commit
 that ran, and only success when ``ready`` is still on, that commit is still the PR's head, every
@@ -32,12 +33,12 @@ the gate green while it runs, fails or is cancelled.
 ``auto`` (ADR-0021 Amendment 3 point 1, #440) is the second route to a green ``merge-gate``, with no
 label: it posts success when tier 1 passed on the head, the OpenCode review of that head reports no
 blocking findings, no unresolved Codex thread carries a P0 or P1, and the PR is open to the route
-(not a draft, no ``hold`` label; every path is open to it, CI, ADRs and AGENTS.md §4 included,
+(not a draft, no ``pr/hold`` label; every path is open to it, CI, ADRs and AGENTS.md §4 included,
 ADR-0021 Amendment 6). A review counts
 only when ``github-actions[bot]`` posted it with the head's marker while a successful
 ``pull_request_target`` run of main's ``opencode-review.yml`` for that head was running. Anything
 missing keeps the gate pending (fail closed); ``ready`` stays the route a person can always take.
-It runs when a tier-1 run or the review finishes (``workflow_run``), when ``hold`` changes or the
+It runs when a tier-1 run or the review finishes (``workflow_run``), when ``pr/hold`` changes or the
 PR becomes or stops being a draft, on a manual dispatch from ``main``, and every 15 minutes over
 the PRs it posted (``--all``), which is how a Codex thread opened or resolved later is seen. A base
 change makes the earlier tier 1 and review stale until a new push, so ``guard`` sets the gate of a
@@ -54,6 +55,8 @@ reason two open PRs with one head would share it, so the gate never passes such 
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import json
 import os
 import re
@@ -62,15 +65,21 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from typing import Any
 
 LABEL = "ready"
-HOLD = "hold"
+HOLD = "pr/hold"
+# The pre-#598 name still holds for a transition, so a PR held before the rename stays held.
+HOLD_NAMES = frozenset({HOLD, "hold"})
 CONTEXT = "merge-gate"
-WAITING = f"waiting for tier 1 and the review, or a maintainer's `{LABEL}`, on this commit"
+WAITING = "waiting for tier 1 and the AI review on this commit"
 REVIEW_WORKFLOW = "opencode-review.yml"
 REVIEW_AUTHOR = "github-actions[bot]"
 REVIEW_MARKER = re.compile(r"<!--\s*opencode-review:sha=([0-9a-f]{40})\s*-->")
+REVIEW_STATE = re.compile(r"<!--\s*opencode-review:state=([A-Za-z0-9+/=_-]+)\s*-->")
+REVIEW_FINDING = re.compile(r"<!--\s*opencode-review:finding=(F[1-9][0-9]*)\s*-->")
+FINDING_REPLY = re.compile(r"(?m)^\s*(?:Re:\s*)?(F[1-9][0-9]*)\s*[:-]\s*\S", re.I)
 REVIEW_HEADING = "### OpenCode review"
 REVIEW_CLEAN = "**Verdict: ✅ no blocking findings.**"
 CODEX = "chatgpt-codex-connector"
@@ -191,7 +200,7 @@ class GitHub:
             "query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:"
             "$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$after)"
             "{pageInfo{hasNextPage endCursor} nodes{isResolved "
-            "comments(first:1){nodes{author{login} body}}}}}}}"
+            "comments(first:100){pageInfo{hasNextPage} nodes{author{login} body}}}}}}}"
         )
         threads: list[dict[str, Any]] = []
         after: str | None = None
@@ -201,19 +210,39 @@ class GitHub:
             pull = ((data or {}).get("data") or {}).get("repository", {}).get("pullRequest") or {}
             found = pull.get("reviewThreads") or {}
             for node in found.get("nodes") or []:
-                first = ((node.get("comments") or {}).get("nodes") or [{}])[0] or {}
+                comments = node.get("comments") or {}
+                # Missing late replies never creates false success: without an eligible
+                # reply in the visible comments, the finding remains unanswered. Resolved
+                # or unrelated long threads must not hold the whole PR.
+                incomplete = bool((comments.get("pageInfo") or {}).get("hasNextPage"))
+                nodes = comments.get("nodes") or []
+                first = nodes[0] if nodes else {}
                 threads.append(
                     {
                         "resolved": bool(node.get("isResolved")),
                         "author": str((first.get("author") or {}).get("login") or ""),
                         "body": str(first.get("body") or ""),
+                        "incomplete": incomplete,
+                        "replies": [
+                            {
+                                "author": str((c.get("author") or {}).get("login") or ""),
+                                "body": str(c.get("body") or ""),
+                            }
+                            for c in nodes[1:]
+                        ],
                     }
                 )
             info = found.get("pageInfo") or {}
             if not info.get("hasNextPage"):
                 return threads
             after = info.get("endCursor")
-        raise RuntimeError(f"PR #{number} has more review threads than the gate reads")
+        # Even at the extreme pagination limit, unrelated PRs must continue progressing.
+        threads.append({"resolved": False, "author": "", "body": "", "missing_roots": True})
+        return threads
+
+    def issue_comments(self, number: int, since: str) -> list[dict[str, Any]]:
+        """Conversation replies after a review, for findings without inline threads."""
+        return self.pages(f"/issues/{number}/comments?since={urllib.parse.quote(since, safe=':')}")
 
     def labeled_by(self, number: int) -> str:
         """Who added ``ready`` most recently ("" if nobody)."""
@@ -327,7 +356,7 @@ def review_problems(
         return ["no OpenCode review of this commit yet"]
     latest = max(own, key=lambda r: str(r.get("submitted_at") or ""))
     if verdict(str(latest.get("body") or "")) != REVIEW_CLEAN:
-        return ["the OpenCode review of this commit has blocking findings"]
+        return ["the OpenCode review of this commit has blocking findings; fix them and push"]
     at = str(latest.get("submitted_at") or "")
     produced = any(
         run.get("event") == "pull_request_target"
@@ -343,6 +372,119 @@ def review_problems(
     return []
 
 
+def _open_findings(body: str) -> set[str] | None:
+    """Open finding IDs in the reviewer's bounded, structured ledger.
+
+    None means missing or invalid evidence when the review reported findings. An unstructured
+    review with no findings remains compatible with reviews posted before the ledger existed.
+    """
+    markers = REVIEW_STATE.findall(body)
+    if not markers:
+        if "New findings:" in body or "Still open from earlier rounds" in body:
+            return None
+        return set()
+    try:
+        encoded = markers[-1].replace("-", "+").replace("_", "/")
+        encoded += "=" * (-len(encoded) % 4)
+        packed = base64.b64decode(encoded, validate=True)
+        if len(packed) > 100_000:
+            return None
+        decoder = zlib.decompressobj()
+        raw = decoder.decompress(packed, 250_001)
+        if not decoder.eof or decoder.unconsumed_tail or len(raw) > 250_000:
+            return None
+        state = json.loads(raw)
+        findings = state["findings"]
+        if not isinstance(findings, list) or len(findings) > 200:
+            return None
+        ids: set[str] = set()
+        for finding in findings:
+            if not isinstance(finding, dict):
+                return None
+            fid = finding.get("id")
+            if not isinstance(fid, str) or not re.fullmatch(r"F[1-9][0-9]*", fid):
+                return None
+            # Unknown future statuses are outstanding, never silently closed. The author
+            # can still acknowledge the finding, so a producer change cannot deadlock all PRs.
+            if finding.get("status") not in {"fixed", "answered", "dismissed", "gone"}:
+                ids.add(fid)
+        return ids
+    except (ValueError, KeyError, TypeError, zlib.error, binascii.Error):
+        return None
+
+
+def review_finding_problems(
+    gh: GitHub,
+    pull: dict[str, Any],
+    reviews: list[dict[str, Any]],
+    threads: list[dict[str, Any]],
+) -> list[str]:
+    """Require an explicit answer or resolved thread for every open OpenCode finding.
+
+    The review is authenticated separately by review_problems. The reviewer's own ledger
+    identifies F1/F2 across rounds; random PR text or a verdict line cannot erase findings.
+    Thread replies must come from the PR author or repository owner; body-only findings are
+    answered by a conversation comment beginning with 'F2: <reason or fix>'.
+    """
+    sha, number = pull["head"]["sha"], int(pull["number"])
+    own = [
+        r
+        for r in reviews
+        if (r.get("user") or {}).get("login") == REVIEW_AUTHOR
+        and sha in REVIEW_MARKER.findall(str(r.get("body") or ""))
+    ]
+    if not own:
+        return ["no OpenCode review of this commit yet"]
+    latest = max(own, key=lambda r: str(r.get("submitted_at") or ""))
+    outstanding = _open_findings(str(latest.get("body") or ""))
+    if outstanding is None:
+        return [
+            "OpenCode finding ledger is missing or invalid; re-run the review, "
+            "or push a new head if the review remains malformed"
+        ]
+    if not outstanding:
+        return []
+
+    author = str((pull.get("user") or {}).get("login") or "").lower()
+    actors = {author, gh.repo.split("/")[0].lower()} - {""}
+    answered: set[str] = set()
+    for thread in threads:
+        if str(thread.get("author") or "").lower() not in {
+            REVIEW_AUTHOR.lower(),
+            "github-actions",
+        }:
+            continue
+        match = REVIEW_FINDING.search(str(thread.get("body") or ""))
+        if not match or match.group(1) not in outstanding:
+            continue
+        fid = match.group(1)
+        if thread.get("resolved") or any(
+            str(reply.get("author") or "").lower() in actors
+            and str(reply.get("body") or "").strip()
+            for reply in thread.get("replies") or []
+        ):
+            answered.add(fid)
+
+    if outstanding - answered:
+        since = str(latest.get("submitted_at") or "")
+        for comment in gh.issue_comments(number, since):
+            if str((comment.get("user") or {}).get("login") or "").lower() not in actors:
+                continue
+            if str(comment.get("created_at") or "") < since:
+                continue
+            matches = FINDING_REPLY.findall(str(comment.get("body") or ""))
+            answered.update(fid.upper() for fid in matches)
+    missing = sorted(outstanding - answered, key=lambda fid: int(fid[1:]))
+    return (
+        [
+            f"{len(missing)} unanswered OpenCode finding(s): {', '.join(missing[:8])}; "
+            "reply with the fix or reason, or resolve each inline thread"
+        ]
+        if missing
+        else []
+    )
+
+
 def verdict(body: str) -> str:
     """The review's verdict line: the first non-empty line after its heading ("" if none).
 
@@ -356,14 +498,19 @@ def verdict(body: str) -> str:
 
 
 def codex_problems(threads: list[dict[str, Any]]) -> list[str]:
-    """Unresolved Codex threads with a P0 or P1 finding."""
+    """Unresolved Codex P0/P1 threads, or missing roots after the thread-page limit."""
+    if any(t.get("missing_roots") for t in threads):
+        # Missing roots can hide a P0/P1, unlike truncated replies on known threads.
+        return ["review thread roots could not be fully read; this PR stays pending"]
     open_findings = [
         t
         for t in threads
         if not t["resolved"] and t["author"].startswith(CODEX) and CODEX_BLOCKING.search(t["body"])
     ]
     if open_findings:
-        return [f"{len(open_findings)} unresolved Codex P0/P1 thread(s)"]
+        return [
+            f"{len(open_findings)} unresolved Codex P0/P1 thread(s); fix and push, or resolve them"
+        ]
     return []
 
 
@@ -375,7 +522,7 @@ def auto_problems(gh: GitHub, pull: dict[str, Any], required: list[str]) -> list
         return ["the PR is not open"]
     if pull.get("draft"):
         return ["the PR is a draft"]
-    if HOLD in labels:
+    if HOLD_NAMES & set(labels):
         return [f"the PR is on `{HOLD}`"]
     if pull.get("mergeable") is False:
         return ["the PR conflicts with its base"]
@@ -393,8 +540,13 @@ def auto_problems(gh: GitHub, pull: dict[str, Any], required: list[str]) -> list
     ):
         return ["tier 1 ran before the PR's base changed; push to run it again"]
     problems = tier1_problems(runs, required)
-    problems += review_problems(sha, gh.reviews(number), gh.review_runs(sha), since)
-    problems += codex_problems(gh.threads(number))
+    reviews = gh.reviews(number)
+    review_issues = review_problems(sha, reviews, gh.review_runs(sha), since)
+    problems += review_issues
+    threads = gh.threads(number)
+    if not review_issues:
+        problems += review_finding_problems(gh, pull, reviews, threads)
+    problems += codex_problems(threads)
     return problems
 
 
@@ -410,25 +562,36 @@ def auto(gh: GitHub, number: int, required: list[str], run_url: str, wait: bool 
     ``guard`` run starts after the write and posts over it. That is what keeps a run judging an
     old snapshot from restoring a gate that ``guard`` reset or the human route posted.
     """
+    for attempt in range(REJUDGES + 1 if wait else 1):
+        if attempt:
+            print(f"auto: #{number}: mergeability was being recomputed; judging again")
+            time.sleep(REJUDGE_DELAY_S)
+        if not _judge(gh, number, required, run_url, wait):
+            return
+
+
+def _judge(gh: GitHub, number: int, required: list[str], run_url: str, wait: bool) -> bool:
+    """One judgement of ``auto``; True when only GitHub recomputing ``mergeable`` stopped it."""
     pull = gh.pull(number, wait=wait)
     if LABEL in {label["name"] for label in pull.get("labels", [])}:
         print(f"auto: #{number} has `{LABEL}`; the human route posts the gate")
-        return
+        return False
     unknown = not wait and pull.get("mergeable") is None and pull.get("state", "open") == "open"
     problems = auto_problems(gh, {**pull, "mergeable": True} if unknown else pull, required)
     if not problems:
         if unknown:
             print(f"auto: #{number}: mergeable not computed yet; left for the next sweep")
-            return
-        if _changed(gh.pull(number, wait=False), pull):
+            return False
+        now = gh.pull(number, wait=False)
+        if _changed(now, pull):
             print(f"auto: #{number}: the PR changed while it was judged; nothing posted")
-            return
-        _post(gh, pull, "success", AUTO_SUCCESS, run_url, required)
-        return
+            return _recomputing(now, pull)
+        return _post(gh, pull, "success", AUTO_SUCCESS, run_url, required)
     if any("concluded" in p for p in problems):
         print(f"auto: #{number}: {problems[0]} (revoke has failed the gate)")
-        return
+        return False
     _post(gh, pull, "pending", f"{AUTO_PENDING}{problems[0]}", run_url, required)
+    return False
 
 
 CHANGED = "the PR changed while it was judged; the next event or sweep judges it again"
@@ -444,7 +607,17 @@ def _changed(now: dict[str, Any], judged: dict[str, Any]) -> bool:
         or now.get("state", "open") != "open"
         or now.get("draft")
         or now.get("mergeable") is not True  # a conflict, or GitHub recomputing after a base move
-        or {LABEL, HOLD} & labels
+        or {LABEL, *HOLD_NAMES} & labels
+    )
+
+
+def _recomputing(now: dict[str, Any], judged: dict[str, Any]) -> bool:
+    """Whether the only change since ``judged`` is GitHub recomputing ``mergeable`` (a base move).
+
+    Nothing else will wake the route for that: no event fires when the computation ends.
+    """
+    return bool(
+        now.get("mergeable") is None and _changed({**now, "mergeable": True}, judged) is False
     )
 
 
@@ -455,8 +628,11 @@ def _post(
     description: str,
     run_url: str,
     required: list[str],
-) -> None:
-    """Post the automatic route's gate, then re-read the PR and repair what changed meanwhile."""
+) -> bool:
+    """Post the automatic route's gate, then re-read the PR and repair what changed meanwhile.
+
+    True when the repair was only mergeability being recomputed: the caller judges again.
+    """
     number, sha = int(pull["number"]), pull["head"]["sha"]
     gh.status(sha, state, description, run_url)
     try:
@@ -477,9 +653,9 @@ def _post(
         # this PR's head has moved on, so its status still matters there.
         shared = f"head is also the head of open PR #{others[0]}"
         gh.status(sha, "pending", f"{AUTO_PENDING}{shared}", run_url)
-        return
+        return False
     if after["head"]["sha"] != sha:
-        return  # a new head has its own gate; this commit's status no longer matters
+        return False  # a new head has its own gate; this commit's status no longer matters
     if LABEL in {label["name"] for label in after.get("labels", [])}:
         # The human route took over meanwhile. Its guard either runs after this write and posts
         # over it, or already ran; reach the verdict guard reaches (who added the label, draft,
@@ -489,13 +665,18 @@ def _post(
         problems = ready_problems(role, after, gh.check_runs(sha), required)
         if problems:
             gh.status(sha, "pending", f"`{LABEL}` is being checked: {problems[0]}", run_url)
-            return
+            return False
         finish(gh, number, sha, "success", run_url, required)
-        return
+        return False
     if state == "success" and _changed(after, pull):
         gh.status(sha, "pending", f"{AUTO_PENDING}{CHANGED}", run_url)
+        return _recomputing(after, pull)
+    return False
 
 
+# A base move makes GitHub recompute `mergeable` for a while, and no event ends that: judge again.
+REJUDGES = 2
+REJUDGE_DELAY_S = 30.0
 AUTO_SUCCESS = "tier 1 passed and the AI review is clean (automatic)"
 AUTO_PENDING = "automatic route: "
 BASE_CHANGED = "the PR's base changed; push to run tier 1 again"
@@ -510,9 +691,9 @@ SWEEP_SLOT_S = 900  # the schedule's interval; the starting PR moves on by one e
 def sweep(gh: GitHub, required: list[str], run_url: str, budget_s: float = SWEEP_BUDGET_S) -> None:
     """Re-evaluate every open PR whose ``merge-gate`` the automatic route posted.
 
-    A Codex thread opened or resolved after the gate was posted wakes no trusted workflow (review
-    events run the PR's own workflow file), so a scheduled sweep on main's code catches it. The
-    sweep never waits for ``mergeable``, starts no PR after ``budget_s`` seconds and makes no API
+    A review reply or Codex thread change wakes no trusted workflow (review events run the PR's
+    own workflow file), so a scheduled sweep on main's code catches it. The sweep never waits
+    for ``mergeable``, starts no PR after ``budget_s`` seconds and makes no API
     call after ``SWEEP_GRACE_S`` more, so it ends inside its job's timeout. It starts one PR
     further along each 15-minute slot, so when the budget runs out the same PRs are not the ones
     left over every time.
@@ -588,21 +769,21 @@ def guard(gh: GitHub, event: dict[str, Any], required: list[str], run_url: str) 
             )
             gh.comment(
                 number,
-                f"{what} since `{LABEL}`, so the label was removed. "
-                f"A maintainer re-adds `{LABEL}` after a look; that re-runs the scenario gate.",
+                f"{what} since `{LABEL}`, so the label was removed. The automatic route judges "
+                "the new head once tier 1 and the AI review are done; no label is needed.",
             )
         return False
     if action in ("converted_to_draft", "ready_for_review") and LABEL not in labels:
         auto(gh, number, required, run_url)
         return False
     label = (event.get("label") or {}).get("name")
-    if label == HOLD and action in ("labeled", "unlabeled") and LABEL not in labels:
+    if label in HOLD_NAMES and action in ("labeled", "unlabeled") and LABEL not in labels:
         auto(gh, number, required, run_url)
         return False
     if label != LABEL:
         return False
     if action == "unlabeled":
-        gh.status(sha, "failure", f"`{LABEL}` removed", run_url)
+        auto(gh, number, required, run_url)  # `ready` is optional: the automatic route takes over
         return False
     if action != "labeled":
         return False
@@ -614,9 +795,10 @@ def guard(gh: GitHub, event: dict[str, Any], required: list[str], run_url: str) 
             number,
             f"`{LABEL}` was removed (added by @{sender}):\n"
             + "\n".join(f"- {p}" for p in problems)
-            + f"\n\nFix that, then a maintainer adds `{LABEL}` again. [Gate run]({run_url})",
+            + "\n\nFix that and push; the automatic route merges the PR once tier 1 and the AI "
+            + f"review pass, no label needed. [Gate run]({run_url})",
         )
-        gh.status(sha, "failure", f"`{LABEL}` rejected: {problems[0]}", run_url)
+        auto(gh, number, required, run_url)
         return False
     gh.status(sha, "pending", "scenario gate running", run_url)
     return True
@@ -644,7 +826,7 @@ def finish(
     elif still_ready:
         gh.status(sha, "success", "reviewed, tier 1 and scenario gate passed", run_url)
     else:
-        gh.status(sha, "failure", f"scenario gate passed but `{LABEL}` was removed", run_url)
+        auto(gh, number, required, run_url)  # `ready` was removed: back to the automatic route
 
 
 def revoke(gh: GitHub, sha: str, workflow: str, conclusion: str, run_url: str) -> None:
@@ -652,14 +834,12 @@ def revoke(gh: GitHub, sha: str, workflow: str, conclusion: str, run_url: str) -
     if conclusion == "success":
         return
     if conclusion == "in_progress":
-        gh.status(
-            sha, "pending", f"{workflow} is running again; then a maintainer re-adds `{LABEL}`"
-        )
+        gh.status(sha, "pending", f"{workflow} is running again")
         return
     gh.status(
         sha,
         "failure",
-        f"{workflow} concluded {conclusion}; fix it, then a maintainer re-adds `{LABEL}`",
+        f"{workflow} concluded {conclusion}; fix it and push",
         run_url,
     )
 

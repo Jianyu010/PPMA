@@ -22,11 +22,12 @@ from ppma.hyper_agent.adapters.agents._render import (
 )
 from ppma.hyper_agent.adapters.agents._sandbox import Sandboxer, SandboxUnavailable, sandboxed
 from ppma.hyper_agent.adapters.agents._subprocess import (
+    MAX_STDOUT_LINE,
     CompletedRun,
     Invocation,
     Runner,
+    child_env,
     run_subprocess,
-    scrub_env,
 )
 from ppma.hyper_agent.adapters.agents.openai_compat import _within_text_budget
 from ppma.hyper_agent.ports import (
@@ -41,41 +42,97 @@ from ppma.hyper_agent.ports import (
 CliKind = Literal["codex", "opencode"]
 
 
-def parse_events(kind: CliKind, stdout: bytes) -> tuple[str, str | None]:
-    """Accept only agent message / text JSONL events, never tool stdout."""
-    parts: list[str] = []
-    request_id: str | None = None
-    completed = False
-    for line in stdout.decode("utf-8", errors="replace").splitlines():
+MAX_CLI_ANSWER_CHARS = 1024 * 1024
+MAX_CLI_ANSWER_EVENTS = 100_000
+
+
+class _EventCollector:
+    """Incremental bounded JSONL parser. Tool stdout is never retained."""
+
+    def __init__(self, kind: CliKind) -> None:
+        self.kind = kind
+        self.parts: list[str] = []
+        self.size = 0
+        self.count = 0
+        self.request_id: str | None = None
+        self.completed = False
+        self.error: PermanentInferenceError | None = None
+
+    def feed(self, line: bytes) -> None:
+        # Remember failures even when an injected runner incorrectly swallows
+        # an exception raised by the stdout callback.
+        if self.error is not None:
+            raise self.error
+        try:
+            self._parse_line(line)
+        except PermanentInferenceError as exc:
+            self.error = exc
+            raise
+
+    def _parse_line(self, line: bytes) -> None:
         if not line.strip():
-            continue
+            return
+        if len(line) > MAX_STDOUT_LINE:
+            raise PermanentInferenceError(f"{self.kind}: JSONL event exceeds stream limit")
         try:
             event = json.loads(line)
-        except ValueError:
-            raise PermanentInferenceError(f"{kind}: invalid JSONL response") from None
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            raise PermanentInferenceError(f"{self.kind}: invalid JSONL response") from None
         if not isinstance(event, dict):
-            raise PermanentInferenceError(f"{kind}: invalid event")
-        if event.get("type") in {"turn.failed", "error", "session.error"}:
-            raise PermanentInferenceError(f"{kind}: provider reported failure")
-        if kind == "codex":
-            if event.get("type") == "turn.completed":
-                completed = True
-            if event.get("type") == "item.completed":
+            raise PermanentInferenceError(f"{self.kind}: invalid event")
+        event_type = event.get("type")
+        # Untyped diagnostic frames were previously ignored; non-null malformed
+        # types must still fail closed rather than raising TypeError in dispatch.
+        if event_type is not None and not isinstance(event_type, str):
+            raise PermanentInferenceError(f"{self.kind}: invalid event")
+        if event_type in {"turn.failed", "error", "session.error"}:
+            raise PermanentInferenceError(f"{self.kind}: provider reported failure")
+        if self.kind == "codex":
+            if event_type == "turn.completed":
+                self.completed = True
+            if event_type == "item.completed":
                 item = event.get("item")
                 if isinstance(item, dict) and item.get("type") == "agent_message":
-                    text = item.get("text")
-                    if isinstance(text, str):
-                        parts.append(text)
-                    request_id = str(item["id"]) if item.get("id") else request_id
+                    answer = item.get("text")
+                    if not isinstance(answer, str):
+                        raise PermanentInferenceError("codex: malformed agent answer event")
+                    self._add(answer)
+                    self.request_id = str(item["id"]) if item.get("id") else self.request_id
         else:
-            if event.get("type") == "text":
+            if event_type == "text":
                 part = event.get("part")
-                if isinstance(part, dict) and isinstance(part.get("text"), str):
-                    parts.append(part["text"])
-            request_id = str(event["sessionID"]) if event.get("sessionID") else request_id
-    if not parts or (kind == "codex" and not completed):
-        raise PermanentInferenceError(f"{kind}: no completed model answer")
-    return "".join(parts), request_id
+                if not isinstance(part, dict) or not isinstance(part.get("text"), str):
+                    raise PermanentInferenceError("opencode: malformed text event")
+                self._add(part["text"])
+            self.request_id = str(event["sessionID"]) if event.get("sessionID") else self.request_id
+
+    def _add(self, text: str) -> None:
+        self.count += 1
+        if self.count > MAX_CLI_ANSWER_EVENTS:
+            raise PermanentInferenceError(f"{self.kind}: too many answer events")
+        self.size += len(text)
+        if self.size > MAX_CLI_ANSWER_CHARS:
+            raise PermanentInferenceError(f"{self.kind}: model answer exceeds size limit")
+        self.parts.append(text)
+
+    def result(self, *, dropped_events: int = 0) -> tuple[str, str | None]:
+        if self.error is not None:
+            raise self.error
+        # A dropped line could have contained an answer event. Do not claim a
+        # complete answer when stream truncation makes that unverifiable.
+        if dropped_events:
+            raise PermanentInferenceError(f"{self.kind}: incomplete JSONL stream")
+        if not self.parts or (self.kind == "codex" and not self.completed):
+            raise PermanentInferenceError(f"{self.kind}: no completed model answer")
+        return "".join(self.parts), self.request_id
+
+
+def parse_events(kind: CliKind, stdout: bytes) -> tuple[str, str | None]:
+    """Parse an in-memory fixture; live runners feed events incrementally."""
+    events = _EventCollector(kind)
+    for line in stdout.splitlines():
+        events.feed(line)
+    return events.result()
 
 
 class CliAgent:
@@ -152,12 +209,14 @@ class CliAgent:
                 text = prompt
                 if reask is not None:
                     text += f"\n\n### PREVIOUS ANSWER\n{reask.previous}\n\n{reask.text}"
+                events = _EventCollector(self.kind)
                 invocation = Invocation(
                     argv=argv,
                     stdin=text.encode(),
                     timeout=remaining(),
-                    env=scrub_env(os.environ),
+                    env=child_env(os.environ),
                     cwd=workdir,
+                    stdout_line=events.feed,
                 )
                 try:
                     result: CompletedRun = await self._run(invocation)
@@ -167,7 +226,7 @@ class CliAgent:
                     raise PermanentInferenceError(f"{self.kind}: CLI unavailable") from exc
                 if result.returncode:
                     raise PermanentInferenceError(f"{self.kind}: CLI exited {result.returncode}")
-                answer, request_id = parse_events(self.kind, result.stdout)
+                answer, request_id = events.result(dropped_events=result.dropped_events)
                 return RawAnswer(
                     text=answer,
                     usage=Usage(input_tokens=0, output_tokens=0),

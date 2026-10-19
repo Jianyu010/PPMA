@@ -46,8 +46,8 @@ def test_every_reserved_namespace_with_standard_types_is_covered() -> None:
     assert namespaces <= set(RESERVED_NAMESPACES)
 
 
-def test_all_seventeen_standard_types_are_registered() -> None:
-    assert len(STANDARD_TYPES) == 17
+def test_all_eighteen_standard_types_are_registered() -> None:
+    assert len(STANDARD_TYPES) == 18
 
 
 def test_command_outcome_modified_requires_modified_args() -> None:

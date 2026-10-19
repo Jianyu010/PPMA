@@ -19,9 +19,9 @@ from typing import Any
 
 import uvicorn
 from fastapi import FastAPI
+from ppma_bridge.sdk.dialogs import Asker, NullAsker, mac_asker
 
 from ppma_eventkit.connector import Connector
-from ppma_eventkit.dialogs import Asker, NullAsker
 from ppma_eventkit.store import FakeStore, Store
 
 logger = logging.getLogger(__name__)
@@ -32,12 +32,10 @@ DEFAULT_APP = Path("~/Applications/PPMA Calendar Connector.app")
 
 
 def _asker(no_dialogs: bool) -> Asker:
-    """The native macOS dialogs, or ``NullAsker`` off macOS and with ``--no-dialogs``."""
+    """PPMA's desktop app (else macOS dialogs), or ``NullAsker`` off macOS / ``--no-dialogs``."""
     if no_dialogs or sys.platform != "darwin":
         return NullAsker()
-    from ppma_eventkit.dialogs import MacAsker
-
-    return MacAsker()
+    return mac_asker()
 
 
 def build(
@@ -56,7 +54,7 @@ def build(
         tasks: list[asyncio.Task[None]] = []
         try:
             tasks.append(_watched(pairing.run(), "eventkit-pairing"))
-            await pairing.ready.wait()
+            await until_ready(pairing.ready, tasks[0])
             tasks.append(_watched(connector.run(), "eventkit-connector"))
             yield
         finally:
@@ -90,6 +88,32 @@ def _watched(work: Coroutine[Any, Any, None], name: str) -> asyncio.Task[None]:
     return task
 
 
+READY_TIMEOUT = 60.0
+"""Seconds the pairing may take to advertise before startup fails: generous for a loaded machine
+(macOS's Calendar prompt comes before startup, so it never counts here), still a clear failure
+for a pairing that will never be ready."""
+
+
+async def until_ready(
+    ready: asyncio.Event, pairing: asyncio.Task[None], timeout: float = READY_TIMEOUT
+) -> None:
+    """Wait for the pairing to be ready; fail startup if it stops first or takes too long."""
+    waiting = asyncio.create_task(ready.wait())
+    try:
+        done, _ = await asyncio.wait(
+            {waiting, pairing}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED
+        )
+    finally:
+        waiting.cancel()
+        await asyncio.gather(waiting, return_exceptions=True)
+    if ready.is_set():
+        return
+    if pairing in done:
+        error = None if pairing.cancelled() else pairing.exception()
+        raise RuntimeError("the pairing stopped before it was ready") from error
+    raise TimeoutError(f"the pairing was not ready within {timeout:.0f} s")
+
+
 def check(store: Store) -> dict[str, object]:
     """The ``--check`` report over the import window; reads only."""
     from datetime import UTC, datetime
@@ -100,6 +124,53 @@ def check(store: Store) -> dict[str, object]:
     return store.check(now - PAST, now + FUTURE)
 
 
+def _forwarded(args: argparse.Namespace) -> list[str]:
+    """The arguments the app bundle runs the connector with."""
+    return [
+        "--port",
+        str(args.port),
+        "--data-dir",
+        str(args.data_dir.expanduser()),
+        "--poll",
+        str(args.poll),
+    ]
+
+
+def login_command(args: argparse.Namespace) -> None:
+    """``--login on|off|refresh``: start the connector at login through its app bundle (#627).
+
+    ``on`` writes the bundle and its LaunchAgent and (re)starts the connector; ``refresh`` does the
+    same only when the agent is already installed (an upgrade uses it); ``off`` removes the agent
+    and stops the connector. The data directory and the link are untouched either way.
+    """
+    from ppma_bridge.sdk.login import LoginError, installed
+
+    from ppma_eventkit import login
+
+    data_dir = args.data_dir.expanduser()
+    log = login.LOG.expanduser()
+    try:
+        if args.login == "off":
+            removed = login.turn_off(data_dir)
+            print(
+                "Stopped; it no longer starts at login."
+                if removed
+                else "It was not set to start at login."
+            )
+            return
+        if args.login == "refresh" and not installed(login.LABEL):
+            print("Not set to start at login; nothing to refresh.")
+            return
+        bundle = DEFAULT_APP.expanduser()
+        login.turn_on(Path(sys.executable), _forwarded(args), data_dir, bundle=bundle, log=log)
+    except LoginError as error:
+        sys.exit(f"Could not set the connector to start at login: {error}")
+    print(
+        f"Started {bundle}; it starts at every login. "
+        f"Allow Calendar and Reminders if macOS asks. Log: {log}"
+    )
+
+
 def install_app(args: argparse.Namespace) -> None:
     """Write the app bundle and open it: as the connector, or once with ``--check``.
 
@@ -108,17 +179,10 @@ def install_app(args: argparse.Namespace) -> None:
     exit and prints that file. No file means the check failed: exit nonzero, pointing at the log.
     """
     from ppma_eventkit.bundle import make_bundle
+    from ppma_eventkit.login import LOG
 
-    forwarded = [
-        "--port",
-        str(args.port),
-        "--data-dir",
-        str(args.data_dir.expanduser()),
-        "--poll",
-        str(args.poll),
-    ]
-    log = Path("~/Library/Logs/ppma-eventkit.log").expanduser()
-    bundle = make_bundle(DEFAULT_APP.expanduser(), Path(sys.executable), forwarded, log)
+    log = LOG.expanduser()
+    bundle = make_bundle(DEFAULT_APP.expanduser(), Path(sys.executable), _forwarded(args), log)
     if not args.check:
         subprocess.run(["open", str(bundle)], check=True)
         print(f"Opened {bundle}; allow Calendar and Reminders when macOS asks. Log: {log}")
@@ -153,10 +217,21 @@ def main() -> None:
         action="store_true",
         help=f"write {DEFAULT_APP} (needed for macOS's access prompt) and open it",
     )
+    parser.add_argument(
+        "--login",
+        choices=["on", "off", "refresh"],
+        help="on: write the app and start it at every login (macOS LaunchAgent); "
+        "off: stop it and no longer start it; refresh: restart it if it is on",
+    )
     parser.add_argument("--report", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if args.install_app and args.fake:
+    if (args.install_app or args.login) and args.fake:
         parser.error("--fake needs no app (no calendar access); run --check --fake instead")
+    if args.login:
+        if args.check or args.install_app:
+            parser.error("--login runs on its own (it writes the app itself)")
+        login_command(args)
+        return
     if args.install_app:
         install_app(args)
         return

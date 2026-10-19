@@ -10,17 +10,32 @@ from fastapi.params import Depends
 from fastapi.responses import JSONResponse
 
 from ppma_bridge.local import BridgeError, local_url
-from ppma_bridge.models import AppCandidate, AppLink, ConnectorOffer, LinkRequest
+from ppma_bridge.models import (
+    AccountRequest,
+    AccountStatus,
+    AppCandidate,
+    AppLink,
+    ConnectorOffer,
+    DownloadState,
+    FolderRequest,
+    Folders,
+    LinkRequest,
+)
 from ppma_bridge.service import BridgeService
 from ppma_contracts.base import AppId
 
 if TYPE_CHECKING:
     # The installer needs the host extra (filelock, packaging); only a served host passes one.
+    from ppma_bridge.accounts import Accounts
     from ppma_bridge.connector_install import Installer
 
 
 def create_host(
-    service: BridgeService, key: str, *, installer: "Installer | None" = None
+    service: BridgeService,
+    key: str,
+    *,
+    installer: "Installer | None" = None,
+    accounts: "Accounts | None" = None,
 ) -> FastAPI:
     """No CORS and no public bind; the browser reaches this only through PPMA's owner proxy."""
     if len(key) < 32:
@@ -82,8 +97,24 @@ def create_host(
         await service.unlink(app_id, local_url(ppma_url), owner)
         return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
+    # A linked app's watched folders (#663): the bridge holds its pairing key, PPMA does not.
+    @app.get("/apps/{app_id}/folders")
+    async def folders(app_id: AppId, response: Response) -> Folders:
+        response.headers["Cache-Control"] = "no-store"
+        return await service.folders(app_id)
+
+    @app.post("/apps/{app_id}/folders")
+    async def add_folder(app_id: AppId, body: FolderRequest, response: Response) -> Folders:
+        response.headers["Cache-Control"] = "no-store"
+        return await service.add_folder(app_id, body)
+
+    @app.post("/apps/{app_id}/folders/remove")
+    async def remove_folder(app_id: AppId, body: FolderRequest, response: Response) -> Folders:
+        response.headers["Cache-Control"] = "no-store"
+        return await service.remove_folder(app_id, body)
+
     if installer is not None:
-        # The owner adds connectors this install ships (#543); a name, never a path or a URL.
+        # The owner adds connectors this install offers (#543); a name, never a path or a URL.
         connectors = installer
         lock = asyncio.Lock()
 
@@ -91,6 +122,14 @@ def create_host(
         async def offered(response: Response) -> list[ConnectorOffer]:
             response.headers["Cache-Control"] = "no-store"
             return await asyncio.to_thread(connectors.listing)
+
+        @app.get("/connectors/downloads")
+        async def downloads(response: Response) -> DownloadState:
+            response.headers["Cache-Control"] = "no-store"
+            if connectors.downloads is None:
+                return DownloadState(state="rolling")
+            status = await asyncio.to_thread(connectors.downloads.status)
+            return DownloadState(state=status.state, release=status.release)
 
         @app.post("/connectors/{app_id}", status_code=201)
         async def add(app_id: AppId, response: Response) -> ConnectorOffer:
@@ -105,7 +144,31 @@ def create_host(
                     # Its credentials and sync state stay in the vault until the owner forgets
                     # them; only the code goes, and only once nothing is linked to it.
                     raise BridgeError("Unlink this connector before removing it.", 409)
+                if accounts is not None and accounts.signing_in(app_id):
+                    # Its sign-in would finish against code that is gone; the GUI cannot always
+                    # tell (its status reads may fail), so the bridge decides.
+                    raise BridgeError("A sign-in to this connector is still running.", 423)
                 await asyncio.to_thread(connectors.remove, app_id)
             return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+    if accounts is not None:
+        # Connecting an added connector's account from the GUI (#543), as ``ppma-bridge connect``.
+        signin = accounts
+
+        @app.get("/connectors/{app_id}/account")
+        async def account(app_id: AppId, response: Response) -> AccountStatus:
+            response.headers["Cache-Control"] = "no-store"
+            return await asyncio.to_thread(signin.status, app_id)
+
+        @app.post("/connectors/{app_id}/account", status_code=202)
+        async def connect(app_id: AppId, body: AccountRequest, response: Response) -> AccountStatus:
+            response.headers["Cache-Control"] = "no-store"
+            return await signin.connect(app_id, body)
+
+        @app.delete("/connectors/{app_id}/account")
+        async def cancel(app_id: AppId, response: Response) -> AccountStatus:
+            # Stops a running sign-in (#658); the account connected before, if any, stays.
+            response.headers["Cache-Control"] = "no-store"
+            return await signin.cancel(app_id)
 
     return app

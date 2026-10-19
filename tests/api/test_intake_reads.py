@@ -323,7 +323,7 @@ async def test_a_replayed_event_keeps_its_hold_and_resume_waits_for_it(tmp_path:
         assert hold is not None
 
         core = app.state.core
-        async with core._ingest_lock(v0.SPACE):
+        async with core._ingest_lock(v0.SPACE).hold():
             await core._events.ingest(v0.SPACE, meal)
         assert await _reads(app) == reads, "no second read"
         again = await v0.state_of(app).get(v0.SPACE, f"intake/held/{meal.id}")

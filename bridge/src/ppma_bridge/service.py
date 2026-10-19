@@ -5,6 +5,7 @@ import re
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import ppma_contracts
 from ppma_bridge.local import (
@@ -20,6 +21,8 @@ from ppma_bridge.models import (
     AppLink,
     Descriptor,
     Discovery,
+    FolderRequest,
+    Folders,
     LinkRequest,
     NativeStatus,
     SavedLink,
@@ -283,3 +286,35 @@ class BridgeService:
                     500,
                 ) from exc
             self.store.links = next_links
+
+    # ---------------------------------------------------------------- folders (#663)
+
+    def _linked_record(self, app_id: str) -> Discovery:
+        if app_id not in self.store.links:
+            raise BridgeError("This App is not linked.", 404)
+        record = next((item for item in discover(self.discovery) if item.app_id == app_id), None)
+        if record is None:
+            raise BridgeError("The App is not running.", 503)
+        return record
+
+    async def _folders(self, app_id: str, method: str, path: str, body: Any = None) -> Folders:
+        record = self._linked_record(app_id)
+        answer = await request(
+            method, record.address + path, record.pairing_key, body, pairing=True, relay=True
+        )
+        try:
+            return Folders.model_validate(answer)
+        except ValueError as exc:
+            raise BridgeError("The App returned an invalid folder list.", 502) from exc
+
+    async def folders(self, app_id: str) -> Folders:
+        """The folders a linked app watches; 404 when it watches none it lets PPMA edit."""
+        return await self._folders(app_id, "GET", "/_ppma/folders")
+
+    async def add_folder(self, app_id: str, folder: FolderRequest) -> Folders:
+        return await self._folders(app_id, "POST", "/_ppma/folders", folder.model_dump(mode="json"))
+
+    async def remove_folder(self, app_id: str, folder: FolderRequest) -> Folders:
+        return await self._folders(
+            app_id, "POST", "/_ppma/folders/remove", folder.model_dump(mode="json")
+        )

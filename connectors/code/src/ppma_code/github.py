@@ -1,9 +1,11 @@
 """GitHub's REST API, just what the connector needs; the token never leaves this process.
 
 Reads: the user's login, issues and pull requests that involve them updated since a time
-(``/search/issues``), a pull request's details, reviews and checks. Writes: only the user's
-*pending* review (create, add a comment, delete), which GitHub shows to no one else until the
-user submits it. Every call is bounded and never follows redirects.
+(``/search/issues``), their assignees, a pull request's details, reviews and checks, and the
+comments written on an item since a time (issue comments and a pull request's line comments).
+Writes: the user's *pending* review (create, add a comment, delete), which GitHub shows to no one
+else until the user submits it, and the claim calls of ``claiming.py`` (ADR-0039: a comment, a
+label, an assignment). Every call is bounded and never follows redirects.
 """
 
 from dataclasses import dataclass
@@ -17,10 +19,25 @@ MAX_PAGES = 5
 """Search pages per poll (100 items each)."""
 MAX_REVIEW_PAGES = 10
 """Review pages read per pull request (100 each); GitHub lists reviews oldest first."""
+MAX_TEXT = 2000
+"""Characters of a comment's or review's text kept; the rest is cut and marked ``truncated``."""
+MAX_COMMENTS = 20
+"""New comments reported per item and poll (the newest)."""
+MAX_COMMENT_PAGES = 2
+"""Pages read per comment list and poll (100 each); the ``since`` window rarely fills one."""
+CLAIM_MARK = "<!-- ppma-claim command="
+"""How a claim comment of ``claiming.py`` begins its marker."""
+CLOSING_BATCH = 50
+"""Issues asked about in one GraphQL query for the pull requests that close them."""
 
 
 class GitHubError(Exception):
     """GitHub refused or failed; the message is safe to show (no token, no response body)."""
+
+    def __init__(self, message: str, *, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+        """GitHub's HTTP status, or ``None`` when it was not reached."""
 
 
 @dataclass(frozen=True)
@@ -45,6 +62,16 @@ class Item:
     """``(review id, reviewer, state)`` of submitted reviews."""
     requested: bool = False
     """The user is a requested reviewer."""
+    assignees: tuple[str, ...] | None = None
+    """Logins assigned, sorted; ``None`` in state saved before #717 (unknown, not none)."""
+    review_text: tuple[tuple[int, str], ...] = ()
+    """``(review id, body)`` of the submitted reviews read this poll; never saved."""
+    labels: tuple[str, ...] = ()
+    """Label names, sorted."""
+    closing: tuple[tuple[int, str], ...] = ()
+    """For an issue: ``(number, author)`` of the open pull requests that close it, sorted."""
+    mine_at: str = ""
+    """When the user last commented here, as far as the connector read (ISO; ``""``: unseen)."""
 
     @property
     def key(self) -> str:
@@ -78,9 +105,33 @@ class GitHub:
             raise GitHubError(f"GitHub is unreachable ({type(exc).__name__}).") from exc
         if response.status_code >= 400:
             raise GitHubError(
-                f"GitHub refused {method} {path.split('?')[0]} ({response.status_code})."
+                f"GitHub refused {method} {path.split('?')[0]} ({response.status_code}).",
+                status=response.status_code,
             )
         return response.json() if response.content else None
+
+    async def newest(self, path: str, pages: int) -> list[dict[str, Any]]:
+        """The newest ``pages`` pages (100 each) of a list GitHub gives oldest first, oldest
+        first: the first page tells, by its ``Link: rel="last"``, how many there are."""
+        params = {"per_page": 100}
+        try:
+            first = await self._http.get(path, params={**params, "page": 1})
+        except httpx.HTTPError as exc:
+            raise GitHubError(f"GitHub is unreachable ({type(exc).__name__}).") from exc
+        if first.status_code >= 400:
+            raise GitHubError(
+                f"GitHub refused GET {path} ({first.status_code}).", status=first.status_code
+            )
+        last_url = first.links.get("last", {}).get("url")
+        last = int(httpx.URL(last_url).params.get("page", "1")) if last_url else 1
+        out: list[dict[str, Any]] = [] if last > pages else list(first.json())
+        for page in range(max(2, last - pages + 1), last + 1):
+            out += await self._call("GET", path, params={**params, "page": page})
+        return out
+
+    async def call(self, method: str, path: str, **kwargs: Any) -> Any:
+        """One REST call (for ``claiming.py``); raises :class:`GitHubError`."""
+        return await self._call(method, path, **kwargs)
 
     async def me(self) -> str:
         if self.login is None:
@@ -134,6 +185,8 @@ class GitHub:
             "updated_at": str(hit["updated_at"]),
             "created_at": str(hit.get("created_at", "")),
             "comments": int(hit.get("comments", 0)),
+            "assignees": tuple(sorted(str(a["login"]) for a in hit.get("assignees") or ())),
+            "labels": labels(hit),
         }
         if "pull_request" not in hit:
             return Item(kind="issue", state=str(hit["state"]), **base)
@@ -144,6 +197,7 @@ class GitHub:
         reviews = await self._reviews(repo, base["number"])
         head = str(pr["head"]["sha"])
         checks, failing = await self.checks(repo, head)
+        submitted = [r for r in reviews if r.get("state") != "PENDING"]
         return Item(
             kind="pr",
             state="merged" if pr.get("merged") else str(pr["state"]),
@@ -152,13 +206,87 @@ class GitHub:
             checks=checks,
             failing=failing,
             reviews=tuple(
-                (int(r["id"]), str(r["user"]["login"]), str(r["state"]))
-                for r in reviews
-                if r.get("state") != "PENDING"
+                (int(r["id"]), str(r["user"]["login"]), str(r["state"])) for r in submitted
             ),
+            review_text=tuple((int(r["id"]), str(r.get("body") or "")) for r in submitted),
             requested=any(u.get("login") == login for u in pr.get("requested_reviewers", [])),
             **base,
         )
+
+    async def comments(
+        self, item: Item, after: str, *, conversation: bool, lines: bool
+    ) -> tuple[list[dict[str, Any]], int, str]:
+        """Comments others wrote on ``item`` after ``after`` (ISO time), oldest first: its
+        conversation comments, and with ``lines`` a pull request's line comments
+        (``kind: review_comment``). The newest ``MAX_COMMENTS`` of those read, each text cut to
+        ``MAX_TEXT``, and how many were read in all. An issue's comment list
+        (``/issues/{n}/comments``) takes no sort order and lists oldest first, so past
+        ``MAX_COMMENT_PAGES`` pages in one window the shown ones are the newest read, not the
+        newest written, and the count is of those read. Last, when the user's own newest comment
+        read was written (``""``: none), a sign they are working on it (ADR-0039)."""
+        paths = []
+        if conversation:
+            paths.append((f"/repos/{item.repo}/issues/{item.number}/comments", "comment"))
+        if lines and item.kind == "pr":
+            paths.append((f"/repos/{item.repo}/pulls/{item.number}/comments", "review_comment"))
+        login = await self.me()
+        found: list[dict[str, Any]] = []
+        mine = ""
+        for path, kind in paths:
+            for page in range(1, MAX_COMMENT_PAGES + 1):
+                batch = await self._call(
+                    "GET", path, params={"since": after, "per_page": 100, "page": page}
+                )
+                new = [raw for raw in batch if str(raw["created_at"]) > after]
+                own = [raw for raw in new if (raw.get("user") or {}).get("login") == login]
+                # PPMA's own claim comment, written with the user's token, is neither news
+                # nor the user's work
+                theirs = [raw for raw in own if CLAIM_MARK not in str(raw.get("body") or "")]
+                mine = max([mine, *(str(raw["created_at"]) for raw in theirs)])
+                found += [_comment(raw, kind) for raw in new if raw not in own]
+                if len(batch) < 100:
+                    break
+        found.sort(key=lambda c: (c["created_at"], c["id"]))
+        return found[-MAX_COMMENTS:], len(found), mine
+
+    async def closing(
+        self, repo: str, numbers: list[int]
+    ) -> dict[int, tuple[tuple[int, str], ...]]:
+        """For each issue, ``(number, author)`` of the open pull requests that close it.
+
+        One GraphQL query per ``CLOSING_BATCH`` issues; an issue GitHub does not return is left
+        out (its last view stands)."""
+        owner, name = repo.split("/", 1)
+        out: dict[int, tuple[tuple[int, str], ...]] = {}
+        for start in range(0, len(numbers), CLOSING_BATCH):
+            batch = numbers[start : start + CLOSING_BATCH]
+            fields = " ".join(
+                f"i{n}: issue(number: {n}) {{ closedByPullRequestsReferences(first: 10,"
+                " includeClosedPrs: false) { nodes { number state author { login } } } }"
+                for n in batch
+            )
+            query = (
+                "query($owner: String!, $name: String!) {"
+                f" repository(owner: $owner, name: $name) {{ {fields} }} }}"
+            )
+            answer = await self._call(
+                "POST",
+                "/graphql",
+                json={"query": query, "variables": {"owner": owner, "name": name}},
+            )
+            found = ((answer or {}).get("data") or {}).get("repository") or {}
+            for n in batch:
+                refs = (found.get(f"i{n}") or {}).get("closedByPullRequestsReferences")
+                if refs is None:
+                    continue
+                out[n] = tuple(
+                    sorted(
+                        (int(pr["number"]), str((pr.get("author") or {}).get("login", "")))
+                        for pr in refs.get("nodes") or ()
+                        if pr.get("state") == "OPEN"
+                    )
+                )
+        return out
 
     async def checks(self, repo: str, sha: str) -> tuple[str | None, tuple[str, ...]]:
         """``passing``, ``failing``, ``pending`` or ``None`` (no checks), and the failing names."""
@@ -252,3 +380,34 @@ class GitHub:
 
     async def delete_review(self, repo: str, number: int, review_id: int) -> None:
         await self._call("DELETE", f"/repos/{repo}/pulls/{number}/reviews/{review_id}")
+
+
+def labels(hit: dict[str, Any]) -> tuple[str, ...]:
+    """A search hit's label names, sorted."""
+    raw = hit.get("labels") or ()
+    return tuple(sorted(str(x["name"] if isinstance(x, dict) else x) for x in raw))
+
+
+def text(raw: str | None) -> tuple[str, bool]:
+    """A comment's or review's text, cut to ``MAX_TEXT``, and whether it was cut."""
+    body = raw or ""
+    return body[:MAX_TEXT], len(body) > MAX_TEXT
+
+
+def _comment(raw: dict[str, Any], kind: str) -> dict[str, Any]:
+    body, truncated = text(raw.get("body"))
+    out: dict[str, Any] = {
+        "id": int(raw["id"]),
+        "kind": kind,
+        "author": str((raw.get("user") or {}).get("login", "")),
+        "created_at": str(raw["created_at"]),
+        "url": str(raw.get("html_url", "")),
+        "body": body,
+        "truncated": truncated,
+    }
+    if kind == "review_comment":
+        out["path"] = str(raw.get("path", ""))
+        out["line"] = raw.get("line") or raw.get("original_line")
+        if raw.get("pull_request_review_id") is not None:
+            out["review"] = int(raw["pull_request_review_id"])
+    return out

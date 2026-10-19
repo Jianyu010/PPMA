@@ -446,7 +446,13 @@ def check_no_own_retry(agent_factory: ScriptedAgentFactory) -> None:
 def check_trust(agent_factory: ScriptedAgentFactory) -> None:
     """R8 (ADR-0033): sensitivity labels never change an adapter's answer, and behind the trust
     check a request the engine is not cleared for is refused, permanently, before it is sent."""
-    stamped = replace(_request(JsonShape(SCHEMA)), sensitivity=frozenset({"health"}))
+    probe = _request(JsonShape(SCHEMA))
+    labels = frozenset({"health"})
+    stamped = replace(
+        probe,
+        sensitivity=labels,
+        context=tuple(replace(block, sensitivity=labels) for block in probe.context),
+    )
     answer = _ask(agent_factory(EngineScript.ok_json(VALID_JSON)), stamped)
     assert answer.json == VALID_JSON, "trust: a stamped request answers like any other"
     cloud = ClearedAgent(

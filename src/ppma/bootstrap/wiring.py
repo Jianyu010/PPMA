@@ -333,6 +333,7 @@ def wire_core(
     plugins: Sequence[PluginSeed] = (),
     harness: Harness | None = None,
     fast_events: bool = False,
+    default_zone: str = "UTC",
 ) -> WiredCore:
     """Build the object graph over the shared stores (plan §9.2).
 
@@ -340,6 +341,9 @@ def wire_core(
     ``plugins`` are the seeds the Core registers at every start (``--plugins``, the suite guide);
     ``harness`` runs missions (default: ``AskHarness`` over ``agent``); ``fast_events`` turns on
     the early Commander wake :func:`fast_events_enabled` reads from the environment (#405, off).
+    ``harness`` runs missions (default: ``AskHarness`` over ``agent``); ``default_zone`` is the
+    user's timezone until the PPMA app reports one (#668).
+
     """
     registry = PluginRegistry(state)
     policy = expiry or ExpiryPolicy()
@@ -360,6 +364,7 @@ def wire_core(
         trim_threshold=trim_threshold,
         plugins=plugins,
         fast_events=fast_events,
+        default_zone=default_zone,
     )
     return WiredCore(
         core=core,

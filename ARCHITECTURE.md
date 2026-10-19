@@ -86,6 +86,8 @@ app uses, native or bridged. The *bridge host* is one process that runs connecto
 independent app with its own manifest and app id. Connectors are packages the bridge discovers
 through the `ppma.connectors` entry-point group. An install ships their wheels without installing
 them, and the owner adds one from the GUI, which installs it into the bridge's data directory (#543).
+A stable install can also add the connectors its own release carries, signed (Ed25519, key on the
+release runner) and checked against the public key the bridge ships.
 
 ### 2.3 Interfaces between components
 
@@ -137,6 +139,7 @@ Planned splits, each cheap once components are reached through Protocols (#152):
 | Deciding auto-execute vs ask the user | Whoever executes the command: the app, or the bridge executor (policy table, ADR-0006) |
 | How confident a command is | Epistemic Core, `calibration` |
 | Which app a command targets | Epistemic Core, action phase; learned playbook memory (ADR-0018) |
+| Whether PPMA may do a piece of an app's work | The app reports who holds it (`app.holder`); Epistemic Core, rule 15 (`core/commander/holding.py`, ADR-0039); the owner's `take_open` per app |
 | What may leave PPMA, and to whom | Epistemic Core, `core/flow` (flow policy, ADR-0033, rule 13), re-checked by the bridge (planned); toward engines, HyperAgent trust levels (#159) |
 | Signing in to Google or Strava | The bridge's vault |
 | Showing the user a question | The inbox app, or any app that renders `ui.*` itself |
@@ -189,20 +192,34 @@ The persistent, doorbell-triggered daemon.
   pass the app-message doorbell.
 - **Router** — sorts recorded messages into lanes by kind; no model call (whether an event matters
   is the Ingestor's gate, ADR-0026). `user.*` events are never triaged away: a user is waiting, so
-  they go to the `interactive` lane; an app event recorded during an open import session goes to
-  no lane (batch intake reads it from the ledger when the session closes).
+  they go to the `interactive` lane. The built-in inbox's human `ui.ask` answers and dismissals
+  (`command.outcome` with `path: asked` and `status: executed` or `dismissed`) also use
+  `interactive`; its automatic, expired and failed outcomes still use `background`.
+  An app event recorded during an open import session goes to no lane (batch intake reads it
+  from the ledger when the session closes).
 - **Lanes** — separate queues, each with its own concurrency and budget profile: `interactive`,
   `background`, `dispatches`. Queueing policy lives here, never in the Core (ADR-0009).
+  For #688 diagnosis, dequeue emits `lane dequeued` at INFO for all `interactive` work and
+  background/dispatch work that waited at least one second. The log includes lane, trigger
+  class, a 16-hex-character SHA-256 prefix of its trigger ID (when available) and monotonic
+  `wait_s`. Raw app-chosen IDs, message text, payloads and prompts never enter these logs,
+  and diagnostic failures never affect lane processing. This distinguishes queue delay from
+  `core ask completed` wall time; it does not alter priorities or record durable state.
+  A lane's profile may be `urgent` (`interactive` is): the Core's per-space ingest lock, held
+  across an intake's model calls, then lets its events in before queued background work, never
+  interrupting the holder (`core/facade/locks.py`, #688). An import's close, which holds it over
+  every chunk, lets urgent work in between two chunk commits, so a request waits one chunk, not
+  the whole import. Which lane is urgent stays the profile's choice.
 - **Early wake and owed continuations (#405, off by default)** — an event whose gate verdict says
   the user is waiting stops at the gate, and the rest of its ingestion is handed back as a durable
   continuation (`ContinuationTrigger`) rather than run inline. The Runtime queues the surface
-  change that runs the early Commander wake **first** and the continuation after it, on the same
-  lane: the Commander is scheduled before anyone reads the event, and the extraction then runs
-  while it answers, under the ordinary version checks and flow policy. `Runtime.start` re-queues
+  change that runs the early Commander wake **first** and the continuation after it, with a reserved
+  response worker: the Commander and extraction run independently, with response capacity reserved, under the ordinary version checks and flow policy. `Runtime.start` re-queues
   what a restart still owes from the durable per-event progress record, in the same order (owed
   wakes, then owed continuations), so a crash between the gate and the ingestion loses neither the
   event nor the early answer. With `PPMA_FAST_EVENTS` off every event is one trigger and one
   commit, exactly as before.
+
 - **Trigger failures** — a lane retries a *transient* south-port failure (`TransientInferenceError`:
   timeout, 429, dropped connection) with bounded exponential backoff measured on **wall time**
   (`retry_sleep`), never the domain sleeper a test may freeze; an attempt that already forwarded a reply delta is
@@ -270,6 +287,18 @@ ADR-0035) writes the owner's readable copy of a space (`GET /_local/export`, `pp
 versioned zip of JSON and files read from one state snapshot, the ledger up to the head after it
 and the files its events name (`docs/specs/export-format.md`). None of them writes state.
 
+**Inference timing (#688).** The Core's common `Asks` boundary logs `core ask completed`
+with task key, monotonic wall seconds, physical call count, input/output tokens, and an
+ephemeral `token`. Failures (including cancellations) log elapsed seconds, exception class and
+that same token. The Runtime sets it from the 16-hex SHA-256 trigger token logged by
+`lane dequeued` (#707). **Commander surface wakes always use `token=none`** because
+the Core may coalesce several pending causes after their triggers are queued: attributing
+`command.decide` to one user request would be misleading. Concurrent direct requests are
+isolated by `ContextVar`, cleared after Core handling. No prompt, context, attachment, user text, raw
+message ID or exception message is logged by these diagnostics. Together with
+`/_local/status` activity timings, this distinguishes lane queueing, model wall time and
+the remaining commit/delivery interval without changing inference, retries or persisted state.
+
 ### Epistemic Core — `src/ppma/core/` (built; `{surface,plugins,skeleton,ingestor,commander,v0}/`)
 
 The Core rebuilt around one idea (spec `docs/specs/epistemic-core-v0.md`, PPMA#256/#281): **the
@@ -325,10 +354,20 @@ modules and their record shapes; its §12 lists where the code deviates from the
   counts as every sensitive label); the Commander withholds a command whose flow (its bound
   entries, the wake's entries, or the whole surface when it binds nothing) carries a label its
   target is not cleared for, and records an undecided pair as a pending flow (rule 13); a `ui.*`
-  command to the app the waking event came in is not checked (ADR-0033 Amendment 1). The
+  command to the app the waking event came in is not checked (ADR-0033 Amendment 1), nor is a
+  `ui.*` command or plan step to the PPMA app's own `inbox` in the owner's space, the one it
+  follows (Amendment 2, #609). The
   owner reads and pins clearances on `/v0/spaces/{space}/flow` (`core/facade/flow.py`); pinning
   a held pair to `full` commits a `flow_cleared` wake, which the Runtime queues
   (`Runtime.wake_due`), so held work is decided again (#437).
+- **Who holds the work** (ADR-0039, rule 15) ─ an `app.holder` report sets the holder record of
+  the app's `commitment` for that `work` URI with no model call (`core/ingestor/holding.py`, pure
+  transitions in `core/surface/holding.py`; only the Core or the entry's own app sets it). The
+  Commander withholds an effect bound to work the user or someone else holds, asks once about a
+  soft hold of the user's, and claims open or handed-over work first through the app's
+  `holding: claim` tool (`core/commander/holding.py`); the claim's outcome wakes it. PPMA's own
+  checks and lookups bind no held work and are not checked. The owner pins `take_open` per app on
+  `/v0/spaces/{space}/holding` (`core/facade/holding_policy.py`).
 - **Facade** (`core/facade/`) ─ `EpistemicCore` behind the `Core` Protocol the Runtime holds: one
   commit per handle with an optimistic version, wakes as `surface/wake/*` records consumed by the
   Commander's commit (coalescing and restart recovery follow from state), fired timers completed
@@ -344,6 +383,12 @@ modules and their record shapes; its §12 lists where the code deviates from the
   `Core` seam the Runtime and the API hold. `core/asking.py` is the Core's side of `ask`: the
   preamble, typed JSON asks, and the cost and answering agents per decision (`cost` and `model`
   basis refs, #368).
+- **The user's timezone** (`core/user_zone.py`, `core/facade/zones.py`, #668) ─ storage stays
+  UTC; each space holds `settings/timezone` (the zone the PPMA app detected, reported on every
+  load so PPMA follows the user when they travel, and the zone the owner pinned, which wins; with
+  neither, the host's zone). `handle` sets the space's zone for its trigger and `core/asking.py`
+  writes every instant a model sees in that zone with its offset and tells the model to write
+  times for the user in it. Owner routes: `/_local/timezone` (`api/timezone.py`).
 - **Agents** (`hyper_agent/adapters/agents/`) ─ `fake` (scriptable per task; every test),
   headless Claude Code (`claude -p`, the development agent), OpenAI-compatible, record/replay, a
   routing table by task and media class; missions run as one `mission.run` ask (`AskHarness`), or,
@@ -614,8 +659,8 @@ an ingestion commit is two calls, one commit each, and never a second commit per
   categories; `user.*` events, outcomes, answers and mission reports skip it), **extract** (records
   from the event alone, each marked `asserted` when it is the app's own record), **jurisdiction**
   (verbs over both surfaces), one commit. An outcome lives on its command's work record and
-  becomes an entry only when it can change a belief: a query's answer and an `expired` or `failed`
-  outcome reach no model; any other outcome is extracted with its `COMMAND` (#297). A
+  becomes an entry only when it can change a belief: a query's answer, an `expired` or `failed`
+  outcome and a plainly shown notice (#688) reach no model; any other outcome is extracted with its `COMMAND` (#297). A
   `user.request` always reaches the external surface: if the model created nothing for it, the
   Core adds an `episode` situation itself (rule 2). An app event that responds to something PPMA
   has no record of (jurisdiction's `unplaced`) marks what it created `unplaced`, or an `episode`
@@ -649,7 +694,9 @@ an ingestion commit is two calls, one commit each, and never a second commit per
 - **Per-command validation, never a whole-decision gate.** An unknown `(target, type)`, or a
   standard command whose args fail its payload model, is an **unmet capability**: recorded in the
   basis, visible, and the other commands still issue (rule 9). A user request whose wake issued
-  nothing user-facing gets a Core `ui.notify` acknowledgement (rule 2). An effect bound to an
+  nothing user-facing gets a Core `ui.notify` acknowledgement (rule 2); in the PPMA inbox, which
+  showed the request when it came (#695) and answered it from memory beside its intake (a converse
+  turn, ADR-0040), the Core adds nothing. An effect bound to an
   `unplaced` entry, or whose declared `premises` resolve to nothing on record, is withheld as
   unmet (a `ui.*` command may name an unplaced entry as its premise); an unplaced entry no `ui.*` command names gets a Core `ui.notify` (rule 12, ADR-0032).
 - **Confidence** (invariant 10): every command passes the calibrator before it is emitted (the
@@ -693,7 +740,9 @@ an ingestion commit is two calls, one commit each, and never a second commit per
   missing progress or failed actions do not delegate them. A handoff requires a separate explicit
   `user.request`. PPMA may still react to resulting app facts with distinct proactive work.
   On acceptance this supersedes ADR-0009's two-entrance
-  bullet; after the demo the contract adds `recall` (additive) and deprecates `/converse`.
+  bullet; after the demo the contract adds `recall` (additive) and deprecates `/converse` as a chat
+  surface for other apps. PPMA's own request box keeps a one-shot converse answer beside each
+  `user.request` (ADR-0040, accepted: amends ADR-0020 decision 5 for PPMA's own app).
 - **Extending memory.** A suite adds categories and verbs as namespaced plug-ins (state records, never
   code), registered at startup (`--plugins`) or at runtime; they extend PPMA's built-ins and never
   replace them or another app's (ADR-0025, which supersedes ADR-0013/0017's scope rule). A verb may

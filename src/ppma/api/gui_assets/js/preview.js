@@ -176,13 +176,28 @@ const OFFERS = [
 ];
 const CONNECTOR_OF = { "bridge:gcal": "gcal", "bridge:gmail": "gmail" };
 
+// The account each added connector is signed in to; a candidate appears once it is connected.
+const ACCOUNTS = Object.fromEntries(
+  OFFERS.map((o) => [o.app, sample ? { state: "connected", account: "personal" } : { state: "none", account: null }]),
+);
+let previewClient = sample;
+
 function connectorAdded(candidate) {
   const app = CONNECTOR_OF[candidate.candidate_id];
-  return app === undefined || OFFERS.some((o) => o.app === app && o.installed);
+  return app === undefined || OFFERS.some((o) => o.app === app && o.installed && ACCOUNTS[app].state === "connected");
 }
+
+const accountStatus = (app) => ({
+  app,
+  ...ACCOUNTS[app],
+  has_client: previewClient,
+  url: ACCOUNTS[app].state === "waiting" ? "https://accounts.google.com/o/oauth2/v2/auth?preview=1" : null,
+  detail: ACCOUNTS[app].detail ?? null,
+});
 
 export const connectors = {
   list: async () => clone(OFFERS),
+  downloads: async () => ({ state: "rolling", release: null }),
   add: async (app) => {
     const offer = OFFERS.find((o) => o.app === app);
     offer.installed = true;
@@ -194,6 +209,23 @@ export const connectors = {
     offer.installed = false;
     offer.installed_version = null;
     return null;
+  },
+  account: async (app) => clone(accountStatus(app)),
+  // The preview has no browser to send anyone to: the sign-in "finishes" a few seconds later.
+  connect: async (app, request) => {
+    if (!request.client && !previewClient) throw new Error("Choose the OAuth client file Google offers for a Desktop app (a .json file).");
+    if (request.client) previewClient = true;
+    const waiting = { state: "waiting", account: request.account };
+    ACCOUNTS[app] = waiting;
+    setTimeout(() => {
+      // A cancelled sign-in stays cancelled.
+      if (ACCOUNTS[app] === waiting) ACCOUNTS[app] = { state: "connected", account: request.account };
+    }, 3000);
+    return clone(accountStatus(app));
+  },
+  cancel: async (app) => {
+    if (ACCOUNTS[app].state === "waiting") ACCOUNTS[app] = { state: "none", account: null };
+    return clone(accountStatus(app));
   },
 };
 
@@ -224,6 +256,20 @@ const items = sample
         severity: "info",
         decision_id: "d-notice",
         created_at: minutesAgo(95),
+        options: null,
+        allow_free_text: false,
+        link: null,
+        answer: null,
+      },
+      {
+        id: "s-request",
+        kind: "request",
+        title: "Received",
+        body: "Find a slot for a long run this weekend",
+        status: "working",
+        severity: "info",
+        decision_id: null,
+        created_at: minutesAgo(1),
         options: null,
         allow_free_text: false,
         link: null,
@@ -283,6 +329,7 @@ export const feed = {
     emit();
     return clone(item);
   },
+  ask: async (text) => ({ id: null, text, preview: true }),
   why: async (id) => ({
     decision_id: items.find((i) => i.id === id)?.decision_id ?? id,
     rationale:
@@ -382,6 +429,26 @@ const EVENT_TYPES = sample
 export const flow = {
   get: async () => clone(FLOW),
   eventTypes: async () => clone(EVENT_TYPES),
+};
+
+// ------------------------------------------------------------------ who holds the work (read-only)
+//
+// Like privacy, a take_open choice is never "saved" in preview (client.js refuses the write).
+
+const HOLDING = {
+  space: "me",
+  default_take_open: true,
+  apps: sample
+    ? [
+        { app: "gcal", take_open: true, pinned: false, set_at: null, acts_as: "user" },
+        { app: "gmail", take_open: false, pinned: true, set_at: minutesAgo(1440), acts_as: "user" },
+        { app: "diet", take_open: true, pinned: false, set_at: null, acts_as: "own_account" },
+      ]
+    : [],
+};
+
+export const holding = {
+  get: async () => clone(HOLDING),
 };
 
 // ------------------------------------------------------------------ what PPMA knows (read-only)

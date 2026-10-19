@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -14,6 +15,8 @@ from ppma_code.github import GitHub
 
 NOW = datetime(2026, 10, 19, 9, 0, tzinfo=UTC)
 ME = "owner"
+BOT = "ppma-bot"
+"""The login of PPMA's own account (the acting token ``acting``)."""
 
 
 @pytest.fixture
@@ -65,9 +68,26 @@ class FakeGitHub:
         self.pulls: dict[int, dict[str, Any]] = {}
         self.reviews: dict[int, list[dict[str, Any]]] = {}
         self.checks: dict[str, list[dict[str, Any]]] = {}
+        self.comments: dict[tuple[str, int], list[dict[str, Any]]] = {}
+        """``("issues" | "pulls", number)`` → comments, as GitHub lists them."""
         self.writes: list[tuple[str, str, Any]] = []
         self.next_id = 100
         self.fail_delete = False
+        self.fail_comments = False
+        self.fetched: list[int] = []
+        """Items fetched by number (``/repos/o/r/issues/{n}``)."""
+        self.closing: dict[int, list[dict[str, Any]]] = {}
+        """Issue → the pull requests GraphQL says close it (``number``, ``state``, ``author``)."""
+        self.fail_closing = False
+        self.events: dict[int, list[dict[str, Any]]] = {}
+        """Issue → its events (``assigned``, ``labeled``), as GitHub lists them."""
+        self.now = "2026-10-19T09:00:05Z"
+        """GitHub's time for a write."""
+        self.fail_label = False
+        self.fail_events = 0
+        """How many event reads fail next."""
+        self.race: Any = None
+        """Called with the write after each claim write: a competitor acting meanwhile."""
 
     def hit(
         self,
@@ -81,6 +101,8 @@ class FakeGitHub:
         comments: int = 0,
         merged: bool = False,
         created: str = "2026-10-01T00:00:00Z",
+        assignees: tuple[str, ...] = (),
+        labels: tuple[str, ...] = (),
     ) -> dict[str, Any]:
         body: dict[str, Any] = {
             "number": number,
@@ -93,6 +115,8 @@ class FakeGitHub:
             "repository_url": "https://api.github.com/repos/o/r",
             "created_at": created,
             "closed_at": None if state == "open" else updated,
+            "assignees": [{"login": login} for login in assignees],
+            "labels": [{"name": name} for name in labels],
         }
         if pr:
             body["pull_request"] = {"merged_at": "2026-10-18T00:00:00Z" if merged else None}
@@ -110,11 +134,112 @@ class FakeGitHub:
         self.hits = [h for h in self.hits if h["number"] != number] + [body]
         return body
 
+    def comment(
+        self, number: int, body: str, *, at: str, author: str = "alice", line: int | None = None
+    ) -> None:
+        """A conversation comment, or with ``line`` a line comment on the PR's diff."""
+        where = "pulls" if line is not None else "issues"
+        raw: dict[str, Any] = {
+            "id": self.next_id,
+            "user": {"login": author},
+            "body": body,
+            "created_at": at,
+            "updated_at": at,
+            "html_url": f"https://github.com/o/r/pull/{number}#c{self.next_id}",
+        }
+        if line is not None:
+            raw.update({"path": "a.py", "line": line, "pull_request_review_id": 55})
+        self.next_id += 1
+        self.comments.setdefault((where, number), []).append(raw)
+
+    def event(self, number: int, kind: str, at: str, *, actor: str = "bob", **fields: Any) -> None:
+        """An issue event: ``assigned`` (``assignee``) or ``labeled`` (``label``), by ``actor``."""
+        raw: dict[str, Any] = {"event": kind, "created_at": at, "actor": {"login": actor}}
+        if "assignee" in fields:
+            raw["assignee"] = {"login": fields["assignee"]}
+        if "label" in fields:
+            raw["label"] = {"name": fields["label"]}
+        self.events.setdefault(number, []).append(raw)
+
+    def _issue(self, number: int) -> dict[str, Any]:
+        return next(h for h in self.hits if h["number"] == number)
+
+    def _claim_write(self, request: httpx.Request, parts: list[str]) -> httpx.Response | None:
+        """Comments, labels and assignees on an issue; ``None`` when it is none of those."""
+        method = request.method
+        who = BOT if request.headers["Authorization"] == "Bearer acting" else ME
+        if parts[3] == "issues" and len(parts) == 6 and parts[4] == "comments":
+            if method == "DELETE":
+                comment_id = int(parts[5])
+                for key, listed in self.comments.items():
+                    self.comments[key] = [c for c in listed if c["id"] != comment_id]
+                self.writes.append(("uncomment", "/" + "/".join(parts), None))
+                return httpx.Response(204)
+            return None
+        if parts[3] != "issues" or len(parts) < 6:
+            return None
+        number = int(parts[4])
+        body = json.loads(request.content) if request.content else {}
+        if parts[5] == "comments" and method == "POST":
+            self.comment(number, body["body"], at=self.now, author=who)
+            created = self.comments[("issues", number)][-1]
+            self.writes.append(("comment", str(number), body["body"]))
+            self._raced("comment")
+            return httpx.Response(201, json=created)
+        hit = self._issue(number)
+        if parts[5] == "labels" and method == "POST":
+            if self.fail_label:
+                return httpx.Response(502)
+            for name in body["labels"]:
+                if name not in [x["name"] for x in hit["labels"]]:
+                    hit["labels"].append({"name": name})
+                    self.event(number, "labeled", self.now, actor=who, label=name)
+            self.writes.append(("label", str(number), body["labels"]))
+            self._raced("label")
+            return httpx.Response(200, json=hit["labels"])
+        if parts[5] == "labels" and method == "DELETE":
+            name = "/".join(parts[6:]).replace("%2F", "/")
+            if name in [x["name"] for x in hit["labels"]]:
+                self.event(number, "unlabeled", self.now, actor=who, label=name)
+            hit["labels"] = [x for x in hit["labels"] if x["name"] != name]
+            self.writes.append(("unlabel", str(number), name))
+            return httpx.Response(200, json=hit["labels"])
+        if parts[5] == "assignees" and method in ("POST", "DELETE"):
+            names = body["assignees"]
+            have = [a["login"] for a in hit["assignees"]]
+            if method == "POST":
+                for name in names:
+                    if name not in have:
+                        hit["assignees"].append({"login": name})
+                        self.event(number, "assigned", self.now, actor=who, assignee=name)
+                self.writes.append(("assign", str(number), names))
+                self._raced("assign")
+            else:
+                hit["assignees"] = [a for a in hit["assignees"] if a["login"] not in names]
+                self.writes.append(("unassign", str(number), names))
+            return httpx.Response(201, json=hit)
+        if parts[5] == "events" and method == "GET":
+            if self.fail_events:
+                self.fail_events -= 1
+                return httpx.Response(502)
+            return _paged(request, self.events.get(number, []))
+        return None
+
+    def _raced(self, write: str) -> None:
+        if self.race is not None:
+            race, self.race = self.race, None
+            race(write)
+
     def handler(self, request: httpx.Request) -> httpx.Response:
         path, method = request.url.path, request.method
         parts = path.strip("/").split("/")
         if path == "/user":
-            return httpx.Response(200, json={"login": ME})
+            acting = request.headers["Authorization"] == "Bearer acting"
+            return httpx.Response(200, json={"login": BOT if acting else ME})
+        if len(parts) >= 5 and parts[0] == "repos":
+            answer = self._claim_write(request, parts)
+            if answer is not None:
+                return answer
         if path == "/search/issues":
             query = request.url.params["q"].split()
             since = next((t.removeprefix("updated:>=") for t in query if "updated:" in t), "")
@@ -124,9 +249,19 @@ class FakeGitHub:
                 if h["updated_at"] >= since and ("is:open" not in query or h["state"] == "open")
             ]
             return httpx.Response(200, json={"items": hits})
+        if method == "GET" and len(parts) == 6 and parts[5] == "comments":
+            if self.fail_comments:
+                return httpx.Response(502)
+            since = request.url.params.get("since", "")
+            listed = self.comments.get((parts[3], int(parts[4])), [])
+            found = [c for c in listed if c["updated_at"] > since]
+            if "page" in request.url.params and not since:
+                return _paged(request, found)
+            return httpx.Response(200, json=found)
         if method == "GET" and len(parts) == 5 and parts[3] == "issues":
-            hit = next(h for h in self.hits if h["number"] == int(parts[4]))
-            return httpx.Response(200, json=hit)
+            self.fetched.append(int(parts[4]))
+            hit = next((h for h in self.hits if h["number"] == int(parts[4])), None)
+            return httpx.Response(200, json=hit) if hit else httpx.Response(404)
         if len(parts) >= 5 and parts[3] == "pulls":
             number = int(parts[4])
             if len(parts) == 5:
@@ -165,13 +300,34 @@ class FakeGitHub:
             page = int(request.url.params.get("page", "1"))
             runs = self.checks.get(parts[4], [])[(page - 1) * 100 : page * 100]
             return httpx.Response(200, json={"check_runs": runs})
+        if path == "/graphql" and "closedByPullRequestsReferences" in str(request.content):
+            if self.fail_closing:
+                return httpx.Response(502)
+            query = json.loads(request.content)["query"]
+            numbers = [int(n) for n in re.findall(r"issue\(number: (\d+)\)", query)]
+            repository = {
+                f"i{n}": {"closedByPullRequestsReferences": {"nodes": self.closing.get(n, [])}}
+                for n in numbers
+            }
+            return httpx.Response(200, json={"data": {"repository": repository}})
         if path == "/graphql":
             self.writes.append(("thread", path, json.loads(request.content)["variables"]))
             return httpx.Response(200, json={"data": {}})
         return httpx.Response(404)
 
-    def client(self) -> GitHub:
-        return GitHub("token", transport=httpx.MockTransport(self.handler))
+    def client(self, token: str = "token") -> GitHub:
+        """The user's client; ``token="acting"`` is PPMA's own account (``BOT``)."""
+        return GitHub(token, transport=httpx.MockTransport(self.handler))
+
+
+def _paged(request: httpx.Request, listed: list[dict[str, Any]]) -> httpx.Response:
+    """One page of 100, with GitHub's ``Link: rel="last"`` when there is more than one."""
+    page = int(request.url.params.get("page", "1"))
+    pages = max(1, -(-len(listed) // 100))
+    headers = {}
+    if pages > 1:
+        headers["Link"] = f'<{request.url.copy_merge_params({"page": pages})}>; rel="last"'
+    return httpx.Response(200, json=listed[(page - 1) * 100 : page * 100], headers=headers)
 
 
 @pytest.fixture
