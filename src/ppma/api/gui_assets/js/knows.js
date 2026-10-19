@@ -2,6 +2,11 @@
 // reported), and the work it has at hand and has done. Read-only: the about_me memory view and the
 // dispatches, both owner routes of the north contract, and the owner's requests PPMA is still on
 // (the feed's working "request" items, #662).
+//
+// The four sections show as compact cards (#778): title, count, and a one-line preview of the first
+// item (or the empty text). A card is a button; opening it shows that section's full list with a
+// Back control. Because a card has a fixed height, a section that keeps growing never pushes the
+// other cards out of view.
 
 import { feed, memory, sources } from "./client.js";
 import { ago, fill, h } from "./dom.js";
@@ -16,10 +21,9 @@ const STATUS_TEXT = {
   cancelled: "Stopped",
   request: "Taking it in",
 };
-const DONE_SHOWN = 10;
 
 export function renderKnows(root) {
-  const state = { loaded: false, statements: [], dispatches: [], requests: [], error: null };
+  const state = { loaded: false, statements: [], dispatches: [], requests: [], error: null, open: null };
 
   // Each read keeps its own result: one failing never hides what the other found.
   const load = async () => {
@@ -50,8 +54,28 @@ export function renderKnows(root) {
     ];
     const done = state.dispatches
       .filter((d) => !OPEN.has(d.status))
-      .sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)))
-      .slice(0, DONE_SHOWN);
+      .sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)));
+    const sections = [
+      {
+        key: "told",
+        title: "What you told PPMA",
+        hint: null,
+        empty: "Nothing yet. When you correct PPMA or tell it something, it shows up here and PPMA never overrides it.",
+        preview: told[0]?.text ?? null,
+        rows: told.map((s) => statement(s, null)),
+      },
+      {
+        key: "learned",
+        title: "What PPMA has worked out",
+        hint: "From your apps' records, and patterns PPMA noticed. The bar is how sure it is.",
+        empty: "Nothing yet. PPMA learns as your apps tell it what happens.",
+        preview: learned[0]?.text ?? null,
+        rows: learned.map((s) => statement(s, s.origin === "app" ? "From your apps" : "Noticed")),
+      },
+      { key: "hand", title: "Work at hand", hint: null, empty: "Nothing in progress.", preview: atHand[0]?.title ?? null, rows: atHand.map(work) },
+      { key: "done", title: "Work done", hint: null, empty: "Nothing finished yet.", preview: done[0]?.title ?? null, rows: done.map(work) },
+    ];
+    const open = sections.find((s) => s.key === state.open);
     fill(
       root,
       h("p", { class: "panel-intro" }, "Everything PPMA holds about you, and what it is doing with it. It only keeps what your apps and you told it."),
@@ -61,26 +85,7 @@ export function renderKnows(root) {
         sources.work.mode === "preview" &&
         h("div", { class: "note" }, h("strong", {}, "Work isn't shown. "), "This PPMA doesn't list its work yet (", sources.work.reason, ")."),
       state.error && h("p", { class: "message error" }, state.error),
-      section(
-        "What you told PPMA",
-        told.length ? null : "Nothing yet. When you correct PPMA or tell it something, it shows up here and PPMA never overrides it.",
-        told.map((s) => statement(s, null)),
-      ),
-      section(
-        "What PPMA has worked out",
-        learned.length ? "From your apps' records, and patterns PPMA noticed. The bar is how sure it is." : "Nothing yet. PPMA learns as your apps tell it what happens.",
-        learned.map((s) => statement(s, s.origin === "app" ? "From your apps" : "Noticed")),
-      ),
-      section(
-        "Work at hand",
-        atHand.length ? null : "Nothing in progress.",
-        atHand.map(work),
-      ),
-      section(
-        "Work done",
-        done.length ? null : "Nothing finished yet.",
-        done.map(work),
-      ),
+      open ? openList(open, () => { state.open = null; draw(); }) : cardGrid(sections, (key) => { state.open = key; draw(); }),
     );
   };
 
@@ -88,16 +93,46 @@ export function renderKnows(root) {
   load();
 }
 
-function section(title, hint, rows) {
+// The four sections at a glance: a button each, so opening works with a mouse or a keyboard.
+function cardGrid(sections, open) {
   return h(
-    "section",
-    { class: "slot knows" },
-    h("h3", { class: "slot-title" }, title),
-    hint && h("p", { class: "slot-sub" }, hint),
-    rows.length > 0 && h("ul", { class: "knows-list" }, rows),
+    "div",
+    { class: "knows-cards" },
+    sections.map((section) =>
+      h(
+        "button",
+        { class: "knows-card", type: "button", onclick: () => open(section.key) },
+        h(
+          "span",
+          { class: "knows-card-head" },
+          h("span", { class: "knows-card-title" }, section.title),
+          h("span", { class: "knows-card-count" }, String(section.rows.length)),
+        ),
+        h("span", { class: "knows-card-preview" }, section.rows.length ? section.preview : section.empty),
+      ),
+    ),
   );
 }
 
+// One section's full list, with a Back control to the cards.
+function openList(section, back) {
+  return h(
+    "section",
+    { class: "slot knows" },
+    h("button", { class: "link-btn knows-back", type: "button", onclick: back }, "Back"),
+    h(
+      "div",
+      { class: "knows-open-head" },
+      h("h3", { class: "slot-title" }, section.title),
+      h("span", { class: "knows-card-count" }, String(section.rows.length)),
+    ),
+    section.rows.length
+      ? [section.hint && h("p", { class: "slot-sub" }, section.hint), h("ul", { class: "knows-list" }, section.rows)]
+      : h("p", { class: "slot-sub" }, section.empty),
+  );
+}
+
+// The card preview is the first item; for a statement that is its text, for work its title.
 function statement(s, tag) {
   // The bar's width goes through the CSSOM: the page's CSP refuses style attributes.
   const fillBar = h("span", { class: "confidence-fill" });

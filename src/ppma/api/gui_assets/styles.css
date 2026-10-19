@@ -294,6 +294,40 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .knows-btn:hover { background: var(--surface-2); color: var(--ink); }
 .in-shell.os-darwin .knows-btn { left: 80px; }
+/* Four compact cards (#778): a fixed height keeps a growing section from pushing the others away. */
+.knows-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-top: 4px; }
+.knows-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 92px;
+  padding: 14px 16px;
+  overflow: hidden;
+  text-align: left;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  cursor: pointer;
+}
+.knows-card:hover { background: var(--surface-2); }
+.knows-card:active { transform: translateY(1px); }
+.knows-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.knows-card-title { font-size: 14px; font-weight: 650; color: var(--ink); }
+.knows-card-count {
+  flex: 0 0 auto;
+  min-width: 22px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+  text-align: center;
+}
+.knows-card-preview { overflow: hidden; font-size: 13px; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.knows-back { margin-bottom: 8px; }
+.knows-open-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .knows-list { list-style: none; margin: 10px 0 0; padding: 0; }
 .knows-item { padding: 10px 0; border-top: 1px solid var(--line); }
 .knows-text { margin: 0; font-size: 14px; }
