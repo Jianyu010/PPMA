@@ -248,7 +248,9 @@ Total is the completed live calls since PPMA started (`/_local/status` inference
 counts from the last *saved* change of the main Backend (kind, model, URL or key): an unsaved edit
 or a save of identical settings keeps the session. The baseline is browser-local; a save before
 the first read waits for the next read's counts, and when PPMA restarts (its counters start at
-zero again) the session counts from the restart.
+zero again) the session counts from the restart, with the dismissed warning reset. A saved new
+API key alone also starts a new session. A failed read keeps the last counts, dimmed and marked
+not current, until the next read; a call count the tally does not report is left out.
 
 The warning compares the **session** tokens with the threshold. It reads "Usage warning: token
 usage passed threshold of N" and sits right of the greeting on windows at least 1400 px wide

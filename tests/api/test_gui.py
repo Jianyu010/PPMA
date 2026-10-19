@@ -1035,12 +1035,13 @@ def test_usage_display_and_dismissible_warning_track_the_session() -> None:
         setTimeout: (fn, ms) => { const id = nextTimer++; timers.set(id, {fn, ms}); return id; },
         clearTimeout: id => timers.delete(id),
       };
-      let total = 25000, calls = 4, reads = 0;
+      let total = 25000, calls = 4, reads = 0, fail = false;
       globalThis.fetch = async (url, options) => {
         if (url !== "/_local/status?space=me" || options.method !== "GET" ||
             options.headers["X-PPMA-Setup-Token"] !== "owner")
           throw new Error("unexpected request: " + url);
         reads++;
+        if (fail) throw new TypeError("network down");
         return new Response(JSON.stringify({inference: {live: {
           calls, input_tokens: total, output_tokens: 0,
         }}}), {status: 200});
@@ -1092,9 +1093,29 @@ def test_usage_display_and_dismissible_warning_track_the_session() -> None:
       await settle();
       const warnAgain = warning.textContent.includes(
         "Usage warning: token usage passed threshold of 20k");
+      // #838 F1: dismissed, then PPMA restarts (counters below the baseline): the new session's
+      // first threshold warns again.
+      warning.flatten().find(n =>
+        n.attrs["aria-label"] === "Dismiss usage warning").events.click();
+      total = 21000; calls = 1;
+      await tick(30000);
+      await settle();
+      const warnsAfterRestart = warning.textContent.includes("Usage warning");
+      // #838 F3: a failed read keeps the last counts, marked not current.
+      fail = true;
+      await tick(30000);
+      await settle();
+      const keptOnFailure = display.textContent.includes((21000).toLocaleString())
+        && display.attrs.title.startsWith("Not updated") && display.attrs["data-stale"] === "true";
+      // #838 F4: an unknown call count is left out, never shown as 0.
+      fail = false; calls = undefined;
+      await tick(30000);
+      await settle();
+      const noCalls = !display.textContent.includes("calls") && display.attrs.title === "";
       stop();
       console.log(JSON.stringify({shown, showsDisplay, dismissed, stillDismissed,
-        at2x, at3x, off, newSession, warnAgain, reads}));
+        at2x, at3x, off, newSession, warnAgain, warnsAfterRestart, keptOnFailure, noCalls,
+        reads}));
     """.replace("__CLIENT__", json.dumps(client)).replace("__USAGE__", json.dumps(usage))
     result = subprocess.run(
         ["node", "--input-type=module"],
@@ -1115,7 +1136,10 @@ def test_usage_display_and_dismissible_warning_track_the_session() -> None:
         "off": True,
         "newSession": True,
         "warnAgain": True,
-        "reads": 5,
+        "warnsAfterRestart": True,
+        "keptOnFailure": True,
+        "noCalls": True,
+        "reads": 8,
     }
 
 
@@ -1732,6 +1756,102 @@ def test_only_a_saved_backend_change_starts_a_new_usage_session() -> None:
         "afterChange": True,
         "writes": 2,
     }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_saving_only_a_new_api_key_starts_a_new_usage_session() -> None:
+    """#838 review F2: both views only say a key is present, so a saved new key alone counts."""
+    model = (ASSETS / "js" / "model.js").as_uri()
+    client = (ASSETS / "js" / "client.js").as_uri()
+    usage = (ASSETS / "js" / "usage.js").as_uri()
+    script = (
+        """
+      class TestNode {
+        constructor(tag, text = null) {
+          this.tag = tag; this.text = text; this.children = [];
+          this.events = {}; this.attrs = {}; this.isConnected = true;
+        }
+        setAttribute(k, v) { this.attrs[k] = v; }
+        addEventListener(k, fn) { this.events[k] = fn; }
+        append(child) { this.children.push(child); }
+        replaceChildren() { this.children = []; }
+        closest() { return null; }
+        querySelector(query) {
+          if (query === '[data-engine-refresh]')
+            return this.flatten().find(n => n.attrs["data-engine-refresh"] === "") ?? null;
+          const key = query.match(/data-engine-(test|status|detail|message|update|summary)/)?.[0];
+          const slot = query.match(/main|system1/)?.[0];
+          return key ? this.flatten().find(n => n.attrs[key] === slot) ?? null : null;
+        }
+        flatten() { return [this, ...this.children.flatMap(n =>
+          typeof n.flatten === "function" ? n.flatten() : [])]; }
+        get value() { return this.attrs.value ?? ""; }
+        set value(v) { this.attrs.value = String(v); }
+        set textContent(value) { this.text = value; this.children = []; }
+        get textContent() { return this.text ?? this.children.map(c => c.textContent).join(""); }
+      }
+      globalThis.Node = TestNode;
+      globalThis.document = {createElement: tag => new TestNode(tag),
+        createTextNode: text => new TestNode("text", text)};
+      const stored = new Map([
+        ["ppma:usage-session:v1", JSON.stringify({tokens: 25000, calls: 9})],
+        ["ppma:usage-warning-ack:v1", "3"],
+      ]);
+      globalThis.window = {location: {search:""},
+        localStorage: {getItem: k => stored.get(k) ?? null,
+          setItem: (k, v) => stored.set(k, v)},
+        dispatchEvent: () => {},
+        setInterval: () => 1, clearInterval: () => {}};
+      let savedModel = "saved-model", writes = 0;
+      globalThis.fetch = async (url, options) => {
+        if (url === "/_local/engines" && options.method === "GET")
+          return new Response(JSON.stringify([
+            {slot:"main", kind:"openai", base_url:"https://api.example.test/v1", model:"m",
+             has_api_key:true, status:"works"},
+            {slot:"system1", kind:null, status:"not_configured"},
+          ]), {status:200});
+        if (url === "/_local/engines/main" && options.method === "PUT") {
+          writes++;
+          const body = JSON.parse(options.body);
+          savedModel = body.model ?? savedModel;
+          return new Response(JSON.stringify({slot:"main", status:"untested", kind:"openai",
+            base_url:"https://api.example.test/v1", model:"m", has_api_key:true}), {status:200});
+        }
+        throw new Error("Unexpected request: " + url);
+      };
+      const {setSetupToken} = await import(__CLIENT__);
+      setSetupToken("owner");
+      const {renderModel} = await import(__MODEL__);
+      const root = new TestNode("root");
+      renderModel(root);
+      const settle = () => new Promise(r => setImmediate(r));
+      await settle();
+      const find = (tag, predicate = () => true) =>
+        root.flatten().find(n => n.tag === tag && predicate(n));
+      const session = () => stored.get("ppma:usage-session:v1");
+      const ack = () => stored.get("ppma:usage-warning-ack:v1");
+      find("button", n => n.textContent === "Update").events.click();
+      find("input", n => n.attrs.name === "api_key")
+        .events.input({target:{value:"sk-test-rotated"}});
+      find("button", n => n.textContent === "Save").events.click();
+      await settle();
+      const reset = JSON.parse(session());
+      const afterKey = reset.pending === true && ack() === "0";
+      console.log(JSON.stringify({afterKey, writes}));
+    """.replace("__CLIENT__", json.dumps(client))
+        .replace("__MODEL__", json.dumps(model))
+        .replace("__USAGE__", json.dumps(usage))
+    )
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"afterKey": True, "writes": 1}
 
 
 def test_usage_layout_places_display_greeting_and_warning() -> None:

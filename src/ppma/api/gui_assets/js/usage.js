@@ -219,12 +219,15 @@ export function renderUsage({ display = null, warning = null } = {}) {
   let timer = null;
   let activeController = null;
   let session = null;
+  let stale = false;
 
+  // An unknown call count is left out, never shown as zero (#838 review F4).
   const counterRow = (label, tokens, calls) =>
     h("div", { class: "usage-display-row" },
       h("span", { class: "usage-display-label" }, label),
       h("span", { class: "usage-display-value" },
-        `${tokens.toLocaleString()} tokens · ${(calls ?? 0).toLocaleString()} calls`));
+        `${tokens.toLocaleString()} tokens` +
+          (Number.isSafeInteger(calls) ? ` · ${calls.toLocaleString()} calls` : "")));
 
   const dismiss = () => {
     if (stopped || session === null) return;
@@ -243,9 +246,11 @@ export function renderUsage({ display = null, warning = null } = {}) {
       writeRaw(SESSION_KEY, JSON.stringify(baseline));
     } else if (baseline !== null && lastKnownTokens !== null && (baseline.tokens > lastKnownTokens
         || (lastKnownCalls !== null && baseline.calls > lastKnownCalls))) {
-      // PPMA restarted and its counters with it: keep the session from the restart.
+      // PPMA restarted and its counters with it: a new session from the restart, so a warning
+      // dismissed before it does not silence this one (#838 review F1).
       baseline = { tokens: 0, calls: 0 };
       writeRaw(SESSION_KEY, JSON.stringify(baseline));
+      writeAcknowledged(0);
     }
     const counters = usageCounters(
       { tokens: lastKnownTokens, calls: lastKnownCalls },
@@ -253,6 +258,9 @@ export function renderUsage({ display = null, warning = null } = {}) {
     );
     session = counters?.session ?? null;
     if (display) {
+      // A failed read keeps the last counts, marked as not current (#838 review F3).
+      display.setAttribute("data-stale", stale ? "true" : "false");
+      display.setAttribute("title", stale ? "Not updated: PPMA's usage could not be read just now" : "");
       fill(display, counters === null
         ? null
         : [
@@ -294,13 +302,15 @@ export function renderUsage({ display = null, warning = null } = {}) {
         if (!stopped) {
           lastKnownTokens = completedLiveTokens(tally);
           lastKnownCalls = completedLiveCalls(tally);
+          stale = false;
           paint();
         }
       } catch {
         if (!stopped) {
-          lastKnownTokens = null;
-          lastKnownCalls = null;
-          paint(); // Unknown is not zero usage; do not display stale evidence.
+          // Keep the last counts on screen, marked stale: usage only grows, so they are a floor,
+          // never a claim of zero (#838 review F3). The next poll replaces them.
+          stale = lastKnownTokens !== null;
+          paint();
         }
       } finally {
         window.clearTimeout(timeout);

@@ -663,7 +663,10 @@ export function renderModel(root) {
       editing[slot] = false;
       // #779: only a *saved* change of the main Backend starts a new usage session;
       // an unsaved edit and a save of the same settings leave the session alone.
-      if (slot === "main" && backendSettingsChanged(previous, view)) beginUsageSession();
+      // A new key alone is a change too: both views only say a key is present (#838 review F2).
+      if (slot === "main" && (Boolean(change.api_key) || backendSettingsChanged(previous, view))) {
+        beginUsageSession();
+      }
       return { slot, tone: "ok", text: "Saved. Test the connection to be sure it works." };
     });
   };
