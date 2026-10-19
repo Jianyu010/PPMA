@@ -15,6 +15,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
+from ppma.core import proactivity
 from ppma.core.calibration import FAST, NORMAL
 from ppma.core.commander import allowlist, receipts
 from ppma.core.commander.commander import Commander
@@ -22,7 +23,7 @@ from ppma.core.commander.plan_ops import apply_ops
 from ppma.core.commander.plans import PlanOp
 from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.tools import MANIFESTS_PREFIX, load_manifests
-from ppma.core.commander.wakes import WAKE_PREFIX, woke_by_from
+from ppma.core.commander.wakes import WAKE_PREFIX, WokeBy, woke_by_from
 from ppma.core.commander.work import WorkRecord, closed
 from ppma.core.commit import PPMA_TRIGGER_FAILED, command_id
 from ppma.core.core import Handled
@@ -143,6 +144,14 @@ class Wake:
                 # Consume only early wakes: unrelated normal work must retain its full review.
                 wakes = fast_wakes[:8]
             woke_by = woke_by_from(wakes, kinds=extra.kinds, refs=extra.refs, text=extra.text)
+            # The owner's dial (#820): kinds the level does not decide on never reach the model;
+            # a wake left with none is recorded as held, its records consumed.
+            level = await proactivity.load(self._commit.state, space)
+            kept = proactivity.allowed(level, woke_by.kinds)
+            if woke_by.kinds and not kept:
+                return await self._held(space, wakes, woke_by, level, trigger=trigger, extra=extra)
+            if kept != woke_by.kinds:
+                woke_by = woke_by.model_copy(update={"kinds": kept})
             phase = FAST if FAST_WAKE in woke_by.kinds else NORMAL
             events = _events_of(wakes)
             work = await self._commit.work(space)
@@ -534,6 +543,44 @@ class Wake:
             nodes=tuple(entry_node(entry) for entry in retired),
             note=f" — rule 14: answered, retired {ids}",
         )
+
+    async def _held(
+        self,
+        space: str,
+        wakes: Sequence[StateRecord],
+        woke_by: WokeBy,
+        level: proactivity.Level,
+        *,
+        trigger: str,
+        extra: WakeInput,
+    ) -> Handled:
+        """The dial held this wake (#820): its records consumed, no model call, and a held
+        record the owner's counts read (older ones pruned)."""
+        decision_id = self._ids()
+        now = self._commit.clock()
+        rationale = f"proactivity is {level.name}: not deciding on {', '.join(woke_by.kinds)}"
+        held = [
+            (row.key, row.value)
+            for row in await self._commit.state.list(space, prefix=proactivity.HELD_PREFIX)
+        ]
+        deltas = (
+            *extra.deltas,
+            *(Delta(key=record.key, value=None) for record in wakes),
+            proactivity.held_delta(decision_id, woke_by.kinds, at=now),
+            *proactivity.expired_held(held, now),
+        )
+
+        async def build(version: int) -> ActivationDecision:
+            return decision(
+                decision_id,
+                rationale=rationale,
+                basis=(BasisRef("owner", f"proactivity:{level.name}"),),
+                deltas=deltas,
+                expected_version=version,
+            )
+
+        logger.info("v0 wake on %s held: %s", trigger, rationale)
+        return await self._commit.apply(space, build, trigger=trigger)
 
     async def _record_failure(
         self,
