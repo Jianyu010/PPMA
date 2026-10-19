@@ -455,26 +455,40 @@ def test_a_pinned_claude_code_model_wins_over_the_difficulty_alias() -> None:
 async def test_decide_capabilities_follow_check_in_and_are_vendor_free() -> None:
     source = FixedSource([_cli("codex", checked_in=False), _openai()])
     harness, _ = _harness(source)
-    text_only = await harness.capabilities(frozenset({"general"}))
-    assert "research and draft" in text_only
-    assert "edit files or run commands" in text_only
+    # The decide hint must not promise workspace tools from an unchecked CLI or from
+    # an engine that could be refused if the dispatch adds unknown sensitive sources.
+    no_workspace = await harness.capabilities(frozenset({"general"}))
+    assert "no eligible checked-in engine; text-only fallback" in no_workspace
 
     source.candidates = [_cli("claude-code"), _openai()]
     files_only = await harness.capabilities(frozenset({"general"}))
-    assert "can read and edit files" in files_only
-    assert "not run commands" in files_only
+    assert "easy: can read and edit files; no command execution" in files_only
+    assert "hard: can read and edit files; no command execution" in files_only
 
     source.candidates = [_cli("opencode")]
     shell = await harness.capabilities(frozenset({"general"}))
-    assert "run commands" in shell
+    assert "medium: can read and edit files and run commands" in shell
     assert "no repository checkout" in shell
     assert "proposal for Core review" in shell
-    for statement in (text_only, files_only, shell):
+    for statement in (no_workspace, files_only, shell):
         for vendor in ("claude-code", "codex", "opencode", "openai"):
             assert vendor not in statement
 
     source.candidates = [_cli("codex", checked_in=False)]
-    assert "No checked-in mission agent" in await harness.capabilities(frozenset({"general"}))
+    assert "no eligible checked-in engine" in await harness.capabilities(frozenset({"general"}))
+
+
+@pytest.mark.anyio
+async def test_decide_capabilities_report_the_chosen_engine_at_each_difficulty() -> None:
+    # F1: hard/medium prefer a file-only engine over a command-capable engine,
+    # while easy chooses the command-capable one. Never promise the union.
+    source = FixedSource([_cli("claude-code"), _cli("codex")])
+    harness, _ = _harness(source)
+    hint = await harness.capabilities(frozenset({"general"}))
+    assert "easy: can read and edit files and run commands" in hint
+    assert "medium: can read and edit files; no command execution" in hint
+    assert "hard: can read and edit files; no command execution" in hint
+    assert "medium: can read and edit files and run commands" not in hint
 
 
 @pytest.mark.anyio
@@ -487,6 +501,12 @@ async def test_decide_capabilities_do_not_advertise_unavailable_or_uncleared_eng
         ]
     )
     harness, _ = _harness(source)
-    assert "research and draft" in await harness.capabilities(frozenset({"health"}))
+    assert "can research and draft only" in await harness.capabilities(frozenset({"health"}))
     source.candidates = [_cli("opencode", trust=CLOUD)]
-    assert "No checked-in mission agent" in await harness.capabilities(frozenset({"health"}))
+    assert "no eligible checked-in engine" in await harness.capabilities(frozenset({"health"}))
+
+    # F2: even when decide has only general labels, a subsequent dispatch could have
+    # sensitivity=None (all-sensitive). A cloud CLI must never be advertised as able to edit.
+    assert "no eligible checked-in engine" in await harness.capabilities(frozenset({"general"}))
+    source.candidates = [_cli("opencode", trust=LOCAL)]
+    assert "run commands" in await harness.capabilities(frozenset({"general"}))
