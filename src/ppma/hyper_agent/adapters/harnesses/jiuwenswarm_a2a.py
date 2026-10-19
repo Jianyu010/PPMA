@@ -41,6 +41,13 @@ def _refuse(message: str) -> PermanentInferenceError:
     return error
 
 
+def _budget_refuse(message: str) -> BudgetExhaustedError:
+    """A hard budget refusal happened before any request left PPMA."""
+    error = BudgetExhaustedError(message)
+    error.calls = 0
+    return error
+
+
 def _parse_final(response: object, request_id: str, context_id: str) -> str:
     """Read only a terminal task's 'response' text artifact; never expose thought/status."""
     try:
@@ -61,7 +68,9 @@ def _parse_final(response: object, request_id: str, context_id: str) -> str:
     task = result.get("task", result)
     if not isinstance(task, Mapping):
         raise PermanentInferenceError("A2A result is not a task")
-    if task.get("contextId") != context_id or not isinstance(task.get("id"), str):
+    if task.get("contextId") != context_id or not (
+        isinstance(task.get("id"), str) and task["id"]
+    ):
         raise PermanentInferenceError("A2A task identity mismatch")
     status = task.get("status")
     if not isinstance(status, Mapping) or status.get("state") != "TASK_STATE_COMPLETED":
@@ -139,11 +148,11 @@ class JiuwenSwarmA2AHarness:
                 missing=missing,
             )
         if envelope.budget.max_wall_seconds <= 0:
-            raise _refuse("A2A wall budget is exhausted")
+            raise _budget_refuse("A2A wall budget is exhausted")
         if envelope.deadline is not None and envelope.deadline <= self._clock():
-            raise _refuse("A2A dispatch deadline expired")
+            raise _budget_refuse("A2A dispatch deadline expired")
         if envelope.budget.max_tokens is not None or envelope.budget.max_cost_usd is not None:
-            raise _refuse("A2A cannot enforce remote hard token or cost budgets")
+            raise _budget_refuse("A2A cannot enforce remote hard token or cost budgets")
         if envelope.tool_scope:
             raise _refuse("A2A tool/effect delegation has not been authorized")
         data = {
