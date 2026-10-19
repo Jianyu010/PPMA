@@ -20,6 +20,18 @@ from ppma_bridge.google.http import ProviderError, ServiceDisabledError
 from ppma_bridge.vault import Vault
 
 
+def test_connector_test_account_is_optional_and_legacy_config_remains_valid() -> None:
+    """#555: generic connectors need not declare a Google test account."""
+    from pydantic import ValidationError
+
+    ordinary = ConnectorSpec(account="code-local")
+    assert ordinary.test_account is False
+    assert ConnectorSpec.model_validate({"account": "code-local", "test_account": False}) == ordinary
+    assert ConnectorSpec.model_validate({"account": "calendar", "test_account": True}).test_account
+    with pytest.raises(ValidationError):
+        ConnectorSpec(account="invalid", test_account="not-a-boolean")
+
+
 class FakeTokens:
     async def token(self, *, force: bool = False) -> str:
         return "offline-test-token"
