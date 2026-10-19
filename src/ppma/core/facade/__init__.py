@@ -490,17 +490,17 @@ class EpistemicCore:
         extra: tuple[Delta, ...] = ()
         explain_basis: tuple[BasisRef, ...] = ()
         if isinstance(trigger, EventTrigger) and trigger.reread:
-            # Only permanent failures retire the persisted claim. A transient lane failure
-            # must leave it queued for restart recovery, not silently lose the re-read.
+            # Do not bury an exhausted transient retry until a process restart: return
+            # the original refusal to the owner-actionable pool, never auto-loop.
             record = await self._state.get(space, f"{REFUSALS_PREFIX}{trigger.message.id}")
             ref = f"reread:{trigger.message.id}"
-            if permanent and record is not None and record.value.get("status") == "queued":
-                extra = (
-                    Delta(
-                        record.key,
-                        {**record.value, "status": "done", "decision_id": decision_id},
-                    ),
+            if record is not None and record.value.get("status") == "queued":
+                next_value = (
+                    {**record.value, "status": "done", "decision_id": decision_id}
+                    if permanent
+                    else {**record.value, "status": "refused", "at": self._clock().isoformat()}
                 )
+                extra = (Delta(record.key, next_value),)
                 explain_basis = (
                     BasisRef(
                         "reread",
