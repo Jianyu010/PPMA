@@ -2029,6 +2029,9 @@ def test_usage_layout_docks_warning_above_counters_away_from_greeting() -> None:
     dock_rule = styles.split(".usage-dock {", 1)[1].split("}", 1)[0]
     display_rule = styles.split(".usage-display {", 1)[1].split("}", 1)[0]
     warning_rule = styles.split(".usage-warning-slot {", 1)[1].split("}", 1)[0]
+    # #870 F2: both desktop and narrow-screen feeds must clear the fixed warning dock.
+    assert ".feed { max-width: 660px; margin: 0 auto; padding: 28px 24px 200px; }" in styles
+    assert ".feed { padding: 16px 16px 200px; }" in styles
     assert "position: fixed" in dock_rule
     assert "right: 16px" in dock_rule
     assert "bottom: 16px" in dock_rule
