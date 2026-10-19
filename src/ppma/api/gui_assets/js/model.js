@@ -342,10 +342,10 @@ export function renderModel(root) {
       // existing nodes in place, so it must be possible to restore this detail on edit/revert.
       // Keep one dormant detail node for configured engines even before their first error:
       // health polls update the existing node in place without redrawing edited fields.
-      view.kind && !isDirty(slot) && h("p", {
+      view.kind && kind === view.kind && h("p", {
         class: `detail status-${view.status}`,
         "data-engine-detail": slot,
-        hidden: !view.detail || (
+        hidden: isDirty(slot) || !view.detail || (
           state.message?.slot === slot
           && String(state.message.text ?? "").trim() === String(view.detail).trim()
         ),
