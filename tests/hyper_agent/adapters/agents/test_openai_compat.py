@@ -414,3 +414,20 @@ def test_oversized_http_response_reaches_agent_as_permanent() -> None:
     assert not is_transient(info.value)
     assert opener.call_count == 1
     assert response.closed
+
+
+def test_deeply_nested_http_json_is_permanent_at_agent_boundary() -> None:
+    """#760: decoder RecursionError must never escape the adapter or be retried."""
+    import io
+    from unittest.mock import patch
+
+    response = io.BytesIO(b"[" * 20_000 + b"]" * 20_000)
+    client = LLMClient(base_url="https://example.invalid/v1", model="test-model")
+    with (
+        patch("urllib.request.urlopen", return_value=response) as opener,
+        pytest.raises(PermanentInferenceError, match="invalid JSON or UTF-8") as info,
+    ):
+        asyncio.run(OpenAIAgent(client, clock=_fixed_clock).ask(_request(TextShape())))
+    assert not is_transient(info.value)
+    assert opener.call_count == 1
+    assert response.closed
