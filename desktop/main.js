@@ -391,7 +391,7 @@ function createTray() {
           // Only for the PPMA this shell started: quitting the app does not stop an attached one,
           // which would keep running from the environment the installer replaces.
           label: updating ? "Updating PPMA…" : sidecar ? updateLabel(INSTALL) : "Update (quit the attached PPMA first)",
-          enabled: !updating && sidecar !== null && fs.existsSync(INSTALLER),
+          enabled: !updating && !changingCliIsolation && sidecar !== null && fs.existsSync(INSTALLER),
           click: updatePpma,
         },
         process.platform === "win32" && {
@@ -426,6 +426,9 @@ let changingCliIsolation = false;
 /** Windows has no supported CLI sandbox yet (#466). The override is memory-only. */
 async function toggleWindowsCliIsolation() {
   if (process.platform !== "win32" || sidecar === null || updating || changingCliIsolation) return;
+  // Reserve the update/restart lock before the confirmation dialog awaits.
+  changingCliIsolation = true;
+  refreshTray();
   const enabling = process.env.PPMA_AGENT_SANDBOX !== "off";
   if (enabling) {
     const question = {
@@ -438,13 +441,22 @@ async function toggleWindowsCliIsolation() {
       detail: "On Windows, unisolated Claude Code, Codex and OpenCode can read PPMA's local token and data. Only allow trusted tools, prompts and files. This permission ends when PPMA quits.",
     };
     const currentWindow = win && !win.isDestroyed() ? win : null;
-    const { response } = currentWindow
-      ? await dialog.showMessageBox(currentWindow, question)
-      : await dialog.showMessageBox(question);
-    if (response !== 1) return;
+    let response;
+    try {
+      ({ response } = currentWindow
+        ? await dialog.showMessageBox(currentWindow, question)
+        : await dialog.showMessageBox(question));
+    } catch {
+      changingCliIsolation = false;
+      refreshTray();
+      return;
+    }
+    if (response !== 1) {
+      changingCliIsolation = false;
+      refreshTray();
+      return;
+    }
   }
-  changingCliIsolation = true;
-  refreshTray();
   const previous = process.env.PPMA_AGENT_SANDBOX;
   const restore = () => {
     if (previous === undefined) delete process.env.PPMA_AGENT_SANDBOX;
@@ -487,7 +499,7 @@ async function toggleWindowsCliIsolation() {
  * left behind. install.log holds the last update's output only.
  */
 async function updatePpma() {
-  if (updating || sidecar === null) return;
+  if (updating || changingCliIsolation || sidecar === null) return;
   updating = true; // before the dialog, so a second click cannot start a second installer
   const failed = (detail) => {
     updating = false;
