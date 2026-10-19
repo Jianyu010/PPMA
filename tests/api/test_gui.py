@@ -127,6 +127,7 @@ def test_model_gui_live_status_refresh_does_not_redraw_inputs() -> None:
       const root = new TestNode("root");
       renderModel(root);
       await new Promise(r => setImmediate(r));
+      root.flatten().find(n => n.tag === "button" && n.textContent === "Update").events.click();
       const input = root.flatten().find(n => n.tag === "input" && n.attrs.name === "model");
       const initial = root.querySelector('[data-engine-status="main"]')?.textContent;
       await globalThis.tick();
@@ -179,8 +180,8 @@ def test_engine_preview_cannot_claim_successful_save_or_test() -> None:
     model = (ASSETS / "js" / "model.js").read_text(encoding="utf-8")
     assert 'if (sources.engines.mode === "preview") await engines.list();' in client
     assert 'if (sources.engines.mode !== "live") {' in client
-    assert 'return call("PUT", `/_local/engines/${slot}`, change);' in client
-    assert 'return call("POST", `/_local/engines/${slot}/test`);' in client
+    assert 'return call("PUT", `/_local/engines/${slot}`, change).then(enginesChanged);' in client
+    assert 'return call("POST", `/_local/engines/${slot}/test`).then(enginesChanged);' in client
     assert 'return call("POST", `/_local/engines/${slot}/probe`, change);' in client
     assert "preview.engines.update(slot, change)" not in client
     assert "preview.engines.test(slot)" not in client
@@ -299,8 +300,10 @@ def test_model_setup_recovers_automatically_and_saves_real_engine() -> None:
       // Simulate the desktop shell automatically supplying its credential.
       setSetupToken("desktop-internal-secret");
       await button("Save").events.click();
-      const preserved = field("model")?.attrs.value === unsaved.model
-        && field("base_url")?.attrs.value === unsaved.base_url;
+      // A successful save flips the slot to a read-only summary of what was stored.
+      const preserved = root.textContent.includes(unsaved.model)
+        && root.textContent.includes(unsaved.base_url)
+        && !field("model") && !field("base_url") && !field("api_key");
       const testEnabled = !("disabled" in button("Test connection").attrs);
       await button("Test connection").events.click();
       const success = root.flatten().some(n =>
@@ -425,6 +428,7 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
       await new Promise(r => setImmediate(r));
       const find = (tag, cond = () => true) =>
         root.flatten().find(n => n.tag === tag && cond(n));
+      find("button", n => n.textContent === "Update").events.click();
       find("select").events.change({target:{value:"openai"}});
       const button = () => root.querySelector('[data-engine-test="main"]');
       const disabledBefore = "disabled" in button().attrs;
@@ -460,6 +464,7 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
       const another = new TestNode("root");
       renderModel(another);
       await new Promise(r => setImmediate(r));
+      another.flatten().find(n => n.tag === "button" && n.textContent === "Update").events.click();
       const savedBadge = another.querySelector('[data-engine-status="main"]').textContent;
       const savedInput = another.flatten().find(n => n.tag === "input"
         && n.attrs.name === "model");
@@ -483,6 +488,8 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
       await windowsTest.events.click();
       const afterCount = visibleErrors();
       const detailStillInDom = !!windows.querySelector('[data-engine-detail="main"]');
+      // #780: a saved slot is read-only until Update reopens its fields.
+      windows.flatten().find(n => n.tag === "button" && n.textContent === "Update").events.click();
       const windowsModel = windows.flatten().find(n => n.tag === "input"
         && n.attrs.name === "model");
       windowsModel.events.input({target:{value:"new-model"}});
@@ -680,6 +687,7 @@ def test_unsaved_api_selection_hides_previous_cli_health_and_keeps_key_on_failed
       await new Promise(r => setImmediate(r));
       const find = (tag, predicate = () => true) =>
         root.flatten().find(n => n.tag === tag && predicate(n));
+      find("button", n => n.textContent === "Update").events.click();
       const select = find("select", n => n.attrs.id === "main-kind");
       select.events.change({target:{value:"openai"}});
       const before = root.textContent;
@@ -786,6 +794,7 @@ def test_cli_model_choice_round_trips_from_editor_to_engine_settings() -> None:
       const root = new TestNode("root");
       renderModel(root);
       await new Promise(r => setImmediate(r));
+      root.flatten().find(n => n.tag === "button" && n.textContent === "Update").events.click();
       const first = root.flatten().find(n => n.tag === "input" && n.attrs.name === "model");
       const originallySaved = first?.attrs.value;
       const provider = root.flatten().find(n => n.tag === "select" && n.attrs.id === "main-kind");
@@ -815,80 +824,57 @@ def test_cli_model_choice_round_trips_from_editor_to_engine_settings() -> None:
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
-def test_usage_warning_is_token_only_configurable_and_never_invokes_model() -> None:
-    """#677: status polling is read-only, warns above threshold, and can be disabled."""
+def test_usage_session_total_and_retrigger_multiple_are_pure() -> None:
+    """#779: session = cumulative minus the session baseline; total = cumulative."""
     usage = (ASSETS / "js" / "usage.js").as_uri()
     client = (ASSETS / "js" / "client.js").as_uri()
     script = """
-      class TestNode {
-        constructor(tag, text = "") {
-          this.tag = tag; this.text = text; this.children = []; this.attrs = {};
-          this.events = {};
-        }
-        setAttribute(key, value) { this.attrs[key] = value; }
-        addEventListener(name, callback) { this.events[name] = callback; }
-        append(node) { this.children.push(node); }
-        replaceChildren() { this.children = []; }
-        get textContent() { return this.text + this.children.map(c => c.textContent).join(""); }
-      }
-      globalThis.Node = TestNode;
-      globalThis.document = { createElement: tag => new TestNode(tag),
-        createTextNode: text => new TestNode("text", text) };
       const stored = new Map();
-      const listeners = new Map();
-      globalThis.window = {
-        location: { search: "" },
+      globalThis.window = { location: { search: "" },
         localStorage: {
-          getItem: key => stored.get(key) ?? null,
-          setItem: (key, value) => stored.set(key, value),
-        },
-        addEventListener: (key, callback) => listeners.set(key, callback),
-        removeEventListener: key => listeners.delete(key),
-        dispatchEvent: event => listeners.get(event.type)?.(),
-        setTimeout: fn => { globalThis.tick = fn; return 1; },
-        clearTimeout: () => {},
-      };
-      let calls = 0, total = 25000;
-      globalThis.fetch = async (url, opts) => {
-        if (url !== "/_local/status?space=me" ||
-            opts.method !== "GET" ||
-            opts.headers["X-PPMA-Setup-Token"] !== "owner")
-          throw new Error("unexpected paid or unauthenticated request: " + url);
-        calls++;
-        return new Response(JSON.stringify({inference: {live: {
-          calls: 4, input_tokens: total, output_tokens: 0,
-        }}}), {status: 200});
-      };
-      const {setSetupToken} = await import(__CLIENT__);
-      setSetupToken("owner");
-      const {renderUsageWarning, setUsageThreshold, completedLiveTokens} =
-        await import(__USAGE__);
-      const root = new TestNode("root");
-      let opened = 0;
-      const stop = renderUsageWarning(root, () => opened++);
-      const settle = () => new Promise(r => setImmediate(r));
-      await settle();
-      const high = root.textContent.includes("Model usage warning");
-      const button = root.children[0].children.find(c => c.tag === "button");
-      button.events.click();
-      setUsageThreshold(50000);
-      await settle();
-      const belowThreshold = root.children.length === 0;
-      setUsageThreshold(10000);
-      await settle();
-      const lowered = root.textContent.includes((25000).toLocaleString());
-      total = -1; // malformed evidence must not show a warning
-      await globalThis.tick();
-      await settle();
-      const unknown = root.children.length === 0;
-      setUsageThreshold(0);
-      await settle();
-      const disabled = root.children.length === 0;
-      const totalCalls = calls;
-      stop();
-      console.log(JSON.stringify({high, belowThreshold, lowered, unknown,
-        disabled, opened, calls: totalCalls, invalid: completedLiveTokens({
-          live: {input_tokens: -5, output_tokens: 1}})}));
+          getItem: (k) => stored.get(k) ?? null, setItem: (k, v) => stored.set(k, v) },
+        dispatchEvent: () => {} };
+      const {usageCounters, shouldWarn, acknowledgedMultipleFor, formatTokenCount,
+        backendSettingsChanged, beginUsageSession} = await import(__USAGE__);
+      const observed = {};
+      const counters = usageCounters({tokens: 30000, calls: 12}, {tokens: 25000, calls: 10});
+      observed.sessionTokens = counters.session.tokens;
+      observed.sessionCalls = counters.session.calls;
+      observed.totalTokens = counters.total.tokens;
+      observed.totalCalls = counters.total.calls;
+      const restart = usageCounters({tokens: 5, calls: 1}, {tokens: 25000, calls: 10});
+      observed.restartSessionTokens = restart.session.tokens;
+      observed.restartTotalTokens = restart.total.tokens;
+      observed.unknown = usageCounters({tokens: null}, null);
+      // #838 F8: a session begun with the call count unknown cannot count its calls.
+      observed.unknownBaseCalls = usageCounters(
+        {tokens: 30000, calls: 12}, {tokens: 25000, calls: null}).session.calls;
+      beginUsageSession(25000, null);
+      observed.storedUnknownCalls = stored.get("ppma:usage-session:v1");
+      // A save before the first poll never takes zero as the baseline: it waits for the counts.
+      beginUsageSession(null, null);
+      observed.pendingBaseline = stored.get("ppma:usage-session:v1");
+      observed.warnAt = shouldWarn(10000, 10000, 0);
+      observed.silentAfterDismiss = shouldWarn(10000, 10000, 1);
+      observed.warnAt2x = shouldWarn(10000, 20000, 1);
+      observed.silentAt2x = shouldWarn(10000, 20000, 2);
+      observed.warnAt3x = shouldWarn(10000, 30000, 2);
+      observed.offNever = shouldWarn(0, 999999, 0);
+      observed.ackAt = acknowledgedMultipleFor(10000, 25000);
+      observed.format20k = formatTokenCount(20000);
+      observed.format100k = formatTokenCount(100000);
+      observed.sameSettings = backendSettingsChanged(
+        {kind: "claude-code", model: "a"}, {kind: "claude-code", model: "a"});
+      observed.changedModel = backendSettingsChanged(
+        {kind: "claude-code", model: "a"}, {kind: "claude-code", model: "b"});
+      observed.changedKind = backendSettingsChanged(
+        {kind: "claude-code", model: "a"}, {kind: "codex", model: "a"});
+      observed.changedUrl = backendSettingsChanged(
+        {kind: "openai", base_url: "https://a", model: "m"},
+        {kind: "openai", base_url: "https://b", model: "m"});
+      observed.blankEqualsNull = backendSettingsChanged(
+        {kind: "claude-code", model: ""}, {kind: "claude-code", model: null});
+      console.log(JSON.stringify(observed));
     """.replace("__CLIENT__", json.dumps(client)).replace("__USAGE__", json.dumps(usage))
     result = subprocess.run(
         ["node", "--input-type=module"],
@@ -900,14 +886,30 @@ def test_usage_warning_is_token_only_configurable_and_never_invokes_model() -> N
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {
-        "high": True,
-        "belowThreshold": True,
-        "lowered": True,
-        "unknown": True,
-        "disabled": True,
-        "opened": 1,
-        "calls": 4,
-        "invalid": None,
+        "sessionTokens": 5000,
+        "sessionCalls": 2,
+        "totalTokens": 30000,
+        "totalCalls": 12,
+        "restartSessionTokens": 5,
+        "restartTotalTokens": 5,
+        "unknown": None,
+        "unknownBaseCalls": None,
+        "storedUnknownCalls": '{"tokens":25000,"calls":null}',
+        "pendingBaseline": '{"pending":true}',
+        "warnAt": True,
+        "silentAfterDismiss": False,
+        "warnAt2x": True,
+        "silentAt2x": False,
+        "warnAt3x": True,
+        "offNever": False,
+        "ackAt": 2,
+        "format20k": "20k",
+        "format100k": "100k",
+        "sameSettings": False,
+        "changedModel": True,
+        "changedKind": True,
+        "changedUrl": True,
+        "blankEqualsNull": False,
     }
 
 
@@ -970,6 +972,7 @@ def test_model_draft_survives_actual_settings_refresh() -> None:
       await settle();
       const find = (tag, predicate = () => true) =>
         root.flatten().find(n => n.tag === tag && predicate(n));
+      find("button", n => n.textContent === "Update").events.click();
       const before = find("input", n => n.attrs.name === "model").attrs.value;
       find("input", n => n.attrs.name === "model")
         .events.input({target:{value:"unsaved-draft-model"}});
@@ -998,89 +1001,129 @@ def test_model_draft_survives_actual_settings_refresh() -> None:
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
-def test_usage_warning_handles_inflight_threshold_changes_and_timeout() -> None:
-    """#684 F1: Off applies immediately, aborts work, and timed-out reads recover."""
+def test_usage_display_and_dismissible_warning_track_the_session() -> None:
+    """#779: the fixed display always shows; the warning dismisses and returns only at 2x, 3x, …"""
     usage = (ASSETS / "js" / "usage.js").as_uri()
     client = (ASSETS / "js" / "client.js").as_uri()
     script = """
       class TestNode {
-        constructor(tag, text = "") {
-          this.tag = tag; this.text = text; this.children = []; this.events = {};
-          this.attrs = {};
+        constructor(tag, text = null) {
+          this.tag = tag; this.text = text; this.children = [];
+          this.events = {}; this.attrs = {};
         }
-        setAttribute(k, v) { this.attrs[k] = v; }
-        addEventListener(k, fn) { this.events[k] = fn; }
-        append(child) { this.children.push(child); }
+        setAttribute(key, value) { this.attrs[key] = value; }
+        get className() { return this.attrs.class ?? ""; }
+        set className(value) { this.attrs.class = value; }
+        addEventListener(name, callback) { this.events[name] = callback; }
+        append(node) { this.children.push(node); }
         replaceChildren() { this.children = []; }
-        get textContent() { return this.text + this.children.map(c => c.textContent).join(""); }
+        flatten() { return [this, ...this.children.flatMap(node =>
+          typeof node.flatten === "function" ? node.flatten() : [])]; }
+        set textContent(value) { this.text = value; this.children = []; }
+        get textContent() { return (this.text ?? "") +
+          this.children.map(child => child.textContent).join(""); }
       }
       globalThis.Node = TestNode;
-      globalThis.document = {createElement: tag => new TestNode(tag),
-        createTextNode: text => new TestNode("text", text)};
-      const timers = new Map(), listeners = new Map(), saved = new Map();
+      globalThis.document = { createElement: tag => new TestNode(tag),
+        createTextNode: text => new TestNode("text", text) };
+      const stored = new Map();
+      const listeners = new Map();
+      const timers = new Map();
       let nextTimer = 1;
       globalThis.window = {
-        location: {search:""},
+        location: { search: "" },
         localStorage: {
-          getItem: k => saved.get(k) ?? null,
-          setItem: (k, v) => saved.set(k, v),
+          getItem: key => stored.get(key) ?? null,
+          setItem: (key, value) => stored.set(key, value),
         },
-        setTimeout: (fn, ms) => {
-          const id = nextTimer++; timers.set(id, {fn, ms}); return id;
-        },
-        clearTimeout: id => timers.delete(id),
-        addEventListener: (name, fn) => listeners.set(name, fn),
+        addEventListener: (name, callback) => listeners.set(name, callback),
         removeEventListener: name => listeners.delete(name),
         dispatchEvent: event => listeners.get(event.type)?.(),
+        setTimeout: (fn, ms) => { const id = nextTimer++; timers.set(id, {fn, ms}); return id; },
+        clearTimeout: id => timers.delete(id),
       };
-      let hung = false, requests = 0, aborts = 0;
-      globalThis.fetch = (url, options) => {
-        if (url !== "/_local/status?space=me" || options.method !== "GET")
-          throw new Error("unexpected request");
-        requests++;
-        if (hung) return new Promise((resolve, reject) =>
-          options.signal.addEventListener("abort", () => {
-            aborts++;
-            reject(new Error("aborted"));
-          }, {once:true}));
-        return Promise.resolve(new Response(JSON.stringify({inference: {
-          live: {calls:1,input_tokens:25000,output_tokens:0}
-        }}), {status:200}));
+      let total = 25000, calls = 4, reads = 0, fail = false;
+      globalThis.fetch = async (url, options) => {
+        if (url !== "/_local/status?space=me" || options.method !== "GET" ||
+            options.headers["X-PPMA-Setup-Token"] !== "owner")
+          throw new Error("unexpected request: " + url);
+        reads++;
+        if (fail) throw new TypeError("network down");
+        return new Response(JSON.stringify({inference: {live: {
+          calls, input_tokens: total, output_tokens: 0,
+        }}}), {status: 200});
       };
-      const {setSetupToken} = await import(__CLIENT__);
-      setSetupToken("owner");
-      const {renderUsageWarning, setUsageThreshold} = await import(__USAGE__);
-      const root = new TestNode("root");
-      const settle = () => new Promise(r => setImmediate(r));
-      const stop = renderUsageWarning(root, () => {});
-      await settle();
-      const initial = root.textContent.includes("Model usage warning");
       const tick = ms => {
         const found = [...timers].find(([, entry]) => entry.ms === ms);
         if (!found) throw new Error("missing timeout " + ms);
         timers.delete(found[0]);
-        found[1].fn();
+        return found[1].fn();
       };
-      hung = true;
-      tick(30000);
+      const {setSetupToken} = await import(__CLIENT__);
+      setSetupToken("owner");
+      const {renderUsage, setUsageThreshold, beginUsageSession} = await import(__USAGE__);
+      const display = new TestNode("div");
+      const warning = new TestNode("div");
+      const settle = async () => {
+        for (let i = 0; i < 3; i++) await new Promise(r => setImmediate(r));
+      };
+      const stop = renderUsage({display, warning});
       await settle();
+      const shown = warning.textContent.includes(
+        "Usage warning: token usage passed threshold of 20k");
+      const showsDisplay = display.textContent.includes("Session") &&
+        display.textContent.includes("Total") &&
+        display.textContent.includes((25000).toLocaleString());
+      warning.flatten().find(n =>
+        n.attrs["aria-label"] === "Dismiss usage warning").events.click();
+      const dismissed = warning.children.length === 0 && display.children.length > 0;
+      await tick(30000);
+      await settle();
+      const stillDismissed = warning.children.length === 0;
+      total = 40000;
+      await tick(30000);
+      await settle();
+      const at2x = warning.textContent.includes("Usage warning");
+      warning.flatten().find(n =>
+        n.attrs["aria-label"] === "Dismiss usage warning").events.click();
+      total = 60000;
+      await tick(30000);
+      await settle();
+      const at3x = warning.textContent.includes("Usage warning");
       setUsageThreshold(0);
-      const offNow = root.children.length === 0;
+      const off = warning.children.length === 0 && display.children.length > 0;
+      setUsageThreshold(20000);
+      beginUsageSession(total); // a new session resets the count and acknowledgement
+      const newSession = warning.children.length === 0;
+      total = 80000;
+      await tick(30000);
       await settle();
-      const cancelled = aborts === 1;
-      setUsageThreshold(10000);
+      const warnAgain = warning.textContent.includes(
+        "Usage warning: token usage passed threshold of 20k");
+      // #838 F1: dismissed, then PPMA restarts (counters below the baseline): the new session's
+      // first threshold warns again.
+      warning.flatten().find(n =>
+        n.attrs["aria-label"] === "Dismiss usage warning").events.click();
+      total = 21000; calls = 1;
+      await tick(30000);
       await settle();
-      const secondRead = requests >= 3;
-      tick(5000); // a stuck transport must be aborted, not wedge polling
+      const warnsAfterRestart = warning.textContent.includes("Usage warning");
+      // #838 F3: a failed read keeps the last counts, marked not current.
+      fail = true;
+      await tick(30000);
       await settle();
-      hung = false;
-      setUsageThreshold(10000);
+      const keptOnFailure = display.textContent.includes((21000).toLocaleString())
+        && display.textContent.includes("Not current") && display.attrs["data-stale"] === "true";
+      // #838 F4: an unknown call count is left out, never shown as 0.
+      fail = false; calls = undefined;
+      await tick(30000);
       await settle();
-      const recovered = root.textContent.includes("Model usage warning");
-      const total = requests;
+      const noCalls = !display.textContent.includes("calls")
+        && !display.textContent.includes("Not current");
       stop();
-      console.log(JSON.stringify({initial, offNow, cancelled, secondRead,
-        recovered, timedOut: aborts === 2, total}));
+      console.log(JSON.stringify({shown, showsDisplay, dismissed, stillDismissed,
+        at2x, at3x, off, newSession, warnAgain, warnsAfterRestart, keptOnFailure, noCalls,
+        reads}));
     """.replace("__CLIENT__", json.dumps(client)).replace("__USAGE__", json.dumps(usage))
     result = subprocess.run(
         ["node", "--input-type=module"],
@@ -1092,13 +1135,19 @@ def test_usage_warning_handles_inflight_threshold_changes_and_timeout() -> None:
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {
-        "initial": True,
-        "offNow": True,
-        "cancelled": True,
-        "secondRead": True,
-        "recovered": True,
-        "timedOut": True,
-        "total": 4,
+        "shown": True,
+        "showsDisplay": True,
+        "dismissed": True,
+        "stillDismissed": True,
+        "at2x": True,
+        "at3x": True,
+        "off": True,
+        "newSession": True,
+        "warnAgain": True,
+        "warnsAfterRestart": True,
+        "keptOnFailure": True,
+        "noCalls": True,
+        "reads": 8,
     }
 
 
@@ -1157,6 +1206,7 @@ def test_untouched_model_refreshes_without_overlapping_backend_reads() -> None:
       pending.shift()();
       await settle();
       const find = (tag, filter) => root.flatten().find(n => n.tag === tag && filter(n));
+      find("button", n => n.textContent === "Update").events.click();
       const before = find("input", n => n.attrs.name === "model").attrs.value;
       serverModel = "server-new";
       const reload = find("button", n => n.attrs["data-engine-refresh"] === "");
@@ -1283,6 +1333,7 @@ def test_cli_model_discovery_keeps_manual_choice_and_save_semantics() -> None:
       const settle = () => new Promise(r => setImmediate(r));
       await settle();
       const find = (tag, pred) => root.flatten().find(n => n.tag === tag && pred(n));
+      find("button", n => n.textContent === "Update").events.click();
       const before = find("input", n => n.attrs.name === "model").attrs.value;
       await find("button", n => n.attrs["data-model-discovery"] === "").events.click();
       const manualPreserved = find("input", n => n.attrs.name === "model").attrs.value;
@@ -1291,6 +1342,7 @@ def test_cli_model_discovery_keeps_manual_choice_and_save_semantics() -> None:
       select.events.change({target:{value:"openai/gpt-6"}});
       const chosen = find("input", n => n.attrs.name === "model").attrs.value;
       await find("button", n => n.textContent === "Save").events.click();
+      find("button", n => n.textContent === "Update").events.click();
       hold = true;
       const pending = find("button", n => n.attrs["data-model-discovery"] === "").events.click();
       find("select", n => n.attrs.id === "main-kind")
@@ -1328,3 +1380,636 @@ def test_cli_model_discovery_keeps_manual_choice_and_save_semantics() -> None:
         "PUT /_local/engines/main",
         "GET /_local/engines/models?kind=opencode",
     ]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_saved_model_shows_read_only_summary_until_update() -> None:
+    """#780: a saved slot reads back what was stored; Update reopens prefilled fields."""
+    model = (ASSETS / "js" / "model.js").as_uri()
+    client = (ASSETS / "js" / "client.js").as_uri()
+    script = """
+      class TestNode {
+        constructor(tag, text = null) {
+          this.tag = tag; this.text = text; this.children = [];
+          this.events = {}; this.attrs = {}; this.isConnected = true;
+        }
+        setAttribute(k, v) { this.attrs[k] = v; }
+        addEventListener(name, cb) { this.events[name] = cb; }
+        append(child) { this.children.push(child); if (child) child.parent = this; }
+        contains(node) { return this.flatten().includes(node); }
+        replaceWith(node) {
+          const at = this.parent.children.indexOf(this);
+          this.parent.children[at] = node; node.parent = this.parent;
+        }
+        replaceChildren() { this.children = []; }
+        closest() { return null; }
+        querySelector(query) {
+          if (query === '[data-engine-refresh]')
+            return this.flatten().find(n => n.attrs["data-engine-refresh"] === "") ?? null;
+          const key = query.match(/data-engine-(test|status|detail|message|update|summary)/)?.[0];
+          const slot = query.match(/main|system1/)?.[0];
+          return key ? this.flatten().find(n => n.attrs[key] === slot) ?? null : null;
+        }
+        flatten() { return [this, ...this.children.flatMap(n =>
+          typeof n.flatten === "function" ? n.flatten() : [])]; }
+        set textContent(value) { this.text = value; this.children = []; }
+        get textContent() { return this.text ?? this.children.map(c => c.textContent).join(""); }
+      }
+      globalThis.Node = TestNode;
+      globalThis.document = {createElement: tag => new TestNode(tag),
+        createTextNode: text => new TestNode("text", text)};
+      let poll = null;
+      globalThis.window = {location:{search:""},
+        setInterval: (cb) => { poll = cb; return 1; }, clearInterval: () => {}};
+      let health = [];
+      let payload = null;
+      globalThis.fetch = async (url, options) => {
+        if (url === "/_local/engines") return new Response(JSON.stringify([
+          {slot:"main",kind:"openai",base_url:"https://api.example.test/v1",
+           model:"saved-model",has_api_key:true,status:"works"},
+          {slot:"system1",kind:null,status:"not_configured"},
+        ]), {status:200});
+        if (url === "/_local/engines/health") return new Response(JSON.stringify(health),
+          {status:200});
+        if (url === "/_local/engines/main" && options.method === "PUT") {
+          payload = JSON.parse(options.body);
+          return new Response(JSON.stringify({slot:"main",kind:"openai",
+            base_url:"https://api.example.test/v1",model:"saved-model",
+            has_api_key:true,status:"untested"}), {status:200});
+        }
+        throw new Error("Unexpected request: " + url);
+      };
+      const {setSetupToken} = await import(__CLIENT__);
+      setSetupToken("owner");
+      const {renderModel} = await import(__MODEL__);
+      const root = new TestNode("root");
+      renderModel(root);
+      await new Promise(r => setImmediate(r));
+      const find = (tag, pred = () => true) =>
+        root.flatten().find(n => n.tag === tag && pred(n));
+      const editableFieldCount = () => root.flatten().filter(n =>
+        (n.tag === "input" && ["model","base_url","api_key"].includes(n.attrs.name)) ||
+        (n.tag === "select" && n.attrs.id === "main-kind")).length;
+      const summaryBefore = root.textContent.includes("saved-model")
+        && root.textContent.includes("https://api.example.test/v1")
+        && root.textContent.includes("Saved in keychain");
+      const readOnlyBefore = editableFieldCount() === 0
+        && Boolean(find("button", n => n.textContent === "Update"))
+        && !find("button", n => n.textContent === "Save");
+      // #818 F1: Cancel leaves the editor without saving and drops the edit.
+      find("button", n => n.textContent === "Update").events.click();
+      find("input", n => n.attrs.name === "model").events.input({target:{value:"typo"}});
+      find("button", n => n.textContent === "Cancel").events.click();
+      const cancelled = editableFieldCount() === 0 && payload === null
+        && root.textContent.includes("saved-model") && !root.textContent.includes("typo");
+      find("button", n => n.textContent === "Update").events.click();
+      const modelInput = find("input", n => n.attrs.name === "model");
+      const editableAfter = editableFieldCount() === 4
+        && modelInput?.attrs.value === "saved-model"
+        && find("input", n => n.attrs.name === "base_url")?.attrs.value
+          === "https://api.example.test/v1";
+      await find("button", n => n.textContent === "Save").events.click();
+      const readOnlyAfter = editableFieldCount() === 0
+        && Boolean(find("button", n => n.textContent === "Update"));
+      // #818 F2: a poll that reads back other stored settings refreshes the summary in place.
+      health = [{slot:"main",kind:"openai",base_url:"https://api.example.test/v1",
+                 model:"changed-elsewhere",has_api_key:true,status:"works"},
+                {slot:"system1",kind:null,status:"not_configured"}];
+      await poll();
+      const polled = root.textContent.includes("changed-elsewhere")
+        && editableFieldCount() === 0;
+      // #818 F6: the saved backend changes while the editor is open; Cancel returns to the
+      // read-only summary of what is saved now.
+      find("button", n => n.textContent === "Update").events.click();
+      health = [{slot:"main",kind:"claude-code",model:"cli-model",status:"works"},
+                {slot:"system1",kind:null,status:"not_configured"}];
+      await poll();
+      find("button", n => n.textContent === "Cancel").events.click();
+      const cancelLive = Boolean(find("button", n => n.textContent === "Update"))
+        && root.textContent.includes("cli-model");
+      // #818 F5: removed elsewhere, the read-only card gives way to the editor; #838 F9: not
+      // while the user types in the sheet, only once they leave the field.
+      health = [{slot:"main",kind:null,status:"not_configured"},
+                {slot:"system1",kind:null,status:"not_configured"}];
+      const field = find("input", n => "data-usage-threshold" in n.attrs);
+      field.tagName = "INPUT";
+      globalThis.document.activeElement = field;
+      await poll();
+      const waitedForTyping = Boolean(find("button", n => n.textContent === "Update"))
+        // #818 F7: meanwhile the card says what is stored now, like its status light.
+        && root.textContent.includes("Not configured") && !root.textContent.includes("cli-model");
+      globalThis.document.activeElement = null;
+      await poll();
+      const removed = waitedForTyping && !find("button", n => n.textContent === "Update")
+        && Boolean(find("button", n => n.textContent === "Save"));
+      // #818 F8: Update opened the editor, then the slot is removed elsewhere and the sheet
+      // redraws for another reason: Cancel is still offered.
+      root.flatten().find(n => n.attrs["data-engine-refresh"] === "").events.click();
+      await new Promise(r => setImmediate(r));
+      await new Promise(r => setImmediate(r));
+      find("button", n => n.textContent === "Update").events.click();
+      await poll();
+      find("select", n => n.attrs.id === "main-kind").events.change({target:{value:"codex"}});
+      const cancelKept = Boolean(find("button", n => n.textContent === "Cancel"));
+      console.log(JSON.stringify({summaryBefore, readOnlyBefore, cancelled, editableAfter,
+        readOnlyAfter, polled, cancelLive, removed, cancelKept, payload}));
+    """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "summaryBefore": True,
+        "readOnlyBefore": True,
+        "cancelled": True,
+        "editableAfter": True,
+        "readOnlyAfter": True,
+        "polled": True,
+        "cancelLive": True,
+        "removed": True,
+        "cancelKept": True,
+        "payload": {
+            "kind": "openai",
+            "base_url": "https://api.example.test/v1",
+            "model": "saved-model",
+            "allow_insecure_http": False,
+        },
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_disabling_system1_clears_an_update_editor() -> None:
+    """#818 review F9: after Update, turning System-1 off and on again leaves no Cancel."""
+    model = (ASSETS / "js" / "model.js").as_uri()
+    client = (ASSETS / "js" / "client.js").as_uri()
+    script = """
+      class TestNode {
+        constructor(tag, text = null) {
+          this.tag = tag; this.text = text; this.children = [];
+          this.events = {}; this.attrs = {}; this.isConnected = true;
+        }
+        setAttribute(k, v) { this.attrs[k] = v; }
+        addEventListener(name, cb) { this.events[name] = cb; }
+        append(child) { this.children.push(child); if (child) child.parent = this; }
+        contains(node) { return this.flatten().includes(node); }
+        replaceWith(node) {
+          const at = this.parent.children.indexOf(this);
+          this.parent.children[at] = node; node.parent = this.parent;
+        }
+        replaceChildren() { this.children = []; }
+        closest() { return null; }
+        querySelector(query) {
+          if (query === '[data-engine-refresh]')
+            return this.flatten().find(n => n.attrs["data-engine-refresh"] === "") ?? null;
+          const key = query.match(/data-engine-(test|status|detail|message|update|summary)/)?.[0];
+          const slot = query.match(/main|system1/)?.[0];
+          return key ? this.flatten().find(n => n.attrs[key] === slot) ?? null : null;
+        }
+        flatten() { return [this, ...this.children.flatMap(n =>
+          typeof n.flatten === "function" ? n.flatten() : [])]; }
+        set textContent(value) { this.text = value; this.children = []; }
+        get textContent() { return this.text ?? this.children.map(c => c.textContent).join(""); }
+      }
+      globalThis.Node = TestNode;
+      globalThis.document = {createElement: tag => new TestNode(tag),
+        createTextNode: text => new TestNode("text", text)};
+      let poll = null;
+      globalThis.window = {location:{search:""},
+        setInterval: (cb) => { poll = cb; return 1; }, clearInterval: () => {}};
+      let health = [];
+      let payload = null;
+      globalThis.fetch = async (url, options) => {
+        if (url === "/_local/engines") return new Response(JSON.stringify([
+          {slot:"main",kind:"openai",base_url:"https://api.example.test/v1",
+           model:"saved-model",has_api_key:true,status:"works"},
+          {slot:"system1",kind:"openai",base_url:"https://s1.example.test/v1",
+           model:"s1-model",has_api_key:true,status:"works"},
+        ]), {status:200});
+        if (url === "/_local/engines/health") return new Response(JSON.stringify(health),
+          {status:200});
+        if (url === "/_local/engines/system1" && options.method === "PUT") {
+          return new Response(JSON.stringify({slot:"system1",kind:null,
+            status:"not_configured"}), {status:200});
+        }
+        if (url === "/_local/engines/main" && options.method === "PUT") {
+          payload = JSON.parse(options.body);
+          return new Response(JSON.stringify({slot:"main",kind:"openai",
+            base_url:"https://api.example.test/v1",model:"saved-model",
+            has_api_key:true,status:"untested"}), {status:200});
+        }
+        throw new Error("Unexpected request: " + url);
+      };
+      const {setSetupToken} = await import(__CLIENT__);
+      setSetupToken("owner");
+      const {renderModel} = await import(__MODEL__);
+      const root = new TestNode("root");
+      renderModel(root);
+      await new Promise(r => setImmediate(r));
+      const find = (tag, pred = () => true) =>
+        root.flatten().find(n => n.tag === tag && pred(n));
+      const s1Update = () => root.flatten().find(n => n.tag === "button"
+        && n.attrs["data-engine-update"] === "system1");
+      s1Update().events.click();
+      const box = () => find("input", n => n.attrs.type === "checkbox");
+      box().events.change({target:{checked:false}});
+      for (let i = 0; i < 4; i++) await new Promise(r => setImmediate(r));
+      box().events.change({target:{checked:true}});
+      const cancelShown = Boolean(find("button", n => n.textContent === "Cancel"));
+      console.log(JSON.stringify({cancelShown}));
+    """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"cancelShown": False}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_usage_threshold_accepts_arbitrary_values_and_rounds() -> None:
+    """#780: any non-negative integer persists; floats round; bad input is ignored."""
+    usage = (ASSETS / "js" / "usage.js").as_uri()
+    client = (ASSETS / "js" / "client.js").as_uri()
+    script = """
+      globalThis.window = {location:{search:""},
+        localStorage: {
+          getItem: key => stored.get(key) ?? null,
+          setItem: (key, value) => stored.set(key, value),
+        },
+        dispatchEvent: () => {}};
+      const stored = new Map();
+      const {setUsageThreshold, usageThreshold, normalizeThreshold} =
+        await import(__USAGE__);
+      const observed = {};
+      setUsageThreshold(12345); observed.large = usageThreshold();
+      setUsageThreshold(1234.6); observed.rounded = usageThreshold();
+      setUsageThreshold(-5); observed.negativeIgnored = usageThreshold();
+      setUsageThreshold("garbage"); observed.garbageIgnored = usageThreshold();
+      setUsageThreshold(0); observed.off = usageThreshold();
+      observed.normalizeFloat = normalizeThreshold("1234.6");
+      observed.normalizeEmpty = normalizeThreshold("  ");
+      observed.normalizeNegative = normalizeThreshold(-1);
+      // A value stored outside any preset is what the field reloads.
+      stored.set("ppma:usage-warning-tokens:v1", "12345");
+      observed.reloaded = usageThreshold();
+      console.log(JSON.stringify(observed));
+    """.replace("__CLIENT__", json.dumps(client)).replace("__USAGE__", json.dumps(usage))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "large": 12345,
+        "rounded": 1235,
+        "negativeIgnored": 1235,
+        "garbageIgnored": 1235,
+        "off": 0,
+        "normalizeFloat": 1235,
+        "normalizeEmpty": None,
+        "normalizeNegative": None,
+        "reloaded": 12345,
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_usage_threshold_field_is_free_form_with_quick_presets() -> None:
+    """#780: the usage field takes any value; preset buttons fill it."""
+    model = (ASSETS / "js" / "model.js").as_uri()
+    client = (ASSETS / "js" / "client.js").as_uri()
+    usage = (ASSETS / "js" / "usage.js").as_uri()
+    script = (
+        """
+      class TestNode {
+        constructor(tag, text = null) {
+          this.tag = tag; this.text = text; this.children = [];
+          this.events = {}; this.attrs = {}; this.isConnected = true;
+        }
+        setAttribute(k, v) { this.attrs[k] = v; }
+        addEventListener(name, cb) { this.events[name] = cb; }
+        append(child) { this.children.push(child); }
+        replaceChildren() { this.children = []; }
+        closest() { return null; }
+        querySelector(q) {
+          if (q === '[data-engine-refresh]')
+            return this.flatten().find(n => n.attrs["data-engine-refresh"] === "") ?? null;
+          const key = q.match(/data-engine-(test|status|detail|message|update|summary)/)?.[0];
+          const slot = q.match(/main|system1/)?.[0];
+          return key ? this.flatten().find(n => n.attrs[key] === slot) ?? null : null;
+        }
+        flatten() { return [this, ...this.children.flatMap(n =>
+          typeof n.flatten === "function" ? n.flatten() : [])]; }
+        get value() { return this.attrs.value ?? ""; }
+        set value(v) { this.attrs.value = String(v); }
+        set textContent(value) { this.text = value; this.children = []; }
+        get textContent() { return this.text ?? this.children.map(c => c.textContent).join(""); }
+      }
+      globalThis.Node = TestNode;
+      globalThis.document = {createElement: tag => new TestNode(tag),
+        createTextNode: text => new TestNode("text", text)};
+      const stored = new Map([["ppma:usage-warning-tokens:v1", "12345"]]);
+      globalThis.window = {
+        location: {search:""},
+        localStorage: {getItem: k => stored.get(k) ?? null,
+          setItem: (k, v) => stored.set(k, v)},
+        dispatchEvent: () => {},
+        setInterval: () => 1, clearInterval: () => {},
+      };
+      globalThis.fetch = async (url) => {
+        if (url === "/_local/engines") return new Response(JSON.stringify([
+          {slot:"main",kind:null,status:"not_configured"},
+          {slot:"system1",kind:null,status:"not_configured"},
+        ]), {status:200});
+        throw new Error("Unexpected request: " + url);
+      };
+      const {setSetupToken} = await import(__CLIENT__);
+      setSetupToken("owner");
+      const {usageThreshold} = await import(__USAGE__);
+      const {renderModel} = await import(__MODEL__);
+      const root = new TestNode("root");
+      renderModel(root);
+      await new Promise(r => setImmediate(r));
+      const find = (tag, pred = () => true) =>
+        root.flatten().find(n => n.tag === tag && pred(n));
+      const field = find("input", n => n.attrs["data-usage-threshold"] !== undefined);
+      const showsPersisted = field?.value === "12345" && usageThreshold() === 12345;
+      find("button", n => n.attrs["data-usage-preset"] === "50000").events.click();
+      const presetFilled = field.value === "50000" && usageThreshold() === 50000;
+      field.value = "1234.6";
+      field.events.change({target: field});
+      const rounded = field.value === "1235" && usageThreshold() === 1235;
+      field.value = "-5";
+      field.events.change({target: field});
+      const negativeIgnored = field.value === "1235" && usageThreshold() === 1235;
+      find("button", n => n.attrs["data-usage-preset"] === "0").events.click();
+      const offFilled = field.value === "0" && usageThreshold() === 0;
+      console.log(JSON.stringify({showsPersisted, presetFilled, rounded,
+        negativeIgnored, offFilled}));
+    """.replace("__CLIENT__", json.dumps(client))
+        .replace("__MODEL__", json.dumps(model))
+        .replace("__USAGE__", json.dumps(usage))
+    )
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "showsPersisted": True,
+        "presetFilled": True,
+        "rounded": True,
+        "negativeIgnored": True,
+        "offFilled": True,
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_only_a_saved_backend_change_starts_a_new_usage_session() -> None:
+    """#779: reset on a saved change; nothing on an unsaved edit or an identical save."""
+    model = (ASSETS / "js" / "model.js").as_uri()
+    client = (ASSETS / "js" / "client.js").as_uri()
+    usage = (ASSETS / "js" / "usage.js").as_uri()
+    script = (
+        """
+      class TestNode {
+        constructor(tag, text = null) {
+          this.tag = tag; this.text = text; this.children = [];
+          this.events = {}; this.attrs = {}; this.isConnected = true;
+        }
+        setAttribute(k, v) { this.attrs[k] = v; }
+        addEventListener(k, fn) { this.events[k] = fn; }
+        append(child) { this.children.push(child); }
+        replaceChildren() { this.children = []; }
+        closest() { return null; }
+        querySelector(query) {
+          if (query === '[data-engine-refresh]')
+            return this.flatten().find(n => n.attrs["data-engine-refresh"] === "") ?? null;
+          const key = query.match(/data-engine-(test|status|detail|message|update|summary)/)?.[0];
+          const slot = query.match(/main|system1/)?.[0];
+          return key ? this.flatten().find(n => n.attrs[key] === slot) ?? null : null;
+        }
+        flatten() { return [this, ...this.children.flatMap(n =>
+          typeof n.flatten === "function" ? n.flatten() : [])]; }
+        get value() { return this.attrs.value ?? ""; }
+        set value(v) { this.attrs.value = String(v); }
+        set textContent(value) { this.text = value; this.children = []; }
+        get textContent() { return this.text ?? this.children.map(c => c.textContent).join(""); }
+      }
+      globalThis.Node = TestNode;
+      globalThis.document = {createElement: tag => new TestNode(tag),
+        createTextNode: text => new TestNode("text", text)};
+      const stored = new Map([
+        ["ppma:usage-session:v1", JSON.stringify({tokens: 25000, calls: 9})],
+        ["ppma:usage-warning-ack:v1", "3"],
+      ]);
+      globalThis.window = {location: {search:""},
+        localStorage: {getItem: k => stored.get(k) ?? null,
+          setItem: (k, v) => stored.set(k, v)},
+        dispatchEvent: () => {},
+        setInterval: () => 1, clearInterval: () => {}};
+      let savedModel = "saved-model", writes = 0;
+      globalThis.fetch = async (url, options) => {
+        if (url === "/_local/engines" && options.method === "GET")
+          return new Response(JSON.stringify([
+            {slot:"main", kind:"claude-code", model:savedModel, status:"works"},
+            {slot:"system1", kind:null, status:"not_configured"},
+          ]), {status:200});
+        if (url === "/_local/engines/main" && options.method === "PUT") {
+          writes++;
+          const body = JSON.parse(options.body);
+          savedModel = body.model ?? savedModel;
+          return new Response(JSON.stringify({slot:"main", status:"untested",
+            ...body}), {status:200});
+        }
+        throw new Error("Unexpected request: " + url);
+      };
+      const {setSetupToken} = await import(__CLIENT__);
+      setSetupToken("owner");
+      const {renderModel} = await import(__MODEL__);
+      const root = new TestNode("root");
+      renderModel(root);
+      const settle = () => new Promise(r => setImmediate(r));
+      await settle();
+      const find = (tag, predicate = () => true) =>
+        root.flatten().find(n => n.tag === tag && predicate(n));
+      const session = () => stored.get("ppma:usage-session:v1");
+      const ack = () => stored.get("ppma:usage-warning-ack:v1");
+      find("button", n => n.textContent === "Update").events.click();
+      // An unsaved edit must change nothing.
+      find("input", n => n.attrs.name === "model")
+        .events.input({target:{value:"draft-model"}});
+      const afterEdit = session() === JSON.stringify({tokens: 25000, calls: 9}) &&
+        ack() === "3";
+      // Saving the same settings must change nothing either.
+      find("input", n => n.attrs.name === "model")
+        .events.input({target:{value:"saved-model"}});
+      find("button", n => n.textContent === "Save").events.click();
+      await settle();
+      const afterIdentical = session() === JSON.stringify({tokens: 25000, calls: 9}) &&
+        ack() === "3";
+      // A saved change starts a new session.
+      find("button", n => n.textContent === "Update").events.click();
+      find("input", n => n.attrs.name === "model")
+        .events.input({target:{value:"changed-model"}});
+      find("button", n => n.textContent === "Save").events.click();
+      await settle();
+      const reset = JSON.parse(session());
+      // No counts read yet in this page: the next poll's counts become the baseline.
+      const afterChange = reset.pending === true && ack() === "0";
+      console.log(JSON.stringify({afterEdit, afterIdentical, afterChange, writes}));
+    """.replace("__CLIENT__", json.dumps(client))
+        .replace("__MODEL__", json.dumps(model))
+        .replace("__USAGE__", json.dumps(usage))
+    )
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "afterEdit": True,
+        "afterIdentical": True,
+        "afterChange": True,
+        "writes": 2,
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_saving_only_a_new_api_key_starts_a_new_usage_session() -> None:
+    """#838 review F2: both views only say a key is present, so a saved new key alone counts."""
+    model = (ASSETS / "js" / "model.js").as_uri()
+    client = (ASSETS / "js" / "client.js").as_uri()
+    usage = (ASSETS / "js" / "usage.js").as_uri()
+    script = (
+        """
+      class TestNode {
+        constructor(tag, text = null) {
+          this.tag = tag; this.text = text; this.children = [];
+          this.events = {}; this.attrs = {}; this.isConnected = true;
+        }
+        setAttribute(k, v) { this.attrs[k] = v; }
+        addEventListener(k, fn) { this.events[k] = fn; }
+        append(child) { this.children.push(child); }
+        replaceChildren() { this.children = []; }
+        closest() { return null; }
+        querySelector(query) {
+          if (query === '[data-engine-refresh]')
+            return this.flatten().find(n => n.attrs["data-engine-refresh"] === "") ?? null;
+          const key = query.match(/data-engine-(test|status|detail|message|update|summary)/)?.[0];
+          const slot = query.match(/main|system1/)?.[0];
+          return key ? this.flatten().find(n => n.attrs[key] === slot) ?? null : null;
+        }
+        flatten() { return [this, ...this.children.flatMap(n =>
+          typeof n.flatten === "function" ? n.flatten() : [])]; }
+        get value() { return this.attrs.value ?? ""; }
+        set value(v) { this.attrs.value = String(v); }
+        set textContent(value) { this.text = value; this.children = []; }
+        get textContent() { return this.text ?? this.children.map(c => c.textContent).join(""); }
+      }
+      globalThis.Node = TestNode;
+      globalThis.document = {createElement: tag => new TestNode(tag),
+        createTextNode: text => new TestNode("text", text)};
+      const stored = new Map([
+        ["ppma:usage-session:v1", JSON.stringify({tokens: 25000, calls: 9})],
+        ["ppma:usage-warning-ack:v1", "3"],
+      ]);
+      globalThis.window = {location: {search:""},
+        localStorage: {getItem: k => stored.get(k) ?? null,
+          setItem: (k, v) => stored.set(k, v)},
+        dispatchEvent: () => {},
+        setInterval: () => 1, clearInterval: () => {}};
+      let savedModel = "saved-model", writes = 0;
+      globalThis.fetch = async (url, options) => {
+        if (url === "/_local/engines" && options.method === "GET")
+          return new Response(JSON.stringify([
+            {slot:"main", kind:"openai", base_url:"https://api.example.test/v1", model:"m",
+             has_api_key:true, status:"works"},
+            {slot:"system1", kind:null, status:"not_configured"},
+          ]), {status:200});
+        if (url === "/_local/engines/main" && options.method === "PUT") {
+          writes++;
+          const body = JSON.parse(options.body);
+          savedModel = body.model ?? savedModel;
+          return new Response(JSON.stringify({slot:"main", status:"untested", kind:"openai",
+            base_url:"https://api.example.test/v1", model:"m", has_api_key:true}), {status:200});
+        }
+        throw new Error("Unexpected request: " + url);
+      };
+      const {setSetupToken} = await import(__CLIENT__);
+      setSetupToken("owner");
+      const {renderModel} = await import(__MODEL__);
+      const root = new TestNode("root");
+      renderModel(root);
+      const settle = () => new Promise(r => setImmediate(r));
+      await settle();
+      const find = (tag, predicate = () => true) =>
+        root.flatten().find(n => n.tag === tag && predicate(n));
+      const session = () => stored.get("ppma:usage-session:v1");
+      const ack = () => stored.get("ppma:usage-warning-ack:v1");
+      find("button", n => n.textContent === "Update").events.click();
+      find("input", n => n.attrs.name === "api_key")
+        .events.input({target:{value:"sk-test-rotated"}});
+      find("button", n => n.textContent === "Save").events.click();
+      await settle();
+      const reset = JSON.parse(session());
+      const afterKey = reset.pending === true && ack() === "0";
+      console.log(JSON.stringify({afterKey, writes}));
+    """.replace("__CLIENT__", json.dumps(client))
+        .replace("__MODEL__", json.dumps(model))
+        .replace("__USAGE__", json.dumps(usage))
+    )
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"afterKey": True, "writes": 1}
+
+
+def test_usage_layout_places_display_greeting_and_warning() -> None:
+    """#779: display fixed bottom-right, greeting centered at top, warning beside the greeting."""
+    styles = (ASSETS / "styles.css").read_text(encoding="utf-8")
+    main = (ASSETS / "js" / "main.js").read_text(encoding="utf-8")
+    feed = (ASSETS / "js" / "feed.js").read_text(encoding="utf-8")
+    display_rule = styles.split(".usage-display {", 1)[1].split("}", 1)[0]
+    assert "position: fixed" in display_rule
+    # #838 F6: with no counts read yet the box is empty, and an empty box is not drawn.
+    assert ".usage-display:empty { display: none; }" in styles
+    assert "bottom:" in display_rule
+    assert "right:" in display_rule
+    greeting_rule = styles.split(".greeting-row {", 1)[1].split("}", 1)[0]
+    # The greeting holds the middle of three columns, so a warning beside it never moves it.
+    assert "grid-template-columns: 1fr auto 1fr" in greeting_rule
+    assert ".greeting-row > .greeting { grid-column: 2; }" in styles
+    assert ".usage-warning-slot { grid-column: 3;" in styles
+    assert ".usage-warning {" in styles
+    assert 'class: "usage-display"' in main
+    assert '"data-usage-display"' in main
+    assert 'class: "greeting-row"' in feed
+    assert 'class: "greeting"' in feed
+    assert "warning: usageWarning" in main

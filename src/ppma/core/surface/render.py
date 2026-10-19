@@ -3,7 +3,7 @@
 The split is a derived view, never stored. An entry renders as its id, category, claim, origin,
 confidence, tier, ``until``, links, ``unplaced`` (#262), ``holder`` (ADR-0039), open work,
 evidence count and times: never the evidence list (spec §14 rule 6). The rendering is JSON
-text, one entry per line, in the order given.
+text, one entry per line, in ascending creation order (then id).
 """
 
 import json
@@ -135,10 +135,11 @@ def hold_note(holder: str, strength: str, handed_over: bool) -> str:
 def render_surface(
     entries: Sequence[Entry], open_work: Mapping[str, Sequence[OpenWorkItem]]
 ) -> str:
-    """A surface block: JSON text, one entry per line, in the order given (none is required)."""
+    """JSON lines in creation order: an added entry does not reorder earlier entries."""
+    ordered = sorted(entries, key=lambda entry: (entry.times.first_seen, entry.entry_id))
     lines = [
         json.dumps(render_entry(entry, open_work.get(entry.entry_id, ())), ensure_ascii=False)
-        for entry in entries
+        for entry in ordered
     ]
     if not lines:
         return "[]"

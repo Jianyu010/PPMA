@@ -8,10 +8,18 @@ An absent main engine is explicit, not a silent fake-model fallback.
 from __future__ import annotations
 
 import logging
+import urllib.error
 from collections.abc import Callable
+from dataclasses import replace
 
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, OptionsShape
-from ppma.hyper_agent.ports.errors import NotClearedError, PermanentInferenceError
+from ppma.hyper_agent.ports.errors import (
+    EngineUnavailableError,
+    InferenceError,
+    NotClearedError,
+    ProviderUnavailableError,
+    TransientInferenceError,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -59,26 +67,33 @@ class RuntimeAgent:
         slot = "system1" if use_s1 else "main"
         agent = system1 if use_s1 else main
         if agent is None:
-            raise PermanentInferenceError(
+            error = EngineUnavailableError(
                 "No AI engine is configured. Connect a main agent in PPMA Settings."
             )
+            error.calls = 0
+            raise error
+        try:
+            return await self._invoke(slot, agent, request)
+        except (NotClearedError, EngineUnavailableError) as exc:
+            # Optional System-1 must not stop an available main engine.
+            if not use_s1 or main is None:
+                raise
+            spent = exc.calls
+            try:
+                answer = await self._invoke("main", main, request)
+            except InferenceError as fallback_error:
+                fallback_error.calls += spent
+                raise
+            return replace(answer, calls=answer.calls + spent)
+
+    async def _invoke(self, slot: str, agent: Agent, request: AskRequest) -> AskAnswer:
         try:
             answer = await agent.ask(request)
         except NotClearedError:
-            # A trust refusal is not a broken engine (#433): nothing was sent. A System-1 the
-            # request may not reach hands it to main, which applies its own check.
-            if not use_s1 or main is None:
-                raise
-            slot, agent = "main", main
-            try:
-                answer = await agent.ask(request)
-            except NotClearedError:
-                raise
-            except Exception:
-                self._observe(slot, agent, False)
-                raise
-        except Exception:
+            raise  # A privacy refusal is not a health failure.
+        except Exception as exc:
             self._observe(slot, agent, False)
+            _unavailable(exc)
             raise
         self._observe(slot, agent, True)
         return answer
@@ -91,3 +106,22 @@ class RuntimeAgent:
             except Exception as exc:
                 # Never expose callback error messages (they may contain credentials).
                 _log.warning("status observer failed (%s)", type(exc).__name__)
+
+
+def _unavailable(exc: Exception) -> None:
+    """Translate transport/authentication failures, preserving other typed failures."""
+    if isinstance(exc, EngineUnavailableError):
+        raise exc
+    cause: BaseException | None = exc
+    seen: set[int] = set()
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        if (
+            isinstance(cause, (TransientInferenceError, ProviderUnavailableError))
+            or (isinstance(cause, urllib.error.HTTPError) and cause.code in {401, 402, 403})
+            or isinstance(cause, ConnectionError)
+        ):
+            error = EngineUnavailableError("The configured model is unavailable; awaiting recovery")
+            error.calls = exc.calls if isinstance(exc, InferenceError) else 1
+            raise error from exc
+        cause = cause.__cause__

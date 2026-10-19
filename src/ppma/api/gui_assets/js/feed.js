@@ -2,11 +2,12 @@
 
 import { feed, sources } from "./client.js";
 import { ago, fill, h, icon, inZone } from "./dom.js";
+import { modelCopy, onModelChange } from "./readiness.js";
 
 const KIND_ICON = { notification: "bell", question: "ask", brief: "brief", request: "check", answer: "brief" };
 const BODY_PREVIEW_LIMIT = 240;
 
-export function renderFeed(root, { openApps, linked = () => 0, notice = null }) {
+export function renderFeed(root, { openApps, linked = () => 0, notice = null, warning = null }) {
   // linked() is null until the app list first answers: the feed then shows no empty state yet,
   // so a returning user never sees "Link your apps" flash before their apps are known.
   let items = [];
@@ -56,7 +57,9 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
       "header",
       { class: "feed-head" },
       h("p", { class: "eyebrow" }, today.toLocaleDateString(undefined, inZone({ weekday: "long", month: "long", day: "numeric" }))),
-      h("h1", { class: "greeting" }, greeting + "."),
+      h("div", { class: "greeting-row" },
+        h("h1", { class: "greeting" }, greeting + "."),
+        warning),
       h(
         "p",
         { class: "lede" },
@@ -153,8 +156,8 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
       ? h(
           "div",
           { class: "empty quiet" },
-          h("p", { class: "empty-title" }, "PPMA is listening."),
-          h("p", { class: "empty-text" }, "When it notices something in your apps, suggests a change or needs an answer, it shows up here."),
+          h("p", { class: "empty-title", role: "status" }, modelCopy()?.title ?? "PPMA is listening."),
+          h("p", { class: "empty-text" }, modelCopy()?.detail ?? "When it notices something in your apps, suggests a change or needs an answer, it shows up here."),
           sources.feed.mode === "preview" && h("p", { class: "fineprint" }, "Feed not connected yet: ", sources.feed.reason, "."),
         )
       : h(
@@ -168,8 +171,8 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
         h("span", { class: "ring r1" }),
         h("span", { class: "dot" }),
       ),
-      h("p", { class: "empty-title" }, "PPMA is listening."),
-      h("p", { class: "empty-text" }, "Link an app and what PPMA notices, suggests and asks will show up here."),
+      h("p", { class: "empty-title", role: "status" }, modelCopy()?.title ?? "PPMA is listening."),
+      h("p", { class: "empty-text" }, modelCopy()?.detail ?? "Link an app and what PPMA notices, suggests and asks will show up here."),
       h("button", { class: "btn btn-primary", type: "button", onclick: openApps }, icon("link", 16), "Link your apps"),
       sources.feed.mode === "preview" &&
         h("p", { class: "fineprint" }, "Feed not connected yet: ", sources.feed.reason, "."),
@@ -501,6 +504,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
 
   draw();
   const unsubscribe = feed.subscribe((next) => update(next, false));
+  const unsubscribeModel = onModelChange(draw);
   /** Scroll to one item and mark it, once the feed lists it (a notification was clicked). */
   const focus = (id) => {
     wanted = id;
@@ -509,6 +513,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
   };
   const dispose = () => {
     unsubscribe();
+    unsubscribeModel();
     for (const id of answerTimers.keys()) clearSubmitting(id);
   };
   return { redraw: draw, dispose, focus };

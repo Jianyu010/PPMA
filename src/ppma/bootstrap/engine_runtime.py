@@ -415,6 +415,7 @@ class EngineManager:
         self._cli_verified: dict[str, bool | None] = {slot: None for slot in SLOTS}
         # Reject a readiness response started before a newer model call/test.
         self._cli_observation_id: dict[str, int] = {slot: 0 for slot in SLOTS}
+        self._request_failed: dict[str, bool] = {slot: False for slot in SLOTS}
         self.agent = RuntimeAgent()
         self.agent.bind_status(self._record)
         self._config: dict[str, dict[str, Any]] = {slot: {"kind": None} for slot in SLOTS}
@@ -591,6 +592,7 @@ class EngineManager:
                 self._detail[slot] = None
                 self._last_health[slot] = 0.0
                 self._cli_verified[slot] = None
+                self._request_failed[slot] = False
                 self._cli_observation_id[slot] += 1
                 self.agent.replace(slot, replacement)
                 return self._view(slot)
@@ -625,9 +627,10 @@ class EngineManager:
         with self._guard:
             self._status[slot] = "works" if ok else "failing"
             self._detail[slot] = None if ok else "The last model request failed"
+            self._request_failed[slot] = not ok
+            self._cli_observation_id[slot] += 1
             if self._config[slot]["kind"] in {"claude-code", "codex", "opencode"}:
                 self._cli_verified[slot] = ok
-                self._cli_observation_id[slot] += 1
 
     async def _probe_slot(self, slot: Slot) -> None:
         """Probe a single engine without erasing newer inference or hot-swap evidence."""
@@ -641,9 +644,6 @@ class EngineManager:
         now = time.monotonic()
         if old and now - old < HEALTH_INTERVAL:
             return
-        with self._guard:
-            if self.agent.selected(slot) is chosen and self._cli_verified[slot] is None:
-                self._status[slot] = "untested"
         result: tuple[bool, str | None]
         try:
             if config["kind"] == "openai":
@@ -662,10 +662,14 @@ class EngineManager:
         with self._guard:
             if self.agent.selected(slot) is not chosen:
                 return
+            if observed_id != self._cli_observation_id[slot]:
+                return
+            if config["kind"] == "openai" and result[0] and self._request_failed[slot]:
+                # /models says nothing about generation quota or permissions. Only a real
+                # successful ask/test or changed settings can clear a generation failure.
+                self._last_health[slot] = time.monotonic()
+                return
             if config["kind"] != "openai":
-                # A newer real result always wins over an old in-flight poll.
-                if observed_id != self._cli_observation_id[slot]:
-                    return
                 verified = self._cli_verified[slot]
                 # A successful login probe can recover a previous failed
                 # ask. An explicit logout or removed executable invalidates
@@ -784,7 +788,8 @@ class EngineManager:
                         os.environ.get("PPMA_AGENT_SANDBOX"),
                     )
                 )
+                self._request_failed[slot] = not valid
+                self._cli_observation_id[slot] += 1
                 if self._config[slot]["kind"] in {"claude-code", "codex", "opencode"}:
                     self._cli_verified[slot] = valid
-                    self._cli_observation_id[slot] += 1
             return self._view(slot)
