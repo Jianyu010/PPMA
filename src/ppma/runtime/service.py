@@ -23,6 +23,7 @@ from ppma.core.triggers import (
     BACKGROUND,
     DISPATCHES,
     INTERACTIVE,
+    RESPONSES,
     SURFACE_TRIGGER_PREFIXES,
     EventTrigger,
     Profile,
@@ -146,6 +147,15 @@ class Runtime:
         )
 
         lanes: dict[str, Lane] = {
+            RESPONSES.name: Lane(
+                RESPONSES.name,
+                RESPONSES,
+                1,
+                self._handle,
+                on_failure=self._record_failure,
+                retry=retry,
+                retry_sleep=retry_sleep,
+            ),
             INTERACTIVE.name: Lane(
                 INTERACTIVE.name,
                 INTERACTIVE,
@@ -276,6 +286,16 @@ class Runtime:
                     )
                 # v0 wakes are state: a wake record left behind by a crash is re-queued here.
                 await self.wake_due(space)
+                # #405: after the wakes, an ingestion a crash interrupted. Its early wake is
+                # queued just above when still due. Keep its continuation on that same
+                # single-worker lane while the fast wake record remains outstanding.
+                pending_wakes = await self._state.list(space, prefix=WAKE_PREFIX)
+                fast_wake_pending = any(
+                    "fast_event" in record.value.get("kinds", ()) for record in pending_wakes
+                )
+                continuation_lane = RESPONSES.name if fast_wake_pending else BACKGROUND.name
+                for continuation in await self._core.owed_continuations(space):
+                    self._lanes[continuation_lane].submit_detached(LaneItem(trigger=continuation))
         # A dispatch a restart cut off runs again from the envelope its record kept (#171).
         for resumed in resumed_dispatches:
             task = asyncio.create_task(self._dispatches.resume_dispatch(resumed))
@@ -299,7 +319,12 @@ class Runtime:
             return False
         if not pending:
             return False
-        self._lanes[BACKGROUND.name].submit_detached(
+        lane_name = (
+            RESPONSES.name
+            if any("fast_event" in record.value.get("kinds", ()) for record in pending)
+            else BACKGROUND.name
+        )
+        self._lanes[lane_name].submit_detached(
             LaneItem(
                 trigger=SurfaceChangedTrigger(
                     space,
@@ -408,6 +433,7 @@ class Runtime:
             )
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
+        fast_wake = False
         if self._scheduler is not None:
             await self._scheduler.refresh(trigger.space)
             if not isinstance(trigger, SurfaceChangedTrigger):
@@ -417,7 +443,17 @@ class Runtime:
                     if delta.key.startswith(SURFACE_TRIGGER_PREFIXES)
                 )
                 if changed:
-                    lane = self._lanes.get(profile.name, self._lanes[BACKGROUND.name])
+                    fast_wake = any(
+                        delta.key.startswith(WAKE_PREFIX)
+                        and delta.value is not None
+                        and "fast_event" in delta.value.get("kinds", ())
+                        for delta in handled.decision.deltas
+                    )
+                    lane = (
+                        self._lanes[RESPONSES.name]
+                        if fast_wake
+                        else self._lanes.get(profile.name, self._lanes[BACKGROUND.name])
+                    )
                     lane.submit_detached(
                         LaneItem(
                             trigger=SurfaceChangedTrigger(
@@ -429,6 +465,20 @@ class Runtime:
                             )
                         )
                     )
+        # #405: an event whose gate verdict woke the Commander early owes the rest of its
+        # ingestion. It is queued *after* the surface change above. For a fast wake both items
+        # use the reserved, single-worker responses lane, so the early wake finishes before
+        # extraction starts; otherwise the continuation uses the event's normal lane. Its own
+        # commit wakes the Commander again for content the early wake could not read.
+        for continuation in handled.continuations():
+            lane_name = (
+                RESPONSES.name
+                if fast_wake
+                else profile.name
+                if profile.name in self._lanes
+                else BACKGROUND.name
+            )
+            self._lanes[lane_name].submit_detached(LaneItem(trigger=continuation))
         return handled
 
     async def _record_failure(self, item: LaneItem, error: BaseException, transient: bool) -> None:

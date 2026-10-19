@@ -18,11 +18,17 @@ class _Answer(BaseModel):
 
 
 class GateAnswer(_Answer):
-    """``ingest.gate``: noise or worth digesting, and the categories touched (§1)."""
+    """``ingest.gate``: noise or worth digesting, and the categories touched (§1).
+
+    ``fast`` is the gate's say on whether the user is waiting on this event right now (#405): the
+    facade wakes the Commander on it before extract and jurisdiction run, and only when the
+    ``fast_events`` setting is on. A model that never sets it changes nothing.
+    """
 
     verdict: Literal["digest", "noise"]
     categories: list[str] = Field(default_factory=list)
     reason: str = ""
+    fast: bool = False
 
 
 class ExtractAnswer(_Answer):

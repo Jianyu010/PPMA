@@ -9,6 +9,9 @@ tool passes as declared (arg shape is the app's concern). Any command to an app 
 (``records.NO_USER_APPS``: the importer, which reads no ``/stream``) is unmet too, and TOOLS
 marks that app (#508). An app whose manifest lists ``ui_commands`` takes only those
 ``ui.*``; TOOLS shows the list and any other ``ui.*`` to it is unmet, pointing to ``inbox`` (#738).
+
+Fast mode offers only the early-wake allowlist (#405).
+
 """
 
 import json
@@ -19,6 +22,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from ppma.core import records
+from ppma.core.commander.allowlist import FAST_EXCLUDED_STANDARD, FAST_NOTE, fast_allowed_tool
 from ppma.storage.ports.read import StateReader
 from ppma_contracts.base import RESERVED_NAMESPACES
 from ppma_contracts.envelope import Kind
@@ -66,14 +70,26 @@ def render_tools(
     manifests: Mapping[str, AppManifest],
     usage: Mapping[str, str],
     streams: Mapping[str, str] | None = None,
+    *,
+    fast: bool = False,
 ) -> str:
     """The ``TOOLS`` block: JSON text, apps by id with their tools and usage, then the standard
     commands every app accepts. With ``streams`` (the space's stream records), an app with a
     user that does not hold its stream now, or never did, is marked ``connected: false``: a
     ``ui.*`` to it would wait for its expiry (#609)."""
+
     apps: list[dict[str, Any]] = []
     for app in sorted(manifests):
         manifest = manifests[app]
+        tools = [tool for tool in manifest.tools if not fast or fast_allowed_tool(tool)]
+        if fast and app in records.NO_USER_APPS:
+            # An app no user sees takes no command at all (``check_command`` rejects every one),
+            # so the Core would withhold anything the model named against it: never a target.
+            continue
+        # Every other app stays listed even with an empty ``tools``: the standard commands
+        # (``ui.notify``/``ui.ask``/``resources.read``) reach *any* target, so dropping such an
+        # app would leave the model unable to tell or ask the very app the event came in — a
+        # strict subset of what ``allowlist.fast_withheld`` accepts (#405 F3).
         apps.append(
             {
                 "app": app,
@@ -100,7 +116,7 @@ def render_tools(
                         "effect": tool.effect.value,
                         "requires_confirmation": tool.requires_confirmation,
                     }
-                    for tool in manifest.tools
+                    for tool in tools
                 ],
             }
         )
@@ -111,6 +127,7 @@ def render_tools(
             "args": STANDARD_TYPES[name].payload_model.model_json_schema(),
         }
         for name, description in STANDARD_COMMANDS.items()
+        if not fast or name not in FAST_EXCLUDED_STANDARD
     ]
     block = {
         "apps": apps,
@@ -124,6 +141,8 @@ def render_tools(
             "the app id, never a command name, and `type` the tool or standard command name."
         ),
     }
+    if fast:
+        block["note"] = f"{block['note']} {FAST_NOTE}"
     return json.dumps(block, ensure_ascii=False, sort_keys=True)
 
 

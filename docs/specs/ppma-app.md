@@ -381,4 +381,8 @@ choice disabled and sends nothing.
 
 Native OS notifications for urgent cards (#285 follow-up), editing a statement in "What PPMA knows",
 engine routing / budgets (#156, #157), onboarding beyond the empty state,
-Windows installer and a signed `.dmg` (#284 step 2).
+Signed `.dmg` and CI-built Windows installer (#284 step 2). The Windows one-step installer
+(`scripts/install.ps1`, #336) places the Electron desktop shell and PPMA GUI in a native
+`PPMA.exe` runtime, creates Start menu and desktop shortcuts, and runs `ppma serve` as its sidecar.
+The unsigned local install can be removed with `scripts/install.ps1 -Uninstall`; settings and data
+are kept.

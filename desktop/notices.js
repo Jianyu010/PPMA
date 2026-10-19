@@ -26,7 +26,7 @@ const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 
-const DEFAULT_DISCOVERY = path.join(os.homedir(), ".local", "share", "ppma-desktop", "notices.json");
+const DEFAULT_DISCOVERY = process.env.PPMA_NOTICES_PATH || path.join(os.homedir(), ".local", "share", "ppma-desktop", "notices.json");
 const MAX_BODY = 256 * 1024;
 const MAX_TIMEOUT_S = 3600;
 const MAX_CHOICES = 50; // more is refused (422), so the connector falls back to a list dialog

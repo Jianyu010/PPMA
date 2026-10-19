@@ -26,6 +26,9 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   cards in a grid, each with its title, count and a one-line preview. Clicking a card — a keyboard-
   accessible button — opens that section's full list with a Back control; counts match the lists, and
   a growing section no longer pushes the others out of view. Loading and `?sample=1` are unchanged.
+- 2026-10-19 — **Windows gets a native PPMA desktop executable (#336)**: `scripts/install.ps1`
+  installs PPMA's backend and checksum-verified Electron runtime as `PPMA.exe`, with Start menu
+  and desktop shortcuts; the app owns the GUI and starts the backend sidecar.
 
 - 2026-10-19 — **Desktop has a skippable startup screen (#680)**: an interactive launch shows a short animated PPMA intro while the backend starts; Skip opens the GUI immediately, startup errors replace the intro, and login/background launches stay hidden.
 - 2026-10-19 — **Extract answers without deliberating (#688)**: `EXTRACT_FRAMING` (and so the
@@ -54,6 +57,21 @@ night `scripts/ci_status_summary.py` (#731) folds the entries added since the la
 one **Since the last nightly** entry, through a PR, and moves them verbatim to
 `docs/status-log.md`; the ten newest summaries stay here. Each entry describes what was true on
 its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
+
+- 2026-10-19 — **Experimental early Commander wake (#405; `PPMA_FAST_EVENTS=on`, default off):**
+  a digest gate may commit an early `fast_event` wake plus `ingest/<event>` with its gate
+  checkpoint and owed full ingestion. The existing Commander receives the original event (bounded
+  text plus normal attachments), with its source's privacy labels; a reserved response worker
+  runs independently of intake. The continuation uses the saved gate and commits entries plus an
+  owed-hooks version; another continuation pays announcement/size hooks after a crash. Receipts
+  atomically link issued effects to events, survive settled work and follow query answers. The
+  Core allowlist permits only `ui.notify`, `ui.ask`, `resources.read` and manifest `effect: none`;
+  plans and missions wait for full ingestion. Fast confidence uses an explicit fixed prior
+  (`fast` in calibration TOML, default 0.25), never an empirical-confidence claim. Imports and
+  protected user/outcome handling retain the full path. Recovery continues pending work even
+  when the switch is off. ADR-0026 Amendment 1 is proposed. This is the first opt-in rollout;
+  broader intent amendments, admission/backpressure, shadow classification and adapter-specific
+  p50/p95/p99 measurements remain part of #405/#407.
 
 - 2026-10-19 — **Rule 13 lets PPMA give work back (#791, part of #718)**: a claim or release
   (a tool tagged `holding`) whose args are only the URI of work its target app reported is not
