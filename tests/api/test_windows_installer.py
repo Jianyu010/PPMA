@@ -107,6 +107,8 @@ def test_installer_quotes_captured_arguments_for_uv() -> None:
     assert "$argumentLine = ConvertTo-UvArgumentLine $Arguments" in script
     assert "-ArgumentList $argumentLine" in script
     assert "-ArgumentList $Arguments" not in script
+    # An empty element must become "" rather than a bare token the target's parser drops.
+    assert "if ($_ -eq '') { return '\"\"' }" in script
 
 
 def test_windows_tray_update_uses_the_bundled_powershell_installer() -> None:

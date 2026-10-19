@@ -23,9 +23,11 @@ function Invoke-Native([string]$File, [string[]]$Arguments) {
 }
 function ConvertTo-UvArgumentLine([string[]]$Arguments) {
     # Start-Process joins -ArgumentList with spaces and quotes nothing, so an argument holding a
-    # space (a path under a Unicode profile) would reach uv as several arguments. Quote each
-    # element, doubling the backslashes that precede an embedded quote or close the argument.
+    # space (a path under a Unicode profile) would reach uv as several arguments, and an empty one
+    # would vanish into the separator run. Quote each element, doubling the backslashes that
+    # precede an embedded quote or close the argument.
     ($Arguments | ForEach-Object {
+        if ($_ -eq '') { return '""' }
         if ($_ -notmatch '[\s"]') { return $_ }
         $quoted = '"'
         $pending = 0
