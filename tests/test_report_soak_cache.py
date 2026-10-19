@@ -52,6 +52,22 @@ def test_older_log_format_and_missing_values_are_never_zero_cache_hits() -> None
     assert "private content" not in str(result)
 
 
+def test_one_sided_provider_cache_field_is_not_silently_dropped() -> None:
+    only_read = report(
+        "core ask completed task=command.decide wall_s=1.0 calls=1 "
+        "input_tokens=100 output_tokens=5 cache_read_tokens=80 token=none"
+    )
+    assert only_read["tasks"]["command.decide"]["cache_hit_ratio"] == 0.8
+    assert only_read["tasks"]["command.decide"]["cache_write_unknown_asks"] == 1
+
+    only_write = report(
+        "core ask completed task=command.decide wall_s=1.0 calls=1 "
+        "input_tokens=100 output_tokens=5 cache_write_tokens=50 token=none"
+    )
+    assert only_write["tasks"]["command.decide"]["cache_hit_ratio"] is None
+    assert only_write["tasks"]["command.decide"]["cache_write_tokens_reported"] == 50
+
+
 def test_compare_requires_both_nights_to_report_cache_reads() -> None:
     before = report(OLD)
     after = report(NEW)
