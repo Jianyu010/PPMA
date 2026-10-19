@@ -18,9 +18,9 @@ from ppma.core.calibration import (
     issued_key,
     judged,
     judged_pairs,
+    tallied_fit,
     tally_deltas,
     tally_key,
-    tallied_fit,
 )
 from ppma.core.decisions import PLAN_ORIGIN, CommandDraft, Delta
 from ppma.runtime.observe.calibration import reliability
@@ -342,7 +342,8 @@ def test_incremental_tallies_backfill_and_match_historical_fit() -> None:
         assert await tallied_fit(state, SPACE) == fit(await judged_pairs(state, SPACE))
         tool = "normal|model|calendar|calendar.add_block"
         tally = await state.get(SPACE, tally_key("tool", tool))
-        assert tally is not None and tally.value["total"] == 4
+        assert tally is not None
+        assert tally.value["total"] == 4
         assert tally.value["correct"] == 4
         # A fresh Calibrator reuses persisted buckets after a process restart.
         restarted = LearnedCalibrator(FixedCalibrator(), Learning(min_labels=1))
