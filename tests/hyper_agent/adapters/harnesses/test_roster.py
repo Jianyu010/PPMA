@@ -450,6 +450,7 @@ def test_a_pinned_claude_code_model_wins_over_the_difficulty_alias() -> None:
         assert choice is not None
         assert choice.model == "claude-pinned"
 
+
 @pytest.mark.anyio
 async def test_decide_capabilities_follow_check_in_and_are_vendor_free() -> None:
     source = FixedSource([_cli("codex", checked_in=False), _openai()])
@@ -473,21 +474,19 @@ async def test_decide_capabilities_follow_check_in_and_are_vendor_free() -> None
             assert vendor not in statement
 
     source.candidates = [_cli("codex", checked_in=False)]
-    assert "No checked-in mission agent" in await harness.capabilities(
-        frozenset({"general"})
-    )
+    assert "No checked-in mission agent" in await harness.capabilities(frozenset({"general"}))
 
 
 @pytest.mark.anyio
 async def test_decide_capabilities_do_not_advertise_unavailable_or_uncleared_engines() -> None:
-    source = FixedSource([
-        _cli("codex", available=False),
-        _cli("opencode", trust=CLOUD),
-        _openai(trust=LOCAL),
-    ])
+    source = FixedSource(
+        [
+            _cli("codex", available=False),
+            _cli("opencode", trust=CLOUD),
+            _openai(trust=LOCAL),
+        ]
+    )
     harness, _ = _harness(source)
     assert "research and draft" in await harness.capabilities(frozenset({"health"}))
     source.candidates = [_cli("opencode", trust=CLOUD)]
-    assert "No checked-in mission agent" in await harness.capabilities(
-        frozenset({"health"})
-    )
+    assert "No checked-in mission agent" in await harness.capabilities(frozenset({"health"}))
