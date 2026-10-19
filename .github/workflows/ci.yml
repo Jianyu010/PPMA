@@ -83,13 +83,9 @@ jobs:
         if: ${{ success() && steps.sync.outcome == 'success' }}
         run: make test
 
-      - name: Conformance vs fake backend (make conformance-fake)
+      - name: Conformance profiles (make conformance-profiles)
         if: ${{ success() && steps.sync.outcome == 'success' }}
-        run: make conformance-fake
-
-      - name: Conformance vs the default path (make conformance-default)
-        if: ${{ success() && steps.sync.outcome == 'success' }}
-        run: make conformance-default
+        run: make conformance-profiles
 
       - name: Contract drift (make contracts-check)
         if: ${{ success() && steps.sync.outcome == 'success' }}

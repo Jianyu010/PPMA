@@ -21,8 +21,7 @@ STATIC = (
 )
 EXPENSIVE = (
     "Tests (make test)",
-    "Conformance vs fake backend (make conformance-fake)",
-    "Conformance vs the default path (make conformance-default)",
+    "Conformance profiles (make conformance-profiles)",
     "Contract drift (make contracts-check)",
     "Contract tags (API, no git)",
     "Contract breaking change (make contracts-breaking)",
