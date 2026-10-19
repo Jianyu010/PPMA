@@ -65,6 +65,10 @@ its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   `InboxUser`) reads `/_local/feed` and answers each open inbox question (first option, else a
   short reply) through `POST /_local/feed/{id}/answer`; the settle waits for its answers too.
 
+- 2026-10-19 — **Actionable requests advance work (#685)**: when the Commander is asked which work
+  is actionable, its prompt directs it to take a safe next step for clearly actionable items,
+  dispatch multi-step work, and explain blockers instead of only returning a list.
+
 - 2026-10-19 — **HyperAgent hardening (#754)**: JSON answers reject non-finite numbers (including nested/structured values and overflowing exponents); unresolved local schema references fail closed.
 
 - 2026-10-19 — **HyperAgent hardening (#755)**: Status observers cannot alter inference results or mask typed failures; stale in-flight adapters cannot update the new slot's health.
