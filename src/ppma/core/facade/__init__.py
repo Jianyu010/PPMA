@@ -532,8 +532,11 @@ class EpistemicCore:
     ) -> Handled:
         space = trigger.space
         match trigger:
-            case EventTrigger(message=message, seq=seq, reread=reread):
-                return await self._event(space, message, seq, urgent=profile.urgent, reread=reread)
+            case EventTrigger(message=message, seq=seq, reread=True):
+                return await self._event(space, message, seq, urgent=profile.urgent, reread=True)
+            case EventTrigger(message=message, seq=seq):
+                # Keep ordinary calls compatible with handlers wrapping this existing seam.
+                return await self._event(space, message, seq, urgent=profile.urgent)
             case ContinuationTrigger():
                 # #405: the rest of an event's ingestion, under the same lock as its intake, so a
                 # continuation and the ordinary intake of a later event never interleave.
