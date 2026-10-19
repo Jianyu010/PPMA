@@ -73,7 +73,7 @@ def test_validate_rejects_non_finite_numbers_regardless_of_schema(value: float) 
 
 def test_json_overflow_fails_but_valid_finite_boundaries_pass() -> None:
     for score in (0, 1, 0.25, 1e-5):
-        parsed = parse_shape(_request(), '{"score": ' + str(score) + '}')
+        parsed = parse_shape(_request(), '{"score": ' + str(score) + "}")
         assert parsed.json == {"score": score}
         assert math.isfinite(parsed.json["score"])
     with pytest.raises(AnswerShapeError):
