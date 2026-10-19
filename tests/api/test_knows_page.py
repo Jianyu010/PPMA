@@ -6,6 +6,7 @@ Runs ``knows.js`` in node against a stubbed ``fetch`` (skipped without node).
 import json
 import shutil
 import subprocess
+from typing import Any
 
 import pytest
 
@@ -209,3 +210,124 @@ console.log(JSON.stringify({
     observed = json.loads(_run(script))
     assert observed["told"] == "Vegetarian."
     assert "store down" in observed["page"]
+
+
+PLANS = [
+    {
+        "id": "p1",
+        "version": 2,
+        "status": "active",
+        "title": "Race on Saturday",
+        "about": ["Half-marathon on Saturday 24 October."],
+        "next_step": {"at": "2026-10-20T09:00:00Z", "what": "Did the easy run land?"},
+        "steps": 3,
+        "updated_at": "2026-10-17T08:00:00Z",
+    },
+    {
+        "id": "p2",
+        "version": 1,
+        "status": "ended",
+        "title": "Taper week",
+        "about": [],
+        "ends": "2026-10-16T09:00:00Z",
+        "next_step": None,
+        "steps": 4,
+        "updated_at": "2026-10-16T09:00:00Z",
+    },
+]
+
+PLANS_SCRIPT = """
+const plans = __PLANS__;
+const dispatches = __DISPATCHES__;
+globalThis.fetch = async (path) => {
+  let body = null;
+  if (path === "/v0/spaces/me/memory/views") body = { views: [] };
+  else if (path === "/v0/spaces/me/memory/views/about_me")
+    body = { view: "about_me", version: 1, statements: [] };
+  else if (path === "/v0/spaces/me/dispatches") body = { dispatches };
+  else if (path === "/v0/spaces/me/plans") body = { space: "me", items: plans };
+  else if (path === "/_local/feed") body = [];
+  return new Response(JSON.stringify(body), { status: 200 });
+};
+const root = await boot();
+const metas = {};
+const opened = (title) => {
+  cardOf(root, title).events.click();
+  const section = root.flatten().find((n) => n.tag === "section");
+  metas[title] = section.flatten().filter((n) => n.className === "knows-meta")
+    .map((n) => n.textContent);
+  const text = section.textContent;
+  root.flatten().find((n) => n.tag === "button" && n.textContent === "Back").events.click();
+  return text;
+};
+const hand = cardOf(root, "Work at hand");
+console.log(JSON.stringify({
+  handCount: partOf(hand, "knows-card-count"),
+  handPreview: partOf(hand, "knows-card-preview"),
+  atHand: opened("Work at hand"),
+  done: opened("Work done"),
+  handMetas: metas["Work at hand"],
+}));
+"""
+
+
+def _plans_run(
+    dispatches: list[dict[str, str]], plans: list[dict[str, object]] = PLANS
+) -> dict[str, Any]:
+    script = PREFIX + PLANS_SCRIPT.replace("__PLANS__", json.dumps(plans)).replace(
+        "__DISPATCHES__", json.dumps(dispatches)
+    )
+    observed: dict[str, Any] = json.loads(_run(script))
+    return observed
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_active_plans_are_work_at_hand_and_finished_plans_are_work_done() -> None:
+    """#781: the Commander's plans join the work sections; only active plans are at hand."""
+    running = {
+        "dispatch_id": "d1",
+        "status": "running",
+        "title": "Find a slot",
+        "updated_at": "2026-10-17T07:00:00Z",
+    }
+    observed = _plans_run([running])
+    assert observed["handCount"] == "2"
+    for text in ("Race on Saturday", "Did the easy run land?", "Due", "Planned", "Find a slot"):
+        assert text in observed["atHand"], text
+    for text in ("Taper week", "Done"):
+        assert text in observed["done"], text
+    assert "Race on Saturday" not in observed["done"]
+    assert "Taper week" not in observed["atHand"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_work_at_hand_is_empty_only_without_plans_and_running_dispatches() -> None:
+    """#781: an active plan keeps *Work at hand* from reading empty with no dispatch running."""
+    observed = _plans_run([])
+    assert observed["handCount"] == "1"
+    assert observed["handPreview"] == "Race on Saturday"
+    assert "Nothing in progress." not in observed["atHand"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_a_plan_titled_by_its_next_step_says_it_once() -> None:
+    """#836 review F1: with no about entries the title is the next step; it is not repeated."""
+    step = "Did the easy run land?"
+    titled_by_step = {
+        **PLANS[0],
+        "title": step,
+        "about": [],
+        "next_step": {"at": "2026-10-20T09:00:00Z", "what": step},
+    }
+    observed = _plans_run([], [titled_by_step])
+    assert observed["atHand"].count(step) == 1
+    assert "Due" in observed["atHand"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_a_plan_without_updated_at_shows_no_date() -> None:
+    """#836 review F3: ``updated_at`` is optional; a null one must not read as 1 January 1970."""
+    observed = _plans_run([], [{**PLANS[0], "updated_at": None}])
+    # The meta line is the status tag alone: no date in any timezone (#836 review F4).
+    assert observed["handMetas"] == ["Planned"]
+    assert "Race on Saturday" in observed["atHand"]
