@@ -335,3 +335,14 @@ def test_local_folds_and_deletes_entry_files(
     assert [p.name for p in folder.iterdir()] == ["README.md"]
     assert "File A (#3)" in (tmp_path / LOG).read_text(encoding="utf-8")
     assert f"**{SUMMARY_LABEL}** (1 change," in (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
+
+
+def test_an_entry_file_with_no_real_date_is_left_in_place() -> None:
+    files = {
+        "2026-13-45-bad-name.md": "**Bad (#6)**: undated text.",
+        "2026-10-18-bad-text.md": "- 2026-10-99 — **Bad (#7)**: wrong date.",
+        "2026-10-18-a.md": entry("2026-10-18", "A (#3)"),
+    }
+    result = fold(agents(summary("2026-10-16")), None, None, "One.", files=files)
+    assert result.removed == ("2026-10-18-a.md",)
+    assert "Bad" not in result.log

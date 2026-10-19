@@ -153,10 +153,26 @@ def file_entry(name: str, text: str) -> list[str]:
     return [f"- {name[:10]} — {first}", *rest]
 
 
+def _real_date(text: str | None) -> bool:
+    try:
+        date.fromisoformat(str(text))
+    except ValueError:
+        return False
+    return True
+
+
 def _file_items(files: Files | None, on: str | None) -> list[tuple[str, list[str]]]:
+    """The entry files to fold. A blank one, or one dated with no real date, is left in place."""
     files = files or {}
     items = [(name, file_entry(name, files[name])) for name in entry_files(list(files))]
-    return [(name, item) for name, item in items if item and on in (None, _date(item))]
+    for name, item in items:
+        if item and not _real_date(_date(item)):
+            print(f"::warning::{ENTRIES}/{name}: {_date(item)} is not a date; not folded")
+    return [
+        (name, item)
+        for name, item in items
+        if item and _real_date(_date(item)) and on in (None, _date(item))
+    ]
 
 
 def pending(agents: str, on: str | None = None, files: Files | None = None) -> list[str]:
