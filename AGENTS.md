@@ -26,7 +26,9 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   Dispatch engine sensitivity and mission sources include copied entries; optimistic validation
   tracks them. Matching avoids apostrophes inside words and short generic structured values,
   normalizes surrounding punctuation and digit/letter spacing; semantic paraphrases remain out
-  of scope. Existing owner-inbox and event-app UI exceptions are preserved.
+  of scope. The owner-inbox exception is preserved; the waking event's app exception (ADR-0033
+  Amendment 1) covers the declared binding, so another app's copied facts are still held out of
+  a `ui.*` to the app the event came in.
 
 Add one entry at the top of this list for every change worth knowing, dated, with the issue:
 `- YYYY-MM-DD — **What is now true (#n)**: …`. Never trim or reorder this list by hand. Every

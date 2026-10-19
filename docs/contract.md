@@ -495,4 +495,7 @@ of copied facts from the visible surface. Dispatch goals and context carry match
 and sensitivity to the existing engine trust check and mission records. Exact text matching
 normalizes Unicode, case, surrounding punctuation and digit/letter spacing; structured values
 shorter than eight characters are omitted unless they contain a quoted span or measurement.
-Paraphrases and inferred facts remain outside this safeguard. No wire schema changes.
+Paraphrases and inferred facts remain outside this safeguard. No wire schema changes. The
+owner's inbox is exempt. The waking event's app exemption (ADR-0033 Amendment 1) covers the
+declared binding only: the app the event came in has that event's own data, never another
+app's, so copied facts are still matched for a `ui.*` addressed to it.

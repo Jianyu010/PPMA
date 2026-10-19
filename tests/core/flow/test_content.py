@@ -73,12 +73,13 @@ def proposal(
     ui: bool = False,
     event_app: bool = False,
     plan: bool = False,
+    about: list[str] | None = None,
 ) -> Any:
     command = CommandAnswer(
         target="calendar",
         type="ui.notify" if ui else "calendar.add",
         args=args,
-        about=["public"],
+        about=about or ["public"],
         reason=reason,
     )
     answer = CommanderAnswer(commands=[command])
@@ -156,9 +157,23 @@ def test_internal_entries_not_seen_by_the_commander_are_not_matched() -> None:
 
 
 def test_ui_exception_is_only_for_the_waking_event_app() -> None:
+    """The waking app's exemption covers the binding it already has, never another app's facts:
+    a ``ui.*`` to the app the event came in still may not carry copied content."""
     args = {"title": "Reading", "body": "120/80 mmHg", "severity": "info"}
     assert not proposal(args, ui=True).commands
-    assert proposal(args, ui=True, event_app=True).commands
+    assert not proposal(args, ui=True, event_app=True).commands
+    # Echoing the waking entry's own content is not copied third-party content: still issued.
+    echo = {"title": "Appointment", "body": "An upcoming appointment", "severity": "info"}
+    assert proposal(echo, ui=True, event_app=True).commands
+
+
+def test_copied_entries_are_dependencies_even_when_the_binding_is_held() -> None:
+    """A held declared binding does not excuse the dependency record: the copied entry still
+    shaped the command, and revocation reads it (``relied_on``)."""
+    held = proposal({"title": "An upcoming appointment"}, about=["private"])
+    assert not held.commands
+    assert any(ref.kind == "flow_hold" for ref in held.basis)
+    assert "surface/entries/public" in held.relied_on
 
 
 def test_plan_install_checks_content_and_keeps_sources_when_cleared() -> None:

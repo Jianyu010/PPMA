@@ -198,12 +198,18 @@ class _Assembly:
         self.unmet_refs.extend(flow_check.hold_refs(found))
         return flow_check.reason(found)
 
-    def _content_note(
-        self, target: str, type_: str, args: dict[str, object], rationale: str = ""
-    ) -> str | None:
-        """A copied surface fact contributes provenance even when the model binds elsewhere."""
+    def _content_copied(self, args: dict[str, object], rationale: str = "") -> tuple[str, ...]:
+        """The visible entries this outgoing text copies, kept as a dependency of the decision.
+
+        Recorded whether or not the declared binding already holds the command: the entries
+        still shaped it, and later revocation reads the decision's ``relied_on``.
+        """
         copied = self.content.copied_from(args, rationale)
         self.content_dependencies.update(copied)
+        return copied
+
+    def _content_note(self, target: str, type_: str, copied: Iterable[str]) -> str | None:
+        """A copied surface fact contributes provenance even when the model binds elsewhere."""
         found = flow_check.holds(
             target,
             self._view.labeller.pairs(entry_sources(self._view.entries, copied)),
@@ -327,13 +333,21 @@ class _Assembly:
             reason = self._flow_note(
                 answered.target, answered.type, (*answered.about, *answered.premises)
             )
-        if reason is None and not fixed_text and not self._skips_rule_13(answered):
-            reason = self._content_note(
-                answered.target,
-                answered.type,
-                answered.args,
-                rationale if rationale is not None else answered.reason,
+        copied = (
+            ()
+            if fixed_text
+            else self._content_copied(
+                answered.args, rationale if rationale is not None else answered.reason
             )
+        )
+        # Only the owner's inbox exempts the content check: the app the waking event came in
+        # may already have its own event's data, never another app's (#448).
+        if (
+            reason is None
+            and not fixed_text
+            and not flow_check.to_owner(answered.target, answered.type, self._view.space)
+        ):
+            reason = self._content_note(answered.target, answered.type, copied)
         if reason is not None:
             self.miss(ref, reason)
             return False
@@ -523,7 +537,9 @@ class _Assembly:
                 note = self._flow_note(step.command.target, step.command.type, op.about)
                 if note is None:
                     note = self._content_note(
-                        step.command.target, step.command.type, step.command.args
+                        step.command.target,
+                        step.command.type,
+                        self._content_copied(step.command.args),
                     )
                 if note is not None:
                     return f"step {step.step_id}: {note}"
