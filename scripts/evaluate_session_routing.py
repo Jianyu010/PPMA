@@ -196,7 +196,7 @@ def score(
 
 def evaluate(sessions: tuple[Session, ...], cases: tuple[Case, ...]) -> dict[str, Any]:
     """Evaluate all four methods on identical labeled cases, split by drift phase."""
-    labels = tuple(sorted(s.id for s in sessions)) + (FRESH,)
+    labels = (*sorted(s.id for s in sessions), FRESH)
     results: dict[str, Any] = {}
     for method in METHODS:
         phases: dict[str, Any] = {}
