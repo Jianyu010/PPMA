@@ -113,7 +113,8 @@ RULE_12_RATIONALE = "core rule 12: a response PPMA cannot place is told to the u
 UI_PREFIX = "ui."
 
 MAX_ASKS_IN_ROW = 3
-"""The most ``ui.ask`` commands in a row, each decided on the previous one's answer (#494)."""
+"""The most ``ui.ask`` commands in a row, each decided on the previous one's answer (#494), at
+the default proactivity; each level sets its own (``proactivity.Level.asks_in_row``, #820)."""
 
 ACKNOWLEDGEMENT = "PPMA has noted your request and is looking into it."
 """The rule 2 acknowledgement's body when the review may not reach the app (rule 13)."""
@@ -331,7 +332,7 @@ class _Assembly:
         if reason is None and not self.rule15.exempt(answered.target, answered.type):
             reason = self.rule15.check(bound, confidence=answered.confidence)
         asks_in_row = self._asks_in_row() if answered.type == UI_ASK else 0
-        if reason is None and asks_in_row > MAX_ASKS_IN_ROW:
+        if reason is None and asks_in_row > self._view.proactivity.asks_in_row:
             reason = (
                 f"withheld: the user has answered {asks_in_row - 1} asks in a row on this "
                 "question; do not ask again, decide with what the answers say or leave it open"

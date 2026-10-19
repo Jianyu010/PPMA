@@ -353,6 +353,21 @@ most of the shorter question's, or, on an entry that ask served (`about`), two a
 (#690). Sharing an entry alone is not a repeat. An answered ask is not checked by the
 Core (a follow-up on its answer is legitimate, #494); the framing above keeps it closed.
 
+Proactivity (#820, `core/proactivity.py`): the owner's dial adds one last bullet to the framing,
+by level; Balanced (the default) adds none, so the framing above is unchanged there.
+
+| Level | Added bullet |
+|---|---|
+| Off | Proactivity is off: answer the user's request and start nothing else. |
+| Quiet | Proactivity is quiet: act on what the user asked and continue work already out; do not open new matters or ask about things the user did not raise. |
+| Balanced | — |
+| Active | Proactivity is active: when something on the surface could use a next step, take or propose it rather than wait; ask when the step is the user's to decide. |
+| Eager | Proactivity is eager: for every open matter on the surface with no work out, take or propose a next step now; prefer acting to waiting, and ask when the choice is the user's. |
+
+The level also sets which wake kinds reach this ask at all (Off: `user_request`; Quiet: also
+`answer`, `outcome`, `mission_report`, `plan_step`, `unplaced`, `flow_cleared`, `missed`; the
+others: all) and the most asks in a row (Off 1, Quiet 2, Balanced 3, Active 4, Eager 5).
+
 ## 6. Exit check (`command.exit_check`)
 
 Context: `NOW`, the entry whose `until` passed (with its links and open work), `SURFACE_EXTERNAL`.

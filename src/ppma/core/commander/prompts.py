@@ -78,6 +78,13 @@ user, hand a larger piece of work to a mission, install or change a plan, or do 
 """  # noqa: RUF001  (the en dash is the prompts doc's text, verbatim)
 """The ``command.decide`` framing (prompts doc §5)."""
 
+
+def decide_framing(level_line: str) -> str:
+    """``DECIDE_FRAMING`` with the proactivity level's line (#820, prompts doc §5); the default
+    level has none, and the framing is then ``DECIDE_FRAMING`` itself."""
+    return f"{DECIDE_FRAMING}- {level_line}\n" if level_line else DECIDE_FRAMING
+
+
 DECIDE_QUESTION = (
     "What does PPMA do next? Answer with the review, the commands, the dispatch (or null), the "
     "plan operations, what is unmet, and `silence` with the reason when nothing is done."

@@ -398,6 +398,15 @@ modules and their record shapes; its §12 lists where the code deviates from the
   neither, the host's zone). `handle` sets the space's zone for its trigger and `core/asking.py`
   writes every instant a model sees in that zone with its offset and tells the model to write
   times for the user in it. Owner routes: `/_local/timezone` (`api/timezone.py`).
+- **The proactivity dial** (`core/proactivity.py`, `core/facade/proactivity.py`, #820) ─ how
+  readily PPMA acts on its own, one owner setting per space (`settings/proactivity`), snapped to
+  five levels: Off, Quiet, Balanced (the default, today's behavior), Active, Eager. Not a
+  confidence threshold (emitted confidence is a calibrated prior, and auto-execute vs ask stays
+  the app's, ADR-0006). A level sets which wake kinds reach `command.decide` (`facade/wake.py`
+  holds the rest with no model call and records `proactivity/held/*`; at Off a plan's effect step
+  is held too), one line of the decide framing, and the most asks in a row. A user request is
+  answered at every level; the exit check runs at every level. Owner routes:
+  `/_local/proactivity` (`api/proactivity.py`), with the last week's counts.
 - **Agents** (`hyper_agent/adapters/agents/`) ─ `fake` (scriptable per task; every test),
   headless Claude Code (`claude -p`, the development agent), OpenAI-compatible, record/replay, a
   routing table by task and media class; missions run as one `mission.run` ask (`AskHarness`), or,

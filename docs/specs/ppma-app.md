@@ -20,6 +20,7 @@ these routes answer with these shapes, and the GUI works with no GUI change.**
 | **Privacy** | gear → third item | A warning when the setup silently blocks PPMA (an engine not cleared for labels the linked apps' events carry; apps that declare no sensitivity). *Questions for you*: each pending flow as an ask-once question ("Allow health details in Calendar?" *Allow fully* / *Never*). *What each app may receive*: a grid, one row per app, columns Health / Financial / Personal, each cell *Ask me* / *Allowed* / *Never*, with "N held" where flows wait (#480). *What kind of information each event is*: every registered event type, grouped by app, with its kind (the app's, or the owner's choice; undeclared reads "Not said: all three"). *What your AI engines may see*: per configured engine, its trust level and cleared labels. |
 | **Import** | gear → fourth item | A dashed drop zone (or *choose a file*) and the formats PPMA reads (calendar, spreadsheet, notes, PPMA backup), then past imports with status (queued / importing / done / failed) and how many facts came in. |
 | **Backup and export** | gear → fifth item | *Export*: *Export as zip* downloads the space, with a plain warning that the zip is not encrypted. *Automatic backup*: the last run (when, worked or failed and why, which copy stands), the location, and whether it is on the same disk as PPMA's data; in the desktop app, *Move to another disk…*. How to restore (`ppma restore`). |
+| **Proactivity** | gear → after *Timezone* | How readily PPMA acts on its own (#820): a slider with five stops (*Off*, *Quiet*, *Balanced*, *Active*, *Eager*), one sentence on what the chosen stop means, and *In the last 7 days*: questions, notes, actions in apps, missions, and how many wakes the dial held. A stop is saved when chosen (§3.9). |
 
 The title bar shows **Connected / Partly connected / Preview**: how many of the three areas below
 a live backend answered (hover for which): engines, apps, feed, imports, flow and backup.
@@ -376,6 +377,28 @@ TakeOpenSetting { app, take_open: boolean, pinned: boolean, set_at, acts_as: use
 `take_open: true` is a teammate (*Take open work*), `false` a delegate (*Only what I hand
 over*); `acts_as` reads "PPMA acts as you" or "PPMA acts as its own account". Preview shows the
 choice disabled and sends nothing.
+
+### 3.9 Proactivity — the Core's dial (#820)
+
+Settings → *Proactivity*. Loopback, owner, space `me`, like Timezone. The Core snaps a value to
+the nearest stop (`core/proactivity.py`): Off 0, Quiet 0.25, Balanced 0.5 (the default), Active
+0.75, Eager 1. Each change is one decision; a value outside `[0, 1]` is a 422 and commits
+nothing. What a stop changes: ARCHITECTURE.md (*The proactivity dial*) and the prompts doc §5.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/_local/proactivity` | — | `Proactivity` (the area's probe) |
+| PUT | `/_local/proactivity` | `{value: number}` | `Proactivity` (now pinned) |
+
+```text
+Proactivity { value, level: off | quiet | balanced | active | eager, pinned, set_at,
+              levels: [{value, level, summary}], window_days,
+              counts: {asks, notifications, actions, missions, held} }
+```
+
+`counts` covers the last `window_days` (7): `ui.ask` commands, `ui.notify` and
+`ui.deliver_brief`, every other command, missions dispatched, and the wakes the dial held with no
+model call. Preview shows Balanced, the slider disabled, and sends nothing.
 
 ## 4. Not in v0
 
