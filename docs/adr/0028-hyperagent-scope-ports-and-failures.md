@@ -4,7 +4,8 @@
 - Date: 2026-10-16
 - Issues: #153 (this ADR), #331 (port rules), #333 (task registry), #157 (call policy),
   #161 (conformance kit), #159 (trust levels); tracker #162
-- Amended: 2026-10-17 (Amendment 1, owner: no rate limits)
+- Amended: 2026-10-17 (Amendment 1, owner: no rate limits); 2026-10-19 (Amendment 2, proposed,
+  #855: the dispatch roster)
 - Amends: `docs/specs/epistemic-core-v0.md` §15 (who retries a transport failure), once #157's
   call policy exists
 
@@ -125,3 +126,15 @@ PPMA imposes no rate limits on engine calls, per engine, per class or per space.
 is timeouts, one level of retries and budgets only. An engine's own refusal (an HTTP 429) is a
 transient failure the call policy retries with backoff, like any other. A cap on spending is a
 budget (`BudgetExhaustedError`), never a cap on how often PPMA may ask.
+
+## Amendment 2 (proposed, 2026-10-19, #855): a dispatch roster — engines checked in, chosen by difficulty
+
+The engine manager detects the CLI agents on the machine (`claude`, `codex`, `opencode`) and every
+slot configured as an openai engine; the owner checks agents in and out, and engines.json keeps
+only those booleans. The Core judges a dispatch's `difficulty` (`easy` / `medium` / `hard`) and
+never names an engine; `choose` in `adapters/harnesses/roster.py` picks the checked-in, available
+engine whose trust clears the envelope — model and reasoning effort by difficulty, workspace-
+capable CLIs before URL engines — and `RosterHarness` runs the mission on it (Claude Code through
+the `mission_harness` agent; codex and opencode as workspace-write `CliAgent`s under the mission
+sandbox). The choice is recorded on the result (`engine`), with the agent in its provenance; with
+nothing checked in the fallback is today's `AskHarness` over the main agent, so nothing regresses.

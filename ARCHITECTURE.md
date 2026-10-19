@@ -417,9 +417,10 @@ modules and their record shapes; its §12 lists where the code deviates from the
   `/_local/proactivity` (`api/proactivity.py`), with the last week's counts.
 - **Agents** (`hyper_agent/adapters/agents/`) ─ `fake` (scriptable per task; every test),
   headless Claude Code (`claude -p`, the development agent), OpenAI-compatible, record/replay, a
-  routing table by task and media class; missions run as one `mission.run` ask (`AskHarness`), or,
-  with live Claude Code, as that ask of a tool-using agent in its own confined process
-  (`WorkspaceHarness`, #164).
+  routing table by task and media class; missions run as one `mission.run` ask (`AskHarness`), as
+  that ask of a tool-using agent in its own confined process (`WorkspaceHarness`, #164), or — live,
+  with an engine manager — on one engine of the dispatch roster the owner checked in, picked by the
+  dispatch's difficulty (`RosterHarness`, #855).
 
 ### Missions — `src/ppma/missions/` (scope: ADR-0029; tracker #172)
 
@@ -439,8 +440,10 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
   own process, Claude Code with file tools only (`Read`, `Write`, `Edit`, `Glob`, `Grep`; no Bash,
   no web) in its workspace, under `_sandbox.confined`: it cannot read PPMA's config or data dir and
   writes only to the workspace and the engine's own state. The worker's deadline kills the
-  process group, so nothing the agent started outlives the mission. Record/replay and the other
-  agents keep the in-process `AskHarness`, which runs no tools.
+  process group, so nothing the agent started outlives the mission. A roster-checked-in codex or
+  opencode mission runs the same way, in its CLI's workspace-write mode under the same wall
+  (#855). Record/replay and the other agents keep the in-process `AskHarness`, which runs no
+  tools.
 - **Envelope** — goal, completion criteria, allowed context, tool scope, budget, deadline, stop
   conditions. The Core decides it; the Runtime assembles it. Missions get context as data in the
   envelope and never read memory.
@@ -496,7 +499,7 @@ calls two ports:
 | Port | Shape | Adapters |
 |---|---|---|
 | `Agent.ask` | `AskRequest` (task, instructions, question, labelled context blocks, attachments, tools, budget, an answer shape: text, JSON schema or closed options) → `AskAnswer` (text, JSON or option probabilities; `calibrated`; provenance; usage; calls) | `fake` (scriptable per task; every test), headless Claude Code (`claude -p`), OpenAI-compatible (`llm_client`), record/replay (cassette), a routing table by task and media class |
-| `Harness.run` | DispatchEnvelope → DispatchResult | `AskHarness`: one `mission.run` ask of the configured agent; `WorkspaceHarness`: the same ask of a tool-using agent made for the mission's workspace (#164) |
+| `Harness.run` | DispatchEnvelope → DispatchResult | `AskHarness`: one `mission.run` ask of the configured agent; `WorkspaceHarness`: the same ask of a tool-using agent made for the mission's workspace (#164); `RosterHarness`: the same ask of the checked-in engine `choose` picks by the dispatch's difficulty (#855) |
 
 Claude Code stdout is consumed as JSON events arrive (#388): only the final answer and Read
 metadata survive parsing. The runner drains stdout and stderr concurrently, retains at most
