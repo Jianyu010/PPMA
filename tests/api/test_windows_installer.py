@@ -92,9 +92,9 @@ def test_uninstall_skips_uv_tool_when_ppma_is_already_removed() -> None:
 def test_installer_checks_uv_output_before_trimming_it() -> None:
     script = INSTALLER.read_text(encoding="utf-8")
     assert "$toolDir = & $uv tool dir" in script
-    assert "$toolDir = \"$toolDir\".Trim()" in script
+    assert '$toolDir = "$toolDir".Trim()' in script
     assert "$toolBin = & $uv tool dir --bin" in script
-    assert "$toolBin = \"$toolBin\".Trim()" in script
+    assert '$toolBin = "$toolBin".Trim()' in script
 
 
 def test_windows_tray_update_uses_the_bundled_powershell_installer() -> None:
@@ -102,7 +102,7 @@ def test_windows_tray_update_uses_the_bundled_powershell_installer() -> None:
     assert 'process.platform !== "win32" && {' not in main
     assert 'process.platform === "win32" ? "powershell.exe" : "/bin/sh"' in main
     assert 'fs.mkdtempSync(path.join(os.tmpdir(), "ppma-update-"))' in main
-    assert 'fs.copyFileSync(INSTALLER, updateInstaller)' in main
+    assert "fs.copyFileSync(INSTALLER, updateInstaller)" in main
     assert "cwd: updateDir || undefined" in main
     assert "cleanUpdateDir();" in main
     assert "windowsHide: true" in main
