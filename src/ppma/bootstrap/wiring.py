@@ -433,7 +433,12 @@ def wire_core(
     policy = expiry or ExpiryPolicy()
     ingestor = Ingestor(state, agent, registry, clock=clock, ids=ids)
     commander = Commander(
-        state, agent, registry, clock=clock, ids=ids, expiry=policy,
+        state,
+        agent,
+        registry,
+        clock=clock,
+        ids=ids,
+        expiry=policy,
         dispatch_capabilities=dispatch_capabilities,
     )
     core = EpistemicCore(
