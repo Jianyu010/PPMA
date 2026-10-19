@@ -118,6 +118,12 @@ class BridgeProxy:
                     owner=owner,
                 )
             )
+        except BridgeError as exc:
+            # Only reinterpret a refusal actually returned by the Bridge, not
+            # this proxy's own transport, URL-validation or discovery errors.
+            if str(exc) == "Bridge refused the management operation.":
+                raise _said(exc, LINK_REFUSED) from exc
+            raise
         except ValueError as exc:
             raise BridgeError("Bridge returned an invalid link.") from exc
 
@@ -241,6 +247,21 @@ GOOGLE_SIGNIN = "https://accounts.google.com/"
 DOWNLOAD_TIMEOUT_S = 120.0
 
 # The daemon's own text never reaches the browser, so each refusal the GUI can meet has its own.
+# Linking by address still requires the App's authenticated discovery record.
+# Never relay the Bridge's response body: it can contain a URL or credentials.
+LINK_REFUSED = {
+    404: (
+        "No PPMA-compatible App was discovered at that address. Start the App with "
+        "PPMA_LINK_MODE=bridge, using the same PPMA_NATIVE_DIR as PPMA, then try again."
+    ),
+    422: "Invalid local App address or pairing descriptor. Use the address announced by the App.",
+    401: "PPMA's Bridge management credential was rejected. Restart PPMA and its Bridge.",
+    403: "The Bridge rejected this management request. Use PPMA's local app-linking screen.",
+    502: (
+        "The App pairing handshake failed. Check that the App is running and registered "
+        "with the Bridge, then try again."
+    ),
+}
 ADD_REFUSED = {
     404: "This install does not ship that connector.",
     409: "This connector can't be added to this PPMA; its listing says why.",

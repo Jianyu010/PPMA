@@ -47,6 +47,12 @@ From a checkout: `sh scripts/install.sh` on macOS/Linux, or `PPMA_SOURCE=. sh sc
 install that tree. On Windows run `./scripts/install.ps1` (or set `$env:PPMA_SOURCE='.'` first).
 The installers bring their own Python (through `uv`) and need no Node.
 
+Native Windows CLI sandboxing is not yet available (#466). Claude Code, Codex and OpenCode calls
+therefore fail closed by default. For trusted local development only, right-click PPMA's tray icon,
+choose **Allow unisolated CLI for this session**, and confirm the warning. This restarts PPMA's
+backend; the opt-in is cleared when PPMA quits. An unisolated CLI can access local PPMA data and
+the owner token, so do not enable it for untrusted tools, prompts or files.
+
 What it does:
 1. installs `uv` if it is missing, then PPMA as the `ppma` command (`uv tool install`, into
    `~/.local/bin`; usable from a terminal too);
