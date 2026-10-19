@@ -287,6 +287,29 @@ def test_an_empty_picture_is_described_not_sent() -> None:
     assert "- e.jpg (image/jpeg), 0 bytes: binary, not readable by this agent" in content
 
 
+@pytest.mark.anyio
+async def test_absolute_deadline_clamps_transport_timeout() -> None:
+    from dataclasses import replace
+    from datetime import timedelta
+
+    transport = FakeTransport([_response('{"verdict":"digest"}')])
+    request = replace(_request(), deadline=FIXED_TIME + timedelta(seconds=3))
+    await _agent(transport).ask(request)
+    assert transport.calls[0][3] == 3
+
+
+@pytest.mark.anyio
+async def test_expired_absolute_deadline_never_calls_transport() -> None:
+    from dataclasses import replace
+    from datetime import timedelta
+
+    transport = FakeTransport([])
+    request = replace(_request(), deadline=FIXED_TIME - timedelta(seconds=1))
+    with pytest.raises(PermanentInferenceError, match="deadline already passed"):
+        await _agent(transport).ask(request)
+    assert transport.calls == []
+
+
 def _cut(content: str) -> dict[str, Any]:
     response = _response(content)
     response["choices"][0]["finish_reason"] = "length"

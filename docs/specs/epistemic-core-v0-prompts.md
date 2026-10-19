@@ -97,6 +97,11 @@ descriptions of the categories the gate picked). No surface.
 > If a picture is attached, say what is in it: name what you identify in the picture in the
 > record's `text`, and list it in `data` under `seen`. Do not estimate numbers the event does not
 > give (an amount, a size, a total): measuring is the source app's job, and its record says it.
+>
+> Extract without deliberating: when a record could fit two categories, pick the plainer one; when
+> unsure whether something is a record of its own, include it, since jurisdiction decides what is
+> kept. Do not re-check dates, weekdays or arithmetic, and do not weigh how the answer will be
+> judged.
 
 ```json
 {"records": [{"category": "...", "text": "...", "data": {}, "asserted": false}],
@@ -105,6 +110,13 @@ descriptions of the categories the gate picked). No surface.
 
 `asserted` only ever grants `origin: app` to a record of that app's own event, and never
 overrides a `user.*` event (plan §12 deviation 1).
+
+Budget (#688): `max_tokens` 4096 and effort `low` (`EXTRACT_BUDGET`, both passes), a runaway
+bound as for jurisdiction. On #688 extract's reasoning weighed `asserted` and whether "my
+mother" is also a relation; the "extract without deliberating" paragraph shortened it with the
+same records. It leaves `asserted` to its rule above, and says "include it" because a bare "pick
+the plainer reading" dropped such relations. `ingest.batch_extract` shares the framing and keeps
+the default budget.
 
 For a `command.outcome` that reaches extract (spec §6.1, #297), the framing adds:
 
@@ -303,7 +315,9 @@ lately), `TOOLS`, `GUIDE`.
 >   that had happened: tell or ask the user (`ui.*`) instead.
 > - An entry with a `holder` is a piece of an app's work someone may be responsible for. When you
 >   act on it, bind it in `about`. PPMA does not do work someone else holds, and it claims the
->   work first when nobody does. Telling, asking and reading are always allowed.
+>   work first when nobody does. `handed_over` means the user gave this work to PPMA: take it,
+>   unless someone else formally holds it; each entry's `note` says what you may do.
+>   Telling, asking and reading are always allowed.
 > - Give each command your `confidence` that it is correct as issued (0–1).
 > - Follow the guide's procedures where they apply.
 > - Decide without deliberating: when two choices fit, pick the simpler one and move on. Do not

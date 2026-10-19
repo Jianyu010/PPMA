@@ -6,6 +6,7 @@ A thin Electron window around the GUI PPMA serves at `/app/` (ADR-0027). The GUI
 | File | Role |
 |---|---|
 | `main.js` | attach to PPMA or start it as a sidecar; window; hide on close; tray (Open, version and channel, Update, Open at login, Quit) |
+| `startuppreload.js` | exposes only the startup screen's `skip()` action over IPC; the main process checks that it came from the splash window |
 | `sidecar.js` | the sidecar's `ppma serve` arguments (`--auth strict` by default) and the owner-token lookup; plain node, tested by `tests/api/test_gui_auth.py` |
 | `logfile.js` | the sidecar's log, rotated at 5 MB with 5 files kept; plain node, tested by `tests/api/test_desktop_logfile.py` |
 | `update.js` | what is installed (`desktop.json` `install`) and the installer's environment for an update within its channel; plain node, tested by `tests/api/test_install_channels.py` |
@@ -58,8 +59,7 @@ npx electron@44.4.5 desktop
 ```
 
 Install it for real: `PPMA_SOURCE=. sh scripts/install.sh` on macOS/Linux, or
-`powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Source .`
-on Windows (see the repo README). The Windows installer
-uses the same Electron shell, gives it a PPMA window/tray icon, and creates desktop and
-Start-menu shortcuts. It writes the same `~/.config/ppma/desktop.json`; personal data and
-the setup token remain untouched on uninstall.
+`$env:PPMA_SOURCE='.'; ./scripts/install.ps1` on Windows (see the repo README). Windows installs
+the Electron runtime as `%LOCALAPPDATA%\Programs\PPMA\PPMA.exe` and creates Start menu and desktop
+shortcuts. The bundled GUI is still PPMA's `/app/`; Electron owns the native window and starts the
+backend sidecar.

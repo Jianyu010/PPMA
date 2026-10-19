@@ -58,15 +58,6 @@ HEALTH_INTERVAL = 1.0
 # Health probes never invoke a billable inference prompt.
 
 
-def _connection_failure_detail(kind: str, platform: str, sandbox: str | None) -> str:
-    if platform == "win32" and kind in {"claude-code", "codex", "opencode"} and sandbox != "off":
-        return (
-            "Windows CLI isolation is unavailable. To use this CLI for trusted local work, "
-            "explicitly allow unisolated CLI access from the PPMA tray menu for this session."
-        )
-    return "Connection test failed; check login, URL, key and model"
-
-
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(
         self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str
@@ -92,6 +83,16 @@ def _model_ready(base_url: str, model: str, secret: str | None) -> tuple[bool, s
         return (True, None) if model in ids else (False, "Configured model not listed")
     except (OSError, ValueError, TypeError):
         return False, "Model discovery unreachable (use Test connection)"
+
+
+def _connection_failure_detail(kind: str, platform: str, sandbox: str | None) -> str:
+    """Explain the Windows fail-closed policy without suggesting a CLI login error."""
+    if platform == "win32" and kind in {"claude-code", "codex", "opencode"} and sandbox != "off":
+        return (
+            "Windows CLI isolation is unavailable. To use a trusted local CLI, "
+            "choose Allow unisolated CLI for this session from PPMA's tray menu."
+        )
+    return "Connection test failed; check login, URL, key and model"
 
 
 def _cli_models(kind: str, hidden: Path) -> tuple[list[str], str]:
@@ -752,10 +753,12 @@ class EngineManager:
             allow_insecure_http=config.get("allow_insecure_http", False),
             has_api_key=bool(secret),
             status="works" if valid else "failing",
-            detail=None
-            if valid
-            else _connection_failure_detail(
-                config["kind"], sys.platform, os.environ.get("PPMA_AGENT_SANDBOX")
+            detail=(
+                None
+                if valid
+                else _connection_failure_detail(
+                    config["kind"], sys.platform, os.environ.get("PPMA_AGENT_SANDBOX")
+                )
             ),
             trust=trust.level.value,
             cleared=sorted(trust.cleared),

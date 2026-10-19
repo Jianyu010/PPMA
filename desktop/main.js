@@ -63,7 +63,7 @@ const {
   verifyAttachedOwner,
 } = require("./sidecar");
 
-const CONFIG_DIR = path.join(os.homedir(), ".config", "ppma");
+const CONFIG_DIR = process.env.PPMA_CONFIG_DIR || path.join(os.homedir(), ".config", "ppma");
 const config = readConfig();
 const PORT = Number(process.env.PPMA_PORT || config.port || 8765);
 const AGENT = desktopAgent(config, process.env);
@@ -73,14 +73,17 @@ const AGENT_TRUST = process.env.PPMA_AGENT_TRUST || config.agent_trust || null;
 const AGENT_CLEAR = process.env.PPMA_AGENT_CLEAR || config.agent_clear || null;
 let backupDir = process.env.PPMA_BACKUP_DIR || config.backup_dir || null; // the page may move it
 // The sidecar's data directory: PPMA's default path (ADR-0031); the backup's disk is compared to it.
-const DATA_DIR = path.join(os.homedir(), ".local", "share", "ppma");
+const DATA_DIR = process.env.PPMA_DATA_DIR || path.join(os.homedir(), ".local", "share", "ppma");
 const AUTH = authMode(config, process.env);
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 const HOME_URL = `${ORIGIN}/app/`;
 const INSTALL = installInfo(config);
-const INSTALLER = path.join(__dirname, "install.sh"); // copied here by scripts/install.sh
+const INSTALLER = path.join(__dirname, process.platform === "win32" ? "install.ps1" : "install.sh");
 
 let win = null;
+let splash = null;
+let ppmaReady = false;
+let startupFailed = false;
 let tray = null;
 let refreshTray = () => {}; // rebuilds the tray menu once it exists
 let sidecar = null; // the PPMA process we started, if any
@@ -176,13 +179,14 @@ async function ensurePpma() {
     log = rotatingLog(logPath);
     log.write(`\n--- ${new Date().toISOString()} starting: ${command} ${args.join(" ")}\n`);
     const env = { ...process.env, PATH: sidecarPath(os.homedir(), process.env.PATH, config.path) };
-    sidecar = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], env });
+    sidecar = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], env, windowsHide: true });
   } catch (error) {
     log?.close();
     return { ok: false, logPath, reason: String(error) };
   }
+  const launched = sidecar; // old exit events must never clear a replacement sidecar
   let output = ""; // the last few KB, to explain an early exit
-  for (const stream of [sidecar.stdout, sidecar.stderr]) {
+  for (const stream of [launched.stdout, launched.stderr]) {
     stream.on("data", (chunk) => {
       log.write(chunk);
       output = (output + chunk.toString("utf8")).slice(-4096);
@@ -190,20 +194,22 @@ async function ensurePpma() {
     stream.on("error", () => {}); // a torn-down pipe loses output; it must not crash the shell
   }
   let exited = null;
-  sidecar.on("exit", (code, signal) => {
-    sidecar = null;
-    refreshTray();
+  launched.on("exit", (code, signal) => {
+    if (sidecar === launched) {
+      sidecar = null;
+      refreshTray();
+    }
     // Pipes a grandchild still holds would delay "close": don't wait the whole 30 s for it.
     setTimeout(() => {
       exited ??= `PPMA exited (${signal ?? code})`;
     }, 1000);
   });
   // Explain the exit on "close", not "exit": only then is the child's output fully read.
-  sidecar.on("close", (code, signal) => {
+  launched.on("close", (code, signal) => {
     log.close();
     exited ??= staleLockReason(output, PORT) ?? `PPMA exited (${signal ?? code})`;
   });
-  sidecar.on("error", (error) => {
+  launched.on("error", (error) => {
     exited = `Couldn't start ${command}: ${error.message}`;
   });
   for (let i = 0; i < 60 && exited === null; i += 1) {
@@ -223,7 +229,8 @@ async function ensurePpma() {
   return { ok: false, logPath, reason: exited ?? "PPMA didn't answer within 30 seconds" };
 }
 
-function createWindow() {
+function createWindow({ waitForPpma = !ppmaReady } = {}) {
+  if (win && !win.isDestroyed()) return win;
   win = new BrowserWindow({
     width: 1100,
     height: 780,
@@ -232,7 +239,6 @@ function createWindow() {
     title: "PPMA",
     show: false,
     backgroundColor: "#f6f3ec",
-    icon: path.join(__dirname, process.platform === "win32" ? "icon.ico" : "icon.png"),
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -259,8 +265,77 @@ function createWindow() {
       win.hide();
     }
   });
-  win.loadURL(HOME_URL);
+  if (waitForPpma) {
+    win.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(
+      "<!doctype html><meta charset=utf-8><title>PPMA</title><style>body{margin:0;display:grid;place-items:center;height:100vh;background:#171914;color:#f4f0e6;font:14px system-ui}main{text-align:center}h1{font:400 30px Georgia}p{color:#b9b8aa}</style><main><h1>PPMA</h1><p>Connecting to PPMA…</p></main>",
+    ));
+  } else {
+    win.loadURL(HOME_URL);
+  }
+  return win;
 }
+
+function startupPage() {
+  return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PPMA</title><style>
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;overflow:hidden;
+  color:#f4f0e6;background:#171914;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+.scene{position:relative;width:100%;height:100vh;display:grid;place-items:center;isolation:isolate}
+.glow{position:absolute;width:260px;height:260px;border:1px solid #d1dfb233;border-radius:50%;
+  box-shadow:0 0 90px #b5ca7920,inset 0 0 70px #b5ca7912;animation:breathe 3s ease-in-out infinite}
+.glow:before,.glow:after{content:"";position:absolute;inset:24px;border:1px solid #d1dfb22b;border-radius:50%;animation:breathe 3s ease-in-out infinite reverse}
+.glow:after{inset:50px;animation-delay:.5s}.mark{z-index:1;width:18px;height:18px;border-radius:50%;background:#bed18b;
+  box-shadow:0 0 32px 10px #b5ca7950}.content{position:absolute;top:calc(50% + 150px);text-align:center;letter-spacing:.12em}
+h1{font:400 25px/1.2 ui-serif,Georgia,serif;letter-spacing:.22em;margin:0 0 10px}.status{color:#b9b8aa;font-size:11px;letter-spacing:.16em}
+button{position:absolute;right:22px;bottom:18px;color:#c7c5b8;background:transparent;border:0;padding:8px 10px;
+  font:inherit;font-size:12px;cursor:pointer;opacity:.75}button:hover{opacity:1}
+@keyframes breathe{50%{transform:scale(1.06);opacity:.65}}
+@media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important}}
+</style><main class="scene"><div class="glow"></div><div class="mark"></div><div class="content"><h1>PPMA</h1><div class="status">A MOMENT, THEN WE BEGIN</div></div>
+<button type="button" onclick="window.ppmaStartup.skip()">Skip</button></main>`;
+}
+
+function showStartup() {
+  splash = new BrowserWindow({
+    width: 640,
+    height: 420,
+    minWidth: 480,
+    minHeight: 340,
+    title: "PPMA",
+    frame: false,
+    resizable: false,
+    show: false,
+    backgroundColor: "#171914",
+    webPreferences: {
+      preload: path.join(__dirname, "startuppreload.js"),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+    },
+  });
+  splash.webContents.on("will-navigate", (event) => event.preventDefault());
+  splash.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  splash.on("closed", () => {
+    const dismissedByUser = splash === splashWindow;
+    if (dismissedByUser) splash = null;
+    if (dismissedByUser && !quitting && !win) createWindow();
+  });
+  const splashWindow = splash;
+  splash.once("ready-to-show", () => splash?.show());
+  splash.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(startupPage()));
+}
+
+function closeStartup() {
+  const current = splash;
+  splash = null;
+  if (current && !current.isDestroyed()) current.close();
+}
+
+ipcMain.on("ppma-startup:skip", (event) => {
+  if (!splash || event.sender !== splash.webContents) return;
+  closeStartup();
+  createWindow();
+});
 
 const escapeHtml = (text) =>
   String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -292,7 +367,8 @@ code{font:12px ui-monospace,Menlo,monospace;color:#6f6a60;word-break:break-all}
 }
 
 function showWindow() {
-  if (!win) createWindow();
+  if (startupFailed) return;
+  if (!win || win.isDestroyed()) createWindow();
   else {
     win.show();
     win.focus();
@@ -311,7 +387,7 @@ function createTray() {
         { type: "separator" },
         { label: `Running on 127.0.0.1:${PORT}${sidecar ? ` (${AUTH} auth)` : " (attached)"}`, enabled: false },
         { label: versionLabel(INSTALL), enabled: false },
-        process.platform !== "win32" && {
+        {
           // Only for the PPMA this shell started: quitting the app does not stop an attached one,
           // which would keep running from the environment the installer replaces.
           label: updating ? "Updating PPMA…" : sidecar ? updateLabel(INSTALL) : "Update (quit the attached PPMA first)",
@@ -322,7 +398,7 @@ function createTray() {
           label: process.env.PPMA_AGENT_SANDBOX === "off"
             ? "Disable unisolated CLI (restart PPMA)"
             : "Allow unisolated CLI for this session…",
-          enabled: sidecar !== null && !changingCliIsolation,
+          enabled: sidecar !== null && !changingCliIsolation && !updating,
           click: toggleWindowsCliIsolation,
         },
         // Login items are a macOS/Windows API; Linux autostart (XDG) is not wired yet.
@@ -347,9 +423,9 @@ function createTray() {
 let updating = false;
 let changingCliIsolation = false;
 
-/** Windows has no reviewed PPMA agent sandbox yet (#466). Never enable this without a click. */
+/** Windows has no supported CLI sandbox yet (#466). The override is memory-only. */
 async function toggleWindowsCliIsolation() {
-  if (process.platform !== "win32" || sidecar === null || changingCliIsolation) return;
+  if (process.platform !== "win32" || sidecar === null || updating || changingCliIsolation) return;
   const enabling = process.env.PPMA_AGENT_SANDBOX !== "off";
   if (enabling) {
     const question = {
@@ -359,30 +435,44 @@ async function toggleWindowsCliIsolation() {
       cancelId: 0,
       noLink: true,
       message: "Run local model CLIs without process isolation?",
-      detail: "On Windows, an unisolated Claude Code, Codex or opencode process can read PPMA's local token and data. Only allow this with trusted CLI installations, prompts and files. This permission ends when PPMA quits.",
+      detail: "On Windows, unisolated Claude Code, Codex and OpenCode can read PPMA's local token and data. Only allow trusted tools, prompts and files. This permission ends when PPMA quits.",
     };
-    const { response } = await (win ? dialog.showMessageBox(win, question) : dialog.showMessageBox(question));
+    const currentWindow = win && !win.isDestroyed() ? win : null;
+    const { response } = currentWindow
+      ? await dialog.showMessageBox(currentWindow, question)
+      : await dialog.showMessageBox(question);
     if (response !== 1) return;
   }
   changingCliIsolation = true;
   refreshTray();
   const previous = process.env.PPMA_AGENT_SANDBOX;
+  const restore = () => {
+    if (previous === undefined) delete process.env.PPMA_AGENT_SANDBOX;
+    else process.env.PPMA_AGENT_SANDBOX = previous;
+  };
   if (enabling) process.env.PPMA_AGENT_SANDBOX = "off";
-  else if (previous === "off") delete process.env.PPMA_AGENT_SANDBOX;
+  else delete process.env.PPMA_AGENT_SANDBOX;
   try {
     const started = await restartSidecar();
     if (!started.ok) {
-      if (previous === undefined) delete process.env.PPMA_AGENT_SANDBOX;
-      else process.env.PPMA_AGENT_SANDBOX = previous;
-      await restartSidecar();
-      await dialog.showMessageBox({ type: "error", message: "PPMA couldn't restart.", detail: String(started.reason ?? "Unknown error") });
+      restore(); // never leave an unverified permission enabled after failed restart
+      const recovered = await restartSidecar();
+      await dialog.showMessageBox({
+        type: "error",
+        message: "PPMA couldn't restart with the requested CLI isolation.",
+        detail: String(started.reason ?? "Unknown error")
+          + (recovered.ok ? "" : " Previous settings could not be restarted; quit PPMA and retry."),
+      });
       return;
     }
-    win?.webContents.reload();
+    if (win && !win.isDestroyed()) win.webContents.reload();
   } catch (error) {
-    if (previous === undefined) delete process.env.PPMA_AGENT_SANDBOX;
-    else process.env.PPMA_AGENT_SANDBOX = previous;
-    await dialog.showMessageBox({ type: "error", message: "PPMA couldn't change CLI isolation.", detail: String(error?.message ?? error) });
+    restore();
+    await dialog.showMessageBox({
+      type: "error",
+      message: "PPMA couldn't change CLI isolation.",
+      detail: String(error?.message ?? error),
+    });
   } finally {
     changingCliIsolation = false;
     refreshTray();
@@ -424,17 +514,47 @@ async function updatePpma() {
   const logPath = path.join(app.getPath("logs"), "install.log");
   let script = null;
   let out = null;
+  let updateDir = null;
+  const cleanUpdateDir = () => {
+    if (!updateDir) return;
+    fs.rmSync(updateDir, { recursive: true, force: true });
+    updateDir = null;
+  };
   try {
     fs.mkdirSync(path.dirname(logPath), { recursive: true });
-    script = fs.openSync(INSTALLER, "r");
+    if (process.platform === "win32") {
+      // The installer replaces $ProgramDir, so neither the script nor cwd may be inside it.
+      updateDir = fs.mkdtempSync(path.join(os.tmpdir(), "ppma-update-"));
+      const updateInstaller = path.join(updateDir, "install.ps1");
+      fs.copyFileSync(INSTALLER, updateInstaller);
+    } else {
+      script = fs.openSync(INSTALLER, "r");
+    }
     out = fs.openSync(logPath, "w");
     const env = updateEnv(INSTALL, { ...process.env, PATH: sidecarPath(os.homedir(), process.env.PATH, config.path) });
-    const child = spawn("/bin/sh", ["-s"], { detached: true, stdio: [script, out, out], env });
+    const updateCommand = process.platform === "win32" ? "powershell.exe" : "/bin/sh";
+    const updateArgs = process.platform === "win32"
+      ? ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(updateDir, "install.ps1")]
+      : ["-s"];
+    const child = spawn(updateCommand, updateArgs, {
+      detached: true,
+      cwd: updateDir || undefined,
+      stdio: [process.platform === "win32" ? "ignore" : script, out, out],
+      windowsHide: true,
+      env,
+    });
     // Reached only if the installer ends without quitting the app; a non-zero exit is a failure.
-    child.on("exit", (code) => failed(code === 0 ? null : `See ${logPath}.`));
-    child.on("error", (error) => failed(String(error.message ?? error)));
+    child.on("exit", (code) => {
+      cleanUpdateDir();
+      failed(code === 0 ? null : `See ${logPath}.`);
+    });
+    child.on("error", (error) => {
+      cleanUpdateDir();
+      failed(String(error.message ?? error));
+    });
     child.unref();
   } catch (error) {
+    cleanUpdateDir();
     failed(String(error.message ?? error));
   } finally {
     for (const fd of [script, out]) if (fd !== null) fs.closeSync(fd);
@@ -462,12 +582,13 @@ async function restartSidecar() {
   const old = sidecar;
   if (old) {
     await stopSidecar(old);
-    sidecar = null;
+    if (sidecar === old) sidecar = null;
+    // Do not reattach to the old server and mistake it for a fresh, isolated process.
     for (let i = 0; i < 10 && await portAnswers(); i += 1) {
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
     if (await portAnswers()) {
-      return { ok: false, reason: "The previous PPMA backend still owns this port. Quit it before retrying." };
+      return { ok: false, reason: "The old PPMA backend is still using this port. Quit it before retrying." };
     }
   }
   const started = await ensurePpma();
@@ -723,8 +844,10 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.setName("PPMA");
-  if (process.platform === "win32") app.setAppUserModelId("com.thinkflowlab.ppma");
-  app.on("second-instance", showWindow);
+  app.on("second-instance", (_event, argv) => {
+    if (argv.includes("--quit")) app.quit();
+    else showWindow();
+  });
   app.on("activate", showWindow);
   // Quit waits for the sidecar to stop (SIGKILL after a grace period), then quits for real.
   app.on("before-quit", (event) => {
@@ -756,13 +879,24 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
+    if (process.argv.includes("--quit")) {
+      app.quit();
+      return;
+    }
     createTray();
+    const hidden = process.argv.includes("--hidden") || app.getLoginItemSettings().wasOpenedAtLogin === true;
+    if (!hidden) showStartup();
     const started = await ensurePpma();
     refreshTray(); // the sidecar (and its auth mode) is known only now
     if (!started.ok) {
+      startupFailed = true;
+      closeStartup();
+      if (win && !win.isDestroyed()) win.destroy();
+      win = null;
       showStartError(started);
       return;
     }
+    ppmaReady = true;
     try {
       notices = await startNotices({ notify: showNotice, ask: showAsk, claim: claimOnce });
     } catch (error) {
@@ -781,7 +915,14 @@ if (!app.requestSingleInstanceLock()) {
     });
     // Started at login: stay in the tray. (Electron 44 dropped openAsHidden/wasOpenedAsHidden;
     // macOS reports wasOpenedAtLogin, Windows passes the --hidden arg we registered.)
-    const hidden = process.argv.includes("--hidden") || app.getLoginItemSettings().wasOpenedAtLogin === true;
-    if (!hidden) createWindow();
+    closeStartup();
+    if (win && !win.isDestroyed()) win.loadURL(HOME_URL);
+    else if (!hidden) createWindow();
+  }).catch((error) => {
+    startupFailed = true;
+    closeStartup();
+    if (win && !win.isDestroyed()) win.destroy();
+    win = null;
+    showStartError({ reason: String(error) });
   });
 }

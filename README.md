@@ -22,11 +22,17 @@ the south. Details: [`ARCHITECTURE.md`](ARCHITECTURE.md) §2.
 
 One step installs **PPMA itself** (the `ppma` package: API, Runtime, Epistemic Core, HyperAgent,
 Storage, the same code as `uv run ppma serve`) **and the desktop app** that runs it and shows its GUI.
-On **macOS or Linux**. While the repo is private this needs your GitHub
-access, through `gh auth login` or an ssh key:
+On **macOS, Linux, or Windows**. While the repo is private this needs your GitHub access,
+through `gh auth login` or a git credential/SSH setup:
 
 ```bash
 gh api repos/Jianyu010/PPMA/contents/scripts/install.sh -H 'Accept: application/vnd.github.raw' | sh
+```
+
+On Windows, run this in PowerShell:
+
+```powershell
+gh api repos/Jianyu010/PPMA/contents/scripts/install.ps1 -H 'Accept: application/vnd.github.raw' | iex
 ```
 
 It installs the newest **stable** version, the newest `ppma-v*` tag (released every other Friday,
@@ -37,33 +43,22 @@ installs the **rolling** version (`main` as it is now), `PPMA_REF=<branch or tag
 gh api repos/Jianyu010/PPMA/contents/scripts/install.sh -H 'Accept: application/vnd.github.raw' | PPMA_CHANNEL=main sh
 ```
 
-From a checkout: `sh scripts/install.sh`, or `PPMA_SOURCE=. sh scripts/install.sh` to install that
-tree. Needs `curl`, `unzip` and `gh` or git; it brings its own Python (through `uv`) and needs no Node.
+From a checkout: `sh scripts/install.sh` on macOS/Linux, or `PPMA_SOURCE=. sh scripts/install.sh` to
+install that tree. On Windows run `./scripts/install.ps1` (or set `$env:PPMA_SOURCE='.'` first).
+The installers bring their own Python (through `uv`) and need no Node.
 
-On **Windows 10/11**, run this once in PowerShell from the checkout:
-
-```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Source .
-```
-
-It installs the same PPMA desktop shell to `%LOCALAPPDATA%\Programs\PPMA`, with **PPMA** shortcuts
-on the desktop and Start menu. Double-click either shortcut to open PPMA's own window; no terminal,
-Node or Diet demo launcher is needed afterwards. `uv` installs automatically if absent. Re-run to
-upgrade, or use `.\scripts\install.ps1 -Uninstall` to remove the app while keeping personal data.
-An installed Claude Code/Codex CLI can be selected in *Configure your model*; native Windows CLI
-sandboxing is still tracked in [#466](https://github.com/Jianyu010/PPMA/issues/466), so model
-calls fail closed unless the owner explicitly opts into unsandboxed local development.
-For trusted local use, right-click PPMA's notification-area icon and choose
-*Allow unisolated CLI for this session…*, then confirm the warning and retry *Test connection*.
-This restarts PPMA's own backend; quitting PPMA clears the opt-in. An unisolated CLI can read
-PPMA's local token and data, so do not use this with untrusted tools, prompts or files.
+Native Windows CLI sandboxing is not yet available (#466). Claude Code, Codex and OpenCode calls
+therefore fail closed by default. For trusted local development only, right-click PPMA's tray icon,
+choose **Allow unisolated CLI for this session**, and confirm the warning. This restarts PPMA's
+backend; the opt-in is cleared when PPMA quits. An unisolated CLI can access local PPMA data and
+the owner token, so do not enable it for untrusted tools, prompts or files.
 
 What it does:
 1. installs `uv` if it is missing, then PPMA as the `ppma` command (`uv tool install`, into
    `~/.local/bin`; usable from a terminal too);
 2. downloads the Electron runtime (pinned version, checksum verified) and installs the desktop app:
-   `~/Applications/PPMA.app` on macOS, a menu entry plus `ppma-app` on Linux, or desktop/Start
-   shortcuts on Windows;
+   `~/Applications/PPMA.app` on macOS, a menu entry plus `ppma-app` on Linux, or `PPMA.exe` with
+   Start menu and desktop shortcuts on Windows;
 3. writes `~/.config/ppma/desktop.json` and opens PPMA.
 
 Open PPMA like any other app. It starts its own PPMA in the background on `127.0.0.1:8765` and shows
@@ -72,9 +67,9 @@ bottom-left corner opens *Configure your model*, *Link your apps* and *Import*. 
 backend seams are described in [`docs/specs/ppma-app.md`](docs/specs/ppma-app.md).
 
 **What works today:** the install, the app, and PPMA's core running behind it on the real path:
-everything it learns is kept in `~/.local/share/ppma` and survives a restart (ADR-0031). Choose
-the main agent in *Configure your model*; the installer does not silently choose a provider or
-make model calls. The backends behind some screens are still being
+everything it learns is kept in `~/.local/share/ppma` and survives a restart (ADR-0031). The agent
+behind it is Claude Code when the installer found the `claude` CLI, else the fake agent (no model
+calls); `"agent"` in `desktop.json` changes it. The backends behind some screens are still being
 built (HyperAgent #289, bridge #290/#137), so those screens say *Preview* until their backend
 answers.
 
@@ -88,8 +83,9 @@ answers.
 Re-run the same command to upgrade, or use the tray's *Update* item: it shows the installed version
 and channel (and the commit, for `main`) and re-runs the installer for that channel. To uninstall, pass `--uninstall` (`… | sh -s -- --uninstall`, or
 `sh scripts/install.sh --uninstall`). That removes the app and the `ppma` command and keeps
-`~/.config/ppma` (your settings) and `~/.local/share/ppma` (your data). Signed release installers
-remain future work (#284); the Windows PowerShell installer is the current local install path (#336).
+`~/.config/ppma` (your settings) and `~/.local/share/ppma` (your data). A signed `.dmg` and a Windows installer built on release
+tags come later (#284). On Windows, run `./scripts/install.ps1 -Uninstall` to remove the app and
+`ppma` tool while keeping settings and data.
 
 ### Backup and restore
 

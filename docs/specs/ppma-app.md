@@ -4,8 +4,7 @@ Status: shell built (feed, model setup, linked apps, privacy, import, backup and
 (#354), privacy (#433) and backup and export (#464) are live, the other backends are pending.
 Tracker #283.
 Screens: #286 feed, #287 model setup, #288 apps, #345 import. Backends: #289 HyperAgent v0 (PR #325),
-#290 bridge v0, #137 bridge inbox. Shell decision: ADR-0027. Install: #284
-(`scripts/install.sh` on macOS/Linux; `scripts/install.ps1` on Windows, #336).
+#290 bridge v0, #137 bridge inbox. Shell decision: ADR-0027. Install: #284 (`scripts/install.sh`).
 
 This page is the target for the developers wiring HyperAgent and the bridge into the app: **make
 these routes answer with these shapes, and the GUI works with no GUI change.**
@@ -382,4 +381,8 @@ choice disabled and sends nothing.
 
 Native OS notifications for urgent cards (#285 follow-up), editing a statement in "What PPMA knows",
 engine routing / budgets (#156, #157), onboarding beyond the empty state,
-Windows installer and a signed `.dmg` (#284 step 2).
+Signed `.dmg` and CI-built Windows installer (#284 step 2). The Windows one-step installer
+(`scripts/install.ps1`, #336) places the Electron desktop shell and PPMA GUI in a native
+`PPMA.exe` runtime, creates Start menu and desktop shortcuts, and runs `ppma serve` as its sidecar.
+The unsigned local install can be removed with `scripts/install.ps1 -Uninstall`; settings and data
+are kept.

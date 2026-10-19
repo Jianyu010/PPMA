@@ -64,9 +64,10 @@ function serveArgs({ port, auth, agent, agentModel, agentTrust, agentClear, back
  * PATH the shell had.
  */
 function sidecarPath(home, currentPath, configured) {
-  const delimiter = path.delimiter;
-  const extra = process.platform === "win32"
-    ? [...(configured ? [configured] : []), path.join(home, ".local", "bin")]
+  const windowsPaths = home.includes("\\") || /^[A-Za-z]:/.test(home);
+  const delimiter = windowsPaths ? ";" : ":";
+  const extra = windowsPaths
+    ? [...(configured ? [configured] : []), `${home}\\.local\\bin`, `${home}\\AppData\\Local\\Programs\\Python\\Python312\\Scripts`]
     : [...(configured ? [configured] : []), `${home}/.local/bin`, "/opt/homebrew/bin", "/usr/local/bin"];
   const seen = new Set();
   return [...extra, ...(currentPath || "").split(delimiter)]
@@ -150,14 +151,34 @@ function stopSidecar(child, { graceMs = 8000 } = {}) {
     return Promise.resolve();
   }
   if (process.platform === "win32") {
-    // uv's ppma.exe launcher starts Python grandchildren. Killing only the wrapper leaves
-    // the server holding the port/data lock, so end exactly this child process tree.
+    // The uv launcher may spawn Python grandchildren: stop precisely this process tree.
+    // The watchdog bounds a broken taskkill invocation; the caller checks the port again.
     return new Promise((resolve) => {
-      const killer = spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
-        windowsHide: true, stdio: "ignore",
+      let finished = false;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const force = () => { try { child.kill("SIGKILL"); } catch {} };
+      const timer = setTimeout(() => { force(); finish(); }, graceMs);
+      child.once("exit", finish);
+      let killer;
+      try {
+        killer = spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+          windowsHide: true, stdio: "ignore",
+        });
+      } catch {
+        force();
+        finish();
+        return;
+      }
+      killer.once("error", () => { force(); finish(); });
+      killer.once("exit", (code) => {
+        if (code !== 0) force();
+        if (child.exitCode !== null || child.signalCode !== null) finish();
       });
-      killer.once("error", () => { child.kill("SIGKILL"); resolve(); });
-      killer.once("exit", () => resolve());
     });
   }
   return new Promise((resolve) => {

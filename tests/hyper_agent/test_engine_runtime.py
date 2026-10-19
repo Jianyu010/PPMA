@@ -14,7 +14,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from ppma.api.engine_settings import router_for
-from ppma.bootstrap.engine_runtime import EngineManager, _connection_failure_detail
+from ppma.bootstrap.engine_runtime import EngineManager
 from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent
 from ppma.hyper_agent.ports.ask import (
     AskAnswer,
@@ -26,14 +26,6 @@ from ppma.hyper_agent.ports.ask import (
 from ppma.hyper_agent.ports.errors import PermanentInferenceError
 from ppma.hyper_agent.ports.settings import EngineUpdate, Kind, Slot
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
-
-
-def test_windows_cli_failure_explains_the_isolation_gate() -> None:
-    detail = _connection_failure_detail("claude-code", "win32", None)
-    assert "Windows CLI isolation is unavailable" in detail
-    assert "tray menu" in detail
-    assert "isolation" not in _connection_failure_detail("openai", "win32", None)
-    assert "isolation" not in _connection_failure_detail("claude-code", "win32", "off")
 
 
 class MemorySecrets:
@@ -396,6 +388,28 @@ def test_cli_login_status_only_claims_logout_from_explicit_evidence(
         lambda argv, **kwargs: subprocess.CompletedProcess(argv, returncode, stdout, stderr),
     )
     assert engine_runtime._cli_ready(kind, tmp_path) == expected
+
+
+@pytest.mark.parametrize(
+    ("kind", "platform", "sandbox", "windows_warning"),
+    [
+        ("claude-code", "win32", None, True),
+        ("codex", "win32", "strict", True),
+        ("opencode", "win32", None, True),
+        ("codex", "win32", "off", False),
+        ("codex", "linux", None, False),
+        ("openai", "win32", None, False),
+    ],
+)
+def test_windows_cli_failure_detail_is_scoped_to_unisolated_cli_policy(
+    kind: str, platform: str, sandbox: str | None, windows_warning: bool
+) -> None:
+    from ppma.bootstrap.engine_runtime import _connection_failure_detail
+
+    detail = _connection_failure_detail(kind, platform, sandbox)
+    assert ("Windows CLI isolation is unavailable" in detail) is windows_warning
+    if windows_warning:
+        assert "for this session" in detail
 
 
 @pytest.mark.anyio

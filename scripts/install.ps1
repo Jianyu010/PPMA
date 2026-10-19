@@ -1,290 +1,329 @@
-# Install the PPMA desktop app on native Windows, mirroring install.sh (#336).
-# From a checkout: .\scripts\install.ps1 -Source .
-# Without -Source, fetch PPMA_REPO / PPMA_REF (private repositories need gh auth or SSH).
+# One-step Windows install for PPMA (#336): the `ppma` backend plus a native Electron app.
+# Usage: irm <raw install.ps1 URL> | iex, or .\scripts\install.ps1 from this checkout.
+# A downloadable signed installer remains #284 step 2; this script creates a runnable PPMA.exe.
 [CmdletBinding()]
-param(
-    [string] $Source = $env:PPMA_SOURCE,
-    [string] $Repo = $(if ($env:PPMA_REPO) { $env:PPMA_REPO } else { "Jianyu010/PPMA" }),
-    [string] $Ref = $(if ($env:PPMA_REF) { $env:PPMA_REF } else { "main" }),
-    [int] $Port = $(if ($env:PPMA_PORT) { [int] $env:PPMA_PORT } else { 8765 }),
-    [switch] $NoOpen,
-    [switch] $Uninstall
-)
+param([switch]$Uninstall)
 
-Set-StrictMode -Version Latest
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = 'Stop'
+$ElectronVersion = '44.4.5'
+$UvVersion = '0.13.1'
+$Repo = if ($env:PPMA_REPO) { $env:PPMA_REPO } else { 'Jianyu010/PPMA' }
+$Port = if ($env:PPMA_PORT) { [int]$env:PPMA_PORT } else { 8765 }
+$ConfigDir = Join-Path $env:USERPROFILE '.config\ppma'
+$ProgramDir = Join-Path $env:LOCALAPPDATA 'Programs\PPMA'
+$CacheDir = Join-Path $env:LOCALAPPDATA 'PPMA\cache'
+$StartMenu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\PPMA.lnk'
+$DesktopShortcut = Join-Path ([Environment]::GetFolderPath('Desktop')) 'PPMA.lnk'
 
-if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
-    throw "This installer runs on native Windows only."
+function Write-Step([string]$Message) { Write-Host "==> $Message" -ForegroundColor Green }
+function Write-WarningLine([string]$Message) { Write-Warning $Message }
+function Invoke-Native([string]$File, [string[]]$Arguments) {
+    & $File @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "$File failed with exit code $LASTEXITCODE" }
 }
-if ($Port -lt 1 -or $Port -gt 65535) { throw "Port must be between 1 and 65535." }
-
-$electronVersion = "44.4.5"
-$userDir = [Environment]::GetFolderPath("UserProfile")
-$programsDir = Join-Path $env:LOCALAPPDATA "Programs"
-$installDir = Join-Path $programsDir "PPMA"
-$configDir = Join-Path $userDir ".config\ppma"
-$configFile = Join-Path $configDir "desktop.json"
-$cacheDir = Join-Path $env:LOCALAPPDATA "ppma\cache"
-$startMenuDir = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"
-$startShortcut = Join-Path $startMenuDir "PPMA.lnk"
-$desktopShortcut = Join-Path ([Environment]::GetFolderPath("Desktop")) "PPMA.lnk"
-
-function Assert-Within([string] $candidate, [string] $parent) {
-    $full = [IO.Path]::GetFullPath($candidate).TrimEnd('\')
-    $root = [IO.Path]::GetFullPath($parent).TrimEnd('\')
-    if (-not $full.StartsWith($root + '\', [StringComparison]::OrdinalIgnoreCase)) {
-        throw "Refusing to operate outside $root : $full"
+function Get-CommandPath([string]$Name) {
+    $found = Get-Command $Name -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($found) { return $found.Source }
+    return $null
+}
+function Get-UvPath {
+    $uv = Get-CommandPath 'uv'
+    if ($uv) { return $uv }
+    $localUv = Join-Path $env:USERPROFILE '.local\bin\uv.exe'
+    if (Test-Path $localUv) { return $localUv }
+    return $null
+}
+function Read-InstalledConfig {
+    $path = Join-Path $ConfigDir 'desktop.json'
+    if (-not (Test-Path $path)) { return @{} }
+    try { return Get-Content $path -Raw | ConvertFrom-Json } catch { return @{} }
+}
+function Get-RunningProcessesAtPath([string]$Executable) {
+    if (-not $Executable) { return @() }
+    $target = [IO.Path]::GetFullPath($Executable)
+    return @(Get-CimInstance Win32_Process -Filter "Name='PPMA.exe' OR Name='ppma.exe'" |
+        Where-Object { $_.ExecutablePath -and [IO.Path]::GetFullPath($_.ExecutablePath) -ieq $target })
+}
+function Wait-ExecutableExit([string]$Executable, [int]$TimeoutSeconds) {
+    $until = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    while ([DateTime]::UtcNow -lt $until) {
+        if (-not (Get-RunningProcessesAtPath $Executable).Count) { return $true }
+        Start-Sleep -Milliseconds 250
     }
+    return -not (Get-RunningProcessesAtPath $Executable).Count
 }
-
-function Remove-SafeTree([string] $candidate, [string] $parent) {
-    Assert-Within $candidate $parent
-    if (Test-Path -LiteralPath $candidate) {
-        Remove-Item -LiteralPath $candidate -Recurse -Force
-    }
-}
-
-function Assert-AppClosed {
-    $wanted = [IO.Path]::GetFullPath((Join-Path $installDir "PPMA.exe"))
-    foreach ($process in (Get-CimInstance Win32_Process -Filter "Name = 'PPMA.exe'" -ErrorAction SilentlyContinue)) {
-        if ($process.ExecutablePath -and
-            [IO.Path]::GetFullPath($process.ExecutablePath).Equals(
-                $wanted, [StringComparison]::OrdinalIgnoreCase)) {
-            throw "PPMA is running. Choose Quit PPMA from its tray menu, then retry."
+function Stop-ProcessTree([object[]]$Processes, [string]$Description) {
+    $taskkill = Join-Path $env:WINDIR 'System32\taskkill.exe'
+    foreach ($process in $Processes) {
+        # Electron has several same-image processes. /T may remove later snapshot entries too.
+        if (-not (Get-Process -Id $process.ProcessId -ErrorAction SilentlyContinue)) { continue }
+        & $taskkill /PID $process.ProcessId /T /F | Out-Null
+        if ($LASTEXITCODE -ne 0 -and (Get-Process -Id $process.ProcessId -ErrorAction SilentlyContinue)) {
+            throw "Could not stop the $Description process tree (pid $($process.ProcessId))."
         }
     }
 }
-
-function New-Shortcut([string] $shortcutPath, [string] $targetPath, [string] $iconPath) {
+function Stop-InstalledPpma {
+    $appExe = Join-Path $ProgramDir 'PPMA.exe'
+    if ((Test-Path $appExe) -and (Get-RunningProcessesAtPath $appExe).Count) {
+        Write-Step 'Closing the running PPMA app cleanly'
+        Start-Process -FilePath $appExe -ArgumentList '--quit' -WindowStyle Hidden
+        if (-not (Wait-ExecutableExit $appExe 12)) {
+            # Older app builds do not recognize --quit. Kill only the exact installed app PID and
+            # its children (the sidecar it started), then still verify both executable paths exit.
+            Stop-ProcessTree (Get-RunningProcessesAtPath $appExe) 'PPMA'
+        }
+        if (-not (Wait-ExecutableExit $appExe 8)) {
+            throw 'PPMA did not exit. Close it from the tray, then retry; no files were replaced.'
+        }
+    }
+    $config = Read-InstalledConfig
+    $backend = if ($config.ppma) { [string]$config.ppma } else { $null }
+    if ($backend -and (Get-RunningProcessesAtPath $backend).Count) {
+        if (-not (Wait-ExecutableExit $backend 10)) {
+            # A backend left by an older, force-closed app has no owner left to stop it cleanly.
+            Stop-ProcessTree (Get-RunningProcessesAtPath $backend) 'PPMA backend'
+        }
+        if (-not (Wait-ExecutableExit $backend 8)) {
+            throw "The PPMA backend is still running ($backend); no files were replaced."
+        }
+    }
+}
+function Resolve-InstallRef {
+    if ($env:PPMA_SOURCE) { return @{ Channel = 'source'; Ref = '' } }
+    if ($env:PPMA_REF) { return @{ Channel = 'ref'; Ref = $env:PPMA_REF } }
+    $channel = if ($env:PPMA_CHANNEL) { $env:PPMA_CHANNEL } else { 'stable' }
+    if ($channel -eq 'main') { return @{ Channel = 'main'; Ref = 'main' } }
+    if ($channel -ne 'stable') { throw "Unknown PPMA_CHANNEL '$channel' (stable or main)." }
+    $tags = @()
+    $git = Get-CommandPath 'git'
+    if ($git) {
+        $output = & $git ls-remote --tags --refs "https://github.com/$Repo.git" 'ppma-v*' 2>$null
+        if ($LASTEXITCODE -eq 0) { $tags = @($output | ForEach-Object { ($_ -split 'refs/tags/')[-1] }) }
+    }
+    if (-not $tags.Count) {
+        $gh = Get-CommandPath 'gh'
+        $ghAuthenticated = $false
+        if ($gh) { & $gh auth status 2>$null; $ghAuthenticated = $LASTEXITCODE -eq 0 }
+        if ($ghAuthenticated) {
+            $output = & $gh api "repos/$Repo/git/matching-refs/tags/ppma-v" --jq '.[].ref'
+            if ($LASTEXITCODE -eq 0) { $tags = @($output | ForEach-Object { ($_ -split '/')[-1] }) }
+        }
+    }
+    $versions = @($tags | Where-Object { $_ -match '^ppma-v\d+\.\d+\.\d+$' } | Sort-Object {
+        $v = $_ -replace '^ppma-v', ''; [version]$v
+    })
+    if ($versions.Count) { return @{ Channel = 'stable'; Ref = $versions[-1] } }
+    Write-WarningLine 'No stable ppma-v* release exists yet; installing main.'
+    return @{ Channel = 'stable'; Ref = 'main' }
+}
+function New-Shortcut([string]$Path, [string]$Target, [string]$Icon) {
     $shell = New-Object -ComObject WScript.Shell
-    $shortcut = $shell.CreateShortcut($shortcutPath)
-    $shortcut.TargetPath = $targetPath
-    $shortcut.WorkingDirectory = Split-Path -Parent $targetPath
-    $shortcut.IconLocation = "$iconPath,0"
-    $shortcut.Description = "Persistent Proactive Management Agent"
+    $shortcut = $shell.CreateShortcut($Path)
+    $shortcut.TargetPath = $Target
+    $shortcut.WorkingDirectory = $ProgramDir
+    $shortcut.IconLocation = "$Icon,0"
+    $shortcut.Description = 'Persistent Proactive Management Agent'
     $shortcut.Save()
 }
-
-function Write-Icon([string] $pngPath, [string] $icoPath) {
+function Convert-PngToIcon([string]$PngPath, [string]$IcoPath) {
     Add-Type -AssemblyName System.Drawing
-    $source = [System.Drawing.Image]::FromFile($pngPath)
+    $source = [Drawing.Image]::FromFile($PngPath)
+    $bitmap = New-Object Drawing.Bitmap 256,256
+    $graphics = [Drawing.Graphics]::FromImage($bitmap)
     try {
-        $bitmap = New-Object System.Drawing.Bitmap($source, 256, 256)
-        try {
-            $memory = New-Object System.IO.MemoryStream
-            try {
-                $bitmap.Save($memory, [System.Drawing.Imaging.ImageFormat]::Png)
-                $bytes = $memory.ToArray()
-                $stream = [IO.File]::Create($icoPath)
-                try {
-                    $writer = New-Object IO.BinaryWriter($stream)
-                    $writer.Write([uint16] 0)  # reserved
-                    $writer.Write([uint16] 1)  # icon
-                    $writer.Write([uint16] 1)  # one 256 px image
-                    $writer.Write([byte] 0)   # 0 means 256
-                    $writer.Write([byte] 0)
-                    $writer.Write([byte] 0)
-                    $writer.Write([byte] 0)
-                    $writer.Write([uint16] 1)
-                    $writer.Write([uint16] 32)
-                    $writer.Write([uint32] $bytes.Length)
-                    $writer.Write([uint32] 22)
-                    $writer.Write($bytes)
-                    $writer.Flush()
-                } finally { $stream.Dispose() }
-            } finally { $memory.Dispose() }
-        } finally { $bitmap.Dispose() }
-    } finally { $source.Dispose() }
-}
-
-function Find-Wheel([string] $directory, [string] $pattern) {
-    $matches = @(Get-ChildItem -LiteralPath $directory -Filter $pattern -File)
-    if ($matches.Count -ne 1) { throw "Expected exactly one $pattern in $directory" }
-    return $matches[0].FullName
+        $graphics.Clear([Drawing.Color]::Transparent)
+        $graphics.DrawImage($source, 0, 0, 256, 256)
+        $handle = $bitmap.GetHicon()
+        $icon = [Drawing.Icon]::FromHandle($handle)
+        $stream = [IO.File]::Open($IcoPath, [IO.FileMode]::Create)
+        try { $icon.Save($stream) } finally { $stream.Dispose(); $icon.Dispose() }
+    } finally { $graphics.Dispose(); $bitmap.Dispose(); $source.Dispose() }
 }
 
 if ($Uninstall) {
-    Assert-AppClosed
-    Remove-Item -LiteralPath $startShortcut, $desktopShortcut -Force -ErrorAction SilentlyContinue
-    Remove-SafeTree $installDir $programsDir
-    $uvFound = Get-Command uv -ErrorAction SilentlyContinue
-    if ($uvFound) { & $uvFound.Source tool uninstall ppma | Out-Null }
-    Write-Host "PPMA app removed. Personal data and setup token were kept."
-    return
-}
-
-Assert-AppClosed
-$uvFound = Get-Command uv -ErrorAction SilentlyContinue
-if (-not $uvFound) {
-    Write-Host "Installing uv..."
-    $installer = Invoke-RestMethod "https://astral.sh/uv/install.ps1"
-    Invoke-Expression $installer
-    $uvFound = Get-Command uv -ErrorAction SilentlyContinue
-    if (-not $uvFound) {
-        $candidate = Join-Path $userDir ".local\bin\uv.exe"
-        if (Test-Path -LiteralPath $candidate) { $uvFound = Get-Item -LiteralPath $candidate }
+    Stop-InstalledPpma
+    Write-Step 'Removing PPMA desktop app and shortcuts'
+    Remove-Item -LiteralPath $ProgramDir -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $CacheDir -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $StartMenu,$DesktopShortcut -Force -ErrorAction SilentlyContinue
+    $uv = Get-UvPath
+    if ($uv) {
+        $toolDir = & $uv tool dir
+        if ($LASTEXITCODE -ne 0 -or -not $toolDir) { throw 'Could not locate uv tool installations.' }
+        $toolDir = "$toolDir".Trim()
+        if (Test-Path (Join-Path $toolDir 'ppma')) {
+            & $uv tool uninstall ppma
+            if ($LASTEXITCODE -ne 0) { throw "uv could not remove the ppma tool (exit $LASTEXITCODE)." }
+        }
     }
+    Write-Host "Done. Settings in $ConfigDir and PPMA data were kept."
+    exit 0
 }
-if (-not $uvFound) { throw "uv was not installed. Install uv and retry." }
-$uv = if ($uvFound -is [IO.FileInfo]) { $uvFound.FullName } else { $uvFound.Source }
 
-$tempParent = [IO.Path]::GetTempPath().TrimEnd('\')
-$workDir = Join-Path $tempParent ("ppma-install-" + [guid]::NewGuid().ToString("N"))
-Assert-Within $workDir $tempParent
+$sourceDir = $null
+$workDir = Join-Path ([IO.Path]::GetTempPath()) ("ppma-install-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $workDir | Out-Null
-$backupDir = $null
 try {
-    if ($Source) {
-        $sourceDir = [IO.Path]::GetFullPath($Source)
+    $install = Resolve-InstallRef
+    if ($env:PPMA_SOURCE) {
+        $sourceDir = (Resolve-Path -LiteralPath $env:PPMA_SOURCE).Path
     } else {
-        $sourceDir = Join-Path $workDir "source"
-        $ghFound = Get-Command gh -ErrorAction SilentlyContinue
-        if ($ghFound) {
-            & $ghFound.Source auth status *> $null
-            if ($LASTEXITCODE -eq 0) {
-                & $ghFound.Source repo clone $Repo $sourceDir -- --quiet --depth 1 --branch $Ref
-            }
-        }
-        if (-not (Test-Path -LiteralPath $sourceDir -PathType Container)) {
-            $gitFound = Get-Command git -ErrorAction SilentlyContinue
-            if (-not $gitFound) { throw "Git or authenticated gh is required to fetch PPMA." }
-            & $gitFound.Source clone --quiet --depth 1 --branch $Ref "https://github.com/$Repo.git" $sourceDir
-            if ($LASTEXITCODE -ne 0) {
-                throw "Could not fetch $Repo. Sign in with gh auth login or pass -Source."
-            }
-        }
-    }
-    if (-not (Test-Path -LiteralPath (Join-Path $sourceDir "desktop\main.js") -PathType Leaf)) {
-        throw "The PPMA source at $sourceDir does not contain the desktop shell."
-    }
-
-    Write-Host "Installing PPMA backend..."
-    # Install wheels, not the temporary checkout: uv may make path sources editable.
-    $wheelsDir = Join-Path $workDir "wheels"
-    New-Item -ItemType Directory -Path $wheelsDir | Out-Null
-    foreach ($packageDir in @($sourceDir, (Join-Path $sourceDir "contracts"), (Join-Path $sourceDir "bridge"))) {
-        & $uv build --quiet --wheel --python 3.12 --out-dir $wheelsDir $packageDir
-        if ($LASTEXITCODE -ne 0) { throw "Could not build $packageDir" }
-    }
-    $ppmaWheel = Find-Wheel $wheelsDir "ppma-*.whl"
-    $contractsWheel = Find-Wheel $wheelsDir "ppma_contracts-*.whl"
-    $bridgeWheel = Find-Wheel $wheelsDir "ppma_bridge-*.whl"
-    & $uv tool install --force --python 3.12 --with "keyring>=25.0" --with $contractsWheel --with $bridgeWheel $ppmaWheel
-    if ($LASTEXITCODE -ne 0) { throw "uv could not install PPMA." }
-    $binDir = ((& $uv tool dir --bin) | Select-Object -Last 1).Trim()
-    $ppmaBin = Join-Path $binDir "ppma.exe"
-    if (-not (Test-Path -LiteralPath $ppmaBin -PathType Leaf)) {
-        throw "PPMA command was not installed at $ppmaBin"
-    }
-
-    $arch = switch ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()) {
-        "Arm64" { "arm64" }
-        "X64" { "x64" }
-        default { throw "Unsupported Windows architecture." }
-    }
-    $zipName = "electron-v$electronVersion-win32-$arch.zip"
-    $baseUrl = "https://github.com/electron/electron/releases/download/v$electronVersion"
-    New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
-    $zipPath = Join-Path $cacheDir $zipName
-    $sumsPath = Join-Path $workDir "SHASUMS256.txt"
-    Invoke-WebRequest -Uri "$baseUrl/SHASUMS256.txt" -OutFile $sumsPath
-    $escaped = [regex]::Escape($zipName)
-    $line = Get-Content -LiteralPath $sumsPath | Where-Object { $_ -match "^([0-9a-fA-F]{64})\s+\*?$escaped$" } | Select-Object -First 1
-    if (-not $line) { throw "Electron release has no checksum for $zipName" }
-    $expected = [regex]::Match($line, "^([0-9a-fA-F]{64})\s+\*?$escaped$").Groups[1].Value
-    if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf) -or
-        (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash -ne $expected) {
-        $partial = Join-Path $workDir $zipName
-        Write-Host "Downloading Electron $electronVersion..."
-        Invoke-WebRequest -Uri "$baseUrl/$zipName" -OutFile $partial
-        if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $expected) {
-            throw "Electron checksum mismatch; no app was installed."
-        }
-        Move-Item -LiteralPath $partial -Destination $zipPath -Force
-    }
-
-    $staged = Join-Path $workDir "electron"
-    Expand-Archive -LiteralPath $zipPath -DestinationPath $staged
-    $resources = Join-Path $staged "resources"
-    $defaultApp = Join-Path $resources "default_app.asar"
-    if (Test-Path -LiteralPath $defaultApp) { Remove-Item -LiteralPath $defaultApp -Force }
-    $appDir = Join-Path $resources "app"
-    New-Item -ItemType Directory -Path $appDir | Out-Null
-    foreach ($name in @("package.json", "icon.png", "trayTemplate.png", "trayTemplate@2x.png")) {
-        Copy-Item -LiteralPath (Join-Path $sourceDir "desktop\$name") -Destination $appDir
-    }
-    Copy-Item -Path (Join-Path $sourceDir "desktop\*.js") -Destination $appDir
-    Write-Icon (Join-Path $sourceDir "desktop\icon.png") (Join-Path $appDir "icon.ico")
-    Move-Item -LiteralPath (Join-Path $staged "electron.exe") -Destination (Join-Path $staged "PPMA.exe")
-
-    New-Item -ItemType Directory -Path $programsDir -Force | Out-Null
-    Assert-Within $installDir $programsDir
-    if (Test-Path -LiteralPath $installDir) {
-        $backupDir = Join-Path $programsDir ("PPMA.backup-" + [guid]::NewGuid().ToString("N"))
-        Assert-Within $backupDir $programsDir
-        Move-Item -LiteralPath $installDir -Destination $backupDir
-    }
-    try {
-        Move-Item -LiteralPath $staged -Destination $installDir
-    } catch {
-        if ($backupDir -and (Test-Path -LiteralPath $backupDir)) {
-            Move-Item -LiteralPath $backupDir -Destination $installDir
-            $backupDir = $null
-        }
-        throw
-    }
-
-    New-Item -ItemType Directory -Path $startMenuDir -Force | Out-Null
-    $exe = Join-Path $installDir "PPMA.exe"
-    $icon = Join-Path $installDir "resources\app\icon.ico"
-    New-Shortcut $startShortcut $exe $icon
-    New-Shortcut $desktopShortcut $exe $icon
-
-    New-Item -ItemType Directory -Path $configDir -Force | Out-Null
-    $config = [ordered]@{ ppma = $ppmaBin; port = $Port; auth = "strict"; agent = "configured" }
-    if (Test-Path -LiteralPath $configFile -PathType Leaf) {
-        $old = $null
-        try { $old = Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json } catch {
-            Write-Warning "Existing desktop.json is invalid; installing with safe defaults."
-        }
-        if ($old -is [pscustomobject]) {
-            foreach ($property in $old.PSObject.Properties) {
-                if ($property.Name -notin @("ppma", "agent", "path")) {
-                    $config[$property.Name] = $property.Value
-                }
-            }
-        }
-        if ($env:PPMA_PORT -or $PSBoundParameters.ContainsKey("Port")) {
-            $config["port"] = $Port
-        }
-    }
-    $claude = Get-Command claude.exe, claude.cmd -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($claude) { $config["path"] = Split-Path -Parent $claude.Source }
-    $json = ConvertTo-Json -InputObject $config -Depth 8
-    $configTemp = Join-Path $configDir ("desktop.json.tmp-" + [guid]::NewGuid().ToString("N"))
-    $configBackup = Join-Path $configDir ("desktop.json.backup-" + [guid]::NewGuid().ToString("N"))
-    try {
-        [IO.File]::WriteAllText($configTemp, $json + "`n", (New-Object Text.UTF8Encoding($false)))
-        if (Test-Path -LiteralPath $configFile -PathType Leaf) {
-            [IO.File]::Replace($configTemp, $configFile, $configBackup)
+        $git = Get-CommandPath 'git'
+        if (-not $git) { throw 'Git is required to fetch PPMA. Install Git for Windows, or set PPMA_SOURCE to a checkout.' }
+        $sourceDir = Join-Path $workDir 'source'
+        Write-Step "Fetching PPMA ($Repo@$($install.Ref))"
+        $gh = Get-CommandPath 'gh'
+        $ghAuthenticated = $false
+        if ($gh) { & $gh auth status 2>$null; $ghAuthenticated = $LASTEXITCODE -eq 0 }
+        if ($ghAuthenticated) {
+            Invoke-Native $gh @('repo','clone',$Repo,$sourceDir,'--','--quiet','--depth','1','--branch',$install.Ref)
         } else {
-            Move-Item -LiteralPath $configTemp -Destination $configFile
+            try {
+                Invoke-Native $git @('clone','--quiet','--depth','1','--branch',$install.Ref,"https://github.com/$Repo.git",$sourceDir)
+            } catch {
+                Remove-Item -LiteralPath $sourceDir -Recurse -Force -ErrorAction SilentlyContinue
+                Invoke-Native $git @('clone','--quiet','--depth','1','--branch',$install.Ref,"git@github.com:$Repo.git",$sourceDir)
+            }
         }
-    } finally {
-        if (Test-Path -LiteralPath $configTemp) { Remove-Item -LiteralPath $configTemp -Force }
-        if (Test-Path -LiteralPath $configBackup) { Remove-Item -LiteralPath $configBackup -Force }
+    }
+    if (-not (Test-Path (Join-Path $sourceDir 'desktop\main.js'))) { throw "$sourceDir has no desktop shell." }
+
+    # Ask Electron to run before-quit so it stops the sidecar and releases the data-directory lock.
+    # Never replace the tool or app if either process cannot exit cleanly.
+    Stop-InstalledPpma
+
+    # Use the native machine architecture even when this script runs under 32-bit PowerShell.
+    $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+
+    $uv = Get-UvPath
+    if (-not $uv) {
+        Write-Step "Installing verified uv $UvVersion"
+        $uvArch = switch -Regex ($arch) {
+            'ARM64' { 'aarch64'; break }
+            'AMD64' { 'x86_64'; break }
+            default { throw "Unsupported Windows architecture for uv: $arch" }
+        }
+        $uvZipName = "uv-$uvArch-pc-windows-msvc.zip"
+        $uvHashes = @{
+            'x86_64' = '3b2661a463a5baea7f5076ea2b25ab71d77f36a6c0d809e5350651792f80a672'
+            'aarch64' = 'ec7846a5939b4654afee24f2d82bf6fde71bd7a6952d7748f1135ab301dd0a49'
+        }
+        $uvZip = Join-Path $workDir $uvZipName
+        $uvUrl = "https://github.com/astral-sh/uv/releases/download/$UvVersion/$uvZipName"
+        Invoke-WebRequest $uvUrl -UseBasicParsing -OutFile $uvZip
+        $uvHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $uvZip).Hash.ToLowerInvariant()
+        if ($uvHash -ne $uvHashes[$uvArch]) { throw "uv checksum verification failed for $uvZipName." }
+        $uvExtract = Join-Path $workDir 'uv'
+        Expand-Archive -LiteralPath $uvZip -DestinationPath $uvExtract
+        $uvExe = Get-ChildItem $uvExtract -Filter uv.exe -Recurse | Select-Object -First 1
+        if (-not $uvExe) { throw 'The verified uv archive did not contain uv.exe.' }
+        $uvDir = Join-Path $env:USERPROFILE '.local\bin'
+        New-Item -ItemType Directory -Force -Path $uvDir | Out-Null
+        $uv = Join-Path $uvDir 'uv.exe'
+        Copy-Item -LiteralPath $uvExe.FullName -Destination $uv
     }
 
-    if ($backupDir) {
-        Remove-SafeTree $backupDir $programsDir
-        $backupDir = $null
+    $python = '3.12'
+    $wheelDir = Join-Path $workDir 'wheels'
+    New-Item -ItemType Directory -Path $wheelDir | Out-Null
+    foreach ($package in @($sourceDir,(Join-Path $sourceDir 'contracts'),(Join-Path $sourceDir 'bridge'))) {
+        Invoke-Native $uv @('build','--quiet','--wheel','--python',$python,'--out-dir',$wheelDir,$package)
     }
-    Write-Host "PPMA installed: $exe"
-    Write-Host "Open it from the desktop or Start menu. Data was preserved."
-    if (-not $NoOpen -and $env:PPMA_NO_OPEN -ne "1") {
-        Start-Process -FilePath $exe
+    Write-Step 'Installing the PPMA backend'
+    $contractWheel = (Get-ChildItem $wheelDir -Filter 'ppma_contracts-*.whl' | Select-Object -First 1).FullName
+    $bridgeWheel = (Get-ChildItem $wheelDir -Filter 'ppma_bridge-*.whl' | Select-Object -First 1).FullName
+    $ppmaWheel = (Get-ChildItem $wheelDir -Filter 'ppma-*.whl' |
+        Where-Object { $_.Name -match '^ppma-[0-9]' } | Select-Object -First 1).FullName
+    if (-not $contractWheel -or -not $bridgeWheel -or -not $ppmaWheel) { throw 'PPMA wheels were not built.' }
+    Invoke-Native $uv @('tool','install','--force','--python',$python,'--with','keyring>=25.0','--with',$contractWheel,'--with',$bridgeWheel,$ppmaWheel)
+    $toolBin = & $uv tool dir --bin
+    if ($LASTEXITCODE -ne 0 -or -not $toolBin) { throw 'Could not locate uv tool executables.' }
+    $toolBin = "$toolBin".Trim()
+    $ppmaExe = Join-Path $toolBin 'ppma.exe'
+    if (-not (Test-Path $ppmaExe)) { throw "ppma.exe was not installed in $toolBin." }
+
+    $offerDir = Join-Path (& $uv tool dir) 'ppma\share\ppma\connectors'
+    New-Item -ItemType Directory -Force -Path $offerDir | Out-Null
+    foreach ($connectorFile in (Get-ChildItem (Join-Path $sourceDir 'connectors') -Filter pyproject.toml -Recurse -ErrorAction SilentlyContinue)) {
+        if ((Get-Content $connectorFile.FullName -Raw) -match '\[project\.entry-points\."ppma\.connectors"\]') {
+            Invoke-Native $uv @('build','--quiet','--wheel','--python',$python,'--out-dir',$offerDir,$connectorFile.Directory.FullName)
+        }
     }
+
+    $electronArch = switch -Regex ($arch) { 'ARM64' { 'arm64'; break } 'AMD64' { 'x64'; break } default { throw "Unsupported Windows architecture: $arch" } }
+    $zipName = "electron-v$ElectronVersion-win32-$electronArch.zip"
+    $baseUrl = "https://github.com/electron/electron/releases/download/v$ElectronVersion"
+    New-Item -ItemType Directory -Force -Path $CacheDir | Out-Null
+    $zipPath = Join-Path $CacheDir $zipName
+    if (-not (Test-Path $zipPath)) {
+        Write-Step "Downloading Electron $ElectronVersion ($electronArch)"
+        Invoke-WebRequest "$baseUrl/$zipName" -OutFile $zipPath
+        $sums = Invoke-RestMethod "$baseUrl/SHASUMS256.txt"
+        $expectedLine = $sums -split "`n" | Where-Object { $_ -match "\s\*?$([regex]::Escape($zipName))\s*$" } | Select-Object -First 1
+        $expected = if ($expectedLine) { ($expectedLine -split '\s+')[0] } else { '' }
+        $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLowerInvariant()
+        if (-not $expected -or $actual -ne $expected.ToLowerInvariant()) { Remove-Item $zipPath -Force; throw "Electron checksum verification failed for $zipName." }
+    }
+    # Cached files are checked every run, not trusted based on their name.
+    $sums = Invoke-RestMethod "$baseUrl/SHASUMS256.txt"
+    $expectedLine = $sums -split "`n" | Where-Object { $_ -match "\s\*?$([regex]::Escape($zipName))\s*$" } | Select-Object -First 1
+    $expected = if ($expectedLine) { ($expectedLine -split '\s+')[0] } else { '' }
+    $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLowerInvariant()
+    if (-not $expected -or $actual -ne $expected.ToLowerInvariant()) { throw "Electron checksum verification failed for cached $zipName." }
+
+    Write-Step 'Installing PPMA.exe and desktop shortcuts'
+    $electronDir = Join-Path $workDir 'electron'
+    Expand-Archive -LiteralPath $zipPath -DestinationPath $electronDir
+    $electronExe = Join-Path $electronDir 'electron.exe'
+    if (-not (Test-Path $electronExe)) { throw 'The Electron archive did not contain electron.exe.' }
+    $resources = Join-Path $electronDir 'resources'
+    $appDir = Join-Path $resources 'app'
+    Remove-Item -LiteralPath $appDir,(Join-Path $resources 'default_app.asar') -Recurse -Force -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Path $appDir | Out-Null
+    Copy-Item (Join-Path $sourceDir 'desktop\*.js') $appDir
+    Copy-Item (Join-Path $sourceDir 'desktop\package.json') $appDir
+    Copy-Item (Join-Path $sourceDir 'desktop\trayTemplate*.png') $appDir -ErrorAction SilentlyContinue
+    Copy-Item (Join-Path $sourceDir 'desktop\icon.png') (Join-Path $electronDir 'ppma.png')
+    Copy-Item (Join-Path $sourceDir 'scripts\install.ps1') (Join-Path $appDir 'install.ps1')
+    if (Test-Path $ProgramDir) { Remove-Item -LiteralPath $ProgramDir -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path (Split-Path $ProgramDir -Parent) | Out-Null
+    Move-Item -LiteralPath $electronDir -Destination $ProgramDir
+    Rename-Item -LiteralPath (Join-Path $ProgramDir 'electron.exe') -NewName 'PPMA.exe'
+    Convert-PngToIcon (Join-Path $ProgramDir 'ppma.png') (Join-Path $ProgramDir 'ppma.ico')
+
+    New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
+    $configPath = Join-Path $ConfigDir 'desktop.json'
+    $config = [ordered]@{}
+    $hadConfig = Test-Path $configPath
+    if ($hadConfig) {
+        try {
+            $loaded = Get-Content $configPath -Raw | ConvertFrom-Json
+            if ($loaded -and $loaded -isnot [System.Array]) {
+                foreach ($property in $loaded.PSObject.Properties) { $config[$property.Name] = $property.Value }
+            }
+        } catch { $config = [ordered]@{} }
+    }
+    $oldAuth = if ($config.Contains('auth')) { $config.auth } elseif ($hadConfig) { 'dev' } else { 'strict' }
+    $config.ppma = $ppmaExe
+    $config.port = $Port
+    $config.auth = $oldAuth
+    $config.agent = 'configured'
+    $commit = $null
+    $git = Get-CommandPath 'git'
+    if ($git) { $commit = (& $git -C $sourceDir rev-parse HEAD 2>$null) }
+    $versionLine = Select-String -Path (Join-Path $sourceDir 'pyproject.toml') -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+    $version = if ($versionLine) { $versionLine.Matches[0].Groups[1].Value } else { $null }
+    $sourceRecord = if ($install.Channel -eq 'source') { $sourceDir } else { $null }
+    $recordedRef = if ($install.Ref) { $install.Ref } else { $null }
+    $recordedCommit = if ($commit) { $commit.Trim() } else { $null }
+    $config.install = @{ channel=$install.Channel; ref=$recordedRef; commit=$recordedCommit; version=$version; source=$sourceRecord; installed_at=[DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ') }
+    $json = $config | ConvertTo-Json -Depth 20
+    [IO.File]::WriteAllText($configPath, $json + "`n", [Text.UTF8Encoding]::new($false))
+    New-Shortcut $StartMenu (Join-Path $ProgramDir 'PPMA.exe') (Join-Path $ProgramDir 'ppma.ico')
+    New-Shortcut $DesktopShortcut (Join-Path $ProgramDir 'PPMA.exe') (Join-Path $ProgramDir 'ppma.ico')
+    Write-Host "PPMA $version installed. Launch PPMA.exe or use the Start menu shortcut."
+    if (-not $env:PPMA_NO_OPEN) { Start-Process (Join-Path $ProgramDir 'PPMA.exe') }
 } finally {
-    if (Test-Path -LiteralPath $workDir) { Remove-SafeTree $workDir $tempParent }
+    Remove-Item -LiteralPath $workDir -Recurse -Force -ErrorAction SilentlyContinue
 }

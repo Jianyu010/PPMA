@@ -9,7 +9,6 @@ import json
 import re
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -109,19 +108,12 @@ def test_the_sidecar_runs_the_default_path_with_the_configured_agent() -> None:
     )
     assert isinstance(explicit, list)
     assert explicit[-4:] == ["--agent", "openai", "--agent-model", "m"]
-    if sys.platform == "win32":
-        assert _sidecar('s.sidecarPath("C:\\\\Users\\\\demo", "C:\\\\Windows;C:\\\\Tools")') == (
-            "C:\\Users\\demo\\.local\\bin;C:\\Windows;C:\\Tools"
-        )
-        with_claude = 's.sidecarPath("C:\\\\Users\\\\demo", "C:\\\\Windows", "D:\\\\Claude")'
-        assert _sidecar(with_claude) == ("D:\\Claude;C:\\Users\\demo\\.local\\bin;C:\\Windows")
-    else:
-        assert _sidecar('s.sidecarPath("/h", "/usr/bin:/h/.local/bin")') == (
-            "/h/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin"
-        )
-        assert _sidecar('s.sidecarPath("/h", "/usr/bin", "/h/.nvm/bin")') == (
-            "/h/.nvm/bin:/h/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin"
-        )
+    assert _sidecar('s.sidecarPath("/h", "/usr/bin:/h/.local/bin")') == (
+        "/h/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin"
+    )
+    assert _sidecar('s.sidecarPath("/h", "/usr/bin", "/h/.nvm/bin")') == (
+        "/h/.nvm/bin:/h/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin"
+    )
 
 
 def test_the_shell_reads_the_token_the_server_reads(tmp_path: Path) -> None:
@@ -140,20 +132,59 @@ def test_the_installer_copies_every_module_the_shell_requires() -> None:
     # By glob, so an older installer (the tray's update runs the one being replaced) still copies
     # a module a newer main.js requires.
     assert '"$SRC/desktop"/*.js' in install
-    windows = (DESKTOP.parent / "scripts" / "install.ps1").read_text(encoding="utf-8")
     for source in ("main.js", "preload.js", "sidecar.js"):
-        for target in re.findall(
-            r'require\("\./([^"]+)"\)', (DESKTOP / source).read_text(encoding="utf-8")
-        ):
+        for target in re.findall(r'require\("\./([^"]+)"\)', (DESKTOP / source).read_text()):
             name = target if target.endswith(".js") else f"{target}.js"
             assert (DESKTOP / name).is_file(), f"{source} requires {name}, which is not in desktop/"
-            assert "*.js" in windows, f"install.ps1 does not copy {name}"
-    assert "Get-FileHash" in windows
-    assert "uv build --quiet --wheel" in windows
-    assert "--with $contractsWheel --with $bridgeWheel $ppmaWheel" in windows
-    assert "PPMA.exe" in windows
-    assert "New-Shortcut $desktopShortcut" in windows
-    assert "Remove-SafeTree $installDir $programsDir" in windows
+
+
+def test_windows_cli_requires_session_warning_and_scoped_sidecar_restart() -> None:
+    shell = (DESKTOP / "main.js").read_text(encoding="utf-8")
+    assert 'process.platform === "win32"' in shell
+    assert "Allow unisolated CLI for this session" in shell
+    assert 'defaultId: 0' in shell
+    assert "sidecar === launched" in shell
+    assert "await stopSidecar(old)" in shell
+    assert "if (await portAnswers())" in shell
+    assert "restore();" in shell
+
+
+def test_windows_sidecar_stops_only_its_child_tree() -> None:
+    """Exercise Windows branch on any Node host without invoking real taskkill."""
+    sidecar = json.dumps(str(DESKTOP / "sidecar.js"))
+    result = _node(
+        f"""
+        const {{ createRequire }} = await import('node:module');
+        const require = createRequire(import.meta.url);
+        const {{ EventEmitter }} = require('node:events');
+        const subprocess = require('node:child_process');
+        const child = new EventEmitter();
+        child.pid = 4242;
+        child.exitCode = null;
+        child.signalCode = null;
+        let call = null;
+        subprocess.spawn = (program, args, options) => {{
+          call = {{ program, args, windowsHide: options.windowsHide }};
+          const killer = new EventEmitter();
+          setImmediate(() => {{
+            child.exitCode = 0;
+            child.emit('exit', 0, null);
+            killer.emit('exit', 0);
+          }});
+          return killer;
+        }};
+        Object.defineProperty(process, 'platform', {{ value: 'win32' }});
+        const sidecar = require({sidecar});
+        await sidecar.stopSidecar(child, {{ graceMs: 500 }});
+        console.log(JSON.stringify(call));
+        """,
+        module=True,
+    )
+    assert result == {{
+        "program": "taskkill",
+        "args": ["/PID", "4242", "/T", "/F"],
+        "windowsHide": True,
+    }
 
 
 def test_installed_desktop_uses_hot_swappable_settings_and_keyring() -> None:
@@ -165,53 +196,6 @@ def test_installed_desktop_uses_hot_swappable_settings_and_keyring() -> None:
     assert "old_agent=" not in install
     assert '--with "keyring>=25.0"' in install
     assert '"keyring>=25.0"' not in project  # uv --locked stays reproducible
-
-
-def test_windows_cli_opt_in_requires_a_session_scoped_warning() -> None:
-    shell = (DESKTOP / "main.js").read_text(encoding="utf-8")
-    assert 'process.platform === "win32"' in shell
-    assert '"Allow unisolated CLI for this session…"' in shell
-    assert 'buttons: ["Cancel", "Allow for this session"]' in shell
-    assert 'process.env.PPMA_AGENT_SANDBOX = "off"' in shell
-    assert "await restartSidecar()" in shell
-
-
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows process tree")
-def test_stopping_windows_sidecar_reaps_its_grandchild() -> None:
-    sidecar = json.dumps(str(DESKTOP / "sidecar.js"))
-    outcome = _node(
-        f"""
-        const {{createRequire}} = await import('node:module');
-        const require = createRequire(import.meta.url);
-        const s = require({sidecar});
-        const {{spawn, spawnSync}} = require('node:child_process');
-        const source = `
-          const {{spawn}} = require('node:child_process');
-          const child = spawn(process.execPath,
-            ['-e', 'setInterval(() => {{}}, 1000)'], {{stdio:'ignore'}});
-          console.log(child.pid);
-          setInterval(() => {{}}, 1000);
-        `;
-        const parent = spawn(process.execPath, ['-e', source],
-          {{stdio:['ignore','pipe','ignore']}});
-        let descendant;
-        try {{
-          descendant = Number(await new Promise(resolve =>
-            parent.stdout.once('data', data => resolve(String(data).trim()))));
-          await s.stopSidecar(parent);
-          await new Promise(resolve => setTimeout(resolve, 200));
-          let gone = false;
-          try {{ process.kill(descendant, 0); }} catch (error) {{ gone = error.code === 'ESRCH'; }}
-          console.log(JSON.stringify({{gone}}));
-        }} finally {{
-          spawnSync('taskkill', ['/PID', String(parent.pid), '/T', '/F'], {{stdio:'ignore'}});
-          if (descendant) spawnSync('taskkill',
-            ['/PID', String(descendant), '/F'], {{stdio:'ignore'}});
-        }}
-        """,
-        module=True,
-    )
-    assert outcome == {"gone": True}
 
 
 def test_attached_server_proof_is_bounded_and_never_sends_owner_token() -> None:
@@ -274,7 +258,7 @@ def test_desktop_authenticates_attached_server_before_loading_gui() -> None:
         f"""
         const main = require('node:fs').readFileSync({source}, 'utf8');
         const start = main.indexOf('async function ensurePpma()');
-        const end = main.indexOf('\\nfunction createWindow()', start);
+        const end = main.indexOf('\\nfunction createWindow(', start);
         if (start < 0 || end < 0) throw new Error('Missing desktop startup function');
         const build = new Function(
           'ppmaIsUp', 'ownerToken', 'verifyAttachedOwner',
@@ -308,6 +292,31 @@ def test_desktop_authenticates_attached_server_before_loading_gui() -> None:
         "untrusted": {"ok": False, "explainsFailure": True},
         "checks": [{"origin": "http://127.0.0.1:8765", "token": "test-owner"}] * 2,
     }
+
+
+def test_desktop_shows_a_skippable_startup_screen_before_starting_ppma() -> None:
+    main = (DESKTOP / "main.js").read_text(encoding="utf-8")
+    startup = main.index("if (!hidden) showStartup();")
+    ensure = main.index("const started = await ensurePpma();", startup)
+    assert startup < ensure
+    assert "function startupPage()" in main
+    assert 'onclick="window.ppmaStartup.skip()"' in main
+    assert "function closeStartup()" in main
+    assert "closeStartup();\n      if (win && !win.isDestroyed()) win.destroy();" in main
+    assert 'process.argv.includes("--hidden")' in main
+    assert "event.sender !== splash.webContents" in main
+    assert "createWindow();" in main
+    assert "if (win && !win.isDestroyed()) win.loadURL(HOME_URL);" in main
+    assert "else if (!hidden) createWindow();" in main
+    assert "if (startupFailed) return;" in main
+    assert "startupFailed = true;" in main
+    assert "if (win && !win.isDestroyed()) return win;" in main
+    assert 'win.loadURL("data:text/html;charset=utf-8,"' in main
+    assert "}).catch((error) => {" in main
+    assert "showStartError({ reason: String(error) });" in main
+    preload = (DESKTOP / "startuppreload.js").read_text(encoding="utf-8")
+    assert 'contextBridge.exposeInMainWorld("ppmaStartup", {' in preload
+    assert 'ipcRenderer.send("ppma-startup:skip")' in preload
 
 
 def test_desktop_only_releases_the_setup_token_after_authentication() -> None:

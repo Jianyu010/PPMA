@@ -12,7 +12,7 @@ from typing import Any, Protocol
 from ppma.core.commit import Applied
 from ppma.core.credentials import Issued, Revoked
 from ppma.core.decisions import ActivationDecision, DispatchRequest
-from ppma.core.triggers import Profile, Trigger
+from ppma.core.triggers import ContinuationTrigger, Profile, Trigger
 from ppma.core.user_zone import UserZone
 from ppma.storage.ports.read import FileRef, LedgerEntry, StateRecord
 from ppma_contracts.dispatches import DispatchStatus
@@ -40,11 +40,19 @@ class Handled:
     queued: tuple["Handled", ...] = ()
     """Earlier commits of the same ``handle`` that queued a dispatch (a surface change runs
     several wake rounds and returns the last): the Runtime starts their dispatches too."""
+    owed: tuple[ContinuationTrigger, ...] = ()
+    """Ingestion this commit left owed as a continuation (#405): its early Commander wake is
+    already in the commit, so the Runtime queues it after that wake, never before."""
 
     def dispatches(self) -> tuple["Handled", ...]:
         """Every commit of this ``handle`` that queued a dispatch, in order."""
         own = (self,) if self.decision.dispatch is not None and self.dispatch_id else ()
         return (*self.queued, *own)
+
+    def continuations(self) -> tuple[ContinuationTrigger, ...]:
+        """Every continuation this ``handle`` owes, in order; the Runtime queues them next."""
+        earlier = tuple(trigger for handled in self.queued for trigger in handled.continuations())
+        return (*earlier, *self.owed)
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +135,8 @@ class Core(Protocol):
     ) -> Applied: ...
 
     async def unhandled(self, space: str) -> Sequence[LedgerEntry]: ...
+
+    async def owed_continuations(self, space: str) -> Sequence[ContinuationTrigger]: ...
 
     async def store_file(
         self, space: str, data: bytes, *, mime_type: str, origin_uri: str | None = None
