@@ -166,7 +166,6 @@ def test_observe_until_and_fact_defaults_to_situation() -> None:
         ({"record": 0, "confidence": 0.5, "until": "2026-10-14T10:00:00"}, "needs a timezone"),
         ({"record": 0, "confidence": 0.5, "until": "tomorrow"}, "ISO 8601"),
         ({"record": 0, "confidence": 0.5, "links": [{"kind": "near", "to": "g"}]}, "link kind"),
-        ({"record": 0, "confidence": 0.5, "links": [{"kind": "about", "to": "ghost"}]}, "unknown"),
         (
             {"record": 0, "confidence": 0.5, "tier": "profile", "until": "2026-10-14T10:00:00Z"},
             "until",
@@ -183,6 +182,23 @@ def test_observe_is_dropped_and_leaves_entries_untouched(
     assert result.verb == "observe"
     assert fragment in result.reason
     assert entries == before
+
+
+def test_observe_ignores_a_link_to_an_unknown_entry() -> None:
+    """#764: a model's bogus link target must not sink the whole observation."""
+    entries: Entries = {}
+    add(entries, core_actor(), entry_id="g")
+    args: dict[str, JsonValue] = {
+        "record": 0,
+        "confidence": 0.5,
+        "category": "fact",
+        "links": [{"kind": "about", "to": "ghost"}],
+    }
+    result = applied(apply(entries, "observe", args, records=[MEAL]))
+    entry = entries["n0001"]
+    assert entry.claim.text == MEAL.text
+    assert entry.links == ()
+    assert "ignored link to unknown entry 'ghost'" in result.reason
 
 
 def test_without_categories_the_category_is_not_checked_and_tier_is_situation() -> None:

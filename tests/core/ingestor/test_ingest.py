@@ -560,6 +560,25 @@ async def test_an_observe_of_a_different_object_creates_an_entry() -> None:
     assert "r1" not in entries
 
 
+async def test_an_observe_with_a_bogus_link_id_still_creates_the_entry() -> None:
+    """#764: a model putting a non-existent entry id in an observe's links must not lose it."""
+    ingestor, _, _ = build(
+        {
+            "ingest.gate": gate("digest", ["episode"]),
+            "ingest.extract": extract(record("episode", "Lunch of 1450 kcal", kcal=1450)),
+            "ingest.jurisdiction": jurisdiction(
+                observe(0, 0.9, links=[{"kind": "about", "to": "01J0000000000000000000EV99"}])
+            ),
+        }
+    )
+    proposal = await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
+    created = entries_of(proposal)["e0001"]
+    assert created.claim.text == "Lunch of 1450 kcal"
+    assert created.links == ()
+    assert "dropped observe" not in proposal.rationale
+    assert "ignored link to unknown entry '01J0000000000000000000EV99'" in proposal.rationale
+
+
 async def test_an_observe_of_a_changed_value_is_not_folded_into_the_old_one() -> None:
     """A second lunch, or a fact whose value moved, shares the identity but not the data."""
     ingestor, _, state = build(
