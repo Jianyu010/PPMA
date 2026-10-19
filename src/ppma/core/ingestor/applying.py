@@ -190,12 +190,6 @@ def apply_all(
             continue
         application = item.application
         if application.verb == "observe" and "reinforce" in verbs:
-            # An expiry with no explicit tier implies a temporary situation (#766 F4).
-            # Explicit `tier="profile"` still fails the primitive's normal until validation.
-            if application.args.get("tier") is None and application.args.get("until") is not None:
-                application = application.model_copy(
-                    update={"args": {**application.args, "tier": Tier.SITUATION.value}}
-                )
             redirect = _same_identity_redirect(
                 application, item.actor, item.records, entries, categories
             )

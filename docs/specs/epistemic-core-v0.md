@@ -210,9 +210,9 @@ the event with each read resource re-pointed to its stored file, and deletes the
   may supersede an earlier user-owned claim; a user never silently retires an app-owned one.
   Profile and situation observations are never merged across tiers, even if the other tier has
   a stronger identity match. An existing same-tier situation may refresh its `until`.
-  An `until` without an explicit tier denotes a situation; explicitly requesting profile with
-  `until` is still refused by primitive validation. Categories whose default tier is not
-  profile do not take the generic identity redirect (#389).
+  A profile observation with `until` stays invalid under the primitive contract (§9); the
+  Core reports it rather than silently inferring a new scope. Categories whose default tier
+  is not profile do not take the generic identity redirect (#389).
   **Held work wins first** (#792, ADR-0039): an observation naming the `work` of a holder-bearing
   entry always reinforces that entry before overwrite/scope rules apply. The holder never
   moves to another entry, and its protected claim/tier/expiry never changes through this path.
