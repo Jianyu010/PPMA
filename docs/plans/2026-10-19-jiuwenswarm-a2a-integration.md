@@ -148,15 +148,25 @@ adapter PR.
       `tests/hyper_agent/adapters/test_harness_trust.py` for unknown/context labels,
       no-egress refusal, allowed clearance and worker failure staging. **Not yet wired into
       live PPMA, and test execution/CI is still pending while #831 is Draft.**
-- [ ] Add `src/ppma/hyper_agent/adapters/harnesses/jiuwenswarm_a2a.py` implementing the
-      existing `Harness` port, with transport injection for deterministic tests.
+- [x] Add `src/ppma/hyper_agent/adapters/harnesses/jiuwenswarm_a2a.py` implementing
+      **offline text-only JSON-RPC request/final-result parsing** behind an injected async
+      transport, with no bundled HTTP transport or bootstrap wiring.
+- [x] Add fake-transport tests under
+      `tests/hyper_agent/adapters/test_jiuwenswarm_a2a.py` for completed/pending/failed
+      tasks, JSON-RPC/task identity mismatch, filtered thinking events, unsupported parts,
+      input/response byte bounds, hard budget refusal, disconnected ambiguous POST,
+      concurrent contexts and worker failure staging. Tests are **committed, not run**.
+- [ ] Implement a real, bounded HTTP transport only after the target version, server-side
+      effect-disablement, auth, DNS/redirect policy and task reconciliation are verified.
 - [ ] Keep A2A SDK imports (if needed) inside `hyper_agent.adapters`, under an optional
       `pyproject.toml` extra; no new `core`, `missions` or contract imports of vendor SDKs.
-- [ ] Map mission envelope -> fresh A2A request; map terminal response -> proposal, bounded
-      diagnostics, provenance and usage when reported. Preserve the existing `DispatchResult`
-      validation and mission lifecycle; do not invent token counts for providers that omit them.
-      Reuse `EngineTrust` clearance semantics **at the harness boundary** (not by wrapping
-      `ClearedAgent`, which protects only `ask`) and fail closed before any HTTP request.
+- [x] Map a text-only mission envelope -> fresh `SendMessage` request and a validated
+      completed `response` text artifact -> proposal and local request provenance. Unknown
+      remote usage remains unknown; hard token/cost budgets are refused before transport.
+      The adapter itself calls `EngineTrust` clearance prior to transport (in addition to
+      the reusable `ClearedHarness` wrapper).
+- [ ] Add authenticated network transport, usage reconciliation and any broader supported
+      A2A media only after pinned real protocol fixtures and approved security controls.
 - [ ] Define attempt identity and reconciliation across worker timeout, Core re-dispatch and
       process restart, or keep retries/recovery disabled for ambiguous remote submissions.
       Ensure this cannot accidentally reuse a remote task/context identity.
