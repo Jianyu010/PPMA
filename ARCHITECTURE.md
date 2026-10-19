@@ -237,6 +237,14 @@ The persistent, doorbell-triggered daemon.
   marked `failed` on a permanent one, so it is never stuck `pending`; only the version that fired
   is marked, never a newer reschedule of the same key; restart recovery skips `failed` timers. An app resending the same event id is
   still a duplicate (doorbell dedupe), so the recorded failure is how a lost event stays visible.
+  **Engine-clearance exception (#560):** a `NotClearedError` from normal app-event intake
+  additionally commits a `refusals/<event_id>` record with the engine, missing labels and the
+  original failure decision. The owner can request a bounded (25 per click, last seven days)
+  re-read from the home banner. The Core commits the queued intent before Runtime schedules the
+  original ledger message on an ordinary lane; restart resubmits outstanding claims. The
+  reread's decision names the original failure, and the claim becomes done in the same commit
+  as the new intake (or refused again if permission still blocks it). Doorbell id dedupe and
+  engine trust remain enforced; other permanent failures are not offered for re-reading.
 - **Delivery** — `/stream?app=X` carries only commands targeted at X plus untargeted PPMA→App events
   (`ppma.*`). Stream delivery state is not durable (an app resumes with `Last-Event-ID`).
 - **Timers** — every timer is committed state the Core writes in the decision that needs it:
