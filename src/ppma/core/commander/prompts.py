@@ -90,6 +90,8 @@ def decide_framing(level_line: str, *, dispatch_capabilities: str = "") -> str:
     The capability line (#861) is supplied by the live roster, not guessed by the Core.
     Without a roster the original framing is unchanged (fake, record and replay).
     """
+    if not level_line and not dispatch_capabilities:
+        return DECIDE_FRAMING
     level = f"- {level_line}\n" if level_line else ""
     capabilities = (
         f"- Mission capabilities: {dispatch_capabilities}\n" if dispatch_capabilities else ""
