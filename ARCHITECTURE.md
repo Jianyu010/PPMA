@@ -819,6 +819,10 @@ is the health suite demo (`docs/plans/2026-10-09-route-a-health-demo.md`).
 
 ## 11. Invariants (enforced where possible)
 
+SQLite store shutdown (#825) waits for its in-flight snapshot and explicitly drains that snapshot
+before closing an owned connection. It does not depend on done callbacks being scheduled before
+the next drain check; cancellation shielding and caller-owned connections retain their semantics.
+
 Failed dispatch review preserves the Gate verdict alongside bounded harness report/evidence and
 worker log in an internal `diagnostics` field (#253). Both the default and pipeline review paths
 commit it, and so does the v0 Core's mission-report handler (the mission outcome stands in for the

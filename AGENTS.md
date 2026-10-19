@@ -27,6 +27,12 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   changes only by its own app: the model's verbs may add evidence but never supersede, replace
   or retire it, and an `observe` naming its `work` reinforces it; a request that hands the work
   back reaches the Commander, which releases.
+
+- 2026-10-19 — **SQLite shutdown drains completed work (#825)**: closing a store explicitly
+  removes the futures it has awaited, so a delayed completion callback cannot leave shutdown
+  spinning on already-finished work. Cancellation shielding and connection ownership are unchanged.
+
+
 - 2026-10-19 — **Calendar events are labelled (#813)**: `gcal.*` declares `personal`, as `code.*` and `eventkit.*` already did. `gmail.*` stays unlabelled on purpose: a mailbox mixes financial, health and personal mail and a manifest carries one label. The suite apps are still unlabelled.
 - 2026-10-19 — **Windows gets a native PPMA desktop executable (#336)**: `scripts/install.ps1`
   installs PPMA's backend and checksum-verified Electron runtime as `PPMA.exe`, with Start menu
