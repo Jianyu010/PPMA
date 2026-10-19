@@ -476,10 +476,7 @@ async def test_decide_capabilities_follow_check_in_and_are_vendor_free() -> None
             assert vendor not in statement
 
     source.candidates = [_cli("codex", checked_in=False)]
-    conditional = await harness.capabilities(frozenset({"general"}))
-    assert "depends on mission sensitivity" in conditional
-    assert "the selected tool capability is not guaranteed until dispatch" in conditional
-    assert "can read and edit files and run commands" in conditional
+    assert "no checked-in engine qualifies" in await harness.capabilities(frozenset({"general"}))
 
 
 @pytest.mark.anyio
@@ -510,10 +507,14 @@ async def test_decide_capabilities_do_not_advertise_unavailable_or_uncleared_eng
     assert "no checked-in engine qualifies" in await harness.capabilities(frozenset({"health"}))
 
     # F2: even when decide has only general labels, a subsequent dispatch could have
-    # sensitivity=None (all-sensitive). A cloud CLI must never be advertised as able to edit.
-    assert "no eligible checked-in engine" in await harness.capabilities(frozenset({"general"}))
+    # sensitivity=None (all-sensitive). Capabilities must be conditional, not guaranteed.
+    conditional = await harness.capabilities(frozenset({"general"}))
+    assert "depends on mission sensitivity" in conditional
+    assert "the selected tool capability is not guaranteed until dispatch" in conditional
+    assert "can read and edit files and run commands" in conditional
     source.candidates = [_cli("opencode", trust=LOCAL)]
     assert "run commands" in await harness.capabilities(frozenset({"general"}))
+
 
 @pytest.mark.anyio
 async def test_decide_capabilities_qualify_the_engine_when_clearances_change_ranking() -> None:
@@ -538,6 +539,7 @@ async def test_decide_capabilities_describe_each_configured_fallback() -> None:
     from ppma.hyper_agent.ports.harness import Harness
 
     source = FixedSource([_cli("claude-code", trust=CLOUD)])
+
     def now() -> datetime:
         return datetime.now(UTC)
 
