@@ -179,6 +179,8 @@ async def test_ask_latency_logs_tasks_not_prompts_or_private_context(
     assert "core ask completed task=ingest.gate wall_s=" in logged[0]
     assert "core ask completed task=converse.reply wall_s=" in logged[1]
     assert all("calls=1 input_tokens=" in line and "output_tokens=" in line for line in logged)
+    # #776: the fake engine reports no prompt cache, so its cache counts are unknown, not zero.
+    assert all("cache_read_tokens=unknown cache_write_tokens=unknown" in line for line in logged)
     assert not any("secret" in line or "private question" in line for line in logged)
 
 

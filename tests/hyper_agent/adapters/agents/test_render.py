@@ -205,6 +205,15 @@ def test_add_usage_sums() -> None:
     assert (total.input_tokens, total.output_tokens, total.cost_usd) == (11, 22, 0.75)
 
 
+def test_add_usage_keeps_cache_counts_only_when_every_attempt_reports_them() -> None:
+    # #776: a re-ask whose second call did not report the cache leaves the total unknown.
+    first = Usage(10, cache_read_tokens=8, cache_write_tokens=0)
+    total = add_usage(first, Usage(12, cache_read_tokens=9, cache_write_tokens=3))
+    assert (total.cache_read_tokens, total.cache_write_tokens) == (17, 3)
+    unknown = add_usage(first, Usage(12))
+    assert (unknown.cache_read_tokens, unknown.cache_write_tokens) == (None, None)
+
+
 def test_add_usage_preserves_observed_zero_only_when_all_attempts_known() -> None:
     reported_zero = Usage(cost_usd=0.0, cost_known=True)
     reported_charge = Usage(cost_usd=0.02, cost_known=True)
