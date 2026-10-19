@@ -498,9 +498,9 @@ class Committer:
                     },
                 )
             )
-        changes.extend(_to_change(delta) for delta in await tally_deltas(
-            self._state, space, decision.deltas
-        ))
+        changes.extend(
+            _to_change(delta) for delta in await tally_deltas(self._state, space, decision.deltas)
+        )
         try:
             result = await self._state.commit(
                 space, changes, provenance, expected_version=decision.expected_version
