@@ -9,14 +9,14 @@ content was read. A calibrator may give each phase its own prior, because the tw
 same evidence — that is a property of the sample, not of the command, which is why it is a
 parameter of the call and never something a source may set for itself.
 
-Two steps (#821). ``calibrate`` gives a draft its *prior*: a fixed value per command type, or the
-phase's explicit prior. During cold start, before a model-origin tool bucket has enough judged
-labels, ``learn`` lets the model's raw 0–1 self-rating move that prior only partway away from its
-configured anchor; raw 0.5 is neutral and the contribution is bounded by
-``Learning.raw_weight``. Once the tool bucket has enough labels, empirical calibration takes
-over: a beta-binomial update per (phase, origin, target app, command type), then within it the band
-of the model's raw confidence (centred on the tool's other bands, so each label counts once). Fast
-phase and plan-step priors never use the raw cold-start adjustment.
+Two steps (#821). ``calibrate`` gives a draft its configured *prior*: a fixed value per command
+type, or the phase's explicit prior. For a normal model-origin command, ``learn`` forms a
+conservative effective prior by shrinking the model's raw 0–1 self-rating toward that configured
+prior: ``prior + raw_weight * (raw - prior)``, with ``raw_weight <= 0.5``. Below
+``min_labels`` that effective prior is emitted directly; as judged labels accumulate, the same
+value is only the centre of the existing beta-binomial update per (phase, origin, target app,
+command type), then within the model's raw-confidence band (centred on the tool's other bands, so
+each label counts once). Fast phase and plan-step priors never use the raw adjustment.
 
 A label is *judged* when a person saw the command (``path: asked``) and answered it:
 ``executed`` is correct as issued; ``rejected``, ``modified``, ``dismissed`` and ``failed`` are
@@ -25,8 +25,8 @@ judgements and are left out: an auto-executed command was executed *because* its
 cleared the app's threshold, so counting it as correct would feed the calibrator its own output.
 
 ``learn`` writes one ``calibration/issued/<command_id>`` record per learned command (the bucket,
-raw confidence, configured prior, cold-start prior when used, and emitted value): the fit joins
-these with
+raw confidence, configured prior, effective raw-informed prior when used, and emitted value): the
+fit joins these with
 ``calibration/labels/<command_id>``. It reads only through ``StateReader`` (invariant 3);
 the facade commits the records with the decision. Everything here is deterministic and offline.
 """
@@ -105,10 +105,11 @@ def judged(label: Mapping[str, Any]) -> bool | None:
 class Learning:
     """How raw model confidence and judged labels may move a configured prior.
 
-    ``min_labels`` judged labels in a tool bucket are required before empirical calibration
-    takes over; before that, a model-origin command may move its configured prior by at most
-    ``raw_weight * 0.5``, with raw 0.5 neutral. ``strength`` is the prior's weight in
-    pseudo-labels once empirical learning starts. ``enabled=False`` keeps every configured prior.
+    ``raw_weight`` is the fraction of the distance from the configured prior to a normal
+    model-origin command's raw self-rating; it is capped at 0.5 so the uncalibrated model score can
+    never outweigh the configured prior. ``min_labels`` judged labels in a bucket are required
+    before empirical calibration moves that effective prior; ``strength`` is its weight in
+    pseudo-labels once learning starts. ``enabled=False`` keeps every configured prior.
     """
 
     min_labels: int = 10
@@ -121,9 +122,9 @@ class Learning:
             raise ValueError(f"calibration min_labels must be at least 1: {self.min_labels}")
         if not math.isfinite(self.strength) or self.strength <= 0:
             raise ValueError(f"calibration strength must be positive and finite: {self.strength}")
-        if not math.isfinite(self.raw_weight) or not 0.0 <= self.raw_weight <= 1.0:
+        if not math.isfinite(self.raw_weight) or not 0.0 <= self.raw_weight <= 0.5:
             raise ValueError(
-                f"calibration raw_weight must be finite and in [0, 1]: {self.raw_weight}"
+                f"calibration raw_weight must be finite and in [0, 0.5]: {self.raw_weight}"
             )
 
 
@@ -150,14 +151,14 @@ def shrink(prior: float, tally: Tally | None, learning: Learning) -> float:
 def raw_informed_prior(prior: float, raw: float, learning: Learning) -> float:
     """A conservative cold-start seed from an LLM's uncalibrated self-rating.
 
-    Raw 0.5 is neutral. The configured prior remains the anchor and the self-rating may move it by
-    at most half of ``raw_weight``; malformed finite-range answers are clipped rather than allowed
-    to escape [0, 1]. This is only used until judged labels can calibrate the tool bucket.
+    The configured prior remains the anchor: ``raw_weight <= 0.5`` means the uncalibrated
+    self-rating can never contribute more than the configured prior. Out-of-range raw values are
+    clipped before taking the convex combination.
     """
     if not learning.enabled or learning.raw_weight == 0.0 or not math.isfinite(raw):
         return prior
     bounded_raw = min(1.0, max(0.0, raw))
-    return min(1.0, max(0.0, prior + learning.raw_weight * (bounded_raw - 0.5)))
+    return prior + learning.raw_weight * (bounded_raw - prior)
 
 
 @dataclass(frozen=True, slots=True)
@@ -446,19 +447,15 @@ class LearnedCalibrator:
                 continue
             tool = tool_bucket(phase, draft.origin, draft.target, draft.type)
             fine = band_bucket(tool, draft.origin, draft.confidence)
-            tool_tally = fitted.tools.get(tool)
-            cold_start = (
-                phase == NORMAL
-                and draft.origin == MODEL_ORIGIN
-                and self.learning.enabled
-                and (tool_tally is None or tool_tally.total < self.learning.min_labels)
+            raw_informed = (
+                phase == NORMAL and draft.origin == MODEL_ORIGIN and self.learning.enabled
             )
-            seed = (
+            effective_prior = (
                 raw_informed_prior(prior, draft.confidence, self.learning)
-                if cold_start
+                if raw_informed
                 else prior
             )
-            emitted = fitted.confidence(seed, tool, fine, self.learning)
+            emitted = fitted.confidence(effective_prior, tool, fine, self.learning)
             confidences.append(emitted)
             records.append(
                 Delta(
@@ -472,7 +469,7 @@ class LearnedCalibrator:
                         "type": draft.type,
                         "raw": draft.confidence,
                         "prior": prior,
-                        "cold_start_prior": seed if cold_start else None,
+                        "effective_prior": effective_prior if raw_informed else None,
                         "confidence": emitted,
                     },
                 )
