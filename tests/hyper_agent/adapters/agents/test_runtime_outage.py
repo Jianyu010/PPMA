@@ -76,9 +76,12 @@ async def test_missing_attachment_is_not_an_engine_outage() -> None:
     failure.__cause__ = FileNotFoundError("attachment")
     agent = RuntimeAgent()
     agent.replace("main", StubAgent("main", failure))
+    seen: list[tuple[str, bool]] = []
+    agent.bind_status(lambda slot, ok: seen.append((slot, ok)))
     with pytest.raises(PermanentInferenceError) as caught:
         await agent.ask(_request())
     assert caught.value is failure
+    assert seen == [], "#852: a missing attachment leaves the engine's health alone"
 
 
 class _FlakyAgent:
