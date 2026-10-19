@@ -1,7 +1,7 @@
 // App frame: the feed fills the window; a gear in the bottom-left corner opens the settings menu,
 // and each item opens a settings sheet over the feed.
 
-import { memory, onSourceChange, setSetupToken, sources } from "./client.js";
+import { connection, memory, onSourceChange, setSetupToken, sources } from "./client.js";
 import { renderApps } from "./apps.js";
 import { renderBlocks } from "./blocks.js";
 import { renderBackup } from "./backup.js";
@@ -165,12 +165,11 @@ async function boot() {
   });
 
   const drawStatus = () => {
-    const live = Object.values(sources).filter((s) => s.mode === "live").length;
-    const all = Object.keys(sources).length;
+    const { all, label } = connection(sources);
     fill(
       status,
-      h("span", { class: `light ${modelState() === "waiting" ? "orange" : live === all && modelState() === "ready" ? "green" : "gray"}` }),
-      (live === all ? "Connected" : live > 0 ? "Partly connected" : "Preview") +
+      h("span", { class: `light ${modelState() === "waiting" ? "orange" : all && modelState() === "ready" ? "green" : "gray"}` }),
+      label +
         (modelState() === "waiting" ? " · Model disconnected" : modelState() === "unknown" ? " · Model status unavailable" : ""),
     );
     status.title = Object.entries(sources)
