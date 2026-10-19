@@ -474,9 +474,7 @@ class LearnedCalibrator:
                 origin=draft.origin,
                 learning=self.learning,
             )
-            emitted = fitted.confidence(
-                prior, tool, fine, self.learning, cold_start=cold_prior
-            )
+            emitted = fitted.confidence(prior, tool, fine, self.learning, cold_start=cold_prior)
             confidences.append(emitted)
             records.append(
                 Delta(
