@@ -1,4 +1,4 @@
-"""#688: ``ingest.jurisdiction`` and ``command.decide`` ask with their output budgets, and an
+"""#688: ``ingest.extract``, ``ingest.jurisdiction`` and ``command.decide`` ask with their output budgets, and an
 answer cut off at the budget is applied nowhere."""
 
 import pytest
@@ -25,29 +25,42 @@ pytestmark = pytest.mark.anyio
 
 
 def test_the_budgets_bound_output_and_effort() -> None:
-    for budget in (ingestor_prompts.JURISDICTION_BUDGET, commander_prompts.DECIDE_BUDGET):
+    for budget in (
+        ingestor_prompts.EXTRACT_BUDGET,
+        ingestor_prompts.JURISDICTION_BUDGET,
+        commander_prompts.DECIDE_BUDGET,
+    ):
         assert budget.max_tokens is not None
         assert budget.max_seconds == AskBudget().max_seconds
+    assert ingestor_prompts.EXTRACT_BUDGET.effort == "low"
     assert ingestor_prompts.JURISDICTION_BUDGET.effort == "low"
     assert commander_prompts.DECIDE_BUDGET.effort == "medium"
 
 
-def test_both_framings_ask_for_a_decision_without_deliberation() -> None:
+def test_the_framings_ask_for_an_answer_without_deliberation() -> None:
     # #688: the long tail was reasoning weighing alternatives and re-checking dates.
     for framing in (ingestor_prompts.JURISDICTION_FRAMING, commander_prompts.DECIDE_FRAMING):
         flat = " ".join(framing.split())
         assert "Decide without deliberating" in flat
         assert "re-check dates, weekdays or arithmetic" in flat
+    for framing in (
+        ingestor_prompts.EXTRACT_FRAMING,
+        ingestor_prompts.EXTRACT_OUTCOME_FRAMING,
+        ingestor_prompts.EXTRACT_ASK_ANSWER_FRAMING,
+    ):
+        flat = " ".join(framing.split())
+        assert "Extract without deliberating" in flat
+        assert "re-check dates, weekdays or arithmetic" in flat
 
 
-async def test_jurisdiction_asks_with_its_budget_and_extract_keeps_the_default() -> None:
+async def test_extract_and_jurisdiction_ask_with_their_budgets() -> None:
     ingestor, agent, _ = build(
         {"ingest.extract": extract(record()), "ingest.jurisdiction": jurisdiction(observe())}
     )
     await ingestor.ingest(SPACE, user_request(), skip_gate=True, decision_id=DECISION)
     budgets = {request.task: request.budget for request in agent.requests}
     assert budgets["ingest.jurisdiction"] == ingestor_prompts.JURISDICTION_BUDGET
-    assert budgets["ingest.extract"] == AskBudget()
+    assert budgets["ingest.extract"] == ingestor_prompts.EXTRACT_BUDGET
 
 
 async def test_decide_asks_with_its_budget() -> None:

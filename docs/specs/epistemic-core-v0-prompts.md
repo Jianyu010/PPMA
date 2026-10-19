@@ -97,6 +97,10 @@ descriptions of the categories the gate picked). No surface.
 > If a picture is attached, say what is in it: name what you identify in the picture in the
 > record's `text`, and list it in `data` under `seen`. Do not estimate numbers the event does not
 > give (an amount, a size, a total): measuring is the source app's job, and its record says it.
+>
+> Extract without deliberating: when a record could go either way (its category, `asserted`, one
+> record or two), pick the plainer reading and move on. Do not re-check dates, weekdays or
+> arithmetic, and do not weigh how the answer will be judged.
 
 ```json
 {"records": [{"category": "...", "text": "...", "data": {}, "asserted": false}],
@@ -105,6 +109,11 @@ descriptions of the categories the gate picked). No surface.
 
 `asserted` only ever grants `origin: app` to a record of that app's own event, and never
 overrides a `user.*` event (plan §12 deviation 1).
+
+Budget (#688): `max_tokens` 4096 and effort `low` (`EXTRACT_BUDGET`, both passes), a runaway
+bound as for jurisdiction. On #688 extract's reasoning weighed `asserted` and whether "my
+mother" is also a relation; the "extract without deliberating" paragraph shortened its tail with
+the same commitments (the borderline relation came less often). `ingest.batch_extract` shares the framing and keeps the default budget.
 
 For a `command.outcome` that reaches extract (spec §6.1, #297), the framing adds:
 

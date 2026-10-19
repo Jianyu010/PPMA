@@ -46,6 +46,14 @@ framing's "decide without deliberating" and the weekday in ``NOW`` (p50 2,368 ->
 one replayed request). An answer cut off at the cap is re-asked once, shorter, then fails as a
 shape error, which the Ingestor records."""
 
+EXTRACT_BUDGET = AskBudget(max_tokens=4096, effort="low")
+"""``ingest.extract``'s output budget (prompts doc §2), a runaway bound like
+``JURISDICTION_BUDGET``: on #688 (DeepSeek-V4.1-Flash) one request's extract needs 100-1,500
+output tokens, nearly all reasoning (whether `asserted` holds, whether "my mother" is also a
+relation). The framing's "extract without deliberating" shortened its tail (replays: max
+1,254-1,457 -> 718-907 tokens) with the same commitments; the borderline relation came less
+often."""
+
 # ------------------------------------------------------------------ framings (§1-§4, §7)
 GATE_FRAMING = """\
 A new event arrived. Decide whether it is worth digesting into memory or is noise.
@@ -74,7 +82,11 @@ contains things of other categories than those offered, name them in `other_cate
 
 If a picture is attached, say what is in it: name what you identify in the picture in the
 record's `text`, and list it in `data` under `seen`. Do not estimate numbers the event does not
-give (an amount, a size, a total): measuring is the source app's job, and its record says it."""
+give (an amount, a size, a total): measuring is the source app's job, and its record says it.
+
+Extract without deliberating: when a record could go either way (its category, `asserted`, one
+record or two), pick the plainer reading and move on. Do not re-check dates, weekdays or
+arithmetic, and do not weigh how the answer will be judged."""
 
 EXTRACT_QUESTION = "What records of the offered categories does this event contain?"
 
