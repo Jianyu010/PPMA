@@ -138,6 +138,24 @@ def test_render_surface_is_creation_ordered_without_any_replica() -> None:
     assert json.loads(render_surface(internal, work))[0]["open_work"][0]["id"] == "d1"
 
 
+def test_later_surface_entry_keeps_existing_serialized_prefix() -> None:
+    """Creation time beats an earlier-sorting id, preserving the useful cache prefix (#783)."""
+    entries = _space()
+    original, _ = split(entries.values(), {})
+    before = render_surface(list(reversed(original)), {})
+
+    # This id sorts before older ids alphabetically, but is created later.
+    add(entries, core_actor(when=at(10)), entry_id="aaa", confidence=0.9)
+    updated, _ = split(entries.values(), {})
+    after = render_surface(list(reversed(updated)), {})
+
+    assert after.startswith(before[:-2] + ",\\n")
+    assert [item["id"] for item in json.loads(after)] == [
+        *[item["id"] for item in json.loads(before)],
+        "aaa",
+    ]
+
+
 def test_estimate_tokens_rounds_up() -> None:
     assert estimate_tokens("") == 0
     assert estimate_tokens("abcd") == 1
