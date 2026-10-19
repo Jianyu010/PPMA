@@ -760,22 +760,29 @@ REQUEST_WAKE_KINDS = frozenset({USER_REQUEST_KIND, "surface_change"})
 something else the user should be told."""
 
 
-def _repeats_feed_answer(space_view: SpaceView, woke_by: WokeBy, answer: CommanderAnswer) -> bool:
-    """Whether ``answer`` only tells the inbox again what it already answered (#810).
+def _repeats_feed_answer(
+    commands: Sequence[CommandDraft],
+    issued_by_model: int,
+    woke_by: WokeBy,
+    dispatch: DispatchRequest | None,
+    plans: Sequence[PlanOp],
+) -> bool:
+    """Whether what the Core would issue only tells the inbox again what it already answered
+    (#810).
 
     A request from the request box is answered from memory in the feed (ADR-0040). On its own
-    wake, a decision whose every move is a ``ui.notify`` or ``ui.deliver_brief`` to the inbox
-    makes no move but a second answer, which may contradict the first: it is not issued.
+    wake, a decision whose every *issued* move is a model-written ``ui.notify`` or
+    ``ui.deliver_brief`` to the inbox makes no move but a second answer, which may contradict the
+    first. It is judged after validation: a sibling move the Core withheld does not let the
+    repeat out (#815 review F1), and a Core notice (rules 12 and 15) is never dropped.
     """
     if not woke_by.answered or not set(woke_by.kinds) <= REQUEST_WAKE_KINDS:
         return False
-    if not answer.commands or answer.dispatch is not None or answer.plans:
+    if not commands or dispatch is not None or plans or len(commands) != issued_by_model:
         return False
     return all(
-        command.type in (UI_NOTIFY, UI_DELIVER_BRIEF)
-        and user_target(command.target, command.type, space_view.manifests, space_view.space)
-        == INBOX_APP
-        for command in answer.commands
+        draft.type in (UI_NOTIFY, UI_DELIVER_BRIEF) and draft.target == INBOX_APP
+        for draft in commands
     )
 
 
@@ -789,18 +796,19 @@ def assemble(
 ) -> CommandProposal:
     """The proposal for ``answer`` over ``space_view``."""
     work = _Assembly(space_view, woke_by, settings)
-    if _repeats_feed_answer(space_view, woke_by, answer):
-        work.notes.append(
-            "rule 2: the PPMA inbox already answered this request in the feed; not told twice"
-        )
-    else:
-        for answered in answer.commands:
-            work.command(answered)
+    for answered in answer.commands:
+        work.command(answered)
+    issued_by_model = len(work.commands)
     dispatch = work.dispatch(answer.dispatch)
     plans = work.plans(answer)
     work.holding()
     work.fallback(answer.review)
     work.tell_unplaced()
+    if _repeats_feed_answer(work.commands, issued_by_model, woke_by, dispatch, plans):
+        work.commands.clear()
+        work.notes.append(
+            "rule 2: the PPMA inbox already answered this request in the feed; not told twice"
+        )
     for wanted in answer.unmet:
         if wanted.strip():
             work.miss("wanted", wanted.strip())

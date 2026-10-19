@@ -549,3 +549,22 @@ async def test_when_the_feed_could_not_answer_the_commander_may(tmp_path: Path) 
         # issued; a later wake (its outcome) may decide the scripted notice again
         told = [i["title"] for i in feed if i["kind"] == "notification"]
         assert "Your latest achievement" in told
+
+
+@pytest.mark.anyio
+async def test_a_withheld_sibling_does_not_let_the_repeat_out(tmp_path: Path) -> None:
+    """#815 review F1: the guard judges what the Core issues, so a notice beside a move the Core
+    withholds (here a tool no app has) is still not told twice."""
+    unknown = {
+        "target": "nowhere",
+        "type": "nowhere.do_it",
+        "args": {},
+        "about": [],
+        "confidence": 0.9,
+        "reason": "act",
+        "expires_at": None,
+    }
+    agent = AnsweredThenDecides(_again(), unknown)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        feed = await _answered_then_decided(app, agent)
+        assert [i for i in feed if i["kind"] == "notification"] == []
