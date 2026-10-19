@@ -139,6 +139,11 @@ adapter PR.
 
 ### B. Isolated adapter + offline conformance tests
 
+- [x] Add reusable `adapters/harnesses/trust.py:ClearedHarness` to enforce the existing
+      `EngineTrust` labels across `Harness.run`. Add deterministic regression tests under
+      `tests/hyper_agent/adapters/test_harness_trust.py` for unknown/context labels,
+      no-egress refusal, allowed clearance and worker failure staging. **Not yet wired into
+      live PPMA, and test execution/CI is still pending while #831 is Draft.**
 - [ ] Add `src/ppma/hyper_agent/adapters/harnesses/jiuwenswarm_a2a.py` implementing the
       existing `Harness` port, with transport injection for deterministic tests.
 - [ ] Keep A2A SDK imports (if needed) inside `hyper_agent.adapters`, under an optional
