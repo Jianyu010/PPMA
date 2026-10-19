@@ -57,3 +57,19 @@ snapshot before each run.
 - Two repetitions per cell, which is small. Read the success columns as counts, not rates.
 - The seed sessions are short (a few steps), like a single mission. Longer histories make resume
   costlier and are not measured here.
+
+## Layered-delta probe (`delta_layers.py`)
+
+This probe measures what a Worker's next input costs when the surface has changed since that
+Worker's last input. It uses direct model calls with no tools: three Workers, a surface of about
+7.6k tokens and 14 committed deltas. Each input asks for the current values of facts that several
+deltas changed. The Worker's note holds the old values, as a trap. Three layouts are compared:
+- the Worker's stored transcript plus its new deltas;
+- a delta chain shared by all Workers, starting from the oldest watermark;
+- the current full surface plus the note.
+
+Results are on #786.
+
+```bash
+python3 -m scripts.session_experiment.delta_layers --url http://127.0.0.1:18081/v1 --model GLM-5.3 --reps 3 --out OUT.jsonl
+```
