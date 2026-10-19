@@ -317,6 +317,8 @@ Context: `TOOLS`, `GUIDE` (when provided), `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_
 >   in its `ui_commands`).
 > - Use a mission for work that needs several steps, research or drafting. If it needs the answer
 >   to a query or an ask, issue that first and dispatch the mission once the answer is in.
+> - A dispatch's `difficulty` says how hard the work is for an agent: `easy` is one small
+>   well-defined change, `hard` is open-ended, multi-step or needs judgment.
 > - Use a plan for work that runs over time: effect steps run on schedule without asking you
 >   again; review steps wake you with a question.
 > - Bind everything to the entries it serves with `about`. In `premises`, name the entries or open
@@ -342,7 +344,7 @@ Context: `TOOLS`, `GUIDE` (when provided), `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_
                "premises": ["entry or open work id"],
                "confidence": 0.0, "reason": "...", "expires_at": "time or null"}],
  "dispatch": {"goal": "...", "context": "...", "tools": ["tool"], "about": ["entry id"],
-              "deadline": "time"} ,
+              "deadline": "time", "difficulty": "easy | medium | hard"} ,
  "plans": [{"op": "install | amend | stop", "plan_id": "...", "about": ["entry id"],
             "ends": "time",
             "steps": [{"step_id": "...", "kind": "effect | review",
@@ -353,7 +355,9 @@ Context: `TOOLS`, `GUIDE` (when provided), `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_
  "silence": "reason, if nothing is done"}
 ```
 
-`dispatch` may be `null`; empty lists are fine.
+`dispatch` may be `null`; empty lists are fine. Its `difficulty` (default `medium`) is how hard
+the work is for an agent — `easy`: one small well-defined change; `hard`: open-ended, multi-step
+or needs judgment — and picks the engine, model and effort the mission runs with (#855).
 
 Budget (#688): `max_tokens` 6144 and effort `medium` (`DECIDE_BUDGET`), as for jurisdiction; one
 step more effort, since this is where PPMA acts.

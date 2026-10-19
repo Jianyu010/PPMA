@@ -340,7 +340,7 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
   {"review": "...",
    "commands": [{"target", "type", "args", "about": [entry ids], "premises": [ids],
                  "confidence", "reason", "expires_at"}],
-   "dispatch": {"goal", "context", "tools", "budget", "about": [entry ids]} | null,
+   "dispatch": {"goal", "context", "tools", "difficulty", "budget", "about": [entry ids]} | null,
    "plans":   [{"op": "install"|"amend"|"stop", "plan_id", "about", "steps": [...], "ends"}],
    "silence": "reason, when nothing is done"}
   ```
