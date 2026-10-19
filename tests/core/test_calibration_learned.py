@@ -250,6 +250,7 @@ def test_bands() -> None:
         {"strength": float("inf")},
         {"strength": float("nan")},
         {"raw_weight": -0.1},
+        {"raw_weight": 0.51},
         {"raw_weight": 1.1},
         {"raw_weight": float("inf")},
         {"raw_weight": float("nan")},
