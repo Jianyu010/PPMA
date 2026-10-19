@@ -2,15 +2,26 @@
 
 from scripts.report_soak_cache import compare, report
 
-NEW = """
-2026-10-19 INFO ppma.core.asking: core ask completed task=ingest.gate wall_s=1.000 calls=1 input_tokens=100 output_tokens=20 cache_read_tokens=60 cache_write_tokens=20 token=deadbeef
-2026-10-19 INFO ppma.core.asking: core ask completed task=ingest.gate wall_s=1.000 calls=2 input_tokens=200 output_tokens=30 cache_read_tokens=160 cache_write_tokens=unknown token=beadfeed
-2026-10-19 INFO ppma.core.asking: core ask completed task=command.decide wall_s=2.000 calls=1 input_tokens=500 output_tokens=40 cache_read_tokens=unknown cache_write_tokens=unknown token=none
-"""
+NEW = (
+    "2026-10-19 INFO ppma.core.asking: core ask completed "
+    "task=ingest.gate wall_s=1.000 calls=1 "
+    "input_tokens=100 output_tokens=20 cache_read_tokens=60 "
+    "cache_write_tokens=20 token=deadbeef\n"
+    "2026-10-19 INFO ppma.core.asking: core ask completed "
+    "task=ingest.gate wall_s=1.000 calls=2 "
+    "input_tokens=200 output_tokens=30 cache_read_tokens=160 "
+    "cache_write_tokens=unknown token=beadfeed\n"
+    "2026-10-19 INFO ppma.core.asking: core ask completed "
+    "task=command.decide wall_s=2.000 calls=1 "
+    "input_tokens=500 output_tokens=40 cache_read_tokens=unknown "
+    "cache_write_tokens=unknown token=none\n"
+)
 
-OLD = """
-2026-10-18 INFO ppma.core.asking: core ask completed task=ingest.extract wall_s=4.229 calls=1 input_tokens=1447 output_tokens=507 token=51238ab8
-"""
+OLD = (
+    "2026-10-18 INFO ppma.core.asking: core ask completed "
+    "task=ingest.extract wall_s=4.229 calls=1 "
+    "input_tokens=1447 output_tokens=507 token=51238ab8\n"
+)
 
 
 def test_report_aggregates_each_task_and_marks_partial_cache_unknown() -> None:
