@@ -176,6 +176,44 @@ def test_windows_cli_opt_in_requires_a_session_scoped_warning() -> None:
     assert "await restartSidecar()" in shell
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows process tree")
+def test_stopping_windows_sidecar_reaps_its_grandchild() -> None:
+    sidecar = json.dumps(str(DESKTOP / "sidecar.js"))
+    outcome = _node(
+        f"""
+        const {{createRequire}} = await import('node:module');
+        const require = createRequire(import.meta.url);
+        const s = require({sidecar});
+        const {{spawn, spawnSync}} = require('node:child_process');
+        const source = `
+          const {{spawn}} = require('node:child_process');
+          const child = spawn(process.execPath,
+            ['-e', 'setInterval(() => {{}}, 1000)'], {{stdio:'ignore'}});
+          console.log(child.pid);
+          setInterval(() => {{}}, 1000);
+        `;
+        const parent = spawn(process.execPath, ['-e', source],
+          {{stdio:['ignore','pipe','ignore']}});
+        let descendant;
+        try {{
+          descendant = Number(await new Promise(resolve =>
+            parent.stdout.once('data', data => resolve(String(data).trim()))));
+          await s.stopSidecar(parent);
+          await new Promise(resolve => setTimeout(resolve, 200));
+          let gone = false;
+          try {{ process.kill(descendant, 0); }} catch (error) {{ gone = error.code === 'ESRCH'; }}
+          console.log(JSON.stringify({{gone}}));
+        }} finally {{
+          spawnSync('taskkill', ['/PID', String(parent.pid), '/T', '/F'], {{stdio:'ignore'}});
+          if (descendant) spawnSync('taskkill',
+            ['/PID', String(descendant), '/F'], {{stdio:'ignore'}});
+        }}
+        """,
+        module=True,
+    )
+    assert outcome == {"gone": True}
+
+
 def test_attached_server_proof_is_bounded_and_never_sends_owner_token() -> None:
     """Prove ownership with HMAC, reject an imposter and an old server."""
     sidecar = json.dumps(str(DESKTOP / "sidecar.js"))

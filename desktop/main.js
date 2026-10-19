@@ -461,14 +461,14 @@ const fromPage = (event) => Boolean(event.senderFrame && event.senderFrame.url.s
 async function restartSidecar() {
   const old = sidecar;
   if (old) {
-    await new Promise((resolve) => {
-      const force = setTimeout(() => old.kill("SIGKILL"), 15000);
-      old.once("exit", () => {
-        clearTimeout(force);
-        resolve();
-      });
-      old.kill("SIGTERM");
-    });
+    await stopSidecar(old);
+    sidecar = null;
+    for (let i = 0; i < 10 && await portAnswers(); i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    if (await portAnswers()) {
+      return { ok: false, reason: "The previous PPMA backend still owns this port. Quit it before retrying." };
+    }
   }
   const started = await ensurePpma();
   refreshTray();

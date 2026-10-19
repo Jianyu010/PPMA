@@ -110,7 +110,6 @@ if ($Uninstall) {
     Remove-SafeTree $installDir $programsDir
     $uvFound = Get-Command uv -ErrorAction SilentlyContinue
     if ($uvFound) { & $uvFound.Source tool uninstall ppma | Out-Null }
-    if (Test-Path -LiteralPath $configFile) { Remove-Item -LiteralPath $configFile -Force }
     Write-Host "PPMA app removed. Personal data and setup token were kept."
     return
 }
