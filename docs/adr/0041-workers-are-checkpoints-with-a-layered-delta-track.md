@@ -175,14 +175,15 @@ is asked. When the Commander decides a DISPATCH:
    same partition is used.
    A live Worker with that key in a **different** partition is never used as it is: it is reset
    into the dispatch's partition first (point 7). An archived Worker with that key is revived
-   (point 8).
+   (point 8), and is reset rather than compacted if its stored partition differs.
 2. **A unique skeleton link.** Otherwise, if the waking event's skeleton links reach exactly one
    live Worker's work, and that Worker's partition is the dispatch's, that Worker is used. Links
    that reach two or more Workers are a conflict, and a single link to a Worker in another
    partition does not count: both go fresh. A link never resets or re-partitions a Worker; only an
    exact key does (rule 1).
 3. **Fresh.** Otherwise the mission starts fresh. If the dispatch names a work ID that no live or
-   archived Worker holds, a new Worker is created for it, with a base rendered now; with no work
+   archived Worker holds, a new Worker is created for it, with a base rendered now and the current
+   sequence number as its watermark (as at a compaction, point 6); with no work
    ID it is a one-shot mission and leaves no Worker (nothing would key it).
 
 Similarity routing (#785's rolling-summary match) is not built. If it is added later, it may only
@@ -211,6 +212,9 @@ clears it; a trust generation change and topic drift always drop it. It is trigg
   (a different model, a roster that picked another engine, #855), or the engine's trust
   generation changed, or a clearance narrowed (point 4). The Worker is re-partitioned, and its
   note survives a model or clearance change only if rule 13 clears it for the new engine;
+- **a partition mismatch:** a dispatch names the Worker's key in a partition that differs in any
+  field, tool scope or labels included (point 5 rule 1, a live or a revived Worker). The Worker is
+  re-partitioned, and its note survives only if rule 13 clears it for the new partition;
 - **topic drift:** the mission reports its transcript did not apply (`handoff_applied: false` in
   its result), or the Core rejects two missions in a row on the Worker.
 
@@ -235,15 +239,18 @@ a running mission may instead be sent an input directly; until then, pending inp
 **Retirement is event-driven**, the commit of the event that closes the work: the app reports it
 closed (`app.holder` with `closed: true`, ADR-0039; an issue closed or a PR merged); the
 commitment or goal entry the Worker is keyed by is retired or reached; a mail thread the app
-reports as resolved or archived. The Worker becomes `retired`, its handoff note and verdicts are
-written into the skeleton as a `worker` node linked to the work's entry and to its missions
-(explain and export read it; no model does), and the live record with its transcript is deleted.
+reports as resolved or archived. The Worker becomes `retired`, its handoff note, verdicts and
+partition are written into the skeleton as a `worker` node linked to the work's entry and to its
+missions (explain and export read it; no model does), and the live record with its transcript is
+deleted.
 A pending input on a retiring Worker goes back to the Commander as an ordinary wake.
 
 **Idle timeout.** A Worker with no input for the idle timeout (default 7 days, configurable) is
 archived: the same skeleton node, live record deleted, so it stops holding deltas back. The
 timeout is a committed timer intent, reconciled after a restart like any other timer. A new input
-with an archived Worker's key revives it from the skeleton node and compacts it (point 6).
+with an archived Worker's key revives it from the skeleton node, which keeps its partition: it is
+compacted (point 6) if the dispatch's partition is the same, and reset into the dispatch's
+partition (point 7) if not.
 
 **Capacity cap.** At most 256 live Workers per space (configurable). Over the cap, Workers are
 archived longest idle first (by `last_input_at`), then fewest missions. A `running` or `pending`
@@ -272,9 +279,9 @@ Core reviews that result, then starts the pending inputs.
 
 `/_local/status` gains a `workers` block per space: counts by status (idle, running, pending),
 pending inputs, retired and archived today, compactions and resets by reason (size, revival,
-model, trust, clearance, drift), routing by rule (app ID, skeleton link, fresh, conflict), the
-delta track's length and size, the age of the oldest live watermark, and cache read and write
-tokens of mission calls (#776).
+model, trust, clearance, partition, drift), routing by rule (app ID, skeleton link, fresh,
+conflict), the delta track's length and size, the age of the oldest live watermark, and cache
+read and write tokens of mission calls (#776).
 
 ### 11. Scope and invariants
 
