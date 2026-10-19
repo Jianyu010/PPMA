@@ -25,6 +25,15 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   /v0/spaces/{space}/plans` reads a space's plans as `PlanView`s — a human title from the
   `about` entries and next step, the due time and step count, never raw ids. The About you panel
   lists active plans next to in-flight dispatches and sends stopped/ended ones to Work done.
+Every change worth knowing gets a status entry: a new file `docs/status/YYYY-MM-DD-<slug>.md`
+holding one bullet, `- YYYY-MM-DD — **What is now true (#n)**: …` (how: `docs/status/README.md`).
+Never edit this list by hand: one file per entry means parallel PRs never edit the same lines
+(#809). Every night `scripts/ci_status_summary.py` (#731) folds the entry files, and any dated
+entry still in this list, into one **Since the last nightly** entry here, through a PR; it moves
+them verbatim to `docs/status-log.md` and deletes the files. The ten newest summaries stay here;
+changes since the last night are in `docs/status/`. Each entry describes what was true on its
+date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
+
 - 2026-10-19 — **No dangling claims; held work keeps one entry (#792)**: a won claim the
   wake on its outcome leaves unused (no command, dispatch or plan bound to the work, no other
   open work or plan on it) is released (ADR-0039 point 6). A commitment that carries a holder
@@ -36,7 +45,9 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   cards in a grid, each with its title, count and a one-line preview. Clicking a card — a keyboard-
   accessible button — opens that section's full list with a Back control; counts match the lists, and
   a growing section no longer pushes the others out of view. Loading and `?sample=1` are unchanged.
+
 - 2026-10-19 — **Calendar events are labelled (#813)**: `gcal.*` declares `personal`, as `code.*` and `eventkit.*` already did. `gmail.*` stays unlabelled on purpose: a mailbox mixes financial, health and personal mail and a manifest carries one label. The suite apps are still unlabelled.
+
 - 2026-10-19 — **Windows gets a native PPMA desktop executable (#336)**: `scripts/install.ps1`
   installs PPMA's backend and checksum-verified Electron runtime as `PPMA.exe`, with Start menu
   and desktop shortcuts; the app owns the GUI and starts the backend sidecar.
@@ -61,13 +72,6 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   of scope. The owner-inbox exception is preserved; the waking event's app exception (ADR-0033
   Amendment 1) covers the declared binding, so another app's copied facts are still held out of
   a `ui.*` to the app the event came in.
-
-Add one entry at the top of this list for every change worth knowing, dated, with the issue:
-`- YYYY-MM-DD — **What is now true (#n)**: …`. Never trim or reorder this list by hand. Every
-night `scripts/ci_status_summary.py` (#731) folds the entries added since the last summary into
-one **Since the last nightly** entry, through a PR, and moves them verbatim to
-`docs/status-log.md`; the ten newest summaries stay here. Each entry describes what was true on
-its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
 - 2026-10-19 — **Experimental early Commander wake (#405; `PPMA_FAST_EVENTS=on`, default off):**
   a digest gate may commit an early `fast_event` wake plus `ingest/<event>` with its gate
@@ -506,8 +510,8 @@ failure locally with the same target.
   `Part of #n`).
 - **Assign before you work** (#712): an agent assigns the issue to its developer and adds
   `status/claimed` before starting, and never starts an issue assigned to someone else (§16 rule 4).
-- Behavior change ⇒ update docs in the same PR: `docs/contract.md`, `ARCHITECTURE.md`,
-  §2 Status here.
+- Behavior change ⇒ update docs in the same PR: `docs/contract.md`, `ARCHITECTURE.md`, and a
+  status entry as a new file in `docs/status/` (§2); never edit §2's list itself.
 - **Decisions:** anything that changes an invariant, a boundary, the contract's shape, or the stack
   needs an ADR (`docs/adr/template.md`). Accepted ADRs are not relitigated in code review.
 
