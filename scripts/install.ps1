@@ -264,15 +264,17 @@ try {
     if ($claude) { $config["path"] = Split-Path -Parent $claude.Source }
     $json = ConvertTo-Json -InputObject $config -Depth 8
     $configTemp = Join-Path $configDir ("desktop.json.tmp-" + [guid]::NewGuid().ToString("N"))
+    $configBackup = Join-Path $configDir ("desktop.json.backup-" + [guid]::NewGuid().ToString("N"))
     try {
         [IO.File]::WriteAllText($configTemp, $json + "`n", (New-Object Text.UTF8Encoding($false)))
         if (Test-Path -LiteralPath $configFile -PathType Leaf) {
-            [IO.File]::Replace($configTemp, $configFile, $null)
+            [IO.File]::Replace($configTemp, $configFile, $configBackup)
         } else {
             Move-Item -LiteralPath $configTemp -Destination $configFile
         }
     } finally {
         if (Test-Path -LiteralPath $configTemp) { Remove-Item -LiteralPath $configTemp -Force }
+        if (Test-Path -LiteralPath $configBackup) { Remove-Item -LiteralPath $configBackup -Force }
     }
 
     if ($backupDir) {
