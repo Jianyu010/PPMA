@@ -138,6 +138,7 @@ export function renderPrivacy(root) {
         const latest = group.items.reduce((a, b) => (a.last_held_at >= b.last_held_at ? a : b));
         const types = [...new Set(group.items.map((item) => item.example))].sort();
         const busy = state.busy !== null;
+        const all = list(group.items.map((item) => infoText(item.label)), "and");
         return h(
           "div",
           { class: "ask-row", "data-pending": group.target },
@@ -160,8 +161,8 @@ export function renderPrivacy(root) {
           h(
             "div",
             { class: "row" },
-            h("button", { class: "btn btn-primary", type: "button", disabled: busy, onclick: () => answer(group.items, "full") }, several ? "Allow all" : "Allow"),
-            h("button", { class: "btn", type: "button", disabled: busy, onclick: () => answer(group.items, "deny") }, several ? "Never for all" : "Never"),
+            h("button", { class: "btn btn-primary", type: "button", "aria-label": `Allow PPMA to use your ${all} information in ${name}`, disabled: busy, onclick: () => answer(group.items, "full") }, several ? "Allow all" : "Allow"),
+            h("button", { class: "btn", type: "button", "aria-label": `Never let PPMA use your ${all} information in ${name}`, disabled: busy, onclick: () => answer(group.items, "deny") }, several ? "Never for all" : "Never"),
           ),
         );
       }),
