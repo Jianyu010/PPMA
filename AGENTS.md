@@ -21,6 +21,13 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-19 — **A proactivity dial (#820)**: Settings → *Proactivity* sets how readily PPMA
+  acts on its own, in five levels (Off, Quiet, Balanced = today's behavior and the default,
+  Active, Eager; `core/proactivity.py`, `/_local/proactivity`). A level sets which wake kinds
+  reach `command.decide` (the rest are held with no model call and counted), one framing line,
+  and the most asks in a row; at Off a plan's effect step is held. A user request is answered
+  at every level. Auto-execute vs ask stays the app's (ADR-0006); moving it waits for #821.
+
 - 2026-10-19 — **Windows gets a native PPMA desktop executable (#336)**: `scripts/install.ps1`
   installs PPMA's backend and checksum-verified Electron runtime as `PPMA.exe`, with Start menu
   and desktop shortcuts; the app owns the GUI and starts the backend sidecar.

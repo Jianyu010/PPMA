@@ -107,7 +107,7 @@ class Commander:
             asks = self._asks.labelled(call.decide_labels(space_view, woke_by, now=now))
             answer, raw = await asks.json(
                 prompts.DECIDE_TASK,
-                prompts.DECIDE_FRAMING,
+                prompts.decide_framing(space_view.proactivity.framing),
                 prompts.DECIDE_QUESTION,
                 CommanderAnswer,
                 context=blocks,

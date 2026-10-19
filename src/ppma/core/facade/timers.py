@@ -12,6 +12,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from ppma.core import proactivity
 from ppma.core.commander.call import load_take_open
 from ppma.core.commander.commander import Commander
 from ppma.core.commander.holding import Rule15, fire_hold
@@ -296,6 +297,12 @@ class Timers:
         )
         pending: tuple[Delta, ...] = ()
         holds: tuple[BasisRef, ...] = ()
+        # The owner's dial (#820): a level that does not decide on plan steps (Off) holds the
+        # effect too; the plan stays, and its next step is checked again when it is due.
+        level = await proactivity.load(self._commit.state, space)
+        if problem is None and not proactivity.allowed(level, ("plan_step",)):
+            problem = f"proactivity is {level.name}"
+            holds = (BasisRef("owner", f"proactivity:{level.name}"),)
         if problem is None and command is not None:
             problem, pending, holds = await self._flow_hold(space, plan, command)
         if problem is None and command is not None:
