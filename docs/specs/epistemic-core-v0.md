@@ -728,7 +728,9 @@ These hold whatever the model answers. They are the guarantee tests (§17).
   the surface is not enough to discard it. Otherwise it reruns on the newer version. A notice or
   brief (`ui.notify`, `ui.deliver_brief`) it saw open and that the app reported `executed` on its
   own with no result or detail meanwhile (§6.1) does not count: that answer says only that it was
-  shown, and its own `answer` wake shows it to the next decision (#834).
+  shown, and creates no separate `answer` wake (#721). Its answered work remains in `OPEN_WORK`
+  until the next substantive wake lets the Commander see and settle it (§8.2); a decision already
+  made while it was open is still valid (#834).
 - One Commander wake at a time per space. Triggers arriving during a wake are coalesced into the
   next one.
 - **An answer that breaks its schema is re-asked once**, with the validation error. If the second
