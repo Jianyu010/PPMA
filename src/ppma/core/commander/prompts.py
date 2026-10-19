@@ -84,10 +84,15 @@ user, hand a larger piece of work to a mission, install or change a plan, or do 
 """The ``command.decide`` framing (prompts doc §5)."""
 
 
-def decide_framing(level_line: str) -> str:
-    """``DECIDE_FRAMING`` with the proactivity level's line (#820, prompts doc §5); the default
-    level has none, and the framing is then ``DECIDE_FRAMING`` itself."""
-    return f"{DECIDE_FRAMING}- {level_line}\n" if level_line else DECIDE_FRAMING
+def decide_framing(level_line: str, *, dispatch_capabilities: str = "") -> str:
+    """The stable framing with optional proactivity and vendor-free dispatch capabilities.
+
+    The capability line (#861) is supplied by the live roster, not guessed by the Core.
+    Without a roster the original framing is unchanged (fake, record and replay).
+    """
+    level = f"- {level_line}\n" if level_line else ""
+    capabilities = f"- Mission capabilities: {dispatch_capabilities}\n" if dispatch_capabilities else ""
+    return f"{DECIDE_FRAMING}{level}{capabilities}"
 
 
 DECIDE_QUESTION = (
