@@ -723,7 +723,12 @@ export function renderModel(root) {
 
   const disconnect = async (slot) => {
     // System-1 checkbox off: clear only the optional slot; there is no Disconnect button.
-    await run(slot, "save", () => engines.update(slot, { kind: null }), () => ({ slot, tone: "ok", text: "System-1 disabled." }));
+    await run(slot, "save", () => engines.update(slot, { kind: null }), () => {
+      // Nothing saved any more: an editor opened by Update has nothing to go back to (#818 F9).
+      editing[slot] = false;
+      editingSaved[slot] = false;
+      return { slot, tone: "ok", text: "System-1 disabled." };
+    });
     state.s1Enabled = Boolean(state.system1?.kind);
     draw();
   };
