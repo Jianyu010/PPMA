@@ -18,6 +18,7 @@ from ppma.core.calibration import (
     issued_key,
     judged,
     judged_pairs,
+    raw_informed_prior,
     tallied_fit,
     tally_deltas,
     tally_key,
@@ -93,24 +94,34 @@ def _learn(
     return asyncio.run(calibrator.learn(state, SPACE, [draft], [prior], ["next"], phase=phase))
 
 
-def test_cold_start_emits_the_prior_exactly_and_records_the_command() -> None:
+def test_cold_start_uses_raw_confidence_as_a_bounded_signal_and_records_it() -> None:
     state = InMemoryStateStore(clock=_clock)
     learned = _learn(LearnedCalibrator(FixedCalibrator()), state, _draft(confidence=0.9), 0.5)
-    assert learned.confidences == (0.5,)
+    assert learned.confidences == pytest.approx((0.7,))
     (record,) = learned.records
     assert record.key == issued_key("next")
     assert record.value is not None
     assert record.value["raw"] == 0.9
     assert record.value["prior"] == 0.5
-    assert record.value["confidence"] == 0.5
+    assert record.value["cold_start_prior"] == pytest.approx(0.7)
+    assert record.value["confidence"] == pytest.approx(0.7)
     assert record.value["band"] == "normal|model|calendar|calendar.add_block|high"
 
 
-def test_below_min_labels_the_prior_is_kept() -> None:
+def test_raw_confidence_is_neutral_at_half_and_bounded_by_weight() -> None:
+    learning = Learning(raw_weight=0.5)
+    assert raw_informed_prior(0.6, 0.5, learning) == pytest.approx(0.6)
+    assert raw_informed_prior(0.5, 0.0, learning) == pytest.approx(0.25)
+    assert raw_informed_prior(0.5, 1.0, learning) == pytest.approx(0.75)
+    assert raw_informed_prior(0.9, 1.0, learning) == pytest.approx(1.0)
+    assert raw_informed_prior(0.1, 0.0, learning) == pytest.approx(0.0)
+
+
+def test_below_min_labels_uses_the_raw_informed_cold_start_prior() -> None:
     state = InMemoryStateStore(clock=_clock)
     calibrator = LearnedCalibrator(FixedCalibrator(), Learning(min_labels=10))
     asyncio.run(_history(state, calibrator, _draft(), [("executed", "asked")] * 9))
-    assert _learn(calibrator, state, _draft()).confidences == (0.5,)
+    assert _learn(calibrator, state, _draft()).confidences == pytest.approx((0.55,))
 
 
 def test_judged_successes_raise_the_confidence_by_tool_then_band() -> None:
@@ -151,7 +162,7 @@ def test_auto_outcomes_and_silence_are_not_labels(status: str, path: str) -> Non
     state = InMemoryStateStore(clock=_clock)
     calibrator = LearnedCalibrator(FixedCalibrator())
     asyncio.run(_history(state, calibrator, _draft(), [(status, path)] * 30))
-    assert _learn(calibrator, state, _draft()).confidences == (0.5,)
+    assert _learn(calibrator, state, _draft()).confidences == pytest.approx((0.55,))
 
 
 def test_judged_statuses() -> None:
@@ -225,7 +236,15 @@ def test_bands() -> None:
 
 @pytest.mark.parametrize(
     "learning",
-    [{"min_labels": 0}, {"strength": 0.0}, {"strength": float("inf")}, {"strength": float("nan")}],
+    [
+        {"min_labels": 0},
+        {"strength": 0.0},
+        {"strength": float("inf")},
+        {"strength": float("nan")},
+        {"raw_weight": -0.1},
+        {"raw_weight": 1.1},
+        {"raw_weight": float("nan")},
+    ],
 )
 def test_invalid_learning_is_rejected(learning: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match="calibration"):
