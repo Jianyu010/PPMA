@@ -437,7 +437,7 @@ async def test_jurisdiction_sees_records_verbs_and_the_event_summary() -> None:
     event = request.context[4].content
     assert '"summary": "weight logged"' in event
     assert '"payload"' not in event
-    assert '"index": 0' in request.context[4].content
+    assert '"index": 0' in request.context[5].content
     assert '"name": "observe"' in request.context[1].content
     assert json.loads(request.context[-1].content)["time"] == NOW.isoformat()
 
