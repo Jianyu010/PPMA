@@ -52,6 +52,14 @@ its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   broader intent amendments, admission/backpressure, shadow classification and adapter-specific
   p50/p95/p99 measurements remain part of #405/#407.
 
+- 2026-10-19 — **Shorter reasoning for jurisdiction and decide (#688)**: `NOW` is
+  `{"time", "weekday"}` (the weekday in the user's zone), and both framings say "decide without
+  deliberating"; on replays this halved the reasoning tail with the same decisions.
+  `AskBudget.effort` added; jurisdiction asks with `max_tokens` 4096 and effort `low`, decide
+  with 6144 and `medium`. OpenAI-compatible endpoints get `max_tokens`/`reasoning_effort` (dropped
+  after a 400), Codex `model_reasoning_effort` over the user's config, Claude Code `--effort`. An
+  answer cut off at the cap is re-asked once, shorter, then fails as a shape error.
+
 - 2026-10-19 — **The soak answers the PPMA inbox (#758)**: a stand-in user (`tests/soak/apps.py`
   `InboxUser`) reads `/_local/feed` and answers each open inbox question (first option, else a
   short reply) through `POST /_local/feed/{id}/answer`; the settle waits for its answers too.

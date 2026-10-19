@@ -86,7 +86,7 @@ def test_open_work_shows_answered_work_and_active_plans_but_not_settled_work() -
     request = asyncio.run(_request())
     labels = [block.label for block in request.context]
     assert labels == ["NOW", "SURFACE_EXTERNAL", "WOKE_BY", "OPEN_WORK", "TOOLS", "GUIDE"]
-    assert _block(request, "NOW") == NOW.isoformat()
+    assert _block(request, "NOW")["time"] == NOW.isoformat()
     assert _block(request, "GUIDE") == "Watch the heart."
     open_work = _block(request, "OPEN_WORK")
     by_id = {item["id"]: item for item in open_work}

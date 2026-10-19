@@ -46,6 +46,7 @@ async def run_jurisdiction(
             prompts.verbs_block(verbs.values()),
             prompts.categories_block(categories.values(), full=True),
         ],
+        budget=prompts.JURISDICTION_BUDGET,
     )
     return answer, Cost().plus(raw)
 

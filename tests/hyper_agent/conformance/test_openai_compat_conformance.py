@@ -19,6 +19,7 @@ import pytest
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
 from tests.hyper_agent.conformance.kit import (
+    CUT_OFF_TOKENS,
     VALID_JSON,
     AgentConformance,
     EngineBehaviour,
@@ -86,6 +87,11 @@ class ScriptedTransport:
             if self._calls == 1:
                 raise _http_error(503)
             return _response(json.dumps(self._script.good))
+        if behaviour is EngineBehaviour.CUT_OFF_TWICE:
+            assert body["max_tokens"] == CUT_OFF_TOKENS
+            cut = _response('{"verdict": "dig')
+            cut["choices"][0]["finish_reason"] = "length"
+            return cut
         if behaviour is EngineBehaviour.BAD_CONFIG:
             return _response(
                 json.dumps(VALID_JSON)

@@ -5,6 +5,11 @@ with ``asyncio.to_thread``; ``OpenAIAgent`` (``agents.openai_compat``) answers e
 through it. The HTTP call is injectable (``post_json``) so tests never open sockets. Every
 completion carries the response's model and id for provenance (invariant 9); the API key never
 appears in an error. No vendor SDK is imported (invariant 5; AGENTS.md §8).
+
+An ask's output budget (#688) travels as the optional ``max_tokens`` and ``reasoning_effort``
+fields. Not every endpoint takes them (OpenAI's reasoning models want ``max_completion_tokens``;
+other models reject ``reasoning_effort``): an HTTP 400 to a request that carried them is sent
+once more without them, and when that succeeds the client stops sending them.
 """
 
 from __future__ import annotations
@@ -46,6 +51,8 @@ class Completion:
     model: str | None
     request_id: str | None
     usage: Usage
+    truncated: bool = False
+    """The endpoint stopped at the output limit (``finish_reason: length``): the text is cut."""
 
 
 def post_json(
@@ -89,6 +96,8 @@ class LLMClient:
         self._api_key = api_key
         self._timeout = timeout
         self._post = post
+        self._budget_fields = True
+        """Whether this endpoint takes ``max_tokens`` / ``reasoning_effort`` (see the module)."""
 
     async def complete(
         self,
@@ -97,24 +106,42 @@ class LLMClient:
         *,
         json_mode: bool,
         max_tokens: int | None = None,
+        reasoning_effort: str | None = None,
         temperature: float = 0.0,
         timeout: float | None = None,
     ) -> Completion:
-        """One JSON-mode-aware chat completion: exactly one POST.
+        """One JSON-mode-aware chat completion: one POST, or two when the endpoint rejects the
+        budget fields (module docstring).
 
         A transport failure (timeout, connection error, HTTP 429 or 5xx) raises
         ``LLMTransientError``; any other failure raises ``LLMError``.
         """
-        url = f"{self._base_url}/chat/completions"
         body: dict[str, Any] = {
             "model": self._model,
             "messages": messages,
             "temperature": temperature,
         }
-        if max_tokens is not None:
-            body["max_tokens"] = max_tokens
         if json_mode:
             body["response_format"] = {"type": "json_object"}
+        budget: dict[str, Any] = {}
+        if max_tokens is not None:
+            budget["max_tokens"] = max_tokens
+        if reasoning_effort is not None:
+            budget["reasoning_effort"] = reasoning_effort
+        if budget and self._budget_fields:
+            try:
+                return await self._send(task, {**body, **budget}, timeout)
+            except LLMError as exc:
+                cause = exc.__cause__
+                if not isinstance(cause, urllib.error.HTTPError) or cause.code != 400:
+                    raise
+            completion = await self._send(task, body, timeout)
+            self._budget_fields = False
+            return completion
+        return await self._send(task, body, timeout)
+
+    async def _send(self, task: str, body: dict[str, Any], timeout: float | None) -> Completion:
+        url = f"{self._base_url}/chat/completions"
         headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}
         effective_timeout = timeout if timeout is not None else self._timeout
         try:
@@ -136,6 +163,9 @@ class LLMClient:
         first = choices[0]
         message = first.get("message") if isinstance(first, dict) else None
         content = message.get("content") if isinstance(message, dict) else None
+        truncated = isinstance(first, dict) and first.get("finish_reason") == "length"
+        if content is None and truncated:
+            content = ""  # a reasoning model that spent the whole cap thinking: re-asked shorter
         if not isinstance(content, str):
             raise LLMError("chat-completions response has no text content")
         raw_usage = payload.get("usage")
@@ -143,6 +173,7 @@ class LLMClient:
         model = payload.get("model")
         request_id = payload.get("id")
         return Completion(
+            truncated=truncated,
             text=content,
             model=model if isinstance(model, str) else None,
             request_id=request_id if isinstance(request_id, str) else None,

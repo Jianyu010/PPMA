@@ -14,7 +14,7 @@ typing, not a published schema. Implementations live in ``ppma.hyper_agent.adapt
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
@@ -90,13 +90,27 @@ class ToolSpec:
     schema: Mapping[str, Any]
 
 
+Effort = Literal["low", "medium", "high"]
+"""How hard a reasoning engine should think before it answers (``AskBudget.effort``)."""
+
+
 @dataclass(frozen=True, slots=True)
 class AskBudget:
-    """Limits for one ask: wall seconds, and tokens / cost where the adapter can enforce them."""
+    """Limits for one ask: wall seconds, and tokens / cost / effort where the adapter can apply
+    them.
+
+    ``max_tokens`` bounds the answer's output, a reasoning model's hidden reasoning included
+    (#688): an answer cut off at it is re-asked once, shorter, and then fails as an
+    ``AnswerShapeError``, so a cut answer is never applied. ``effort`` asks a reasoning engine to
+    think less or more (``reasoning_effort``, Codex's ``model_reasoning_effort``, Claude Code's
+    ``--effort``); ``None`` leaves the engine's own setting. An engine that takes neither
+    ignores them.
+    """
 
     max_seconds: float = 120.0
     max_tokens: int | None = None
     max_cost_usd: float | None = None
+    effort: Effort | None = None
 
 
 @dataclass(frozen=True, slots=True)

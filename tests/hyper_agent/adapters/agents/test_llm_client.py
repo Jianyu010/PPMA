@@ -128,3 +128,85 @@ def test_api_key_never_appears_in_error_text() -> None:
         _complete(_client(transport, api_key="top-secret-key"))
     assert "top-secret-key" not in str(info.value)
     assert "HTTP 401" in str(info.value)
+
+
+def _budgeted(client: LLMClient) -> Any:
+    return asyncio.run(
+        client.complete(
+            "t",
+            [{"role": "user", "content": "hi"}],
+            json_mode=True,
+            max_tokens=2048,
+            reasoning_effort="low",
+        )
+    )
+
+
+def test_the_output_budget_reaches_the_request_body() -> None:
+    # #688: an ask's max_tokens and effort go to the endpoint.
+    transport = FakeTransport([_response("{}")])
+    _budgeted(_client(transport))
+    body = transport.calls[0][2]
+    assert (body["max_tokens"], body["reasoning_effort"]) == (2048, "low")
+
+
+def test_no_budget_sends_no_budget_fields() -> None:
+    transport = FakeTransport([_response("ok")])
+    _complete(_client(transport))
+    assert not {"max_tokens", "reasoning_effort"} & set(transport.calls[0][2])
+
+
+def test_an_answer_stopped_at_the_output_limit_is_marked_truncated() -> None:
+    cut = _response('{"apply": [')
+    cut["choices"][0]["finish_reason"] = "length"
+    transport = FakeTransport([cut, _response("{}")])
+    client = _client(transport)
+    assert _budgeted(client).truncated
+    assert not _budgeted(client).truncated
+
+
+def test_an_endpoint_that_rejects_the_budget_fields_is_asked_again_without_them() -> None:
+    # OpenAI's reasoning models reject max_tokens; other models reject reasoning_effort.
+    transport = FakeTransport([_http_error(400), _response("{}"), _response("{}")])
+    client = _client(transport)
+    assert _budgeted(client).text == "{}"
+    assert _budgeted(client).text == "{}"
+    first, second, third = (call[2] for call in transport.calls)
+    assert "max_tokens" in first
+    assert not {"max_tokens", "reasoning_effort"} & set(second)
+    assert not {"max_tokens", "reasoning_effort"} & set(third)  # remembered
+
+
+def test_a_400_the_budget_fields_did_not_cause_is_raised_and_they_stay_on() -> None:
+    transport = FakeTransport([_http_error(400), _http_error(400), _response("{}")])
+    client = _client(transport)
+    with pytest.raises(LLMError, match="HTTP 400"):
+        _budgeted(client)
+    _budgeted(client)
+    assert "max_tokens" in transport.calls[2][2]
+
+
+def test_a_transient_failure_with_budget_fields_is_not_resent_without_them() -> None:
+    transport = FakeTransport([_http_error(503)])
+    with pytest.raises(LLMTransientError):
+        _budgeted(_client(transport))
+    assert len(transport.calls) == 1
+
+
+@pytest.mark.parametrize("message", [{"role": "assistant", "content": None}, {"role": "assistant"}])
+def test_a_cap_spent_on_reasoning_is_a_truncated_empty_answer(message: dict[str, Any]) -> None:
+    # PR #770 review F1: no content at all, stopped at the limit, is re-asked, not permanent.
+    cut = _response()
+    cut["choices"][0] = {"message": message, "finish_reason": "length"}
+    completion = _budgeted(_client(FakeTransport([cut])))
+    assert (completion.text, completion.truncated) == ("", True)
+
+
+def test_no_content_without_the_limit_is_still_an_error() -> None:
+    empty = _response()
+    empty["choices"][0] = {
+        "message": {"role": "assistant", "content": None},
+        "finish_reason": "stop",
+    }
+    with pytest.raises(LLMError, match="no text content"):
+        _budgeted(_client(FakeTransport([empty])))

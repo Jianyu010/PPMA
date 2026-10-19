@@ -307,3 +307,27 @@ def test_tool_heavy_jsonl_does_not_count_as_answer_fragments() -> None:
         events.feed(b'{"type":"tool.stdout","data":"ignored"}')
     events.feed(b'{"type":"text","part":{"text":"OK"}}')
     assert events.result() == ("OK", None)
+
+
+def _budgeted(effort: Literal["low", "medium", "high"] | None) -> AskRequest:
+    return AskRequest(
+        task="unit",
+        instructions="i",
+        question="q",
+        shape=TextShape(),
+        budget=AskBudget(max_seconds=3, max_tokens=100, effort=effort),
+    )
+
+
+def test_codex_takes_the_ask_effort_over_the_users_config() -> None:
+    # #688: the owner's ~/.codex/config.toml said xhigh for every one of PPMA's asks.
+    agent = CliAgent("codex", clock=lambda: datetime.now(UTC), hidden=())
+    argv = agent._argv(_budgeted("low"))
+    assert argv[argv.index("-c") + 1] == 'model_reasoning_effort="low"'
+    assert argv[-1] == "-"
+    assert "-c" not in agent._argv(_budgeted(None))
+
+
+def test_opencode_ignores_the_effort_it_cannot_take() -> None:
+    agent = CliAgent("opencode", clock=lambda: datetime.now(UTC), hidden=())
+    assert agent._argv(_budgeted("low")) == agent._argv(_budgeted(None))

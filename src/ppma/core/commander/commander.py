@@ -23,7 +23,7 @@ from ppma.core.expiry import ExpiryPolicy
 from ppma.core.ingestor import prompts as event_prompts
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.entry import EventSource
-from ppma.hyper_agent.ports.ask import Agent, AskBudget
+from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.errors import TransientInferenceError
 from ppma.storage.ports.read import StateReader
 from ppma_contracts.envelope import Message
@@ -111,9 +111,16 @@ class Commander:
                 prompts.DECIDE_QUESTION,
                 CommanderAnswer,
                 context=blocks,
-                budget=AskBudget(max_seconds=max(0.001, (deadline - now).total_seconds()))
-                if deadline is not None
-                else AskBudget(),
+                budget=(
+                    # A wake-relative deadline (#405) narrows the wall budget the task's own
+                    # output caps (#688) leave in place; without one, the task's budget stands.
+                    replace(
+                        prompts.DECIDE_BUDGET,
+                        max_seconds=max(0.001, (deadline - now).total_seconds()),
+                    )
+                    if deadline is not None
+                    else prompts.DECIDE_BUDGET
+                ),
                 deadline=deadline,
                 attachments=tuple(
                     attachment
