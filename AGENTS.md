@@ -21,15 +21,6 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
-- 2026-10-19 — **Emitted confidence is learned from outcomes (#821)**: `LearnedCalibrator`
-  moves each command's prior (the `--calibration` per-type value, or `fast`) by the space's
-  judged labels, per (phase, origin, app, type) and raw-confidence band, with a beta-binomial
-  update that keeps the prior exactly below `min_labels` (10) labels. Judged = `path: asked`;
-  `executed` is correct, `rejected`/`modified`/`dismissed`/`failed` are not; `expired`,
-  `no_outcome` and `auto` outcomes are left out. Plan effect steps (`origin: plan`) and the fast
-  phase learn only from their own labels. Each learned command commits
-  `calibration/issued/<command_id>`; `[learning]` in the TOML tunes it; `/_local/status` has a
-  `calibration` reliability summary (Brier, reliability table, per bucket).
 Every change worth knowing gets a status entry: a new file `docs/status/YYYY-MM-DD-<slug>.md`
 holding one bullet, `- YYYY-MM-DD — **What is now true (#n)**: …` (how: `docs/status/README.md`).
 Never edit this list by hand: one file per entry means parallel PRs never edit the same lines
