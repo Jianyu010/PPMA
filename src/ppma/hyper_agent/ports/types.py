@@ -33,9 +33,15 @@ class Usage:
     cost_known marks a provider-reported amount, including explicit zero.
     False means unknown, not free. The numeric default is kept for legacy
     counters, never as proof of a hard pre-egress cost ceiling or a bill.
+
+    ``input_tokens`` counts every prompt token, prompt-cache reads and writes included.
+    ``cache_read_tokens`` and ``cache_write_tokens`` are the parts of it the provider reports as
+    read from or written to its prompt cache; ``None`` means not reported, not zero (#776).
     """
 
     input_tokens: int = 0
     output_tokens: int = 0
     cost_usd: float = 0.0
     cost_known: bool = False
+    cache_read_tokens: int | None = None
+    cache_write_tokens: int | None = None

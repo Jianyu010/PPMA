@@ -37,6 +37,15 @@ one **Since the last nightly** entry, through a PR, and moves them verbatim to
 `docs/status-log.md`; the ten newest summaries stay here. Each entry describes what was true on
 its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-19 — **Prompt-cache tokens are measured (#776, part of #677)**: `Usage` carries
+  `cache_read_tokens` and `cache_write_tokens` (`None`: not reported, not zero); `input_tokens`
+  still counts all prompt tokens. Filled from the Claude Code result, OpenAI-compatible
+  `prompt_tokens_details.cached_tokens` (or DeepSeek's `prompt_cache_hit_tokens`), Codex
+  `turn.completed` and opencode `step_finish`; Codex and opencode now also report their input and
+  output totals (were 0). A malformed count, or a run where not every report carries it, is
+  unknown. The `core ask completed` log line and the `/_local/status` inference tally
+  (`cache_unreported` counts asks that did not report) show them.
+
 - 2026-10-19 — **Shorter reasoning for jurisdiction and decide (#688)**: `NOW` is
   `{"time", "weekday"}` (the weekday in the user's zone), and both framings say "decide without
   deliberating"; on replays this halved the reasoning tail with the same decisions.

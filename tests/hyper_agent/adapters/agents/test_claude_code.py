@@ -132,7 +132,12 @@ def test_json_shape_runs_the_cli_with_the_prompt_on_stdin() -> None:
     assert answer.calls == 1
     assert answer.calibrated is False
     assert answer.usage == Usage(
-        input_tokens=1110, output_tokens=7, cost_usd=0.005, cost_known=True
+        input_tokens=1110,
+        output_tokens=7,
+        cost_usd=0.005,
+        cost_known=True,
+        cache_read_tokens=1000,
+        cache_write_tokens=100,
     )
     assert answer.provenance.adapter == "claude_code"
     assert answer.provenance.model == "claude-sonnet-4-5"
@@ -164,6 +169,27 @@ def test_json_shape_runs_the_cli_with_the_prompt_on_stdin() -> None:
     expected_tail = f"Answer with JSON matching this schema, and nothing else:\n{schema_text}"
     assert prompt.endswith(expected_tail)
     assert not any(part.startswith("SECRET") for part in argv)
+
+
+def test_a_result_without_cache_counts_reports_them_unknown_not_zero() -> None:
+    # #776: a missing cache key is unreported; input_tokens is still the uncached count.
+    document = json.loads(_result(structured={"verdict": "digest"}))
+    document["usage"] = {"input_tokens": 10, "cache_read_input_tokens": 0, "output_tokens": 7}
+    runner = StubRunner([_ok(json.dumps(document).encode("utf-8"))])
+    answer = asyncio.run(_agent(runner).ask(_request()))
+    assert answer.usage.input_tokens == 10
+    assert answer.usage.cache_read_tokens == 0
+    assert answer.usage.cache_write_tokens is None
+
+
+@pytest.mark.parametrize(("bad", "total"), [("abc", 10), (True, 11), (-5, 10), ("1000", 1010)])
+def test_a_malformed_cache_count_is_unknown_not_zero(bad: object, total: int) -> None:
+    # input_tokens reads it as leniently as before #776; only the cache count is unknown.
+    document = json.loads(_result(structured={"verdict": "digest"}))
+    document["usage"] = {"input_tokens": 10, "cache_read_input_tokens": bad, "output_tokens": 7}
+    runner = StubRunner([_ok(json.dumps(document).encode("utf-8"))])
+    usage = asyncio.run(_agent(runner).ask(_request())).usage
+    assert (usage.input_tokens, usage.cache_read_tokens) == (total, None)
 
 
 def test_the_ask_effort_goes_on_as_effort() -> None:
@@ -236,7 +262,12 @@ def test_null_structured_output_falls_back_to_the_text_and_reasks_once() -> None
     assert answer.json == {"verdict": "noise"}
     assert answer.calls == 2
     assert answer.usage == Usage(
-        input_tokens=2220, output_tokens=14, cost_usd=0.01, cost_known=True
+        input_tokens=2220,
+        output_tokens=14,
+        cost_usd=0.01,
+        cost_known=True,
+        cache_read_tokens=2000,
+        cache_write_tokens=200,
     )
     assert answer.provenance.request_id == "s2"
     second = runner.invocations[1].stdin.decode("utf-8")
@@ -617,7 +648,12 @@ def test_the_provenance_names_the_attachments_the_agent_opened() -> None:
     assert answer.text == "a plate of salmon"
     assert answer.provenance.opened == ("lunch.jpg",)
     assert answer.usage == Usage(
-        input_tokens=1110, output_tokens=7, cost_usd=0.005, cost_known=True
+        input_tokens=1110,
+        output_tokens=7,
+        cost_usd=0.005,
+        cost_known=True,
+        cache_read_tokens=1000,
+        cache_write_tokens=100,
     )
 
 
