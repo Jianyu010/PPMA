@@ -374,6 +374,11 @@ def _step(**tokens: object) -> dict[str, object]:
             ],
             (112, 7, None, None),
         ),
+        (  # a step without its input count: the total is partial, so the cache is unknown
+            "opencode",
+            [_OPENCODE_ANSWER, _step(output=4, cache={"read": 70, "write": 30})],
+            (100, 4, None, None),
+        ),
         (  # a malformed count is unknown, not a zero
             "codex",
             [

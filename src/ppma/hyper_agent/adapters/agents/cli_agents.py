@@ -135,12 +135,18 @@ class _EventCollector:
         self.cache_write.add(cache.get("write"))
 
     def usage(self) -> Usage:
-        """The reported tokens; a cache count is unknown unless every report carried it (#776)."""
+        """The reported tokens; a cache count is unknown unless every report carried it (#776).
+
+        ``input_tokens`` is a plain count (a missing report adds 0, as in every adapter), so a
+        cache count is also unknown when the input total is incomplete: a known cache count
+        always comes with a complete total to divide it by.
+        """
+        complete = self.input.known() is not None
         return Usage(
             input_tokens=self.input.total,
             output_tokens=self.output.total,
-            cache_read_tokens=self.cache_read.known(),
-            cache_write_tokens=self.cache_write.known(),
+            cache_read_tokens=self.cache_read.known() if complete else None,
+            cache_write_tokens=self.cache_write.known() if complete else None,
         )
 
     def _add(self, text: str) -> None:

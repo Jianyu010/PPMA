@@ -81,6 +81,7 @@ def test_completion_carries_text_model_id_and_usage() -> None:
     [
         {"prompt_tokens_details": {"cached_tokens": 8}},  # OpenAI
         {"prompt_cache_hit_tokens": 8, "prompt_cache_miss_tokens": 4},  # DeepSeek
+        {"prompt_tokens_details": {"cached_tokens": "x"}, "prompt_cache_hit_tokens": 8},
     ],
 )
 def test_cached_prompt_tokens_are_reported_as_cache_reads(extra: dict[str, Any]) -> None:

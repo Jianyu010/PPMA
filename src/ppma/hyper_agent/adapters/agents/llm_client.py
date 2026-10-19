@@ -192,12 +192,14 @@ def _cache_read(usage: dict[str, Any]) -> int | None:
     ``prompt_cache_hit_tokens``. Chat completions report no cache writes.
     """
     details = usage.get("prompt_tokens_details")
-    cached = details.get("cached_tokens") if isinstance(details, dict) else None
-    if cached is None:
-        cached = usage.get("prompt_cache_hit_tokens")
-    # A malformed count is unknown, not a trusted zero.
-    if isinstance(cached, int) and not isinstance(cached, bool) and cached >= 0:
-        return cached
+    candidates = (
+        details.get("cached_tokens") if isinstance(details, dict) else None,
+        usage.get("prompt_cache_hit_tokens"),
+    )
+    # The first well-formed count; a malformed one is unknown, not a trusted zero.
+    for cached in candidates:
+        if isinstance(cached, int) and not isinstance(cached, bool) and cached >= 0:
+            return cached
     return None
 
 
