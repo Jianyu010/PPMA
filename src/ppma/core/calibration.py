@@ -11,7 +11,7 @@ parameter of the call and never something a source may set for itself.
 
 Two steps (#821). ``calibrate`` gives a draft its configured *prior*: a fixed value per command
 type, or the phase's explicit prior. For a normal model-origin command, ``learn`` forms a
-conservative effective prior by shrinking the model's raw 0–1 self-rating toward that configured
+conservative effective prior by shrinking the model's raw 0-1 self-rating toward that configured
 prior: ``prior + raw_weight * (raw - prior)``, with ``raw_weight <= 0.5``. Below
 ``min_labels`` that effective prior is emitted directly; as judged labels accumulate, the same
 value is only the centre of the existing beta-binomial update per (phase, origin, target app,
@@ -114,15 +114,21 @@ class Learning:
 
     min_labels: int = 10
     strength: float = 10.0
-    raw_weight: float = 0.5
     enabled: bool = True
+    raw_weight: float = 0.5
 
     def __post_init__(self) -> None:
         if self.min_labels < 1:
             raise ValueError(f"calibration min_labels must be at least 1: {self.min_labels}")
         if not math.isfinite(self.strength) or self.strength <= 0:
             raise ValueError(f"calibration strength must be positive and finite: {self.strength}")
-        if not math.isfinite(self.raw_weight) or not 0.0 <= self.raw_weight <= 0.5:
+        if not isinstance(self.enabled, bool):
+            raise ValueError(f"calibration enabled must be a bool: {self.enabled!r}")
+        if isinstance(self.raw_weight, bool) or not math.isfinite(self.raw_weight):
+            raise ValueError(
+                f"calibration raw_weight must be finite and in [0, 0.5]: {self.raw_weight}"
+            )
+        if not 0.0 <= self.raw_weight <= 0.5:
             raise ValueError(
                 f"calibration raw_weight must be finite and in [0, 0.5]: {self.raw_weight}"
             )
