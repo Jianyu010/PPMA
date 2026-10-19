@@ -124,6 +124,7 @@ async def test_stale_in_flight_result_does_not_report_new_slot_health() -> None:
     assert (await runtime.ask(_request())).provenance.adapter == "new"
     assert events == [("main", True)]
 
+
 @pytest.mark.anyio
 async def test_broken_status_observer_warning_does_not_leak_details(
     caplog: pytest.LogCaptureFixture,
