@@ -21,11 +21,6 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
-- 2026-10-19 — **A request is answered once (#810)**: on the wake of a request from the PPMA
-  inbox, `WOKE_BY` carries `answered_in_feed`, the reply the feed already gave it from memory
-  (ADR-0040), and the decide framing says not to answer again. A decision whose only moves are a
-  `ui.notify` or `ui.deliver_brief` to the inbox is not issued on that wake. A reply that could
-  not answer is no answer, so the Commander may still tell the user then.
 - 2026-10-19 — **Privacy questions say which way data flows (#812)**: "Allow financial details in Git & GitHub?" is now "Let PPMA use your financial information when acting in Git & GitHub?", with the held action types; a target's pending labels are one question (per-label Allow/Never, Allow all). The clearance API is unchanged.
 
 
