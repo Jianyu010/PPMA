@@ -53,7 +53,7 @@ def test_keep_with_a_new_until() -> None:
     request = agent.requests[0]
     assert request.task == "command.exit_check"
     labels = [block.label for block in request.context]
-    assert labels == ["NOW", "ENTRY", "SURFACE_EXTERNAL"]
+    assert labels == ["SURFACE_EXTERNAL", "ENTRY", "NOW"]
     shown = json.loads(request.context[1].content)
     assert shown["id"] == "s1"
     assert shown["open_work"][0]["answer"] == {"status": "executed"}

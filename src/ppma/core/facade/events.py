@@ -30,7 +30,7 @@ from ppma.core.ingestor import progress as ingest_progress
 from ppma.core.ingestor.ingestor import Ingestor, event_summary
 from ppma.core.ingestor.proposal import SurfaceProposal, WakeNote, event_app_refs
 from ppma.core.ingestor.surfaces import wake_key
-from ppma.core.records import INBOX_APP, flow_sources
+from ppma.core.records import COULD_NOT_ANSWER, INBOX_APP, NOTHING_TO_ADD, flow_sources
 from ppma.core.surface.entry import UNKNOWN_SOURCE, JsonValue
 from ppma.core.surface.render import render_surface, split
 from ppma.core.triggers import ContinuationTrigger, TimerTrigger
@@ -143,6 +143,21 @@ SHOWN_TYPES = (UI_NOTIFY, UI_DELIVER_BRIEF)
 """Commands whose plain automatic ``executed`` outcome means only "shown to the user" (#688)."""
 
 
+def shown_only(payload: CommandOutcomePayload, work: WorkRecord | None) -> bool:
+    """Whether ``payload`` says only that a notice or brief was shown: ``executed`` by the app
+    on its own (``auto``) with no result or detail (#688)."""
+    return (
+        work is not None
+        and work.kind == "command"
+        and work.target is not None
+        and work.type in SHOWN_TYPES
+        and payload.status is OutcomeStatus.EXECUTED
+        and payload.path is OutcomePath.AUTO
+        and payload.result is None
+        and payload.detail is None
+    )
+
+
 def stays_on_work(
     payload: CommandOutcomePayload,
     work: WorkRecord | None,
@@ -162,13 +177,7 @@ def stays_on_work(
         return f"outcome {payload.status.value}: kept on its work record"
     if work is None or work.kind != "command" or work.target is None or work.type is None:
         return None
-    if (
-        work.type in SHOWN_TYPES
-        and payload.status is OutcomeStatus.EXECUTED
-        and payload.path is OutcomePath.AUTO
-        and payload.result is None
-        and payload.detail is None
-    ):
+    if shown_only(payload, work):
         return f"{work.type} shown: kept on its work record"
     if holding_tool(work.target, work.type, manifests) is not None:
         # ADR-0039: a claim's or release's outcome says who holds the work (the holder step).
@@ -488,6 +497,7 @@ class Events:
                     "status": "answered",
                     "answer": {"status": payload.status.value, "result": payload.result},
                     "answered_at": self._commit.clock(),
+                    "shown": shown_only(payload, work),
                 }
             )
             extra.append(self._commit.work_delta(answered))
@@ -616,9 +626,9 @@ class Events:
             reason = f"{type(exc).__name__}: {exc}"
             basis.append(BasisRef("failure", Task.CONVERSE_REPLY, reason))
             rationale = f"Could not answer in conversation: {reason}"
-            text = f"I could not answer this here. {exc}"
+            text = f"{COULD_NOT_ANSWER} {exc}"
 
-        reply = text or "I have nothing to add yet."
+        reply = text or NOTHING_TO_ADD
         if on_delta is not None:
             await on_delta(reply)
 

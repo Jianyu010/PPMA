@@ -377,8 +377,10 @@ other commands of the same decision (#248).
 
 Each command carries the model's confidence. It passes through a **confidence step** before it
 is emitted (invariant 10): on Route A it is replaced by the suite's declared prior per command
-type (`FixedCalibrator`, ADR-0022 §4); on Route B a System-1 model answers it, calibrated on
-outcomes (#52, #160). The apps' execution policy decides auto vs ask from it (ADR-0006).
+type (`FixedCalibrator`, ADR-0022 §4), which `LearnedCalibrator` then moves by the space's judged
+outcome labels per (phase, origin, app, type) and raw-confidence band, keeping the prior exactly
+until a bucket has enough labels (#821; ARCHITECTURE.md "Confidence"); on Route B a System-1 model
+answers it, calibrated on outcomes (#52, #160). The apps' execution policy decides auto vs ask from it (ADR-0006).
 
 ### 8.5 Plans
 
@@ -466,7 +468,7 @@ answers wake the Commander, which dispatches with them in `OPEN_WORK`.
 | Category | name, description for the model, extraction hints, data fields, identity hint, default tier, surface threshold |
 | Verb | name, description, preconditions, effect as primitives |
 | Suite guide | playbook text, in every Commander prompt |
-| Calibration priors | per command type (suite TOML at startup; not a state record) |
+| Calibration priors | per command type (suite TOML at startup; not a state record); learned from `calibration/labels/` joined with `calibration/issued/` (#821) |
 
 - **Plug-ins are state records**, like manifests: stored through `core.commit` with provenance,
   and read from state on every call. A new or changed plug-in takes effect on the next call that
@@ -605,7 +607,12 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     (`Entry.hold`: holder, strength, who, offered, until, the report's id, the Core's
     `held_since` keyed on `(holder, who, strength)`, the hand-over, PPMA's claim and released
     claims); `closed` retires it. Only the Core or the entry's own app sets a holder
-    (`set_holder`, no verb names it), so no model answer can. A report whose `causation_id`
+    (`set_holder`, no verb names it), so no model answer can. A held commitment changes only by
+    its own app (primitives rule 9, #792): the user's words, another app and the Core actor may
+    add evidence and links, never supersede, replace, retire it or move its tier or `until`,
+    no new entry may name its `work` (a `contradict` is dropped), and an `observe` naming
+    it reinforces it, so the work keeps one entry and its
+    holder. Words that hand work back reach the Commander, which releases. A report whose `causation_id`
     names PPMA's claim in force reads as `ppma`; a released claim's does not. In the Commander
     (`commander/holding.py`), a command, dispatch or plan effect step bound to a held commitment
     (`about`, `premises`, or its `work` URI in args, goal or context) is checked: `ppma` passes;
@@ -619,8 +626,12 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     wakes the Commander; `executed` makes PPMA the holder, `rejected`/`failed` leaves the work
     unstarted until the app reports again. An app with no claim tool gets an internal claim
     and the user is told. A dispatch on held work that ends other than `completed` releases it
-    (the app's `holding: release` tool, else the user is told once); a release only ever ends
-    PPMA's own hold. A plan's effect step is checked again when it fires, and held unless PPMA
+    (the app's `holding: release` tool, else the user is told once); so does a won claim no
+    work uses: on the wake its outcome caused, when the decision binds no command (a `ui.*` or
+    query included; a claim or release is not a use), dispatch or plan (whatever its steps) to
+    the work, issued or withheld, and no other open work or active plan hangs on it,
+    the Core releases it (#792; the held effect is not kept to start by itself, the outcome
+    wake decides). A release only ever ends PPMA's own hold. A plan's effect step is checked again when it fires, and held unless PPMA
     holds the work then (firing can neither claim nor ask). A work URI binds only itself, never
     a longer URI it prefixes. The Core's ask or notice goes to the PPMA inbox in the owner's
     space, else to the work's app only if that app shows it. Claims, releases, `ui.*`
@@ -630,8 +641,11 @@ These hold whatever the model answers. They are the guarantee tests (§17).
 ## 15. Concurrency, ordering, failures
 
 - The Commander reads a surface version. It commits unless an entry it relied on (its `about`
-  and the entries its review cited) changed meanwhile. Any change to the surface is not enough to
-  discard it. Otherwise it reruns on the newer version.
+  and the entries its review cited) or an open work record it saw changed meanwhile. Any change to
+  the surface is not enough to discard it. Otherwise it reruns on the newer version. A notice or
+  brief (`ui.notify`, `ui.deliver_brief`) it saw open and that the app reported `executed` on its
+  own with no result or detail meanwhile (§6.1) does not count: that answer says only that it was
+  shown, and its own `answer` wake shows it to the next decision (#834).
 - One Commander wake at a time per space. Triggers arriving during a wake are coalesced into the
   next one.
 - **An answer that breaks its schema is re-asked once**, with the validation error. If the second

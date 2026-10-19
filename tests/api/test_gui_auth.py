@@ -138,6 +138,76 @@ def test_the_installer_copies_every_module_the_shell_requires() -> None:
             assert (DESKTOP / name).is_file(), f"{source} requires {name}, which is not in desktop/"
 
 
+def test_windows_cli_requires_session_warning_and_scoped_sidecar_restart() -> None:
+    shell = (DESKTOP / "main.js").read_text(encoding="utf-8")
+    assert 'process.platform === "win32"' in shell
+    assert "Allow unisolated CLI for this session" in shell
+    assert "defaultId: 0" in shell
+    assert "sidecar === launched" in shell
+    assert "await stopSidecar(old)" in shell
+    assert "if (await portAnswers())" in shell
+    assert "restore();" in shell
+
+
+def test_windows_cli_isolation_and_update_are_mutually_exclusive() -> None:
+    """The update cannot slip in while the confirmation dialog or restart is pending."""
+    shell = (DESKTOP / "main.js").read_text(encoding="utf-8")
+    assert "enabled: !updating && !changingCliIsolation && sidecar !== null" in shell
+    assert "if (updating || changingCliIsolation || sidecar === null) return;" in shell
+
+    toggle = shell.split("async function toggleWindowsCliIsolation()", 1)[1].split(
+        "async function updatePpma()", 1
+    )[0]
+    # Reserve the lock *before* the asynchronous confirmation, not only after it.
+    assert toggle.index("changingCliIsolation = true;") < toggle.index(
+        "await dialog.showMessageBox(currentWindow, question)"
+    )
+    assert toggle.index("changingCliIsolation = true;") < toggle.index(
+        "await dialog.showMessageBox(question)"
+    )
+    assert "if (response !== 1) {" in toggle
+    assert toggle.count("changingCliIsolation = false;") >= 3
+    assert "finally {" in toggle
+
+
+def test_windows_sidecar_stops_only_its_child_tree() -> None:
+    """Exercise Windows branch on any Node host without invoking real taskkill."""
+    sidecar = json.dumps(str(DESKTOP / "sidecar.js"))
+    result = _node(
+        f"""
+        const {{ createRequire }} = await import('node:module');
+        const require = createRequire(import.meta.url);
+        const {{ EventEmitter }} = require('node:events');
+        const subprocess = require('node:child_process');
+        const child = new EventEmitter();
+        child.pid = 4242;
+        child.exitCode = null;
+        child.signalCode = null;
+        let call = null;
+        subprocess.spawn = (program, args, options) => {{
+          call = {{ program, args, windowsHide: options.windowsHide }};
+          const killer = new EventEmitter();
+          setImmediate(() => {{
+            child.exitCode = 0;
+            child.emit('exit', 0, null);
+            killer.emit('exit', 0);
+          }});
+          return killer;
+        }};
+        Object.defineProperty(process, 'platform', {{ value: 'win32' }});
+        const sidecar = require({sidecar});
+        await sidecar.stopSidecar(child, {{ graceMs: 500 }});
+        console.log(JSON.stringify(call));
+        """,
+        module=True,
+    )
+    assert result == {
+        "program": "taskkill",
+        "args": ["/PID", "4242", "/T", "/F"],
+        "windowsHide": True,
+    }
+
+
 def test_installed_desktop_uses_hot_swappable_settings_and_keyring() -> None:
     repo = DESKTOP.parent
     install = (repo / "scripts" / "install.sh").read_text(encoding="utf-8")

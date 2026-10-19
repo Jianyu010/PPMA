@@ -8,7 +8,7 @@ contained here: a proposal with ``skipped`` set and nothing issued; a
 """
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from datetime import datetime
 
@@ -18,7 +18,7 @@ from ppma.core.commander.answers import CommanderAnswer
 from ppma.core.commander.plans import Plan, Step
 from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.wakes import WokeBy
-from ppma.core.decisions import BasisRef, CommandDraft
+from ppma.core.decisions import PLAN_ORIGIN, BasisRef, CommandDraft
 from ppma.core.expiry import ExpiryPolicy
 from ppma.core.ingestor import prompts as event_prompts
 from ppma.core.plugins.registry import PluginRegistry
@@ -67,8 +67,13 @@ class Commander:
         events: Sequence[Message] = (),
         receipt_text: str = "",
         deadline: datetime | None = None,
+        refresh: Callable[[], Awaitable[WokeBy]] | None = None,
     ) -> CommandProposal:
         """One ``command.decide`` ask over the space; the proposal the facade commits.
+
+        ``refresh`` re-reads what woke us once the model has answered, for the Core's own rules
+        only (the request box's answer recorded meanwhile, #815 review F5); the prompt keeps
+        what it was asked with.
 
         ``fast`` is an early wake (#405): the ask is offered the restricted ``TOOLS`` block and
         answers for it, so it is never asked for a command the allowlist would withhold.
@@ -107,7 +112,7 @@ class Commander:
             asks = self._asks.labelled(call.decide_labels(space_view, woke_by, now=now))
             answer, raw = await asks.json(
                 prompts.DECIDE_TASK,
-                prompts.DECIDE_FRAMING,
+                prompts.decide_framing(space_view.proactivity.framing),
                 prompts.DECIDE_QUESTION,
                 CommanderAnswer,
                 context=blocks,
@@ -146,6 +151,8 @@ class Commander:
             default_deadline=self._expiry.default,
             mission_seconds=self._mission_seconds,
         )
+        if refresh is not None:
+            woke_by = await refresh()
         return assemble.assemble(
             space_view, woke_by, answer, cost=Cost().plus(raw), settings=settings
         )
@@ -174,5 +181,6 @@ class Commander:
                 f"due {at.isoformat()}"
             ),
             about=plan.about,
+            origin=PLAN_ORIGIN,
         )
         return replace(draft, expires_at=self._expiry.deadline(draft, at))

@@ -58,7 +58,7 @@ from ppma.bootstrap.wiring import (
     mission_harness,
     wire_core,
 )
-from ppma.core.calibration import FixedCalibrator
+from ppma.core.calibration import Calibrator, FixedCalibrator, LearnedCalibrator, Learning
 from ppma.core.commit import Committer
 from ppma.core.core import Core
 from ppma.core.facade import PluginSeed
@@ -76,6 +76,7 @@ from ppma.missions.sandbox import Sandbox
 from ppma.runtime.lanes import DEFAULT_RETRY, RetryPolicy
 from ppma.runtime.observe.activity import ActivityBoard
 from ppma.runtime.observe.attention import AttentionMetrics
+from ppma.runtime.observe.calibration import CalibrationReport
 from ppma.runtime.observe.export import Exporter
 from ppma.runtime.observe.flow import FlowHolds
 from ppma.runtime.observe.owed import OwedAnswers
@@ -145,10 +146,12 @@ def _llm_timeout() -> float:
         raise ValueError(f"PPMA_LLM_TIMEOUT must be a number of seconds, got {raw!r}") from exc
 
 
-def load_calibration(path: Path) -> FixedCalibrator:
-    """Load a TOML calibration: ``default = <float>`` and a ``[per_type]`` table.
+def load_calibration(path: Path) -> LearnedCalibrator:
+    """Load a TOML calibration: ``default = <float>``, ``fast = <float>``, a ``[per_type]`` table
+    of priors and an optional ``[learning]`` table (``min_labels``, ``strength``, ``enabled``).
 
-    Every value must lie in [0, 1] or startup fails (``FixedCalibrator`` enforces it).
+    Every prior must lie in [0, 1] or startup fails (``FixedCalibrator`` enforces it). The
+    priors are what a command emits until its bucket has ``min_labels`` judged labels (#821).
     """
     try:
         with path.open("rb") as handle:
@@ -169,7 +172,28 @@ def load_calibration(path: Path) -> FixedCalibrator:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValueError(f"calibration value for {key!r} must be a number")
         values[str(key)] = float(value)
-    return FixedCalibrator(default=float(default), per_type=values, fast=float(fast))
+    prior = FixedCalibrator(default=float(default), per_type=values, fast=float(fast))
+    return LearnedCalibrator(prior, _learning(document.get("learning", {})))
+
+
+def _learning(table: object) -> Learning:
+    """The ``[learning]`` table of a calibration TOML (defaults for missing keys)."""
+    if not isinstance(table, dict):
+        raise ValueError("calibration `learning` must be a table")
+    unknown = set(table) - {"min_labels", "strength", "enabled"}
+    if unknown:
+        raise ValueError(f"unknown calibration `learning` keys: {sorted(unknown)}")
+    base = Learning()
+    min_labels = table.get("min_labels", base.min_labels)
+    strength = table.get("strength", base.strength)
+    enabled = table.get("enabled", base.enabled)
+    if isinstance(min_labels, bool) or not isinstance(min_labels, int):
+        raise ValueError("calibration `learning.min_labels` must be an integer")
+    if isinstance(strength, bool) or not isinstance(strength, (int, float)):
+        raise ValueError("calibration `learning.strength` must be a number")
+    if not isinstance(enabled, bool):
+        raise ValueError("calibration `learning.enabled` must be true or false")
+    return Learning(min_labels=min_labels, strength=float(strength), enabled=enabled)
 
 
 def _utcnow() -> datetime:
@@ -188,6 +212,7 @@ class Wired:
     holds: FlowHolds
     exporter: Exporter
     attention: AttentionMetrics
+    calibration: CalibrationReport
 
 
 def _wire(
@@ -198,7 +223,7 @@ def _wire(
     clock: Callable[[], datetime] = _utcnow,
     sleep: Sleeper | None = None,
     agent: Agent | None = None,
-    calibrator: FixedCalibrator | None = None,
+    calibrator: Calibrator | None = None,
     plugins: Sequence[PluginSeed] = (),
     live: bool = False,
     harness: Harness | None = None,
@@ -253,7 +278,7 @@ def _wire(
         state,
         ledger,
         agent if agent is not None else build_agent("fake", clock=clock),
-        calibrator=calibrator if calibrator is not None else FixedCalibrator(),
+        calibrator=calibrator if calibrator is not None else LearnedCalibrator(FixedCalibrator()),
         clock=clock,
         ids=new_ulid,
         plugins=plugins,
@@ -293,6 +318,7 @@ def _wire(
         holds,
         exporter,
         AttentionMetrics(ledger, state, clock=clock),
+        CalibrationReport(state),
     )
 
 
@@ -354,6 +380,7 @@ def _app(
             exporter=wired.exporter,
             backup=wired.runtime.backups.snapshot if wired.runtime.backups else None,
             attention=wired.attention,
+            calibration=wired.calibration,
         ),
         engine_settings=engine_settings,
         setup_token=engine_settings.setup_token if engine_settings is not None else None,

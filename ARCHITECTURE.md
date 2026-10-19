@@ -398,6 +398,15 @@ modules and their record shapes; its §12 lists where the code deviates from the
   neither, the host's zone). `handle` sets the space's zone for its trigger and `core/asking.py`
   writes every instant a model sees in that zone with its offset and tells the model to write
   times for the user in it. Owner routes: `/_local/timezone` (`api/timezone.py`).
+- **The proactivity dial** (`core/proactivity.py`, `core/facade/proactivity.py`, #820) ─ how
+  readily PPMA acts on its own, one owner setting per space (`settings/proactivity`), snapped to
+  five levels: Off, Quiet, Balanced (the default, today's behavior), Active, Eager. Not a
+  confidence threshold (emitted confidence is a calibrated prior, and auto-execute vs ask stays
+  the app's, ADR-0006). A level sets which wake kinds reach `command.decide` (`facade/wake.py`
+  holds the rest with no model call and records `proactivity/held/*`; at Off a plan's effect step
+  is held too), one line of the decide framing, and the most asks in a row. A user request is
+  answered at every level; the exit check runs at every level. Owner routes:
+  `/_local/proactivity` (`api/proactivity.py`), with the last week's counts.
 - **Agents** (`hyper_agent/adapters/agents/`) ─ `fake` (scriptable per task; every test),
   headless Claude Code (`claude -p`, the development agent), OpenAI-compatible, record/replay, a
   routing table by task and media class; missions run as one `mission.run` ask (`AskHarness`), or,
@@ -723,9 +732,20 @@ an ingestion commit is two calls, one commit each, and never a second commit per
   turn, ADR-0040), the Core adds nothing. An effect bound to an
   `unplaced` entry, or whose declared `premises` resolve to nothing on record, is withheld as
   unmet (a `ui.*` command may name an unplaced entry as its premise); an unplaced entry no `ui.*` command names gets a Core `ui.notify` (rule 12, ADR-0032).
-- **Confidence** (invariant 10): every command passes the calibrator before it is emitted (the
-  suite's priors per command type, `--calibration`; ADR-0013); the model's own number never leaves
-  PPMA. Deadlines come from `ExpiryPolicy`; a command already past its deadline is withheld.
+- **Confidence** (invariant 10): every command passes the calibrator before it is emitted; the
+  model's own number never leaves PPMA. `issue` gives it a prior (the suite's per command type,
+  `--calibration`, ADR-0013; the `fast` prior on an early wake), then `Commit.apply` learns it from
+  the space's outcome labels (#821): a beta-binomial update per (phase, origin, app, type) and,
+  for a model's command, per band of its raw confidence (< 0.5, < 0.8, ≥ 0.8; a band is centred on
+  its tool's other bands, so each label counts once), that keeps the prior until a bucket has
+  `min_labels` (10) judged labels. Judged means a person answered (`path:
+  asked`): `executed` is correct, `rejected`/`modified`/`dismissed`/`failed` are not; `expired`,
+  `no_outcome` and every `auto` outcome are left out (an auto-executed command would feed the
+  calibrator its own output). Each learned command commits `calibration/issued/<command_id>` (bucket,
+  raw, prior, emitted) with its decision; the fit joins it with `calibration/labels/<command_id>`
+  through `StateReader`. `[learning]` in the TOML sets `min_labels`, `strength` (10) and
+  `enabled`. `/_local/status.calibration` reports the Brier score, a reliability table and the
+  judged labels per bucket. Deadlines come from `ExpiryPolicy`; a command already past its deadline is withheld.
 - **Plans** are versioned state with committed timers per step occurrence: an **effect** step
   issues its pre-approved command with no model call (rechecked against the current manifests when
   it fires), a **review** step wakes the Commander with its question. `amend` bumps the version and
@@ -881,7 +901,8 @@ Response work has one reserved worker independent of slow intake. The Commander 
 8 early events per round (16,000 text characters each, attachments through the usual mechanism),
 with their original source privacy labels. Fast asks expire 30 seconds after the wake was committed;
 this is an execution bound, not a measured response SLO. Calibration TOML accepts `fast = 0.25`
-(the default fixed prior), independent of the ordinary per-type priors.
+(the default prior), independent of the ordinary per-type priors; the fast phase learns only from
+fast-phase labels, so it keeps that prior until it has labels of its own (#821).
 
 Full ingestion persists its owed post-commit hook version with the memory writes; recovery pays
 those hooks without repeating extraction. Duplicate event triggers reuse their checkpoint.

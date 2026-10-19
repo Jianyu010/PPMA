@@ -21,18 +21,28 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
-- 2026-10-19 — **Model outages keep observations pending (#679)**: a configured engine's
-  connection, authentication or provider failure parks its trigger while ingress keeps recording.
-  Reconnection resumes with a fresh Core view; a restart uses the existing ledger recovery.
-  The home dot turns orange without ripples and says it is waiting for its model. A successful
-  `/models` probe no longer clears a failed generation; System-1 outages fall back to main.
+- 2026-10-19 — **Privacy questions say which way data flows (#812)**: "Allow financial details in Git & GitHub?" is now "Let PPMA use your financial information when acting in Git & GitHub?", with the held action types; a target's pending labels are one question (per-label Allow/Never, Allow all). The clearance API is unchanged.
 
-- 2026-10-19 — **SQLite shutdown drains completed work (#825)**: closing a store explicitly
-  removes the futures it has awaited, so a delayed completion callback cannot leave shutdown
-  spinning on already-finished work. Cancellation shielding and connection ownership are unchanged.
 
+
+Every change worth knowing gets a status entry: a new file `docs/status/YYYY-MM-DD-<slug>.md`
+holding one bullet, `- YYYY-MM-DD — **What is now true (#n)**: …` (how: `docs/status/README.md`).
+Never edit this list by hand: one file per entry means parallel PRs never edit the same lines
+(#809). Every night `scripts/ci_status_summary.py` (#731) folds the entry files, and any dated
+entry still in this list, into one **Since the last nightly** entry here, through a PR; it moves
+them verbatim to `docs/status-log.md` and deletes the files. The ten newest summaries stay here;
+changes since the last night are in `docs/status/`. Each entry describes what was true on its
+date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
+
+- 2026-10-19 — **No dangling claims; held work keeps one entry (#792)**: a won claim the
+  wake on its outcome leaves unused (no command, dispatch or plan bound to the work, no other
+  open work or plan on it) is released (ADR-0039 point 6). A commitment that carries a holder
+  changes only by its own app: the model's verbs may add evidence but never supersede, replace
+  or retire it, and an `observe` naming its `work` reinforces it; a request that hands the work
+  back reaches the Commander, which releases.
 
 - 2026-10-19 — **Calendar events are labelled (#813)**: `gcal.*` declares `personal`, as `code.*` and `eventkit.*` already did. `gmail.*` stays unlabelled on purpose: a mailbox mixes financial, health and personal mail and a manifest carries one label. The suite apps are still unlabelled.
+
 - 2026-10-19 — **Windows gets a native PPMA desktop executable (#336)**: `scripts/install.ps1`
   installs PPMA's backend and checksum-verified Electron runtime as `PPMA.exe`, with Start menu
   and desktop shortcuts; the app owns the GUI and starts the backend sidecar.
@@ -57,13 +67,6 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   of scope. The owner-inbox exception is preserved; the waking event's app exception (ADR-0033
   Amendment 1) covers the declared binding, so another app's copied facts are still held out of
   a `ui.*` to the app the event came in.
-
-Add one entry at the top of this list for every change worth knowing, dated, with the issue:
-`- YYYY-MM-DD — **What is now true (#n)**: …`. Never trim or reorder this list by hand. Every
-night `scripts/ci_status_summary.py` (#731) folds the entries added since the last summary into
-one **Since the last nightly** entry, through a PR, and moves them verbatim to
-`docs/status-log.md`; the ten newest summaries stay here. Each entry describes what was true on
-its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
 - 2026-10-19 — **Experimental early Commander wake (#405; `PPMA_FAST_EVENTS=on`, default off):**
   a digest gate may commit an early `fast_event` wake plus `ingest/<event>` with its gate
@@ -502,8 +505,8 @@ failure locally with the same target.
   `Part of #n`).
 - **Assign before you work** (#712): an agent assigns the issue to its developer and adds
   `status/claimed` before starting, and never starts an issue assigned to someone else (§16 rule 4).
-- Behavior change ⇒ update docs in the same PR: `docs/contract.md`, `ARCHITECTURE.md`,
-  §2 Status here.
+- Behavior change ⇒ update docs in the same PR: `docs/contract.md`, `ARCHITECTURE.md`, and a
+  status entry as a new file in `docs/status/` (§2); never edit §2's list itself.
 - **Decisions:** anything that changes an invariant, a boundary, the contract's shape, or the stack
   needs an ADR (`docs/adr/template.md`). Accepted ADRs are not relitigated in code review.
 

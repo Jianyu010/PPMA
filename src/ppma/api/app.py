@@ -31,6 +31,7 @@ from ppma.api.gui import mount_gui
 from ppma.api.imports import imports_router
 from ppma.api.inbox import Inbox
 from ppma.api.local import LocalState, local_router, loopback_only
+from ppma.api.proactivity import proactivity_router
 from ppma.api.sse import frame, with_heartbeats
 from ppma.api.timezone import timezone_router
 from ppma.core.commander.wakes import FLOW_CLEARED
@@ -66,6 +67,7 @@ from ppma_contracts.http import ROUTES
 from ppma_contracts.ingest import IngestResult, MessageBatch
 from ppma_contracts.manifest import AppManifest, ManifestReceipt
 from ppma_contracts.memory import MemoryView, MemoryViewList
+from ppma_contracts.plans import PlansResponse
 from ppma_contracts.tokens import AppToken, AppTokenRequest, AppTokenRevocation
 
 
@@ -162,6 +164,7 @@ OWNER_ONLY = frozenset(
         "get_memory_view",
         "list_dispatches",
         "get_dispatch",
+        "list_plans",
         "explain_decision",
         "get_flow_policy",
         "set_clearance",
@@ -365,6 +368,13 @@ async def get_dispatch(
     return dispatch
 
 
+async def list_plans(
+    space: str,
+    views: Annotated[Views, Depends(_get_views)],
+) -> PlansResponse:
+    return await views.plans(space)
+
+
 async def explain_decision(
     space: str,
     decision_id: str,
@@ -433,6 +443,7 @@ HANDLERS: dict[str, Callable[..., Any]] = {
     "get_memory_view": get_memory_view,
     "list_dispatches": list_dispatches,
     "get_dispatch": get_dispatch,
+    "list_plans": list_plans,
     "explain_decision": explain_decision,
     "get_flow_policy": get_flow_policy,
     "set_clearance": set_clearance,
@@ -555,6 +566,7 @@ def create_app(
         guards = [Depends(loopback_only), Depends(_authenticate), Depends(_owner_only)]
         app.include_router(local_router(guards))
         app.include_router(timezone_router(guards))
+        app.include_router(proactivity_router(guards))
         app.include_router(imports_router(guards))
         app.include_router(feed_router(views, guards, inbox))
         if apps is not None:

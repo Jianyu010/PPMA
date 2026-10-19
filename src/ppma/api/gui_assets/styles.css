@@ -85,33 +85,81 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .light.orange, .tone-orange .light, .status-untested .light { background: var(--orange); }
 .tone-red .light, .status-failing .light { background: var(--red); }
 
-.usage-alert-host {
-  max-width: 720px;
-  padding: 0 24px;
-  margin: 12px auto 0;
-}
-.usage-alert {
-  padding: 10px 14px;
-  border: 1px solid var(--orange);
-  border-radius: 10px;
-  background: var(--surface);
-  color: var(--ink);
+/* Usage display (#779): a constant, small readout fixed bottom-right. It never takes flow space,
+   so no panel pushes the greeting down. */
+.usage-display {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 20;
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  font-size: 13px;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  box-shadow: var(--shadow);
+  color: var(--muted);
+  font-size: 12px;
+  pointer-events: none;
 }
-.usage-alert strong { color: var(--orange); }
-.usage-alert .btn { margin-left: auto; }
+.usage-display:empty { display: none; }
+.usage-display[data-stale="true"] .usage-display-row { opacity: 0.6; }
+.usage-display-note { max-width: 220px; white-space: normal; color: var(--faint); font-size: 11px; }
+.usage-display-row { display: flex; align-items: baseline; gap: 8px; white-space: nowrap; }
+.usage-display-label { width: 52px; color: var(--faint); text-transform: uppercase; letter-spacing: 0.04em; font-size: 10.5px; }
+.usage-display-value { color: var(--ink); font-variant-numeric: tabular-nums; }
 
 /* ---------------------------------------------------------------- feed */
 
 .feed { max-width: 660px; margin: 0 auto; padding: 28px 24px 120px; }
-.feed-head { margin: 20px 0 28px; }
+.feed-head { margin: 20px 0 28px; text-align: center; }
 .eyebrow { margin: 0 0 4px; font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); }
+/* The greeting is always top and centered; the usage warning rides to its right (#779). The
+   middle column holds the greeting, so a warning never moves it. Wide windows lend the row the
+   page margins, so the warning fits beside the greeting; narrower ones put it under it. */
+.greeting-row { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; column-gap: 16px; }
+.greeting-row > .greeting { grid-column: 2; }
+.usage-warning-slot { grid-column: 3; justify-self: start; min-width: 0; max-width: 230px; text-align: left; }
+.usage-warning-slot:empty { display: none; }
+@media (min-width: 1400px) {
+  /* The borrowed margins must not catch clicks meant for what lies under them (the orbit). */
+  .greeting-row { margin-inline: -150px; pointer-events: none; }
+  .greeting-row > * { pointer-events: auto; }
+}
+@media (max-width: 1399px) {
+  .greeting-row { grid-template-columns: 1fr; row-gap: 8px; }
+  .greeting-row > .greeting, .usage-warning-slot { grid-column: 1; justify-self: center; }
+}
 .greeting { margin: 0; font: 400 40px/1.1 var(--serif); letter-spacing: -0.01em; }
 .lede { margin: 8px 0 0; color: var(--muted); font-size: 16px; }
+.usage-warning {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 4px 4px 12px;
+  border: 1px solid var(--orange);
+  border-radius: 14px;
+  line-height: 1.35;
+  background: var(--surface);
+  color: var(--orange);
+  font-size: 13px;
+}
+.usage-warning-dismiss {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--orange);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+.usage-warning-dismiss:hover { background: color-mix(in srgb, var(--orange) 15%, transparent); }
 
 .feed-section { margin-top: 28px; }
 .section-title { margin: 0 0 10px; font-size: 12px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); }
@@ -196,7 +244,7 @@ body[data-model-state]:not([data-model-state="ready"]) .listening .ring { animat
 .home:not(.linked) .orbit-side { display: none; }
 .home.linked {
   display: grid;
-  grid-template-columns: minmax(340px, 1fr) minmax(0, 620px);
+  grid-template-columns: minmax(0, 620px) minmax(340px, 1fr);
   gap: 24px;
   max-width: 1240px;
   margin: 0 auto;
@@ -298,6 +346,40 @@ body[data-model-state]:not([data-model-state="ready"]) .listening .ring { animat
 }
 .knows-btn:hover { background: var(--surface-2); color: var(--ink); }
 .in-shell.os-darwin .knows-btn { left: 80px; }
+/* Four compact cards (#778): one preview line keeps a growing section from pushing the others away. */
+.knows-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-top: 4px; }
+.knows-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 92px;
+  padding: 14px 16px;
+  overflow: hidden;
+  text-align: left;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  cursor: pointer;
+}
+.knows-card:hover { background: var(--surface-2); }
+.knows-card:active { transform: translateY(1px); }
+.knows-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.knows-card-title { font-size: 14px; font-weight: 650; color: var(--ink); }
+.knows-card-count {
+  flex: 0 0 auto;
+  min-width: 22px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+  text-align: center;
+}
+.knows-card-preview { overflow: hidden; font-size: 13px; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.knows-back { margin-bottom: 8px; }
+.knows-open-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .knows-list { list-style: none; margin: 10px 0 0; padding: 0; }
 .knows-item { padding: 10px 0; border-top: 1px solid var(--line); }
 .knows-text { margin: 0; font-size: 14px; }
@@ -455,6 +537,13 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .row.tight .input { flex: 1; }
 .check { display: flex; gap: 12px; align-items: flex-start; cursor: pointer; }
 .check input { width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--accent); flex: none; }
+.model-summary { margin: 0 0 12px; }
+.summary-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 7px 0; border-top: 1px solid var(--line); font-size: 13.5px; }
+.summary-row:first-child { border-top: 0; }
+.summary-label { color: var(--muted); flex: none; }
+.summary-value { text-align: right; overflow-wrap: anywhere; font-weight: 550; }
+.usage-presets { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 12px; }
+.usage-presets .btn { height: 30px; padding: 0 10px; font-size: 13px; border-radius: 8px; }
 
 /* privacy page */
 .ask-row { padding: 12px 0; border-top: 1px solid var(--line); }
@@ -600,3 +689,24 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .choice-label { display: block; }
 .choice .hint { display: block; margin: 2px 0 0; }
 #zone-pin { margin: 4px 0 8px 26px; max-width: calc(100% - 26px); }
+
+/* Settings → Proactivity (#820): a five-stop dial and what PPMA did in the last week. */
+.dial { margin: 14px 0 6px; }
+.dial-range { --fill: 50%; width: 100%; height: 6px; margin: 8px 0 4px; appearance: none; -webkit-appearance: none; border-radius: 999px; background: linear-gradient(to right, var(--accent) var(--fill), var(--line) var(--fill)); cursor: pointer; }
+.dial-range:disabled { cursor: default; opacity: 0.6; }
+.dial-range::-webkit-slider-thumb { -webkit-appearance: none; width: 20px; height: 20px; border-radius: 50%; background: var(--accent); border: 3px solid var(--surface); box-shadow: 0 0 0 1px var(--accent), var(--shadow); }
+.dial-range::-moz-range-thumb { width: 16px; height: 16px; border-radius: 50%; background: var(--accent); border: 3px solid var(--surface); box-shadow: 0 0 0 1px var(--accent); }
+.dial-range:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--accent-soft); }
+.dial-stops { display: grid; grid-template-columns: repeat(5, 1fr); margin: 0 -6px; }
+.dial-stop { padding: 6px 2px; border: 0; background: none; font: inherit; font-size: 12px; color: var(--muted); cursor: pointer; text-align: center; }
+.dial-stop:first-child { text-align: left; padding-left: 6px; }
+.dial-stop:last-child { text-align: right; padding-right: 6px; }
+.dial-stop.is-current { color: var(--accent); font-weight: 650; }
+.dial-stop:disabled { cursor: default; }
+.dial-summary { margin: 6px 0 16px; font-size: 14px; }
+.dial-counts-title { margin: 0 0 8px; font-size: 12px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+.dial-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px; }
+.dial-count { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); }
+.dial-count.is-held { border-style: dashed; background: none; }
+.dial-count-value { display: block; font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.dial-count-label { display: block; font-size: 12px; color: var(--muted); }

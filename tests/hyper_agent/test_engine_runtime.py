@@ -412,6 +412,28 @@ def test_cli_login_status_only_claims_logout_from_explicit_evidence(
     assert engine_runtime._cli_ready(kind, tmp_path) == expected
 
 
+@pytest.mark.parametrize(
+    ("kind", "platform", "sandbox", "windows_warning"),
+    [
+        ("claude-code", "win32", None, True),
+        ("codex", "win32", "strict", True),
+        ("opencode", "win32", None, True),
+        ("codex", "win32", "off", False),
+        ("codex", "linux", None, False),
+        ("openai", "win32", None, False),
+    ],
+)
+def test_windows_cli_failure_detail_is_scoped_to_unisolated_cli_policy(
+    kind: str, platform: str, sandbox: str | None, windows_warning: bool
+) -> None:
+    from ppma.bootstrap.engine_runtime import _connection_failure_detail
+
+    detail = _connection_failure_detail(kind, platform, sandbox)
+    assert ("Windows CLI isolation is unavailable" in detail) is windows_warning
+    if windows_warning:
+        assert "for this session" in detail
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("kind", ["claude-code", "codex", "opencode"])
 async def test_inconclusive_cli_status_failure_preserves_verified_connection(

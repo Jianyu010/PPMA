@@ -191,8 +191,8 @@ ordinary commands with the same deadlines and outcome contract.
 
 The Core permits only `ui.notify`, `ui.ask`, `resources.read` and registered `effect: none`
 tools on that wake. Plans, dispatches and mutations wait for full ingestion. Fast commands use
-an explicit fixed calibration prior (`fast` in calibration TOML, default 0.25); this is a
-configured prior, not an empirically learned probability. The decision basis names `phase=fast`.
+an explicit calibration prior (`fast` in calibration TOML, default 0.25); it is learned only
+from the labels of fast commands, so it stays that configured prior until they exist. The decision basis names `phase=fast`.
 
 The gate checkpoint and unfinished ingestion are committed together. Recovery resumes without
 repeating the gate, including when the switch has since been disabled. Full ingestion commits
@@ -214,7 +214,9 @@ read from the command's outcome:
   not a user signal. PPMA's own timer fires and records `no_outcome`.
 
 Silence outcomes are calibration labels and Core inputs like any other outcome; they are
-never treated as acceptance. Every command therefore carries a required `expires_at`.
+never treated as acceptance. PPMA's calibrator fits only judged outcomes (`path: asked` with
+`executed`, `rejected`, `modified`, `dismissed` or `failed`); silence and `auto` outcomes are
+recorded but neither raise nor lower a confidence. Every command therefore carries a required `expires_at`.
 
 ## 6a. Flow policy: what may leave PPMA, and to whom (ADR-0033)
 
@@ -262,6 +264,7 @@ a command, …). Both are optional and may be absent or empty; consumers tolerat
 | `POST` | `/v0/spaces/{space}/converse` | User ↔ PPMA chat. Streams `converse.delta` … `converse.done{decision_id}`. Commands issued during a reply are delivered on `/stream`, never inline. |
 | `GET` | `/v0/spaces/{space}/memory/views` · `/memory/views/{view}` | Snapshot reads. `MemoryView{view, version, statements[{id, text, confidence, origin: user\|app\|inferred, editable, updated_at}]}`; an unknown `origin` reads as `inferred`. Views: `about_me`, `project:{id}`. |
 | `GET` | `/v0/spaces/{space}/dispatches` · `/dispatches/{id}` | Bounded dispatch status. |
+| `GET` | `/v0/spaces/{space}/plans` | Owner only: `PlansResponse{space, items[{id, version, status: active\|stopped\|ended, title, about[text], ends?, next_step?{at?, what}, steps}]}`: the Commander's plans as the user reads them. `title` is derived from the `about` entries and the next step, never raw ids; `about` holds the entries' texts. |
 | `GET` | `/v0/spaces/{space}/decisions/{decision_id}/explain` | `{decision_id, rationale, basis[{kind, ref, note}], summary?, steps?[{kind, ref, summary}]}` (§7). |
 | `GET` | `/v0/spaces/{space}/flow` | Owner only: `FlowPolicy{space, clearances[{label, target, level, set_at}], labels[{type, sensitivity, set_at}], pending[{label, target, first_held_at, last_held_at, held, example}]}` (§6a). |
 | `PUT` | `/v0/spaces/{space}/flow/clearances/{label}/{target}` | Owner only: `ClearanceRequest{level: full\|deny\|ask}` → `Clearance`; `ask` unpins the pair; any answer clears its pending flow. |
@@ -386,6 +389,7 @@ One line per module of `ppma_contracts`:
 | `envelope` | `Message`, `Kind`, `Source`, `ResourceRef`. |
 | `standard` | Payloads of the reserved message types and the `STANDARD_TYPES` registry. |
 | `dispatches` | `DispatchStatus`, `DispatchView`, `DispatchList`. |
+| `plans` | `PlanStatus`, `PlanNextStep`, `PlanView`, `PlansResponse` (the owner's read of the Commander's plans). |
 | `converse` | `ConverseRequest`, the `converse.*` frames, `ConverseFrame` and its `TypeAdapter`. |
 | `manifest` | `AppManifest`, `ManifestReceipt`, execution policy and the auto-execute rule. |
 | `memory` | `Statement`, `MemoryView`, `MemoryViewSummary`, `MemoryViewList`, view helpers. |

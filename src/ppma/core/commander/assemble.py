@@ -13,6 +13,12 @@ space showed the request at once (#695) and answered it from what PPMA holds whi
 entry of the space are dropped from the binding (nothing dangles); the kept ones are cited as
 ``memory`` basis refs.
 
+A request from the request box was answered from memory in the feed (ADR-0040): on its wake the
+facade passes that reply in ``WokeBy.answered``. When every waking event is such an answered
+request (``answered_only``; kinds ``user_request`` and ``surface_change`` only), a decision whose
+only issued moves are ``ui.notify`` or ``ui.deliver_brief`` to the inbox is not issued and is
+recorded as unmet: it would answer the user twice, maybe differently (#810).
+
 Rule 12 (#262): an entry marked ``unplaced`` responds to something PPMA has no record of, so
 only the user may be told or asked about it. A non-``ui.*`` command, a dispatch or an effect plan
 bound to one is withheld as unmet; on a wake about one, an effect that names no entry it serves
@@ -45,7 +51,8 @@ Rule 15 (ADR-0039): an effect bound to a ``commitment`` someone else holds is wi
 with the holder named (a ``holder_hold`` basis ref, no Core notice); work nobody holds, or work
 handed to PPMA, is claimed first when the app has a claim tool, and the Core adds the claim, rule
 15's ``ui.ask``, an internal claim's notice and the release of work PPMA's failed dispatch held
-(``commander.holding``). Claims, releases, ``ui.*`` and queries are never checked.
+or a won claim this wake left unused (``commander.holding``). Claims, releases, ``ui.*`` and
+queries are never checked.
 
 Asks in a row (#494): a ``ui.ask`` decided on the answer to a ``ui.ask`` counts one more than the
 longest such chain that woke the Commander. Past ``MAX_ASKS_IN_ROW`` it is withheld as unmet: an
@@ -93,10 +100,11 @@ from ppma.core.decisions import BasisRef, CommandDraft, DispatchRequest
 from ppma.core.flow import check as flow_check
 from ppma.core.flow.content import ContentIndex
 from ppma.core.flow.labels import Pair, entry_sources, flow_of
+from ppma.core.records import INBOX_APP
 from ppma.core.surface.entry import EventSource, Unplaced
 from ppma.core.surface.holding import INTERNAL_PREFIX
 from ppma.hyper_agent.ports.harness import Budget, ContextItem
-from ppma_contracts.standard import UI_ASK, UI_NOTIFY, USER_REQUEST
+from ppma_contracts.standard import UI_ASK, UI_DELIVER_BRIEF, UI_NOTIFY, USER_REQUEST
 
 logger = logging.getLogger(__name__)
 
@@ -112,7 +120,8 @@ RULE_12_RATIONALE = "core rule 12: a response PPMA cannot place is told to the u
 UI_PREFIX = "ui."
 
 MAX_ASKS_IN_ROW = 3
-"""The most ``ui.ask`` commands in a row, each decided on the previous one's answer (#494)."""
+"""The most ``ui.ask`` commands in a row, each decided on the previous one's answer (#494), at
+the default proactivity; each level sets its own (``proactivity.Level.asks_in_row``, #820)."""
 
 ACKNOWLEDGEMENT = "PPMA has noted your request and is looking into it."
 """The rule 2 acknowledgement's body when the review may not reach the app (rule 13)."""
@@ -324,10 +333,13 @@ class _Assembly:
         if reason is None and not to_user:
             reason = self._effect_note(answered.about)
         bound = self.rule15.bound((*answered.about, *answered.premises), (answered.args,))
+        if holding_tool(answered.target, answered.type, self._view.manifests) is None:
+            # telling or asking about the work uses it too: only a claim or release does not
+            self.rule15.used.update(bound)
         if reason is None and not self.rule15.exempt(answered.target, answered.type):
             reason = self.rule15.check(bound, confidence=answered.confidence)
         asks_in_row = self._asks_in_row() if answered.type == UI_ASK else 0
-        if reason is None and asks_in_row > MAX_ASKS_IN_ROW:
+        if reason is None and asks_in_row > self._view.proactivity.asks_in_row:
             reason = (
                 f"withheld: the user has answered {asks_in_row - 1} asks in a row on this "
                 "question; do not ask again, decide with what the answers say or leave it open"
@@ -466,6 +478,8 @@ class _Assembly:
         # copied content under its true flow; HyperAgent checks the engine.
         copied = self.content.copied_from({"goal": answered.goal, "context": answered.context})
         self.content_dependencies.update(copied)
+        holds = self.rule15.bound(answered.about, (answered.goal, answered.context))
+        self.rule15.used.update(holds)
         now = self._settings.now
         deadline = answered.deadline or now + self._settings.default_deadline
         seconds = int((deadline - now).total_seconds())
@@ -489,7 +503,6 @@ class _Assembly:
         if held is not None:
             self.miss("dispatch", held)
             return None
-        holds = self.rule15.bound(answered.about, (answered.goal, answered.context))
         held = self.rule15.check(holds, confidence=CLAIM_CONFIDENCE)
         if held is not None:
             self.miss("dispatch", held)
@@ -528,6 +541,13 @@ class _Assembly:
                 self.unmet_refs.append(ref)
             if op is None:
                 continue
+            # A plan on the work uses it, whatever its steps and whether or not it is held.
+            self.rule15.used.update(
+                self.rule15.bound(
+                    op.about,
+                    [step.command.args for step in op.steps if step.command is not None],
+                )
+            )
             # Copied content is a dependency of the decision whether or not the plan is held:
             # the entries still shaped it, and later revocation reads its relied_on.
             copied = tuple(
@@ -596,7 +616,12 @@ class _Assembly:
             self.holds.append(HoldChange(entry_id, "internal"))
             self._tell(entry_id, "PPMA took on work", taken_notice(self._view.entries[entry_id]))
         commanded = [change.entry_id for change in self.holds if change.kind == "release"]
-        for owed in self.rule15.releases(self._view.work.values(), commanded):
+        owed_releases = self.rule15.releases(self._view.work.values(), commanded)
+        released = [*commanded, *(o if isinstance(o, str) else o.entry_id for o in owed_releases)]
+        owed_releases += self.rule15.dropped(
+            self._woke_by.plain_refs, self._view.work, self._view.plans.values(), released
+        )
+        for owed in owed_releases:
             if isinstance(owed, Wanted):
                 self._issue(owed)
                 continue
@@ -749,6 +774,37 @@ def replace_about(op: PlanOp, about: Sequence[str]) -> PlanOp:
     return op.model_copy(update={"about": tuple(about)})
 
 
+REQUEST_WAKE_KINDS = frozenset({USER_REQUEST_KIND, "surface_change"})
+"""The wake kinds a request's own intake raises: a wake with any other kind may be about
+something else the user should be told."""
+
+
+def _repeats_feed_answer(
+    commands: Sequence[CommandDraft],
+    issued_by_model: int,
+    woke_by: WokeBy,
+    dispatch: DispatchRequest | None,
+    plans: Sequence[PlanOp],
+) -> bool:
+    """Whether what the Core would issue only tells the inbox again what it already answered
+    (#810).
+
+    A request from the request box is answered from memory in the feed (ADR-0040). On its own
+    wake, a decision whose every *issued* move is a model-written ``ui.notify`` or
+    ``ui.deliver_brief`` to the inbox makes no move but a second answer, which may contradict the
+    first. It is judged after validation: a sibling move the Core withheld does not let the
+    repeat out (#815 review F1), and a Core notice (rules 12 and 15) is never dropped.
+    """
+    if not woke_by.answered_only or not set(woke_by.kinds) <= REQUEST_WAKE_KINDS:
+        return False
+    if not commands or dispatch is not None or plans or len(commands) != issued_by_model:
+        return False
+    return all(
+        draft.type in (UI_NOTIFY, UI_DELIVER_BRIEF) and draft.target == INBOX_APP
+        for draft in commands
+    )
+
+
 def assemble(
     space_view: SpaceView,
     woke_by: WokeBy,
@@ -761,11 +817,20 @@ def assemble(
     work = _Assembly(space_view, woke_by, settings)
     for answered in answer.commands:
         work.command(answered)
+    issued_by_model = len(work.commands)
     dispatch = work.dispatch(answer.dispatch)
     plans = work.plans(answer)
     work.holding()
     work.fallback(answer.review)
     work.tell_unplaced()
+    if _repeats_feed_answer(work.commands, issued_by_model, woke_by, dispatch, plans):
+        # Recorded as unmet, so the decision's explanation shows what was not sent and why.
+        for draft in work.commands:
+            work.miss(
+                f"{draft.target}.{draft.type}",
+                "rule 2: the PPMA inbox already answered this request in the feed; not told twice",
+            )
+        work.commands.clear()
     for wanted in answer.unmet:
         if wanted.strip():
             work.miss("wanted", wanted.strip())

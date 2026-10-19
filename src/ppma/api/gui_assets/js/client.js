@@ -9,6 +9,7 @@
 //                             /_local/flow/event-types   (#433, the manifests' event types)
 //   backup   ->  Runtime      /_local/status, /_local/export  (ADR-0035, #461, #462, #464)
 //   timezone ->  Core         /_local/timezone          (#668, the user's zone)
+//   proactivity -> Core       /_local/proactivity       (#820, how readily PPMA acts)
 //   holding  ->  Core         /v0/spaces/me/holding     (ADR-0039, #735: take_open per app)
 //
 // Each area is "live" when PPMA answers its collection route, and falls back to "preview" (in-memory
@@ -47,6 +48,7 @@ export const sources = {
   flow: { mode: "preview", reason: "not checked yet" },
   backup: { mode: "preview", reason: "not checked yet" },
   timezone: { mode: "preview", reason: "not checked yet" },
+  proactivity: { mode: "preview", reason: "not checked yet" },
   holding: { mode: "preview", reason: "not checked yet" },
   memory: { mode: "preview", reason: "not checked yet" },
   work: { mode: "preview", reason: "not checked yet" },
@@ -338,6 +340,42 @@ export const timezone = {
   },
 };
 
+// ------------------------------------------------------------------ proactivity (Core, #820)
+//
+// Proactivity { value, level, pinned, set_at, levels: [{value, level, summary}], window_days,
+//               counts: {asks, notifications, actions, missions, held} }
+// PUT snaps the value to the nearest stop. Preview shows Balanced and sends nothing.
+
+const PREVIEW_LEVELS = [
+  { value: 0, level: "off", summary: "PPMA only answers what you ask it. It starts nothing on its own." },
+  { value: 0.25, level: "quiet", summary: "PPMA answers you and finishes work already under way, but opens nothing new." },
+  { value: 0.5, level: "balanced", summary: "PPMA acts when acting clearly helps you now." },
+  { value: 0.75, level: "active", summary: "PPMA looks for next steps and takes or suggests them rather than wait." },
+  { value: 1, level: "eager", summary: "PPMA moves every open matter forward, and asks you whenever a choice is yours." },
+];
+
+const previewProactivity = () => ({
+  value: 0.5,
+  level: "balanced",
+  pinned: false,
+  set_at: null,
+  levels: PREVIEW_LEVELS,
+  window_days: 7,
+  counts: { asks: 0, notifications: 0, actions: 0, missions: 0, held: 0 },
+});
+
+export const proactivity = {
+  get: () => live("proactivity", () => call("GET", "/_local/proactivity"), previewProactivity, PROBE),
+  /** Set the dial; needs the live route: preview saves nothing. */
+  set: async (value) => {
+    if (sources.proactivity.mode !== "live") await proactivity.get();
+    if (sources.proactivity.mode !== "live") {
+      throw new PpmaError(503, "PPMA is not connected, so nothing was saved. Open PPMA from its desktop app and retry.");
+    }
+    return call("PUT", "/_local/proactivity", { value });
+  },
+};
+
 // ------------------------------------------------------------------ apps (bridge, #290)
 //
 // AppLink      { app_id, name, kind: "native"|"connector", shares: string[],
@@ -592,8 +630,9 @@ async function readEvents(path, onData, signal) {
 
 // ------------------------------------------------------------------ what PPMA knows (Core, #480)
 //
-// The owner's read of the space: the about_me memory view (statements with their origin) and the
-// dispatches (work at hand, work done). Both are owner-only routes of the north contract.
+// The owner's read of the space: the about_me memory view (statements with their origin), the
+// dispatches and the plans (work at hand, work done). All are owner-only routes of the north
+// contract.
 
 const MEMORY_SPACE = "me";
 
@@ -613,4 +652,19 @@ export const memory = {
     live("work", () => call("GET", `/v0/spaces/${MEMORY_SPACE}/dispatches`), preview.memory.dispatches, PROBE).then(
       (list) => list.dispatches,
     ),
+  /**
+   * The Commander's plans, or [] on a backend that doesn't serve the route yet. Its own read, not
+   * gated on the dispatches probe, so the panel reads it beside the others (#836 review F2); with
+   * no PPMA to reach it shows the samples, like the rest of the page.
+   */
+  plans: async () => {
+    try {
+      const result = await call("GET", `/v0/spaces/${MEMORY_SPACE}/plans`);
+      return result?.items ?? [];
+    } catch (error) {
+      if (!(error instanceof Missing)) throw error;
+      if (error.status === 404 || error.status === 405) return [];
+      return (await preview.memory.plans()).items ?? [];
+    }
+  },
 };
