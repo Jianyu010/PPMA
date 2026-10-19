@@ -84,7 +84,7 @@ def post_json(
             raise LLMError("chat-completions response exceeds 8 MiB limit")
         try:
             decoded = json.loads(b"".join(chunks).decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
+        except (ValueError, RecursionError):
             raise LLMError("chat-completions response contains invalid JSON or UTF-8") from None
     if not isinstance(decoded, dict):
         raise LLMError("chat-completions response is not a JSON object")
