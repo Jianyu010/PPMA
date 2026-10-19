@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 import threading
 from collections import Counter
 from pathlib import Path
@@ -24,7 +25,7 @@ class FakeExecutor:
 
     def __call__(self, command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         script = str(subject.ROOT / "scripts/conformance_serve.py")
-        assert command[:2] == [subject.sys.executable, script]
+        assert command[:2] == [sys.executable, script]
         assert kwargs["cwd"] == subject.ROOT
         assert kwargs["check"] is False
         assert kwargs["text"] is True
