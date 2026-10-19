@@ -493,3 +493,63 @@ def test_rule_2_does_not_claim_an_unplaced_entry_rule_12_must_tell() -> None:
     bodies = [d.args["body"] for d in proposal.commands if d.type == "ui.notify"]
     assert len(bodies) == 2
     assert any("an invitation PPMA sent" in body for body in bodies)
+
+def test_decide_sees_live_mission_capabilities_without_vendor_names() -> None:
+    async def scenario() -> None:
+        state = InMemoryStateStore(clock=clock)
+        await seed_system(state, (health_manifest(),))
+        await seed(state, SPACE, [entry_delta(entry("s1"))])
+        agent = FakeAgent({"command.decide": decide(silence="no action")}, clock=clock)
+        seen: list[frozenset[str]] = []
+
+        async def capabilities(labels: frozenset[str]) -> str:
+            seen.append(labels)
+            return "A checked-in mission agent can edit files in a private workspace."
+
+        from ppma.core.commander.commander import Commander
+        from ppma.core.expiry import ExpiryPolicy
+        from ppma.core.plugins.registry import PluginRegistry
+
+        actor = Commander(
+            state, agent, PluginRegistry(state), clock=clock, ids=lambda: "id",
+            expiry=ExpiryPolicy(), dispatch_capabilities=capabilities,
+        )
+        await actor.wake(SPACE, woke())
+        assert len(seen) == 1
+        assert isinstance(seen[0], frozenset)
+        instructions = agent.requests[0].instructions
+        assert "- Mission capabilities: A checked-in mission agent can edit files" in instructions
+        assert "claude-code" not in instructions
+
+        # Early wakes are not allowed to dispatch, so they must not query the roster.
+        agent.requests.clear()
+        await actor.wake(SPACE, woke(), fast=True)
+        assert len(seen) == 1
+        assert "Mission capabilities:" not in agent.requests[0].instructions
+
+    asyncio.run(scenario())
+
+
+def test_decide_capability_lookup_error_does_not_abort_the_wake() -> None:
+    async def scenario() -> None:
+        state = InMemoryStateStore(clock=clock)
+        await seed_system(state, (health_manifest(),))
+        await seed(state, SPACE, [entry_delta(entry("s1"))])
+        agent = FakeAgent({"command.decide": decide(silence="no action")}, clock=clock)
+
+        async def broken(_: frozenset[str]) -> str:
+            raise RuntimeError("roster unavailable")
+
+        from ppma.core.commander.commander import Commander
+        from ppma.core.expiry import ExpiryPolicy
+        from ppma.core.plugins.registry import PluginRegistry
+
+        actor = Commander(
+            state, agent, PluginRegistry(state), clock=clock, ids=lambda: "id",
+            expiry=ExpiryPolicy(), dispatch_capabilities=broken,
+        )
+        proposal = await actor.wake(SPACE, woke())
+        assert proposal.skipped is None
+        assert "do not assume file editing" in agent.requests[0].instructions
+
+    asyncio.run(scenario())
