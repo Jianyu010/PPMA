@@ -191,8 +191,8 @@ ordinary commands with the same deadlines and outcome contract.
 
 The Core permits only `ui.notify`, `ui.ask`, `resources.read` and registered `effect: none`
 tools on that wake. Plans, dispatches and mutations wait for full ingestion. Fast commands use
-an explicit fixed calibration prior (`fast` in calibration TOML, default 0.25); this is a
-configured prior, not an empirically learned probability. The decision basis names `phase=fast`.
+an explicit calibration prior (`fast` in calibration TOML, default 0.25); it is learned only
+from the labels of fast commands, so it stays that configured prior until they exist. The decision basis names `phase=fast`.
 
 The gate checkpoint and unfinished ingestion are committed together. Recovery resumes without
 repeating the gate, including when the switch has since been disabled. Full ingestion commits
@@ -214,7 +214,9 @@ read from the command's outcome:
   not a user signal. PPMA's own timer fires and records `no_outcome`.
 
 Silence outcomes are calibration labels and Core inputs like any other outcome; they are
-never treated as acceptance. Every command therefore carries a required `expires_at`.
+never treated as acceptance. PPMA's calibrator fits only judged outcomes (`path: asked` with
+`executed`, `rejected`, `modified`, `dismissed` or `failed`); silence and `auto` outcomes are
+recorded but neither raise nor lower a confidence. Every command therefore carries a required `expires_at`.
 
 ## 6a. Flow policy: what may leave PPMA, and to whom (ADR-0033)
 

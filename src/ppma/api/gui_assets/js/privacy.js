@@ -37,9 +37,25 @@ const TRUST_TEXT = {
 
 const SLOT_TEXT = { main: "Main agent", system1: "System-1 model" };
 
-/** "Allow health details in Calendar?" — the ask-once question of one pending flow. */
-export function question(pending, appName) {
-  return `Allow ${labelText(pending.label)} in ${appName(pending.target)}?`;
+// The kind of information, as the sentence "your … information" reads it.
+const INFO_TEXT = { health: "health", financial: "financial", personal: "personal", general: "general" };
+const infoText = (label) => INFO_TEXT[label] ?? String(label);
+
+/** The pending flows of one target app, in the label order of the page. */
+export function groupPending(pending) {
+  const order = (label) => (ALL_LABELS.includes(label) ? ALL_LABELS.indexOf(label) : ALL_LABELS.length);
+  const byTarget = new Map();
+  for (const item of pending) {
+    if (!byTarget.has(item.target)) byTarget.set(item.target, []);
+    byTarget.get(item.target).push(item);
+  }
+  return [...byTarget].map(([target, items]) => ({ target, items: items.sort((a, b) => order(a.label) - order(b.label)) }));
+}
+
+/** "Let PPMA use your health and financial information when acting in Calendar?" — the direction is
+ * PPMA's own information going into commands for the app, not the app reading it. */
+export function question(labels, app) {
+  return `Let PPMA use your ${list(labels.map(infoText), "and")} information when acting in ${app}?`;
 }
 
 export function renderPrivacy(root) {
@@ -115,34 +131,65 @@ export function renderPrivacy(root) {
       pending.length === 0
         ? h("p", { class: "slot-sub" }, "Nothing is waiting. When PPMA holds something back because you haven't decided, it asks here.")
         : h("p", { class: "slot-sub" }, "PPMA held these back until you decide. Your answer applies from now on."),
-      pending.map((item) =>
-        h(
+      groupPending(pending).map((group) => {
+        const name = appName(group.target);
+        const several = group.items.length > 1;
+        const held = group.items.reduce((sum, item) => sum + item.held, 0);
+        const latest = group.items.reduce((a, b) => (a.last_held_at >= b.last_held_at ? a : b));
+        const types = [...new Set(group.items.map((item) => item.example))].sort();
+        const busy = state.busy !== null;
+        const all = list(group.items.map((item) => infoText(item.label)), "and");
+        return h(
           "div",
-          { class: "ask-row", "data-pending": `${item.label}/${item.target}` },
-          h("p", { class: "ask-title" }, question(item, appName)),
+          { class: "ask-row", "data-pending": group.target },
+          h("p", { class: "ask-title" }, question(group.items.map((item) => item.label), name)),
           h(
             "p",
             { class: "hint" },
-            `${item.held} ${item.held === 1 ? "action" : "actions"} held (latest: ${item.example}, ${ago(item.last_held_at)}).`,
+            `${name} doesn't read your data and nothing is sent to it now. PPMA held back commands for ${name} ${held} ${held === 1 ? "time" : "times"} (latest: ${list(types, "and")}, ${ago(latest.last_held_at)}) because they would draw on this information.`,
           ),
+          several &&
+            group.items.map((item) =>
+              h(
+                "div",
+                { class: "row", "data-pending": `${item.label}/${item.target}` },
+                h("span", {}, `Your ${infoText(item.label)} information`),
+                h("button", { class: "btn", type: "button", "aria-label": `Allow PPMA to use your ${infoText(item.label)} information in ${name}`, disabled: busy, onclick: () => answer([item], "full") }, "Allow"),
+                h("button", { class: "btn", type: "button", "aria-label": `Never let PPMA use your ${infoText(item.label)} information in ${name}`, disabled: busy, onclick: () => answer([item], "deny") }, "Never"),
+              ),
+            ),
           h(
             "div",
             { class: "row" },
-            h("button", { class: "btn btn-primary", type: "button", disabled: state.busy !== null, onclick: () => answer(item, "full") }, "Allow fully"),
-            h("button", { class: "btn", type: "button", disabled: state.busy !== null, onclick: () => answer(item, "deny") }, "Never"),
+            h("button", { class: "btn btn-primary", type: "button", "aria-label": `Allow PPMA to use your ${all} information in ${name}`, disabled: busy, onclick: () => answer(group.items, "full") }, several ? "Allow all" : "Allow"),
+            h("button", { class: "btn", type: "button", "aria-label": `Never let PPMA use your ${all} information in ${name}`, disabled: busy, onclick: () => answer(group.items, "deny") }, several ? "Never for all" : "Never"),
           ),
-        ),
-      ),
+        );
+      }),
       messageFor("pending"),
     );
   };
 
-  const answer = (item, level) =>
-    run("pending", () => flow.setClearance(item.label, item.target, level), () =>
-      level === "full"
-        ? `${appName(item.target)} may now receive ${labelText(item.label)}.`
-        : `${appName(item.target)} will never receive ${labelText(item.label)}.`,
+  const answer = (items, level) => {
+    const name = appName(items[0].target);
+    const what = list(items.map((item) => infoText(item.label)), "and");
+    return run(
+      "pending",
+      async () => {
+        try {
+          for (const item of items) await flow.setClearance(item.label, item.target, level);
+        } finally {
+          // A failure partway leaves the earlier labels set: show the card as it now stands.
+          state.policy = await flow.get().catch(() => state.policy);
+        }
+      },
+      () =>
+        level === "full"
+          ? `PPMA may now use your ${what} information when acting in ${name}.`
+          : `PPMA will never use your ${what} information when acting in ${name}.`,
+      { reload: false },
     );
+  };
 
   // --------------------------------------------------------------- warnings
 
@@ -233,11 +280,11 @@ export function renderPrivacy(root) {
     return h(
       "section",
       { class: "slot", "data-privacy": "clearances" },
-      h("h3", { class: "slot-title" }, "What each app may receive"),
+      h("h3", { class: "slot-title" }, "What PPMA may use in each app"),
       h(
         "p",
         { class: "slot-sub" },
-        "May PPMA pass this kind of detail to this app? General information, and anything an app told PPMA itself, always go back to that app.",
+        "May PPMA use this kind of information when acting in this app? General information, and anything an app told PPMA itself, always go back to that app.",
       ),
       apps.length === 0
         ? h("p", { class: "hint grid-empty" }, "No app is linked yet.")
@@ -252,7 +299,7 @@ export function renderPrivacy(root) {
                 return h(
                   "span",
                   { class: "grid-cell", "data-clearance": key },
-                  levelSelect(level.get(key) ?? "ask", (next) => setClearance(label, app, next), `${labelText(label)} to ${appName(app)}`),
+                  levelSelect(level.get(key) ?? "ask", (next) => setClearance(label, app, next), `PPMA using your ${infoText(label)} information in ${appName(app)}`),
                   held.has(key) && h("span", { class: "held" }, `${held.get(key)} held`),
                 );
               }),
@@ -265,10 +312,10 @@ export function renderPrivacy(root) {
   const setClearance = (label, target, level) =>
     run("clearances", () => flow.setClearance(label, target, level), () =>
       level === "ask"
-        ? `PPMA will ask before ${labelText(label)} reach ${appName(target)}.`
+        ? `PPMA will ask before using your ${infoText(label)} information in ${appName(target)}.`
         : level === "full"
-          ? `${appName(target)} may receive ${labelText(label)}.`
-          : `${appName(target)} will never receive ${labelText(label)}.`,
+          ? `PPMA may use your ${infoText(label)} information when acting in ${appName(target)}.`
+          : `PPMA will never use your ${infoText(label)} information when acting in ${appName(target)}.`,
     );
 
   // --------------------------------------------------------------- event-type labels

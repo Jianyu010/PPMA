@@ -50,6 +50,12 @@ class Delta:
     value: Mapping[str, Any] | None
 
 
+MODEL_ORIGIN = "model"
+"""A command a model proposed (the Commander, rule 15's claims): calibrated by its raw band."""
+PLAN_ORIGIN = "plan"
+"""A plan's pre-approved effect step (no model call): calibrated from plan-step labels (#821)."""
+
+
 @dataclass(frozen=True, slots=True)
 class CommandDraft:
     """A command the Core wants to issue, before calibration.
@@ -71,6 +77,9 @@ class CommandDraft:
     asks_in_row: int = 0
     """For a ``ui.ask``: how many asks in a row, this one included, each decided on the answer to
     the one before (#494); stored on its work record. ``0`` for every other command."""
+    origin: str = MODEL_ORIGIN
+    """Who decided it, set by the Core (never a source): ``MODEL_ORIGIN`` or ``PLAN_ORIGIN``.
+    The calibrator learns each origin from its own labels (#821)."""
 
 
 @dataclass(frozen=True, slots=True)

@@ -21,11 +21,10 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
-- 2026-10-19 — **The About you panel is four cards that open (#778)**: *What PPMA knows* shows its
-  four sections (what you told PPMA, what it worked out, work at hand, work done) as compact
-  cards in a grid, each with its title, count and a one-line preview. Clicking a card — a keyboard-
-  accessible button — opens that section's full list with a Back control; counts match the lists, and
-  a growing section no longer pushes the others out of view. Loading and `?sample=1` are unchanged.
+- 2026-10-19 — **Privacy questions say which way data flows (#812)**: "Allow financial details in Git & GitHub?" is now "Let PPMA use your financial information when acting in Git & GitHub?", with the held action types; a target's pending labels are one question (per-label Allow/Never, Allow all). The clearance API is unchanged.
+
+
+
 Every change worth knowing gets a status entry: a new file `docs/status/YYYY-MM-DD-<slug>.md`
 holding one bullet, `- YYYY-MM-DD — **What is now true (#n)**: …` (how: `docs/status/README.md`).
 Never edit this list by hand: one file per entry means parallel PRs never edit the same lines

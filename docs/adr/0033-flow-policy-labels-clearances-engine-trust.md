@@ -74,9 +74,12 @@ Alternatives considered:
    other commands of the decision still issue. A pair held for `ask` is recorded as a **pending
    flow** per `(label, target)` (first and last time held, count, an example command type) and
    listed on the owner's flow route; the owner's answer (`full` or `deny`) is pinned and clears
-   the pending record. The ask-once question in the shared inbox ("Allow health details in
-   Calendar? Full / Never") renders that list once the inbox exists (#286); until then the
-   owner answers on the route or in PPMA's app.
+   the pending record. The ask-once question renders that list once the inbox exists (#286); until then the
+   owner answers on the route or in PPMA's app. Its wording names the direction: "Let PPMA use
+   your health and financial information when acting in Calendar?" (the app reads nothing; the
+   clearance lets PPMA build commands for it from that information). Pending pairs of one target
+   are one question with a choice per label and Allow all / Never for all; each answer is still
+   one per-`(label, target)` clearance (#812).
 
 6. **Engines (#159).** Every ask and every dispatch envelope carries the union of the labels of
    everything that informed it (ADR-0028 decision 8); the Core stamps it. Each engine has a
