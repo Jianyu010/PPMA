@@ -2030,7 +2030,8 @@ def test_usage_layout_docks_warning_above_counters_away_from_greeting() -> None:
     display_rule = styles.split(".usage-display {", 1)[1].split("}", 1)[0]
     warning_rule = styles.split(".usage-warning-slot {", 1)[1].split("}", 1)[0]
     assert "position: fixed" in dock_rule
-    assert "right: 16px" in dock_rule and "bottom: 16px" in dock_rule
+    assert "right: 16px" in dock_rule
+    assert "bottom: 16px" in dock_rule
     assert "flex-direction: column" in dock_rule
     assert "align-items: flex-end" in dock_rule
     assert "pointer-events: none" in dock_rule
