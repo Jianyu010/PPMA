@@ -21,10 +21,6 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
-- 2026-10-19 — **The Commander's plans reach Work at hand (#781)**: the owner-only `GET
-  /v0/spaces/{space}/plans` reads a space's plans as `PlanView`s — a human title from the
-  `about` entries and next step, the due time and step count, never raw ids. The About you panel
-  lists active plans next to in-flight dispatches and sends stopped/ended ones to Work done.
 - 2026-10-19 — **Privacy questions say which way data flows (#812)**: "Allow financial details in Git & GitHub?" is now "Let PPMA use your financial information when acting in Git & GitHub?", with the held action types; a target's pending labels are one question (per-label Allow/Never, Allow all). The clearance API is unchanged.
 
 
@@ -44,11 +40,6 @@ date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   changes only by its own app: the model's verbs may add evidence but never supersede, replace
   or retire it, and an `observe` naming its `work` reinforces it; a request that hands the work
   back reaches the Commander, which releases.
-- 2026-10-19 — **The About you panel is four cards that open (#778)**: *What PPMA knows* shows its
-  four sections (what you told PPMA, what it worked out, work at hand, work done) as compact
-  cards in a grid, each with its title, count and a one-line preview. Clicking a card — a keyboard-
-  accessible button — opens that section's full list with a Back control; counts match the lists, and
-  a growing section no longer pushes the others out of view. Loading and `?sample=1` are unchanged.
 
 - 2026-10-19 — **Calendar events are labelled (#813)**: `gcal.*` declares `personal`, as `code.*` and `eventkit.*` already did. `gmail.*` stays unlabelled on purpose: a mailbox mixes financial, health and personal mail and a manifest carries one label. The suite apps are still unlabelled.
 
