@@ -36,7 +36,13 @@ from ppma.core.ingestor.progress import parse as parse_progress
 from ppma.core.ingestor.proposal import USER_REQUEST_WAKE, until_timer_key
 from ppma.core.ingestor.surfaces import entry_key
 from ppma.core.ingestor.user_words import answered_requests
-from ppma.core.records import COULD_NOT_ANSWER, INBOX_APP, OWNER_SPACE, SYSTEM_SPACE
+from ppma.core.records import (
+    COULD_NOT_ANSWER,
+    INBOX_APP,
+    NOTHING_TO_ADD,
+    OWNER_SPACE,
+    SYSTEM_SPACE,
+)
 from ppma.core.skeleton.nodes import Node, entry_node
 from ppma.core.surface import holding
 from ppma.core.surface.entry import EventSource, Hold
@@ -295,7 +301,12 @@ class Wake:
             if message.type != USER_REQUEST or message.source.app != INBOX_APP:
                 continue
             reply = await self._reply_to(space, message.id, after=request.seq)
-            if reply is not None and not reply.startswith(COULD_NOT_ANSWER):
+            # Neither "could not answer" nor an empty reply answered the user (#815 F7).
+            if (
+                reply is not None
+                and not reply.startswith(COULD_NOT_ANSWER)
+                and reply != NOTHING_TO_ADD
+            ):
                 found[message.id] = reply
         return found
 

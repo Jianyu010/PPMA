@@ -616,3 +616,16 @@ async def test_an_answer_recorded_while_deciding_still_stops_the_repeat(tmp_path
         assert "answered_in_feed" not in v0.block(decide, "WOKE_BY")  # asked before the answer
         assert [i["kind"] for i in feed].count("answer") == 1
         assert [i for i in feed if i["kind"] == "notification"] == []
+
+
+@pytest.mark.anyio
+async def test_an_empty_feed_answer_lets_the_commander_tell(tmp_path: Path) -> None:
+    """#815 review F7: an engine that returns no text leaves the feed's 'nothing to add yet',
+    which answers nothing; the Commander's notice goes."""
+    agent = AnsweredThenDecides(_again(), reply="")
+    async with v0.v0_backend(tmp_path, agent) as app:
+        feed = await _answered_then_decided(app, agent)
+        decide = v0.requests_for(agent, DECIDE)[0]
+        assert "answered_in_feed" not in v0.block(decide, "WOKE_BY")
+        told = [i["title"] for i in feed if i["kind"] == "notification"]
+        assert "Your latest achievement" in told
