@@ -32,7 +32,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { parseAsk } = require("./notices");
 
-const DEFAULT_SEEN = path.join(os.homedir(), ".local", "share", "ppma-desktop", "inbox-seen.json");
+const DEFAULT_SEEN = process.env.PPMA_INBOX_SEEN_PATH || path.join(os.homedir(), ".local", "share", "ppma-desktop", "inbox-seen.json");
 const POLL_MS = 5000; // the page's own fallback poll (ppma-app.md §3.3)
 const MAX_SEEN = 1000; // ids of items no longer listed kept per space (every listed one is kept)
 const MAX_ANNOUNCED = 3; // more new items at once (PPMA was busy while the app was closed) get one summary

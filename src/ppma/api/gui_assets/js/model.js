@@ -111,6 +111,17 @@ export function renderModel(root) {
               state.message = null;
               root.querySelector(`[data-engine-message="${slot}"]`)?.remove();
             }
+            // Polls change detail independently of status. Keep the saved text current even
+            // during an edit, so an edit-and-revert cannot resurrect an outdated diagnostic.
+            const detail = root.querySelector(`[data-engine-detail="${slot}"]`);
+            if (detail?.matches?.(`[data-engine-detail="${slot}"]`)) {
+              detail.textContent = next.detail ?? "";
+              detail.className = `detail status-${next.status}`;
+              detail.hidden = !matchesDraft || !next.detail || (
+                state.message?.slot === slot
+                && String(state.message.text ?? "").trim() === String(next.detail).trim()
+              );
+            }
           }
         } catch {
           // The next tick may recover. Never claim an old success is still live.
@@ -327,7 +338,18 @@ export function renderModel(root) {
       select && h("p", { class: "hint" }, meta.hint),
       ...fields,
       !isApi && meta.cli && h("p", { class: "hint mono" }, `$ ${meta.cli}  ·  login checked when you test`),
-      view.detail && view.kind && !isDirty(slot) && h("p", { class: `detail status-${view.status}`, "data-engine-detail": slot }, view.detail),
+      // Keep the saved diagnostic in the DOM even when a test repeats it: typing edits the
+      // existing nodes in place, so it must be possible to restore this detail on edit/revert.
+      // Keep one dormant detail node for configured engines even before their first error:
+      // health polls update the existing node in place without redrawing edited fields.
+      view.kind && kind === view.kind && h("p", {
+        class: `detail status-${view.status}`,
+        "data-engine-detail": slot,
+        hidden: isDirty(slot) || !view.detail || (
+          state.message?.slot === slot
+          && String(state.message.text ?? "").trim() === String(view.detail).trim()
+        ),
+      }, view.detail ?? ""),
       messageFor(slot),
       h(
         "div",
@@ -486,7 +508,9 @@ export function renderModel(root) {
     }
     // The old saved engine's diagnostic must not be presented as draft health.
     const detail = root.querySelector(`[data-engine-detail="${slot}"]`);
-    if (detail?.matches?.(`[data-engine-detail="${slot}"]`)) detail.hidden = draft;
+    if (detail?.matches?.(`[data-engine-detail="${slot}"]`)) {
+      detail.hidden = draft || !state[slot]?.detail;
+    }
     // An earlier probe tested a *different* form; discard its result on input.
     if (state.message?.slot === slot) {
       state.message = null;

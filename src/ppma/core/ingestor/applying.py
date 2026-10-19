@@ -11,7 +11,8 @@ no record of marks the entries it created ``unplaced``, or gets an ``episode`` t
 The pending applications are kept so the facade can replay them on fresh entries after a stale
 commit, without a new model call (``Ingestor.reapply``). One deterministic rule runs before a verb
 is applied: an ``observe`` whose record names an existing entry's identity is redirected to
-``reinforce`` (#389), so the same thing is never observed twice.
+``reinforce`` (#389), so the same thing is never observed twice; one naming held work (ADR-0039)
+always is, so the work keeps one entry and its holder (#792).
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -30,7 +31,7 @@ from ppma.core.surface.entry import (
     Tier,
     Unplaced,
 )
-from ppma.core.surface.identity import find_same
+from ppma.core.surface.identity import find_held, find_same
 from ppma.core.surface.primitives import Actor, add_evidence, create_entry, derive_origin
 from ppma.core.surface.verb_types import (
     Applied,
@@ -234,7 +235,11 @@ def _same_identity_redirect(
     drop. Returns the replacement, or None to apply the observe as it stands. The observe's links
     are dropped: the record is not a new thing to relate, it is evidence for one already held.
 
-    Two cases keep the observe. A category whose default tier is not profile (``episode``,
+    A record naming the ``work`` of an entry that carries a holder record always reinforces that
+    entry, whatever its category's tier or the record's origin (#792): who holds the work is
+    Core state on one entry, never split across a holderless duplicate. Only evidence is added.
+
+    Otherwise two cases keep the observe. A category whose default tier is not profile (``episode``,
     ``commitment``, ``decision``, ``fact``): its hint names a kind of thing, so two lunches share
     it. And a record that would get a stronger origin than the held entry's (an app's own record
     of what PPMA only inferred): folding it in as evidence would drop the app's authority.
@@ -248,11 +253,20 @@ def _same_identity_redirect(
     if not isinstance(category_name, str):
         category_name = record.category
     category = categories.get(category_name)
-    if category is None or category.default_tier is not Tier.PROFILE:
-        return None
     data = args.get("data")
     if not isinstance(data, dict):
         data = record.data
+    if category is None:
+        return None
+    held = find_held(entries.values(), category, data)
+    if held is not None:
+        return VerbApplication(
+            verb="reinforce",
+            args={"entry": held.entry_id, "record": index},
+            reason=f"the work {held.entry_id} holds; {application.reason}",
+        )
+    if category.default_tier is not Tier.PROFILE:
+        return None
     entry = find_same(entries.values(), category, data)
     if entry is None:
         return None

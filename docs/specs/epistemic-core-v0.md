@@ -204,6 +204,10 @@ the event with each read resource re-pointed to its stored file, and deletes the
 
 One atomic commit per event through `core.commit`: entry changes, evidence, skeleton nodes and
 links, and the list of surface changes this commit made. Provenance is recorded (invariant 9).
+With the early wake on (`PPMA_FAST_EVENTS=on`, off by default) an event's handling is one commit
+**per trigger** — the gate commit and, later, the commit that finishes the ingestion it owed
+(`ingest/<event_id>`) — and never two commits in one call
+(docs/adr/0026-ingestor-commander-and-ask-replace-deliberation.md, Amendment 1, #405).
 
 ### 6.5 Batch intake (history import)
 
@@ -601,7 +605,12 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     (`Entry.hold`: holder, strength, who, offered, until, the report's id, the Core's
     `held_since` keyed on `(holder, who, strength)`, the hand-over, PPMA's claim and released
     claims); `closed` retires it. Only the Core or the entry's own app sets a holder
-    (`set_holder`, no verb names it), so no model answer can. A report whose `causation_id`
+    (`set_holder`, no verb names it), so no model answer can. A held commitment changes only by
+    its own app (primitives rule 9, #792): the user's words, another app and the Core actor may
+    add evidence and links, never supersede, replace, retire it or move its tier or `until`,
+    no new entry may name its `work` (a `contradict` is dropped), and an `observe` naming
+    it reinforces it, so the work keeps one entry and its
+    holder. Words that hand work back reach the Commander, which releases. A report whose `causation_id`
     names PPMA's claim in force reads as `ppma`; a released claim's does not. In the Commander
     (`commander/holding.py`), a command, dispatch or plan effect step bound to a held commitment
     (`about`, `premises`, or its `work` URI in args, goal or context) is checked: `ppma` passes;
@@ -615,8 +624,12 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     wakes the Commander; `executed` makes PPMA the holder, `rejected`/`failed` leaves the work
     unstarted until the app reports again. An app with no claim tool gets an internal claim
     and the user is told. A dispatch on held work that ends other than `completed` releases it
-    (the app's `holding: release` tool, else the user is told once); a release only ever ends
-    PPMA's own hold. A plan's effect step is checked again when it fires, and held unless PPMA
+    (the app's `holding: release` tool, else the user is told once); so does a won claim no
+    work uses: on the wake its outcome caused, when the decision binds no command (a `ui.*` or
+    query included; a claim or release is not a use), dispatch or plan (whatever its steps) to
+    the work, issued or withheld, and no other open work or active plan hangs on it,
+    the Core releases it (#792; the held effect is not kept to start by itself, the outcome
+    wake decides). A release only ever ends PPMA's own hold. A plan's effect step is checked again when it fires, and held unless PPMA
     holds the work then (firing can neither claim nor ask). A work URI binds only itself, never
     a longer URI it prefixes. The Core's ask or notice goes to the PPMA inbox in the owner's
     space, else to the work's app only if that app shows it. Claims, releases, `ui.*`

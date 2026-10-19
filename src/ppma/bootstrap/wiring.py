@@ -305,6 +305,20 @@ class WiredCore:
     router: Router
 
 
+FAST_EVENTS_ENV = "PPMA_FAST_EVENTS"
+"""Set to ``on`` to let a gate verdict wake the Commander before the event is read (#405).
+
+Part of #405's staged rollout (design §6): the durable progress, continuation and receipt
+foundation is inert while this is unset — a verdict that asks for an early wake is then simply a
+digest verdict like any other, and no event ever stops at the gate.
+"""
+
+
+def fast_events_enabled(environ: Mapping[str, str]) -> bool:
+    """Whether the environment opted into the early Commander wake (default: off, #405)."""
+    return environ.get(FAST_EVENTS_ENV, "").strip().lower() == "on"
+
+
 def wire_core(
     committer: Committer,
     state: StateReader,
@@ -318,14 +332,18 @@ def wire_core(
     trim_threshold: int = DEFAULT_TRIM_THRESHOLD,
     plugins: Sequence[PluginSeed] = (),
     harness: Harness | None = None,
+    fast_events: bool = False,
     default_zone: str = "UTC",
 ) -> WiredCore:
     """Build the object graph over the shared stores (plan §9.2).
 
     ``trim_threshold`` is the facade's surface size limit (tests lower it to exercise the trim);
     ``plugins`` are the seeds the Core registers at every start (``--plugins``, the suite guide);
+    ``harness`` runs missions (default: ``AskHarness`` over ``agent``); ``fast_events`` turns on
+    the early Commander wake :func:`fast_events_enabled` reads from the environment (#405, off).
     ``harness`` runs missions (default: ``AskHarness`` over ``agent``); ``default_zone`` is the
     user's timezone until the PPMA app reports one (#668).
+
     """
     registry = PluginRegistry(state)
     policy = expiry or ExpiryPolicy()
@@ -345,6 +363,7 @@ def wire_core(
         ids=ids,
         trim_threshold=trim_threshold,
         plugins=plugins,
+        fast_events=fast_events,
         default_zone=default_zone,
     )
     return WiredCore(

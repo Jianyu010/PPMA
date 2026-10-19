@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from ppma.core.asking import Cost
 from ppma.core.decisions import BasisRef, DecisionKind, Delta
 from ppma.core.ingestor.applying import USER_REQUEST, Pending, UnplacedEvent
+from ppma.core.ingestor.progress import GateCheckpoint
 from ppma.core.ingestor.surfaces import Surfaces, entry_key, wake_key
 from ppma.core.skeleton.links import node_key, skeleton_deltas
 from ppma.core.skeleton.nodes import Node, decision_node, entry_node, event_node
@@ -67,6 +68,10 @@ class WakeNote(BaseModel):
     kinds: tuple[str, ...]
     refs: tuple[str, ...]
     at: AwareUtc
+    events: tuple[str, ...] = ()
+    """The id of each event this commit recorded, once. Separate from ``refs`` because a ref may
+    name an entry, a work record or an app, and the durable event-linked receipts of #405 need the
+    event ids alone. Absent on records written before it."""
 
 
 @dataclass(frozen=True)
@@ -108,6 +113,13 @@ class SurfaceProposal:
     wake: WakeNote | None
     skipped: str | None = None
     replay: Replay | None = None
+    gate: GateCheckpoint | None = None
+    """The checkpoint a run that stopped at the gate just produced (#405), for the durable
+    progress record. Carried on the proposal because only the Ingestor sees the gate. A
+    continuation does not restamp it: the record it writes keeps the checkpoint already on
+    file (the facade merges), so a re-apply that drops this field changes nothing."""
+    fast: bool = False
+    """This run stopped at the gate: the full ingestion is owed as a continuation (#405)."""
 
 
 def skipped(reason: str, *, basis: Iterable[BasisRef], cost: Cost) -> SurfaceProposal:
@@ -233,7 +245,12 @@ async def build(
             *(f"{UNPLACED_REF_PREFIX}{entry_id}" for entry_id in newly_unplaced),
             *event_app_refs(replay.events),
         )
-        wake = WakeNote(kinds=tuple(kinds), refs=refs, at=now)
+        wake = WakeNote(
+            kinds=tuple(kinds),
+            refs=refs,
+            at=now,
+            events=tuple(dict.fromkeys(message.id for message in replay.events)),
+        )
         deltas.append(Delta(key=wake_key(replay.decision_id), value=wake.model_dump(mode="json")))
 
     basis = (
