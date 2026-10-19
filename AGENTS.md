@@ -446,6 +446,10 @@ failure locally with the same target.
 
 ## 13. Sibling repos and routes
 
+- 2026-10-19 — **A hand-over reaches the model (#718 live check)**: a commitment the user handed
+  to PPMA (`handed_over`) is rendered with a note that PPMA may take it, and the decide framing
+  says what `handed_over` means; before, the model read `holder: user` and stayed silent on work
+  handed to it.
 - Remote: `git@github.com:Jianyu010/PPMA.git` (private, the owner's personal account). The repos
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`

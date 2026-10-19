@@ -141,3 +141,11 @@ def test_an_entry_without_a_hold_keeps_its_old_shape() -> None:
         source_app="code",
     )
     assert "hold" not in entry.model_dump(mode="json")
+
+
+def test_the_note_tells_the_model_it_may_take_work_handed_over_to_it() -> None:
+    from ppma.core.surface.render import hold_note
+
+    assert "may take it" in hold_note("user", handed_over=True)
+    assert "only when it holds it" in hold_note("user", handed_over=False)
+    assert "PPMA holds this work" in hold_note("ppma", handed_over=True)

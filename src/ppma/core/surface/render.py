@@ -109,11 +109,23 @@ def render_hold(entry: Entry) -> dict[str, JsonValue]:
         shown["handed_over"] = hold.handover_kind
     if hold.claim_state is not None:
         shown["claim"] = hold.claim_state
-    shown["note"] = (
+    shown["note"] = hold_note(hold.holder, hold.handover_kind is not None)
+    return shown
+
+
+def hold_note(holder: str, handed_over: bool) -> str:
+    """What core rule 15 lets the Commander do with this work, in words the model reads."""
+    if holder == "ppma":
+        return "core rule 15: PPMA holds this work; bind it in `about` when you act on it"
+    if handed_over:
+        return (
+            "core rule 15: the user handed this work to PPMA, so you may take it although they "
+            "hold it; bind it in `about` when you act on it, and the Core claims it first"
+        )
+    return (
         "core rule 15: PPMA acts on this work only when it holds it; bind it in `about` when you "
         "act on it, and the Core claims it first"
     )
-    return shown
 
 
 def render_surface(
