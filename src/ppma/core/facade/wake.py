@@ -28,6 +28,7 @@ from ppma.core.commit import PPMA_TRIGGER_FAILED, command_id
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, BasisRef, CommandDraft, DecisionKind, Delta
 from ppma.core.facade.commits import Commit, decision, decision_kind
+from ppma.core.facade.events import SHOWN_TYPES
 from ppma.core.flow import state as flow_state
 from ppma.core.ingestor.applying import core_actor
 from ppma.core.ingestor.progress import FAST_WAKE, progress_key
@@ -42,7 +43,7 @@ from ppma.core.surface.entry import EventSource, Hold
 from ppma.core.surface.primitives import set_holder
 from ppma.storage.ports.read import EventLedgerReader, StateRecord
 from ppma_contracts.manifest import AppManifest
-from ppma_contracts.standard import UI_ASK
+from ppma_contracts.standard import UI_ASK, OutcomeStatus
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +86,24 @@ def _events_of(wakes: Sequence[StateRecord]) -> tuple[str, ...]:
             if isinstance(event_id, str) and event_id not in found:
                 found.append(event_id)
     return tuple(found)
+
+
+def shown_meanwhile(seen: WorkRecord, now: WorkRecord | None) -> bool:
+    """Whether the only change from ``seen`` to ``now`` is a notice or brief, open when the
+    Commander read it, answered ``executed`` (#834).
+
+    Such a command asks nothing: its answer says it was shown, which a decision taken while it
+    was open already assumed, and its own ``answer`` wake shows it to the next decision (#377). A
+    ``failed`` or ``expired`` answer can change what to do, so it still makes the Commander ask
+    again, as does any other change to the record.
+    """
+    if now is None or seen.kind != "command" or seen.type not in SHOWN_TYPES or seen.finished:
+        return False
+    answer = now.answer if isinstance(now.answer, Mapping) else {}
+    if now.status != "answered" or answer.get("status") != OutcomeStatus.EXECUTED.value:
+        return False
+    update = {"status": now.status, "answer": now.answer, "answered_at": now.answered_at}
+    return seen.model_copy(update=update) == now
 
 
 class ReliedOnChanged(Exception):
@@ -246,6 +265,21 @@ class Wake:
             found[key] = None if record is None else record.version
         return found
 
+    async def _relied_on_changed(
+        self, space: str, snapshot: Mapping[str, int | None], seen: Sequence[WorkRecord]
+    ) -> bool:
+        """Whether a key the Commander relied on changed since its read, other than a notice it
+        saw open being reported shown (:func:`shown_meanwhile`, #834)."""
+        current = await self._versions(space, tuple(snapshot))
+        changed = [key for key in snapshot if current[key] != snapshot[key]]
+        if not changed:
+            return False
+        by_key = {record.key: record for record in seen}
+        if any(key not in by_key for key in changed):
+            return True
+        now = await self._commit.work(space)
+        return not all(shown_meanwhile(by_key[key], now.get(by_key[key].id)) for key in changed)
+
     async def _manifest_versions(self) -> dict[str, int]:
         """Every app manifest's version: the tools a proposal was validated against."""
         found = await self._commit.state.list(SYSTEM_SPACE, prefix=MANIFESTS_PREFIX)
@@ -336,7 +370,7 @@ class Wake:
             basis = (*basis, BasisRef("phase", FAST))
 
         async def build(version: int) -> ActivationDecision:
-            if await self._versions(space, tuple(snapshot)) != snapshot:
+            if await self._relied_on_changed(space, snapshot, proposal.work):
                 raise ReliedOnChanged
             if (issued.commands or plans) and await self._manifest_versions() != manifests:
                 # An app re-registered while the model was thinking: its tools may have changed.

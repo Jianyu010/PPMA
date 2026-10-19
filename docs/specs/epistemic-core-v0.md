@@ -639,8 +639,11 @@ These hold whatever the model answers. They are the guarantee tests (§17).
 ## 15. Concurrency, ordering, failures
 
 - The Commander reads a surface version. It commits unless an entry it relied on (its `about`
-  and the entries its review cited) changed meanwhile. Any change to the surface is not enough to
-  discard it. Otherwise it reruns on the newer version.
+  and the entries its review cited) or an open work record it saw changed meanwhile. Any change to
+  the surface is not enough to discard it. Otherwise it reruns on the newer version. A notice or
+  brief (`ui.notify`, `ui.deliver_brief`) it saw open and that was answered `executed` meanwhile
+  does not count: that answer says only that it was shown, and its own `answer` wake shows it to
+  the next decision (#834).
 - One Commander wake at a time per space. Triggers arriving during a wake are coalesced into the
   next one.
 - **An answer that breaks its schema is re-asked once**, with the validation error. If the second

@@ -21,6 +21,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-19 — **A shown notice no longer makes the Commander ask again (#834)**: a
+  `ui.notify`/`ui.deliver_brief` the Commander saw open and that is answered `executed` while
+  it decides no longer discards its answer as a relied-on change; `failed`/`expired` still do.
+  Live (#688 scenario B) the thrown-away decide was 7.7–36 s, 19% of all measured request time.
+
 - 2026-10-19 — **No dangling claims; held work keeps one entry (#792)**: a won claim the
   wake on its outcome leaves unused (no command, dispatch or plan bound to the work, no other
   open work or plan on it) is released (ADR-0039 point 6). A commitment that carries a holder
