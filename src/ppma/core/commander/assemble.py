@@ -440,7 +440,11 @@ class _Assembly:
 
     def _own_work_only(self, answered: CommandAnswer) -> bool:
         """A claim or release whose every arg is the URI of work its target app reported: the
-        app's own information going back to it (#791). Any other arg, and it is checked."""
+        app's own information going back to it (#791). Any other arg, and it is checked.
+
+        ``about`` and ``premises`` are not looked at: like the wake, they shape the decision but
+        never reach the app, which receives only the args and the rationale (``commit``), and the
+        rationale stays under the copied-content check."""
         if holding_tool(answered.target, answered.type, self._view.manifests) is None:
             return False
         own = {
