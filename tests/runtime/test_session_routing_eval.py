@@ -49,6 +49,33 @@ def test_skeleton_abstains_on_missing_and_ambiguous_anchors() -> None:
     assert skeleton_route(("entry:pr", "entry:pr"), sessions) == "code"
 
 
+def test_hybrid_rejects_conflicting_skeleton_evidence_without_text_fallback() -> None:
+    sessions, _ = load_fixture()
+    # Semantic evidence strongly favors code, but the skeleton links to travel too.
+    text = "github pull request tests continuous integration repository refactor"
+    assert route("summary", Case("semantic", "baseline", text, (), FRESH), sessions) == "code"
+    for touched in (
+        ("entry:pr", "entry:flight"),
+        ("entry:pr", "entry:ci", "entry:flight"),
+    ):
+        case = Case("conflict", "baseline", text, touched, FRESH)
+        assert skeleton_route(touched, sessions) == FRESH
+        assert route("hybrid", case, sessions) == FRESH
+
+
+def test_hybrid_falls_back_to_summary_only_when_no_skeleton_link_matches() -> None:
+    sessions, _ = load_fixture()
+    case = Case(
+        "unlinked",
+        "baseline",
+        "github pull request tests continuous integration repository refactor",
+        ("entry:unrelated",),
+        "code",
+    )
+    assert route("skeleton", case, sessions) == FRESH
+    assert route("hybrid", case, sessions) == route("summary", case, sessions) == "code"
+
+
 def test_fake_embedding_is_normalized_and_zero_safe() -> None:
     assert fake_embedding("The GITHUB github!") == {"github": 2}
     assert cosine(fake_embedding(""), fake_embedding("test")) == 0.0
