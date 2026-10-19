@@ -250,4 +250,3 @@ async def test_identity_match_finds_profile_after_earlier_situation() -> None:
     assert list(made) == ["z_profile"]
     assert [e.event_id for e in made["z_profile"].evidence] == [EVENT]
     assert "same preference as z_profile" in proposal.rationale
-
