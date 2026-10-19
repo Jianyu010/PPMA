@@ -27,6 +27,7 @@ single-turn ask that costs more than the cap ends as ``error_max_budget_usd``, r
 ``BudgetExhaustedError`` (permanent, ADR-0028 §5), so callers set it generously or leave it
 unset. Measured on 2026-10-16: a gate question with ~1k characters of context takes one call and
 ~5 s wall on ``haiku``. PPMA reports calls and tokens, never a dollar figure (#367).
+``AskBudget.effort`` goes on as ``--effort`` (#688); the CLI takes no output-token cap.
 
 Attachments are resolved first (``_media.resolve_attachments``: a ``data:`` URI becomes inline
 bytes); a binary one is then written to the temp dir and named in the prompt, and a picture
@@ -233,6 +234,8 @@ class ClaudeCodeAgent:
             argv += ["--model", self._model]
         if request.budget.max_cost_usd is not None:
             argv += ["--max-budget-usd", repr(float(request.budget.max_cost_usd))]
+        if request.budget.effort is not None:
+            argv += ["--effort", request.budget.effort]
         return tuple(argv)
 
     async def _invoke(self, invocation: Invocation, task: str) -> CompletedRun:

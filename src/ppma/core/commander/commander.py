@@ -68,6 +68,7 @@ class Commander:
                 prompts.DECIDE_QUESTION,
                 CommanderAnswer,
                 context=blocks,
+                budget=prompts.DECIDE_BUDGET,
             )
         except TransientInferenceError:
             raise

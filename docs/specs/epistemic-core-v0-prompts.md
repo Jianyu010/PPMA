@@ -147,7 +147,9 @@ Context: `NOW`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, `EVENT` (summary), `RECO
 >   content (a deadline, the end of the week, the next morning), not a default.
 > - `tier` only to override the category default, with the reason.
 >
-> Apply only verbs that are listed, with their arguments. Give each a short reason.
+> Apply only verbs that are listed, with their arguments. Give each a short reason. Keep the
+> answer short: list only the entries you create or change, a few words per reason, and never
+> restate entries or records that stay as they are.
 >
 > Last, ask whether this event **responds to** something PPMA did: a reply to a message or an
 > invitation, an answer to a question, a confirmation of a booking. If it does, and neither surface
@@ -289,9 +291,11 @@ lately), `TOOLS`, `GUIDE`.
 >   work first when nobody does. Telling, asking and reading are always allowed.
 > - Give each command your `confidence` that it is correct as issued (0–1).
 > - Follow the guide's procedures where they apply.
+> - Keep the answer short: `review` in one or two sentences, a few words per reason, and never
+>   restate the surface, the open work or the tools.
 
 ```json
-{"review": "two or three sentences",
+{"review": "one or two sentences",
  "commands": [{"target": "app id", "type": "tool", "args": {}, "about": ["entry id"],
                "premises": ["entry or open work id"],
                "confidence": 0.0, "reason": "...", "expires_at": "time or null"}],

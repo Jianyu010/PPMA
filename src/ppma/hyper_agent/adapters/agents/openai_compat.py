@@ -144,6 +144,7 @@ class OpenAIAgent:
                     messages,
                     json_mode=json_mode,
                     max_tokens=request.budget.max_tokens,
+                    reasoning_effort=request.budget.effort,
                     timeout=request.budget.max_seconds,
                 )
             except LLMTransientError:
@@ -152,6 +153,7 @@ class OpenAIAgent:
                 raise PermanentInferenceError(str(exc)) from exc
             return RawAnswer(
                 text=completion.text,
+                truncated=completion.truncated,
                 usage=completion.usage,
                 provenance=ModelProvenance(
                     adapter="openai",

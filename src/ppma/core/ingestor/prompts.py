@@ -23,7 +23,7 @@ from ppma.core.surface.entry import Entry, JsonValue
 from ppma.core.surface.render import OpenWorkItem, render_surface
 from ppma.core.surface.verb_types import ExtractRecord, Verb
 from ppma.core.surface.verbs import render_verbs
-from ppma.hyper_agent.ports.ask import Attachment, ContextBlock
+from ppma.hyper_agent.ports.ask import AskBudget, Attachment, ContextBlock
 from ppma.hyper_agent.ports.tasks import Task
 from ppma_contracts.envelope import Message, ResourceRef
 from ppma_contracts.standard import UI_ASK
@@ -35,6 +35,13 @@ JURISDICTION = Task.INGEST_JURISDICTION
 BATCH_EXTRACT = Task.INGEST_BATCH_EXTRACT
 BATCH_JURISDICTION = Task.INGEST_BATCH_JURISDICTION
 TRIM = Task.INGEST_TRIM
+
+# ------------------------------------------------------------------ output budgets (#688)
+JURISDICTION_BUDGET = AskBudget(max_tokens=4096, effort="low")
+"""``ingest.jurisdiction``'s output budget (prompts doc §3): a single event's verbs need little
+thought and a short answer. The cap counts a reasoning model's hidden reasoning too; it stops the
+long tail measured on #688 (3,847 output tokens, 42 s), and an answer cut off at it is re-asked
+once, then fails as a shape error, which the Ingestor records."""
 
 # ------------------------------------------------------------------ framings (§1-§4, §7)
 GATE_FRAMING = """\
@@ -117,7 +124,9 @@ For every entry you create or change, set:
   content (a deadline, the end of the week, the next morning), not a default.
 - `tier` only to override the category default, with the reason.
 
-Apply only verbs that are listed, with their arguments. Give each a short reason."""  # noqa: RUF001  # prompts doc §3 verbatim
+Apply only verbs that are listed, with their arguments. Give each a short reason. Keep the
+answer short: list only the entries you create or change, a few words per reason, and never
+restate entries or records that stay as they are."""  # noqa: RUF001  # prompts doc §3 verbatim
 
 RESPONDS_ADDITION = """\
 Last, ask whether this event **responds to** something PPMA did: a reply to a message or an
