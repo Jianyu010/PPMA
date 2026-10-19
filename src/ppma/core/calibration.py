@@ -106,8 +106,9 @@ class Learning:
     """How raw confidence and judged labels may move a configured prior.
 
     ``raw_weight`` is the cold-start fraction of a normal model command's raw distance from the
-    configured prior (0 restores the pre-#865 fixed cold start; 1 would trust the raw score
-    directly). ``min_labels`` judged labels in a bucket are required before outcome learning
+    configured prior. It is capped at 0.5 so the configured prior always has at least equal weight
+    (0 restores the pre-#865 fixed cold start). ``min_labels`` judged labels in a bucket are
+    required before outcome learning
     starts; ``strength`` is the configured prior's weight in pseudo-labels once it does.
     ``enabled=False`` keeps every configured prior (the fixed calibrator of before #821).
     """
@@ -122,8 +123,8 @@ class Learning:
             raise ValueError(f"calibration min_labels must be at least 1: {self.min_labels}")
         if not math.isfinite(self.strength) or self.strength <= 0:
             raise ValueError(f"calibration strength must be positive and finite: {self.strength}")
-        if not math.isfinite(self.raw_weight) or not 0.0 <= self.raw_weight <= 1.0:
-            raise ValueError(f"calibration raw_weight must be in [0, 1]: {self.raw_weight}")
+        if not math.isfinite(self.raw_weight) or not 0.0 <= self.raw_weight <= 0.5:
+            raise ValueError(f"calibration raw_weight must be in [0, 0.5]: {self.raw_weight}")
 
 
 @dataclass(slots=True)
