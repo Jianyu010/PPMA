@@ -21,13 +21,31 @@ function Invoke-Native([string]$File, [string[]]$Arguments) {
     & $File @Arguments
     if ($LASTEXITCODE -ne 0) { throw "$File failed with exit code $LASTEXITCODE" }
 }
+function ConvertTo-UvArgumentLine([string[]]$Arguments) {
+    # Start-Process joins -ArgumentList with spaces and quotes nothing, so an argument holding a
+    # space (a path under a Unicode profile) would reach uv as several arguments. Quote each
+    # element, doubling the backslashes that precede an embedded quote or close the argument.
+    ($Arguments | ForEach-Object {
+        if ($_ -notmatch '[\s"]') { return $_ }
+        $quoted = '"'
+        $pending = 0
+        foreach ($character in $_.ToCharArray()) {
+            if ($character -eq '\') { $pending++; continue }
+            if ($character -eq '"') { $quoted += ('\' * ($pending * 2 + 1)) + '"'; $pending = 0; continue }
+            $quoted += ('\' * $pending) + $character
+            $pending = 0
+        }
+        $quoted + ('\' * ($pending * 2)) + '"'
+    }) -join ' '
+}
 function Invoke-UvCapture([string]$UvExecutable, [string[]]$Arguments) {
     # Windows PowerShell 5.1 decodes redirected native output using a legacy code page. uv emits
     # UTF-8, so capture bytes to files and decode explicitly before using Unicode filesystem paths.
+    $argumentLine = ConvertTo-UvArgumentLine $Arguments
     $outputPath = Join-Path ([IO.Path]::GetTempPath()) ("ppma-uv-" + [guid]::NewGuid().ToString('N') + '.out')
     $errorPath = Join-Path ([IO.Path]::GetTempPath()) ("ppma-uv-" + [guid]::NewGuid().ToString('N') + '.err')
     try {
-        $process = Start-Process -FilePath $UvExecutable -ArgumentList $Arguments -Wait -PassThru `
+        $process = Start-Process -FilePath $UvExecutable -ArgumentList $argumentLine -Wait -PassThru `
             -NoNewWindow -RedirectStandardOutput $outputPath -RedirectStandardError $errorPath
         if ($process.ExitCode -ne 0) {
             $details = if (Test-Path $errorPath) { [IO.File]::ReadAllText($errorPath, [Text.Encoding]::UTF8).Trim() } else { '' }

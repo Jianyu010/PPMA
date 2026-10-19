@@ -9,7 +9,13 @@ from ppma.core.surface import holding
 from ppma.core.surface.categories import BUILTIN_CATEGORIES
 from ppma.core.surface.entry import Claim, Entries, Hold, Origin, Tier
 from ppma.core.surface.identity import identity_key
-from ppma.core.surface.primitives import Actor, NotAuthorized, create_entry, set_holder
+from ppma.core.surface.primitives import (
+    Actor,
+    InvalidValue,
+    NotAuthorized,
+    create_entry,
+    set_holder,
+)
 
 T0 = datetime(2026, 10, 19, 9, 0, tzinfo=UTC)
 WORK = "code://github/acme/app/issues/7"
@@ -141,6 +147,102 @@ def test_an_entry_without_a_hold_keeps_its_old_shape() -> None:
         source_app="code",
     )
     assert "hold" not in entry.model_dump(mode="json")
+
+
+def test_held_work_changes_only_by_its_own_app() -> None:
+    """Rule 9 (#792): the user, another app, PPMA (no app) and the Core may not retire it."""
+    from ppma.core.surface.primitives import retire
+
+    entries: Entries = {}
+    code = Actor(event_id="e1", at=T0, source_app="code", user=False)
+    create_entry(
+        entries,
+        code,
+        entry_id="c1",
+        category="commitment",
+        claim=Claim(text="Crash", data={"work": WORK}),
+        confidence=1.0,
+        tier=Tier.SITUATION,
+        until=None,
+        origin=Origin.APP,
+        source_app="code",
+    )
+    set_holder(entries, code, "c1", report(None))
+    for stranger in (
+        Actor(event_id="e2", at=T0, source_app="mail", user=False),
+        Actor(event_id="e3", at=T0, source_app=None, user=True),
+        Actor(event_id="e4", at=T0, source_app=None, user=False),
+        Actor(event_id="t", at=T0, source_app=None, user=False, core=True),
+    ):
+        with pytest.raises(NotAuthorized):
+            retire(entries, stranger, "c1", "gone")
+    assert not retire(entries, code, "c1", "closed").active
+
+
+def test_held_work_with_no_app_is_not_changed_by_an_actor_with_no_app() -> None:
+    """F4: rule 9 needs a named app; a PPMA actor (no app) does not match an entry with none."""
+    from ppma.core.surface.primitives import retire
+
+    entries: Entries = {}
+    core = Actor(event_id="t", at=T0, source_app=None, user=False, core=True)
+    create_entry(
+        entries,
+        core,
+        entry_id="c1",
+        category="commitment",
+        claim=Claim(text="Crash", data={"work": WORK}),
+        confidence=0.8,
+        tier=Tier.SITUATION,
+        until=None,
+        origin=Origin.INFERRED,
+        source_app=None,
+    )
+    set_holder(entries, core, "c1", report(None))
+    with pytest.raises(NotAuthorized):
+        retire(entries, Actor(event_id="e1", at=T0, source_app=None, user=False), "c1", "gone")
+
+
+def test_no_new_entry_names_held_work() -> None:
+    """F5: a contradict, or a supersede aimed elsewhere, cannot duplicate held work."""
+    entries: Entries = {}
+    code = Actor(event_id="e1", at=T0, source_app="code", user=False)
+    common: dict[str, Any] = {
+        "category": "commitment",
+        "confidence": 1.0,
+        "tier": Tier.SITUATION,
+        "until": None,
+    }
+    claim = Claim(text="Crash", data={"work": WORK})
+    create_entry(
+        entries, code, entry_id="c1", claim=claim, origin=Origin.APP, source_app="code", **common
+    )
+    set_holder(entries, code, "c1", report(None))
+    user = Actor(event_id="e2", at=T0, source_app=None, user=True)
+    copy = Claim(text="Crash, mine", data={"work": f" {WORK.upper()} "})
+    with pytest.raises(NotAuthorized):
+        create_entry(
+            entries, user, entry_id="c2", claim=copy, origin=Origin.USER, source_app=None, **common
+        )
+    from ppma.core.surface.primitives import set_claim
+
+    create_entry(
+        entries,
+        user,
+        entry_id="c4",
+        claim=Claim(text="Lunch", data={}),
+        origin=Origin.USER,
+        source_app=None,
+        **common,
+    )
+    with pytest.raises(NotAuthorized):
+        set_claim(entries, user, "c4", copy)
+    assert set_claim(entries, code, "c1", Claim(text="Crash!", data={"work": WORK})).active
+    with pytest.raises(InvalidValue):
+        set_claim(entries, code, "c1", Claim(text="Moved", data={"work": f"{WORK}0"}))
+    other = Claim(text="Other", data={"work": f"{WORK}0"})
+    create_entry(
+        entries, user, entry_id="c3", claim=other, origin=Origin.USER, source_app=None, **common
+    )
 
 
 def test_the_note_tells_the_model_it_may_take_work_handed_over_to_it() -> None:

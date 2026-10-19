@@ -99,6 +99,16 @@ def test_installer_decodes_uv_paths_as_utf8_for_unicode_windows_profiles() -> No
     assert "$toolBin = & $uv tool dir --bin" not in script
 
 
+def test_installer_quotes_captured_arguments_for_uv() -> None:
+    script = INSTALLER.read_text(encoding="utf-8")
+    # Start-Process joins -ArgumentList with spaces and quotes nothing, so a path with a space
+    # would reach uv split in two. The helper quotes the line itself.
+    assert "function ConvertTo-UvArgumentLine" in script
+    assert "$argumentLine = ConvertTo-UvArgumentLine $Arguments" in script
+    assert "-ArgumentList $argumentLine" in script
+    assert "-ArgumentList $Arguments" not in script
+
+
 def test_windows_tray_update_uses_the_bundled_powershell_installer() -> None:
     main = MAIN.read_text(encoding="utf-8")
     assert 'process.platform !== "win32" && {' not in main
