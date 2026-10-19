@@ -358,7 +358,6 @@ def test_malformed_a2a_metadata_fails_closed(
     assert len(fake.calls) == 1
 
 
-
 def test_multiple_final_response_artifacts_are_ambiguous(tmp_path: Path) -> None:
     def duplicate(req: dict[str, Any]) -> dict[str, Any]:
         result = _result(req)
