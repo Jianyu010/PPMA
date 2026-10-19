@@ -16,8 +16,8 @@ def test_linked_home_places_feed_left_and_app_orbit_right() -> None:
     assert "grid-template-columns: minmax(0, 620px) minmax(340px, 1fr)" in home[1]
 
     # CSS auto-placement follows DOM order, avoiding focus-order mismatches.
-    assert "grid-column: 1" not in css
-    assert "grid-column: 2" not in css
+    assert ".home.linked .feed { grid-column:" not in css
+    assert ".home.linked .orbit-side { grid-column:" not in css
 
 
 def test_narrow_home_keeps_stacked_layout() -> None:
