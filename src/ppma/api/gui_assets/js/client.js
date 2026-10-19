@@ -40,6 +40,7 @@ export function hasSetupToken() {
 }
 
 const UNCHECKED = "not checked yet";
+const CORE_AREAS = ["engines", "apps", "feed", "memory", "work"];
 
 /** Which backend answered each area last: { mode: "live" | "preview", reason: string | null }. */
 export const sources = {
@@ -63,8 +64,11 @@ export const sources = {
 export function connection(areas = sources) {
   const checked = Object.values(areas).filter((s) => s.reason !== UNCHECKED);
   const live = checked.filter((s) => s.mode === "live").length;
-  const label = checked.length > 0 && live === checked.length ? "Connected" : live > 0 ? "Partly connected" : "Preview";
-  return { live, checked: checked.length, label, all: checked.length > 0 && live === checked.length };
+  // Not Connected until the areas the home screen always probes have answered (no early green).
+  const waiting = CORE_AREAS.some((area) => areas[area]?.reason === UNCHECKED);
+  const all = !waiting && checked.length > 0 && live === checked.length;
+  const label = all ? "Connected" : live > 0 && !(waiting && live === checked.length) ? "Partly connected" : "Preview";
+  return { live, checked: checked.length, label, all };
 }
 
 const listeners = new Set();

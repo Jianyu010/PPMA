@@ -17,6 +17,8 @@ const { connection, sources } = await import(__CLIENT__);
 const set = (area, mode, reason) => { sources[area] = { mode, reason }; };
 const out = {};
 out.fresh = connection(sources).label;
+set("timezone", "live", null);
+out.oneProbed = connection(sources).label; // core areas not answered yet
 for (const a of ["engines", "apps", "feed", "timezone", "memory", "work"]) set(a, "live", null);
 out.allLive = connection(sources).label; // imports, flow, ... never opened: unchecked
 set("feed", "preview", "PPMA is not reachable");
@@ -39,6 +41,7 @@ def test_connected_when_every_checked_area_is_live() -> None:
     )
     assert json.loads(run.stdout) == {
         "fresh": "Preview",
+        "oneProbed": "Preview",
         "allLive": "Connected",
         "oneBroken": "Partly connected",
         "noneLive": "Preview",
