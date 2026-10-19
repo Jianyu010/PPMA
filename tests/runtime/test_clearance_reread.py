@@ -7,10 +7,18 @@ from typing import Any
 import anyio
 import pytest
 
+from ppma.bootstrap.wiring import wire_core
+from ppma.core.calibration import FixedCalibrator
+from ppma.core.commit import Committer
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent, default_answer
+from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
+from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest
+from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 from ppma.hyper_agent.ports.errors import NotClearedError, PermanentInferenceError
 from ppma.missions.sandbox import Sandbox
 from ppma.runtime.service import Runtime
+from ppma.storage.adapters.memory import InMemoryEventLedger, InMemoryStateStore
+from ppma_contracts.ids import new_ulid
 from ppma_contracts.ingest import MessageBatch
 from tests.runtime import helpers
 
@@ -135,3 +143,56 @@ async def test_other_permanent_failures_never_offer_reread(tmp_path: Path) -> No
         assert await built.runtime.reread_refused("s1") == 0
     finally:
         await built.runtime.stop()
+
+
+class _SwitchAgent:
+    """Hot-swap ClearedAgent after owner approval without bypassing its actual trust check."""
+
+    def __init__(self, inner: FakeAgent) -> None:
+        self.name = "trust-switch"
+        self.inner = inner
+        self._current = ClearedAgent(inner, EngineTrust.of(TrustLevel.CLOUD))
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        return await self._current.ask(request)
+
+    def approve(self) -> None:
+        self._current = ClearedAgent(
+            self.inner,
+            EngineTrust.of(TrustLevel.CLOUD, ("health", "financial", "personal")),
+        )
+
+
+@pytest.mark.anyio
+async def test_real_clearance_guard_refuses_unsent_then_allows_reread(tmp_path: Path) -> None:
+    ledger = InMemoryEventLedger()
+    state = InMemoryStateStore()
+    committer = Committer(ledger, state)
+    inner = helpers.fake_agent()
+    switched = _SwitchAgent(inner)
+    wired = wire_core(
+        committer,
+        state,
+        ledger,
+        switched,
+        calibrator=FixedCalibrator(),
+        clock=helpers.utcnow,
+        ids=new_ulid,
+    )
+    runtime = Runtime(
+        wired.core, wired.router, ledger, wired.harness, Sandbox(tmp_path), state=state
+    )
+    built = helpers.Built(runtime, wired.core, ledger, state, wired.views, inner, wired.router)
+    await runtime.start()
+    try:
+        message = helpers.event("s1", "notes.page_saved", payload={"title": "Planning"})
+        await runtime.doorbell.ingest("s1", MessageBatch(messages=[message]))
+        refused = await _refused(built, message.id)
+        assert refused["missing"]
+        assert inner.requests == [], "uncleared agent must refuse before egress"
+        switched.approve()
+        assert await runtime.reread_refused("s1") == 1
+        assert (await _done(built, message.id))["status"] == "done"
+        assert inner.requests, "the cleared agent must receive the reread"
+    finally:
+        await runtime.stop()
