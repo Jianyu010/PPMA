@@ -23,7 +23,7 @@ from ppma.core.commander.tools import awaits_answer, holding_tool, load_manifest
 from ppma.core.commander.wakes import APP_REF_PREFIX
 from ppma.core.commander.work import WorkRecord
 from ppma.core.core import Handled
-from ppma.core.decisions import ActivationDecision, BasisRef, Delta
+from ppma.core.decisions import ActivationDecision, BasisRef, DecisionKind, Delta
 from ppma.core.dispatch_diagnostics import failure_fields
 from ppma.core.facade.bursts import TAKEN, Bursts, Member
 from ppma.core.facade.commits import Commit, decision, decision_kind, label_delta
@@ -164,6 +164,19 @@ def _prepared_of(member: Member) -> Prepared:
     """The member's prepared event: it is ``ready`` or ``taken`` when the holder reads it."""
     assert member.prepared is not None
     return member.prepared
+
+
+def _quiet(handled: Handled) -> Handled:
+    """What a burst member other than the holder returns (#859 review F5): the burst's commit,
+    as a NOOP with no deltas, nothing queued and nothing owed, so the Runtime submits the burst's
+    surface change once (from the holder's call) instead of once per member."""
+    decision = ActivationDecision(
+        decision_id=handled.decision.decision_id,
+        kind=DecisionKind.NOOP,
+        rationale=f"taken in with burst {handled.decision.decision_id}",
+        basis=handled.decision.basis,
+    )
+    return replace(handled, decision=decision, queued=(), owed=(), dispatch_id=None)
 
 
 SHOWN_TYPES = (UI_NOTIFY, UI_DELIVER_BRIEF)
@@ -336,20 +349,33 @@ class Events:
         committed alone under the lock, as today. Everything else registers, prepares and joins
         the lock protocol of :meth:`_judge_when_due`.
         """
-        previous = await self._commit.state.get(space, ingest_progress.progress_key(message.id))
-        progress = ingest_progress.parse(previous.value) if previous is not None else None
-        status = stream_status(message)
-        if (
-            progress is not None
-            or message.type == APP_HOLDER
-            or (status is not None and status.initial and status.state == "ok")
-        ):
+        # Registered first (review F3): from here on a later event of the space waits for this
+        # one, so the ledger order holds over the checks below too, not only over prepare.
+        await self._bursts.register(space, message.id, seq)
+        try:
+            previous = await self._commit.state.get(space, ingest_progress.progress_key(message.id))
+            progress = ingest_progress.parse(previous.value) if previous is not None else None
+            status = stream_status(message)
+            today = (
+                progress is not None
+                or message.type == APP_HOLDER
+                or (status is not None and status.initial and status.state == "ok")
+            )
+            held: Handled | None = None
+            if not today and message.resources:
+                # ADR-0036's hold issues reads and commits: it runs under the lock as everywhere
+                # else (review F1). An event with no resources has nothing to read.
+                async with self._lock(space).hold():
+                    held = await self._reads.start(space, message, decision_id=self._ids())
+        except BaseException:
+            await self._bursts.discard(space, message.id)
+            raise
+        if today or held is not None:
+            await self._bursts.discard(space, message.id)
+            if held is not None:
+                return held
             async with self._lock(space).hold():
                 return await self.ingest(space, message)
-        held = await self._reads.start(space, message, decision_id=self._ids())
-        if held is not None:
-            return held
-        await self._bursts.register(space, message.id, seq)
         try:
             outcome = await self._ingestor.prepare(space, message, decision_id=self._ids())
         except BaseException:
@@ -411,10 +437,17 @@ class Events:
         """Judge the gathered members under the lock hold (#859): one ask and one commit for a
         burst of two or more, today's single ask for one. A permanent failure of the burst ask
         judges each member alone, in seq order, each with its own commit; any other exception
-        releases the members to handle themselves and re-raises for the holder."""
+        before the commit releases the members to handle themselves and re-raises for the holder.
+
+        Members are settled as soon as the commit is in, before the post-entry hooks (review
+        F2): a hook that fails then fails only the holder's call (whose own event is committed, so
+        its retry is a no-op), and never hands committed members back to be judged again. Every
+        member but the holder gets a quiet ``Handled`` (review F5): the Runtime queues the
+        burst's surface change once, from the holder's call, not once per member.
+        """
         streams = self._streams_of(members)
         try:
-            handled = await self._judge_together(space, members, streams)
+            committed = await self._commit_together(space, members, streams)
         except PermanentInferenceError:
             return await self._judge_apart(space, own_id, members)
         except BaseException:
@@ -423,18 +456,24 @@ class Events:
             )
             await self._bursts.discard(space, own_id)
             raise
-        await self._bursts.settle(space, members, handled)
-        return handled
+        quiet = _quiet(committed)
+        for member in members:
+            await self._bursts.settle(
+                space, (member,), committed if member.event_id == own_id else quiet
+            )
+        first = _prepared_of(members[0]).message
+        return await self.after_entries(space, committed, trigger=first.id)
 
-    async def _judge_together(
+    async def _commit_together(
         self, space: str, members: Sequence[Member], streams: tuple[Delta, ...]
     ) -> Handled:
-        """One jurisdiction over the whole burst, one commit, post-entry hooks once (#859)."""
+        """One jurisdiction over the whole burst and its one commit, without the post-entry
+        hooks (#859): today's single ask and commit for a burst of one."""
         first = _prepared_of(members[0])
         prepared = tuple(_prepared_of(member) for member in members)
         if len(members) == 1:
             proposal = await self._ingestor.judge(space, prepared, decision_id=self._ids())
-            handled = await self._commit_proposal(
+            return await self._commit_proposal(
                 space,
                 first.message,
                 proposal,
@@ -443,10 +482,9 @@ class Events:
                 extra=streams,
                 allow_reread=True,
             )
-            return await self.after_entries(space, handled, trigger=first.message.id)
         decision_id = self._ids()
         proposal = await self._ingestor.judge(space, prepared, decision_id=decision_id)
-        handled = await self._commit_proposal(
+        return await self._commit_proposal(
             space,
             first.message,
             proposal,
@@ -455,7 +493,6 @@ class Events:
             extra=(*streams, *self._member_deltas(members, decision_id, proposal, streams)),
             allow_reread=True,
         )
-        return await self.after_entries(space, handled, trigger=first.message.id)
 
     async def _judge_apart(self, space: str, own_id: str, members: Sequence[Member]) -> Handled:
         """A burst ask that failed for good: each member alone, in seq order, under the same

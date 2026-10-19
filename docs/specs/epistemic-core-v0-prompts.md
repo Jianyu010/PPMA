@@ -289,8 +289,8 @@ its `event_id`.
 > entry). Every record names its `event_id`. `unplaced` is per event: give each item's `event_id`.
 
 A burst of one asks §3's `ingest.jurisdiction` exactly (byte-identical request); two or more ask
-this. Budget: `max_tokens` 8192 and effort `low` (`BURST_JURISDICTION_BUDGET`) — the caps of the
-calls it replaces, like §2a's.
+this. Budget: effort `low` and `max_tokens` 4096 per event in the burst, up to 16384
+(`burst_jurisdiction_budget`): one jurisdiction cap per event it replaces, a runaway bound.
 
 ```json
 {"apply": [{"verb": "...", "args": {}, "reason": "..."}],

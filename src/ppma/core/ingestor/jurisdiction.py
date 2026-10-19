@@ -117,7 +117,7 @@ async def run_burst_jurisdiction(
             prompts.verbs_block(verbs.values()),
             prompts.categories_block(categories.values(), full=True),
         ],
-        budget=prompts.BURST_JURISDICTION_BUDGET,
+        budget=prompts.burst_jurisdiction_budget(len(messages)),
     )
     return answer, Cost().plus(raw)
 

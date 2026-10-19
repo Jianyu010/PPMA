@@ -60,10 +60,18 @@ INTAKE_BUDGET = AskBudget(max_tokens=8192, effort="low")
 """``ingest.intake``'s output budget (prompts doc §2a), a runaway bound: extract's and
 jurisdiction's caps together, since the one answer does both jobs (#858)."""
 
-BURST_JURISDICTION_BUDGET = AskBudget(max_tokens=8192, effort="low")
-"""``ingest.burst_jurisdiction``'s output budget (prompts doc §3a), a runaway bound like
-``INTAKE_BUDGET``: one answer does jurisdiction for several events at once, so it carries the
-caps of the calls it replaces (#859)."""
+BURST_JURISDICTION_CAP = 16384
+"""The most output one ``ingest.burst_jurisdiction`` answer may take (#859): a runaway bound."""
+
+
+def burst_jurisdiction_budget(events: int) -> AskBudget:
+    """``ingest.burst_jurisdiction``'s output budget (prompts doc §3a): one answer does the
+    jurisdiction of ``events`` events, so it carries a single jurisdiction's cap per event, up to
+    ``BURST_JURISDICTION_CAP`` (review F4: a fixed cap cut larger bursts' answers off, and the
+    fallback then asked once per event, the cost bursts exist to avoid)."""
+    tokens = JURISDICTION_BUDGET.max_tokens or 4096
+    return AskBudget(max_tokens=min(tokens * max(events, 1), BURST_JURISDICTION_CAP), effort="low")
+
 
 # ------------------------------------------------------------------ framings (§1-§4, §7)
 GATE_FRAMING = """\

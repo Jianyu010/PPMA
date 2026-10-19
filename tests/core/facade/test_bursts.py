@@ -526,3 +526,105 @@ async def test_a_restart_owes_no_member_of_a_committed_burst() -> None:
     await restarted.core.start()
     assert await restarted.core.unhandled(SPACE) == [], "no member is owed its intake again"
     assert await restarted.core.owed_continuations(SPACE) == []
+
+
+# ------------------------------------------------------- review fixes (F2, F3, F5)
+
+SCRIPT = {
+    "ingest.gate": GATE,
+    "ingest.extract": EXTRACT,
+    "ingest.burst_jurisdiction": burst_answer(3),
+    "ingest.jurisdiction": JURISDICTION,
+    "command.decide": SILENT,
+}
+
+
+async def test_only_the_holder_hands_the_runtime_the_burst_surface_change() -> None:
+    """Review F5: every member but the holder returns a quiet NOOP, so the Runtime queues the
+    burst's surface change once instead of once per member."""
+    _built, _events, handled = await _burst_of_three(SCRIPT)
+
+    loud = [
+        item
+        for item in handled
+        if any(delta.key.startswith(SURFACE_TRIGGER_PREFIXES) for delta in item.decision.deltas)
+    ]
+    assert len(loud) == 1
+    quiet = [item for item in handled if item is not loud[0]]
+    assert all(item.decision.kind.value == "noop" for item in quiet)
+    assert {item.decision.decision_id for item in handled} == {loud[0].decision.decision_id}
+
+
+async def test_a_hook_failing_after_the_commit_never_judges_a_member_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review F2: members are settled once the commit is in, so a post-entry hook that fails
+    fails only the holder's call, and no member is judged or committed a second time."""
+    events = [meal(1), meal(2), meal(3)]
+    releases = {("ingest.extract", message.id): asyncio.Event() for message in events}
+    built = await _build(Waiting(SCRIPT, releases=releases))
+    real = built.core._events.after_entries
+    failed: list[str] = []
+
+    async def failing_once(space: str, handled: Handled, *, trigger: str) -> Handled:
+        if not failed:
+            failed.append(trigger)
+            raise RuntimeError("storage hiccup after the commit")
+        return await real(space, handled, trigger=trigger)
+
+    monkeypatch.setattr(built.core._events, "after_entries", failing_once)
+    entries = [await built.core.ingest(message) for message in events]
+    tasks = [
+        asyncio.create_task(
+            built.core.handle(EventTrigger(SPACE, entry.entry.seq, message), BACKGROUND)
+        )
+        for message, entry in zip(events, entries, strict=True)
+    ]
+    await _until(built, {("ingest.extract", message.id) for message in events})
+    for message in reversed(events):
+        releases[("ingest.extract", message.id)].set()
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+
+    assert failed, "the hook failed once"
+    assert sum(isinstance(item, RuntimeError) for item in results) == 1, "only the holder's call"
+    assert _tasks_of(built).count("ingest.burst_jurisdiction") == 1
+    assert _tasks_of(built).count("ingest.jurisdiction") == 0
+    triggers = await _triggers_of(built)
+    for message in events:
+        assert len(triggers.get(message.id, [])) == 1, message.id
+
+
+async def test_an_earlier_event_holds_later_ones_back_from_registration_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review F3: an event counts as preparing from the moment its call starts, so a later event
+    is not judged while the earlier one is still in its pre-prepare checks."""
+    first, second = meal(1), meal(2)
+    built = await _build(Waiting({**SCRIPT, "ingest.burst_jurisdiction": burst_answer(2)}))
+    gate = asyncio.Event()
+    real_get = built.state.get
+
+    async def slow_get(space: str, key: str) -> StateRecord | None:
+        if key == ingest_progress.progress_key(first.id):
+            await gate.wait()
+        return await real_get(space, key)
+
+    monkeypatch.setattr(built.state, "get", slow_get)
+    entries = [await built.core.ingest(message) for message in (first, second)]
+    tasks = [
+        asyncio.create_task(
+            built.core.handle(EventTrigger(SPACE, entry.entry.seq, message), BACKGROUND)
+        )
+        for message, entry in zip((first, second), entries, strict=True)
+    ]
+    await _until(built, {("ingest.extract", second.id)})
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert "ingest.jurisdiction" not in _tasks_of(built), "the later event was not judged first"
+    assert "ingest.burst_jurisdiction" not in _tasks_of(built)
+
+    gate.set()
+    await asyncio.gather(*tasks)
+    triggers = await _triggers_of(built)
+    assert len(triggers[first.id]) == 1
+    assert len(triggers[second.id]) == 1

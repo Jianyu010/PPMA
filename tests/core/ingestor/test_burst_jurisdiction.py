@@ -215,3 +215,14 @@ async def test_an_unplaced_item_is_attached_to_its_own_event() -> None:
     assert proposal.wake is not None
     assert "unplaced" in proposal.wake.kinds
     assert f"unplaced:{only.entry_id}" in proposal.wake.refs
+
+
+def test_the_burst_budget_grows_with_the_burst_up_to_its_cap() -> None:
+    """Review F4: a fixed cap cut larger bursts off, so the budget is one jurisdiction cap per
+    event, up to ``BURST_JURISDICTION_CAP``."""
+    from ppma.core.ingestor import prompts
+
+    assert prompts.burst_jurisdiction_budget(2).max_tokens == 8192
+    assert prompts.burst_jurisdiction_budget(3).max_tokens == 12288
+    assert prompts.burst_jurisdiction_budget(8).max_tokens == prompts.BURST_JURISDICTION_CAP
+    assert prompts.burst_jurisdiction_budget(3).effort == "low"
