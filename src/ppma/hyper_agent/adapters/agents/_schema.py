@@ -12,6 +12,7 @@ passes here may still be refined by the Pydantic model that owns the schema.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from typing import Any
 
@@ -19,30 +20,53 @@ from typing import Any
 def validate(schema: Mapping[str, Any], value: Any) -> list[str]:
     """Return the problems ``value`` has against ``schema`` (empty when it conforms)."""
     problems: list[str] = []
-    _check(schema, value, "$", schema, problems)
+    _check_finite(value, "$", problems, set())
+    if not problems:
+        _check(schema, value, "$", schema, problems)
     return problems
 
 
-def _resolve(schema: Mapping[str, Any], root: Mapping[str, Any]) -> Mapping[str, Any]:
-    """Follow a local ``$ref`` (``#/$defs/Name``); unknown refs resolve to an empty schema."""
+def _check_finite(value: Any, path: str, out: list[str], active: set[int]) -> None:
+    """Reject non-finite values even in untyped nested or already-structured output."""
+    if isinstance(value, float) and not math.isfinite(value):
+        out.append(f"{path}: non-finite JSON number")
+        return
+    if not isinstance(value, Mapping | list | tuple):
+        return
+    identity = id(value)
+    if identity in active:
+        out.append(f"{path}: cyclic JSON value")
+        return
+    active.add(identity)
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            _check_finite(item, f"{path}.{key}", out, active)
+    else:
+        for index, item in enumerate(value):
+            _check_finite(item, f"{path}[{index}]", out, active)
+    active.remove(identity)
+
+
+def _resolve(schema: Mapping[str, Any], root: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """Follow local ``$ref`` references; missing or cyclic refs must fail closed."""
     seen = 0
     while "$ref" in schema and seen < 32:
         seen += 1
         ref = schema["$ref"]
         if not isinstance(ref, str) or not ref.startswith("#/"):
-            return {}
+            return None
         target: Any = root
         for part in ref[2:].split("/"):
             part = part.replace("~1", "/").replace("~0", "~")
             if isinstance(target, Mapping) and part in target:
                 target = target[part]
             else:
-                return {}
+                return None
         if not isinstance(target, Mapping):
-            return {}
+            return None
         siblings = {key: item for key, item in schema.items() if key != "$ref"}
         schema = {**target, **siblings}
-    return schema
+    return None if "$ref" in schema else schema
 
 
 def _is_type(value: Any, name: str) -> bool:
@@ -87,6 +111,9 @@ def _check(
     raw: Mapping[str, Any], value: Any, path: str, root: Mapping[str, Any], out: list[str]
 ) -> None:
     schema = _resolve(raw, root)
+    if schema is None:
+        out.append(f"{path}: unresolved JSON Schema $ref")
+        return
     if not schema:
         return
     if "const" in schema and value != schema["const"]:
