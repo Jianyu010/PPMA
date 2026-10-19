@@ -25,7 +25,7 @@ from ppma.core.surface.bindings import (
 )
 from ppma.core.surface.builtin_verbs import BUILTIN_VERBS
 from ppma.core.surface.categories import Category
-from ppma.core.surface.entry import Claim, Entries, Entry, JsonValue, Origin, Tier
+from ppma.core.surface.entry import Claim, Entries, Entry, JsonValue, Link, Origin, Tier
 from ppma.core.surface.primitives import Actor, InvalidValue, SurfaceError, derive_origin
 from ppma.core.surface.verb_types import (
     Applied,
@@ -134,6 +134,32 @@ def _default_tier(category: str, categories: Mapping[str, Category] | None) -> T
     return Tier.SITUATION
 
 
+def _links_of(
+    links: tuple[Link, ...], entries: Entries
+) -> tuple[tuple[Link, ...], tuple[str, ...]]:
+    """The links whose target exists, and the unknown targets ignored (#764).
+
+    A model's link hint must never sink the entry it supports: a link to an entry that is not
+    there is left out, the entry is still created, and the ignored target is named in the
+    rationale. The rule that a stored link's target exists still holds.
+    """
+    kept: list[Link] = []
+    ignored: list[str] = []
+    for link in links:
+        if link.to in entries:
+            kept.append(link)
+        elif link.to not in ignored:
+            ignored.append(link.to)
+    return tuple(kept), tuple(ignored)
+
+
+def _ignored_links_note(targets: tuple[str, ...]) -> str:
+    """``ignored link to unknown entry 'x'`` (or the plural), for the applied application."""
+    link = "link" if len(targets) == 1 else "links"
+    entry = "entry" if len(targets) == 1 else "entries"
+    return f"ignored {link} to unknown {entry} {', '.join(repr(target) for target in targets)}"
+
+
 def _run(
     primitive: str,
     working: Entries,
@@ -144,8 +170,12 @@ def _run(
     ids: Callable[[], str],
     derive: Derive,
     categories: Mapping[str, Category] | None,
-) -> tuple[Entry, bool]:
-    """Call one primitive with coerced arguments; True when it created an entry."""
+) -> tuple[Entry, bool, tuple[str, ...]]:
+    """Call one primitive with coerced arguments.
+
+    True when it created an entry; the last element is the unknown link targets a ``create_entry``
+    ignored (#764), empty otherwise.
+    """
     if primitive not in PRIMITIVES:
         raise InvalidValue(f"unknown primitive {primitive!r}")
     if primitive == "create_entry":
@@ -158,6 +188,7 @@ def _run(
             from_record=record is not None,
             asserted=record.asserted if record is not None else False,
         )
+        links, ignored = _links_of(as_links(kw.get("links")), working)
         entry = prim.create_entry(
             working,
             actor,
@@ -169,10 +200,10 @@ def _run(
             until=as_time(kw.get("until")),
             origin=origin,
             source_app=source_app,
-            links=as_links(kw.get("links")),
+            links=links,
             tier_reason=as_optional_str(kw.get("tier_reason")),
         )
-        return entry, True
+        return entry, True, ignored
     entry_id = as_str(_need(kw, "entry_id"))
     match primitive:
         case "set_claim":
@@ -180,28 +211,32 @@ def _run(
             if data is None and entry_id in working:
                 data = dict(working[entry_id].claim.data)
             claim = Claim(text=as_str(_need(kw, "text")), data=as_data(data))
-            return prim.set_claim(working, actor, entry_id, claim), False
+            return prim.set_claim(working, actor, entry_id, claim), False, ()
         case "set_confidence":
             value = as_number(_need(kw, "value"))
-            return prim.set_confidence(working, actor, entry_id, value), False
+            return prim.set_confidence(working, actor, entry_id, value), False, ()
         case "set_tier":
             tier = as_tier(_need(kw, "tier"))
             reason = as_optional_str(kw.get("reason"))
-            return prim.set_tier(working, actor, entry_id, tier, reason), False
+            return prim.set_tier(working, actor, entry_id, tier, reason), False, ()
         case "set_until":
-            return prim.set_until(working, actor, entry_id, as_time(kw.get("until"))), False
+            return prim.set_until(working, actor, entry_id, as_time(kw.get("until"))), False, ()
         case "add_evidence":
-            return prim.add_evidence(working, actor, entry_id, as_str(_need(kw, "summary"))), False
+            return (
+                prim.add_evidence(working, actor, entry_id, as_str(_need(kw, "summary"))),
+                False,
+                (),
+            )
         case "add_link":
             kind, to = as_kind(_need(kw, "kind")), as_str(_need(kw, "to"))
-            return prim.add_link(working, actor, entry_id, kind, to), False
+            return prim.add_link(working, actor, entry_id, kind, to), False, ()
         case "remove_link":
             kind, to = as_kind(_need(kw, "kind")), as_str(_need(kw, "to"))
-            return prim.remove_link(working, actor, entry_id, kind, to), False
+            return prim.remove_link(working, actor, entry_id, kind, to), False, ()
         case "retire":
             reason = as_str(_need(kw, "reason"))
             replaced_by = as_optional_str(kw.get("replaced_by"))
-            return prim.retire(working, actor, entry_id, reason, replaced_by), False
+            return prim.retire(working, actor, entry_id, reason, replaced_by), False, ()
     raise InvalidValue(f"unknown primitive {primitive!r}")
 
 
@@ -222,7 +257,9 @@ def apply_verb(
     entries as they stand, then the effects run in order on a copy; the first primitive that
     refuses drops the whole application. ``categories`` (when given) validates a category
     argument and supplies the default tier of a created entry; without it the tier defaults to
-    situation. New entry ids come from ``ids``; origins from ``derive`` (rule 2).
+    situation. New entry ids come from ``ids``; origins from ``derive`` (rule 2). A link a
+    ``create_entry`` names to an entry that is not there is ignored, not fatal (#764), and the
+    ignored target is named in the applied application's reason.
     """
     if application.verb != verb.name:
         return Dropped(
@@ -242,12 +279,13 @@ def apply_verb(
             return Dropped(verb.name, problem)
     created: list[str] = []
     changed: list[str] = []
+    notes: list[str] = []
     for effect in verb.effects:
         try:
             if effect.when is not None and scope.resolve(effect.when) is None:
                 continue
             kwargs = {name: scope.resolve(value) for name, value in effect.args.items()}
-            entry, is_new = _run(
+            entry, is_new, ignored = _run(
                 effect.primitive,
                 working,
                 actor,
@@ -259,10 +297,13 @@ def apply_verb(
             )
         except (SurfaceError, BindingError) as exc:
             return Dropped(verb.name, f"{effect.primitive}: {exc}")
+        if ignored:
+            notes.append(_ignored_links_note(ignored))
         if is_new:
             scope.new = entry.entry_id
             created.append(entry.entry_id)
         elif entry.entry_id not in created and entry.entry_id not in changed:
             changed.append(entry.entry_id)
     entries.update(working)
-    return Applied(verb.name, tuple(created), tuple(changed), application.reason)
+    reason = "; ".join(part for part in (application.reason, *notes) if part)
+    return Applied(verb.name, tuple(created), tuple(changed), reason)
