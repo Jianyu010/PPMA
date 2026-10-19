@@ -156,7 +156,9 @@ def extract_json(raw_text: str) -> Any:
     """Parse the JSON in a raw answer, tolerating a fenced block or surrounding prose."""
     text = raw_text.strip()
     try:
-        return json.loads(text, parse_constant=_reject_json_constant, parse_float=_finite_json_float)
+        return json.loads(
+            text, parse_constant=_reject_json_constant, parse_float=_finite_json_float
+        )
     except ValueError:
         pass
     fenced = _FENCE.search(text)
