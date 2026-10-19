@@ -1,5 +1,6 @@
-- 2026-10-19 — **Harness trust guard groundwork (#807)**: `ClearedHarness` now checks the
-  dispatch and every context sensitivity label before invoking an external `Harness`, treating
-  unstamped data as sensitive and refusing without egress. Offline regression tests cover the
-  guard and worker staging. This guard is not yet wired to a JiuwenSwarm transport; the Draft
-  #831 does not enable a new backend or authorize remote tools.
+- 2026-10-19 — **JiuwenSwarm A2A offline groundwork (#807)**: `ClearedHarness` guards
+  `Harness.run` with fail-closed sensitivity checks. An isolated `JiuwenSwarmA2AHarness`
+  now builds text-only `SendMessage` requests and accepts only bounded completed text artifacts
+  through an injected fake/async transport; it never automatically resubmits ambiguous requests.
+  Offline regression sources cover refusals, identity, state, reasoning, budgets and concurrency.
+  Draft #831 remains unwired: no real HTTP gateway, remote tool permissions or production backend.
