@@ -41,6 +41,12 @@ its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   (a tool tagged `holding`) whose args are only the URI of work its target app reported is not
   flow-checked, so the Commander's `code.release_claim {work}` on a request from the unlabelled
   `inbox` issues; one with any other arg is checked as before, and copied content still is.
+
+- 2026-10-19 — **Native Windows desktop install (#336)**: `scripts/install.ps1` installs the
+  same Electron PPMA shell as macOS/Linux, with a checksum-verified runtime, `ppma` tool, Start
+  menu and desktop shortcuts, and the existing strict owner-token handshake. The Windows shell
+  uses the platform PATH delimiter and a PPMA window icon. Uninstall removes the app and command
+  while keeping personal data and the setup token. A signed release installer remains #284.
 - 2026-10-19 — **ADR-0038 Amendment 1 accepted (owner, #738)**: every message PPMA sends the
   user reaches the feed and Notification Center, and a question also opens the question window,
   with one answer kept in sync across them (#740, #743, #746).
@@ -163,12 +169,6 @@ its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
 - 2026-10-10 — **Since the last nightly** (1 change, in `docs/status-log.md`): `ARCHITECTURE.md`
   moved to the repository root as the maintained architecture document.
-
-- 2026-10-19 — **Native Windows desktop install (#336)**: `scripts/install.ps1` installs the
-  same Electron PPMA shell as macOS/Linux, with a checksum-verified runtime, `ppma` tool, Start
-  menu and desktop shortcuts, and the existing strict owner-token handshake. The Windows shell
-  uses the platform PATH delimiter and a PPMA window icon. Uninstall removes the app and command
-  while keeping personal data and the setup token. A signed release installer remains #284.
 
 ## 3. Read before working
 

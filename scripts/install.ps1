@@ -98,6 +98,12 @@ function Write-Icon([string] $pngPath, [string] $icoPath) {
     } finally { $source.Dispose() }
 }
 
+function Find-Wheel([string] $directory, [string] $pattern) {
+    $matches = @(Get-ChildItem -LiteralPath $directory -Filter $pattern -File)
+    if ($matches.Count -ne 1) { throw "Expected exactly one $pattern in $directory" }
+    return $matches[0].FullName
+}
+
 if ($Uninstall) {
     Assert-AppClosed
     Remove-Item -LiteralPath $startShortcut, $desktopShortcut -Force -ErrorAction SilentlyContinue
@@ -122,7 +128,7 @@ if (-not $uvFound) {
     }
 }
 if (-not $uvFound) { throw "uv was not installed. Install uv and retry." }
-$uv = $uvFound.Source
+$uv = if ($uvFound -is [IO.FileInfo]) { $uvFound.FullName } else { $uvFound.Source }
 
 $tempParent = [IO.Path]::GetTempPath().TrimEnd('\')
 $workDir = Join-Path $tempParent ("ppma-install-" + [guid]::NewGuid().ToString("N"))
@@ -155,7 +161,17 @@ try {
     }
 
     Write-Host "Installing PPMA backend..."
-    & $uv tool install --force --python 3.12 --with "keyring>=25.0" $sourceDir
+    # Install wheels, not the temporary checkout: uv may make path sources editable.
+    $wheelsDir = Join-Path $workDir "wheels"
+    New-Item -ItemType Directory -Path $wheelsDir | Out-Null
+    foreach ($packageDir in @($sourceDir, (Join-Path $sourceDir "contracts"), (Join-Path $sourceDir "bridge"))) {
+        & $uv build --quiet --wheel --python 3.12 --out-dir $wheelsDir $packageDir
+        if ($LASTEXITCODE -ne 0) { throw "Could not build $packageDir" }
+    }
+    $ppmaWheel = Find-Wheel $wheelsDir "ppma-*.whl"
+    $contractsWheel = Find-Wheel $wheelsDir "ppma_contracts-*.whl"
+    $bridgeWheel = Find-Wheel $wheelsDir "ppma_bridge-*.whl"
+    & $uv tool install --force --python 3.12 --with "keyring>=25.0" --with $contractsWheel --with $bridgeWheel $ppmaWheel
     if ($LASTEXITCODE -ne 0) { throw "uv could not install PPMA." }
     $binDir = ((& $uv tool dir --bin) | Select-Object -Last 1).Trim()
     $ppmaBin = Join-Path $binDir "ppma.exe"
@@ -229,10 +245,15 @@ try {
     New-Item -ItemType Directory -Path $configDir -Force | Out-Null
     $config = [ordered]@{ ppma = $ppmaBin; port = $Port; auth = "strict"; agent = "configured" }
     if (Test-Path -LiteralPath $configFile -PathType Leaf) {
-        $old = Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json
-        foreach ($property in $old.PSObject.Properties) {
-            if ($property.Name -notin @("ppma", "agent", "path")) {
-                $config[$property.Name] = $property.Value
+        $old = $null
+        try { $old = Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json } catch {
+            Write-Warning "Existing desktop.json is invalid; installing with safe defaults."
+        }
+        if ($old -is [pscustomobject]) {
+            foreach ($property in $old.PSObject.Properties) {
+                if ($property.Name -notin @("ppma", "agent", "path")) {
+                    $config[$property.Name] = $property.Value
+                }
             }
         }
         if ($env:PPMA_PORT -or $PSBoundParameters.ContainsKey("Port")) {
@@ -242,7 +263,17 @@ try {
     $claude = Get-Command claude.exe, claude.cmd -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($claude) { $config["path"] = Split-Path -Parent $claude.Source }
     $json = ConvertTo-Json -InputObject $config -Depth 8
-    [IO.File]::WriteAllText($configFile, $json + "`n", (New-Object Text.UTF8Encoding($false)))
+    $configTemp = Join-Path $configDir ("desktop.json.tmp-" + [guid]::NewGuid().ToString("N"))
+    try {
+        [IO.File]::WriteAllText($configTemp, $json + "`n", (New-Object Text.UTF8Encoding($false)))
+        if (Test-Path -LiteralPath $configFile -PathType Leaf) {
+            [IO.File]::Replace($configTemp, $configFile, $null)
+        } else {
+            Move-Item -LiteralPath $configTemp -Destination $configFile
+        }
+    } finally {
+        if (Test-Path -LiteralPath $configTemp) { Remove-Item -LiteralPath $configTemp -Force }
+    }
 
     if ($backupDir) {
         Remove-SafeTree $backupDir $programsDir

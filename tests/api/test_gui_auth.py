@@ -149,6 +149,8 @@ def test_the_installer_copies_every_module_the_shell_requires() -> None:
             assert (DESKTOP / name).is_file(), f"{source} requires {name}, which is not in desktop/"
             assert "*.js" in windows, f"install.ps1 does not copy {name}"
     assert "Get-FileHash" in windows
+    assert "uv build --quiet --wheel" in windows
+    assert "--with $contractsWheel --with $bridgeWheel $ppmaWheel" in windows
     assert "PPMA.exe" in windows
     assert "New-Shortcut $desktopShortcut" in windows
     assert "Remove-SafeTree $installDir $programsDir" in windows
