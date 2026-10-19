@@ -589,7 +589,7 @@ class EngineManager:
                 Candidate(
                     id=kind,
                     kind=kind,
-                    available=self._cli_problem(kind, named) is None,
+                    available=self._cli_problem(kind) is None,
                     checked_in=self._dispatch.get(kind, False),
                     workspace=True,
                     trust=self._trust(config) if config is not None else self._default_trust,
@@ -623,7 +623,7 @@ class EngineManager:
                 detail = (
                     self._detail.get(entry.id)
                     if entry.kind == "openai"
-                    else self._cli_problem(entry.kind, None)
+                    else self._cli_problem(entry.kind)
                 )
                 views.append(
                     DispatchAgentView(
@@ -667,7 +667,9 @@ class EngineManager:
             else:
                 found, _detail = await asyncio.to_thread(_cli_models, "opencode", self.path.parent)
                 models = tuple(found)
-                self._opencode_models = (models, time.monotonic())
+                if models:
+                    # A failed listing is not a catalog: the next dispatch lists again.
+                    self._opencode_models = (models, time.monotonic())
         return [
             entry if entry.kind != "opencode" else replace(entry, models=models) for entry in base
         ]
@@ -678,16 +680,14 @@ class EngineManager:
         with self._guard:
             self._mission_sandbox_problem = problem
 
-    def _cli_problem(self, kind: str, slot: Slot | None) -> str | None:
+    def _cli_problem(self, kind: str) -> str | None:
         """Why a detected CLI cannot run a mission now, or ``None``. Under the guard.
 
-        The host's mission sandbox comes first; then a completed model call in a slot naming
-        the kind (stronger evidence than a login probe); then the last login probe. A probe
-        that could not run is inconclusive and never makes a CLI unavailable."""
+        The host's mission sandbox comes first; then the last login probe, where an explicit
+        logout revokes even a completed model call (as ``_probe_slot`` does). A probe that
+        could not run is inconclusive and never makes a CLI unavailable."""
         if self._mission_sandbox_problem is not None:
             return self._mission_sandbox_problem
-        if slot is not None and self._cli_verified[slot] is True:
-            return None
         ready, detail, _at = self._cli_login.get(kind, (True, None, 0.0))
         if ready or (detail or "").startswith("CLI login check unavailable"):
             return None

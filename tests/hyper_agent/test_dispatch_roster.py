@@ -249,6 +249,41 @@ async def test_no_cli_is_available_when_the_mission_sandbox_does_not_run(
     assert view.detail == "The mission sandbox does not run on this host"
 
 
+@pytest.mark.anyio
+async def test_a_logout_revokes_a_verified_cli_and_a_failed_listing_is_not_cached(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#860 review F4/F5: an explicit logout wins over an earlier successful call in the slot,
+    in both availability and the GUI's detail; an empty model listing is retried next time."""
+    manager = _manager(tmp_path, monkeypatch)
+    _which(monkeypatch, "claude", "opencode")
+    manager.update("main", EngineUpdate(kind="claude-code"))
+    manager._cli_verified["main"] = True
+    listings: list[list[str]] = [[], ["vendor/mini"]]
+
+    def fake_models(kind: str, hidden: Path) -> tuple[list[str], str]:
+        return listings.pop(0), "listed"
+
+    monkeypatch.setattr(
+        engine_runtime,
+        "_cli_ready",
+        lambda kind, hidden: (
+            (False, "claude is not logged in") if kind == "claude-code" else (True, None)
+        ),
+    )
+    monkeypatch.setattr(engine_runtime, "_cli_models", fake_models)
+    manager.set_dispatch("claude-code", DispatchCheckIn(checked_in=True))
+    manager.set_dispatch("opencode", DispatchCheckIn(checked_in=True))
+
+    first = {item.id: item for item in await manager.dispatch_candidates()}
+    assert first["claude-code"].available is False
+    view = next(view for view in manager.dispatch_agents() if view.id == "claude-code")
+    assert (view.available, view.detail) == (False, "claude is not logged in")
+    assert first["opencode"].models == ()
+    second = {item.id: item for item in await manager.dispatch_candidates()}
+    assert second["opencode"].models == ("vendor/mini",)
+
+
 def test_dispatch_routes_are_owner_only_and_check_agents_in(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
