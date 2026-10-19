@@ -324,6 +324,14 @@ modules and their record shapes; its §12 lists where the code deviates from the
   per-command validation records an unknown tool as an unmet capability and issues the rest;
   `about` binds commands, dispatches and plans to entries; plans are committed timers (effect
   steps issue with no model call); the exit check decides keep, act or let go.
+- **Copied-content provenance** (`core/flow/content.py`, #448) supplements Commander bindings
+  with visible entries whose complete claim, structured text value (at least eight characters),
+  quoted span or measurement appears in command arguments/rationale or dispatch goal/context.
+  Sources are transitive; dispatches carry them as engine sensitivity and persisted mission
+  sources, and effect plans retain them for execution-time checks. Matched entries participate
+  in optimistic validation. Normalization folds Unicode/case, surrounding punctuation and
+  digit/letter spacing; apostrophes inside words are not quote delimiters. This deterministic
+  safeguard does not detect paraphrases, inferred facts or short generic values.
 - **Flow policy** (`core/flow/`, ADR-0033) ─ every entry records the `(app, type)` of the events
   that shaped it; labels come from the manifests' `sensitivity` and the owner's labels (unknown
   counts as every sensitive label); the Commander withholds a command whose flow (its bound
