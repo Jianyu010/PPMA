@@ -309,11 +309,11 @@ async def test_asks_show_times_in_the_users_zone() -> None:
     finally:
         USER_ZONE.reset(token)
     request = agent.requests[-1]
-    assert json.loads(request.context[0].content) == {
+    assert json.loads(request.context[-1].content) == {
         "time": "2026-10-16T16:00:00+08:00",
         "weekday": "Friday",
     }
-    assert request.context[1].content == '{"occurred_at": "2026-10-16T16:00:00+08:00"}'
+    assert request.context[0].content == '{"occurred_at": "2026-10-16T16:00:00+08:00"}'
     assert request.question == "anything before 2026-10-16T17:00:00+08:00?"
     assert request.instructions.startswith(instructions("Decide."))
     assert "Asia/Shanghai" in request.instructions
