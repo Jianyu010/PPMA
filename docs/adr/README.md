@@ -46,3 +46,4 @@ Format: copy `template.md`, next number, kebab-case title.
 | [0038](0038-the-desktop-app-is-ppmas-voice-on-the-computer.md) | The desktop app is PPMA's voice on the computer; notify retires | Accepted; Amendment 1 accepted (every message to the user reaches the feed, Notification Center and, for a question, the window) |
 | [0039](0039-who-holds-the-work.md) | Who holds the work: holders on commitments, claims, and taking open work | Accepted |
 | [0040](0040-the-request-box-answers-first-from-memory.md) | The request box answers first from memory; the request is taken in beside it | Accepted |
+| [0041](0041-workers-are-checkpoints-with-a-layered-delta-track.md) | Workers are checkpoints with a layered delta track, not live sessions | Proposed |
