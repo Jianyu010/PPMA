@@ -176,8 +176,9 @@ user's own words are never a response PPMA must place):
 The Core holds the same lines whatever the model answers (spec §14 rule 14): the request's own
 episode is retired once answered, a contradicted entry is superseded, a restatement is merged.
 
-Budget (#688): `max_tokens` 4096 and effort `low` (`JURISDICTION_BUDGET`). The cap counts a
-reasoning model's hidden reasoning too; it stops the long tail, not a normal answer.
+Budget (#688): `max_tokens` 2048 and effort `low` (`JURISDICTION_BUDGET`). The cap counts a
+reasoning model's hidden reasoning too; it stops the long tail (3,847 and 7,097 output tokens
+measured, nearly all reasoning), not a normal answer (at most ~1,100).
 
 ```json
 {"apply": [{"verb": "...", "args": {}, "reason": "..."}],
@@ -316,7 +317,8 @@ lately), `TOOLS`, `GUIDE`.
 
 `dispatch` may be `null`; empty lists are fine.
 
-Budget (#688): `max_tokens` 6144 and effort `low` (`DECIDE_BUDGET`), as for jurisdiction.
+Budget (#688): `max_tokens` 3072 and effort `low` (`DECIDE_BUDGET`), as for jurisdiction (tail
+measured: 4,664 output tokens; a normal answer at most ~1,800).
 
 The Core withholds as unmet a `ui.ask` that repeats a recent ask the user dismissed or left
 unanswered (`expired`, `silent`): one whose question shares at least three content words with it,

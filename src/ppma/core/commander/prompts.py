@@ -21,10 +21,11 @@ from ppma.hyper_agent.ports.tasks import Task
 DECIDE_TASK = Task.COMMAND_DECIDE
 EXIT_TASK = Task.COMMAND_EXIT_CHECK
 
-DECIDE_BUDGET = AskBudget(max_tokens=6144, effort="low")
-"""``command.decide``'s output budget (prompts doc §5, #688): the cap counts a reasoning model's
-hidden reasoning too and stops the long tail (4,664 output tokens, 35 s, measured on #688); an
-answer cut off at it is re-asked once, then the wake is skipped and recorded."""
+DECIDE_BUDGET = AskBudget(max_tokens=3072, effort="low")
+"""``command.decide``'s output budget (prompts doc §5). The cap counts a reasoning model's hidden
+reasoning too. Measured on #688 (DeepSeek-V4.1-Flash): a normal answer is at most ~1,800 output
+tokens, the long tail 4,664 (35 s). An answer cut off at the cap is re-asked once, shorter, then
+the wake is skipped and recorded."""
 
 DECIDE_FRAMING = """\
 You decide what PPMA does next for the user, through the user's apps. Something changed

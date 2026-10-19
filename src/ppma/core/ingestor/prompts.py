@@ -37,11 +37,11 @@ BATCH_JURISDICTION = Task.INGEST_BATCH_JURISDICTION
 TRIM = Task.INGEST_TRIM
 
 # ------------------------------------------------------------------ output budgets (#688)
-JURISDICTION_BUDGET = AskBudget(max_tokens=4096, effort="low")
-"""``ingest.jurisdiction``'s output budget (prompts doc §3): a single event's verbs need little
-thought and a short answer. The cap counts a reasoning model's hidden reasoning too; it stops the
-long tail measured on #688 (3,847 output tokens, 42 s), and an answer cut off at it is re-asked
-once, then fails as a shape error, which the Ingestor records."""
+JURISDICTION_BUDGET = AskBudget(max_tokens=2048, effort="low")
+"""``ingest.jurisdiction``'s output budget (prompts doc §3). The cap counts a reasoning model's
+hidden reasoning too. Measured on #688 (DeepSeek-V4.1-Flash): a normal answer is at most ~1,100
+output tokens, the long tail 3,847 and 7,097 (70 s), nearly all of it reasoning. An answer cut off
+at the cap is re-asked once, shorter, then fails as a shape error, which the Ingestor records."""
 
 # ------------------------------------------------------------------ framings (§1-§4, §7)
 GATE_FRAMING = """\
