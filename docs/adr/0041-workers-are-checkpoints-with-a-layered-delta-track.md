@@ -265,7 +265,7 @@ length and size, and the age of the oldest live watermark.
 - `ARCHITECTURE.md` (§2.3, §3 Missions) is updated when the first step lands, not by this
   proposal.
 - Open, to settle with data: the cache lifetime beyond 10 minutes and the layered-delta layout
-  (point 9); the idle timeout and capacity defaults (one user, three days of data so far); whether a snapshot should be
-  scoped to the work's linked entries rather than the whole external surface; how mail reports a
-  resolved thread; whether the dispatch roster (#855) should prefer a Worker's engine to avoid
-  model resets.
+  (point 9); the idle timeout and capacity defaults (one user, three days of data so far);
+  whether a snapshot should be scoped to the work's linked entries rather than the whole external
+  surface; how mail reports a resolved thread; whether the dispatch roster (#855) should prefer a
+  Worker's engine to avoid model resets.
