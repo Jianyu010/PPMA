@@ -396,6 +396,7 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
         {slot:"system1",kind:null,status:"not_configured"},
       ];
       const calls = [];
+      const windowsDetail = "Windows CLI isolation is unavailable";
       globalThis.fetch = async (url, options = {}) => {
         const method = options.method ?? "GET";
         const body = options.body ? JSON.parse(options.body) : null;
@@ -406,6 +407,10 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
           return new Response(JSON.stringify({
             slot:"main",kind:"openai",status:"works",model:body.model,
             base_url:body.base_url,has_api_key:true,
+          }), {status:200});
+        if (url === "/_local/engines/main/test")
+          return new Response(JSON.stringify({
+            slot:"main",kind:"claude-code",status:"failing",detail:windowsDetail,
           }), {status:200});
         throw new Error("Unexpected endpoint: " + url);
       };
@@ -459,10 +464,24 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
       const editedBadge = another.querySelector('[data-engine-status="main"]').textContent;
       const preservedInput = another.flatten().includes(savedInput);
       const hiddenOldDetail = another.querySelector('[data-engine-detail="main"]').hidden;
+      // #800: a saved CLI test returns the same diagnostic as its persisted EngineView.
+      // It must render once; do not obscure the Disconnected status or the test button.
+      initial[0] = {slot:"main",kind:"claude-code",status:"failing",detail:windowsDetail};
+      const windows = new TestNode("root");
+      renderModel(windows);
+      await new Promise(r => setImmediate(r));
+      const beforeCount = windows.textContent.split(windowsDetail).length - 1;
+      const windowsTest = windows.querySelector('[data-engine-test="main"]');
+      const windowsTestEnabled = !windowsTest.disabled;
+      await windowsTest.events.click();
+      const afterCount = windows.textContent.split(windowsDetail).length - 1;
+      const windowsBadge = windows.querySelector('[data-engine-status="main"]').textContent;
+      const testCalls = calls.filter(c => c.url === "/_local/engines/main/test").length;
       console.log(JSON.stringify({
         disabledBefore, enabledAfter, previewMessage, retainedMessage,
         keyRetained, messageAfterEdit, badgeAfterEdit, writes,
         savedBadge, editedBadge, preservedInput, hiddenOldDetail,
+        beforeCount, afterCount, windowsTestEnabled, windowsBadge, testCalls,
         probe:probe?.body, requests:calls.length,
       }));
     """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
@@ -487,6 +506,11 @@ def test_model_can_probe_current_form_without_saving_or_swapping_engine() -> Non
     assert found["editedBadge"] == "Not saved"
     assert found["preservedInput"]
     assert found["hiddenOldDetail"]
+    assert found["beforeCount"] == 1
+    assert found["afterCount"] == 1
+    assert found["windowsTestEnabled"]
+    assert found["windowsBadge"] == "Disconnected"
+    assert found["testCalls"] == 1
     assert found["writes"] == 0
     assert found["probe"] == {
         "kind": "openai",
