@@ -164,3 +164,14 @@ def test_cache_is_owner_only_even_if_it_existed(tmp_path: Path) -> None:
     assert path.stat().st_mode & 0o777 == 0o600
     assert json.loads(path.read_text()) == {"k": [1.0]}
     assert [p.name for p in tmp_path.iterdir()] == ["c.json"]
+
+
+def test_an_existing_cache_dir_keeps_its_mode(tmp_path: Path) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir(mode=0o755)
+    shared.chmod(0o755)
+    ollama_embedder("bge-m3", "http://127.0.0.1:11434", shared)
+    assert shared.stat().st_mode & 0o777 == 0o755
+    fresh = tmp_path / "new"
+    ollama_embedder("bge-m3", "http://127.0.0.1:11434", fresh)
+    assert fresh.stat().st_mode & 0o777 == 0o700

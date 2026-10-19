@@ -202,8 +202,8 @@ def ollama_embedder(model: str, url: str, cache_dir: Path) -> Callable[[Sequence
     host = urllib.parse.urlparse(url).hostname or ""
     if host not in LOOPBACK:
         raise SystemExit(f"refusing non-loopback embedding host {host!r}: data stays local")
-    cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    os.chmod(cache_dir, 0o700)
+    if not cache_dir.exists():
+        cache_dir.mkdir(parents=True, mode=0o700)
     cache_path = cache_dir / f"{re.sub(r'[^A-Za-z0-9_.-]', '_', model)}.json"
     cache: dict[str, list[float]] = (
         json.loads(cache_path.read_text(encoding="utf-8")) if cache_path.exists() else {}
@@ -232,8 +232,8 @@ def _write_private(path: Path, data: object) -> None:
     """Write owner-only, through a temporary file, so an interrupted run keeps the old copy."""
     fd, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
-        os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as out:
+            os.fchmod(out.fileno(), 0o600)
             json.dump(data, out)
         os.replace(temp, path)
     except BaseException:
