@@ -539,7 +539,7 @@ async def test_rule_8_emitted_confidence_is_learned_from_judged_outcomes(tmp_pat
         record = issued[f"calibration/issued/{first.id}"]
         assert record["raw"] == 0.99
         assert record["prior"] == 0.5
-        assert record["effective_prior"] == pytest.approx(0.745)
+        assert record["cold_start_prior"] == pytest.approx(0.745)
         assert record["confidence"] == pytest.approx(0.745)
 
         store = app.state.views._state
