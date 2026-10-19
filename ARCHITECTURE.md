@@ -757,9 +757,9 @@ an ingestion commit is two calls, one commit each, and never a second commit per
   `executed` is correct, `rejected`/`modified`/`dismissed`/`failed` are not; `expired`,
   `no_outcome` and every `auto` outcome are left out (an auto-executed command would feed the
   calibrator its own output). Each learned command commits `calibration/issued/<command_id>`
-  (bucket, raw, configured prior, effective prior, emitted) with its decision; the fit joins it
+  (bucket, raw, configured prior, cold-start prior, emitted) with its decision; the fit joins it
   with `calibration/labels/<command_id>` through `StateReader`. `[learning]` in the TOML sets
-  `min_labels`, `strength` (10), `raw_weight` (0.5) and `enabled`.
+  `min_labels`, `strength` (10), `raw_weight` (default/max 0.5) and `enabled`.
   `/_local/status.calibration` reports the Brier score, a reliability table and the judged labels
   per bucket. Deadlines come from `ExpiryPolicy`; a command already past its deadline is withheld.
 - **Plans** are versioned state with committed timers per step occurrence: an **effect** step
