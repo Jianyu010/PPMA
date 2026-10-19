@@ -1,1 +1,0 @@
-- 2026-10-19 — **Linked-app orbit sits to the right of the Feed (#675)**: The connected-app desktop home layout displays the Feed on the left and linked-app bubbles on the right; narrow windows retain the stacked layout.

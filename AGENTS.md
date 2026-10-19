@@ -21,108 +21,16 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
-- 2026-10-19 — **Privacy questions say which way data flows (#812)**: "Allow financial details in Git & GitHub?" is now "Let PPMA use your financial information when acting in Git & GitHub?", with the held action types; a target's pending labels are one question (per-label Allow/Never, Allow all). The clearance API is unchanged.
+- 2026-10-20 — **Since the last nightly** (45 changes, in `docs/status-log.md`): Status entries are
+  now per-PR files under `docs/status/`, folded nightly by `scripts/ci_status_summary.py` (#809).
+  Windows gains a native `PPMA.exe` from `scripts/install.ps1` (#336) and the Git & GitHub connector
+  (#851); dispatch picks checked-in agents via `GET`/`PUT /_local/engines/dispatch` (#855).
+  `PPMA_FAST_EVENTS=on` opts into the early Commander wake (#405). User events use one
+  `ingest.intake` call (#858); app-event bursts share `ingest.burst_jurisdiction` (#859). Settings →
+  Proactivity sets the proactivity dial (`/_local/proactivity`, #820). Privacy questions now say
+  which way data flows (#812), and `gcal.*` declares `personal` (#813). Usage carries
+  `cache_read_tokens`/`cache_write_tokens` (#776), and engine calls retry per slot (#852).
 
-
-
-Every change worth knowing gets a status entry: a new file `docs/status/YYYY-MM-DD-<slug>.md`
-holding one bullet, `- YYYY-MM-DD — **What is now true (#n)**: …` (how: `docs/status/README.md`).
-Never edit this list by hand: one file per entry means parallel PRs never edit the same lines
-(#809). Every night `scripts/ci_status_summary.py` (#731) folds the entry files, and any dated
-entry still in this list, into one **Since the last nightly** entry here, through a PR; it moves
-them verbatim to `docs/status-log.md` and deletes the files. The ten newest summaries stay here;
-changes since the last night are in `docs/status/`. Each entry describes what was true on its
-date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
-
-- 2026-10-19 — **No dangling claims; held work keeps one entry (#792)**: a won claim the
-  wake on its outcome leaves unused (no command, dispatch or plan bound to the work, no other
-  open work or plan on it) is released (ADR-0039 point 6). A commitment that carries a holder
-  changes only by its own app: the model's verbs may add evidence but never supersede, replace
-  or retire it, and an `observe` naming its `work` reinforces it; a request that hands the work
-  back reaches the Commander, which releases.
-
-- 2026-10-19 — **Calendar events are labelled (#813)**: `gcal.*` declares `personal`, as `code.*` and `eventkit.*` already did. `gmail.*` stays unlabelled on purpose: a mailbox mixes financial, health and personal mail and a manifest carries one label. The suite apps are still unlabelled.
-
-- 2026-10-19 — **Windows gets a native PPMA desktop executable (#336)**: `scripts/install.ps1`
-  installs PPMA's backend and checksum-verified Electron runtime as `PPMA.exe`, with Start menu
-  and desktop shortcuts; the app owns the GUI and starts the backend sidecar.
-
-- 2026-10-19 — **Desktop has a skippable startup screen (#680)**: an interactive launch shows a short animated PPMA intro while the backend starts; Skip opens the GUI immediately, startup errors replace the intro, and login/background launches stay hidden.
-- 2026-10-19 — **Extract answers without deliberating (#688)**: `EXTRACT_FRAMING` (and so the
-  outcome, `ui.ask`-answer and batch variants) says "extract without deliberating", and both
-  `ingest.extract` passes ask with `EXTRACT_BUDGET` (`max_tokens` 4096, effort `low`, a runaway
-  bound). On DeepSeek-V4.1-Flash live extract output fell p50 638 → 435, max 1,141 → 883 tokens,
-  with the same commitments.
-
-- 2026-10-19 — **A hand-over reaches the model (#718 live check)**: a commitment the user handed
-  to PPMA (`handed_over`) is rendered with a note that PPMA may take it, and the decide framing
-  says what `handed_over` means; before, the model read `holder: user` and stayed silent on work
-  handed to it.
-
-- 2026-10-19 — **Copied-content provenance (#448, #578)**: command arguments/rationale,
-  effect plans and dispatch goal/context inherit matched visible entries' transitive sources.
-  Dispatch engine sensitivity and mission sources include copied entries; optimistic validation
-  tracks them. Matching avoids apostrophes inside words and short generic structured values,
-  normalizes surrounding punctuation and digit/letter spacing; semantic paraphrases remain out
-  of scope. The owner-inbox exception is preserved; the waking event's app exception (ADR-0033
-  Amendment 1) covers the declared binding, so another app's copied facts are still held out of
-  a `ui.*` to the app the event came in.
-
-- 2026-10-19 — **Experimental early Commander wake (#405; `PPMA_FAST_EVENTS=on`, default off):**
-  a digest gate may commit an early `fast_event` wake plus `ingest/<event>` with its gate
-  checkpoint and owed full ingestion. The existing Commander receives the original event (bounded
-  text plus normal attachments), with its source's privacy labels; a reserved response worker
-  runs independently of intake. The continuation uses the saved gate and commits entries plus an
-  owed-hooks version; another continuation pays announcement/size hooks after a crash. Receipts
-  atomically link issued effects to events, survive settled work and follow query answers. The
-  Core allowlist permits only `ui.notify`, `ui.ask`, `resources.read` and manifest `effect: none`;
-  plans and missions wait for full ingestion. Fast confidence uses an explicit fixed prior
-  (`fast` in calibration TOML, default 0.25), never an empirical-confidence claim. Imports and
-  protected user/outcome handling retain the full path. Recovery continues pending work even
-  when the switch is off. ADR-0026 Amendment 1 is proposed. This is the first opt-in rollout;
-  broader intent amendments, admission/backpressure, shadow classification and adapter-specific
-  p50/p95/p99 measurements remain part of #405/#407.
-
-- 2026-10-19 — **Rule 13 lets PPMA give work back (#791, part of #718)**: a claim or release
-  (a tool tagged `holding`) whose args are only the URI of work its target app reported is not
-  flow-checked, so the Commander's `code.release_claim {work}` on a request from the unlabelled
-  `inbox` issues; one with any other arg is checked as before, and copied content still is.
-- 2026-10-19 — **ADR-0038 Amendment 1 accepted (owner, #738)**: every message PPMA sends the
-  user reaches the feed and Notification Center, and a question also opens the question window,
-  with one answer kept in sync across them (#740, #743, #746).
-- 2026-10-19 — **Prompt-cache tokens are measured (#776, part of #677)**: `Usage` carries
-  `cache_read_tokens` and `cache_write_tokens` (`None`: not reported, not zero); `input_tokens`
-  still counts all prompt tokens. Filled from the Claude Code result, OpenAI-compatible
-  `prompt_tokens_details.cached_tokens` (or DeepSeek's `prompt_cache_hit_tokens`), Codex
-  `turn.completed` and opencode `step_finish`; Codex and opencode now also report their input and
-  output totals (were 0). A malformed count, or a run where not every report carries it, is
-  unknown. The `core ask completed` log line and the `/_local/status` inference tally
-  (`cache_unreported` counts asks that did not report) show them.
-
-- 2026-10-19 — **Shorter reasoning for jurisdiction and decide (#688)**: `NOW` is
-  `{"time", "weekday"}` (the weekday in the user's zone), and both framings say "decide without
-  deliberating"; on replays this halved the reasoning tail with the same decisions.
-  `AskBudget.effort` added; jurisdiction asks with `max_tokens` 4096 and effort `low`, decide
-  with 6144 and `medium`. OpenAI-compatible endpoints get `max_tokens`/`reasoning_effort` (dropped
-  after a 400), Codex `model_reasoning_effort` over the user's config, Claude Code `--effort`. An
-  answer cut off at the cap is re-asked once, shorter, then fails as a shape error.
-
-- 2026-10-19 — **The soak answers the PPMA inbox (#758)**: a stand-in user (`tests/soak/apps.py`
-  `InboxUser`) reads `/_local/feed` and answers each open inbox question (first option, else a
-  short reply) through `POST /_local/feed/{id}/answer`; the settle waits for its answers too.
-
-- 2026-10-19 — **Actionable requests advance work (#685)**: when the Commander is asked which work
-  is actionable, its prompt directs it to take a safe next step for clearly actionable items,
-  dispatch multi-step work, and explain blockers instead of only returning a list.
-
-- 2026-10-19 — **HyperAgent hardening (#754)**: JSON answers reject non-finite numbers (including nested/structured values and overflowing exponents); unresolved local schema references fail closed.
-
-- 2026-10-19 — **HyperAgent hardening (#755)**: Status observers cannot alter inference results or mask typed failures; stale in-flight adapters cannot update the new slot's health.
-
-- 2026-10-19 — **Feed Why reasons and reply lifecycle (#683, #686)**: the Feed de-duplicates
-  identical explanation evidence while showing distinct refs, uses a growing multiline answer
-  with guarded sends and dismissals, preserves errors when a timed-out card leaves the stream,
-  and does not turn a chosen option into a free-text retry. No backend contract change.
 - 2026-10-19 — **Since the last nightly** (11 changes, in `docs/status-log.md`): ADR-0039
   (#718/#733/#735) lands: manifests carry `acts_as` and `ui_commands`; apps report `app.holder`;
   tools tag `holding: claim|release`. Rule 15 in `core/ingestor/holding.py` and
@@ -206,9 +114,6 @@ date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   accepted (memory items and surface, intake split from action, chat through agents that use PPMA's
   memory), and `ui.notify.severity` added to the contract. ADR-0016–0019 were superseded by ADR-0025
   and ADR-0026 on 2026-10-16.
-
-- 2026-10-10 — **Since the last nightly** (1 change, in `docs/status-log.md`): `ARCHITECTURE.md`
-  moved to the repository root as the maintained architecture document.
 
 ## 3. Read before working
 
