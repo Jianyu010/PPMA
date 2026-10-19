@@ -32,7 +32,10 @@ def test_connected_when_every_checked_area_is_live() -> None:
     script = SCRIPT.replace("__CLIENT__", json.dumps(CLIENT.as_uri()))
     run = subprocess.run(
         ["node", "--input-type=module", "-e", script],
-        capture_output=True, text=True, check=True, timeout=30,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
     )
     assert json.loads(run.stdout) == {
         "fresh": "Preview",
