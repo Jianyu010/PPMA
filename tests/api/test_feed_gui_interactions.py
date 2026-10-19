@@ -436,9 +436,11 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
         streamController.enqueue(new TextEncoder().encode(
           "data: " + JSON.stringify(upstream) + "\\n\\n"));
         await flush(); await flush();
-        const whyButton = root.flatten().find(n => n.tag === "button" &&
+        const cacheCard = root.flatten().find(n => n.tag === "article" &&
+          n.dataset.item === item.id);
+        const whyButton = cacheCard?.flatten().find(n => n.tag === "button" &&
           n.textContent === "Why?");
-        assert.ok(whyButton);
+        assert.ok(whyButton, "F18: open Why? on the target card, not an older pending card");
         whyButton.events.click();
         await flush();
         whyButton.events.click();
@@ -448,8 +450,11 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
       streamController.enqueue(new TextEncoder().encode(
         "data: " + JSON.stringify(upstream) + "\\n\\n"));
       await flush(); await flush();
-      const again = root.flatten().find(n => n.tag === "button" &&
+      const oldestCard = root.flatten().find(n => n.tag === "article" &&
+        n.dataset.item === "cache-0");
+      const again = oldestCard?.flatten().find(n => n.tag === "button" &&
         n.textContent === "Why?");
+      assert.ok(again);
       again.events.click();
       await flush();
       assert.equal(whyCalls.get("cache-0"), 2,
