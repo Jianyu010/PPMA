@@ -52,7 +52,7 @@ def _parse_final(response: object, request_id: str, context_id: str) -> str:
     """Read only a terminal task's 'response' text artifact; never expose thought/status."""
     try:
         size = len(json.dumps(response, allow_nan=False, ensure_ascii=False).encode("utf-8"))
-    except (TypeError, ValueError, OverflowError) as exc:
+    except (TypeError, ValueError, OverflowError, UnicodeError, RecursionError) as exc:
         raise PermanentInferenceError("A2A returned an invalid JSON result") from exc
     if size > MAX_RESPONSE_BYTES:
         raise PermanentInferenceError("A2A response exceeds allowed byte size")
@@ -165,7 +165,10 @@ class JiuwenSwarmA2AHarness:
             "context": [item.content for item in envelope.context],
             "stop_conditions": list(envelope.stop_conditions),
         }
-        text = json.dumps(data, ensure_ascii=False)
+        try:
+            text = json.dumps(data, ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError, OverflowError, RecursionError) as exc:
+            raise _refuse("A2A request contains invalid input data") from exc
         request_id = self._new_id()
         if not isinstance(request_id, str) or not request_id.isascii() or not request_id.isalnum():
             raise _refuse("A2A request identity must be ASCII alphanumeric")
@@ -183,7 +186,11 @@ class JiuwenSwarmA2AHarness:
                 }
             },
         }
-        if len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) > MAX_REQUEST_BYTES:
+        try:
+            request_bytes = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        except (TypeError, ValueError, OverflowError, UnicodeError, RecursionError):
+            raise _refuse("A2A request contains invalid UTF-8 or data") from None
+        if len(request_bytes) > MAX_REQUEST_BYTES:
             raise _refuse("A2A request exceeds allowed byte size")
         try:
             response = await self._transport(payload)
