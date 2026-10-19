@@ -91,9 +91,7 @@ def test_removed_middle_record_does_not_retarget_a_survivor() -> None:
 def test_two_typed_record_arguments_are_remapped_together() -> None:
     source = _records()
     verb = _verb("from_item", "to_item")
-    application = VerbApplication(
-        verb=verb.name, args={"from_item": 1, "to_item": 2}
-    )
+    application = VerbApplication(verb=verb.name, args={"from_item": 1, "to_item": 2})
     mapped, notes = _remap([application], source, source[1:], {verb.name: verb})
     assert notes == []
     assert mapped[0].args == {"from_item": 0, "to_item": 1}
@@ -126,9 +124,7 @@ def test_unknown_or_invalid_record_arguments_preserve_normal_validation() -> Non
     unknown = VerbApplication(verb="unknown", args={"record": 2})
     invalid = VerbApplication(verb=verb.name, args={"item": True})
     out_of_range = VerbApplication(verb=verb.name, args={"item": 99})
-    mapped, notes = _remap(
-        [unknown, invalid, out_of_range], source, source[1:], {verb.name: verb}
-    )
+    mapped, notes = _remap([unknown, invalid, out_of_range], source, source[1:], {verb.name: verb})
     assert notes == []
     assert mapped == [unknown, invalid, out_of_range]
     for item in (invalid, out_of_range):
