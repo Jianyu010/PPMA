@@ -14,7 +14,7 @@ import { renderOrbit } from "./orbit.js";
 import { renderPrivacy } from "./privacy.js";
 import { renderProactivity } from "./proactivity.js";
 import { renderTimezone, reportZone } from "./timezone.js";
-import { renderUsageWarning } from "./usage.js";
+import { renderUsage } from "./usage.js";
 
 const FIRST_LIST_WAIT_MS = 3000;
 const ZONE_WAIT_MS = 1500;
@@ -54,7 +54,9 @@ async function boot() {
   const orbitRoot = h("aside", { class: "orbit-side" });
   const blocksRoot = h("div", { class: "blocks", role: "status" });
   const home = h("div", { class: "home" }, feedRoot, orbitRoot);
-  const usageRoot = h("div", { class: "usage-alert-host" });
+  // #779: the session/total counts sit fixed bottom-right; the warning rides beside the greeting.
+  const usageDisplay = h("div", { class: "usage-display", "data-usage-display": "", role: "status" });
+  const usageWarning = h("div", { class: "usage-warning-slot", "data-usage-warning-slot": "" });
   const status = h("div", { class: "conn", role: "status" });
   const menu = h("div", { class: "menu", role: "menu", hidden: true });
   const gear = h("button", { class: "gear", type: "button", "aria-label": "Settings", "aria-haspopup": "menu", "aria-expanded": "false" }, icon("gear", 20));
@@ -68,8 +70,8 @@ async function boot() {
 
   fill(app, 
     h("div", { class: "titlebar" }, knowsButton, h("span", { class: "wordmark" }, "PPMA"), status),
-    usageRoot,
     home,
+    usageDisplay,
     gear,
     menu,
     scrim,
@@ -179,11 +181,14 @@ async function boot() {
   memory.aboutMe().catch(() => {});
   memory.dispatches().catch(() => {});
 
-  renderUsageWarning(usageRoot, () => openSheet("model"));
+  renderUsage({ display: usageDisplay, warning: usageWarning });
 
   // With an app linked, the home screen splits: the feed left, the orbit of linked apps right.
   let linked = null; // unknown until the orbit's first app list
-  const feedView = renderFeed(feedRoot, { openApps: () => openSheet("apps"), linked: () => linked, notice: blocksRoot });
+  const feedView = renderFeed(feedRoot, {
+    openApps: () => openSheet("apps"), linked: () => linked, notice: blocksRoot,
+    warning: usageWarning,
+  });
   // What PPMA set aside (#530): its button opens Privacy and scrolls to the engines.
   renderBlocks(blocksRoot, {
     openPrivacy: () => {

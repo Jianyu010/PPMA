@@ -85,33 +85,81 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .light.orange, .tone-orange .light, .status-untested .light { background: var(--orange); }
 .tone-red .light, .status-failing .light { background: var(--red); }
 
-.usage-alert-host {
-  max-width: 720px;
-  padding: 0 24px;
-  margin: 12px auto 0;
-}
-.usage-alert {
-  padding: 10px 14px;
-  border: 1px solid var(--orange);
-  border-radius: 10px;
-  background: var(--surface);
-  color: var(--ink);
+/* Usage display (#779): a constant, small readout fixed bottom-right. It never takes flow space,
+   so no panel pushes the greeting down. */
+.usage-display {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 20;
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  font-size: 13px;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  box-shadow: var(--shadow);
+  color: var(--muted);
+  font-size: 12px;
+  pointer-events: none;
 }
-.usage-alert strong { color: var(--orange); }
-.usage-alert .btn { margin-left: auto; }
+.usage-display:empty { display: none; }
+.usage-display[data-stale="true"] .usage-display-row { opacity: 0.6; }
+.usage-display-note { max-width: 220px; white-space: normal; color: var(--faint); font-size: 11px; }
+.usage-display-row { display: flex; align-items: baseline; gap: 8px; white-space: nowrap; }
+.usage-display-label { width: 52px; color: var(--faint); text-transform: uppercase; letter-spacing: 0.04em; font-size: 10.5px; }
+.usage-display-value { color: var(--ink); font-variant-numeric: tabular-nums; }
 
 /* ---------------------------------------------------------------- feed */
 
 .feed { max-width: 660px; margin: 0 auto; padding: 28px 24px 120px; }
-.feed-head { margin: 20px 0 28px; }
+.feed-head { margin: 20px 0 28px; text-align: center; }
 .eyebrow { margin: 0 0 4px; font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); }
+/* The greeting is always top and centered; the usage warning rides to its right (#779). The
+   middle column holds the greeting, so a warning never moves it. Wide windows lend the row the
+   page margins, so the warning fits beside the greeting; narrower ones put it under it. */
+.greeting-row { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; column-gap: 16px; }
+.greeting-row > .greeting { grid-column: 2; }
+.usage-warning-slot { grid-column: 3; justify-self: start; min-width: 0; max-width: 230px; text-align: left; }
+.usage-warning-slot:empty { display: none; }
+@media (min-width: 1400px) {
+  /* The borrowed margins must not catch clicks meant for what lies under them (the orbit). */
+  .greeting-row { margin-inline: -150px; pointer-events: none; }
+  .greeting-row > * { pointer-events: auto; }
+}
+@media (max-width: 1399px) {
+  .greeting-row { grid-template-columns: 1fr; row-gap: 8px; }
+  .greeting-row > .greeting, .usage-warning-slot { grid-column: 1; justify-self: center; }
+}
 .greeting { margin: 0; font: 400 40px/1.1 var(--serif); letter-spacing: -0.01em; }
 .lede { margin: 8px 0 0; color: var(--muted); font-size: 16px; }
+.usage-warning {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 4px 4px 12px;
+  border: 1px solid var(--orange);
+  border-radius: 14px;
+  line-height: 1.35;
+  background: var(--surface);
+  color: var(--orange);
+  font-size: 13px;
+}
+.usage-warning-dismiss {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--orange);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+.usage-warning-dismiss:hover { background: color-mix(in srgb, var(--orange) 15%, transparent); }
 
 .feed-section { margin-top: 28px; }
 .section-title { margin: 0 0 10px; font-size: 12px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); }
@@ -485,6 +533,13 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .row.tight .input { flex: 1; }
 .check { display: flex; gap: 12px; align-items: flex-start; cursor: pointer; }
 .check input { width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--accent); flex: none; }
+.model-summary { margin: 0 0 12px; }
+.summary-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 7px 0; border-top: 1px solid var(--line); font-size: 13.5px; }
+.summary-row:first-child { border-top: 0; }
+.summary-label { color: var(--muted); flex: none; }
+.summary-value { text-align: right; overflow-wrap: anywhere; font-weight: 550; }
+.usage-presets { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 12px; }
+.usage-presets .btn { height: 30px; padding: 0 10px; font-size: 13px; border-radius: 8px; }
 
 /* privacy page */
 .ask-row { padding: 12px 0; border-top: 1px solid var(--line); }
