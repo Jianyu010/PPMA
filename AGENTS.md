@@ -21,6 +21,10 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-19 — **Windows gets a native PPMA desktop executable (#336)**: `scripts/install.ps1`
+  installs PPMA's backend and checksum-verified Electron runtime as `PPMA.exe`, with Start menu
+  and desktop shortcuts; the app owns the GUI and starts the backend sidecar.
+
 - 2026-10-19 — **Copied-content provenance (#448, #578)**: command arguments/rationale,
   effect plans and dispatch goal/context inherit matched visible entries' transitive sources.
   Dispatch engine sensitivity and mission sources include copied entries; optimistic validation
