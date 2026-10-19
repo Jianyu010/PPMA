@@ -335,7 +335,7 @@ export function renderApps(root) {
               if (value) link({ address: value });
             },
           },
-          h("p", { class: "hint" }, "The address an app in development prints when it starts."),
+          h("p", { class: "hint" }, "Only PPMA-compatible apps registered in Bridge mode can link here. Start the app with PPMA_LINK_MODE=bridge and enter the local address it prints."),
           h("div", { class: "row tight" }, address, h("button", { class: "btn", type: "submit", disabled: state.busy }, "Link")),
         ),
       ),
