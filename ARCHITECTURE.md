@@ -727,8 +727,9 @@ an ingestion commit is two calls, one commit each, and never a second commit per
   model's own number never leaves PPMA. `issue` gives it a prior (the suite's per command type,
   `--calibration`, ADR-0013; the `fast` prior on an early wake), then `Commit.apply` learns it from
   the space's outcome labels (#821): a beta-binomial update per (phase, origin, app, type) and,
-  for a model's command, per band of its raw confidence (< 0.5, < 0.8, ≥ 0.8), that keeps the prior
-  until a bucket has `min_labels` (10) judged labels. Judged means a person answered (`path:
+  for a model's command, per band of its raw confidence (< 0.5, < 0.8, ≥ 0.8; a band is centred on
+  its tool's other bands, so each label counts once), that keeps the prior until a bucket has
+  `min_labels` (10) judged labels. Judged means a person answered (`path:
   asked`): `executed` is correct, `rejected`/`modified`/`dismissed`/`failed` are not; `expired`,
   `no_outcome` and every `auto` outcome are left out (an auto-executed command would feed the
   calibrator its own output). Each learned command commits `calibration/issued/<command_id>` (bucket,

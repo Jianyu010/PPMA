@@ -557,8 +557,7 @@ async def test_rule_8_emitted_confidence_is_learned_from_judged_outcomes(tmp_pat
         second = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY and m.id != first.id))[
             -1
         ]
-        coarse = (10 * 0.5 + 20) / 30
-        assert second.confidence == pytest.approx((10 * coarse + 20) / 30)
+        assert second.confidence == pytest.approx((10 * 0.5 + 20) / 30)
 
 
 # ---------------------------------------------------------------- rule 9

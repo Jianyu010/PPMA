@@ -115,12 +115,20 @@ def test_judged_successes_raise_the_confidence_by_tool_then_band() -> None:
     calibrator = LearnedCalibrator(FixedCalibrator(), Learning(min_labels=10, strength=10.0))
     asyncio.run(_history(state, calibrator, _draft(), [("executed", "asked")] * 20))
     coarse = (10 * 0.5 + 20) / 30
-    fine = (10 * coarse + 20) / 30
+    # Every label is in this band: one update, never counted twice (review F4).
     (value,) = _learn(calibrator, state, _draft()).confidences
-    assert value == pytest.approx(fine)
+    assert value == pytest.approx(coarse)
     # Another raw band of the same tool has only the tool's labels.
     (other,) = _learn(calibrator, state, _draft(confidence=0.95)).confidences
     assert other == pytest.approx(coarse)
+    # Once that band has labels of its own, it is centred on the other band's labels.
+    high = _draft(confidence=0.95)
+    asyncio.run(_history(state, calibrator, high, [("rejected", "asked")] * 10, start=100))
+    (split,) = _learn(calibrator, state, high).confidences
+    assert split == pytest.approx((10 * coarse + 0) / 20)
+    (mid,) = _learn(calibrator, state, _draft()).confidences
+    rest = (10 * 0.5 + 0) / 20  # the high band's ten failures
+    assert mid == pytest.approx((10 * rest + 20) / 30)
 
 
 def test_judged_failures_lower_it() -> None:

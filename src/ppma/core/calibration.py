@@ -12,7 +12,8 @@ parameter of the call and never something a source may set for itself.
 Two steps (#821). ``calibrate`` gives a draft its *prior*: a fixed value per command type, or the
 phase's explicit prior. ``learn`` then moves that prior toward what the space's outcome labels
 say, per bucket — (phase, origin, target app, command type), then within it the band of the
-model's raw confidence — by a beta-binomial update that leaves the prior untouched until a bucket
+model's raw confidence (centred on the tool's other bands, so each label counts once) — by a
+beta-binomial update that leaves the prior untouched until a bucket
 holds ``Learning.min_labels`` judged labels. Cold start is therefore exactly the fixed values.
 
 A label is *judged* when a person saw the command (``path: asked``) and answered it:
@@ -142,11 +143,16 @@ class Fit:
     bands: Mapping[str, Tally] = field(default_factory=dict)
 
     def confidence(self, prior: float, tool: str, fine: str | None, learning: Learning) -> float:
-        """The prior moved by the tool's labels, then by its band's around that."""
-        coarse = shrink(prior, self.tools.get(tool), learning)
-        if fine is None:
-            return coarse
-        return shrink(coarse, self.bands.get(fine), learning)
+        """The prior moved by the tool's labels; once the band has ``min_labels`` of its own, by
+        the band's labels around the tool's *other* labels, so no label is counted twice."""
+        whole = self.tools.get(tool)
+        band = self.bands.get(fine) if fine is not None else None
+        if band is None or band.total < learning.min_labels:
+            return shrink(prior, whole, learning)
+        rest = Tally()
+        if whole is not None:
+            rest = Tally(correct=whole.correct - band.correct, total=whole.total - band.total)
+        return shrink(shrink(prior, rest, learning), band, learning)
 
 
 def joined(
