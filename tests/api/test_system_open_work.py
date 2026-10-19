@@ -3,7 +3,9 @@
 A command that gets no outcome by its deadline is ``silent``: the wake its silence causes shows
 the command's record in ``WOKE_BY`` and ``OPEN_WORK``, not a bare id. A finished record
 (``answered`` or ``silent``) is closed (``settled``) by the Commander decision that saw it, so it
-does not ride along in every later call. An outcome whose intake fails for good still records
+does not ride along in every later call. A plain shown notice does not itself wake the Commander
+(#721), but its answered work is visible to the next substantive wake. An outcome whose intake
+fails for good still records
 its label and answer and wakes the Commander (#385).
 """
 
@@ -123,11 +125,16 @@ async def test_an_answered_command_is_closed_by_the_decision_that_saw_the_answer
         command = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY))[-1]
 
         await v0.post(app, v0.outcome(command))
+        await v0.wait_for(lambda: _status_is(app, command.id, "answered"))
+        assert len(v0.requests_for(agent, DECIDE)) == 1
+        assert await v0.records(app, "surface/wake/") == {}
+
+        # The next genuine change sees the record in OPEN_WORK and settles it (#721).
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Later"}))
         await v0.wait_for(lambda: len(v0.requests_for(agent, DECIDE)) >= 2)
         woken = v0.requests_for(agent, DECIDE)[1]
-        assert [(item["id"], item["status"]) for item in v0.block(woken, "WOKE_BY")["work"]] == [
-            (command.id, "answered")
-        ]
+        assert v0.block(woken, "WOKE_BY")["work"] == []
+        assert _work_ids(woken)[command.id] == "answered"
         await v0.wait_for(lambda: _status_is(app, command.id, "settled"))
 
 
