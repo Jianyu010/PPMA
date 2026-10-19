@@ -565,6 +565,7 @@ def test_decide_capability_lookup_error_does_not_abort_the_wake() -> None:
 
     asyncio.run(scenario())
 
+
 def test_decide_label_failure_is_contained_as_skipped(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
