@@ -10,12 +10,14 @@ import pytest
 from ppma.bootstrap.wiring import wire_core
 from ppma.core.calibration import FixedCalibrator
 from ppma.core.commit import Committer
+from ppma.core.triggers import EventTrigger
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent, default_answer
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest
 from ppma.hyper_agent.ports.errors import NotClearedError, PermanentInferenceError
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 from ppma.missions.sandbox import Sandbox
+from ppma.runtime.lanes import LaneItem
 from ppma.runtime.service import Runtime
 from ppma.storage.adapters.memory import InMemoryEventLedger, InMemoryStateStore
 from ppma_contracts.ids import new_ulid
@@ -141,6 +143,38 @@ async def test_other_permanent_failures_never_offer_reread(tmp_path: Path) -> No
                 await asyncio.sleep(0.01)
         assert await built.runtime.reread_available("s1") == 0
         assert await built.runtime.reread_refused("s1") == 0
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_uncaught_reread_failure_retires_claim_in_same_decision(tmp_path: Path) -> None:
+    """A failed lane handoff cannot leave an endless restart/re-read loop (#560)."""
+    built = helpers.build_runtime(tmp_path, agent=_agent())
+    await built.runtime.start()
+    try:
+        message = helpers.event("s1", "notes.page_saved", payload={"title": "Planning"})
+        await built.runtime.doorbell.ingest("s1", MessageBatch(messages=[message]))
+        refused = await _refused(built, message.id)
+        assert await built.core.claim_refusals("s1") == [message.id]
+        entry = await built.ledger.get("s1", message.id)
+        assert entry is not None
+        await built.runtime._record_failure(
+            LaneItem(trigger=EventTrigger("s1", entry.seq, message, reread=True)),
+            PermanentInferenceError("unexpected permanent failure outside Ingestor"),
+            transient=False,
+        )
+        marker = await _done(built, message.id)
+        assert marker["status"] == "done"
+        assert marker["original_failure_id"] == refused["original_failure_id"]
+        assert await built.core.queued_refusals("s1") == []
+        assert await built.core.claim_refusals("s1") == []
+        decided = await built.state.list("s1", prefix="decisions/")
+        failed = [x for x in decided if x.value.get("trigger") == f"reread:{message.id}"]
+        assert len(failed) == 1
+        assert {"kind": "reread", "ref": refused["original_failure_id"], "note": None} in (
+            failed[0].value["basis"]
+        )
     finally:
         await built.runtime.stop()
 
