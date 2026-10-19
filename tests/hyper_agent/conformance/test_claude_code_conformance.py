@@ -106,6 +106,8 @@ def _claude_factory(script: EngineScript) -> ClaudeCodeAgent:
         raise UnsupportedScript("Claude Code runs a local subprocess; it has no HTTP status")
     if script.behaviour is EngineBehaviour.CONNECTION_DROPPED:
         raise UnsupportedScript("Claude Code runs a local subprocess; it holds no connection")
+    if script.behaviour is EngineBehaviour.CUT_OFF_TWICE:
+        raise UnsupportedScript("the Claude Code CLI takes no output-token cap")
     return ClaudeCodeAgent(clock=_fixed_clock, run=ScriptedRunner(script), environ=ENV, hidden=())
 
 

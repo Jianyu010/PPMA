@@ -514,7 +514,7 @@ sends them as `max_tokens` and `reasoning_effort` (and stops sending them after 
 rejects them with HTTP 400), Codex gets `-c model_reasoning_effort=…` over the user's own
 `config.toml`, Claude Code `--effort`; opencode takes neither. An answer the endpoint stopped at
 `max_tokens` (`finish_reason: length`) that does not parse is re-asked once with "think briefly",
-then fails as an `AnswerShapeError`: a cut answer is never applied.
+then fails as an `AnswerShapeError`: a cut answer is never applied (conformance kit R9).
 
 **System 1 and System 2** (#154). S1 calls are fast, typed choices (closed-option asks); S2 calls
 are slow, open work (JSON and text asks, missions). Every request carries a
