@@ -537,7 +537,7 @@ async def test_rule_8_emitted_confidence_is_learned_from_judged_outcomes(tmp_pat
         issued = await v0.records(app, "calibration/issued/")
         record = issued[f"calibration/issued/{first.id}"]
         assert (record["raw"], record["prior"]) == (0.99, 0.5)
-        assert record["cold_start_prior"] == pytest.approx(0.745)
+        assert record["effective_prior"] == pytest.approx(0.745)
         assert record["confidence"] == pytest.approx(0.745)
 
         store = app.state.views._state
@@ -559,7 +559,7 @@ async def test_rule_8_emitted_confidence_is_learned_from_judged_outcomes(tmp_pat
         second = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY and m.id != first.id))[
             -1
         ]
-        assert second.confidence == pytest.approx((10 * 0.5 + 20) / 30)
+        assert second.confidence == pytest.approx((10 * 0.745 + 20) / 30)
 
 
 # ---------------------------------------------------------------- rule 9
