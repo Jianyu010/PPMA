@@ -47,7 +47,7 @@ class StreamFrame:
     """
 
     id: str | None
-    message: Message | None  # None marks a malformed frame; callers must check.
+    message: Message | None
 
 
 class ContractClient:
