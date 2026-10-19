@@ -171,6 +171,18 @@ FeedItem { id, app, kind: notification | question | brief | request | answer, ti
   `inbox`, the one place that can take its answer, and so does any `ui.*` its target does not
   take (#738; plan steps too). Rule 13 (flow policy) applies to
   `inbox` like any app: a notice about labelled information needs a clearance for `inbox`.
+- In the GUI, *Why?* displays each identical `(kind, ref, note)` basis once (#683);
+  evidence with distinct references remains visible and the persisted decision is unchanged.
+  A question's free-text answer uses a growing multiline field (#686). On Send, the GUI
+  immediately shows the submitted text as sending and disables resubmission/dismissal;
+  after the 202 response it reports accepted but awaits the recorded outcome. An observed
+  terminal answer, dismissal or expiry cannot revert to pending from a stale snapshot.
+  A stuck POST is bounded to 30 s; after 202 acceptance, an additional 90 s bounds the
+  outcome wait. An unconfirmed reply restores its draft with a check-before-retrying warning,
+  never auto-resends, and a later terminal outcome clears the warning. A card absent from the
+  server Feed is retained only while its submission is pending; stale optimistic cards expire.
+  The terminal cache is bounded. Dismiss is also guarded against double-clicks.
+  If sending fails, the draft remains editable.
 - The GUI reads the stream with `fetch` (not `EventSource`, which can't send headers), so the
   `X-PPMA-Setup-Token` header goes along like on every other route. Heartbeat comments are fine.
   If the stream drops, the GUI polls `GET /_local/feed` every 5 s and reconnects.
