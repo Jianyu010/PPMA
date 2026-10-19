@@ -447,26 +447,47 @@ async function updatePpma() {
   const logPath = path.join(app.getPath("logs"), "install.log");
   let script = null;
   let out = null;
+  let updateDir = null;
+  const cleanUpdateDir = () => {
+    if (!updateDir) return;
+    fs.rmSync(updateDir, { recursive: true, force: true });
+    updateDir = null;
+  };
   try {
     fs.mkdirSync(path.dirname(logPath), { recursive: true });
-    if (process.platform !== "win32") script = fs.openSync(INSTALLER, "r");
+    if (process.platform === "win32") {
+      // The installer replaces $ProgramDir, so neither the script nor cwd may be inside it.
+      updateDir = fs.mkdtempSync(path.join(os.tmpdir(), "ppma-update-"));
+      const updateInstaller = path.join(updateDir, "install.ps1");
+      fs.copyFileSync(INSTALLER, updateInstaller);
+    } else {
+      script = fs.openSync(INSTALLER, "r");
+    }
     out = fs.openSync(logPath, "w");
     const env = updateEnv(INSTALL, { ...process.env, PATH: sidecarPath(os.homedir(), process.env.PATH, config.path) });
     const updateCommand = process.platform === "win32" ? "powershell.exe" : "/bin/sh";
     const updateArgs = process.platform === "win32"
-      ? ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", INSTALLER]
+      ? ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(updateDir, "install.ps1")]
       : ["-s"];
     const child = spawn(updateCommand, updateArgs, {
       detached: true,
+      cwd: updateDir || undefined,
       stdio: [process.platform === "win32" ? "ignore" : script, out, out],
       windowsHide: true,
       env,
     });
     // Reached only if the installer ends without quitting the app; a non-zero exit is a failure.
-    child.on("exit", (code) => failed(code === 0 ? null : `See ${logPath}.`));
-    child.on("error", (error) => failed(String(error.message ?? error)));
+    child.on("exit", (code) => {
+      cleanUpdateDir();
+      failed(code === 0 ? null : `See ${logPath}.`);
+    });
+    child.on("error", (error) => {
+      cleanUpdateDir();
+      failed(String(error.message ?? error));
+    });
     child.unref();
   } catch (error) {
+    cleanUpdateDir();
     failed(String(error.message ?? error));
   } finally {
     for (const fd of [script, out]) if (fd !== null) fs.closeSync(fd);

@@ -149,8 +149,9 @@ if ($Uninstall) {
     Remove-Item -LiteralPath $StartMenu,$DesktopShortcut -Force -ErrorAction SilentlyContinue
     $uv = Get-UvPath
     if ($uv) {
-        $toolDir = (& $uv tool dir).Trim()
-        if ($LASTEXITCODE -ne 0) { throw 'Could not locate uv tool installations.' }
+        $toolDir = & $uv tool dir
+        if ($LASTEXITCODE -ne 0 -or -not $toolDir) { throw 'Could not locate uv tool installations.' }
+        $toolDir = "$toolDir".Trim()
         if (Test-Path (Join-Path $toolDir 'ppma')) {
             & $uv tool uninstall ppma
             if ($LASTEXITCODE -ne 0) { throw "uv could not remove the ppma tool (exit $LASTEXITCODE)." }
@@ -236,8 +237,9 @@ try {
         Where-Object { $_.Name -match '^ppma-[0-9]' } | Select-Object -First 1).FullName
     if (-not $contractWheel -or -not $bridgeWheel -or -not $ppmaWheel) { throw 'PPMA wheels were not built.' }
     Invoke-Native $uv @('tool','install','--force','--python',$python,'--with','keyring>=25.0','--with',$contractWheel,'--with',$bridgeWheel,$ppmaWheel)
-    $toolBin = (& $uv tool dir --bin).Trim()
-    if ($LASTEXITCODE -ne 0) { throw 'Could not locate uv tool executables.' }
+    $toolBin = & $uv tool dir --bin
+    if ($LASTEXITCODE -ne 0 -or -not $toolBin) { throw 'Could not locate uv tool executables.' }
+    $toolBin = "$toolBin".Trim()
     $ppmaExe = Join-Path $toolBin 'ppma.exe'
     if (-not (Test-Path $ppmaExe)) { throw "ppma.exe was not installed in $toolBin." }
 
