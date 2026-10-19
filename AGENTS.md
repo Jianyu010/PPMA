@@ -37,6 +37,9 @@ one **Since the last nightly** entry, through a PR, and moves them verbatim to
 `docs/status-log.md`; the ten newest summaries stay here. Each entry describes what was true on
 its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-19 — **ADR-0038 Amendment 1 accepted (owner, #738)**: every message PPMA sends the
+  user reaches the feed and Notification Center, and a question also opens the question window,
+  with one answer kept in sync across them (#740, #743, #746).
 - 2026-10-19 — **Shorter reasoning for jurisdiction and decide (#688)**: `NOW` is
   `{"time", "weekday"}` (the weekday in the user's zone), and both framings say "decide without
   deliberating"; on replays this halved the reasoning tail with the same decisions.
