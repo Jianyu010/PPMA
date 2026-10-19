@@ -500,6 +500,14 @@ class _Assembly:
                 self.unmet_refs.append(ref)
             if op is None:
                 continue
+            # Copied content is a dependency of the decision whether or not the plan is held:
+            # the entries still shaped it, and later revocation reads its relied_on.
+            copied = tuple(
+                entry_id
+                for step in op.steps
+                if step.kind == "effect" and step.command is not None
+                for entry_id in self._content_copied(step.command.args)
+            )
             if any(step.kind == "effect" for step in op.steps):
                 held = (
                     self._effect_note(op.about)
@@ -513,13 +521,6 @@ class _Assembly:
             # The wake and the answers this plan was decided on travel with it: each later step
             # is checked against them too, not only against its entries as they are then.
             woke = entry_sources(self._view.entries, self.woke_entries) if self.woke_entries else ()
-            copied = tuple(
-                entry_id
-                for step in op.steps
-                if step.kind == "effect" and step.command is not None
-                for entry_id in self.content.copied_from(step.command.args)
-            )
-            self.content_dependencies.update(copied)
             copied_sources = entry_sources(self._view.entries, copied)
             ops.append(
                 bound.model_copy(

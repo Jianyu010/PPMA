@@ -90,7 +90,7 @@ def proposal(
                     {
                         "op": "install",
                         "plan_id": "p1",
-                        "about": ["public"],
+                        "about": about or ["public"],
                         "steps": [
                             {
                                 "step_id": "s1",
@@ -172,6 +172,15 @@ def test_copied_entries_are_dependencies_even_when_the_binding_is_held() -> None
     shaped the command, and revocation reads it (``relied_on``)."""
     held = proposal({"title": "An upcoming appointment"}, about=["private"])
     assert not held.commands
+    assert any(ref.kind == "flow_hold" for ref in held.basis)
+    assert "surface/entries/public" in held.relied_on
+
+
+def test_plan_copied_entries_are_dependencies_even_when_the_plan_is_held() -> None:
+    """A withheld plan still names the entries its effect steps copied: the checks that hold it
+    come after the dependency is recorded, as they do for a command."""
+    held = proposal({"title": "An upcoming appointment"}, plan=True, about=["private"])
+    assert not held.plans
     assert any(ref.kind == "flow_hold" for ref in held.basis)
     assert "surface/entries/public" in held.relied_on
 
