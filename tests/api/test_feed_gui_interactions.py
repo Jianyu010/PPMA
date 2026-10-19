@@ -462,7 +462,10 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
 
       // F19: an opened Why? panel is forgotten when its card leaves the Feed.
       // Returning cards must not auto-open explanations from a stale ID set.
-      assert.ok(oldestCard.flatten().some(n => n.className === "why"));
+      const openCard = root.flatten().find(n => n.tag === "article" &&
+        n.dataset.item === "cache-0");
+      assert.ok(openCard?.flatten().some(n => n.className === "why"),
+        "F19: the open panel renders on the new DOM tree");
       upstream = [];
       streamController.enqueue(new TextEncoder().encode("data: []\\n\\n"));
       await flush(); await flush();
