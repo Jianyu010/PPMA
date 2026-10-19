@@ -363,7 +363,11 @@ async def answer_with_reask(request: AskRequest, call: Call) -> AskAnswer:
 
 
 def _parse(request: AskRequest, raw: RawAnswer) -> Parsed:
-    """``parse_shape``, naming the output limit when a cut-off answer does not parse."""
+    """``parse_shape``, naming the output limit when a cut-off answer does not parse. An empty
+    answer stopped at the limit is cut off whatever the shape: free text always parses, and an
+    empty reply must not pass as an answer (#688)."""
+    if raw.truncated and not raw.text.strip() and raw.structured is None:
+        raise AnswerShapeError(f"$: {TRUNCATED}")
     try:
         return parse_shape(request, raw.text, structured=raw.structured)
     except AnswerShapeError as exc:

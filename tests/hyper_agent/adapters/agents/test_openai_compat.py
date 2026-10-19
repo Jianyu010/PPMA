@@ -327,3 +327,18 @@ def test_a_complete_answer_at_the_output_limit_is_kept() -> None:
     answer = asyncio.run(_agent(transport).ask(_request(budget=AskBudget(max_tokens=10))))
     assert answer.json == {"verdict": "noise"}
     assert answer.calls == 1
+
+
+def test_an_empty_text_answer_cut_at_the_limit_is_reasked_not_returned() -> None:
+    # PR #770 review F3: free text always parses, so an empty cut-off reply must be caught.
+    transport = FakeTransport([_cut(""), _response("Here you go.")])
+    answer = asyncio.run(_agent(transport).ask(_request(TextShape())))
+    assert answer.text == "Here you go."
+    assert answer.calls == 2
+    assert "cut off at the output limit" in transport.calls[1][2]["messages"][3]["content"]
+
+
+def test_an_empty_text_answer_cut_twice_fails() -> None:
+    transport = FakeTransport([_cut(""), _cut("  ")])
+    with pytest.raises(AnswerShapeError, match="cut off at the output limit"):
+        asyncio.run(_agent(transport).ask(_request(TextShape())))
