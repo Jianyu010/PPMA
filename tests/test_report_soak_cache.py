@@ -1,0 +1,57 @@
+"""Offline report regression: no paid inference, no prompt or trace-token leakage (#782)."""
+
+from scripts.report_soak_cache import compare, report
+
+NEW = """
+2026-10-19 INFO ppma.core.asking: core ask completed task=ingest.gate wall_s=1.000 calls=1 input_tokens=100 output_tokens=20 cache_read_tokens=60 cache_write_tokens=20 token=deadbeef
+2026-10-19 INFO ppma.core.asking: core ask completed task=ingest.gate wall_s=1.000 calls=2 input_tokens=200 output_tokens=30 cache_read_tokens=160 cache_write_tokens=unknown token=beadfeed
+2026-10-19 INFO ppma.core.asking: core ask completed task=command.decide wall_s=2.000 calls=1 input_tokens=500 output_tokens=40 cache_read_tokens=unknown cache_write_tokens=unknown token=none
+"""
+
+OLD = """
+2026-10-18 INFO ppma.core.asking: core ask completed task=ingest.extract wall_s=4.229 calls=1 input_tokens=1447 output_tokens=507 token=51238ab8
+"""
+
+
+def test_report_aggregates_each_task_and_marks_partial_cache_unknown() -> None:
+    result = report(NEW, status={"inference": {"live": {"asks": 3}}})
+    gate = result["tasks"]["ingest.gate"]
+    assert gate["asks"] == 2
+    assert gate["calls"] == 3
+    assert gate["input_tokens"] == 300
+    assert gate["output_tokens"] == 50
+    assert gate["cache_read_tokens_reported"] == 220
+    assert gate["cache_hit_ratio"] == 0.7333
+    assert gate["cache_write_unknown_asks"] == 1
+    assert result["tasks"]["command.decide"]["cache_hit_ratio"] is None
+    assert result["totals"]["status_consistent"] is True
+    assert result["event_type_calls"] is None
+    assert result["spend_usd_by_task"] is None
+    assert "deadbeef" not in str(result)
+    assert "beadfeed" not in str(result)
+
+
+def test_older_log_format_and_missing_values_are_never_zero_cache_hits() -> None:
+    result = report(OLD + "\napp says private content", status={"inference": {"live": {"asks": 2}}})
+    extraction = result["tasks"]["ingest.extract"]
+    assert extraction["cache_read_unknown_asks"] == 1
+    assert extraction["cache_write_unknown_asks"] == 1
+    assert extraction["cache_hit_ratio"] is None
+    assert result["totals"]["status_consistent"] is False
+    assert "private content" not in str(result)
+
+
+def test_compare_requires_both_nights_to_report_cache_reads() -> None:
+    before = report(OLD)
+    after = report(NEW)
+    rows = compare(before, after)
+    assert rows["ingest.extract"]["delta"] is None
+    assert rows["ingest.gate"]["delta"] is None
+
+    another = report(
+        "core ask completed task=ingest.gate wall_s=3.0 calls=1 "
+        "input_tokens=100 output_tokens=5 cache_read_tokens=80 "
+        "cache_write_tokens=0 token=none"
+    )
+    compared = compare(after, another)
+    assert compared["ingest.gate"]["delta"] == 0.0667
