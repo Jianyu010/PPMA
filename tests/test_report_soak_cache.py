@@ -33,6 +33,7 @@ def test_report_aggregates_each_task_and_marks_partial_cache_unknown() -> None:
     assert gate["output_tokens"] == 50
     assert gate["cache_read_tokens_reported"] == 220
     assert gate["cache_hit_ratio"] == 0.7333
+    assert gate["cache_miss_tokens"] == 80
     assert gate["cache_write_unknown_asks"] == 1
     assert result["tasks"]["command.decide"]["cache_hit_ratio"] is None
     assert result["totals"]["status_consistent"] is True
@@ -66,6 +67,17 @@ def test_one_sided_provider_cache_field_is_not_silently_dropped() -> None:
     )
     assert only_write["tasks"]["command.decide"]["cache_hit_ratio"] is None
     assert only_write["tasks"]["command.decide"]["cache_write_tokens_reported"] == 50
+
+
+def test_inconsistent_cache_read_exceeding_total_input_is_not_reported_as_valid_ratio() -> None:
+    invalid = report(
+        "core ask completed task=ingest.gate wall_s=1 calls=1 "
+        "input_tokens=10 output_tokens=2 cache_read_tokens=30 "
+        "cache_write_tokens=0 token=none"
+    )
+    row = invalid["tasks"]["ingest.gate"]
+    assert row["cache_hit_ratio"] is None
+    assert row["cache_miss_tokens"] is None
 
 
 def test_compare_requires_both_nights_to_report_cache_reads() -> None:
