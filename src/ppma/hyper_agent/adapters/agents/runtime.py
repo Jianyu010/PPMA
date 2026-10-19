@@ -13,7 +13,6 @@ from collections.abc import Callable
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, OptionsShape
 from ppma.hyper_agent.ports.errors import NotClearedError, PermanentInferenceError
 
-
 _log = logging.getLogger(__name__)
 
 
