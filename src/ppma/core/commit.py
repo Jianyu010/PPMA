@@ -25,6 +25,7 @@ from typing import Any
 from urllib.parse import unquote
 
 from ppma.core import records
+from ppma.core.calibration import tally_deltas
 from ppma.core.decisions import (
     ActivationDecision,
     CommandDraft,
@@ -308,7 +309,22 @@ class Committer:
             basis=(trigger,),
             at=at,
         )
-        result = await self._state.commit(space, tuple(changes), provenance)
+        # Failure records have no decision version. Retry their read-modify-write
+        # tally against a fresh version rather than losing a concurrent label.
+        base_changes = tuple(changes)
+        for _ in range(5):
+            version = await self._state.version(space)
+            tallies = await tally_deltas(self._state, space, extra)
+            changes = [*base_changes, *(_to_change(delta) for delta in tallies)]
+            try:
+                result = await self._state.commit(
+                    space, tuple(changes), provenance, expected_version=version
+                )
+                break
+            except ConflictError:
+                continue
+        else:
+            raise ConflictError(version, await self._state.version(space))
         self._observed(
             StateObserved(
                 space=space,
@@ -482,6 +498,9 @@ class Committer:
                     },
                 )
             )
+        changes.extend(
+            _to_change(delta) for delta in await tally_deltas(self._state, space, decision.deltas)
+        )
         try:
             result = await self._state.commit(
                 space, changes, provenance, expected_version=decision.expected_version
