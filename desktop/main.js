@@ -464,6 +464,7 @@ async function toggleWindowsCliIsolation() {
   };
   if (enabling) process.env.PPMA_AGENT_SANDBOX = "off";
   else delete process.env.PPMA_AGENT_SANDBOX;
+  let applied = false;
   try {
     // A thrown restart is a failed restart too: the old backend may already be gone.
     let started;
@@ -489,7 +490,21 @@ async function toggleWindowsCliIsolation() {
       });
       return;
     }
+    applied = true;
     if (win && !win.isDestroyed()) win.webContents.reload();
+  } catch (error) {
+    // A successful backend restart must keep its matching env setting even if the UI fails.
+    const detail = String(error?.message ?? error);
+    console.error("CLI isolation update could not finish:", detail);
+    await dialog.showMessageBox({
+      type: "error",
+      message: applied
+        ? "PPMA changed CLI isolation, but couldn't refresh its window."
+        : "PPMA couldn't show the CLI isolation result.",
+      detail: applied
+        ? `The backend uses the requested isolation setting. ${detail}`
+        : `Check the backend before retrying. ${detail}`,
+    }).catch(() => {});
   } finally {
     changingCliIsolation = false;
     refreshTray();
@@ -674,6 +689,7 @@ ipcMain.handle("ppma:move-backup", async (event) => {
     return { ok: false, reason: "The desktop app can't move this PPMA's backup (see above)." };
   }
   moving = true;
+  refreshTray();
   try {
     const picked = await dialog.showOpenDialog(win, {
       title: "Back up PPMA to another disk",
@@ -700,6 +716,7 @@ ipcMain.handle("ppma:move-backup", async (event) => {
     return { ok: false, reason: String(error.message ?? error) };
   } finally {
     moving = false;
+    refreshTray();
   }
 });
 
