@@ -21,6 +21,23 @@ function Invoke-Native([string]$File, [string[]]$Arguments) {
     & $File @Arguments
     if ($LASTEXITCODE -ne 0) { throw "$File failed with exit code $LASTEXITCODE" }
 }
+function Invoke-UvCapture([string]$UvExecutable, [string[]]$Arguments) {
+    # Windows PowerShell 5.1 decodes redirected native output using a legacy code page. uv emits
+    # UTF-8, so capture bytes to files and decode explicitly before using Unicode filesystem paths.
+    $outputPath = Join-Path ([IO.Path]::GetTempPath()) ("ppma-uv-" + [guid]::NewGuid().ToString('N') + '.out')
+    $errorPath = Join-Path ([IO.Path]::GetTempPath()) ("ppma-uv-" + [guid]::NewGuid().ToString('N') + '.err')
+    try {
+        $process = Start-Process -FilePath $UvExecutable -ArgumentList $Arguments -Wait -PassThru `
+            -NoNewWindow -RedirectStandardOutput $outputPath -RedirectStandardError $errorPath
+        if ($process.ExitCode -ne 0) {
+            $details = if (Test-Path $errorPath) { [IO.File]::ReadAllText($errorPath, [Text.Encoding]::UTF8).Trim() } else { '' }
+            throw "uv $($Arguments -join ' ') failed with exit code $($process.ExitCode). $details"
+        }
+        return [IO.File]::ReadAllText($outputPath, [Text.Encoding]::UTF8).Trim()
+    } finally {
+        Remove-Item -LiteralPath $outputPath,$errorPath -Force -ErrorAction SilentlyContinue
+    }
+}
 function Get-CommandPath([string]$Name) {
     $found = Get-Command $Name -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($found) { return $found.Source }
@@ -149,9 +166,8 @@ if ($Uninstall) {
     Remove-Item -LiteralPath $StartMenu,$DesktopShortcut -Force -ErrorAction SilentlyContinue
     $uv = Get-UvPath
     if ($uv) {
-        $toolDir = & $uv tool dir
-        if ($LASTEXITCODE -ne 0 -or -not $toolDir) { throw 'Could not locate uv tool installations.' }
-        $toolDir = "$toolDir".Trim()
+        $toolDir = Invoke-UvCapture -UvExecutable $uv -Arguments @('tool','dir')
+        if (-not $toolDir) { throw 'Could not locate uv tool installations.' }
         if (Test-Path (Join-Path $toolDir 'ppma')) {
             & $uv tool uninstall ppma
             if ($LASTEXITCODE -ne 0) { throw "uv could not remove the ppma tool (exit $LASTEXITCODE)." }
@@ -237,13 +253,14 @@ try {
         Where-Object { $_.Name -match '^ppma-[0-9]' } | Select-Object -First 1).FullName
     if (-not $contractWheel -or -not $bridgeWheel -or -not $ppmaWheel) { throw 'PPMA wheels were not built.' }
     Invoke-Native $uv @('tool','install','--force','--python',$python,'--with','keyring>=25.0','--with',$contractWheel,'--with',$bridgeWheel,$ppmaWheel)
-    $toolBin = & $uv tool dir --bin
-    if ($LASTEXITCODE -ne 0 -or -not $toolBin) { throw 'Could not locate uv tool executables.' }
-    $toolBin = "$toolBin".Trim()
+    $toolBin = Invoke-UvCapture -UvExecutable $uv -Arguments @('tool','dir','--bin')
+    if (-not $toolBin) { throw 'Could not locate uv tool executables.' }
     $ppmaExe = Join-Path $toolBin 'ppma.exe'
     if (-not (Test-Path $ppmaExe)) { throw "ppma.exe was not installed in $toolBin." }
 
-    $offerDir = Join-Path (& $uv tool dir) 'ppma\share\ppma\connectors'
+    $toolDir = Invoke-UvCapture -UvExecutable $uv -Arguments @('tool','dir')
+    if (-not $toolDir) { throw 'Could not locate uv tool installations.' }
+    $offerDir = Join-Path $toolDir 'ppma\share\ppma\connectors'
     New-Item -ItemType Directory -Force -Path $offerDir | Out-Null
     foreach ($connectorFile in (Get-ChildItem (Join-Path $sourceDir 'connectors') -Filter pyproject.toml -Recurse -ErrorAction SilentlyContinue)) {
         if ((Get-Content $connectorFile.FullName -Raw) -match '\[project\.entry-points\."ppma\.connectors"\]') {

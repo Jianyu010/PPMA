@@ -89,12 +89,14 @@ def test_uninstall_skips_uv_tool_when_ppma_is_already_removed() -> None:
     assert "Test-Path (Join-Path $toolDir 'ppma')" in uninstall
 
 
-def test_installer_checks_uv_output_before_trimming_it() -> None:
+def test_installer_decodes_uv_paths_as_utf8_for_unicode_windows_profiles() -> None:
     script = INSTALLER.read_text(encoding="utf-8")
-    assert "$toolDir = & $uv tool dir" in script
-    assert '$toolDir = "$toolDir".Trim()' in script
-    assert "$toolBin = & $uv tool dir --bin" in script
-    assert '$toolBin = "$toolBin".Trim()' in script
+    assert "function Invoke-UvCapture" in script
+    assert "-RedirectStandardOutput $outputPath" in script
+    assert "[IO.File]::ReadAllText($outputPath, [Text.Encoding]::UTF8).Trim()" in script
+    assert "Invoke-UvCapture -UvExecutable $uv -Arguments @('tool','dir')" in script
+    assert "Invoke-UvCapture -UvExecutable $uv -Arguments @('tool','dir','--bin')" in script
+    assert "$toolBin = & $uv tool dir --bin" not in script
 
 
 def test_windows_tray_update_uses_the_bundled_powershell_installer() -> None:
