@@ -28,9 +28,9 @@ export function renderKnows(root) {
 
   // Each read keeps its own result: one failing never hides what the other found.
   const load = async () => {
-    const [view, dispatches, items] = await Promise.allSettled([memory.aboutMe(), memory.dispatches(), feed.list()]);
-    // Plans live in the "work" area too; read them after dispatch probing so the area is settled.
-    const [plans] = await Promise.allSettled([memory.plans()]);
+    const [view, dispatches, items, plans] = await Promise.allSettled([
+      memory.aboutMe(), memory.dispatches(), feed.list(), memory.plans(),
+    ]);
     const errors = [];
     if (view.status === "fulfilled") state.statements = view.value.statements ?? [];
     else errors.push(`Couldn't read what PPMA knows: ${view.reason?.message ?? view.reason}`);
@@ -192,7 +192,9 @@ const PLAN_STATUS = { active: "Planned", stopped: "Stopped", ended: "Done" };
 
 function plan(p) {
   const next = p.next_step;
-  const what = [next?.what, next?.at && `Due ${when(next.at)}`].filter(Boolean).join(" · ");
+  // A plan with no about entries is titled by its next step: never say that step twice (#836 F1).
+  const step = next?.what && next.what !== p.title ? next.what : null;
+  const what = [step, next?.at && `Due ${when(next.at)}`].filter(Boolean).join(" · ");
   return h(
     "li",
     { class: "knows-item" },

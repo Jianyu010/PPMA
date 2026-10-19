@@ -265,8 +265,10 @@ console.log(JSON.stringify({
 """
 
 
-def _plans_run(dispatches: list[dict[str, str]]) -> dict[str, str]:
-    script = PREFIX + PLANS_SCRIPT.replace("__PLANS__", json.dumps(PLANS)).replace(
+def _plans_run(
+    dispatches: list[dict[str, str]], plans: list[dict[str, object]] = PLANS
+) -> dict[str, str]:
+    script = PREFIX + PLANS_SCRIPT.replace("__PLANS__", json.dumps(plans)).replace(
         "__DISPATCHES__", json.dumps(dispatches)
     )
     observed: dict[str, str] = json.loads(_run(script))
@@ -299,3 +301,18 @@ def test_work_at_hand_is_empty_only_without_plans_and_running_dispatches() -> No
     assert observed["handCount"] == "1"
     assert observed["handPreview"] == "Race on Saturday"
     assert "Nothing in progress." not in observed["atHand"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_a_plan_titled_by_its_next_step_says_it_once() -> None:
+    """#836 review F1: with no about entries the title is the next step; it is not repeated."""
+    step = "Did the easy run land?"
+    titled_by_step = {
+        **PLANS[0],
+        "title": step,
+        "about": [],
+        "next_step": {"at": "2026-10-20T09:00:00Z", "what": step},
+    }
+    observed = _plans_run([], [titled_by_step])
+    assert observed["atHand"].count(step) == 1
+    assert "Due" in observed["atHand"]
