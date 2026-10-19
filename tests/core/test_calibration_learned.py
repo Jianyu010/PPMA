@@ -297,8 +297,8 @@ def test_incremental_tallies_backfill_and_match_historical_fit() -> None:
         draft = _draft()
         # Legacy data created before the materialization feature.
         await _history(state, calibrator, draft, [("executed", "asked")] * 3)
-        original = _learn(calibrator, state, draft).confidences
-        assert original[0] > 0.5
+        original = await calibrator.learn(state, SPACE, [draft], [0.5], ["legacy-check"])
+        assert original.confidences[0] > 0.5
 
         learned = await calibrator.learn(state, SPACE, [draft], [0.5], ["new"])
         await _materialized_commit(
