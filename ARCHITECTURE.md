@@ -352,8 +352,8 @@ modules and their record shapes; its §12 lists where the code deviates from the
   status, the ingestion's status) and owes extract and jurisdiction as a continuation, which
   resumes from the checkpoint instead of asking the gate a second time. With the setting off the
   checkpoint is not kept at all — nothing will resume it.
-- **Commander** (`core/commander/`) ─ wakes on an external surface change, an answer or outcome,
-  a due plan step, an entry's `until`, or a finished batch; one `ask` with the surface, the open
+- **Commander** (`core/commander/`) ─ wakes on an external surface change, an answer or outcome
+  (except a plain auto-shown notice, #721), a due plan step, an entry's `until`, or a finished batch; one `ask` with the surface, the open
   work, the tools (manifests, usage instructions, the standard `ui.*` commands) and the guide;
   per-command validation records an unknown tool as an unmet capability and issues the rest;
   `about` binds commands, dispatches and plans to entries; plans are committed timers (effect
@@ -716,7 +716,9 @@ an ingestion commit is two calls, one commit each, and never a second commit per
   from the event alone, each marked `asserted` when it is the app's own record), **jurisdiction**
   (verbs over both surfaces), one commit. An outcome lives on its command's work record and
   becomes an entry only when it can change a belief: a query's answer, an `expired` or `failed`
-  outcome and a plainly shown notice (#688) reach no model; any other outcome is extracted with its `COMMAND` (#297). A
+  outcome and a plainly shown notice (#688) reach no model; a plain auto-shown notice also
+  leaves its answer and label on record without waking the Commander (#721). Any other outcome
+  is extracted with its `COMMAND` (#297). A
   `user.request` always reaches the external surface: if the model created nothing for it, the
   Core adds an `episode` situation itself (rule 2). An app event that responds to something PPMA
   has no record of (jurisdiction's `unplaced`) marks what it created `unplaced`, or an `episode`
@@ -724,7 +726,8 @@ an ingestion commit is two calls, one commit each, and never a second commit per
   intake**: an import session (`import.started` … `import.finished`) is held record-only by the
   router and ingested on close in chunks of whole days, extract and jurisdiction per chunk, each
   chunk a resumable commit.
-- **Commander** — wakes on an external surface change, an answer or outcome tied to open work, a
+- **Commander** — wakes on an external surface change, an answer or outcome tied to open work
+  (except a plain auto-shown notice, whose answered work waits for the next wake, #721), a
   due plan step, an `until` passing, or a finished batch. Wakes are `surface/wake/*` records, so
   they coalesce and survive a restart. **One `ask`** with the external surface, what woke it, the
   open work, the tools (manifests, usage instructions, the standard `ui.*` commands) and the guide
