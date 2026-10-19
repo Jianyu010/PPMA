@@ -21,6 +21,10 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
 
 ## 2. Status (keep updated)
 
+- 2026-10-19 — **A hand-over reaches the model (#718 live check)**: a commitment the user handed
+  to PPMA (`handed_over`) is rendered with a note that PPMA may take it, and the decide framing
+  says what `handed_over` means; before, the model read `holder: user` and stayed silent on work
+  handed to it.
 - 2026-10-19 — **Copied-content provenance (#448, #578)**: command arguments/rationale,
   effect plans and dispatch goal/context inherit matched visible entries' transitive sources.
   Dispatch engine sensitivity and mission sources include copied entries; optimistic validation
