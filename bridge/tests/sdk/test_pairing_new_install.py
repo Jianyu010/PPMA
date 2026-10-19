@@ -35,7 +35,9 @@ def _pairing(tmp_path: Path) -> tuple[AppRuntime, NativePairing, ContractClient]
 
 def _old_work(runtime: AppRuntime) -> None:
     store = runtime._store
-    assert store.insert_command_if_absent("me", "old-command", "demo.write", CommandState.NEW, "{}", None)
+    assert store.insert_command_if_absent(
+        "me", "old-command", "demo.write", CommandState.NEW, "{}", None
+    )
     with store.transaction() as conn:
         store.enqueue_message(conn, "old-event", "me", "{}")
         conn.execute("CREATE TABLE IF NOT EXISTS sensed (item TEXT PRIMARY KEY)")
