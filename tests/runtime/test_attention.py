@@ -203,11 +203,12 @@ async def test_malformed_manifest_records_are_skipped() -> None:
     )
     await Committer(ledger, state).register_manifest(manifest.model_copy(update={"tools": (tool,)}))
     provenance = CommitProvenance(actor="test", trigger="test", decision_id=None, basis=(), at=NOW)
-    for key, value in [
+    malformed: list[tuple[str, dict[str, Any]]] = [
         ("apps/no_app/manifest", {"tools": [{"name": "no_app.create", "effect": "create"}]}),
         ("apps/odd_tools/manifest", {"app": "odd_tools", "tools": ["not-a-tool", 7]}),
         ("apps/no_effect/manifest", {"app": "no_effect", "tools": [{"name": "no_effect.create"}]}),
-    ]:
+    ]
+    for key, value in malformed:
         await state.commit(SYSTEM_SPACE, [StateChange(key=key, value=value)], provenance)
     await ledger.append("me", command("notes.create"))
     await ledger.append("me", command("no_app.create"))
