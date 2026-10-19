@@ -209,6 +209,38 @@ class RosterHarness:
         """The harness id recorded in provenance."""
         return "roster"
 
+    async def capabilities(self, sensitivity: frozenset[str]) -> str:
+        """Describe *usable* dispatch capabilities to the Commander, without engine names.
+
+        Check-in and trust are read afresh for every decide ask (#861), just as the roster
+        does for each dispatch. This is guidance, not permission: the run still applies
+        ``choose`` and the engine's own clearance check.
+        """
+        candidates = await self._source.dispatch_candidates()
+        usable = [
+            item
+            for item in candidates
+            if item.checked_in
+            and item.available
+            and item.kind in (*CLI_KINDS, "openai")
+            and not item.trust.missing(sensitivity)
+        ]
+        workspaces = [item for item in usable if item.workspace and item.kind in CLI_KINDS]
+        can_run_commands = any(item.kind in ("codex", "opencode") for item in workspaces)
+        if can_run_commands:
+            ability = "A checked-in mission agent can read and edit files and run commands"
+        elif workspaces:
+            ability = "A checked-in mission agent can read and edit files, but not run commands"
+        elif usable:
+            ability = "Checked-in mission agents can research and draft, but not edit files or run commands"
+        else:
+            ability = "No checked-in mission agent is available with file editing or command execution"
+        return (
+            f"{ability}. Mission workspaces start empty: no repository checkout, "
+            "GitHub credentials or access to the owner's files is implied. "
+            "A mission's result is a proposal for Core review."
+        )
+
     async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
         """Run the dispatch on the chosen engine, or the fallback when nothing is checked in.
 
