@@ -49,7 +49,8 @@ def test_bounded_parallelism_runs_all_four_cases(capsys: pytest.CaptureFixture[s
     assert executor.calls.index(("default", "dev")) < executor.calls.index(("default", "strict"))
     stdout = capsys.readouterr().out
     assert stdout.index("=== fake/dev") < stdout.index("=== default/dev")
-    assert "fake-strict: output" in stdout and "default-strict: output" in stdout
+    assert "fake-strict: output" in stdout
+    assert "default-strict: output" in stdout
 
 
 def test_one_failed_profile_makes_required_check_fail(capsys: pytest.CaptureFixture[str]) -> None:
@@ -100,4 +101,5 @@ def test_workflow_still_guards_full_profile_gate() -> None:
     assert "conformance-profiles:" in makefile
     assert "check: lint types arch test review-tool-test conformance-profiles" in makefile
     assert "$(RUN) python scripts/ci_conformance_profiles.py" in makefile
-    assert "conformance-fake:" in makefile and "conformance-default:" in makefile
+    assert "conformance-fake:" in makefile
+    assert "conformance-default:" in makefile
