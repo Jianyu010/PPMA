@@ -8,7 +8,7 @@ contained here: a proposal with ``skipped`` set and nothing issued; a
 """
 
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
 from datetime import datetime
 
@@ -67,8 +67,13 @@ class Commander:
         events: Sequence[Message] = (),
         receipt_text: str = "",
         deadline: datetime | None = None,
+        refresh: Callable[[], Awaitable[WokeBy]] | None = None,
     ) -> CommandProposal:
         """One ``command.decide`` ask over the space; the proposal the facade commits.
+
+        ``refresh`` re-reads what woke us once the model has answered, for the Core's own rules
+        only (the request box's answer recorded meanwhile, #815 review F5); the prompt keeps
+        what it was asked with.
 
         ``fast`` is an early wake (#405): the ask is offered the restricted ``TOOLS`` block and
         answers for it, so it is never asked for a command the allowlist would withhold.
@@ -146,6 +151,8 @@ class Commander:
             default_deadline=self._expiry.default,
             mission_seconds=self._mission_seconds,
         )
+        if refresh is not None:
+            woke_by = await refresh()
         return assemble.assemble(
             space_view, woke_by, answer, cost=Cost().plus(raw), settings=settings
         )

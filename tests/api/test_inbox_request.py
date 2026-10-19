@@ -568,3 +568,51 @@ async def test_a_withheld_sibling_does_not_let_the_repeat_out(tmp_path: Path) ->
     async with v0.v0_backend(tmp_path, agent) as app:
         feed = await _answered_then_decided(app, agent)
         assert [i for i in feed if i["kind"] == "notification"] == []
+
+
+class AnswerWhileDeciding(FakeAgent):
+    """The feed's answer is held until the Commander starts deciding, and the decision waits for
+    it to be recorded: the answer lands mid-wake (#815 review F5)."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            {
+                "ingest.extract": v0.extract_title,
+                "converse.reply": ANSWER,
+                DECIDE: v0.decide([_again()]),
+            },
+            clock=v0.utcnow,
+        )
+        self.deciding = asyncio.Event()
+        self.app: FastAPI | None = None
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        if request.task == "converse.reply":
+            await self.deciding.wait()
+        if request.task == DECIDE and not self.deciding.is_set():
+            self.deciding.set()
+            assert self.app is not None
+            for _ in range(500):
+                if any(i["kind"] == "answer" for i in await _feed(self.app)):
+                    break
+                await asyncio.sleep(0.01)
+        return await super().ask(request)
+
+
+@pytest.mark.anyio
+async def test_an_answer_recorded_while_deciding_still_stops_the_repeat(tmp_path: Path) -> None:
+    """#815 review F5: the guard reads the feed's answer again after the model answers."""
+    agent = AnswerWhileDeciding()
+    async with v0.v0_backend(tmp_path, agent) as app:
+        agent.app = app
+        await _ask(app, b'{"text": "what was my latest achievement?"}')
+
+        async def done() -> list[dict[str, Any]]:
+            return [i for i in await _feed(app) if i["kind"] == "request" and i["status"] == "done"]
+
+        await v0.wait_for(done)
+        feed = await _feed(app)
+        decide = v0.requests_for(agent, DECIDE)[0]
+        assert "answered_in_feed" not in v0.block(decide, "WOKE_BY")  # asked before the answer
+        assert [i["kind"] for i in feed].count("answer") == 1
+        assert [i for i in feed if i["kind"] == "notification"] == []

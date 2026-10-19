@@ -14,6 +14,7 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from functools import partial
 
 from ppma.core.calibration import FAST, NORMAL
 from ppma.core.commander import allowlist, receipts
@@ -22,7 +23,7 @@ from ppma.core.commander.plan_ops import apply_ops
 from ppma.core.commander.plans import PlanOp
 from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.tools import MANIFESTS_PREFIX, load_manifests
-from ppma.core.commander.wakes import WAKE_PREFIX, woke_by_from
+from ppma.core.commander.wakes import WAKE_PREFIX, WokeBy, woke_by_from
 from ppma.core.commander.work import WorkRecord, closed
 from ppma.core.commit import CONVERSE_TURN, PPMA_TRIGGER_FAILED, command_id
 from ppma.core.core import Handled
@@ -149,15 +150,7 @@ class Wake:
             woke_by = woke_by_from(wakes, kinds=extra.kinds, refs=extra.refs, text=extra.text)
             phase = FAST if FAST_WAKE in woke_by.kinds else NORMAL
             events = _events_of(wakes)
-            if USER_REQUEST_WAKE in woke_by.kinds and space == OWNER_SPACE:
-                answered = await self._feed_answers(space, (*events, *woke_by.plain_refs))
-                if answered:
-                    # The repeat guard holds only when nothing else woke us: a folded wake may
-                    # carry another event whose notice is not a repeat (#815 review F3).
-                    only = bool(events) and set(events) <= set(answered)
-                    woke_by = woke_by.model_copy(
-                        update={"answered": tuple(answered.values()), "answered_only": only}
-                    )
+            woke_by = await self._with_feed_answers(space, woke_by, events, wakes)
             work = await self._commit.work(space)
             events = tuple(
                 dict.fromkeys(
@@ -199,6 +192,7 @@ class Wake:
             proposal = await self._commander.wake(
                 space,
                 woke_by,
+                refresh=partial(self._late_answers, space, woke_by, _events_of(wakes), wakes),
                 fast=phase == FAST,
                 events=original_events,
                 receipt_text=receipt_text,
@@ -241,6 +235,46 @@ class Wake:
                 logger.info("v0 wake on %s: a relied-on entry changed; asking again", trigger)
         raise AssertionError("unreachable")
 
+    async def _late_answers(
+        self,
+        space: str,
+        woke_by: WokeBy,
+        events: Sequence[str],
+        wakes: Sequence[StateRecord],
+    ) -> WokeBy:
+        """The feed's answer may be recorded while the Commander decides: read it again before
+        the repeat guard, never waiting for it (#815 review F5)."""
+        if woke_by.answered_only:
+            return woke_by
+        return await self._with_feed_answers(space, woke_by, events, wakes)
+
+    async def _with_feed_answers(
+        self,
+        space: str,
+        woke_by: WokeBy,
+        events: Sequence[str],
+        wakes: Sequence[StateRecord],
+    ) -> WokeBy:
+        """``woke_by`` with the feed's answers to the waking inbox requests (ADR-0040, #810).
+
+        ``answered_only`` (the repeat guard) holds only when every waking event is such an
+        answered request: a folded wake may carry another event whose notice is not a repeat,
+        and a record written before ``WakeNote.events`` names none, so it cannot be ruled out
+        (#815 review F3).
+        """
+        if USER_REQUEST_WAKE not in woke_by.kinds or space != OWNER_SPACE:
+            return woke_by
+        answered = await self._feed_answers(space, (*events, *woke_by.plain_refs))
+        if not answered:
+            return woke_by
+        every_record_named = all(
+            isinstance(wake.value.get("events"), list) and wake.value["events"] for wake in wakes
+        )
+        only = bool(events) and every_record_named and set(events) <= set(answered)
+        return woke_by.model_copy(
+            update={"answered": tuple(answered.values()), "answered_only": only}
+        )
+
     async def _feed_answers(self, space: str, refs: Sequence[str]) -> dict[str, str]:
         """The replies the PPMA inbox already gave the requests among ``refs``, by request id
         (ADR-0040, #810).
@@ -269,8 +303,11 @@ class Wake:
         """The converse reply correlated with ``request_id``, recorded after seq ``after``."""
         assert self._ledger is not None
         end = after + ANSWER_SCAN
+        # The reply is usually among the first entries after the request: read a small page
+        # first and grow only while pages come back full (#815 review F6).
+        size = 20
         while after < end:
-            page = await self._ledger.read(space, after=after, limit=min(500, end - after))
+            page = await self._ledger.read(space, after=after, limit=min(size, end - after))
             if not page:
                 return None
             for entry in page:
@@ -283,6 +320,7 @@ class Wake:
                     text = message.payload.get("text")
                     return text.strip() or None if isinstance(text, str) else None
             after = page[-1].seq
+            size = min(size * 2, 500)
         return None
 
     async def _receipts(self, space: str, events: Sequence[str]) -> dict[str, receipts.Receipt]:
