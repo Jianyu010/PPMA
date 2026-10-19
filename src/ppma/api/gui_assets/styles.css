@@ -192,13 +192,14 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .home:not(.linked) .orbit-side { display: none; }
 .home.linked {
   display: grid;
-  grid-template-columns: minmax(340px, 1fr) minmax(0, 620px);
+  grid-template-columns: minmax(0, 620px) minmax(340px, 1fr);
   gap: 24px;
   max-width: 1240px;
   margin: 0 auto;
   padding: 0 24px;
 }
-.home.linked .feed { margin: 0; max-width: none; padding-left: 0; padding-right: 0; }
+.home.linked .feed { grid-column: 1; grid-row: 1; margin: 0; max-width: none; padding-left: 0; padding-right: 0; }
+.home.linked .orbit-side { grid-column: 2; grid-row: 1; }
 .orbit-side {
   position: sticky;
   top: 44px;
