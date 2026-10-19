@@ -112,8 +112,12 @@ write storage, or impersonate PPMA-owned apps.
   accepted agent task through *any* layer of PPMA's retry/resume path: stateful executions can
   repeat tool effects. Establish a recover/status/cancel protocol or fail closed when submission
   outcome is ambiguous. Cancellation of local waiting is **not** evidence that the remote job
-  stopped. Non-success terminal states and malformed responses must never become a successful
-  empty output.
+  stopped. In the upstream `develop` A2A implementation inspected on 2026-10-19
+  (source blob `8c09c124`), `_A2AAgentExecutor.cancel` sends a `TASK_STATE_CANCELED` status
+  and closes the event queue, but does not visibly terminate the running internal request;
+  a cancellation acknowledgement therefore cannot certify that remote effects stopped.
+  Recheck against the pinned release before claiming cancellation guarantees. Non-success
+  terminal states and malformed responses must never become a successful empty output.
 - **Output authority:** Remote text, proposed actions, tool transcripts and attachments are
   untrusted. Stage only *final, validated* results as mission output; the existing Core
   reviews/commits. Do not turn A2A working-state/reasoning/streaming events into PPMA evidence,
