@@ -39,20 +39,37 @@ export function hasSetupToken() {
   return Boolean(setupToken);
 }
 
+const UNCHECKED = "not checked yet";
+const CORE_AREAS = ["engines", "apps", "feed", "memory", "work"];
+
 /** Which backend answered each area last: { mode: "live" | "preview", reason: string | null }. */
 export const sources = {
-  engines: { mode: "preview", reason: "not checked yet" },
-  apps: { mode: "preview", reason: "not checked yet" },
-  feed: { mode: "preview", reason: "not checked yet" },
-  imports: { mode: "preview", reason: "not checked yet" },
-  flow: { mode: "preview", reason: "not checked yet" },
-  backup: { mode: "preview", reason: "not checked yet" },
-  timezone: { mode: "preview", reason: "not checked yet" },
-  proactivity: { mode: "preview", reason: "not checked yet" },
-  holding: { mode: "preview", reason: "not checked yet" },
-  memory: { mode: "preview", reason: "not checked yet" },
-  work: { mode: "preview", reason: "not checked yet" },
+  engines: { mode: "preview", reason: UNCHECKED },
+  apps: { mode: "preview", reason: UNCHECKED },
+  feed: { mode: "preview", reason: UNCHECKED },
+  imports: { mode: "preview", reason: UNCHECKED },
+  flow: { mode: "preview", reason: UNCHECKED },
+  backup: { mode: "preview", reason: UNCHECKED },
+  timezone: { mode: "preview", reason: UNCHECKED },
+  proactivity: { mode: "preview", reason: UNCHECKED },
+  holding: { mode: "preview", reason: UNCHECKED },
+  memory: { mode: "preview", reason: UNCHECKED },
+  work: { mode: "preview", reason: UNCHECKED },
 };
+
+/**
+ * The overall connection (#531): areas nobody has asked yet (a page the owner has not opened) are
+ * unknown, not broken, so only the checked ones count.
+ */
+export function connection(areas = sources) {
+  const checked = Object.values(areas).filter((s) => s.reason !== UNCHECKED);
+  const live = checked.filter((s) => s.mode === "live").length;
+  // Not Connected until the areas the home screen always probes have answered (no early green).
+  const waiting = CORE_AREAS.some((area) => areas[area]?.reason === UNCHECKED);
+  const all = !waiting && checked.length > 0 && live === checked.length;
+  const label = all ? "Connected" : live > 0 && !(waiting && live === checked.length) ? "Partly connected" : "Preview";
+  return { live, checked: checked.length, label, all };
+}
 
 const listeners = new Set();
 
