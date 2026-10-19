@@ -25,6 +25,7 @@ from typing import Any
 from urllib.parse import unquote
 
 from ppma.core import records
+from ppma.core.calibration import tally_deltas
 from ppma.core.decisions import (
     ActivationDecision,
     CommandDraft,
@@ -32,7 +33,6 @@ from ppma.core.decisions import (
     Delta,
     StaleDecision,
 )
-from ppma.core.calibration import tally_deltas
 from ppma.core.history import ENTRIES, EVIDENCE, LINKS, externalise
 from ppma.core.liveness import STREAM_STATUS, StreamStatus
 from ppma.core.observations import (
