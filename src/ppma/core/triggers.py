@@ -23,6 +23,8 @@ class EventTrigger:
     space: str
     seq: int
     message: Message
+    reread: bool = False
+    """Owner-requested replay of an engine-refused event, not a new inbound event (#560)."""
 
 
 @dataclass(frozen=True, slots=True)
