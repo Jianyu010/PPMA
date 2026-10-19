@@ -279,6 +279,136 @@ def test_sidecar_restart_serializes_competing_backup_and_cli_operations() -> Non
     assert "if (updating || changingCliIsolation || restartingSidecar)" in shell
 
 
+
+@pytest.mark.parametrize("outcome", ["success", "cancelled", "failed"])
+def test_backup_move_refreshes_tray_on_every_exit(outcome: str) -> None:
+    """F1: the menu recovers after a successful, cancelled or failed move."""
+    shell = (DESKTOP / "main.js").read_text(encoding="utf-8")
+    block = "let moving = false;" + shell.split("let moving = false;", 1)[1].split(
+        "// ------------------------------------------------------------------ connectors' notices", 1
+    )[0]
+    scenario = _node(
+        f"""
+        const vm = require("node:vm");
+        const states = [];
+        const handlers = {{}};
+        const sandbox = {{
+          ipcMain: {{ handle: (name, callback) => {{ handlers[name] = callback; }} }},
+          fromPage: () => true,
+          updating: false,
+          changingCliIsolation: false,
+          restartingSidecar: false,
+          sidecar: {{ pid: 1 }},
+          process: {{ env: {{}} }},
+          win: {{}},
+          dialog: {{ showOpenDialog: async () => ({{
+            canceled: {json.dumps(outcome == "cancelled")},
+            filePaths: ["/new"],
+          }}) }},
+          backupFolder: (dir) => dir + "/ppma-backup",
+          checkMove: () => ({{ ok: true }}),
+          DATA_DIR: "/old",
+          config: {{ backup_dir: null }},
+          backupDir: null,
+          writeBackupDir: () => {{}},
+          CONFIG_DIR: "/config",
+          AUTH: "strict",
+          applyMove: async () => {{
+            sandbox.refreshTray(); // sidecar restarted while moving was true
+            return {{ ok: {json.dumps(outcome == "success")}, reason: "move failed" }};
+          }},
+          sameDisk: () => false,
+          refreshTray: () => states.push(vm.runInContext("moving", sandbox)),
+        }};
+        vm.createContext(sandbox);
+        vm.runInContext({json.dumps(block)}, sandbox);
+        (async () => {{
+          const result = await handlers["ppma:move-backup"]({{}});
+          console.log(JSON.stringify({{
+            result, states, moving: vm.runInContext("moving", sandbox),
+          }}));
+        }})().catch((error) => {{ console.error(error); process.exitCode = 1; }});
+        """,
+        module=False,
+    )
+    assert isinstance(scenario, dict)
+    assert scenario["moving"] is False
+    assert scenario["states"][0] is True  # locked at the start
+    assert scenario["states"][-1] is False  # menu re-enabled on every exit
+    if outcome == "success":
+        assert scenario["states"] == [True, True, False]
+        assert scenario["result"]["ok"] is True
+    elif outcome == "failed":
+        assert scenario["states"] == [True, True, False]
+        assert scenario["result"]["ok"] is False
+    else:
+        assert scenario["states"] == [True, False]
+        assert scenario["result"]["cancelled"] is True
+
+
+@pytest.mark.parametrize("failure", ["reload", "dialog"])
+def test_windows_cli_isolation_does_not_leak_ui_rejections(failure: str) -> None:
+    """F2: post-restart UI errors must not corrupt the backend setting or escape."""
+    shell = (DESKTOP / "main.js").read_text(encoding="utf-8")
+    after_lock = shell.split("let updating = false;", 1)[1]
+    block = "let updating = false;" + after_lock.split("/**\n * Update within the channel:", 1)[0]
+    scenario = _node(
+        f"""
+        const vm = require("node:vm");
+        const calls = [];
+        const dialogs = [];
+        const errors = [];
+        const failure = {json.dumps(failure)};
+        const sandbox = {{
+          process: {{ platform: "win32", env: {{}} }},
+          moving: false,
+          sidecar: {{ pid: 1 }},
+          win: {{
+            isDestroyed: () => false,
+            webContents: {{ reload: () => {{ throw new Error("reload failed"); }} }},
+          }},
+          console: {{ error: (...args) => errors.push(args.join(" ")) }},
+          refreshTray: () => {{}},
+          dialog: {{
+            showMessageBox: async (...args) => {{
+              const options = args.at(-1);
+              dialogs.push(options.message);
+              if (failure === "dialog" && options.type === "error")
+                throw new Error("error dialog failed");
+              return {{ response: 1 }};
+            }},
+          }},
+          restartSidecar: async () => {{
+            calls.push(sandbox.process.env.PPMA_AGENT_SANDBOX ?? null);
+            return {{ ok: failure !== "dialog" || calls.length !== 1,
+              reason: "first restart failed" }};
+          }},
+        }};
+        vm.createContext(sandbox);
+        vm.runInContext({json.dumps(block)}, sandbox);
+        (async () => {{
+          await vm.runInContext("toggleWindowsCliIsolation()", sandbox);
+          console.log(JSON.stringify({{
+            calls, dialogs, errors,
+            setting: sandbox.process.env.PPMA_AGENT_SANDBOX ?? null,
+            locked: vm.runInContext("changingCliIsolation", sandbox),
+          }}));
+        }})().catch((error) => {{ console.error(error); process.exitCode = 1; }});
+        """,
+        module=False,
+    )
+    assert isinstance(scenario, dict)
+    assert scenario["locked"] is False
+    assert scenario["errors"]  # a non-sensitive diagnostic was logged
+    if failure == "reload":
+        assert scenario["calls"] == ["off"]
+        assert scenario["setting"] == "off"  # keep the successfully restarted backend in sync
+        assert any("couldn't refresh its window" in s for s in scenario["dialogs"])
+    else:
+        assert scenario["calls"] == ["off", None]
+        assert scenario["setting"] is None
+        assert any("couldn't show the CLI isolation result" in s for s in scenario["dialogs"])
+
 def test_windows_sidecar_stops_only_its_child_tree() -> None:
     """Exercise Windows branch on any Node host without invoking real taskkill."""
     sidecar = json.dumps(str(DESKTOP / "sidecar.js"))
