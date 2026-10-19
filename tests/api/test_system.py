@@ -73,7 +73,7 @@ async def test_an_event_becomes_an_entry_and_a_command(tmp_path: Path) -> None:
 
         async def answered() -> bool:
             work = await v0.records(app, "surface/work/")
-            return work[f"surface/work/{command.id}"]["status"] == "answered"
+            return str(work[f"surface/work/{command.id}"]["status"]) == "answered"
 
         await v0.wait_for(answered)
         assert len(v0.requests_for(agent, "command.decide")) == decides_before
