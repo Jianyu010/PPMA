@@ -1,11 +1,15 @@
 """Keep AGENTS.md §2 (Status) short: one summary entry per night (#731).
 
-Agents add a Status entry with every change and never trim by hand. Each night this folds every
-entry added since the last nightly summary into one summary entry, placed at the top of §2:
+Agents add a Status entry with every change as its own file, ``docs/status/YYYY-MM-DD-<slug>.md``
+holding one bullet, so parallel PRs never edit the same lines (#809); nobody edits §2 by hand.
+Each night this folds every entry file, and any dated entry still in §2 that no summary holds
+(entries written there before #809), into one summary entry, placed at the top of §2:
 
     - 2026-10-19 — **Since the last nightly** (3 changes, in `docs/status-log.md`): <summary>
 
-The folded entries move verbatim into ``docs/status-log.md`` (oldest first), so nothing is lost.
+The folded entries move verbatim into ``docs/status-log.md`` (oldest first) and their files are
+deleted, so nothing is lost. An entry file whose text does not start with its dated bullet gets
+the date of its file name.
 §2 keeps the ``KEEP`` newest summaries; older summaries are dropped (their entries are in the
 log). Undated bullets stay where they are. The summary text comes from a model behind an
 OpenAI-compatible gateway (the soak's; ``--base-url``, ``--model``, ``PPMA_LLM_API_KEY``); when
@@ -42,6 +46,7 @@ from scripts.ci_gate import GitHub
 KEEP = 10
 AGENTS = "AGENTS.md"
 LOG = "docs/status-log.md"
+ENTRIES = "docs/status"
 BASE = "main"
 BRANCH = "status-summary/nightly"
 ISSUE = "#731"
@@ -57,13 +62,14 @@ BULLET = re.compile(r"^- ")
 DATED = re.compile(r"^- (\d{4}-\d{2}-\d{2})\b")
 SUMMARY = re.compile(r"^- \d{4}-\d{2}-\d{2} — \*\*" + re.escape(SUMMARY_LABEL) + r"\*\*")
 TITLE_TEXT = re.compile(r"\*\*(.+?)\*\*")
+ENTRY_FILE = re.compile(r"^(\d{4}-\d{2}-\d{2})-[^/]+\.md$")
 
 LOG_HEADER = """# Status log
 
-Entries of `AGENTS.md` §2 (Status) as their authors wrote them, oldest first. Each night they are
-folded into one summary in AGENTS.md and moved here (`scripts/ci_status_summary.py`, #731). Each
-entry describes what was true on its date; `ARCHITECTURE.md`, the ADRs and the specs say what is
-true now.
+Status entries (`docs/status/`, AGENTS.md §2) as their authors wrote them, oldest first. Each
+night they are folded into one summary in AGENTS.md §2 and moved here
+(`scripts/ci_status_summary.py`, #731, #809). Each entry describes what was true on its date;
+`ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 """
 
 PROMPT = """You maintain the Status section of AGENTS.md, the guide every coding agent reads first
@@ -117,16 +123,73 @@ def _section(agents: str) -> tuple[list[str], int, int]:
     return lines, start, end
 
 
+def _real_date(text: str | None) -> bool:
+    try:
+        date.fromisoformat(str(text))
+    except ValueError:
+        return False
+    return True
+
+
 def _due(item: list[str], on: str | None) -> bool:
+    """A dated §2 entry no summary holds; one with no real date stays where it is."""
     found = _date(item)
-    return found is not None and not SUMMARY.match(item[0]) and on in (None, found)
+    return (
+        found is not None
+        and _real_date(found)
+        and not SUMMARY.match(item[0])
+        and on in (None, found)
+    )
 
 
-def pending(agents: str, on: str | None = None) -> list[str]:
-    """The dated entries of §2 that no summary holds yet (only those dated ``on``, if given)."""
+Files = dict[str, str]
+"""Entry files: name in ``docs/status/`` → text."""
+
+
+def entry_files(names: list[str]) -> list[str]:
+    """The names that are entry files (``YYYY-MM-DD-<slug>.md``), in date order."""
+    return sorted(name for name in names if ENTRY_FILE.match(name))
+
+
+def file_entry(name: str, text: str) -> list[str]:
+    """One entry file as a §2 bullet's lines: its text, dated by its name when it is not.
+
+    A blank file is no entry (``[]``): it is neither folded nor deleted. Continuation lines keep
+    their own indentation under the bullet.
+    """
+    if not text.strip():
+        return []
+    lines = _strip(text.strip("\n").split("\n"))
+    if DATED.match(lines[0]):
+        return lines
+    first = lines[0].removeprefix("- ").strip()
+    rest = [f"  {line}" if line.strip() else "" for line in lines[1:]]
+    return [f"- {name[:10]} — {first}", *rest]
+
+
+def _file_items(files: Files | None, on: str | None) -> list[tuple[str, list[str]]]:
+    """The entry files to fold. A blank one, or one dated with no real date, is left in place."""
+    files = files or {}
+    items = [(name, file_entry(name, files[name])) for name in entry_files(list(files))]
+    for name, item in items:
+        if item and not _real_date(_date(item)):
+            print(f"::warning::{ENTRIES}/{name}: {_date(item)} is not a date; not folded")
+    return [
+        (name, item)
+        for name, item in items
+        if item and _real_date(_date(item)) and on in (None, _date(item))
+    ]
+
+
+def pending(agents: str, on: str | None = None, files: Files | None = None) -> list[str]:
+    """The entries no summary holds yet (only those dated ``on``, if given).
+
+    The dated entries still in §2 come first, then the entry files in date order.
+    """
     lines, start, end = _section(agents)
     _, items = _items(lines[start + 1 : end])
-    return ["\n".join(_strip(item)) for item in items if _due(item, on)]
+    listed = ["\n".join(_strip(item)) for item in items if _due(item, on)]
+    return listed + ["\n".join(item) for _, item in _file_items(files, on)]
 
 
 def titles(entries: list[str]) -> str:
@@ -155,11 +218,12 @@ def summary_entry(day: date, text: str, entries: list[str]) -> list[str]:
 
 @dataclass(frozen=True)
 class Folded:
-    """The fold's result: both files' new text and how many entries it folded."""
+    """The fold's result: both files' new text, how many entries it folded, the files it used."""
 
     agents: str
     log: str
     folded: int
+    removed: tuple[str, ...] = ()
 
 
 def fold(
@@ -169,19 +233,21 @@ def fold(
     text: str,
     keep: int = KEEP,
     on: str | None = None,
+    files: Files | None = None,
 ) -> Folded:
-    """Fold §2's pending entries (dated ``on``, if given) into one summary for ``day``.
+    """Fold the pending entries (dated ``on``, if given) into one summary for ``day``.
 
     With no ``day`` the summary takes the newest folded entry's date: the nightly runs after
     midnight, so its own date would be the next day's. §2 then holds at most ``keep`` summaries:
-    the oldest beyond that are dropped.
+    the oldest beyond that are dropped. ``removed`` names the entry files folded, to delete.
     """
     lines, start, end = _section(agents)
     head, items = _items(lines[start + 1 : end])
     moving = [i for i, item in enumerate(items) if _due(item, on)]
-    if not moving:
+    from_files = _file_items(files, on)
+    if not moving and not from_files:
         return Folded(agents, log if log is not None else LOG_HEADER, 0)
-    moved = [_strip(items[i]) for i in moving]
+    moved = [_strip(items[i]) for i in moving] + [item for _, item in from_files]
     if day is None:
         day = date.fromisoformat(max(str(_date(item)) for item in moved))
     summary = summary_entry(day, text, ["\n".join(item) for item in moved])
@@ -200,7 +266,8 @@ def fold(
     entries = [_strip(item) for item in log_items] + moved
     entries.sort(key=lambda item: _date(item) or "")  # stable: one date keeps its order
     new_log = "\n".join([*log_head, "", *(line for item in entries for line in item), ""])
-    return Folded(new_agents, new_log, len(moving))
+    removed = tuple(name for name, _ in from_files)
+    return Folded(new_agents, new_log, len(moved), removed)
 
 
 Summarize = Callable[[list[str]], str]
@@ -262,10 +329,30 @@ class Repo:
             raise ValueError(f"{path} at {ref}: no base64 content ({data.get('encoding')!r})")
         return base64.b64decode(data["content"]).decode("utf-8")
 
-    def commit(self, parent: str, files: dict[str, str], message: str) -> str:
+    def entries(self, ref: str) -> Files:
+        """The entry files in ``docs/status/`` at ``ref`` (none if the directory is missing)."""
+        try:
+            listing = self.gh.call("GET", f"/contents/{ENTRIES}?ref={ref}")
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return {}
+            raise
+        names = [str(item["name"]) for item in listing or [] if item.get("type") == "file"]
+        found: Files = {}
+        for name in entry_files(names):
+            text = self.file(f"{ENTRIES}/{name}", ref)
+            if text is not None:
+                found[name] = text
+        return found
+
+    def commit(self, parent: str, files: dict[str, str | None], message: str) -> str:
+        """One commit on ``parent`` that writes each file, or deletes it when its text is None."""
         tree = self.gh.call("GET", f"/git/commits/{parent}")["tree"]["sha"]
-        entries = []
+        entries: list[dict[str, Any]] = []
         for path, content in files.items():
+            if content is None:
+                entries.append({"path": path, "mode": "100644", "type": "blob", "sha": None})
+                continue
             blob = self.gh.call("POST", "/git/blobs", {"content": content, "encoding": "utf-8"})
             entries.append({"path": path, "mode": "100644", "type": "blob", "sha": blob["sha"]})
         new_tree = self.gh.call("POST", "/git/trees", {"base_tree": tree, "tree": entries})
@@ -294,8 +381,9 @@ class Repo:
 
 def pr_body(folded: int, keep: int) -> str:
     return (
-        f"The nightly's status summary: the {folded} AGENTS.md §2 entries added since the last "
-        f"summary become one summary entry, and move verbatim to `{LOG}`. §2 keeps the {keep} "
+        f"The nightly's status summary: the {folded} status entries added since the last summary "
+        f"(`{ENTRIES}/` files and any dated AGENTS.md §2 entries) become one summary entry in §2, "
+        f"move verbatim to `{LOG}`, and their files are deleted. §2 keeps the {keep} "
         "newest summaries (`scripts/ci_status_summary.py`). Made from `main`'s head; if it has not "
         "merged by the next night, that night remakes it from the newer head.\n\n"
         f"Part of {ISSUE}.\n"
@@ -310,7 +398,8 @@ def open_pr(
     agents = repo.file(AGENTS, head)
     if agents is None:
         raise ValueError(f"{AGENTS} is missing on {BASE}")
-    entries = pending(agents)
+    files = repo.entries(head)
+    entries = pending(agents, files=files)
     pull = repo.open_pull()
     if not entries:
         if pull is not None and not dry_run:
@@ -319,8 +408,10 @@ def open_pr(
         return "pr: nothing to fold"
     if dry_run:
         return f"pr: would fold {len(entries)} entries on {head[:7]}"
-    result = fold(agents, repo.file(LOG, head), day, summarize(entries), keep)
-    sha = repo.commit(head, {AGENTS: result.agents, LOG: result.log}, TITLE)
+    result = fold(agents, repo.file(LOG, head), day, summarize(entries), keep, files=files)
+    writes: dict[str, str | None] = {AGENTS: result.agents, LOG: result.log}
+    writes |= {f"{ENTRIES}/{name}": None for name in result.removed}
+    sha = repo.commit(head, writes, TITLE)
     repo.point(sha)
     body = pr_body(result.folded, keep)
     if pull is None:
@@ -352,15 +443,20 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "local":
             log = Path(LOG)
             agents = Path(AGENTS).read_text(encoding="utf-8")
-            entries = pending(agents, args.on)
+            folder = Path(ENTRIES)
+            names = entry_files([p.name for p in folder.iterdir()]) if folder.is_dir() else []
+            files = {name: (folder / name).read_text(encoding="utf-8") for name in names}
+            entries = pending(agents, args.on, files)
             if not entries:
                 print("local: nothing to fold")
                 return 0
             text = args.text or summarize(entries)
             old = log.read_text(encoding="utf-8") if log.exists() else None
-            result = fold(agents, old, day, text, args.keep, args.on)
+            result = fold(agents, old, day, text, args.keep, args.on, files)
             Path(AGENTS).write_text(result.agents, encoding="utf-8")
             log.write_text(result.log, encoding="utf-8")
+            for name in result.removed:
+                (folder / name).unlink()
             print(f"local: folded {result.folded} entries")
         else:
             gh = GitHub(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
