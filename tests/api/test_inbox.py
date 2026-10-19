@@ -105,7 +105,10 @@ async def test_a_notice_to_the_inbox_is_in_the_feed(tmp_path: Path) -> None:
         assert item["kind"] == "notification"
         assert item["title"] == "Tennis noted"
         assert item["status"] == "delivered"
-        assert await _outcomes(app) == [{"status": "executed", "path": "auto"}]
+        # The feed lists the notice when the command is committed; the inbox reports its outcome
+        # on its own follow loop, so wait for it here as the other outcome assertions do.
+        outcomes = await v0.wait_for(lambda: _outcomes(app))
+        assert outcomes == [{"status": "executed", "path": "auto"}]
 
 
 async def _stream_record(app: FastAPI, app_id: str) -> object:
