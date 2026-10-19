@@ -39,8 +39,8 @@ class FakeHTTPResponse(io.BytesIO):
         self.read_sizes: list[int] = []
         self.bytes_read = 0
 
-    def read(self, size: int = -1) -> bytes:
-        assert 0 < size <= 64 * 1024
+    def read(self, size: int | None = -1) -> bytes:
+        assert size is not None and 0 < size <= 64 * 1024
         self.read_sizes.append(size)
         chunk = super().read(size)
         self.bytes_read += len(chunk)
@@ -136,7 +136,8 @@ def test_bad_http_envelope_with_budget_does_not_trigger_fallback_retry() -> None
 
 
 class ChunkedHTTPResponse(FakeHTTPResponse):
-    def read(self, size: int = -1) -> bytes:
+    def read(self, size: int | None = -1) -> bytes:
+        assert size is not None
         return super().read(min(size, 4096))
 
 
