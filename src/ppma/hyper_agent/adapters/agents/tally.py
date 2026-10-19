@@ -160,12 +160,26 @@ class _Side:
     calls: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
+    # Prompt-cache tokens, summed over the asks whose engine reported them (#776): an ask that
+    # did not report is counted in ``cache_unreported``, never as a zero.
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    cache_read_unreported: int = 0
+    cache_write_unreported: int = 0
 
     def add(self, answer: AskAnswer) -> None:
         self.asks += 1
         self.calls += answer.calls
         self.input_tokens += answer.usage.input_tokens
         self.output_tokens += answer.usage.output_tokens
+        if answer.usage.cache_read_tokens is None:
+            self.cache_read_unreported += 1
+        else:
+            self.cache_read_tokens += answer.usage.cache_read_tokens
+        if answer.usage.cache_write_tokens is None:
+            self.cache_write_unreported += 1
+        else:
+            self.cache_write_tokens += answer.usage.cache_write_tokens
 
     def render(self) -> dict[str, Any]:
         return {
@@ -173,6 +187,12 @@ class _Side:
             "calls": self.calls,
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
+            "cache_read_tokens": self.cache_read_tokens,
+            "cache_write_tokens": self.cache_write_tokens,
+            "cache_unreported": {
+                "read": self.cache_read_unreported,
+                "write": self.cache_write_unreported,
+            },
         }
 
 

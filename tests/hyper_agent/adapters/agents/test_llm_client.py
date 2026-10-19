@@ -67,11 +67,30 @@ def test_completion_carries_text_model_id_and_usage() -> None:
     assert completion.model == "test-model"
     assert completion.request_id == "req-1"
     assert (completion.usage.input_tokens, completion.usage.output_tokens) == (12, 3)
+    assert completion.usage.cache_read_tokens is None  # not reported: unknown, not zero (#776)
+    assert completion.usage.cache_write_tokens is None
     url, _, body, timeout = transport.calls[0]
     assert url.endswith("/v1/chat/completions")
     assert body["model"] == "test-model"
     assert "response_format" not in body
     assert timeout == 120.0
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"prompt_tokens_details": {"cached_tokens": 8}},  # OpenAI
+        {"prompt_cache_hit_tokens": 8, "prompt_cache_miss_tokens": 4},  # DeepSeek
+    ],
+)
+def test_cached_prompt_tokens_are_reported_as_cache_reads(extra: dict[str, Any]) -> None:
+    # #776: the cached part of prompt_tokens; chat completions report no cache writes.
+    response = _response()
+    response["usage"] = {**response["usage"], **extra}
+    completion = _complete(_client(FakeTransport([response])))
+    assert completion.usage.input_tokens == 12
+    assert completion.usage.cache_read_tokens == 8
+    assert completion.usage.cache_write_tokens is None
 
 
 def test_json_mode_sets_the_response_format() -> None:

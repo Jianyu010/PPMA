@@ -450,6 +450,12 @@ def _count(value: Any) -> int:
         return 0
 
 
+def _reported(usage: Mapping[str, Any], key: str) -> int | None:
+    """A count the CLI reported, or ``None`` when the key is absent (unknown, not zero)."""
+    value = usage.get(key)
+    return None if value is None else _count(value)
+
+
 def _usage(result: Mapping[str, Any]) -> Usage:
     raw = result.get("usage")
     usage = raw if isinstance(raw, Mapping) else {}
@@ -467,13 +473,16 @@ def _usage(result: Mapping[str, Any]) -> Usage:
             if math.isfinite(candidate) and candidate >= 0:
                 cost_known = True
                 cost_usd = candidate
+    cache_write = _reported(usage, "cache_creation_input_tokens")
+    cache_read = _reported(usage, "cache_read_input_tokens")
+    # The CLI reports uncached input apart from the cache; input_tokens counts all three.
     return Usage(
-        input_tokens=_count(usage.get("input_tokens"))
-        + _count(usage.get("cache_creation_input_tokens"))
-        + _count(usage.get("cache_read_input_tokens")),
+        input_tokens=_count(usage.get("input_tokens")) + (cache_write or 0) + (cache_read or 0),
         output_tokens=_count(usage.get("output_tokens")),
         cost_usd=cost_usd,
         cost_known=cost_known,
+        cache_read_tokens=cache_read,
+        cache_write_tokens=cache_write,
     )
 
 

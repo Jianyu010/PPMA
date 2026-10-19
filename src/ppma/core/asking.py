@@ -185,6 +185,11 @@ class Cost:
         return (self.basis(), *(BasisRef("model", agent) for agent in self.agents))
 
 
+def _reported(count: int | None) -> str:
+    """A cache count for the log: ``unknown`` when the engine did not report it (#776)."""
+    return "unknown" if count is None else str(count)
+
+
 class Asks:
     """Typed asks over one ``Agent``: build the request, parse the answer, account the cost.
 
@@ -227,12 +232,15 @@ class Asks:
             raise
         logger.info(
             "core ask completed task=%s wall_s=%.3f calls=%d "
-            "input_tokens=%d output_tokens=%d token=%s",
+            "input_tokens=%d output_tokens=%d cache_read_tokens=%s cache_write_tokens=%s "
+            "token=%s",
             request.task,
             time.monotonic() - started,
             answer.calls,
             answer.usage.input_tokens,
             answer.usage.output_tokens,
+            _reported(answer.usage.cache_read_tokens),
+            _reported(answer.usage.cache_write_tokens),
             TRACE_TOKEN.get() or "none",
         )
         return answer

@@ -57,6 +57,8 @@ class _EventCollector:
         self.request_id: str | None = None
         self.completed = False
         self.error: PermanentInferenceError | None = None
+        self.cache_read: int | None = None
+        self.cache_write: int | None = None
 
     def feed(self, line: bytes) -> None:
         # Remember failures even when an injected runner incorrectly swallows
@@ -90,6 +92,10 @@ class _EventCollector:
         if self.kind == "codex":
             if event_type == "turn.completed":
                 self.completed = True
+                usage = event.get("usage")
+                if isinstance(usage, dict):
+                    # Codex reports cache reads only, never writes (#776).
+                    self.cache_read = _plus(self.cache_read, usage.get("cached_input_tokens"))
             if event_type == "item.completed":
                 item = event.get("item")
                 if isinstance(item, dict) and item.get("type") == "agent_message":
@@ -104,7 +110,21 @@ class _EventCollector:
                 if not isinstance(part, dict) or not isinstance(part.get("text"), str):
                     raise PermanentInferenceError("opencode: malformed text event")
                 self._add(part["text"])
+            if event_type == "step_finish":
+                self._step_cache(event.get("part"))
             self.request_id = str(event["sessionID"]) if event.get("sessionID") else self.request_id
+
+    def _step_cache(self, part: object) -> None:
+        """Sum the prompt-cache counts an opencode step reports, when it reports them (#776)."""
+        tokens = part.get("tokens") if isinstance(part, dict) else None
+        cache = tokens.get("cache") if isinstance(tokens, dict) else None
+        if isinstance(cache, dict):
+            self.cache_read = _plus(self.cache_read, cache.get("read"))
+            self.cache_write = _plus(self.cache_write, cache.get("write"))
+
+    def usage(self) -> Usage:
+        """Cache counts only: the CLIs' prompt-token totals are not read yet (#776)."""
+        return Usage(cache_read_tokens=self.cache_read, cache_write_tokens=self.cache_write)
 
     def _add(self, text: str) -> None:
         self.count += 1
@@ -125,6 +145,13 @@ class _EventCollector:
         if not self.parts or (self.kind == "codex" and not self.completed):
             raise PermanentInferenceError(f"{self.kind}: no completed model answer")
         return "".join(self.parts), self.request_id
+
+
+def _plus(total: int | None, value: object) -> int | None:
+    """Add one reported nonnegative integer count; a missing or malformed one changes nothing."""
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        return total
+    return (total or 0) + value
 
 
 def parse_events(kind: CliKind, stdout: bytes) -> tuple[str, str | None]:
@@ -234,7 +261,7 @@ class CliAgent:
                 answer, request_id = events.result(dropped_events=result.dropped_events)
                 return RawAnswer(
                     text=answer,
-                    usage=Usage(input_tokens=0, output_tokens=0),
+                    usage=events.usage(),
                     provenance=ModelProvenance(
                         adapter=self.kind,
                         model=self._model,

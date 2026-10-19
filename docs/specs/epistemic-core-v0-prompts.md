@@ -252,8 +252,10 @@ labels. Merging these tasks without protecting that privacy boundary is not
 a safe cost optimization.
 
 `Cost.calls` and each decision's `cost` basis count successful answered asks;
-`core ask completed task=… calls=… input_tokens=… output_tokens=…` is the existing
-no-prompt log for real agent usage. Offline FakeAgent returns zero usage tokens,
+`core ask completed task=… calls=… input_tokens=… output_tokens=… cache_read_tokens=…
+cache_write_tokens=…` is the existing no-prompt log for real agent usage; the cache counts are
+the part of `input_tokens` the engine reports as prompt-cache reads and writes, `unknown` when
+it does not report them (#776). Offline FakeAgent returns zero usage tokens,
 so these tests **do not establish live token savings, spend, or total fan-out
 frequency**. Retries and model shape-reasks can increase live costs; measure
 their actual task counts on a representative, consented trace before

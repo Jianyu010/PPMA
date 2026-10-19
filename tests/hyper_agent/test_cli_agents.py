@@ -331,3 +331,62 @@ def test_codex_takes_the_ask_effort_over_the_users_config() -> None:
 def test_opencode_ignores_the_effort_it_cannot_take() -> None:
     agent = CliAgent("opencode", clock=lambda: datetime.now(UTC), hidden=())
     assert agent._argv(_budgeted("low")) == agent._argv(_budgeted(None))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("kind", "events", "read", "write"),
+    [
+        (
+            "codex",
+            [
+                {"type": "item.completed", "item": {"type": "agent_message", "text": "OK"}},
+                {
+                    "type": "turn.completed",
+                    "usage": {"input_tokens": 900, "cached_input_tokens": 600, "output_tokens": 5},
+                },
+            ],
+            600,
+            None,
+        ),
+        (
+            "opencode",
+            [
+                {"type": "text", "part": {"type": "text", "text": "OK"}},
+                {"type": "step_finish", "part": {"tokens": {"cache": {"read": 70, "write": 30}}}},
+                {"type": "step_finish", "part": {"tokens": {"cache": {"read": 5, "write": 0}}}},
+            ],
+            75,
+            30,
+        ),
+        (
+            "codex",
+            [
+                {"type": "item.completed", "item": {"type": "agent_message", "text": "OK"}},
+                {"type": "turn.completed"},
+            ],
+            None,
+            None,
+        ),
+        ("opencode", [{"type": "text", "part": {"type": "text", "text": "OK"}}], None, None),
+    ],
+)
+async def test_cli_cache_counts_come_from_completed_events_when_reported(
+    kind: Literal["codex", "opencode"],
+    events: list[dict[str, object]],
+    read: int | None,
+    write: int | None,
+) -> None:
+    # #776: reported cache reads/writes are kept; unreported ones stay unknown, not zero.
+    async def fake_runner(call: Invocation) -> CompletedRun:
+        return _streamed(call, ("\n".join(json.dumps(e) for e in events)).encode())
+
+    agent = CliAgent(
+        kind,
+        clock=lambda: datetime.now(UTC),
+        hidden=(Path.home() / ".config" / "ppma",),
+        run=fake_runner,
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
+    )
+    answer = await agent.ask(_request())
+    assert (answer.usage.cache_read_tokens, answer.usage.cache_write_tokens) == (read, write)

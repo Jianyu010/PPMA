@@ -180,8 +180,22 @@ class LLMClient:
             usage=Usage(
                 input_tokens=_count(usage.get("prompt_tokens")),
                 output_tokens=_count(usage.get("completion_tokens")),
+                cache_read_tokens=_cache_read(usage),
             ),
         )
+
+
+def _cache_read(usage: dict[str, Any]) -> int | None:
+    """The part of ``prompt_tokens`` read from the provider's prompt cache, if reported (#776).
+
+    OpenAI reports ``prompt_tokens_details.cached_tokens``; DeepSeek's own field is
+    ``prompt_cache_hit_tokens``. Chat completions report no cache writes.
+    """
+    details = usage.get("prompt_tokens_details")
+    cached = details.get("cached_tokens") if isinstance(details, dict) else None
+    if cached is None:
+        cached = usage.get("prompt_cache_hit_tokens")
+    return None if cached is None else _count(cached)
 
 
 def _count(value: Any) -> int:
