@@ -22,8 +22,9 @@
 #   and model, under the same switch (ADR-0021 Amendment 4 point 3, #527). They run whether or not
 #   the soak passed. LIVE_MAX_CALLS [60] caps each test's engine calls. A failure's summary goes
 #   into the issue below. A green nightly (every job) makes `main`'s commit a release candidate.
-# - status-summary: folds the AGENTS.md §2 entries added since the last summary into one entry,
-#   through a PR from `status-summary/nightly` (scripts/ci_status_summary.py, #731). One model call
+# - status-summary: folds the status entry files in docs/status/ (and any dated AGENTS.md §2 entry)
+#   into one §2 entry and deletes the files, through a PR from `status-summary/nightly`
+#   (scripts/ci_status_summary.py, #731, #809). One model call
 #   through the soak's gateway (SOAK_LLM_BASE_URL; STATUS_MODEL, else SOAK_MODEL, else the script's
 #   default); a failed call lists the entries' titles instead. Opened with PPMA_MERGE_TOKEN so the
 #   PR's workflows run. Runs whether or not the soak is on, and never fails the night (it is not

@@ -134,4 +134,4 @@ any running backend: `PPMA_BASE_URL=http://127.0.0.1:8765 uv run pytest --pyargs
 To work on the desktop shell without installing it, run PPMA as above and start the shell from the
 repo: `npx electron@44.4.5 desktop` (needs Node; see [`desktop/README.md`](desktop/README.md)).
 
-Status: see `AGENTS.md` §2.
+Status: see `AGENTS.md` §2 and, for changes since the last night, `docs/status/`.
