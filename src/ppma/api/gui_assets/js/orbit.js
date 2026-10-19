@@ -165,7 +165,7 @@ export function renderOrbit(root, { onCount, openApps }) {
       const dy = y - SIZE / 2;
       const len = Math.max(Math.hypot(dx, dy), 1);
       const startAt = Math.min(34 / len, 1);
-      const endAt = Math.max((len - 30) / len, startAt);
+      const endAt = Math.max((len - 40) / len, startAt);
       node.line.setAttribute("x1", String(SIZE / 2 + dx * startAt));
       node.line.setAttribute("y1", String(SIZE / 2 + dy * startAt));
       node.line.setAttribute("x2", String(SIZE / 2 + dx * endAt));
@@ -173,10 +173,20 @@ export function renderOrbit(root, { onCount, openApps }) {
       node.line.style.opacity = String(p);
       node.cross.style.opacity = String(p);
       if (!node.ok) {
-        const mx = SIZE / 2 + dx * 0.55;
-        const my = SIZE / 2 + dy * 0.55;
+        // Center the failure marker on the trimmed line segment. Its center point
+        // stays on the connector while its strokes stop short of the app bubble.
+        const mx = SIZE / 2 + dx * ((startAt + endAt) / 2);
+        const my = SIZE / 2 + dy * ((startAt + endAt) / 2);
         const s = 6;
-        node.cross.setAttribute("d", `M${mx - s} ${my - s}L${mx + s} ${my + s}M${mx + s} ${my - s}L${mx - s} ${my + s}`);
+        const ux = dx / len;
+        const uy = dy / len;
+        const px = -uy;
+        const py = ux;
+        const markerAt = (along, across) => `${mx + ux * along + px * across} ${my + uy * along + py * across}`;
+        node.cross.setAttribute(
+          "d",
+          `M${markerAt(-s, -s)}L${markerAt(s, s)}M${markerAt(s, -s)}L${markerAt(-s, s)}`,
+        );
       }
     }
   };
