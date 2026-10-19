@@ -234,8 +234,10 @@ async def test_real_clearance_guard_refuses_unsent_then_allows_reread(tmp_path: 
 
 
 @pytest.mark.anyio
-async def test_transient_reread_lane_failure_remains_queued_for_restart(tmp_path: Path) -> None:
-    """A temporary failure never consumes the owner's durable re-read claim (#560 F1)."""
+async def test_transient_reread_lane_failure_can_be_reoffered_without_restart(
+    tmp_path: Path,
+) -> None:
+    """A temporary failure returns to owner-actionable state without a server restart (#560)."""
     built = helpers.build_runtime(tmp_path, agent=_agent())
     await built.runtime.start()
     message = helpers.event("s1", "notes.page_saved", payload={"title": "Planning"})
@@ -252,28 +254,15 @@ async def test_transient_reread_lane_failure_remains_queued_for_restart(tmp_path
         )
         marker = await built.state.get("s1", f"refusals/{message.id}")
         assert marker is not None
-        assert marker.value["status"] == "queued"
+        assert marker.value["status"] == "refused"
         assert marker.value["original_failure_id"] == refused["original_failure_id"]
-        assert await built.core.queued_refusals("s1") == [message.id]
-        assert await built.core.claim_refusals("s1") == []
-    finally:
-        await built.runtime.stop()
-
-    resumed = Runtime(
-        built.core,
-        built.router,
-        built.ledger,
-        built.runtime._harness,
-        Sandbox(tmp_path),
-        state=built.state,
-    )
-    await resumed.start()
-    try:
+        assert await built.core.queued_refusals("s1") == []
+        assert await built.runtime.reread_available("s1") == 1
+        assert await built.runtime.reread_refused("s1") == 1
         done = await _done(built, message.id)
         assert done["original_failure_id"] == refused["original_failure_id"]
-        assert await built.core.queued_refusals("s1") == []
     finally:
-        await resumed.stop()
+        await built.runtime.stop()
 
 
 @pytest.mark.anyio
@@ -317,5 +306,28 @@ async def test_renewed_refusal_extends_window_but_keeps_original_failure(tmp_pat
         assert rerefused.value["at"] == now[0].isoformat()
         assert rerefused.value["original_failure_id"] == first["original_failure_id"]
         assert await built.runtime.reread_available("s1") == 1
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_missing_original_event_is_retired_before_a_replay_claim(tmp_path: Path) -> None:
+    """Ledger eviction cannot produce an unfinishable queued marker (#560 F5)."""
+    built = helpers.build_runtime(tmp_path, agent=_agent())
+    await built.runtime.start()
+    try:
+        message = helpers.event("s1", "notes.page_saved", payload={"title": "Planning"})
+        await built.runtime.doorbell.ingest("s1", MessageBatch(messages=[message]))
+        refused = await _refused(built, message.id)
+        assert refused["status"] == "refused"
+        # Simulate the ledger's retention/eviction deleting the original lookup.
+        built.ledger._by_id["s1"].pop(message.id)
+        assert await built.ledger.get("s1", message.id) is None
+        assert await built.runtime.reread_refused("s1") == 0
+        record = await built.state.get("s1", f"refusals/{message.id}")
+        assert record is not None
+        assert record.value["status"] == "gone"
+        assert await built.core.queued_refusals("s1") == []
+        assert await built.runtime.reread_available("s1") == 0
     finally:
         await built.runtime.stop()
