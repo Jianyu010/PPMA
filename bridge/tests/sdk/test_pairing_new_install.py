@@ -9,6 +9,7 @@ from ppma_bridge.client import ContractClient
 from ppma_bridge.sdk import AppRuntime
 from ppma_bridge.sdk.pairing import Connection, NativePairing
 from ppma_bridge.sdk.store import CommandState
+
 from ppma_contracts.manifest import AppManifest
 
 OLD_URL = "http://127.0.0.1:8765"
