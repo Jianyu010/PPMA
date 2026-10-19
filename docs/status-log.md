@@ -1,9 +1,9 @@
 # Status log
 
-Entries of `AGENTS.md` §2 (Status) as their authors wrote them, oldest first. Each night they are
-folded into one summary in AGENTS.md and moved here (`scripts/ci_status_summary.py`, #731). Each
-entry describes what was true on its date; `ARCHITECTURE.md`, the ADRs and the specs say what is
-true now.
+Status entries (`docs/status/`, AGENTS.md §2) as their authors wrote them, oldest first. Each
+night they are folded into one summary in AGENTS.md §2 and moved here
+(`scripts/ci_status_summary.py`, #731, #809). Each entry describes what was true on its date;
+`ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
 - 2026-10-09 — **Phase 1 done** (1a layout, 1b contents). North contract v0 is real: Pydantic
   models, route table, exported OpenAPI + JSON Schemas (`contracts/`). Gateway and persistence
