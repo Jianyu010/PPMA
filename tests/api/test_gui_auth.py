@@ -279,13 +279,13 @@ def test_sidecar_restart_serializes_competing_backup_and_cli_operations() -> Non
     assert "if (updating || changingCliIsolation || restartingSidecar)" in shell
 
 
-
 @pytest.mark.parametrize("outcome", ["success", "cancelled", "failed"])
 def test_backup_move_refreshes_tray_on_every_exit(outcome: str) -> None:
     """F1: the menu recovers after a successful, cancelled or failed move."""
     shell = (DESKTOP / "main.js").read_text(encoding="utf-8")
     block = "let moving = false;" + shell.split("let moving = false;", 1)[1].split(
-        "// ------------------------------------------------------------------ connectors' notices", 1
+        "// ------------------------------------------------------------------ "
+        "connectors' notices", 1
     )[0]
     scenario = _node(
         f"""
