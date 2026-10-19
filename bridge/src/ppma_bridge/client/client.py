@@ -9,11 +9,13 @@ as SSE) and report exactly one outcome per command (docs/contract.md §4, §6). 
 
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
+import logging
 from datetime import UTC, datetime
 from types import TracebackType
 from typing import Any
 
 import httpx
+from pydantic import ValidationError
 
 from ppma_bridge.client.sse import parse_sse
 from ppma_contracts.envelope import Kind, Message, Source
@@ -27,6 +29,8 @@ from ppma_contracts.standard import (
     OutcomePath,
     OutcomeStatus,
 )
+
+LOG = logging.getLogger(__name__)
 
 STREAM_READ_TIMEOUT = 60.0
 """Max silence on the command stream before it counts as dead. PPMA sends an SSE heartbeat
@@ -43,7 +47,7 @@ class StreamFrame:
     """
 
     id: str | None
-    message: Message
+    message: Message | None
 
 
 class ContractClient:
@@ -152,7 +156,14 @@ class ContractClient:
                 self.stream_connected = True
                 self.last_seen_at = datetime.now(UTC)
                 async for event in parse_sse(self._observed_lines(response)):
-                    message = Message.model_validate_json(event.data)
+                    try:
+                        message = Message.model_validate_json(event.data)
+                    except ValidationError:
+                        # Expose the cursor to the runtime so a malformed frame cannot
+                        # trap reconnects at the same Last-Event-ID indefinitely.
+                        LOG.warning("discarding invalid command stream frame id=%r", event.id)
+                        yield StreamFrame(id=event.id, message=None)
+                        continue
                     yield StreamFrame(id=event.id, message=message)
         finally:
             self.stream_connected = False
@@ -166,7 +177,8 @@ class ContractClient:
     async def stream_commands(self, *, last_event_id: str | None = None) -> AsyncIterator[Message]:
         """Yield PPMA-originated messages for this app (``GET /stream?app=``)."""
         async for frame in self.stream_frames(last_event_id=last_event_id):
-            yield frame.message
+            if frame.message is not None:
+                yield frame.message
 
     async def report_outcome(
         self,
