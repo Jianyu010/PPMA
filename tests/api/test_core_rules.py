@@ -533,10 +533,12 @@ async def test_rule_8_emitted_confidence_is_learned_from_judged_outcomes(tmp_pat
         await v0.register(app, v0.manifest())
         await v0.post(app, v0.event("notes.page_saved", payload={"title": "Plan"}))
         first = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY))[-1]
-        assert first.confidence == 0.5  # cold start: exactly the prior
+        assert first.confidence == pytest.approx(0.745)  # raw 0.99, halfway from prior 0.5
         issued = await v0.records(app, "calibration/issued/")
         record = issued[f"calibration/issued/{first.id}"]
-        assert (record["raw"], record["prior"], record["confidence"]) == (0.99, 0.5, 0.5)
+        assert (record["raw"], record["prior"]) == (0.99, 0.5)
+        assert record["cold_start_prior"] == pytest.approx(0.745)
+        assert record["confidence"] == pytest.approx(0.745)
 
         store = app.state.views._state
         changes = []
