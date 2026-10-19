@@ -23,6 +23,7 @@ from typing import Any
 
 from ppma.hyper_agent.adapters.agents._schema import validate
 from ppma.hyper_agent.ports import (
+    AnswerShape,
     AnswerShapeError,
     AskAnswer,
     AskRequest,
@@ -143,12 +144,16 @@ TRUNCATED = "the answer was cut off at the output limit before it was complete"
 """The shape error of an answer the endpoint stopped at its output budget (#688)."""
 
 
-def reask_truncated_text() -> str:
+def reask_truncated_text(shape: AnswerShape) -> str:
     """The re-ask after an answer cut off at the output limit: the same §9 ask, shorter."""
+    again = (
+        "answer again, completely and in fewer words"
+        if isinstance(shape, TextShape)
+        else "answer again with JSON in exactly the requested shape"
+    )
     return (
         f"Your previous answer did not match the required shape: {TRUNCATED}. "
-        "Think briefly, keep every reason to a few words, and answer again with JSON in "
-        "exactly the requested shape."
+        f"Think briefly, keep every reason to a few words, and {again}."
     )
 
 
@@ -286,7 +291,7 @@ class RawAnswer:
     structured: Any | None = None
     truncated: bool = False
     """The endpoint stopped at the ask's output budget (``AskBudget.max_tokens``), so the text
-    may be cut; an answer that still parses is kept, one that does not is re-asked shorter."""
+    is cut: whatever its shape and content it is re-asked once, shorter, never returned."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -339,7 +344,7 @@ async def answer_with_reask(request: AskRequest, call: Call) -> AskAnswer:
     try:
         parsed = _parse(request, first)
     except AnswerShapeError as exc:
-        text = reask_truncated_text() if first.truncated else reask_text(str(exc))
+        text = reask_truncated_text(request.shape) if first.truncated else reask_text(str(exc))
         try:
             second = await call(ReAsk(previous=first.text, text=text))
         except InferenceError as failed:
@@ -363,14 +368,8 @@ async def answer_with_reask(request: AskRequest, call: Call) -> AskAnswer:
 
 
 def _parse(request: AskRequest, raw: RawAnswer) -> Parsed:
-    """``parse_shape``, naming the output limit when a cut-off answer does not parse. An empty
-    answer stopped at the limit is cut off whatever the shape: free text always parses, and an
-    empty reply must not pass as an answer (#688)."""
-    if raw.truncated and not raw.text.strip() and raw.structured is None:
+    """``parse_shape``; an answer the endpoint stopped at the output limit is cut off whatever
+    its shape and content (free text always parses, and a part of it is not an answer, #688)."""
+    if raw.truncated:
         raise AnswerShapeError(f"$: {TRUNCATED}")
-    try:
-        return parse_shape(request, raw.text, structured=raw.structured)
-    except AnswerShapeError as exc:
-        if raw.truncated:
-            raise AnswerShapeError(f"$: {TRUNCATED}") from exc
-        raise
+    return parse_shape(request, raw.text, structured=raw.structured)

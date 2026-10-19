@@ -407,8 +407,9 @@ Appended to the same request once (spec §15):
 > Your previous answer did not match the required shape: {validation error}. Answer again with
 > JSON in exactly the requested shape.
 
-When the endpoint stopped the answer at the ask's output budget (`finish_reason: length`) and it
-does not parse, the re-ask says so instead (#688):
+When the endpoint stopped the answer at the ask's output limit (`finish_reason: length`), the
+answer is cut whatever it holds, and the re-ask says so instead (#688; a free-text ask ends "answer
+again, completely and in fewer words"):
 
 > Your previous answer did not match the required shape: the answer was cut off at the output
 > limit before it was complete. Think briefly, keep every reason to a few words, and answer again

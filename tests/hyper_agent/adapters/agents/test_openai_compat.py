@@ -322,11 +322,21 @@ def test_an_answer_cut_twice_fails_as_a_shape_error_and_is_never_applied() -> No
     assert len(transport.calls) == 2
 
 
-def test_a_complete_answer_at_the_output_limit_is_kept() -> None:
-    transport = FakeTransport([_cut('{"verdict": "noise"}')])
+def test_any_answer_stopped_at_the_limit_is_reasked() -> None:
+    # PR #770 review F4: an answer stopped at the limit is cut, even when what came parses.
+    transport = FakeTransport([_cut('{"verdict": "noise"}'), _response('{"verdict": "digest"}')])
     answer = asyncio.run(_agent(transport).ask(_request(budget=AskBudget(max_tokens=10))))
-    assert answer.json == {"verdict": "noise"}
-    assert answer.calls == 1
+    assert answer.json == {"verdict": "digest"}
+    assert answer.calls == 2
+
+
+def test_a_partial_text_answer_cut_at_the_limit_is_reasked_in_text_terms() -> None:
+    transport = FakeTransport([_cut("Your week looks bu"), _response("Your week looks busy.")])
+    answer = asyncio.run(_agent(transport).ask(_request(TextShape())))
+    assert answer.text == "Your week looks busy."
+    reask = transport.calls[1][2]["messages"][3]["content"]
+    assert "answer again, completely and in fewer words" in reask
+    assert "JSON" not in reask
 
 
 def test_an_empty_text_answer_cut_at_the_limit_is_reasked_not_returned() -> None:
