@@ -8,6 +8,7 @@ from typing import Any, Self
 
 from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
+from ppma_contracts.flow import Sensitivity
 from ppma_contracts.manifest import AppManifest, EventTypeDecl, ResourceDecl, ToolDecl, ToolEffect
 
 
@@ -101,6 +102,7 @@ def manifest() -> AppManifest:
                     "type": "object",
                     "required": ["upstream_id", "revision", "status"],
                 },
+                sensitivity=Sensitivity.PERSONAL,
             ),
             EventTypeDecl(
                 type="gcal.write_verified",
@@ -109,6 +111,7 @@ def manifest() -> AppManifest:
                     "type": "object",
                     "required": ["upstream_id", "revision", "command_id"],
                 },
+                sensitivity=Sensitivity.PERSONAL,
             ),
         ],
         tools=[
