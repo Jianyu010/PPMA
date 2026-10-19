@@ -1,5 +1,5 @@
-"""#688: ``ingest.extract``, ``ingest.jurisdiction`` and ``command.decide`` ask with their output budgets, and an
-answer cut off at the budget is applied nowhere."""
+"""#688: ``ingest.extract``, ``ingest.jurisdiction`` and ``command.decide`` ask with their output
+budgets, and an answer cut off at the budget is applied nowhere."""
 
 import pytest
 
