@@ -101,11 +101,11 @@ async def test_the_gate_sees_both_surfaces_and_one_line_categories() -> None:
     await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
     request = agent.requests[0]
     labels = [block.label for block in request.context]
-    assert labels == ["NOW", "SURFACE_EXTERNAL", "SURFACE_INTERNAL", "EVENT", "CATEGORIES"]
+    assert labels == ["CATEGORIES", "SURFACE_EXTERNAL", "SURFACE_INTERNAL", "EVENT", "NOW"]
     assert "On the external surface" in request.context[1].content
     assert "A hypothesis" in request.context[2].content
     assert "A hypothesis" not in request.context[1].content
-    assert '"identity_hint"' not in request.context[4].content
+    assert '"identity_hint"' not in request.context[0].content
     assert isinstance(request.shape, JsonShape)
 
 
@@ -426,20 +426,20 @@ async def test_jurisdiction_sees_records_verbs_and_the_event_summary() -> None:
     request = agent.requests[2]
     labels = [block.label for block in request.context]
     assert labels == [
-        "NOW",
+        "CATEGORIES",
+        "VERBS",
         "SURFACE_EXTERNAL",
         "SURFACE_INTERNAL",
         "EVENT",
         "RECORDS",
-        "VERBS",
-        "CATEGORIES",
+        "NOW",
     ]
-    event = request.context[3].content
+    event = request.context[4].content
     assert '"summary": "weight logged"' in event
     assert '"payload"' not in event
     assert '"index": 0' in request.context[4].content
-    assert '"name": "observe"' in request.context[5].content
-    assert json.loads(request.context[0].content)["time"] == NOW.isoformat()
+    assert '"name": "observe"' in request.context[1].content
+    assert json.loads(request.context[-1].content)["time"] == NOW.isoformat()
 
 
 async def test_an_inline_picture_is_attached_once_never_pasted_into_the_prompt() -> None:
