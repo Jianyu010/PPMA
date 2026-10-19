@@ -689,7 +689,6 @@ class EngineManager:
             inconclusive = detail in {
                 "CLI login check unavailable or timed out",
                 "CLI login check unavailable or failed",
-                "Readiness probe failed",
             }
             if (
                 not result[0]
