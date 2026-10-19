@@ -1,12 +1,16 @@
-"""The stand-in apps' stream reading (#330)."""
+"""The stand-in apps' stream reading (#330) and the stand-in user at the inbox (#758)."""
 
+import asyncio
+import json
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
 from ppma_contracts.envelope import Kind, Message, Source
-from tests.soak.apps import StandInApp, outcome_for, outcome_id
+from tests.api import helpers
+from tests.soak import apps
+from tests.soak.apps import InboxUser, StandInApp, outcome_for, outcome_id
 
 
 def _event() -> Message:
@@ -75,3 +79,79 @@ def test_an_options_question_is_answered_with_an_option() -> None:
         "answer": "Sat 24 Oct",
         "option_index": 0,
     }
+
+
+QUESTION = {
+    "id": "01K00000000000000000000001",
+    "kind": "question",
+    "status": "pending",
+    "options": ["Saturday", "Keep Friday"],
+}
+
+
+def _routes(
+    monkeypatch: pytest.MonkeyPatch, feed: list[int], answers: list[int]
+) -> list[dict[str, Any]]:
+    """Fake feed and answer routes: each call takes the next status; the bodies posted."""
+    posted: list[dict[str, Any]] = []
+
+    async def request(app: Any, method: str, path: str, **kwargs: Any) -> helpers.Response:
+        if method == "GET":
+            status = feed.pop(0) if len(feed) > 1 else feed[0]
+            return helpers.Response(status, [], json.dumps([QUESTION]).encode())
+        posted.append(json.loads(kwargs["body"]))
+        status = answers.pop(0) if len(answers) > 1 else answers[0]
+        return helpers.Response(status, [], b"no")
+
+    monkeypatch.setattr(helpers, "request", request)
+    return posted
+
+
+@pytest.mark.anyio
+async def test_an_inbox_question_is_answered_once_with_its_first_option(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    posted = _routes(monkeypatch, [200], [202])
+    user = InboxUser()
+    await user.sweep(None)
+    await user.sweep(None)  # still listed pending until the outcome is in: not answered again
+    assert posted == [{"answer": "Saturday", "option_index": 0}]
+    assert user.answers == {QUESTION["id"]: posted[0]}
+    assert user.problems == []
+    assert user.in_flight == 0
+
+
+@pytest.mark.anyio
+async def test_a_failed_answer_is_reported_once_and_tried_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    posted = _routes(monkeypatch, [200], [500, 500, 409, 202])
+    user = InboxUser()
+    for _ in range(5):
+        await user.sweep(None)
+    assert len(posted) == 4, "500, 500, 409 are tried again; the 202 is the last"
+    assert user.problems == [f"inbox: answer to {QUESTION['id']} answered 500: b'no'"]
+    assert QUESTION["id"] in user.answers
+
+
+@pytest.mark.anyio
+async def test_a_failing_feed_is_one_problem(monkeypatch: pytest.MonkeyPatch) -> None:
+    _routes(monkeypatch, [503], [202])
+    user = InboxUser()
+    for _ in range(3):
+        await user.sweep(None)
+    assert user.problems == ["inbox: /_local/feed answered 503"]
+
+
+@pytest.mark.anyio
+async def test_a_sweep_that_hangs_is_given_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def hangs(app: Any, method: str, path: str, **kwargs: Any) -> helpers.Response:
+        await asyncio.Event().wait()
+        raise AssertionError
+
+    monkeypatch.setattr(helpers, "request", hangs)
+    monkeypatch.setattr(apps, "INBOX_TIMEOUT_S", 0.05)
+    user = InboxUser()
+    await user.sweep(None)
+    assert user.problems == ["inbox: a feed sweep did not finish in 0.05s"]
+    assert user.in_flight == 0
