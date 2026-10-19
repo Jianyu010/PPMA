@@ -17,6 +17,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from ppma.core.calibration import NORMAL
 from ppma.core.surface.entry import AwareUtc, EventSource, JsonValue
 from ppma.core.surface.render import OpenWorkItem
 from ppma.storage.ports.read import StateReader, StateRecord
@@ -59,6 +60,12 @@ class WorkRecord(BaseModel):
     asks_in_row: int = 0
     """For a ``ui.ask``: its place in a chain of asks each decided on the previous one's answer
     (``CommandDraft.asks_in_row``, #494); ``0`` on records written before it."""
+    event_ids: tuple[str, ...] = ()
+    event_sources: tuple[EventSource, ...] = ()
+    phase: str = "normal"
+    """What the command was decided on: ``calibration.FAST`` for an early wake, decided before the
+    event's content was read (#405). Provenance the next wake reads, so an early notice is never
+    mistaken for a considered one; ``"normal"`` on records written before it."""
     question: str = ""
     """For a ``ui.ask``: its question, kept for the ``ASKED`` block once it is settled (#690)."""
 
@@ -92,6 +99,9 @@ class WorkRecord(BaseModel):
             rendered["type"] = self.type
         else:
             rendered["goal"] = self.goal
+        if self.phase != NORMAL:
+            # An early wake's command says so; a normal one says nothing (the common case).
+            rendered["phase"] = self.phase
         rendered["answer"] = self.answer
         rendered["answered_at"] = None if self.answered_at is None else self.answered_at.isoformat()
         rendered["expires_at"] = None if self.expires_at is None else self.expires_at.isoformat()
@@ -167,13 +177,29 @@ def render_work(work: Mapping[str, WorkRecord]) -> list[dict[str, Any]]:
     return [work[work_id].rendered() for work_id in sorted(work)]
 
 
-def answer_sources(work: Iterable[WorkRecord]) -> tuple[EventSource, ...]:
+def answer_sources(
+    work: Iterable[WorkRecord], *, about: Iterable[str] = ()
+) -> tuple[EventSource, ...]:
     """The apps whose answers the Commander sees (``WOKE_BY``, ``OPEN_WORK``): an answered
     command's target replied with its own information (unlabelled, so sensitive). Rule 13 counts
-    them in every flow of the wake. A settled record is no longer shown, so it no longer counts."""
+    them in every flow of the wake. A settled record is no longer shown, so it no longer counts.
+
+    ``about`` names the work the wake is *about* (the refs in ``WOKE_BY``): only those open records
+    contribute their ``event_sources`` (#405). Scoping matters because the flow of a decision is
+    the union of everything counted here — an unrelated open record's event would otherwise widen
+    every later wake's flow, and rule 13 would withhold commands that are fine.
+    """
+    work = tuple(work)
+    named = set(about)
     found = [
         EventSource(app=record.target, type=COMMAND_OUTCOME)
         for record in work
         if record.open and record.answer is not None and record.kind == "command" and record.target
     ]
+    found.extend(
+        source
+        for record in work
+        if record.open and record.id in named
+        for source in record.event_sources
+    )
     return tuple(dict.fromkeys(found))

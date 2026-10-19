@@ -49,6 +49,21 @@ one **Since the last nightly** entry, through a PR, and moves them verbatim to
 `docs/status-log.md`; the ten newest summaries stay here. Each entry describes what was true on
 its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-19 — **Experimental early Commander wake (#405; `PPMA_FAST_EVENTS=on`, default off):**
+  a digest gate may commit an early `fast_event` wake plus `ingest/<event>` with its gate
+  checkpoint and owed full ingestion. The existing Commander receives the original event (bounded
+  text plus normal attachments), with its source's privacy labels; a reserved response worker
+  runs independently of intake. The continuation uses the saved gate and commits entries plus an
+  owed-hooks version; another continuation pays announcement/size hooks after a crash. Receipts
+  atomically link issued effects to events, survive settled work and follow query answers. The
+  Core allowlist permits only `ui.notify`, `ui.ask`, `resources.read` and manifest `effect: none`;
+  plans and missions wait for full ingestion. Fast confidence uses an explicit fixed prior
+  (`fast` in calibration TOML, default 0.25), never an empirical-confidence claim. Imports and
+  protected user/outcome handling retain the full path. Recovery continues pending work even
+  when the switch is off. ADR-0026 Amendment 1 is proposed. This is the first opt-in rollout;
+  broader intent amendments, admission/backpressure, shadow classification and adapter-specific
+  p50/p95/p99 measurements remain part of #405/#407.
+
 - 2026-10-19 — **Rule 13 lets PPMA give work back (#791, part of #718)**: a claim or release
   (a tool tagged `holding`) whose args are only the URI of work its target app reported is not
   flow-checked, so the Commander's `code.release_claim {work}` on a request from the unlabelled
