@@ -99,7 +99,7 @@ A Worker's **state**:
 | `transcript` | the append-only message list the next mission replays (point 2) |
 | `handoff_note` | the last mission's handoff note, kept outside the transcript until a compaction folds it into the new base (point 6) |
 | `watermark` | the sequence number of the last delta this Worker has considered, appended or withheld by rule 13 (points 3, 4) |
-| `status` | `idle`, `running`, `pending` (inputs wait behind a running mission), `retired`, `archived` |
+| `status` | `idle`, `running`, `pending` (inputs wait behind a running mission); a retired or archived Worker has no live record, only its skeleton node, which carries that status (point 8) |
 | `pending` | ledger event ids of inputs that arrived while a mission ran |
 | `last_input_at`, `missions`, `size` | for the idle timer, capacity, compaction and observability |
 
@@ -129,8 +129,9 @@ it pays for every tool step again (#784).
 verdict right after it, so a rejection, a modification or a calibration reaches the next mission
 as a fact, never as the mission's own claim (#786's "never its own proposals as committed").
 Every message inherits the sources and labels of what produced it (copied-content provenance,
-#448). The Core stores the handoff note in the Worker's `handoff_note` field, replacing the
-previous one; it enters the transcript only at a compaction (point 6).
+#448). The handoff note is reviewed in the same review as the report: only a note the Core
+accepts (possibly edited) replaces the Worker's `handoff_note`; after a rejected mission the
+previous note stays. It enters the transcript only at a compaction (point 6).
 
 ### 3. The layered delta track
 
