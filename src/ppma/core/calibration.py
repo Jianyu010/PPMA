@@ -9,12 +9,14 @@ content was read. A calibrator may give each phase its own prior, because the tw
 same evidence — that is a property of the sample, not of the command, which is why it is a
 parameter of the call and never something a source may set for itself.
 
-Two steps (#821). ``calibrate`` gives a draft its *prior*: a fixed value per command type, or the
-phase's explicit prior. ``learn`` then moves that prior toward what the space's outcome labels
-say, per bucket — (phase, origin, target app, command type), then within it the band of the
-model's raw confidence (centred on the tool's other bands, so each label counts once) — by a
-beta-binomial update that leaves the prior untouched until a bucket
-holds ``Learning.min_labels`` judged labels. Cold start is therefore exactly the fixed values.
+Two steps (#821). ``calibrate`` gives a draft its *configured prior*: a fixed value per command
+type, or the phase's explicit prior. ``learn`` then moves that prior toward what the space's
+outcome labels say, per bucket — (phase, origin, target app, command type), then within it the
+band of the model's raw confidence (centred on the tool's other bands, so each label counts once).
+Before a normal model-origin bucket has enough judged labels, the raw score may move the configured
+prior only partway (``Learning.raw_weight``); fast and plan commands keep their explicit priors.
+Once a bucket reaches ``Learning.min_labels``, the existing beta-binomial learned calibration is
+used unchanged.
 
 A label is *judged* when a person saw the command (``path: asked``) and answered it:
 ``executed`` is correct as issued; ``rejected``, ``modified``, ``dismissed`` and ``failed`` are
@@ -100,15 +102,18 @@ def judged(label: Mapping[str, Any]) -> bool | None:
 
 @dataclass(frozen=True, slots=True)
 class Learning:
-    """How far labels may move a prior.
+    """How raw confidence and judged labels may move a configured prior.
 
-    ``min_labels`` judged labels in a bucket before it moves at all (below it the prior is
-    emitted exactly); ``strength`` is the prior's weight in pseudo-labels once it does.
-    ``enabled=False`` keeps every prior (the fixed calibrator of before #821).
+    ``raw_weight`` is the cold-start fraction of a normal model command's raw distance from the
+    configured prior (0 restores the pre-#865 fixed cold start; 1 would trust the raw score
+    directly). ``min_labels`` judged labels in a bucket are required before outcome learning
+    starts; ``strength`` is the configured prior's weight in pseudo-labels once it does.
+    ``enabled=False`` keeps every configured prior (the fixed calibrator of before #821).
     """
 
     min_labels: int = 10
     strength: float = 10.0
+    raw_weight: float = 0.5
     enabled: bool = True
 
     def __post_init__(self) -> None:
@@ -116,6 +121,8 @@ class Learning:
             raise ValueError(f"calibration min_labels must be at least 1: {self.min_labels}")
         if not math.isfinite(self.strength) or self.strength <= 0:
             raise ValueError(f"calibration strength must be positive and finite: {self.strength}")
+        if not math.isfinite(self.raw_weight) or not 0.0 <= self.raw_weight <= 1.0:
+            raise ValueError(f"calibration raw_weight must be in [0, 1]: {self.raw_weight}")
 
 
 @dataclass(slots=True)
@@ -138,6 +145,25 @@ def shrink(prior: float, tally: Tally | None, learning: Learning) -> float:
     return (learning.strength * prior + tally.correct) / (learning.strength + tally.total)
 
 
+def cold_start_prior(
+    prior: float, raw: float, *, phase: str, origin: str, learning: Learning
+) -> float:
+    """A conservative cold-start prior for a raw Route-A model score (#865).
+
+    Only normal model-origin commands use the raw score. Fast commands have an explicit prior
+    because they saw less evidence (#405); plan steps have no model score. Disabling learning
+    restores the configured fixed prior exactly.
+    """
+    if (
+        not learning.enabled
+        or phase != NORMAL
+        or origin != MODEL_ORIGIN
+        or learning.raw_weight == 0.0
+    ):
+        return prior
+    return prior + learning.raw_weight * (raw - prior)
+
+
 @dataclass(frozen=True, slots=True)
 class Fit:
     """The judged labels of a space, per coarse and fine bucket."""
@@ -145,12 +171,26 @@ class Fit:
     tools: Mapping[str, Tally] = field(default_factory=dict)
     bands: Mapping[str, Tally] = field(default_factory=dict)
 
-    def confidence(self, prior: float, tool: str, fine: str | None, learning: Learning) -> float:
-        """The prior moved by the tool's labels; once the band has ``min_labels`` of its own, by
-        the band's labels around the tool's *other* labels, so no label is counted twice."""
+    def confidence(
+        self,
+        prior: float,
+        tool: str,
+        fine: str | None,
+        learning: Learning,
+        *,
+        cold_start: float | None = None,
+    ) -> float:
+        """The configured prior moved by labels, with an optional cold-start fallback.
+
+        Before the coarse tool bucket reaches ``min_labels``, ``cold_start`` is emitted. Once
+        there is enough judged evidence, the existing outcome-learning math is unchanged. A fine
+        raw-confidence band takes over only once that band itself has enough labels, as before.
+        """
         whole = self.tools.get(tool)
         band = self.bands.get(fine) if fine is not None else None
         if band is None or band.total < learning.min_labels:
+            if whole is None or whole.total < learning.min_labels:
+                return prior if cold_start is None else cold_start
             return shrink(prior, whole, learning)
         rest = Tally()
         if whole is not None:
@@ -375,9 +415,10 @@ class FixedCalibrator:
 class LearnedCalibrator:
     """A prior calibrator whose uncalibrated drafts are then learned from the space's labels.
 
-    A draft that already is calibrated (an intake read) keeps its prior and writes no record.
-    The fast phase learns from fast-phase labels only, so it keeps its explicit prior until it
-    has ``min_labels`` of its own (#405); a plan's effect step learns from plan-step labels.
+    A draft that already is calibrated (a System-1/JEV result) keeps its prior and writes no
+    record. Normal model-origin commands use a conservative raw-informed cold start until their
+    tool bucket has enough judged labels. The fast phase keeps its explicit prior until it has
+    ``min_labels`` of its own (#405); a plan's effect step learns from plan-step labels.
     """
 
     def __init__(self, prior: Calibrator, learning: Learning | None = None) -> None:
@@ -424,7 +465,16 @@ class LearnedCalibrator:
                 continue
             tool = tool_bucket(phase, draft.origin, draft.target, draft.type)
             fine = band_bucket(tool, draft.origin, draft.confidence)
-            emitted = fitted.confidence(prior, tool, fine, self.learning)
+            effective_prior = cold_start_prior(
+                prior,
+                draft.confidence,
+                phase=phase,
+                origin=draft.origin,
+                learning=self.learning,
+            )
+            emitted = fitted.confidence(
+                prior, tool, fine, self.learning, cold_start=effective_prior
+            )
             confidences.append(emitted)
             records.append(
                 Delta(
@@ -438,6 +488,7 @@ class LearnedCalibrator:
                         "type": draft.type,
                         "raw": draft.confidence,
                         "prior": prior,
+                        "effective_prior": effective_prior,
                         "confidence": emitted,
                     },
                 )
