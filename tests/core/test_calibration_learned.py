@@ -103,18 +103,18 @@ def test_cold_start_uses_raw_confidence_as_a_bounded_signal_and_records_it() -> 
     assert record.value is not None
     assert record.value["raw"] == 0.9
     assert record.value["prior"] == 0.5
-    assert record.value["cold_start_prior"] == pytest.approx(0.7)
+    assert record.value["effective_prior"] == pytest.approx(0.7)
     assert record.value["confidence"] == pytest.approx(0.7)
     assert record.value["band"] == "normal|model|calendar|calendar.add_block|high"
 
 
-def test_raw_confidence_is_neutral_at_half_and_bounded_by_weight() -> None:
+def test_raw_confidence_is_shrunk_toward_the_configured_prior() -> None:
     learning = Learning(raw_weight=0.5)
-    assert raw_informed_prior(0.6, 0.5, learning) == pytest.approx(0.6)
+    assert raw_informed_prior(0.6, 0.5, learning) == pytest.approx(0.55)
     assert raw_informed_prior(0.5, 0.0, learning) == pytest.approx(0.25)
     assert raw_informed_prior(0.5, 1.0, learning) == pytest.approx(0.75)
-    assert raw_informed_prior(0.9, 1.0, learning) == pytest.approx(1.0)
-    assert raw_informed_prior(0.1, 0.0, learning) == pytest.approx(0.0)
+    assert raw_informed_prior(0.9, 1.0, learning) == pytest.approx(0.95)
+    assert raw_informed_prior(0.1, 0.0, learning) == pytest.approx(0.05)
 
 
 def test_below_min_labels_uses_the_raw_informed_cold_start_prior() -> None:
@@ -128,20 +128,23 @@ def test_judged_successes_raise_the_confidence_by_tool_then_band() -> None:
     state = InMemoryStateStore(clock=_clock)
     calibrator = LearnedCalibrator(FixedCalibrator(), Learning(min_labels=10, strength=10.0))
     asyncio.run(_history(state, calibrator, _draft(), [("executed", "asked")] * 20))
-    coarse = (10 * 0.5 + 20) / 30
+    mid_prior = raw_informed_prior(0.5, 0.6, calibrator.learning)
+    mid_coarse = (10 * mid_prior + 20) / 30
     # Every label is in this band: one update, never counted twice (review F4).
     (value,) = _learn(calibrator, state, _draft()).confidences
-    assert value == pytest.approx(coarse)
-    # Another raw band of the same tool has only the tool's labels.
-    (other,) = _learn(calibrator, state, _draft(confidence=0.95)).confidences
-    assert other == pytest.approx(coarse)
-    # Once that band has labels of its own, it is centred on the other band's labels.
+    assert value == pytest.approx(mid_coarse)
+    # Another raw band of the same tool uses its own effective prior around the same tool labels.
     high = _draft(confidence=0.95)
+    high_prior = raw_informed_prior(0.5, 0.95, calibrator.learning)
+    high_coarse = (10 * high_prior + 20) / 30
+    (other,) = _learn(calibrator, state, high).confidences
+    assert other == pytest.approx(high_coarse)
+    # Once that band has labels of its own, it is centred on the other band's labels.
     asyncio.run(_history(state, calibrator, high, [("rejected", "asked")] * 10, start=100))
     (split,) = _learn(calibrator, state, high).confidences
-    assert split == pytest.approx((10 * coarse + 0) / 20)
+    assert split == pytest.approx((10 * high_coarse + 0) / 20)
     (mid,) = _learn(calibrator, state, _draft()).confidences
-    rest = (10 * 0.5 + 0) / 20  # the high band's ten failures
+    rest = (10 * mid_prior + 0) / 20  # the high band's ten failures
     assert mid == pytest.approx((10 * rest + 20) / 30)
 
 
@@ -242,6 +245,7 @@ def test_bands() -> None:
         {"strength": float("inf")},
         {"strength": float("nan")},
         {"raw_weight": -0.1},
+        {"raw_weight": 0.6},
         {"raw_weight": 1.1},
         {"raw_weight": float("nan")},
     ],
