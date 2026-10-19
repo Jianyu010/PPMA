@@ -97,11 +97,11 @@ A Worker's **state**:
 | `key` | the work ID above |
 | `partition` | space, clearance and sensitivity labels, engine and model, tool scope, trust generation (point 4) |
 | `transcript` | the append-only message list the next mission replays (point 2) |
-| `handoff_note` | the last mission's handoff note, kept outside the transcript until a compaction folds it into the new base (point 6) |
+| `handoff_note` | the last handoff note the Core accepted (point 2), kept outside the transcript until a compaction folds it into the new base (point 6) |
 | `watermark` | the sequence number of the last delta this Worker has considered, appended or withheld by rule 13 (points 3, 4) |
 | `status` | `idle`, `running`, `pending` (inputs wait behind a running mission); a retired or archived Worker has no live record, only its skeleton node, which carries that status (point 8) |
 | `pending` | ledger event ids of inputs that arrived while a mission ran |
-| `owed` | a retirement, reset (with its target partition) or compaction that fell due while a mission ran, applied after that mission's review (point 8) |
+| `owed` | every retirement, reset or compaction that fell due while a mission ran, each with its reason, applied together after that mission's review (point 8) |
 | `last_input_at`, `missions`, `size` | for the idle timer, capacity, compaction and observability |
 
 **Worker records are Core state** (ADR-0029 point 1: the Core owns mission records). They live
@@ -241,10 +241,13 @@ a running mission may instead be sent an input directly; until then, pending inp
 **Nothing changes a running Worker's transcript under its mission.** A reset (point 7), a
 compaction (point 6) or a retirement that falls due while a mission runs is committed in the
 Worker's `owed` field and applied only after the Core has reviewed that mission's result and
-appended its report and verdict to the transcript it ran on. Then, in this order: the owed
-retirement (pending inputs go back to the Commander), else the owed reset or compaction, then the
-next mission for the pending inputs, in the new partition if the reset changed it. The in-flight
-mission is never cancelled by any of these; stopping it stays the Core's ordinary decision.
+appended its report and verdict to the transcript it ran on. Owed operations accumulate,
+none overwrites another, and every reason is counted. Then, in this order: an owed retirement
+wins (pending inputs go back to the Commander); else one reset if any is owed, otherwise one
+compaction if owed; then the next mission for the pending inputs. A reset's target partition is
+not stored: it is worked out when the reset is applied, from the next pending dispatch and the
+engine, trust generation and clearances in force then. The in-flight mission is never
+cancelled by any of these; stopping it stays the Core's ordinary decision.
 
 **Retirement is event-driven**, the commit of the event that closes the work: the app reports it
 closed (`app.holder` with `closed: true`, ADR-0039; an issue closed or a PR merged); the
