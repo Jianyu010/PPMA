@@ -149,7 +149,7 @@ def test_later_surface_entry_keeps_existing_serialized_prefix() -> None:
     updated, _ = split(entries.values(), {})
     after = render_surface(list(reversed(updated)), {})
 
-    assert after.startswith(before[:-2] + ",\\n")
+    assert after.startswith(before[:-2] + ",\n")
     assert [item["id"] for item in json.loads(after)] == [
         *[item["id"] for item in json.loads(before)],
         "aaa",
