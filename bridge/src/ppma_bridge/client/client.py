@@ -44,6 +44,8 @@ class StreamFrame:
 
     The ``id`` is the resume cursor for ``Last-Event-ID`` (docs/contract.md §8); it is not the
     message's own ``id`` (a producer ULID). Apps that must resume the stream persist ``id``.
+    A malformed payload yields ``message=None``; callers must handle this marker and
+    may use its SSE id to advance their replay cursor.
     """
 
     id: str | None
