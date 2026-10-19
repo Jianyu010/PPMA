@@ -50,7 +50,7 @@ body {
   font: 15px/1.5 var(--sans);
   -webkit-font-smoothing: antialiased;
 }
-button, input, select { font: inherit; color: inherit; }
+button, input, select, textarea { font: inherit; color: inherit; }
 [hidden] { display: none !important; }
 
 /* ---------------------------------------------------------------- frame */
@@ -150,8 +150,12 @@ button, input, select { font: inherit; color: inherit; }
 .request-box { margin: 0 0 24px; }
 .request-row { display: flex; gap: 8px; }
 .request-row .input { flex: 1; min-width: 0; }
-.free-text { display: flex; gap: 8px; flex: 1 1 100%; }
-.free-text .input { flex: 1; }
+.free-text { display: flex; gap: 8px; flex: 1 1 100%; min-width: 0; align-items: flex-end; }
+.free-text textarea.input {
+  flex: 1; min-width: 0; min-height: 64px; height: auto; max-height: 180px;
+  padding: 10px 12px; resize: vertical; overflow-y: auto; overflow-wrap: anywhere;
+  field-sizing: content;
+}
 .card-answer { display: flex; align-items: center; gap: 6px; margin: 12px 0 0; font-size: 14px; color: var(--accent); }
 .card-foot { display: flex; gap: 16px; margin-top: 10px; }
 .why { margin-top: 10px; padding: 12px 14px; border-radius: 10px; background: var(--surface-2); font-size: 14px; }
