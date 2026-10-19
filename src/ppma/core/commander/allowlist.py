@@ -92,7 +92,11 @@ def withheld(
     kept: list[CommandDraft] = []
     reasons: list[str] = []
     for draft in drafts:
-        reason = fast_withheld(draft.target, draft.type, manifests)
+        reason = (
+            "holder changes and their notices await full ingestion"
+            if draft.rationale.startswith("core rule 15:")
+            else fast_withheld(draft.target, draft.type, manifests)
+        )
         if reason is None:
             kept.append(draft)
         else:
