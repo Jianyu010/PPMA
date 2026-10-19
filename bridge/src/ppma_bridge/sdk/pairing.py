@@ -302,6 +302,10 @@ class NativePairing:
                 if reset_cursor:
                     previous_cursor = self.runtime._store.get_last_event_id(body.space)
                     self.runtime._store.clear_last_event_id(body.space)
+                # The linked install lives in the SDK store across unlink and restart. On a
+                # different PPMA URL, reset old commands/outbox and let the app reset sensing
+                # state in that same transaction, before the new runtime can send anything.
+                self.runtime.prepare_install(body.ppma_url)
                 self.runtime.replace_client(client)
                 self.client = client
                 self.connection = body
