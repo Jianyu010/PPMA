@@ -40,7 +40,8 @@ class FakeHTTPResponse(io.BytesIO):
         self.bytes_read = 0
 
     def read(self, size: int | None = -1) -> bytes:
-        assert size is not None and 0 < size <= 64 * 1024
+        assert size is not None
+        assert 0 < size <= 64 * 1024
         self.read_sizes.append(size)
         chunk = super().read(size)
         self.bytes_read += len(chunk)
