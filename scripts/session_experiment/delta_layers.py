@@ -78,10 +78,11 @@ def build_world(rng: random.Random, n_facts: int, n_events: int) -> tuple[World,
     keys = [f"{rng.choice(AREAS)}.{rng.choice(NOUNS)}.{i:03d}" for i in range(n_facts)]
     base = {k: str(rng.randint(100, 9999)) for k in keys}
     workers = [Worker(n, rng.sample(keys, 12)) for n in ("A", "B", "C")]
-    owned = [k for w in workers for k in w.keys]
+    owned = list(dict.fromkeys(k for w in workers for k in w.keys))
     deltas = []
     for _ in range(n_events):
-        picks = rng.sample(owned, 2) + rng.sample(keys, 1)
+        picks = rng.sample(owned, 2)
+        picks += rng.sample([k for k in keys if k not in picks], 1)
         deltas.append({k: str(rng.randint(100, 9999)) for k in picks})
     return World(base, deltas), workers
 
@@ -128,12 +129,20 @@ def call(url: str, model: str, messages: list[Message], max_tokens: int) -> dict
     req = urllib.request.Request(
         f"{url}/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json"}
     )
-    start = time.monotonic()
-    with urllib.request.urlopen(req, timeout=600) as resp:
-        data = json.load(resp)
+    for attempt in range(4):
+        start = time.monotonic()
+        try:
+            with urllib.request.urlopen(req, timeout=600) as resp:
+                data = json.load(resp)
+            text = data["choices"][0]["message"].get("content") or ""
+            break
+        except (OSError, ValueError, KeyError, IndexError, TypeError):
+            if attempt == 3:
+                raise  # rows so far are flushed; a fourth failure is not transient
+            time.sleep(10 * (attempt + 1))
     usage = data.get("usage") or {}
     return {
-        "text": data["choices"][0]["message"].get("content") or "",
+        "text": text,
         "prompt": int(usage.get("prompt_tokens") or 0),
         "cached": int((usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0),
         "completion": int(usage.get("completion_tokens") or 0),
@@ -157,7 +166,7 @@ def score(text: str, want: dict[str, str]) -> int:
 
 
 def run(url: str, model: str, reps: int, n_facts: int, out: Path, max_tokens: int) -> None:
-    with out.open("a") as fh:
+    with out.open("x") as fh:  # never merge two runs into one file
         for rep in range(reps):
             nonce = f"{random.randrange(10**9)}"
             world, _ = build_world(random.Random(f"{nonce}"), n_facts, max(t for t, _ in TIMELINE))
@@ -193,8 +202,17 @@ def run(url: str, model: str, reps: int, n_facts: int, out: Path, max_tokens: in
                     if layout == "session":
                         w.history = [*msgs, {"role": "assistant", "content": res["text"]}]
                     w.watermark, w.last = n, want
-                    row = {"rep": rep, "n": n, "worker": wname, "layout": layout, "k": k,
-                           "right": right, "asked": len(want), "stale": stale} | res  # fmt: skip
+                    row = {
+                        "nonce": nonce,
+                        "rep": rep,
+                        "n": n,
+                        "worker": wname,
+                        "layout": layout,
+                        "k": k,
+                        "right": right,
+                        "asked": len(want),
+                        "stale": stale,
+                    } | res
                     row.pop("text")
                     fh.write(json.dumps(row) + "\n")
                     fh.flush()
@@ -218,6 +236,8 @@ def main() -> None:
     parser.add_argument("--max-tokens", type=int, default=4096)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
+    if args.facts < 12:
+        parser.error("--facts must be at least 12 (each Worker owns 12 facts)")
     run(args.url, args.model, args.reps, args.facts, args.out, args.max_tokens)
 
 

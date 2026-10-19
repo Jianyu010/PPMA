@@ -300,3 +300,52 @@ def test_report_load_skips_a_partial_last_line(tmp_path: Path) -> None:
     lane.mkdir()
     (lane / "results.jsonl").write_text('{"lane": "trip"}\n\n{"lane": "tr', "utf-8")
     assert load(tmp_path) == [{"lane": "trip"}]
+
+
+def test_delta_probe_deltas_change_three_distinct_facts() -> None:
+    import random
+
+    from scripts.session_experiment.delta_layers import build_world
+
+    for seed in range(50):
+        world, _ = build_world(random.Random(seed), 20, 14)
+        assert all(len(delta) == 3 for delta in world.deltas)
+
+
+def test_delta_probe_refuses_an_existing_output(tmp_path: Path) -> None:
+    from scripts.session_experiment.delta_layers import run
+
+    out = tmp_path / "out.jsonl"
+    out.write_text("{}\n", "utf-8")
+    with pytest.raises(FileExistsError):
+        run("http://127.0.0.1:9", "m", 1, 20, out, 16)
+
+
+def test_delta_probe_retries_a_transient_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    import urllib.error
+
+    from scripts.session_experiment import delta_layers
+
+    body = {
+        "choices": [{"message": {"content": "{}"}}],
+        "usage": {"prompt_tokens": 9, "prompt_tokens_details": {"cached_tokens": 4}},
+    }
+    calls: list[int] = []
+
+    class Resp(io.BytesIO):
+        def __enter__(self) -> Resp:
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+    def fake_urlopen(req: object, timeout: int) -> Resp:
+        calls.append(1)
+        if len(calls) == 1:
+            raise urllib.error.URLError("reset")
+        return Resp(json.dumps(body).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    got = delta_layers.call("http://x", "m", [], 16)
+    assert (len(calls), got["prompt"], got["cached"]) == (2, 9, 4)
