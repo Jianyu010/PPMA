@@ -277,3 +277,41 @@ async def test_link_unknown_bridge_failure_is_still_credential_free() -> None:
         )
     assert caught.value.status == 418
     assert str(caught.value) == "Bridge refused the management operation."
+
+
+@pytest.mark.anyio
+async def test_link_bridge_transport_failure_is_not_reported_as_app_pairing() -> None:
+    """A dead Bridge is different from a reachable Bridge rejecting the app handshake."""
+
+    async def endpoint() -> tuple[str, str]:
+        return "http://127.0.0.1:8787", "bridge-key"
+
+    def unavailable(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("private local address", request=request)
+
+    proxy = BridgeProxy(endpoint, transport=httpx.MockTransport(unavailable))
+    with pytest.raises(BridgeError) as caught:
+        await proxy.link(
+            LinkRequest(address="http://127.0.0.1:8801"), "http://localhost:8765", "owner"
+        )
+    assert caught.value.status == 502
+    assert str(caught.value) == "Bridge is unavailable or returned an invalid response."
+    assert "private local address" not in str(caught.value)
+
+
+@pytest.mark.anyio
+async def test_link_invalid_ppma_origin_keeps_proxy_validation_error() -> None:
+    """A bad owner origin must not be confused with the app address."""
+
+    async def endpoint() -> tuple[str, str]:
+        return "http://127.0.0.1:8787", "bridge-key"
+
+    proxy = BridgeProxy(
+        endpoint, transport=httpx.MockTransport(lambda _: httpx.Response(201, json={}))
+    )
+    with pytest.raises(BridgeError) as caught:
+        await proxy.link(
+            LinkRequest(address="http://127.0.0.1:8801"), "https://elsewhere.example", "owner"
+        )
+    assert caught.value.status == 422
+    assert str(caught.value) == "Bridge management requires a local HTTP address."
