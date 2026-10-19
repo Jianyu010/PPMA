@@ -16,8 +16,8 @@ ASK = re.compile(
     r"core ask completed task=(?P<task>[a-z][a-z0-9_.-]*) "
     r"wall_s=(?P<wall>[0-9.]+) calls=(?P<calls>\d+) "
     r"input_tokens=(?P<input>\d+) output_tokens=(?P<output>\d+)"
-    r"(?: cache_read_tokens=(?P<read>\d+|unknown) "
-    r"cache_write_tokens=(?P<write>\d+|unknown))?"
+    r"(?: cache_read_tokens=(?P<read>\d+|unknown))?"
+    r"(?: cache_write_tokens=(?P<write>\d+|unknown))?"
     r"(?: token=[a-z0-9]+)?"
 )
 
