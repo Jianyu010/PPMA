@@ -15,6 +15,7 @@ permanent. Nothing here knows which agent runs the prompt.
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass
@@ -138,25 +139,57 @@ def reask_text(error: str) -> str:
     )
 
 
+class _NonFiniteJSONError(ValueError):
+    """A malformed number must not trigger extraction of an inner fragment."""
+
+
+def _reject_json_constant(value: str) -> None:
+    """Python's NaN/Infinity extensions are not valid JSON."""
+    raise _NonFiniteJSONError("non-finite JSON constant")
+
+
+def _finite_json_float(value: str) -> float:
+    """Reject numbers such as 1e999 that overflow to infinity in Python."""
+    number = float(value)
+    if not math.isfinite(number):
+        raise _NonFiniteJSONError("non-finite JSON number")
+    return number
+
+
 def extract_json(raw_text: str) -> Any:
     """Parse the JSON in a raw answer, tolerating a fenced block or surrounding prose."""
     text = raw_text.strip()
     try:
-        return json.loads(text)
+        return json.loads(
+            text, parse_constant=_reject_json_constant, parse_float=_finite_json_float
+        )
+    except _NonFiniteJSONError:
+        raise
     except ValueError:
         pass
     fenced = _FENCE.search(text)
     if fenced is not None:
         try:
-            return json.loads(fenced.group(1).strip())
+            return json.loads(
+                fenced.group(1).strip(),
+                parse_constant=_reject_json_constant,
+                parse_float=_finite_json_float,
+            )
+        except _NonFiniteJSONError:
+            raise
         except ValueError:
             pass
-    decoder = json.JSONDecoder()
+    decoder = json.JSONDecoder(
+        parse_constant=_reject_json_constant,
+        parse_float=_finite_json_float,
+    )
     for index, char in enumerate(text):
         if char not in "{[":
             continue
         try:
             value, _end = decoder.raw_decode(text, index)
+        except _NonFiniteJSONError:
+            raise
         except ValueError:
             continue
         return value

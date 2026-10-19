@@ -28,6 +28,8 @@ one **Since the last nightly** entry, through a PR, and moves them verbatim to
 `docs/status-log.md`; the ten newest summaries stay here. Each entry describes what was true on
 its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-19 — **HyperAgent hardening (#754)**: JSON answers reject non-finite numbers (including nested/structured values and overflowing exponents); unresolved local schema references fail closed.
+
 - 2026-10-19 — **HyperAgent hardening (#755)**: Status observers cannot alter inference results or mask typed failures; stale in-flight adapters cannot update the new slot's health.
 
 - 2026-10-19 — **Feed Why reasons and reply lifecycle (#683, #686)**: the Feed de-duplicates
