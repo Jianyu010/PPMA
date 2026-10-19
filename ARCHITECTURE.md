@@ -214,7 +214,8 @@ The persistent, doorbell-triggered daemon.
   the user is waiting stops at the gate, and the rest of its ingestion is handed back as a durable
   continuation (`ContinuationTrigger`) rather than run inline. The Runtime queues the surface
   change that runs the early Commander wake **first** and the continuation after it, with a reserved
-  response worker: the Commander and extraction run independently, with response capacity reserved, under the ordinary version checks and flow policy. `Runtime.start` re-queues
+  single-worker response lane: the early Commander wake finishes before extraction starts, while
+  response capacity stays reserved, under the ordinary version checks and flow policy. `Runtime.start` re-queues
   what a restart still owes from the durable per-event progress record, in the same order (owed
   wakes, then owed continuations), so a crash between the gate and the ingestion loses neither the
   event nor the early answer. With `PPMA_FAST_EVENTS` off every event is one trigger and one
@@ -702,7 +703,7 @@ an ingestion commit is two calls, one commit each, and never a second commit per
   matters is everything after it. With `PPMA_FAST_EVENTS` on, a digest verdict the gate marked
   `fast` commits the gate checkpoint and the early Commander wake and **stops**: extract and
   jurisdiction are owed as a typed, durable continuation (`ingest/<event_id>`), which the Runtime
-  queues after the wake and re-queues on restart for as long as the record says the ingestion is
+  queues after the wake on that same single-worker response lane and re-queues on restart for as long as the record says the ingestion is
   unfinished. The event is never re-routed and the gate is never asked twice for it, and a crash
   between the two commits loses neither the event nor the early answer. The early wake is decided
   on the verdict alone, so it may tell or ask the user and nothing else

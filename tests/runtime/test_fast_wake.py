@@ -113,14 +113,16 @@ def _tasks(built: helpers.Built) -> list[str]:
 # ---------------------------------------------------------------- what is queued, and when
 
 
-async def test_the_early_wake_is_queued_before_the_continuation(
+async def test_the_early_wake_and_continuation_share_the_reserved_lane(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """One handle queues the surface change that runs the early wake, then the continuation."""
+    """One handle queues both fast-path items on the single-worker response lane, in order."""
     built = helpers.build_runtime(
         tmp_path, agent=FakeAgent({"ingest.gate": GATE}), fast_events=True
     )
-    queued = _recorder(built.runtime, monkeypatch)
+    queued: list[LaneItem] = []
+    monkeypatch.setattr(built.runtime._lanes[BACKGROUND.name], "submit_detached", queued.append)
+    monkeypatch.setattr(built.runtime._lanes[RESPONSES.name], "submit_detached", queued.append)
     message = helpers.event(_SPACE, "notes.logged", payload={"text": "Lunch"})
     ingested = await built.core.ingest(message)
 
@@ -128,6 +130,10 @@ async def test_the_early_wake_is_queued_before_the_continuation(
         EventTrigger(space=_SPACE, seq=ingested.entry.seq, message=message), BACKGROUND, None
     )
 
+    assert built.runtime._lanes[RESPONSES.name].profile == RESPONSES
+    assert built.runtime._lanes[RESPONSES.name]._concurrency == 1
+    assert built.runtime._lanes[BACKGROUND.name].busy is False
+    assert len(queued) == 2
     assert [type(item.trigger).__name__ for item in queued] == [
         "SurfaceChangedTrigger",
         "ContinuationTrigger",

@@ -460,12 +460,18 @@ class Runtime:
                         )
                     )
         # #405: an event whose gate verdict woke the Commander early owes the rest of its
-        # ingestion. It is queued *after* the surface change above, on the same lane: the lane
-        # submits in order, so the early wake is handed to it first and never waits behind the
-        # extraction, which then runs while the Commander answers. Its own commit wakes the
-        # Commander again for the content the early wake could not read.
+        # ingestion. It is queued *after* the surface change above. For a fast wake both items
+        # use the reserved, single-worker responses lane, so the early wake finishes before
+        # extraction starts; otherwise the continuation uses the event's normal lane. Its own
+        # commit wakes the Commander again for content the early wake could not read.
         for continuation in handled.continuations():
-            lane_name = profile.name if profile.name in self._lanes else BACKGROUND.name
+            lane_name = (
+                RESPONSES.name
+                if fast_wake
+                else profile.name
+                if profile.name in self._lanes
+                else BACKGROUND.name
+            )
             self._lanes[lane_name].submit_detached(LaneItem(trigger=continuation))
         return handled
 
