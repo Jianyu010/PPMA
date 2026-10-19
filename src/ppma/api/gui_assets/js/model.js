@@ -110,6 +110,8 @@ export function renderModel(root) {
               // Never redraw under the user's caret: wait until they leave the field (#838 F9).
               form[slot] = { kind: null };
               if (slot === "system1") state.s1Enabled = false;
+              // Until then the card says what is stored now, like its status light (#818 F7).
+              summary.replaceWith?.(modelSummary(slot, next, null));
               redrawWanted = true;
             } else if (summary && !editing[slot] && summaryKey(previous) !== summaryKey(next)) {
               form[slot] = { kind: next.kind ?? null };
@@ -177,6 +179,9 @@ export function renderModel(root) {
   let kindTouched = false;
   // A saved, untouched slot shows a read-only summary until the user presses Update.
   const editing = { main: false, system1: false };
+  // Update opened the editor over saved settings: Cancel stays offered even if a poll then
+  // reports the slot removed (#818 F8).
+  const editingSaved = { main: false, system1: false };
   // A redraw a health poll wants waits while the user types in this sheet (#838 F9).
   let redrawWanted = false;
   const typing = () => {
@@ -442,6 +447,7 @@ export function renderModel(root) {
             "data-engine-update": slot,
             onclick: () => {
               editing[slot] = true;
+              editingSaved[slot] = true;
               state.message = null;
               draw();
             },
@@ -476,12 +482,13 @@ export function renderModel(root) {
         h("button", { class: "btn btn-primary", type: "button", disabled: state.busy !== null, onclick: () => save(slot) }, state.busy === `save-${slot}` ? "Saving…" : "Save"),
         // Update opened this editor over a saved slot: Cancel drops the edits and goes back to
         // the read-only summary without saving (#818 F1).
-        editing[slot] && view.kind && h("button", {
+        editing[slot] && editingSaved[slot] && h("button", {
           class: "btn", type: "button",
           disabled: state.busy !== null,
           "data-engine-cancel": slot,
           onclick: () => {
             editing[slot] = false;
+            editingSaved[slot] = false;
             // The live saved state: a poll may have changed it since this card was drawn (#818 F6).
             form[slot] = { kind: state[slot]?.kind ?? null };
             if (slot === "main") kindTouched = false;
@@ -680,6 +687,7 @@ export function renderModel(root) {
     const previous = state[slot] ?? { kind: null };
     return run(slot, "save", () => engines.update(slot, change), (view) => {
       editing[slot] = false;
+      editingSaved[slot] = false;
       // #779: only a *saved* change of the main Backend starts a new usage session;
       // an unsaved edit and a save of the same settings leave the session alone.
       // A new key alone is a change too: both views only say a key is present (#838 review F2).
