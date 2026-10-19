@@ -59,8 +59,10 @@ async def test_cache_order_keeps_each_block_and_privacy_label_with_now_last() ->
         ContextBlock("TOOLS", "tools"),
         text_block("GUIDE", "guide"),
     ]
-    await Asks(agent, clock=_clock).labelled({"general"}).json(
-        "ingest.gate", "Decide.", "noise?", Verdict, context=blocks
+    await (
+        Asks(agent, clock=_clock)
+        .labelled({"general"})
+        .json("ingest.gate", "Decide.", "noise?", Verdict, context=blocks)
     )
     context = agent.requests[-1].context
     assert [block.label for block in context] == [
