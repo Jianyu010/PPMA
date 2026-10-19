@@ -22,11 +22,17 @@ the south. Details: [`ARCHITECTURE.md`](ARCHITECTURE.md) §2.
 
 One step installs **PPMA itself** (the `ppma` package: API, Runtime, Epistemic Core, HyperAgent,
 Storage, the same code as `uv run ppma serve`) **and the desktop app** that runs it and shows its GUI.
-On **macOS or Linux** (Windows: #336). While the repo is private this needs your GitHub
-access, through `gh auth login` or an ssh key:
+On **macOS, Linux, or Windows**. While the repo is private this needs your GitHub access,
+through `gh auth login` or a git credential/SSH setup:
 
 ```bash
 gh api repos/Jianyu010/PPMA/contents/scripts/install.sh -H 'Accept: application/vnd.github.raw' | sh
+```
+
+On Windows, run this in PowerShell:
+
+```powershell
+gh api repos/Jianyu010/PPMA/contents/scripts/install.ps1 -H 'Accept: application/vnd.github.raw' | iex
 ```
 
 It installs the newest **stable** version, the newest `ppma-v*` tag (released every other Friday,
@@ -37,14 +43,16 @@ installs the **rolling** version (`main` as it is now), `PPMA_REF=<branch or tag
 gh api repos/Jianyu010/PPMA/contents/scripts/install.sh -H 'Accept: application/vnd.github.raw' | PPMA_CHANNEL=main sh
 ```
 
-From a checkout: `sh scripts/install.sh`, or `PPMA_SOURCE=. sh scripts/install.sh` to install that
-tree. Needs `curl`, `unzip` and `gh` or git; it brings its own Python (through `uv`) and needs no Node.
+From a checkout: `sh scripts/install.sh` on macOS/Linux, or `PPMA_SOURCE=. sh scripts/install.sh` to
+install that tree. On Windows run `./scripts/install.ps1` (or set `$env:PPMA_SOURCE='.'` first).
+The installers bring their own Python (through `uv`) and need no Node.
 
 What it does:
 1. installs `uv` if it is missing, then PPMA as the `ppma` command (`uv tool install`, into
    `~/.local/bin`; usable from a terminal too);
 2. downloads the Electron runtime (pinned version, checksum verified) and installs the desktop app:
-   `~/Applications/PPMA.app` on macOS, a menu entry plus `ppma-app` on Linux;
+   `~/Applications/PPMA.app` on macOS, a menu entry plus `ppma-app` on Linux, or `PPMA.exe` with
+   Start menu and desktop shortcuts on Windows;
 3. writes `~/.config/ppma/desktop.json` and opens PPMA.
 
 Open PPMA like any other app. It starts its own PPMA in the background on `127.0.0.1:8765` and shows
@@ -70,7 +78,8 @@ Re-run the same command to upgrade, or use the tray's *Update* item: it shows th
 and channel (and the commit, for `main`) and re-runs the installer for that channel. To uninstall, pass `--uninstall` (`… | sh -s -- --uninstall`, or
 `sh scripts/install.sh --uninstall`). That removes the app and the `ppma` command and keeps
 `~/.config/ppma` (your settings) and `~/.local/share/ppma` (your data). A signed `.dmg` and a Windows installer built on release
-tags come later (#284).
+tags come later (#284). On Windows, run `./scripts/install.ps1 -Uninstall` to remove the app and
+`ppma` tool while keeping settings and data.
 
 ### Backup and restore
 
