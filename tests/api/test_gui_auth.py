@@ -9,6 +9,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -108,12 +109,19 @@ def test_the_sidecar_runs_the_default_path_with_the_configured_agent() -> None:
     )
     assert isinstance(explicit, list)
     assert explicit[-4:] == ["--agent", "openai", "--agent-model", "m"]
-    assert _sidecar('s.sidecarPath("/h", "/usr/bin:/h/.local/bin")') == (
-        "/h/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin"
-    )
-    assert _sidecar('s.sidecarPath("/h", "/usr/bin", "/h/.nvm/bin")') == (
-        "/h/.nvm/bin:/h/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin"
-    )
+    if sys.platform == "win32":
+        assert _sidecar('s.sidecarPath("C:\\\\Users\\\\demo", "C:\\\\Windows;C:\\\\Tools")') == (
+            "C:\\Users\\demo\\.local\\bin;C:\\Windows;C:\\Tools"
+        )
+        with_claude = 's.sidecarPath("C:\\\\Users\\\\demo", "C:\\\\Windows", "D:\\\\Claude")'
+        assert _sidecar(with_claude) == ("D:\\Claude;C:\\Users\\demo\\.local\\bin;C:\\Windows")
+    else:
+        assert _sidecar('s.sidecarPath("/h", "/usr/bin:/h/.local/bin")') == (
+            "/h/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin"
+        )
+        assert _sidecar('s.sidecarPath("/h", "/usr/bin", "/h/.nvm/bin")') == (
+            "/h/.nvm/bin:/h/.local/bin:/opt/homebrew/bin:/usr/bin"
+        )
 
 
 def test_the_shell_reads_the_token_the_server_reads(tmp_path: Path) -> None:
@@ -132,10 +140,18 @@ def test_the_installer_copies_every_module_the_shell_requires() -> None:
     # By glob, so an older installer (the tray's update runs the one being replaced) still copies
     # a module a newer main.js requires.
     assert '"$SRC/desktop"/*.js' in install
+    windows = (DESKTOP.parent / "scripts" / "install.ps1").read_text(encoding="utf-8")
     for source in ("main.js", "preload.js", "sidecar.js"):
-        for target in re.findall(r'require\("\./([^"]+)"\)', (DESKTOP / source).read_text()):
+        for target in re.findall(
+            r'require\("\./([^"]+)"\)', (DESKTOP / source).read_text(encoding="utf-8")
+        ):
             name = target if target.endswith(".js") else f"{target}.js"
             assert (DESKTOP / name).is_file(), f"{source} requires {name}, which is not in desktop/"
+            assert '*.js' in windows, f"install.ps1 does not copy {name}"
+    assert "Get-FileHash" in windows
+    assert "PPMA.exe" in windows
+    assert "New-Shortcut $desktopShortcut" in windows
+    assert "Remove-SafeTree $installDir $programsDir" in windows
 
 
 def test_installed_desktop_uses_hot_swappable_settings_and_keyring() -> None:

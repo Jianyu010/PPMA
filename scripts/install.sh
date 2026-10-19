@@ -327,7 +327,7 @@ copy_shell() { # $1 = resources dir
   # Every module by glob, not by name: an installer from before the hand-over (#659) still runs
   # its own steps on an update, and must still copy a module the fetched main.js requires (and a
   # pinned older ref lacks the newer ones).
-  cp "$SRC/desktop/package.json" "$SRC/desktop"/*.js "$SRC/desktop"/trayTemplate*.png "$1/app/"
+  cp "$SRC/desktop/package.json" "$SRC/desktop"/*.js "$SRC/desktop"/trayTemplate*.png "$SRC/desktop/icon.png" "$1/app/"
   # The installer itself, so the app can update within its channel (tray -> Update PPMA).
   if [ -f "$SRC/scripts/install.sh" ]; then cp "$SRC/scripts/install.sh" "$1/app/install.sh"; fi
 }

@@ -57,4 +57,9 @@ Run it during development, without installing (needs Node):
 npx electron@44.4.5 desktop
 ```
 
-Install it for real: `PPMA_SOURCE=. sh scripts/install.sh` (see the repo README).
+Install it for real: `PPMA_SOURCE=. sh scripts/install.sh` on macOS/Linux, or
+`powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Source .`
+on Windows (see the repo README). The Windows installer
+uses the same Electron shell, gives it a PPMA window/tray icon, and creates desktop and
+Start-menu shortcuts. It writes the same `~/.config/ppma/desktop.json`; personal data and
+the setup token remain untouched on uninstall.

@@ -4,7 +4,8 @@ Status: shell built (feed, model setup, linked apps, privacy, import, backup and
 (#354), privacy (#433) and backup and export (#464) are live, the other backends are pending.
 Tracker #283.
 Screens: #286 feed, #287 model setup, #288 apps, #345 import. Backends: #289 HyperAgent v0 (PR #325),
-#290 bridge v0, #137 bridge inbox. Shell decision: ADR-0027. Install: #284 (`scripts/install.sh`).
+#290 bridge v0, #137 bridge inbox. Shell decision: ADR-0027. Install: #284
+(`scripts/install.sh` on macOS/Linux; `scripts/install.ps1` on Windows, #336).
 
 This page is the target for the developers wiring HyperAgent and the bridge into the app: **make
 these routes answer with these shapes, and the GUI works with no GUI change.**

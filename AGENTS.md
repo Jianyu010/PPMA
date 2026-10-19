@@ -164,6 +164,12 @@ its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 - 2026-10-10 — **Since the last nightly** (1 change, in `docs/status-log.md`): `ARCHITECTURE.md`
   moved to the repository root as the maintained architecture document.
 
+- 2026-10-19 — **Native Windows desktop install (#336)**: `scripts/install.ps1` installs the
+  same Electron PPMA shell as macOS/Linux, with a checksum-verified runtime, `ppma` tool, Start
+  menu and desktop shortcuts, and the existing strict owner-token handshake. The Windows shell
+  uses the platform PATH delimiter and a PPMA window icon. Uninstall removes the app and command
+  while keeping personal data and the setup token. A signed release installer remains #284.
+
 ## 3. Read before working
 
 | Task | Read |

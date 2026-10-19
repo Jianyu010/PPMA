@@ -63,11 +63,14 @@ function serveArgs({ port, auth, agent, agentModel, agentTrust, agentClear, back
  * PATH the shell had.
  */
 function sidecarPath(home, currentPath, configured) {
-  const extra = [...(configured ? [configured] : []), `${home}/.local/bin`, "/opt/homebrew/bin", "/usr/local/bin"];
+  const delimiter = path.delimiter;
+  const extra = process.platform === "win32"
+    ? [...(configured ? [configured] : []), path.join(home, ".local", "bin")]
+    : [...(configured ? [configured] : []), `${home}/.local/bin`, "/opt/homebrew/bin", "/usr/local/bin"];
   const seen = new Set();
-  return [...extra, ...(currentPath || "").split(":")]
+  return [...extra, ...(currentPath || "").split(delimiter)]
     .filter((entry) => entry && !seen.has(entry) && seen.add(entry))
-    .join(":");
+    .join(delimiter);
 }
 
 /** The owner token the server uses, or null when there is none yet. */

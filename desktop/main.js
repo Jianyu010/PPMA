@@ -232,6 +232,7 @@ function createWindow() {
     title: "PPMA",
     show: false,
     backgroundColor: "#f6f3ec",
+    icon: path.join(__dirname, process.platform === "win32" ? "icon.ico" : "icon.png"),
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
@@ -672,6 +673,7 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.setName("PPMA");
+  if (process.platform === "win32") app.setAppUserModelId("com.thinkflowlab.ppma");
   app.on("second-instance", showWindow);
   app.on("activate", showWindow);
   // Quit waits for the sidecar to stop (SIGKILL after a grace period), then quits for real.

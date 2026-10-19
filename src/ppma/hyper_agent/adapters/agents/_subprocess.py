@@ -16,9 +16,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
-import shutil
+import shutil as shutil
 import signal
-import subprocess
+import subprocess as subprocess
 import sys
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
@@ -284,7 +284,6 @@ async def run_subprocess(call: Invocation) -> CompletedRun:
         await _stop_tree(process)
         raise
     return CompletedRun(process.returncode or 0, stdout, stderr, dropped)
-
 
 def scrub_env(environ: Mapping[str, str]) -> dict[str, str]:
     """A copy of ``environ`` without a host session's variables and PPMA's secrets.
