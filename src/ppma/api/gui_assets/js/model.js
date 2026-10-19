@@ -114,7 +114,7 @@ export function renderModel(root) {
             // Polls change detail independently of status. Keep the saved text current even
             // during an edit, so an edit-and-revert cannot resurrect an outdated diagnostic.
             const detail = root.querySelector(`[data-engine-detail="${slot}"]`);
-            if (detail) {
+            if (detail?.matches?.(`[data-engine-detail="${slot}"]`)) {
               detail.textContent = next.detail ?? "";
               detail.className = `detail status-${next.status}`;
               detail.hidden = !matchesDraft || !next.detail || (
@@ -340,14 +340,16 @@ export function renderModel(root) {
       !isApi && meta.cli && h("p", { class: "hint mono" }, `$ ${meta.cli}  ·  login checked when you test`),
       // Keep the saved diagnostic in the DOM even when a test repeats it: typing edits the
       // existing nodes in place, so it must be possible to restore this detail on edit/revert.
-      view.detail && view.kind && !isDirty(slot) && h("p", {
+      // Keep one dormant detail node for configured engines even before their first error:
+      // health polls update the existing node in place without redrawing edited fields.
+      view.kind && !isDirty(slot) && h("p", {
         class: `detail status-${view.status}`,
         "data-engine-detail": slot,
-        hidden: isDirty(slot) || (
+        hidden: !view.detail || (
           state.message?.slot === slot
           && String(state.message.text ?? "").trim() === String(view.detail).trim()
         ),
-      }, view.detail),
+      }, view.detail ?? ""),
       messageFor(slot),
       h(
         "div",
