@@ -281,9 +281,7 @@ def test_a_fit_is_reused_at_the_same_state_version() -> None:
     assert len(reads) == 2  # a new version rescans
 
 
-async def _materialized_commit(
-    state: InMemoryStateStore, deltas: Sequence[Delta]
-) -> None:
+async def _materialized_commit(state: InMemoryStateStore, deltas: Sequence[Delta]) -> None:
     """Mimic the Core's atomic commit of labels and their materialized counts."""
     counts = await tally_deltas(state, SPACE, deltas)
     await _commit(
@@ -305,10 +303,13 @@ def test_incremental_tallies_backfill_and_match_historical_fit() -> None:
         learned = await calibrator.learn(state, SPACE, [draft], [0.5], ["new"])
         await _materialized_commit(
             state,
-            (*learned.records, Delta(
-                "calibration/labels/new",
-                {"status": "rejected", "path": "asked", "outcome_id": "new"},
-            )),
+            (
+                *learned.records,
+                Delta(
+                    "calibration/labels/new",
+                    {"status": "rejected", "path": "asked", "outcome_id": "new"},
+                ),
+            ),
         )
         expected = await judged_pairs(state, SPACE)
         from ppma.core.calibration import fit
@@ -317,6 +318,7 @@ def test_incremental_tallies_backfill_and_match_historical_fit() -> None:
         incremental = await tallied_fit(state, SPACE)
         assert incremental.tools == full.tools
         assert incremental.bands == full.bands
+
         # The materialized path must never list the per-command historical records.
         class NoHistory:
             async def get(self, space: str, key: str) -> Any:
@@ -334,11 +336,19 @@ def test_incremental_tallies_backfill_and_match_historical_fit() -> None:
         )
         await _materialized_commit(state, (same_label,))
         assert await tallied_fit(state, SPACE) == full
-        await _materialized_commit(state, (
-            Delta("calibration/labels/new", {
-                "status": "executed", "path": "asked", "outcome_id": "correction",
-            }),
-        ))
+        await _materialized_commit(
+            state,
+            (
+                Delta(
+                    "calibration/labels/new",
+                    {
+                        "status": "executed",
+                        "path": "asked",
+                        "outcome_id": "correction",
+                    },
+                ),
+            ),
+        )
         assert await tallied_fit(state, SPACE) == fit(await judged_pairs(state, SPACE))
         tool = "normal|model|calendar|calendar.add_block"
         tally = await state.get(SPACE, tally_key("tool", tool))
@@ -347,9 +357,9 @@ def test_incremental_tallies_backfill_and_match_historical_fit() -> None:
         assert tally.value["correct"] == 4
         # A fresh Calibrator reuses persisted buckets after a process restart.
         restarted = LearnedCalibrator(FixedCalibrator(), Learning(min_labels=1))
-        assert (
-            await restarted.learn(state, SPACE, [draft], [0.5], ["after-restart"])
-        ).confidences[0] > 0.5
+        assert (await restarted.learn(state, SPACE, [draft], [0.5], ["after-restart"])).confidences[
+            0
+        ] > 0.5
 
     asyncio.run(exercise())
 
@@ -357,24 +367,43 @@ def test_incremental_tallies_backfill_and_match_historical_fit() -> None:
 def test_ignored_outcomes_do_not_change_incremental_tallies() -> None:
     async def exercise() -> None:
         state = InMemoryStateStore(clock=_clock)
-        issued = Delta(issued_key("new"), {
-            "tool": "normal|model|calendar|calendar.add_block",
-            "band": "normal|model|calendar|calendar.add_block|mid",
-        })
-        await _materialized_commit(state, (
-            issued,
-            Delta("calibration/labels/new", {
-                "status": "executed", "path": "auto", "outcome_id": "a",
-            }),
-        ))
+        issued = Delta(
+            issued_key("new"),
+            {
+                "tool": "normal|model|calendar|calendar.add_block",
+                "band": "normal|model|calendar|calendar.add_block|mid",
+            },
+        )
+        await _materialized_commit(
+            state,
+            (
+                issued,
+                Delta(
+                    "calibration/labels/new",
+                    {
+                        "status": "executed",
+                        "path": "auto",
+                        "outcome_id": "a",
+                    },
+                ),
+            ),
+        )
         result = await tallied_fit(state, SPACE)
         assert result.tools == {}
         assert result.bands == {}
-        await _materialized_commit(state, (
-            Delta("calibration/labels/new", {
-                "status": "executed", "path": "asked", "outcome_id": "b",
-            }),
-        ))
+        await _materialized_commit(
+            state,
+            (
+                Delta(
+                    "calibration/labels/new",
+                    {
+                        "status": "executed",
+                        "path": "asked",
+                        "outcome_id": "b",
+                    },
+                ),
+            ),
+        )
         assert (await tallied_fit(state, SPACE)).tools[
             "normal|model|calendar|calendar.add_block"
         ].total == 1
