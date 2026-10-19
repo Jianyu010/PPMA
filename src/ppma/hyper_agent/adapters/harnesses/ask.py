@@ -3,8 +3,11 @@
 ``AskHarness`` keeps the Runtime ↔ Missions seam (``DispatchEnvelope`` → ``DispatchResult``) and
 implements it with one ``mission.run`` ask (prompts doc §8). The answer is a proposal: the report,
 its evidence and the commands or plan the mission suggests travel back in ``proposed_delta`` for
-the Epistemic Core to review (invariant 4). A shape failure or any error is a ``FAILED`` result,
-never an exception (the worker guards too). Nothing here executes a tool or writes a file.
+the Epistemic Core to review (invariant 4). Ordinary model/shape failures yield ``FAILED``;
+a typed budget refusal yields ``BUDGET_EXCEEDED``. Transient model failures propagate to the
+worker, which handles them as before. Nothing here executes a tool or writes a file: the
+envelope's ``tool_scope`` (app commands) is shown as ``EFFECTS`` to propose, never as callable
+``tools``, since an agent told it has tools it cannot call reports a finished task failed (#693).
 
 ``MissionHarness`` is the shared part (the request, the answer parsing, the result); a subclass
 names the agent for an envelope. ``WorkspaceHarness`` (``workspace``) is the other one: a fresh
@@ -33,9 +36,12 @@ from ppma.hyper_agent.ports.ask import (
     AskRequest,
     ContextBlock,
     JsonShape,
-    ToolSpec,
 )
-from ppma.hyper_agent.ports.errors import InferenceError, TransientInferenceError
+from ppma.hyper_agent.ports.errors import (
+    BudgetExhaustedError,
+    InferenceError,
+    TransientInferenceError,
+)
 from ppma.hyper_agent.ports.tasks import Task
 
 FRAMING = (
@@ -43,6 +49,12 @@ FRAMING = (
     "and the tools allowed. You cannot change PPMA's memory or act on apps directly: anything "
     "you want done is a proposal PPMA will review.\n\n"
     "Report what you found and did, the evidence for it, and any commands or plan you propose. "
+    "The app commands under EFFECTS are not functions you can call: to have one run, propose "
+    "it under `proposed.commands` (`target` the app id, `type` the command name) and PPMA "
+    "decides. Put what the goal asks you to produce (a brief, a draft, an answer) in "
+    "`report` or in the proposed command's `args`.\n\n"
+    'Answer `"completed"` when you produced what the goal asks for, even if delivering it '
+    'needs a proposed command; `"failed"` only when you could not produce it. '
     "Answer only with JSON in the requested shape."
 )
 """The mission framing (prompts doc §8); the Core's preamble is not needed for a mission."""
@@ -110,7 +122,7 @@ class MissionHarness:
         return ()
 
     async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
-        """Ask the agent for the mission's report; a failure becomes a ``FAILED`` proposal."""
+        """Ask for the mission report; preserve typed budget versus model failure outcomes."""
         if envelope.budget.max_wall_seconds <= 0:
             return self._failed(envelope, DispatchOutcome.TIMED_OUT, "dispatch budget is spent")
         request = self._request(envelope)
@@ -118,6 +130,10 @@ class MissionHarness:
             answer = await self._agent_for(envelope).ask(request)
         except TransientInferenceError:
             raise
+        except BudgetExhaustedError as exc:
+            return self._failed(
+                envelope, DispatchOutcome.BUDGET_EXCEEDED, f"{type(exc).__name__}: {exc}"
+            )
         except InferenceError as exc:
             return self._failed(envelope, DispatchOutcome.FAILED, f"{type(exc).__name__}: {exc}")
         try:
@@ -141,30 +157,45 @@ class MissionHarness:
     def _request(self, envelope: DispatchEnvelope) -> AskRequest:
         now = self._clock()
         context = [
-            ContextBlock("NOW", json.dumps(now.isoformat())),
-            ContextBlock("GOAL", json.dumps(envelope.goal)),
+            ContextBlock("NOW", json.dumps(now.isoformat()), sensitivity=envelope.sensitivity),
+            ContextBlock("GOAL", json.dumps(envelope.goal), sensitivity=envelope.sensitivity),
             ContextBlock(
                 "CONTEXT",
                 json.dumps({item.ref: item.content for item in envelope.context}, sort_keys=True),
+                sensitivity=envelope.sensitivity,
             ),
         ]
         if envelope.completion_criteria:
             context.append(
-                ContextBlock("COMPLETION", json.dumps(list(envelope.completion_criteria)))
+                ContextBlock(
+                    "COMPLETION",
+                    json.dumps(list(envelope.completion_criteria)),
+                    sensitivity=envelope.sensitivity,
+                )
             )
         if envelope.deadline is not None:
-            context.append(ContextBlock("DEADLINE", json.dumps(envelope.deadline.isoformat())))
-        tools = tuple(
-            ToolSpec(name=tool, description="", schema={"type": "object"})
-            for tool in envelope.tool_scope
-        )
+            context.append(
+                ContextBlock(
+                    "DEADLINE",
+                    json.dumps(envelope.deadline.isoformat()),
+                    sensitivity=envelope.sensitivity,
+                )
+            )
+        if envelope.tool_scope:
+            # App commands the mission may propose, never call (invariant 4, #693).
+            context.append(
+                ContextBlock(
+                    "EFFECTS",
+                    json.dumps(list(envelope.tool_scope)),
+                    sensitivity=envelope.sensitivity,
+                )
+            )
         return AskRequest(
             task=Task.MISSION_RUN,
             instructions=self.framing,
             question="Carry out the goal and report.",
             shape=JsonShape(schema=self.answer_shape.model_json_schema()),
             context=tuple(context),
-            tools=tools,
             budget=AskBudget(
                 max_seconds=float(envelope.budget.max_wall_seconds),
                 max_tokens=envelope.budget.max_tokens,

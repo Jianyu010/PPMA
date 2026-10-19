@@ -8,12 +8,19 @@ from typing import Any, Literal
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
-from ppma_bridge.google.transport import google_transport
+from ppma_bridge.google.transport import UNREACHABLE_STATUSES, google_transport
 from ppma_bridge.vault import Vault, VaultError
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar.events"
 GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
+
+
+UNREACHABLE = (
+    "PPMA could not reach Google (oauth2.googleapis.com) to refresh access. It tries again on the"
+    " next call; if it keeps failing and your network needs a proxy, turn on the system proxy or"
+    " set PPMA_GOOGLE_PROXY."
+)
 
 
 class AuthorizationError(Exception):
@@ -109,6 +116,8 @@ class GoogleAuth:
                             "client_secret": credential.client_secret.get_secret_value(),
                         },
                     )
+                if response.status_code in UNREACHABLE_STATUSES:
+                    raise AuthorizationError(UNREACHABLE)
                 if response.status_code != 200:
                     raise AuthorizationError(
                         "Google authorization expired or was revoked; authorize again."
@@ -131,5 +140,7 @@ class GoogleAuth:
                 updated.require_scope(self.scope)
                 self.vault.put(self.account, updated.stored())
                 return updated.access_token.get_secret_value()
+            except httpx.TransportError as exc:
+                raise AuthorizationError(UNREACHABLE) from exc
             except (httpx.HTTPError, ValueError, KeyError, TypeError, VaultError) as exc:
                 raise AuthorizationError("Google authorization could not be refreshed.") from exc

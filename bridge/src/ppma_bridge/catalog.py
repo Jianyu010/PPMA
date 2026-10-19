@@ -22,6 +22,17 @@ logger = logging.getLogger(__name__)
 TokenFactory = Callable[[ConnectorDefinition, ConnectorSpec, Vault], Tokens]
 
 
+def configured(directory: Path) -> dict[str, ConnectorSpec]:
+    """The connectors whose account is connected; an unreadable file counts as none."""
+    path = directory / "connectors.json"
+    try:
+        return TypeAdapter(dict[str, ConnectorSpec]).validate_json(
+            path.read_text(encoding="utf-8") if path.exists() else "{}"
+        )
+    except (OSError, ValueError):
+        return {}
+
+
 def configure(directory: Path, name: str, spec: ConnectorSpec) -> None:
     """CLI-side metadata update; all credential material is already in the vault."""
     if name not in definitions():

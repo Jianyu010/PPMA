@@ -92,7 +92,10 @@ async def test_user_request_is_answered_even_when_the_model_is_silent(tmp_path: 
         assert seen[-1].target == "notes"
         assert seen[-1].space == SPACE
         assert not v0.requests_for(agent, "ingest.gate")
+        # The request was on the surface the Commander answered from; answered, it is retired
+        # (rule 14, #691), so "What you told PPMA" keeps no one-off question.
+        decide = v0.requests_for(agent, "command.decide")[0]
+        surface = next(b.content for b in decide.context if b.label == "SURFACE_EXTERNAL")
+        assert "remind me" in surface
         about_me = await v0.about_me(app)
-        assert about_me is not None
-        assert any("remind me" in s.text for s in about_me.statements)
-        assert any(s.origin.value == "user" for s in about_me.statements)
+        assert about_me is None or not any("remind me" in s.text for s in about_me.statements)

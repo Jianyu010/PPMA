@@ -18,6 +18,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from ppma.core.ingestor.user_words import REQUEST_FIELD
 from ppma.core.surface.categories import Category
 from ppma.core.surface.entry import (
     Claim,
@@ -300,7 +301,7 @@ def user_request_fallback(
         actor,
         entry_id=ids(),
         category="episode",
-        claim=Claim(text=f"User asked: {text}", data={"request": text}),
+        claim=Claim(text=f"User asked: {text}", data={REQUEST_FIELD: text}),
         confidence=1.0,
         tier=Tier.SITUATION,
         until=now + USER_REQUEST_TTL,

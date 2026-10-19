@@ -4,6 +4,7 @@
 
 import { engines, PpmaError, sources } from "./client.js";
 import { fill, h } from "./dom.js";
+import { usageThreshold, setUsageThreshold, WARNING_LEVELS } from "./usage.js";
 
 export const MAIN_KINDS = [
   {
@@ -49,8 +50,16 @@ const STATUS_TEXT = {
 
 export function renderModel(root) {
   const state = { loaded: false, main: null, system1: null, s1Enabled: false, busy: null, message: null };
+  let loading = false;
+  let modelLookup = { kind: null, models: [], detail: null, loading: false };
+  let modelRequest = 0;
 
   const load = async () => {
+    if (loading) return false;
+    loading = true;
+    const reload = root.querySelector?.('[data-engine-refresh]');
+    if (reload) reload.disabled = true;
+    try {
     let live = false;
     try {
       const views = await engines.list();
@@ -65,7 +74,10 @@ export function renderModel(root) {
       state.message = { slot: "main", tone: "error", text: describe(error) };
     }
     // Re-authentication must not discard unsaved URL, model, key or kind.
-    if (!kindTouched && live) form.main.kind = state.main?.kind ?? "claude-code";
+    if (!kindTouched && live) {
+      form.main.kind = state.main?.kind ?? "claude-code";
+      if (!form.main.editedModel) form.main.model = state.main?.model ?? "";
+    }
     else if (!state.loaded) form.main.kind = "claude-code";
     state.loaded = true;
     if (pollTimer !== null) window.clearInterval(pollTimer);
@@ -119,6 +131,11 @@ export function renderModel(root) {
       pollTimer = window.setInterval(tick, 1000);
     }
     return live;
+    } finally {
+      loading = false;
+      const reloadButton = root.querySelector?.('[data-engine-refresh]');
+      if (reloadButton) reloadButton.disabled = state.busy !== null;
+    }
   };
 
   let pollTimer = null;
@@ -137,8 +154,92 @@ export function renderModel(root) {
     fill(root, 
       h("p", { class: "panel-intro" }, "Choose the AI that PPMA thinks with. You can change it any time; PPMA picks it up without a restart."),
       sources.engines.mode === "preview" && previewNote(),
+      h("button", {
+        class: "btn", type: "button", disabled: state.busy !== null || loading,
+        "data-engine-refresh": "", onclick: () => load(),
+      }, "Refresh saved settings"),
       slotCard("main", "Main agent", "Answers every question PPMA asks today.", main),
       s1Card(),
+      usageSettings(),
+    );
+  };
+
+  const usageSettings = () =>
+    h(
+      "section",
+      { class: "slot" },
+      h("h3", { class: "slot-title" }, "Usage warning"),
+      h("p", { class: "slot-sub" },
+        "Warn on the home screen after completed live model calls use this many tokens."),
+      h("label", { class: "field" },
+        h("span", { class: "field-label" }, "Tokens since PPMA started"),
+        h("select", {
+          class: "input",
+          "data-usage-threshold": "",
+          onchange: (event) => setUsageThreshold(Number(event.target.value)),
+        }, WARNING_LEVELS.map(({ tokens, label }) =>
+          h("option", { value: tokens, selected: tokens === usageThreshold() }, label))),
+      ),
+      h("p", { class: "hint" },
+        "An advisory only: no model call limit, dollar estimate, or usage history. " +
+        "Failed calls may be missing; totals reset on PPMA restart."),
+    );
+
+  const discoverCliModels = async (kind) => {
+    if (!["claude-code", "codex", "opencode"].includes(kind) ||
+        (modelLookup.kind === kind && modelLookup.loading)) return;
+    const requestId = ++modelRequest;
+    modelLookup = { kind, models: [], detail: null, loading: true };
+    draw();
+    try {
+      const result = await engines.models(kind);
+      if (requestId !== modelRequest || form.main.kind !== kind) return; // An old request cannot change a new provider's form.
+      modelLookup = {
+        kind, models: Array.isArray(result.models) ? result.models : [],
+        detail: typeof result.detail === "string" ? result.detail : null, loading: false,
+      };
+    } catch {
+      if (requestId !== modelRequest || form.main.kind !== kind) return;
+      modelLookup = {
+        kind, models: [], detail: "Model listing unavailable; enter a model ID manually.",
+        loading: false,
+      };
+    } finally {
+      if (requestId === modelRequest) {
+        modelLookup.loading = false;
+        if (form.main.kind === kind) draw();
+      }
+    }
+  };
+
+  const cliModelDiscovery = (slot, kind) => {
+    if (slot !== "main") return null;
+    const current = modelLookup.kind === kind ? modelLookup : null;
+    return h("div", {},
+      h("button", {
+        type: "button", class: "btn", "data-model-discovery": "",
+        disabled: state.busy !== null || Boolean(current?.loading) || sources.engines.mode !== "live",
+        onclick: () => discoverCliModels(kind),
+      }, current?.loading ? "Finding models…" : "Find available models"),
+      current?.models.length
+        ? h("label", { class: "field" },
+          h("span", { class: "field-label" }, "Select a CLI-reported model"),
+          h("select", {
+            class: "input", "data-detected-models": "",
+            onchange: (event) => {
+              const choice = event.target.value;
+              if (!current.models.includes(choice)) return;
+              form.main.model = choice;
+              form.main.editedModel = true;
+              draw();
+            },
+          }, h("option", { value: "" }, "Choose from detected models…"),
+          current.models.map((name) => h("option", { value: name }, name))))
+        : null,
+      current?.detail ? h("p", { class: "hint", role: "status" }, current.detail) : null,
+      h("p", { class: "hint" },
+        "Listing uses the installed CLI without a model prompt. " +
+        "It does not confirm subscription access or price; manual model entry remains available."),
     );
   };
 
@@ -163,7 +264,12 @@ export function renderModel(root) {
               class: "input",
               id: `${slot}-kind`,
               onchange: (event) => {
-                values.kind = event.target.value || null;
+                const next = event.target.value || null;
+                if (values.kind !== next) {
+                  values.model = next === state.main?.kind ? (state.main?.model ?? "") : "";
+                  values.editedModel = true;
+                }
+                values.kind = next;
                 kindTouched = true;
                 state.message = null;
                 draw();
@@ -195,7 +301,14 @@ export function renderModel(root) {
             h("span", {}, "Allow a remote HTTP endpoint (API key is sent without encryption)"),
           ),
         ]
-      : [];
+      : meta.cli
+        ? [
+            field(slot, "model", "CLI model (optional)", "text", "Enter a model name", view.model),
+            cliModelDiscovery(slot, kind),
+            h("p", { class: "hint" },
+              "Choose an explicit model to control cost. Leaving this blank uses the CLI's default, which may be expensive."),
+          ]
+        : [];
 
     // System-1 sits nested under its checkbox: no heading of its own, just the status.
     const head = title
@@ -278,6 +391,7 @@ export function renderModel(root) {
       value: form[slot][name] ?? value ?? "",
       oninput: (event) => {
         form[slot][name] = event.target.value;
+        if (name === "model") form[slot].editedModel = true;
         if (name === "base_url") {
           const http = isHttpUrl(event.target.value);
           const toggle = root.querySelector(`[data-engine-http-toggle="${slot}"]`);
@@ -320,7 +434,9 @@ export function renderModel(root) {
     const values = form[slot];
     const kind = values.kind;
     if (kind === null) return { kind: null };
-    if (kind !== "openai") return { kind, model: null };
+    if (kind !== "openai") {
+      return { kind, model: (values.model ?? state[slot]?.model ?? "").trim() || null };
+    }
     const change = {
       kind,
       base_url: (values.base_url ?? state[slot]?.base_url ?? "").trim() || null,
@@ -337,7 +453,9 @@ export function renderModel(root) {
     const shown = changeFor(slot);
     const saved = state[slot] ?? { kind: null };
     if (shown.kind !== saved.kind) return true;
-    if (shown.kind !== "openai") return false;
+    if (shown.kind !== "openai") {
+      return shown.kind !== null && shown.model !== (saved.model ?? null);
+    }
     return shown.base_url !== (saved.base_url ?? null)
       || shown.model !== (saved.model ?? null)
       || shown.allow_insecure_http !== Boolean(saved.allow_insecure_http)
@@ -385,6 +503,7 @@ export function renderModel(root) {
       const view = await action();
       state[slot] = view;
       form[slot].api_key = "";
+      form[slot].editedModel = false;
       state.message = success(view);
     } catch (error) {
       state.message = { slot, tone: "error", text: describe(error, form[slot].kind) };

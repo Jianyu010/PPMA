@@ -4,7 +4,7 @@
 // shell (desktop/backup.js) shows a folder picker, writes desktop.json and restarts PPMA.
 
 import { backup, PpmaError, sources } from "./client.js";
-import { ago, fill, h } from "./dom.js";
+import { ago, fill, h, inZone } from "./dom.js";
 
 export function renderBackup(root) {
   const shell = window.ppmaShell;
@@ -196,7 +196,7 @@ function save(blob, name) {
 function when(iso) {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return String(iso);
-  return `${date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })} (${ago(iso)})`;
+  return `${date.toLocaleString(undefined, inZone({ dateStyle: "medium", timeStyle: "short" }))} (${ago(iso)})`;
 }
 
 function minutes(seconds) {

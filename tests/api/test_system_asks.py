@@ -3,7 +3,8 @@
 An import comes in as the ``files`` app, which no user sees: it is never ``came_in``, and a
 ``ui.*`` command to it is unmet instead of waiting for its expiry (#508). A ``ui.ask`` decided on
 the answer to a ``ui.ask`` counts one more in a row; past ``MAX_ASKS_IN_ROW`` it is withheld, so an
-answer that never settles the question cannot loop (#494).
+answer that never settles the question cannot loop (#494). An app that lists its ``ui_commands``
+is asked nothing it does not list: the ask is unmet and names ``inbox`` (#738).
 """
 
 from functools import partial
@@ -64,9 +65,9 @@ async def test_an_import_never_asks_the_importer(tmp_path: Path) -> None:
         assert "files" not in v0.block(request, "WOKE_BY").get("came_in", [])
         tools = {item["app"]: item for item in v0.block(request, "TOOLS")["apps"]}
         assert tools["files"]["no_user"] is True
-        # the ask is unmet with its reason, never issued (it would wait 24 h for its expiry)
-        assert await _asks(app, space=LOCAL_SPACE) == []
-        assert await _on_record(app, "no user in front of it", space=LOCAL_SPACE)
+        # never to the importer (it would wait 24 h for its expiry): in the owner's space every
+        # ask goes to the inbox (#738)
+        assert [a["target"] for a in await _asks(app, space=LOCAL_SPACE)] == ["inbox"]
 
 
 @pytest.mark.anyio
@@ -90,6 +91,26 @@ async def test_an_unsettled_answer_is_asked_again_a_bounded_number_of_times(
         assert sorted(a["asks_in_row"] for a in asks) == list(range(1, MAX_ASKS_IN_ROW + 1))
         assert len(v0.requests_for(agent, DECIDE)) == MAX_ASKS_IN_ROW + 1, "and then it stops"
         assert await _on_record(app, "asks in a row")
+
+
+@pytest.mark.anyio
+async def test_an_app_that_shows_no_questions_is_not_asked(tmp_path: Path) -> None:
+    """#738: ``code`` takes only ``ui.notify``; an ask sent there came back rejected, unseen."""
+    agent = FakeAgent(
+        {"ingest.extract": v0.extract_title, DECIDE: _always_ask("notes")}, clock=v0.utcnow
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        notes = v0.manifest().model_copy(update={"ui_commands": ("ui.notify",)})
+        await v0.register(app, notes)
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Tennis with Sam"}))
+        await v0.wait_for(lambda: v0.requests_for(agent, DECIDE))
+        assert await app.state.runtime.settle(10.0)
+
+        request = v0.requests_for(agent, DECIDE)[0]
+        tools = {item["app"]: item for item in v0.block(request, "TOOLS")["apps"]}
+        assert tools["notes"]["ui_commands"] == ["ui.notify"]
+        assert [m for m in await v0.ledger_messages(app) if m.type == UI_ASK] == []
+        assert await _on_record(app, "send 'ui.ask' to `inbox`")
 
 
 def _decided_more_than(agent: FakeAgent, n: int) -> bool:

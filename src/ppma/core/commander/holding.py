@@ -1,0 +1,341 @@
+"""Core rule 15 (ADR-0039 point 5): PPMA does not do work someone else holds.
+
+A command, dispatch or plan effect step is bound to the ``commitment`` entries it names in
+``about`` or ``premises`` and to every held work whose URI appears in its args, goal or context.
+Each bound entry that carries a holder record is checked against the point 5 table:
+
+====================  ===========================================================================
+``ppma``              allowed
+``user``, ``hard``    withheld, the holder named; after a hand-over, allowed through a claim
+``user``, ``soft``    withheld until the user answers rule 15's ``ui.ask``; after a hand-over (a
+                      yes included), allowed through a claim
+``other``, ``hard``   withheld, the holder named; a hand-over does not change it
+``other``, ``soft``   as ``none``
+``none``/``unknown``  allowed through a claim when the app's ``take_open`` allows it (teammate,
+                      the default) or after a hand-over; otherwise withheld
+====================  ===========================================================================
+
+"Through a claim" (point 6): when the app declares a ``holding: claim`` tool, the Core issues
+it and holds the effect as unmet until its outcome, which wakes the Commander (the #252
+mechanism); a pending or lost claim keeps it held. An app with no claim tool gets an internal
+claim: the Core commits PPMA as the holder and tells the user it took the work.
+
+Claim and release commands, ``ui.*`` and queries (``effect: none``, ``resources.read``) are
+never checked. A hold is a ``holder_hold`` basis ref, never a Core notice. Work PPMA set itself
+that binds no held commitment is not touched: it runs exactly as before this rule.
+"""
+
+import re
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Literal
+
+from ppma.core.commander.tools import holding_tool, holding_tool_of, is_query
+from ppma.core.decisions import BasisRef
+from ppma.core.records import INBOX_APP, OWNER_SPACE
+from ppma.core.surface.entry import Entry
+from ppma.core.surface.holding import INTERNAL_PREFIX
+from ppma_contracts.manifest import AppManifest, ToolHolding
+
+TAKE_OPEN_PREFIX = "holding/take_open/"
+"""Per space, ``holding/take_open/<app>``: the owner's pinned ``take_open`` (point 7)."""
+
+TAKE_OPEN_DEFAULT = True
+"""Teammate: PPMA may claim work nobody holds (point 7)."""
+
+HOLD_REF = "holder_hold"
+RULE_15_RATIONALE = "core rule 15: PPMA claims work before it acts on it"
+RELEASE_RATIONALE = "core rule 15: PPMA lets go of work it no longer does"
+ASK_OPTIONS = ("Yes, PPMA takes it", "No, leave it to me")
+"""Rule 15's ask lists yes first (``ingestor.holding.YES_OPTION``)."""
+CLAIM_CONFIDENCE = 0.5
+"""A dispatch's or plan's claim: the uncalibrated default; the app's threshold decides."""
+ENDED = frozenset({"failed", "stopped", "budget_exceeded", "cancelled"})
+"""How a dispatch ends that releases the work it held: every mission outcome but ``completed``
+(``DispatchOutcome``), and a cancelled run."""
+
+type ChangeKind = Literal["claim", "internal", "release", "ask"]
+
+
+@dataclass(frozen=True, slots=True)
+class HoldChange:
+    """A change to a holder record the facade commits with the decision.
+
+    ``command`` is the index of the proposal's command that made it (a claim, a release, an
+    ask); its id exists only at commit. A withheld command makes no change.
+    """
+
+    entry_id: str
+    kind: ChangeKind
+    command: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Wanted:
+    """A command rule 15 wants the Core to issue."""
+
+    entry_id: str
+    target: str
+    type: str
+    args: dict[str, Any]
+    confidence: float
+    rationale: str
+    kind: ChangeKind
+
+
+def strings(value: Any) -> Iterable[str]:
+    """Every string inside ``value`` (args, resources, plan step commands)."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for item in value.values():
+            yield from strings(item)
+    elif isinstance(value, list | tuple):
+        for item in value:
+            yield from strings(item)
+
+
+def names(work: str, text: str) -> bool:
+    """Whether ``text`` names ``work``: the URI, not followed by more of a longer one
+    (``…/issues/7`` is not named by ``…/issues/70`` or ``…/issues/7/files``)."""
+    return re.search(re.escape(work) + r"(?![\w/-])", text) is not None
+
+
+def tell_target(space: str, app: str) -> str:
+    """Where the Core tells the user about work: the PPMA inbox in the owner's space."""
+    return INBOX_APP if space == OWNER_SPACE else app
+
+
+def can_tell(space: str, app: str, type_: str, manifests: Mapping[str, AppManifest]) -> bool:
+    """Whether ``tell_target`` shows ``type_``: the inbox always; an app only if it takes it."""
+    if space == OWNER_SPACE:
+        return True
+    manifest = manifests.get(app)
+    return manifest is not None and manifest.takes_ui(type_)
+
+
+@dataclass
+class Rule15:
+    """Rule 15 over one wake's view: checks, and the claims, asks and notices it wants."""
+
+    space: str
+    entries: Mapping[str, Entry]
+    manifests: Mapping[str, AppManifest]
+    take_open: Mapping[str, bool]
+    now: datetime
+    refs: list[BasisRef] = field(default_factory=list)
+    wanted: dict[str, Wanted] = field(default_factory=dict)
+    internal: list[str] = field(default_factory=list)
+
+    def held(self) -> dict[str, Entry]:
+        return {
+            entry_id: entry
+            for entry_id, entry in self.entries.items()
+            if entry.active and entry.hold is not None
+        }
+
+    def exempt(self, target: str, type_: str) -> bool:
+        """Telling, asking, reading, claiming and releasing are never checked."""
+        return (
+            type_.startswith("ui.")
+            or is_query(target, type_, self.manifests)
+            or holding_tool(target, type_, self.manifests) is not None
+        )
+
+    def bound(self, ids: Iterable[str], texts: Iterable[Any] = ()) -> list[str]:
+        """The held commitments named by id or by work URI."""
+        held = self.held()
+        found = [entry_id for entry_id in dict.fromkeys(ids) if entry_id in held]
+        text = list(strings(list(texts)))
+        for entry_id, entry in held.items():
+            assert entry.hold is not None
+            if entry_id not in found and any(names(entry.hold.work, item) for item in text):
+                found.append(entry_id)
+        return found
+
+    def check(self, bound: Iterable[str], *, confidence: float) -> str | None:
+        """Rule 15's reason to withhold an effect bound to ``bound``, or ``None`` to allow it."""
+        reasons = [
+            reason
+            for entry_id in bound
+            if (reason := self._one(entry_id, confidence=confidence)) is not None
+        ]
+        return "; ".join(reasons) if reasons else None
+
+    def _hold(self, entry_id: str, reason: str) -> str:
+        work = self.entries[entry_id].hold
+        assert work is not None
+        text = f"withheld by core rule 15: {work.work} {reason}"
+        self.refs.append(BasisRef(HOLD_REF, entry_id, text))
+        return text
+
+    def _one(self, entry_id: str, *, confidence: float) -> str | None:
+        entry = self.entries[entry_id]
+        hold = entry.hold
+        assert hold is not None
+        holder = hold.effective(self.now)
+        handed = hold.handover is not None
+        app = entry.source_app or ""
+        if holder == "ppma":
+            return None
+        if holder == "other" and hold.strength == "hard":
+            who = f" ({hold.who})" if hold.who else ""
+            return self._hold(entry_id, f"is held by someone else{who}; it is theirs to do")
+        if holder == "user" and not handed:
+            if hold.strength == "hard":
+                return self._hold(entry_id, "is held by the user; PPMA does not do it for them")
+            if not can_tell(self.space, app, "ui.ask", self.manifests):
+                return self._hold(
+                    entry_id, f"looks like the user is on it, and {app} cannot ask them"
+                )
+            if hold.asked is None and hold.asked_for != hold.held_since:
+                self._want_ask(entry_id, app)
+                return self._hold(
+                    entry_id, "looks like the user is on it; asked whether to take it"
+                )
+            return self._hold(entry_id, "looks like the user is on it; waiting for their answer")
+        if not handed and not self.take_open.get(app, TAKE_OPEN_DEFAULT):
+            return self._hold(entry_id, "is not handed to PPMA (take_open is off for this app)")
+        if hold.claim_state == "pending":
+            return self._hold(entry_id, f"waits for the outcome of PPMA's claim {hold.claim}")
+        if hold.claim_state == "lost":
+            return self._hold(
+                entry_id, f"was not won by PPMA's claim {hold.claim}; wait for the app's report"
+            )
+        tool = holding_tool_of(self.manifests.get(app), ToolHolding.CLAIM)
+        if tool is None:
+            if entry_id not in self.internal:
+                self.internal.append(entry_id)
+            return None
+        if entry_id not in self.wanted:
+            self.wanted[entry_id] = Wanted(
+                entry_id,
+                app,
+                tool,
+                {"work": hold.work},
+                confidence,
+                RULE_15_RATIONALE,
+                "claim",
+            )
+        return self._hold(entry_id, f"is claimed first ({app}.{tool}); act on the claim's outcome")
+
+    def _want_ask(self, entry_id: str, app: str) -> None:
+        entry = self.entries[entry_id]
+        self.wanted.setdefault(
+            entry_id,
+            Wanted(
+                entry_id,
+                tell_target(self.space, app),
+                "ui.ask",
+                {
+                    "question": f"You seem to be on {entry.claim.text}. Shall PPMA take it?",
+                    "options": list(ASK_OPTIONS),
+                    "allow_free_text": False,
+                },
+                1.0,
+                "core rule 15: work the user seems to be on is asked before it is taken",
+                "ask",
+            ),
+        )
+
+    def releases(self, work: Iterable[Any], released: Iterable[str]) -> list[Wanted | str]:
+        """Releases owed for the work PPMA held on dispatches that ended failed or cancelled.
+
+        A ``Wanted`` release command when the app declares a release tool, else the entry id
+        (the Core lets go internally). ``released`` are entries a command already releases.
+        """
+        owed: list[Wanted | str] = []
+        done = set(released)
+        for record in work:
+            if record.kind != "dispatch" or not isinstance(record.answer, Mapping):
+                continue
+            if str(record.answer.get("outcome", "")) not in ENDED:
+                continue
+            for entry_id in record.about:
+                entry = self.entries.get(entry_id)
+                hold = entry.hold if entry is not None and entry.active else None
+                if entry is None or hold is None or entry_id in done:
+                    continue
+                if hold.holder != "ppma" or hold.claim is None:
+                    continue
+                done.add(entry_id)
+                app = entry.source_app or ""
+                tool = holding_tool_of(self.manifests.get(app), ToolHolding.RELEASE)
+                if tool is None or hold.claim.startswith(INTERNAL_PREFIX):
+                    owed.append(entry_id)
+                    continue
+                owed.append(
+                    Wanted(
+                        entry_id, app, tool, {"work": hold.work}, 1.0, RELEASE_RATIONALE, "release"
+                    )
+                )
+        return owed
+
+    def released_by(self, target: str, type_: str, bound: Iterable[str]) -> list[str]:
+        """The held entries a release command of the Commander's own lets go of."""
+        if holding_tool(target, type_, self.manifests) is not ToolHolding.RELEASE:
+            return []
+        return [
+            entry_id
+            for entry_id in bound
+            if (hold := (entry := self.entries[entry_id]).hold) is not None
+            and entry.source_app == target
+            # only PPMA's own hold: a release never erases the user's or someone else's
+            and hold.holder == "ppma"
+            and hold.claim is not None
+        ]
+
+    def claimed_by(self, target: str, type_: str, bound: Iterable[str]) -> list[str]:
+        """The held entries a claim command of the Commander's own takes."""
+        if holding_tool(target, type_, self.manifests) is not ToolHolding.CLAIM:
+            return []
+        return [
+            entry_id
+            for entry_id in bound
+            if (entry := self.entries[entry_id]).hold is not None and entry.source_app == target
+        ]
+
+
+def fire_hold(
+    rule: Rule15, about: Iterable[str], target: str, type_: str, args: Mapping[str, Any]
+) -> str | None:
+    """Rule 15 for a plan's effect step as it fires, with no model call: the reason it is held,
+    or ``None``. Firing can neither claim nor ask, so a step whose work PPMA does not hold now
+    (it would need a claim, an internal claim or the user's answer) is held for a decision."""
+    if rule.exempt(target, type_):
+        return None
+    bound = rule.bound(about, (dict(args),))
+    reason = rule.check(bound, confidence=CLAIM_CONFIDENCE)
+    if reason is None and (rule.wanted or rule.internal):
+        reason = "withheld by core rule 15: the work must be claimed first; decide again"
+        rule.refs.extend(BasisRef(HOLD_REF, entry_id, reason) for entry_id in rule.internal)
+    return reason
+
+
+def no_release_notice(entry: Entry) -> str:
+    """The Core's one notice when it let go of work whose app has no release tool."""
+    work = entry.hold.work if entry.hold is not None else entry.claim.text
+    return (
+        f"PPMA let go of {entry.claim.text} ({work}). {entry.source_app} has no way for PPMA to "
+        "remove its claim there: please remove it by hand."
+    )
+
+
+def taken_notice(entry: Entry) -> str:
+    """The Core's notice when it took work in an app that has no claim tool."""
+    return f"PPMA took on {entry.claim.text} ({entry.hold.work if entry.hold else ''})."
+
+
+__all__ = [
+    "HOLD_REF",
+    "TAKE_OPEN_DEFAULT",
+    "TAKE_OPEN_PREFIX",
+    "HoldChange",
+    "Rule15",
+    "Wanted",
+    "fire_hold",
+    "no_release_notice",
+    "taken_notice",
+    "tell_target",
+]

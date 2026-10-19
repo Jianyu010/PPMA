@@ -7,7 +7,9 @@ derives from its deadline (plan §12 deviation 8). A dispatch decided together w
 a ``ui.ask`` that will be issued is held as unmet: the mission would start before the answer it
 may need (#252); the answer wakes the Commander, which dispatches with it in ``OPEN_WORK``. Plan
 ops are validated step by step. The rule 2 fallback adds a core ``ui.notify`` acknowledgement to the
-app a ``user_request`` came from when no ``ui.*`` command targets it. ``about`` ids that name no
+app a ``user_request`` came from when no ``ui.*`` command targets it. The PPMA inbox in the owner's
+space showed the request at once (#695) and answered it from what PPMA holds while it was taken in
+(a converse turn, ADR-0040), so there the Core adds nothing. ``about`` ids that name no
 entry of the space are dropped from the binding (nothing dangles); the kept ones are cited as
 ``memory`` basis refs.
 
@@ -30,11 +32,29 @@ they are (ADR-0033 amendment 1).
 A plan's effect steps are checked the same way at install; a dispatch carries its flow's sources
 to the mission (the engine check is HyperAgent's).
 
+Commands for the user in the owner's space (#738, ``tools.user_target``): every ``ui.ask`` there
+is issued to the PPMA app's own ``inbox``, whatever app the model named, and so is any ``ui.*``
+its target does not take (its ``ui_commands``); plan steps are routed the same way. The feed is
+the one place that can take a question's answer (one answer per command), and the desktop app
+shows it as a notification and in its question window. Before, asks to ``came_in`` apps that
+cannot ask (``code``) came back rejected, unseen.
+
+Rule 15 (ADR-0039): an effect bound to a ``commitment`` someone else holds is withheld as unmet
+with the holder named (a ``holder_hold`` basis ref, no Core notice); work nobody holds, or work
+handed to PPMA, is claimed first when the app has a claim tool, and the Core adds the claim, rule
+15's ``ui.ask``, an internal claim's notice and the release of work PPMA's failed dispatch held
+(``commander.holding``). Claims, releases, ``ui.*`` and queries are never checked.
+
 Asks in a row (#494): a ``ui.ask`` decided on the answer to a ``ui.ask`` counts one more than the
 longest such chain that woke the Commander. Past ``MAX_ASKS_IN_ROW`` it is withheld as unmet: an
 answer that does not settle the question is not asked again without bound (each round costs an
 extract, a jurisdiction and a decide); the question stays as the user left it until something
 else wakes the Commander.
+
+Asked before (#690): a ``ui.ask`` that repeats a recent ask the user left unanswered (dismissed,
+expired or silent; ``asked.repeated``: it serves an entry that ask served, or asks nearly the
+same) is withheld as unmet with the earlier ask named. Silence is an answer: it never brings the
+same question back.
 """
 
 import logging
@@ -43,12 +63,28 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from ppma.core.asking import Cost
-from ppma.core.commander.answers import CommandAnswer, CommanderAnswer, DispatchAnswer
+from ppma.core.commander import asked
+from ppma.core.commander.answers import (
+    CommandAnswer,
+    CommanderAnswer,
+    DispatchAnswer,
+    PlanOpAnswer,
+)
 from ppma.core.commander.call import SpaceView, entry_key
+from ppma.core.commander.holding import (
+    CLAIM_CONFIDENCE,
+    HoldChange,
+    Rule15,
+    Wanted,
+    can_tell,
+    no_release_notice,
+    taken_notice,
+    tell_target,
+)
 from ppma.core.commander.plan_ops import validate_op
 from ppma.core.commander.plans import PlanOp
 from ppma.core.commander.proposal import CommandProposal
-from ppma.core.commander.tools import awaits_answer, check_command
+from ppma.core.commander.tools import awaits_answer, check_command, user_target
 from ppma.core.commander.wakes import WokeBy
 from ppma.core.commander.work import WorkRecord, answer_sources
 from ppma.core.decisions import BasisRef, CommandDraft, DispatchRequest
@@ -56,6 +92,7 @@ from ppma.core.flow import check as flow_check
 from ppma.core.flow.content import ContentIndex
 from ppma.core.flow.labels import Pair, entry_sources, flow_of
 from ppma.core.surface.entry import EventSource, Unplaced
+from ppma.core.surface.holding import INTERNAL_PREFIX
 from ppma.hyper_agent.ports.harness import Budget, ContextItem
 from ppma_contracts.standard import UI_ASK, UI_NOTIFY, USER_REQUEST
 
@@ -107,6 +144,9 @@ class _Assembly:
         self.woken_unplaced = tuple(ref for ref in woke_by.plain_refs if ref in self.unplaced)
         self.told: set[str] = set()
         """Unplaced entries an issued ``ui.*`` command names in ``about`` or ``premises``."""
+        self.told_for: set[str] = set()
+        """Apps an issued ``ui.*`` was meant for but went to ``inbox`` instead (#738): rule 2
+        counts the request's app as answered."""
         self.flow_pending: list[tuple[str, str, str]] = []
         self.woke_entries = self._entry_ids(
             (
@@ -119,6 +159,14 @@ class _Assembly:
         self.answers = answer_sources(space_view.work.values())
         self.content = ContentIndex.build(space_view.external)
         self.content_dependencies: set[str] = set()
+        self.rule15 = Rule15(
+            space=space_view.space,
+            entries=space_view.entries,
+            manifests=space_view.manifests,
+            take_open=space_view.take_open,
+            now=settings.now,
+        )
+        self.holds: list[HoldChange] = []
 
     def _entry_ids(self, refs: Iterable[str]) -> tuple[str, ...]:
         """The entries ``refs`` name: an entry id itself, a work record its ``about``."""
@@ -255,6 +303,8 @@ class _Assembly:
         ``fixed_text`` marks a Core command whose text the Core composed and cleared itself (the
         rule 2 acknowledgement, the rule 12 notice): rule 13 is not applied again.
         """
+        meant_for = answered.target
+        answered = self._for_user(answered)
         reason = check_command(answered.target, answered.type, answered.args, self._view.manifests)
         ref = f"{answered.target}.{answered.type}"
         to_user = answered.type.startswith(UI_PREFIX)
@@ -262,17 +312,22 @@ class _Assembly:
             reason = self._premise_note(answered.premises, to_user=to_user)
         if reason is None and not to_user:
             reason = self._effect_note(answered.about)
+        bound = self.rule15.bound((*answered.about, *answered.premises), (answered.args,))
+        if reason is None and not self.rule15.exempt(answered.target, answered.type):
+            reason = self.rule15.check(bound, confidence=answered.confidence)
         asks_in_row = self._asks_in_row() if answered.type == UI_ASK else 0
         if reason is None and asks_in_row > MAX_ASKS_IN_ROW:
             reason = (
                 f"withheld: the user has answered {asks_in_row - 1} asks in a row on this "
                 "question; do not ask again, decide with what the answers say or leave it open"
             )
-        if reason is None and not fixed_text and not self._back_to_event_app(answered):
+        if reason is None and answered.type == UI_ASK:
+            reason = self._asked_before(answered)
+        if reason is None and not fixed_text and not self._skips_rule_13(answered):
             reason = self._flow_note(
                 answered.target, answered.type, (*answered.about, *answered.premises)
             )
-        if reason is None and not fixed_text and not self._back_to_event_app(answered):
+        if reason is None and not fixed_text and not self._skips_rule_13(answered):
             reason = self._content_note(
                 answered.target,
                 answered.type,
@@ -285,6 +340,8 @@ class _Assembly:
         if to_user:
             named = (*answered.about, *answered.premises)
             self.told.update(entry_id for entry_id in named if entry_id in self.unplaced)
+            if meant_for != answered.target:
+                self.told_for.add(meant_for)
         self.commands.append(
             CommandDraft(
                 target=answered.target,
@@ -298,7 +355,49 @@ class _Assembly:
                 asks_in_row=asks_in_row,
             )
         )
+        index = len(self.commands) - 1
+        for entry_id in self.rule15.claimed_by(answered.target, answered.type, bound):
+            self.holds.append(HoldChange(entry_id, "claim", index))
+        for entry_id in self.rule15.released_by(answered.target, answered.type, bound):
+            self.holds.append(HoldChange(entry_id, "release", index))
         return True
+
+    def _for_user(self, answered: CommandAnswer) -> CommandAnswer:
+        """A ``ui.*`` in the owner's space goes where the user can see and answer it (#738)."""
+        target = user_target(answered.target, answered.type, self._view.manifests, self._view.space)
+        if target == answered.target:
+            return answered
+        logger.info("%s for %r issued to %r (#738)", answered.type, answered.target, target)
+        return answered.model_copy(update={"target": target})
+
+    def _steps_for_user(self, item: PlanOpAnswer) -> PlanOpAnswer:
+        """The plan's effect steps routed like a command (``_for_user``, #738)."""
+        steps = []
+        for step in item.steps:
+            command = step.command
+            if command is not None:
+                target = user_target(
+                    command.target, command.type, self._view.manifests, self._view.space
+                )
+                if target != command.target:
+                    step = step.model_copy(
+                        update={"command": command.model_copy(update={"target": target})}
+                    )
+            steps.append(step)
+        return item.model_copy(update={"steps": steps})
+
+    def _asked_before(self, answered: CommandAnswer) -> str | None:
+        """Why a new ``ui.ask`` repeats one the user left unanswered, or ``None`` (#690)."""
+        question = str(answered.args.get("question", ""))
+        recent = asked.recent(self._view.asked, self._settings.now)
+        earlier = asked.repeated(question, answered.about, recent)
+        if earlier is None:
+            return None
+        return (
+            f"withheld: it repeats ask {earlier.id} ({earlier.question!r}), which the user left "
+            f"{earlier.ended} on {earlier.asked_at.date().isoformat()}; silence or a dismissal "
+            "is an answer, do not ask it again"
+        )
 
     def _asks_in_row(self) -> int:
         """A new ``ui.ask``'s place in its chain: one more than the longest chain of an answered
@@ -313,9 +412,11 @@ class _Assembly:
         ]
         return 1 + max(chains, default=0)
 
-    def _back_to_event_app(self, answered: CommandAnswer) -> bool:
-        """A ``ui.*`` command to an app the waking event came in: the user is told where they
-        are, so rule 13 does not apply (ADR-0033 amendment 1, #428)."""
+    def _skips_rule_13(self, answered: CommandAnswer) -> bool:
+        """A ``ui.*`` command to an app the waking event came in (the user is told where they
+        are; ADR-0033 Amendment 1, #428) or to the PPMA app's inbox (Amendment 2, #609)."""
+        if flow_check.to_owner(answered.target, answered.type, self._view.space):
+            return True
         return answered.type.startswith(UI_PREFIX) and answered.target in self._woke_by.event_apps
 
     def dispatch(self, answered: DispatchAnswer | None) -> DispatchRequest | None:
@@ -344,10 +445,18 @@ class _Assembly:
         if held is not None:
             self.miss("dispatch", held)
             return None
-        about = self.bind(answered.about)
-        bound = self._entry_ids(about) or self.external_ids
+        holds = self.rule15.bound(answered.about, (answered.goal, answered.context))
+        held = self.rule15.check(holds, confidence=CLAIM_CONFIDENCE)
+        if held is not None:
+            self.miss("dispatch", held)
+            return None
+        # Missions carry copied content under its true flow; HyperAgent checks the engine.
+        copied = self.content.copied_from({"goal": answered.goal, "context": answered.context})
+        self.content_dependencies.update(copied)
+        bound = self._entry_ids((*answered.about, *holds)) or self.external_ids
+        about = self.bind((*answered.about, *holds, *copied))
         sources = {
-            *entry_sources(self._view.entries, (*bound, *self.woke_entries)),
+            *entry_sources(self._view.entries, (*bound, *self.woke_entries, *copied)),
             *self.answers,
         }
         return DispatchRequest(
@@ -367,7 +476,10 @@ class _Assembly:
         ops: list[PlanOp] = []
         for item in answered.plans:
             op, unmet = validate_op(
-                item, self._view.manifests, now=self._settings.now, ids=self._settings.ids
+                self._steps_for_user(item),
+                self._view.manifests,
+                now=self._settings.now,
+                ids=self._settings.ids,
             )
             for ref in unmet:
                 self.unmet.append(f"{ref.ref}: {ref.note}")
@@ -375,7 +487,11 @@ class _Assembly:
             if op is None:
                 continue
             if any(step.kind == "effect" for step in op.steps):
-                held = self._effect_note(op.about) or self._plan_flow_note(op)
+                held = (
+                    self._effect_note(op.about)
+                    or self._plan_flow_note(op)
+                    or self._plan_hold_note(op)
+                )
                 if held is not None:
                     self.miss(f"plan {op.plan_id}", held)
                     continue
@@ -402,6 +518,8 @@ class _Assembly:
         """Rule 13 for each effect step's command of a plan being installed or amended."""
         for step in op.steps:
             if step.kind == "effect" and step.command is not None:
+                if flow_check.to_owner(step.command.target, step.command.type, self._view.space):
+                    continue
                 note = self._flow_note(step.command.target, step.command.type, op.about)
                 if note is None:
                     note = self._content_note(
@@ -410,6 +528,70 @@ class _Assembly:
                 if note is not None:
                     return f"step {step.step_id}: {note}"
         return None
+
+    def _plan_hold_note(self, op: PlanOp) -> str | None:
+        """Rule 15 for a plan's effect steps (each runs later with no model call)."""
+        commands = [
+            step.command
+            for step in op.steps
+            if step.kind == "effect"
+            and step.command is not None
+            and not self.rule15.exempt(step.command.target, step.command.type)
+        ]
+        if not commands:
+            return None
+        bound = self.rule15.bound(op.about, [command.args for command in commands])
+        return self.rule15.check(bound, confidence=CLAIM_CONFIDENCE)
+
+    def holding(self) -> None:
+        """Rule 15's own commands: claims and asks it wants, internal claims, owed releases."""
+        for wanted in self.rule15.wanted.values():
+            self._issue(wanted)
+        for entry_id in self.rule15.internal:
+            self.holds.append(HoldChange(entry_id, "internal"))
+            self._tell(entry_id, "PPMA took on work", taken_notice(self._view.entries[entry_id]))
+        commanded = [change.entry_id for change in self.holds if change.kind == "release"]
+        for owed in self.rule15.releases(self._view.work.values(), commanded):
+            if isinstance(owed, Wanted):
+                self._issue(owed)
+                continue
+            entry = self._view.entries[owed]
+            self.holds.append(HoldChange(owed, "release"))
+            claim = entry.hold.claim if entry.hold is not None else None
+            if claim is not None and not claim.startswith(INTERNAL_PREFIX):
+                self._tell(owed, "PPMA let go of work", no_release_notice(entry))
+
+    def _issue(self, wanted: Wanted) -> None:
+        issued = self.command(
+            CommandAnswer(
+                target=wanted.target,
+                type=wanted.type,
+                args=wanted.args,
+                about=[wanted.entry_id],
+                confidence=wanted.confidence,
+            ),
+            rationale=wanted.rationale,
+            fixed_text=True,
+        )
+        if issued:
+            self.holds.append(HoldChange(wanted.entry_id, wanted.kind, len(self.commands) - 1))
+
+    def _tell(self, entry_id: str, title: str, body: str) -> None:
+        app = self._view.entries[entry_id].source_app or ""
+        if not can_tell(self._view.space, app, UI_NOTIFY, self._view.manifests):
+            self.notes.append(f"rule 15: {app} cannot show the user: {body}")
+            return
+        self.command(
+            CommandAnswer(
+                target=tell_target(self._view.space, app),
+                type=UI_NOTIFY,
+                args={"title": title, "body": body, "severity": "info"},
+                about=[entry_id],
+                confidence=1.0,
+            ),
+            rationale="core rule 15: the user is told what PPMA took or let go of",
+            fixed_text=True,
+        )
 
     def fallback(self, review: str) -> None:
         """Rule 2: an acknowledgement to each requesting app no ``ui.*`` command answered."""
@@ -420,7 +602,14 @@ class _Assembly:
             self.miss(UI_NOTIFY, f"rule 2: the {USER_REQUEST} wake names no requesting app")
             return
         for app in apps:
-            if any(d.target == app and d.type.startswith("ui.") for d in self.commands):
+            if app in self.told_for or any(
+                d.target == app and d.type.startswith("ui.") for d in self.commands
+            ):
+                continue
+            if flow_check.to_owner(app, UI_NOTIFY, self._view.space):
+                # The inbox showed the request when it came (#695) and answered it from memory
+                # beside its intake (ADR-0040): the user has their answer already.
+                self.notes.append("rule 2: the PPMA inbox answered the request when it came")
                 continue
             # The review was written over the whole surface; it reaches the app only when all
             # of that (wake included) may (rule 13). Otherwise the acknowledgement carries no
@@ -529,6 +718,7 @@ def assemble(
         work.command(answered)
     dispatch = work.dispatch(answer.dispatch)
     plans = work.plans(answer)
+    work.holding()
     work.fallback(answer.review)
     work.tell_unplaced()
     for wanted in answer.unmet:
@@ -545,6 +735,7 @@ def assemble(
     basis: list[BasisRef] = [BasisRef("memory", entry_id) for entry_id in work.about]
     basis.extend(BasisRef("plugin", ref) for ref in space_view.plugin_refs)
     basis.extend(work.unmet_refs)
+    basis.extend(work.rule15.refs)
     basis.extend(cost.refs())
     return CommandProposal(
         review=review,
@@ -560,6 +751,7 @@ def assemble(
         about=tuple(work.about),
         work=tuple(space_view.work.values()),
         flow_pending=tuple(work.flow_pending),
+        holds=tuple(work.holds),
     )
 
 

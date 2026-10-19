@@ -12,11 +12,12 @@ from datetime import datetime, timedelta
 from typing import Any, Self
 
 from ppma_bridge.sdk import AppRuntime, ToolCall
+from ppma_bridge.sdk.dialogs import Asker, severity_kind
 from pydantic import Field, model_validator
 
 from ppma_contracts.base import ContractModel, NonEmptyStr, UtcDatetime
 from ppma_eventkit import local_state
-from ppma_eventkit.dialogs import Asker
+from ppma_eventkit.manifest import APP
 from ppma_eventkit.store import Event, Reminder, Store
 from ppma_eventkit.sync import event_payload, reminder_payload
 
@@ -159,7 +160,9 @@ def register(
         await asker.notify(
             str(call.args.get("title", "")),
             str(call.args.get("body", "")),
-            subtitle=str(severity) if severity is not None else None,
+            kind=severity_kind(str(severity) if severity is not None else None),
+            app=APP,
+            ref=call.command_id,
         )
         return {"shown": True}
 

@@ -3,8 +3,9 @@
 Byte-identical in PPMA and ppma-health-suite (the suite's plan-sync check compares the copies).
 Runs last in ``.github/workflows/nightly.yml`` with the results of the other jobs:
 
-- something failed and no ``nightly-failure`` issue is open: open one with the failed jobs, the
-  run link, the commit range since the last green nightly, and the scenario summaries;
+- something failed and no nightly report issue (``source/nightly``, titled ``Nightly failed (…``)
+  is open: open one with the failed jobs, the run link, the commit range since the last green
+  nightly, and the scenario summaries;
 - something failed and the issue is open: comment the same on it (one issue, not one per night);
 - everything passed: close the open issue with a link to the green run.
 
@@ -23,8 +24,11 @@ import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
-LABEL = "nightly-failure"
+LABEL = "source/nightly"
+TITLE_PREFIX = "Nightly failed ("
+REPORT_LABELS = ["type/ci", LABEL, "priority/high"]
 API = os.environ.get("GITHUB_API_URL", "https://api.github.com")
 SUMMARY_LIMIT = 6000
 
@@ -88,10 +92,10 @@ class GitHub:
         return json.loads(raw) if raw else None
 
     def open_issue(self) -> dict[str, Any] | None:
-        """The open ``nightly-failure`` issue, if any (pull requests excluded)."""
-        issues = self.call("GET", f"/issues?state=open&labels={LABEL}&per_page=10")
+        """The open nightly report issue (``source/nightly``, titled ``Nightly failed (…``)."""
+        issues = self.call("GET", f"/issues?state=open&labels={quote(LABEL)}&per_page=100")
         for issue in issues or []:
-            if "pull_request" not in issue:
+            if "pull_request" not in issue and str(issue.get("title", "")).startswith(TITLE_PREFIX):
                 return dict(issue)
         return None
 
@@ -129,9 +133,9 @@ def run(gh: GitHub, needs: dict[str, Any], summaries: str, env: dict[str, str]) 
         "POST",
         "/issues",
         {
-            "title": f"Nightly failed ({today}): {', '.join(failed)}",
+            "title": f"{TITLE_PREFIX}{today}): {', '.join(failed)}",
             "body": body,
-            "labels": [LABEL],
+            "labels": REPORT_LABELS,
         },
     )
     return f"failed; opened #{created['number']}"

@@ -8,6 +8,7 @@ import pytest
 from ppma.core.commander.assemble import ACKNOWLEDGEMENT, RULE_2_RATIONALE
 from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.wakes import APP_REF_PREFIX
+from ppma.core.records import INBOX_APP, OWNER_SPACE
 from ppma.core.skeleton.nodes import NodeKind
 from ppma.core.surface.entry import EventSource, Unplaced
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
@@ -267,6 +268,26 @@ def test_rule_2_fallback_notifies_the_requesting_app() -> None:
     assert draft.rationale == RULE_2_RATIONALE
     assert draft.calibrated is False
     assert proposal.silence is None
+
+
+async def _inbox_wake(review: str) -> CommandProposal:
+    state = InMemoryStateStore(clock=clock)
+    inbox = AppManifest(app=INBOX_APP, version="1", display_name="PPMA")
+    await seed_system(state, (health_manifest(), inbox))
+    await seed(state, OWNER_SPACE, [entry_delta(entry("s1"))])
+    answer = decide(review=review, silence="nothing to do")
+    agent = FakeAgent({"command.decide": answer}, clock=clock)
+    refs = ("s1", f"{APP_REF_PREFIX}{INBOX_APP}")
+    return await commander(state, agent).wake(OWNER_SPACE, woke(("user_request",), refs))
+
+
+@pytest.mark.parametrize("review", ["Heart rate is high; nothing to do yet.", "  "])
+def test_rule_2_in_the_inbox_adds_nothing(review: str) -> None:
+    """#695, ADR-0040: the inbox showed the request when it came and answered it from memory
+    beside its intake, so the Core sends no acknowledgement and no copy of the review."""
+    proposal = asyncio.run(_inbox_wake(review))
+    assert proposal.commands == ()
+    assert "the PPMA inbox answered the request" in proposal.review
 
 
 def test_rule_2_fallback_is_not_added_when_a_ui_command_answers() -> None:

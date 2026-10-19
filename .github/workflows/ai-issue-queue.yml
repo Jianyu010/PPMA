@@ -1,0 +1,26 @@
+# Read-only candidate report (#689). This does NOT launch a coding agent,
+# claim issues, or use a privileged self-hosted runner. The worker is not deployed.
+name: AI issue queue
+
+on:
+  schedule:
+    - cron: "0 0 * * *" # 08:00 Asia/Shanghai; GitHub scheduled jobs can run late
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: read
+
+jobs:
+  candidates:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Eligible issues (no mutations)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_issue_autonomy.py --repo "$GITHUB_REPOSITORY" --format markdown >> "$GITHUB_STEP_SUMMARY"

@@ -15,8 +15,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
-from ppma.core.asking import Asks, now_block, text_block
-from ppma.core.commander.tools import awaits_answer, load_manifests
+from ppma.core.asking import Asks, Cost, now_block, text_block
+from ppma.core.commander.tools import awaits_answer, holding_tool, load_manifests
 from ppma.core.commander.wakes import APP_REF_PREFIX
 from ppma.core.commander.work import WorkRecord
 from ppma.core.core import Handled
@@ -24,12 +24,12 @@ from ppma.core.decisions import ActivationDecision, BasisRef, Delta
 from ppma.core.dispatch_diagnostics import failure_fields
 from ppma.core.facade.commits import Commit, decision, label_delta
 from ppma.core.facade.reads import IntakeReads, complete, held_key, repointed
+from ppma.core.facade.streams import stream_delta, stream_status
 from ppma.core.flow.labels import SENSITIVE
 from ppma.core.ingestor.ingestor import Ingestor, event_summary
 from ppma.core.ingestor.proposal import SurfaceProposal, WakeNote, event_app_refs
 from ppma.core.ingestor.surfaces import wake_key
-from ppma.core.liveness import STREAM_STATUS, StreamStatus
-from ppma.core.records import flow_sources
+from ppma.core.records import INBOX_APP, flow_sources
 from ppma.core.surface.entry import UNKNOWN_SOURCE, JsonValue
 from ppma.core.surface.render import render_surface, split
 from ppma.core.triggers import TimerTrigger
@@ -43,10 +43,14 @@ from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.envelope import Message
 from ppma_contracts.manifest import AppManifest
 from ppma_contracts.standard import (
+    APP_HOLDER,
     COMMAND_OUTCOME,
     UI_ASK,
+    UI_DELIVER_BRIEF,
+    UI_NOTIFY,
     USER_REQUEST,
     CommandOutcomePayload,
+    OutcomePath,
     OutcomeStatus,
 )
 
@@ -66,6 +70,15 @@ CONVERSE_FRAMING = (
     "work show. Do not promise actions: PPMA acts through its own decisions, not through this "
     "reply. Say what you do not know."
 )
+
+REQUEST_BOX_FRAMING = (
+    "The user typed this into PPMA's own app. It also went to PPMA as a request, which PPMA takes "
+    "in and may act on separately. If it asks something, answer in a few sentences from what the "
+    "surface shows. If it asks PPMA to do something, say in one or two sentences what you know "
+    "that bears on it; never say it is done or promise it. Say what you do not know."
+)
+"""The converse framing for the PPMA app's request box (ADR-0040): the answer comes first, the
+request's intake and the Commander run beside it."""
 
 
 def skip_gate(message: Message) -> bool:
@@ -125,6 +138,9 @@ class Answering:
 NO_BELIEF_STATUSES = (OutcomeStatus.EXPIRED, OutcomeStatus.FAILED)
 """Outcome statuses that say how delivery went, never something about the user (#297)."""
 
+SHOWN_TYPES = (UI_NOTIFY, UI_DELIVER_BRIEF)
+"""Commands whose plain automatic ``executed`` outcome means only "shown to the user" (#688)."""
+
 
 def stays_on_work(
     payload: CommandOutcomePayload,
@@ -135,13 +151,27 @@ def stays_on_work(
 
     The answer to one of PPMA's own queries (a tool declared ``effect: none``, or
     ``resources.read``) is input to the decision that asked, already on the work record; an
-    ``expired`` or ``failed`` outcome tells how delivery went. Neither changes a belief about the
-    user or their world. A ``ui.ask`` answer is the user's own words and is always ingested.
+    ``expired`` or ``failed`` outcome tells how delivery went; a notice or brief the app showed on
+    its own (``executed``, ``auto``, no result or detail) says only that it was shown (#688: the
+    feed lists it once its label is committed, so an extract first only delays it). None of them
+    changes a belief about the user or their world. A ``ui.ask`` answer is the user's own words
+    and is always ingested.
     """
     if payload.status in NO_BELIEF_STATUSES:
         return f"outcome {payload.status.value}: kept on its work record"
     if work is None or work.kind != "command" or work.target is None or work.type is None:
         return None
+    if (
+        work.type in SHOWN_TYPES
+        and payload.status is OutcomeStatus.EXECUTED
+        and payload.path is OutcomePath.AUTO
+        and payload.result is None
+        and payload.detail is None
+    ):
+        return f"{work.type} shown: kept on its work record"
+    if holding_tool(work.target, work.type, manifests) is not None:
+        # ADR-0039: a claim's or release's outcome says who holds the work (the holder step).
+        return f"outcome of {work.type}: kept on its work record and the holder record"
     if work.type != UI_ASK and awaits_answer(work.target, work.type, manifests):
         return f"answer to PPMA's query {work.type}: kept on its work record"
     return None
@@ -173,12 +203,18 @@ class Events:
     # ------------------------------------------------------------------ intake
     async def ingest(self, space: str, message: Message) -> Handled:
         """A plain app or user event: gate (unless rule 1), extract, jurisdiction, one commit."""
-        if (
-            message.source.app == "ppma"
-            and message.type == STREAM_STATUS
-            and (status := StreamStatus.model_validate(message.payload)).initial
-            and status.state == "ok"
-        ):
+        status = stream_status(message)
+        # The Core's copy of the app's stream state, in the same commit (TOOLS reads it, #609).
+        streams = (stream_delta(status),) if status is not None else ()
+        if message.type == APP_HOLDER:
+            # ADR-0039: who holds a piece of the app's work is a typed fact; no model reads it.
+            proposal = await self._ingestor.record(
+                space,
+                message,
+                decision_id=self._ids(),
+                summary=f"{APP_HOLDER} from {message.source.app}",
+            )
+        elif status is not None and status.initial and status.state == "ok":
             # Establishing transport alone says nothing new about the user's world.
             # Keep its skeleton/provenance, using the existing model-free record seam.
             # A confirmed outage and recovery do go through ordinary memory intake.
@@ -196,7 +232,9 @@ class Events:
             proposal = await self._ingestor.ingest(
                 space, message, skip_gate=skip_gate(message), decision_id=self._ids()
             )
-        handled = await self._commit_proposal(space, message, proposal, decision_id=None)
+        handled = await self._commit_proposal(
+            space, message, proposal, decision_id=None, extra=streams
+        )
         return await self.after_entries(space, handled, trigger=message.id)
 
     async def resume(self, trigger: TimerTrigger) -> Handled:
@@ -450,9 +488,9 @@ class Events:
         rationale = "Answered in conversation"
         try:
             # The turn is the user's own words, unlabelled: it carries every sensitive label.
-            text, _answer = await self._asks.labelled(SENSITIVE).text(
+            text, answer = await self._asks.labelled(SENSITIVE).text(
                 Task.CONVERSE_REPLY,
-                CONVERSE_FRAMING,
+                REQUEST_BOX_FRAMING if request.app == INBOX_APP else CONVERSE_FRAMING,
                 "Reply to the user's turn.",
                 context=[
                     now_block(self._commit.clock()),
@@ -460,6 +498,8 @@ class Events:
                     text_block("TURN", request.text),
                 ],
             )
+            # What it cost and which agent wrote it, like every decision (#367, #368).
+            basis.extend(Cost().plus(answer).refs())
         except TransientInferenceError:
             raise
         except InferenceError as exc:

@@ -7,7 +7,9 @@ lifecycle, a converse turn streams, an issued command's expiry fires, and ``stop
 """
 
 import asyncio
+import logging
 from datetime import timedelta
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
@@ -113,19 +115,20 @@ async def test_user_correction_commits_a_statement_and_delivers_memory_updated(
 
 
 @pytest.mark.anyio
-async def test_request_with_manifest_delivers_a_notify_command(tmp_path: Path) -> None:
+async def test_request_with_manifest_delivers_a_notify_command(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     built = helpers.build_runtime(tmp_path)
     await built.core.register_manifest(_manifest())
     await built.runtime.start()
     try:
         stream = built.runtime.delivery.stream(_SPACE, "notes")
-        await built.runtime.doorbell.ingest(
-            _SPACE,
-            MessageBatch(
-                messages=[helpers.event(_SPACE, "user.request", payload={"text": "remind me"})]
-            ),
-        )
-        entries = await helpers.collect_until(stream, lambda entry: entry.message.type == UI_NOTIFY)
+        user_event = helpers.event(_SPACE, "user.request", payload={"text": "remind me"})
+        with caplog.at_level(logging.INFO, logger="ppma.core.asking"):
+            await built.runtime.doorbell.ingest(_SPACE, MessageBatch(messages=[user_event]))
+            entries = await helpers.collect_until(
+                stream, lambda entry: entry.message.type == UI_NOTIFY
+            )
         command = entries[-1].message
         assert command.type == UI_NOTIFY
         assert command.target == "notes"  # the core acknowledgement answers the requesting app
@@ -133,6 +136,11 @@ async def test_request_with_manifest_delivers_a_notify_command(tmp_path: Path) -
         assert command.decision_id is not None
         assert command.rationale is not None
         assert "core rule 2" in command.rationale  # the Core's acknowledgement, not the agent's
+        trace = sha256(str(user_event.id).encode("utf-8")).hexdigest()[:16]
+        ask_logs = [r.getMessage() for r in caplog.records if r.name == "ppma.core.asking"]
+        assert any("task=ingest.extract" in line and f"token={trace}" in line for line in ask_logs)
+        assert any("task=command.decide" in line and "token=none" in line for line in ask_logs)
+        assert not any(str(user_event.id) in line for line in ask_logs)
         explanation = await built.views.explanation(_SPACE, command.decision_id)
         assert explanation is not None
         assert explanation.rationale

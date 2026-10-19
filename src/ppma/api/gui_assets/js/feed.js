@@ -1,9 +1,9 @@
 // The home screen: PPMA's feed (#286). Questions that need you on top, everything else below.
 
 import { feed, sources } from "./client.js";
-import { ago, fill, h, icon } from "./dom.js";
+import { ago, fill, h, icon, inZone } from "./dom.js";
 
-const KIND_ICON = { notification: "bell", question: "ask", brief: "brief" };
+const KIND_ICON = { notification: "bell", question: "ask", brief: "brief", request: "check", answer: "brief" };
 
 export function renderFeed(root, { openApps, linked = () => 0, notice = null }) {
   // linked() is null until the app list first answers: the feed then shows no empty state yet,
@@ -12,29 +12,48 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
   const openWhy = new Set();
   const reasons = new Map(); // id -> Promise<Explanation>, so redraws don't refetch
   const drafts = new Map(); // id -> free-text answer being typed, so redraws don't lose it
+  const submitting = new Map(); // id -> { answer, state }, held until the outcome reaches the feed
+  const confirmed = new Map(); // bounded terminal states; older snapshots cannot reopen them
+  const reinserted = new Set(); // cards absent on wire, briefly retained during submission
+  const answerTimers = new Map(); // id -> bounded wait for the asynchronous command outcome
   const errors = new Map(); // id -> why the last answer/dismiss failed
+  const detached = new Map(); // id -> title for a timed-out card omitted from the server Feed
   let shown = null; // the item list last drawn, as JSON
+  let wanted = null; // the item a desktop notification's click asked to see (#629)
+  const asking = { draft: "", sending: false, note: null, failed: false }; // the request box (#653)
 
   const draw = () => {
     // Keep the caret in a free-text answer across a redraw.
-    const focused = document.activeElement?.dataset?.draft ?? null;
-    fill(root, header(), notice, body()); // notice: what PPMA set aside (#530), kept across redraws
+    const active = document.activeElement;
+    const focused = active?.dataset?.draft ?? null;
+    const selection = typeof active?.selectionStart === "number"
+      ? [active.selectionStart, active.selectionEnd] : null;
+    fill(root, header(), requestBox(), notice, body()); // notice: what PPMA set aside (#530), kept across redraws
+    for (const field of root.querySelectorAll(".free-text textarea")) sizeReply(field);
     if (focused) {
-      const input = root.querySelector(`input[data-draft="${CSS.escape(focused)}"]`);
+      const input = root.querySelector(`[data-draft="${CSS.escape(focused)}"]`);
       input?.focus();
-      input?.setSelectionRange(input.value.length, input.value.length);
+      if (input && selection) input.setSelectionRange(...selection);
+    }
+    if (wanted !== null) {
+      const target = root.querySelector(`[data-item="${CSS.escape(wanted)}"]`);
+      if (target) {
+        target.classList.add("is-focused");
+        target.scrollIntoView({ block: "center", behavior: "smooth" });
+      }
+      if (target || shown !== null) wanted = null; // listed, or not in the feed any more
     }
   };
 
   const header = () => {
     const today = new Date();
-    const hour = today.getHours();
+    const hour = Number(new Intl.DateTimeFormat("en-US", inZone({ hour: "numeric", hourCycle: "h23" })).format(today));
     const greeting = hour < 5 ? "Good night" : hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
     const pending = items.filter((i) => i.kind === "question" && i.status === "pending").length;
     return h(
       "header",
       { class: "feed-head" },
-      h("p", { class: "eyebrow" }, today.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })),
+      h("p", { class: "eyebrow" }, today.toLocaleDateString(undefined, inZone({ weekday: "long", month: "long", day: "numeric" }))),
       h("h1", { class: "greeting" }, greeting + "."),
       h(
         "p",
@@ -48,14 +67,75 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
     );
   };
 
+  // The owner asks PPMA (#653): the text goes in as a user.request from the PPMA app. The feed
+  // shows the request at once as a "request" card (#695), working until PPMA has decided on it.
+  // An "answer" card from what PPMA holds follows within one model call (ADR-0040, #662); what
+  // PPMA does about the request comes back as cards of their own.
+  const requestBox = () => {
+    const input = h("input", {
+      class: "input",
+      type: "text",
+      placeholder: "Ask PPMA to do something…",
+      "aria-label": "Ask PPMA",
+      value: asking.draft,
+      disabled: asking.sending,
+      dataset: { draft: "__request" },
+      oninput: (event) => {
+        asking.draft = event.target.value;
+      },
+    });
+    return h(
+      "form",
+      {
+        class: "request-box",
+        onsubmit: (event) => {
+          event.preventDefault();
+          const text = asking.draft.trim();
+          if (text && !asking.sending) sendRequest(text);
+        },
+      },
+      h("div", { class: "request-row" }, input, h("button", { class: "btn btn-primary", type: "submit", disabled: asking.sending }, asking.sending ? "Sending…" : "Ask")),
+      asking.note && h("p", { class: asking.failed ? "message error" : "fineprint" }, asking.note),
+    );
+  };
+
+  const sendRequest = async (text) => {
+    asking.sending = true;
+    asking.note = null;
+    draw();
+    try {
+      const sent = await feed.ask(text);
+      if (sent?.preview) {
+        asking.failed = true; // nothing left: keep the text, like a failed send
+        asking.note = "Preview: not sent. Open PPMA from its desktop app to ask it.";
+      } else {
+        asking.draft = "";
+        asking.failed = false;
+        asking.note = null; // the request's own card says it arrived
+      }
+    } catch (error) {
+      asking.failed = true;
+      asking.note = `Not sent: ${error?.message ?? error}`;
+    }
+    asking.sending = false;
+    await refresh();
+  };
+
   const body = () => {
     const visible = items.filter((i) => i.status !== "dismissed").reverse();
-    if (visible.length === 0) return emptyState();
+    // A timed-out, re-inserted card must not become actionable again, but its error must
+    // remain visible even when the server has stopped listing the question (F11).
+    const notices = [...detached].filter(([id]) =>
+      errors.has(id) && !items.some((item) => item.id === id)).map(([id, title]) =>
+      h("p", { class: "message error", role: "alert" }, `${title}: ${errors.get(id)}`));
+    if (visible.length === 0) return notices.length
+      ? h("div", { class: "feed-body" }, notices, emptyState()) : emptyState();
     const needs = visible.filter((i) => i.kind === "question" && i.status === "pending");
     const rest = visible.filter((i) => !needs.includes(i));
     return h(
       "div",
       { class: "feed-body" },
+      notices,
       needs.length > 0 && section("Needs you", needs),
       rest.length > 0 && section(needs.length > 0 ? "Earlier" : "Latest", rest),
     );
@@ -100,6 +180,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
       "article",
       {
         class: `card kind-${item.kind} sev-${item.severity}${answered || expired ? " is-done" : ""}`,
+        dataset: { item: item.id },
       },
       h(
         "div",
@@ -110,7 +191,32 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
       ),
       h("h3", { class: "card-title" }, item.title),
       item.body && h("p", { class: "card-body" }, item.body),
-      item.kind === "question" && item.status === "pending" && questionActions(item),
+      item.kind === "question" && item.status === "pending" &&
+        (submitting.has(item.id)
+          ? h(
+              "p",
+              { class: "card-answer muted", "aria-live": "polite",
+                "aria-busy": ["sending", "dismissing"].includes(submitting.get(item.id).state) ? "true" : "false" },
+              submitting.get(item.id).state === "dismissing"
+                ? "Dismissing this question…"
+                : submitting.get(item.id).state === "dismissed"
+                  ? "Dismissal submitted. Awaiting confirmation…"
+                  : submitting.get(item.id).state === "sending"
+                    ? "Sending your reply… "
+                    : "Reply submitted. Awaiting confirmation… ",
+              submitting.get(item.id).answer?.answer ?? "",
+            )
+          : questionActions(item)),
+      item.kind === "request" &&
+        h(
+          "p",
+          { class: "card-answer muted", "aria-busy": item.status === "working" ? "true" : "false" },
+          item.status === "working"
+            ? "PPMA is working on it…"
+            : item.status === "failed"
+              ? "PPMA could not take this in. Try again in a moment."
+              : "PPMA has looked at this.",
+        ),
       errors.has(item.id) && h("p", { class: "message error" }, errors.get(item.id)),
       answered && item.answer && h("p", { class: "card-answer" }, icon("check", 14), "You answered: ", item.answer.answer),
       expired && h("p", { class: "card-answer muted" }, "This question expired."),
@@ -133,8 +239,8 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
             "Why?",
           ),
         item.kind === "question" &&
-          item.status === "pending" &&
-          h("button", { class: "link-btn", type: "button", onclick: () => act(item.id, () => feed.dismiss(item.id)) }, "Dismiss"),
+          item.status === "pending" && !submitting.has(item.id) &&
+          h("button", { class: "link-btn", type: "button", onclick: () => submitDismiss(item.id) }, "Dismiss"),
       ),
       openWhy.has(item.id) && whyPanel(item),
     );
@@ -142,21 +248,19 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
 
   const questionActions = (item) => {
     const input = item.allow_free_text
-      ? h("input", {
+      ? h("textarea", {
           class: "input",
-          type: "text",
+          rows: "2",
           placeholder: "Or answer in your own words",
           "aria-label": "Your answer",
-          value: drafts.get(item.id) ?? "",
           dataset: { draft: item.id },
-          oninput: (event) => drafts.set(item.id, event.target.value),
-        })
+          oninput: (event) => {
+            drafts.set(item.id, event.target.value);
+            sizeReply(event.target);
+          },
+        }, drafts.get(item.id) ?? "")
       : null;
-    const send = (answer) =>
-      act(item.id, async () => {
-        await feed.answer(item.id, answer);
-        drafts.delete(item.id);
-      });
+    const send = (answer) => submitAnswer(item.id, answer);
     return h(
       "div",
       { class: "card-actions" },
@@ -184,38 +288,147 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
     );
   };
 
+  const sizeReply = (field) => {
+    field.style.height = "auto";
+    field.style.height = `${Math.min(field.scrollHeight, 180)}px`;
+  };
+
+  const clearSubmitting = (id) => {
+    submitting.delete(id);
+    if (answerTimers.has(id)) window.clearTimeout(answerTimers.get(id));
+    answerTimers.delete(id);
+  };
+
+  // Preserve a failure when its card disappears from a later Feed read, without an unbounded
+  // error cache. Visible cards render their own error; missing cards use a detached alert.
+  const rememberDetached = (id) => {
+    const previous = items.find((item) => item.id === id);
+    detached.delete(id);
+    detached.set(id, previous?.title ?? id);
+    if (detached.size > 20) {
+      const oldest = detached.keys().next().value;
+      detached.delete(oldest);
+      errors.delete(oldest);
+      drafts.delete(oldest);
+    }
+  };
+
+  // Bound the HTTP send and the later outcome confirmation separately. A timed-out HTTP request
+  // may still finish at the server: never retry automatically, and ignore late responses.
+  const armPendingTimeout = (id, pending, milliseconds) => {
+    if (answerTimers.has(id)) window.clearTimeout(answerTimers.get(id));
+    const timer = window.setTimeout(() => {
+      if (submitting.get(id) !== pending) return;
+      clearSubmitting(id);
+      // Keep the uncertainty warning if a still-visible card disappears in a later snapshot.
+      // The detached notice is shown only after the card leaves the Feed (F17).
+      rememberDetached(id);
+      // A reinserted ghost card must not become actionable again once the wait expires.
+      if (reinserted.delete(id)) {
+        items = items.filter((item) => item.id !== id);
+      }
+      // An option click has an option_index, not a free-text draft (F12).
+      if (pending.answer?.option_index == null && pending.answer) {
+        drafts.set(id, pending.answer.answer);
+      }
+      errors.set(id, pending.state === "dismissing" || pending.state === "dismissed"
+        ? "Could not confirm dismissal. Check before trying again."
+        : pending.state === "accepted"
+          ? "PPMA accepted your reply but has not confirmed it. Check before sending again."
+          : "Reply status unknown. Check before sending again.");
+      draw();
+    }, milliseconds);
+    answerTimers.set(id, timer);
+  };
+
+  const beginPending = (id, state, answer = null) => {
+    if (submitting.has(id) || confirmed.has(id)) return null;
+    errors.delete(id);
+    detached.delete(id); // a deliberate new submission supersedes its earlier warning
+    const pending = { answer, state };
+    submitting.set(id, pending);
+    armPendingTimeout(id, pending, 30000);
+    draw();
+    return pending;
+  };
+
+  const submitAnswer = async (id, answer) => {
+    const pending = beginPending(id, "sending", answer);
+    if (!pending) return;
+    try {
+      await feed.answer(id, answer);
+      if (submitting.get(id) !== pending) return; // timed out or a terminal frame arrived
+      drafts.delete(id);
+      pending.state = "accepted";
+      armPendingTimeout(id, pending, 90000);
+    } catch (error) {
+      if (submitting.get(id) !== pending) return;
+      clearSubmitting(id);
+      rememberDetached(id); // the server may omit this question on the follow-up read (F14)
+      reinserted.delete(id);
+      errors.set(id, `Not sent: ${error?.message ?? error}`);
+    }
+    draw();
+    await refresh();
+  };
+
+  const submitDismiss = async (id) => {
+    const pending = beginPending(id, "dismissing");
+    if (!pending) return;
+    try {
+      await feed.dismiss(id);
+      if (submitting.get(id) !== pending) return;
+      pending.state = "dismissed";
+      armPendingTimeout(id, pending, 90000);
+    } catch (error) {
+      if (submitting.get(id) !== pending) return;
+      clearSubmitting(id);
+      rememberDetached(id); // the server may omit this question on the follow-up read (F14)
+      reinserted.delete(id);
+      errors.set(id, `Not sent: ${error?.message ?? error}`);
+    }
+    draw();
+    await refresh();
+  };
+
   const whyPanel = (item) => {
     const panel = h("div", { class: "why" }, h("p", { class: "muted" }, "Loading the reasons…"));
-    if (!reasons.has(item.id)) reasons.set(item.id, feed.why(item.id));
-    reasons
-      .get(item.id)
+    if (!reasons.has(item.id)) {
+      reasons.set(item.id, feed.why(item.id));
+      // A long-lived desktop session may inspect thousands of items: bound the cache (F18).
+      if (reasons.size > 250) reasons.delete(reasons.keys().next().value);
+    }
+    const promise = reasons.get(item.id);
+    promise
       .then((explanation) => {
-        fill(panel, 
+        const basis = distinctBasis(explanation.basis);
+        // Preserve distinct provenance: rows with matching visible notes must show their refs.
+        const count = new Map();
+        for (const b of basis) {
+          const key = JSON.stringify([b.kind, b.note ?? b.ref]);
+          count.set(key, (count.get(key) ?? 0) + 1);
+        }
+        fill(panel,
           h("p", { class: "why-rationale" }, explanation.rationale),
-          explanation.basis?.length > 0 &&
+          basis.length > 0 &&
             h(
               "ul",
               { class: "why-basis" },
-              explanation.basis.map((b) => h("li", {}, h("span", { class: "basis-kind" }, b.kind), b.note ?? b.ref)),
+              basis.map((b) => h("li", {},
+                h("span", { class: "basis-kind" }, b.kind),
+                b.note ?? b.ref,
+                count.get(JSON.stringify([b.kind, b.note ?? b.ref])) > 1 &&
+                  h("span", { class: "muted" }, ` (ref: ${b.ref ?? "unknown"})`),
+              )),
             ),
         );
       })
       .catch((error) => {
-        reasons.delete(item.id);
+        // A slow rejected promise must not evict a newer request for the same item.
+        if (reasons.get(item.id) === promise) reasons.delete(item.id);
         fill(panel, h("p", { class: "error" }, String(error.message ?? error)));
       });
     return panel;
-  };
-
-  /** Run an answer/dismiss; on failure, say so on the card instead of failing silently. */
-  const act = async (id, action) => {
-    errors.delete(id);
-    try {
-      await action();
-    } catch (error) {
-      errors.set(id, `Not sent: ${error?.message ?? error}`);
-    }
-    await refresh();
   };
 
   const refresh = () => feed.list().then(update, () => draw());
@@ -223,17 +436,77 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
     const json = JSON.stringify(next);
     if (!force && json === shown) return; // a poll with no news: leave the page alone
     shown = json;
-    items = next;
+    // Any terminal question outranks an older pending frame, including a dismissed or expired one.
+    // A temporarily missing item is not evidence that the submission failed.
+    for (const item of next) {
+      if (item.kind !== "question" || item.status === "pending") continue;
+      confirmed.delete(item.id); // refresh order for bounded retention
+      confirmed.set(item.id, item);
+      // Feed retains ~200 cards. Bounded history protects recent stale frames without a leak.
+      if (confirmed.size > 250) confirmed.delete(confirmed.keys().next().value);
+      reinserted.delete(item.id);
+      detached.delete(item.id);
+      errors.delete(item.id);
+      drafts.delete(item.id);
+      clearSubmitting(item.id);
+    }
+    const displayed = next.map((item) =>
+      item.status === "pending" && confirmed.has(item.id) ? confirmed.get(item.id) : item);
+    for (const item of next) {
+      reinserted.delete(item.id);
+      // A still-visible card displays its own error; keep detached metadata until a
+      // terminal state or deliberate retry, so a later missing frame can show a notice.
+      if (!errors.has(item.id)) detached.delete(item.id);
+    }
+    for (const id of submitting.keys()) {
+      if (!displayed.some((item) => item.id === id)) {
+        const previous = items.find((item) => item.id === id);
+        if (previous) {
+          displayed.push(previous);
+          reinserted.add(id);
+        }
+      }
+    }
+    // Close Why panels for items no longer rendered, including those removed by SSE.
+    // Keep panels for temporarily retained in-flight submissions (F19).
+    const visibleIds = new Set(displayed.map((item) => item.id));
+    for (const id of openWhy) {
+      if (!visibleIds.has(id)) openWhy.delete(id);
+    }
+    items = displayed;
     draw();
   };
 
   draw();
   const unsubscribe = feed.subscribe((next) => update(next, false));
-  return { redraw: draw, dispose: unsubscribe };
+  /** Scroll to one item and mark it, once the feed lists it (a notification was clicked). */
+  const focus = (id) => {
+    wanted = id;
+    shown = null; // the next read draws, even with no news
+    refresh();
+  };
+  const dispose = () => {
+    unsubscribe();
+    for (const id of answerTimers.keys()) clearSubmitting(id);
+  };
+  return { redraw: draw, dispose, focus };
 }
 
 function labelFor(item) {
   if (item.kind === "question") return "Question";
   if (item.kind === "brief") return "Brief";
+  if (item.kind === "request") return "You asked";
+  if (item.kind === "answer") return "Answer";
   return "Notice";
+}
+
+/** De-duplicate only identical displayed evidence; never erase provenance or merge distinct refs. */
+export function distinctBasis(basis = []) {
+  const seen = new Set();
+  return (basis ?? []).filter((entry) => {
+    const key = JSON.stringify([entry.kind, entry.ref, entry.note]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }

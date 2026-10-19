@@ -7,15 +7,16 @@ from ppma_bridge.google.auth import GMAIL_SCOPE
 from ppma_bridge.google.http import GoogleHTTP
 from ppma_bridge.sdk import AppRuntime
 
-from ppma_gmail.api import GmailAPI
+from ppma_gmail.api import WINDOW_DAYS, GmailAPI
 from ppma_gmail.connector import GmailConnector
 from ppma_gmail.models import manifest
 
 
 def _build(runtime: AppRuntime, http: GoogleHTTP, options: dict[str, Any]) -> Sensor:
-    if options:
+    if set(options) - {"window_days"}:
         raise ValueError("Gmail has no write or cross-account options")
-    return GmailConnector(runtime, GmailAPI(http))
+    api = GmailAPI(http, window_days=options.get("window_days", WINDOW_DAYS))
+    return GmailConnector(runtime, api)
 
 
 def definition() -> ConnectorDefinition:

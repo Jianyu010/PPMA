@@ -13,10 +13,12 @@ from ppma.core.commit import Applied
 from ppma.core.credentials import Issued, Revoked
 from ppma.core.decisions import ActivationDecision, DispatchRequest
 from ppma.core.triggers import Profile, Trigger
+from ppma.core.user_zone import UserZone
 from ppma.storage.ports.read import FileRef, LedgerEntry, StateRecord
 from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.envelope import Message
 from ppma_contracts.flow import Clearance, ClearanceLevel, FlowPolicy, LabelSetting, Sensitivity
+from ppma_contracts.holding import HoldingPolicy, TakeOpenSetting
 from ppma_contracts.manifest import AppManifest, ManifestReceipt
 
 
@@ -93,6 +95,16 @@ class Core(Protocol):
     async def label_import(
         self, space: str, messages: Sequence[Message], sensitivity: Sensitivity
     ) -> None: ...
+
+    async def holding_policy(self, space: str) -> HoldingPolicy: ...
+
+    async def set_take_open(self, space: str, app: str, take_open: bool) -> TakeOpenSetting: ...
+
+    async def timezone(self, space: str) -> UserZone: ...
+
+    async def detect_timezone(self, space: str, name: str) -> UserZone: ...
+
+    async def pin_timezone(self, space: str, name: str | None) -> UserZone: ...
 
     async def register_plugin(
         self, kind: str, name: str, body: Mapping[str, Any], *, registered_by: str

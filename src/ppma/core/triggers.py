@@ -104,6 +104,8 @@ class Profile:
 
     ``routing`` maps a port task key (e.g. ``"converse.reply"``) to an adapter name, overriding
     bootstrap's defaults. ``stream`` asks the Core to emit reply text as it is produced.
+    ``urgent`` lets the lane's events into a space's ingest lock before waiting background work:
+    a user is waiting on them (#688).
     """
 
     name: str
@@ -111,12 +113,13 @@ class Profile:
     stream: bool = False
     cost_cap_usd: float | None = None
     routing: Mapping[str, str] = field(default_factory=dict)
+    urgent: bool = False
 
     def __post_init__(self) -> None:
         for key in self.routing:
             check_route_key(key)
 
 
-INTERACTIVE = Profile(name="interactive", latency_budget_s=10.0, stream=True)
+INTERACTIVE = Profile(name="interactive", latency_budget_s=10.0, stream=True, urgent=True)
 BACKGROUND = Profile(name="background", latency_budget_s=120.0)
 DISPATCHES = Profile(name="dispatches", latency_budget_s=300.0)

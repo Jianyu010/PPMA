@@ -3,6 +3,8 @@
 from datetime import datetime
 from typing import Any, Literal
 
+from pydantic import Field
+
 from ppma_contracts.base import AppId, ContractModel
 from ppma_contracts.manifest import AppManifest
 
@@ -92,8 +94,21 @@ class NativeStatus(BridgeModel):
     last_seen_at: datetime | None = None
 
 
+class FolderRequest(BridgeModel):
+    """One folder a linked app should start or stop watching (#663); a path, in the body."""
+
+    path: str = Field(min_length=1, max_length=4096)
+
+
+class Folders(BridgeModel):
+    """The folders a linked app watches, and what it calls them (``Repositories``)."""
+
+    label: str = Field(max_length=60)
+    folders: list[str]
+
+
 class ConnectorOffer(BridgeModel):
-    """A connector this install ships, and whether the owner added it (#543)."""
+    """A connector this install offers, and whether the owner added it (#543)."""
 
     app: AppId
     distribution: str
@@ -103,3 +118,35 @@ class ConnectorOffer(BridgeModel):
     installed_version: str | None = None
     compatible: bool
     reason: str | None = None
+    source: Literal["shipped", "download"] = "shipped"
+    """Shipped with this install, or downloadable from its own signed release."""
+
+
+class DownloadState(BridgeModel):
+    """Whether connectors can be downloaded from this install's own release (#543)."""
+
+    state: Literal["available", "rolling", "no_release", "no_access", "offline", "unverified"]
+    release: str | None = None
+
+
+class AccountRequest(BridgeModel):
+    """Connect a connector's account from the GUI, as ``ppma-bridge connect`` does (#543).
+
+    ``client`` is the Google Desktop OAuth client JSON the owner chose; without it the client
+    kept from an earlier connect is used.
+    """
+
+    account: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,47}$")
+    test_account: Literal[True]
+    client: dict[str, Any] | None = None
+
+
+class AccountStatus(BridgeModel):
+    """Where connecting a connector's account stands; never a token or a client secret."""
+
+    app: AppId
+    state: Literal["none", "waiting", "connected", "failed"]
+    account: str | None = None
+    has_client: bool = False
+    url: str | None = None
+    detail: str | None = None

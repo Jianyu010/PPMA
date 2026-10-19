@@ -37,3 +37,172 @@ def test_a_list_of_event_types_reads_as_plain_words() -> None:
         "Tells PPMA when: event added, reminder fired.",
         "Meals and calorie targets (health suite).",
     ]
+
+
+WATCH_SCRIPT = """
+globalThis.window = { location: { search: "" } };
+const { afterRead, signingIn, stillWatched, LOST_AFTER_MS } = await import(__APPS__);
+const url = "https://accounts.google.com/x";
+const waiting = { app: "gcal", state: "waiting", account: "personal", url };
+const connected = { app: "gmail", state: "connected", account: "personal" };
+const out = {};
+
+// A sign-in under way: failed reads keep it until LOST_AFTER_MS from the first failed read began.
+let w = { status: waiting, missingSince: null };
+w = afterRead(w, null, 0, 1500);
+out.firstMiss = [w.status.state, w.missingSince];
+w = afterRead(w, null, 3000, 11999);
+out.justBefore = w.status.state;
+w = afterRead(w, null, 11999, LOST_AFTER_MS);
+out.lost = [w.status.state, w.status.url, signingIn(w.status)];
+out.lostIsNotWatched = stillWatched([w.status], new Set()).length;
+
+// A read that answers resets the count, so a later failure starts a new window.
+let r = afterRead({ status: waiting, missingSince: 0 }, null, 1500, 9000);
+r = afterRead(r, waiting, 10500, 10600);
+out.reset = r.missingSince;
+r = afterRead(r, null, 12000, 13000);
+out.afterReset = [r.status.state, r.missingSince];
+
+// A hung bridge: two reads of ten seconds each are enough, counted by time, not by number.
+let hung = afterRead({ status: waiting, missingSince: null }, null, 0, 10000);
+hung = afterRead(hung, null, 11500, 21500);
+out.hung = hung.status.state;
+
+// A connected account whose connector is starting is never shown as a failed sign-in.
+let c = { status: connected, missingSince: null };
+for (let t = 0; t < 120000; t += 1500) c = afterRead(c, null, t, t + 1000);
+out.connected = [c.status.state, c.missingSince, signingIn(c.status)];
+out.connectedWatched = stillWatched([connected], new Set()).length;
+out.connectedListed = stillWatched([connected], new Set(["gmail"])).length;
+
+// A new sign-in after a lost one starts with no failed reads behind it.
+const fresh = afterRead({ status: waiting, missingSince: null }, null, 50000, 51000);
+out.fresh = [fresh.status.state, fresh.missingSince];
+
+out.signingIn = ["none", "failed", "connected"].map((state) => signingIn({ state }));
+out.waitingSigningIn = signingIn(waiting);
+console.log(JSON.stringify(out));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_a_sign_in_the_bridge_stops_answering_for_is_shown_unreachable() -> None:
+    """#543: a sign-in unread for LOST_AFTER_MS is unreachable and no longer read (#584)."""
+    script = WATCH_SCRIPT.replace("__APPS__", json.dumps((ASSETS / "js" / "apps.js").as_uri()))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "firstMiss": ["waiting", 0],
+        "justBefore": "waiting",
+        "lost": ["unreachable", None, True],
+        "lostIsNotWatched": 0,
+        "reset": None,
+        "afterReset": ["waiting", 12000],
+        "hung": "unreachable",
+        "connected": ["connected", None, False],
+        "connectedWatched": 1,
+        "connectedListed": 0,
+        "fresh": ["waiting", 50000],
+        "signingIn": [False, False, False],
+        "waitingSigningIn": True,
+    }
+
+
+FOLDER_SCRIPT = """
+globalThis.window = { location: { search: "" } };
+const { chooseFolder } = await import(__APPS__);
+const picker = (answer) => ({ pickFolder: async () => answer });
+console.log(JSON.stringify([
+  await chooseFolder(picker("/Users/me/repo"), "ignored"),
+  await chooseFolder(picker(null), "/typed"),
+  await chooseFolder(undefined, "  /typed/repo  "),
+  await chooseFolder({}, "   "),
+]));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_a_folder_comes_from_the_desktop_picker_else_the_typed_path() -> None:
+    """#663: the desktop app picks a folder; a browser types one; cancelling adds nothing."""
+    script = FOLDER_SCRIPT.replace("__APPS__", json.dumps((ASSETS / "js" / "apps.js").as_uri()))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == ["/Users/me/repo", None, "/typed/repo", None]
+
+
+REMOVE_SCRIPT = """
+globalThis.window = { location: { search: "" } };
+const { removeConnector, setupSteps } = await import(__APPS__);
+const fake = (cancelFails) => {
+  const calls = [];
+  return {
+    calls,
+    cancel: async (app) => {
+      calls.push(`cancel ${app}`);
+      if (cancelFails) throw new Error("bridge down");
+      return { app, state: "none" };
+    },
+    remove: async (app) => {
+      calls.push(`remove ${app}`);
+      return null;
+    },
+  };
+};
+const out = {};
+for (const state of ["waiting", "unreachable", "failed", "none"]) {
+  const c = fake(false);
+  await removeConnector(c, "gmail", { app: "gmail", state });
+  out[state] = c.calls;
+}
+const down = fake(true);
+await removeConnector(down, "gmail", { app: "gmail", state: "waiting" });
+out.cancelFails = down.calls;
+out.gmail = setupSteps("gmail");
+out.gcal = setupSteps("gcal")[0];
+console.log(JSON.stringify(out));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_remove_cancels_a_running_sign_in_and_the_steps_name_test_users() -> None:
+    """#658: Google refuses an unlisted account and never calls back, so Remove cancels the
+    sign-in instead of waiting it out, and the setup steps say to enable the API and add the
+    account as a test user before creating the client."""
+    script = REMOVE_SCRIPT.replace("__APPS__", json.dumps((ASSETS / "js" / "apps.js").as_uri()))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    out = json.loads(result.stdout)
+    assert out["waiting"] == ["cancel gmail", "remove gmail"]
+    assert out["unreachable"] == ["cancel gmail", "remove gmail"]
+    assert out["failed"] == ["remove gmail"]
+    assert out["none"] == ["remove gmail"]
+    assert out["cancelFails"] == ["cancel gmail", "remove gmail"]
+    enable, audience, client = out["gmail"]
+    assert "enable the Gmail API" in enable
+    assert "Testing" in audience
+    assert "Test users" in audience
+    assert "Desktop app" in client
+    assert "JSON" in client
+    assert "Google Calendar API" in out["gcal"]

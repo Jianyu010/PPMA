@@ -3,14 +3,17 @@
 import base64
 import copy
 import json
+import re
 import threading
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 import httpx
 
 TOKEN = "offline-gmail-upstream-token"
+# The fake's own "now", so `newer_than:` never depends on when a test runs.
+NOW = datetime(2026, 10, 18, tzinfo=UTC)
 CONTROL = "offline-gmail-control-key"
 
 
@@ -27,14 +30,23 @@ class FakeGmail:
         self.server: ThreadingHTTPServer | None = None
         self.worker: threading.Thread | None = None
         self.lock = threading.RLock()
+        self.now = NOW
 
-    def receive(self, identifier: str, subject: str, *, labels: list[str] | None = None) -> None:
+    def receive(
+        self,
+        identifier: str,
+        subject: str,
+        *,
+        labels: list[str] | None = None,
+        received_at: datetime | None = None,
+    ) -> None:
+        received_at = received_at or self.now - timedelta(days=1)
         with self.lock:
             self.sequence += 1
             self.records[identifier] = {
                 "id": identifier,
                 "threadId": "thread-" + identifier,
-                "internalDate": str(int(datetime(2026, 10, 17, tzinfo=UTC).timestamp() * 1000)),
+                "internalDate": str(int(received_at.timestamp() * 1000)),
                 "snippet": "Test mail snippet.",
                 "labelIds": labels or ["INBOX", "UNREAD"],
                 "payload": {
@@ -85,14 +97,14 @@ class FakeGmail:
                 ]
                 return self._page(records, params, "history", historyId=str(self.sequence))
             if request.url.path == root + "/messages":
+                matches = self._query(params.get("q", ""))
+                if matches is None:
+                    return httpx.Response(400, json={"error": "unsupported query"})
                 return self._page(
                     [
                         {"id": identifier}
                         for identifier, record in self.records.items()
-                        if params.get("q") != "-in:sent -in:draft -in:spam -in:trash"
-                        or not {"SENT", "DRAFT", "SPAM", "TRASH"}.intersection(
-                            record.get("labelIds", [])
-                        )
+                        if matches(record)
                     ],
                     params,
                     "messages",
@@ -104,6 +116,27 @@ class FakeGmail:
                 if identifier in self.records:
                     return httpx.Response(200, json=copy.deepcopy(self.records[identifier]))
             return httpx.Response(404)
+
+    def _query(self, query: str) -> Any:
+        """Only `-in:<label>` and `newer_than:<n>d`; anything else is refused, not ignored."""
+        excluded: set[str] = set()
+        since: datetime | None = None
+        for term in query.split():
+            if term.startswith("-in:"):
+                excluded.add(term.removeprefix("-in:").upper())
+            elif match := re.fullmatch(r"newer_than:(\d+)d", term):
+                since = self.now - timedelta(days=int(match[1]))
+            else:
+                return None
+
+        def matches(record: dict[str, Any]) -> bool:
+            if excluded.intersection(record.get("labelIds", [])):
+                return False
+            received = datetime.fromtimestamp(int(record["internalDate"]) / 1000, UTC)
+            # Gmail's newer_than:Nd includes mail received exactly N days ago.
+            return since is None or received >= since
+
+        return matches
 
     def _page(
         self, records: list[dict[str, Any]], params: httpx.QueryParams, key: str, **extra: Any

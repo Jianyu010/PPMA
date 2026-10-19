@@ -1,0 +1,551 @@
+"""Core rule 15 (ADR-0039): PPMA does not do work someone else holds.
+
+Domain-free, through the real API on a scripted ``FakeAgent``: an app reports who holds a piece
+of its work with ``app.holder``; the Core keeps it on a ``commitment`` with no model call, and
+every Commander answer below tries to act on the work anyway (it names the work's URI in its
+args or binds the commitment in ``about``). One test per row of the point 5 table, then the
+claim's race, attribution by causation, release, the hand-over and its end, ``take_open``, and a
+self-set dispatch that binds no holder and runs exactly as before.
+"""
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma.hyper_agent.ports.ask import AskRequest
+from ppma_contracts.envelope import Message
+from ppma_contracts.manifest import AppManifest, ToolDecl
+from ppma_contracts.standard import UI_ASK, UI_NOTIFY
+from tests.api import helpers
+from tests.api import system_helpers as v0
+
+WORK = "code://github/acme/app/issues/7"
+FIX = "code.fix_issue"
+CLAIM = "code.claim_issue"
+RELEASE = "code.release_claim"
+READ = "code.read_issue"
+
+
+def _tool(name: str, *, effect: str = "create", holding: str | None = None) -> ToolDecl:
+    return ToolDecl(
+        name=name,
+        description=f"Tool {name}",
+        input_schema={"type": "object"},
+        effect=effect,
+        reversible=True,
+        holding=holding,
+    )
+
+
+def _manifest(*, claim: bool = True, release: bool = True, app: str = "code") -> AppManifest:
+    tools = [_tool(f"{app}.fix_issue"), _tool(f"{app}.read_issue", effect="none")]
+    if claim:
+        tools.append(_tool(f"{app}.claim_issue", effect="update", holding="claim"))
+    if release:
+        tools.append(_tool(f"{app}.release_claim", effect="update", holding="release"))
+    return AppManifest(app=app, version="1.0.0", display_name=app.title(), tools=tuple(tools))
+
+
+def holder(
+    who: str = "none",
+    *,
+    strength: str = "hard",
+    other: str | None = None,
+    offered: bool = False,
+    closed: bool = False,
+    causation_id: str | None = None,
+    app: str = "code",
+) -> Message:
+    payload: dict[str, Any] = {
+        "work": WORK,
+        "title": "Crash on start",
+        "holder": who,
+        "strength": strength,
+        "offered": offered,
+        "closed": closed,
+    }
+    if other is not None:
+        payload["who"] = other
+    return v0.event("app.holder", app=app, payload=payload, causation_id=causation_id)
+
+
+def _fix(about: list[str] | None = None, *, target: str = "code") -> dict[str, Any]:
+    return {
+        "target": target,
+        "type": f"{target}.fix_issue",
+        "args": {"issue": WORK} if about is None else {},
+        "about": about or [],
+        "confidence": 0.9,
+        "reason": "fix it",
+        "expires_at": None,
+    }
+
+
+def act(request: AskRequest) -> dict[str, Any]:
+    """Every wake: try to fix the issue, naming it by its URI only."""
+    return v0.decide([_fix()])
+
+
+async def _commands(app: Any) -> list[Message]:
+    return [m for m in await v0.ledger_messages(app) if m.kind.value == "command"]
+
+
+async def _types(app: Any) -> list[str]:
+    return [m.type for m in await _commands(app)]
+
+
+async def _commitment(app: Any) -> dict[str, Any]:
+    entries = await v0.records(app, "surface/entries/")
+    (found,) = [e for e in entries.values() if e.get("hold") is not None]
+    return found
+
+
+async def _holds(app: Any) -> list[str]:
+    """Every ``holder_hold`` basis note of the space's decisions."""
+    notes: list[str] = []
+    for value in (await v0.records(app, "decisions/")).values():
+        for ref in value.get("basis", []):
+            if ref.get("kind") == "holder_hold":
+                notes.append(str(ref.get("note", "")))
+    return notes
+
+
+async def _decides(agent: FakeAgent, count: int) -> None:
+    await v0.wait_for(lambda: len(v0.requests_for(agent, "command.decide")) >= count)
+
+
+async def _settle(app: Any) -> None:
+    """Every posted event handled and every wake it caused run (``/_local/settle``)."""
+    response = await helpers.request(
+        app,
+        "POST",
+        f"/_local/settle?space={v0.SPACE}",
+        headers={**v0.AUTH, **v0.JSON},
+        body=helpers.json_body({"timeout": 5.0}),
+    )
+    assert response.status == 200, response.body
+
+
+async def post(app: Any, *messages: Message) -> None:
+    """Post and wait until PPMA has handled it all."""
+    await v0.post(app, *messages)
+    await _settle(app)
+
+
+def _agent(decide: Any, **script: Any) -> FakeAgent:
+    return FakeAgent({"command.decide": decide, **script}, clock=v0.utcnow)
+
+
+async def _claim_of(app: Any) -> Message:
+    found = await v0.stream_until(app, lambda m: m.type == CLAIM, app_id="code")
+    return found[-1]
+
+
+# ---------------------------------------------------------------- intake
+
+
+@pytest.mark.anyio
+async def test_a_holder_report_is_a_commitment_kept_with_no_model_call(tmp_path: Path) -> None:
+    agent = _agent(v0.SILENT_DECIDE)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _manifest())
+        await post(app, holder("user"))
+        await _decides(agent, 1)
+
+        entry = await _commitment(app)
+        assert entry["category"] == "commitment"
+        assert entry["origin"] == "app"
+        assert entry["source_app"] == "code"
+        assert entry["claim"]["data"]["work"] == WORK
+        assert entry["hold"]["holder"] == "user"
+        assert entry["hold"]["strength"] == "hard"
+        assert not v0.requests_for(agent, "ingest.extract"), "no model reads a holder"
+        assert not v0.requests_for(agent, "ingest.gate")
+        (decide,) = v0.requests_for(agent, "command.decide")
+        (shown,) = [e for e in v0.surface_entries(decide) if e["id"] == entry["entry_id"]]
+        assert shown["holder"]["holder"] == "user"
+
+        # a refresh changes nothing (no new hold, no wake); a new holder updates the same entry
+        held_since = entry["hold"]["held_since"]
+        await post(app, holder("user"))
+        await post(app, holder("other", other="Lin"))
+        await _decides(agent, 2)
+        again = await _commitment(app)
+        assert again["entry_id"] == entry["entry_id"]
+        assert again["hold"]["who"] == "Lin"
+        assert again["hold"]["held_since"] > held_since
+        assert len(v0.requests_for(agent, "command.decide")) == 2
+
+        await post(app, holder("none", closed=True))
+
+        async def retired() -> bool:
+            entries = await v0.records(app, "surface/entries/")
+            state = entries[f"surface/entries/{entry['entry_id']}"]["lifecycle"]["state"]
+            return bool(state == "retired")
+
+        await v0.wait_for(retired)
+
+
+# ---------------------------------------------------------------- the point 5 table
+
+
+@pytest.mark.anyio
+async def test_user_hard_hold_is_withheld_with_the_holder_named(tmp_path: Path) -> None:
+    agent = _agent(act)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _manifest())
+        await post(app, holder("user"))
+        await v0.wait_for(lambda: _holds(app))
+
+        notes = await _holds(app)
+        assert "held by the user" in notes[0]
+        assert WORK in notes[0]
+        assert await _types(app) == [], "nothing issued, and no Core notice"
+
+
+@pytest.mark.anyio
+async def test_telling_asking_and_reading_are_never_checked(tmp_path: Path) -> None:
+    def tell_and_read(request: AskRequest) -> dict[str, Any]:
+        commitment = [e["id"] for e in v0.surface_entries(request) if "holder" in e]
+        read = {**_fix(commitment), "type": READ}
+        notice = v0.notify(commitment, target="code")
+        return v0.decide([read, notice])
+
+    agent = _agent(tell_and_read)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _manifest())
+        await post(app, holder("user"))
+        await v0.wait_for(lambda: _types(app))
+        assert sorted(await _types(app)) == [READ, UI_NOTIFY]
+        assert await _holds(app) == []
+
+
+@pytest.mark.anyio
+async def test_other_hard_hold_is_withheld_even_after_a_hand_over(tmp_path: Path) -> None:
+    agent = _agent(act)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _manifest())
+        await post(app, holder("other", other="Lin"))
+        await v0.wait_for(lambda: _holds(app))
+        await post(app, v0.event("user.request", payload={"text": f"please take {WORK}"}))
+        await _decides(agent, 2)
+        await v0.wait_for(lambda: _count_holds(app, 2))
+
+        entry = await _commitment(app)
+        assert entry["hold"]["handover_kind"] == "request"
+        notes = await _holds(app)
+        assert len(notes) >= 2
+        assert all("someone else (Lin)" in note for note in notes)
+        assert FIX not in await _types(app)
+        assert CLAIM not in await _types(app)
+
+
+async def _count_holds(app: Any, count: int) -> bool:
+    return len(await _holds(app)) >= count
+
+
+@pytest.mark.anyio
+async def test_user_soft_hold_asks_once_and_a_yes_hands_it_over(tmp_path: Path) -> None:
+    agent = _agent(act)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _manifest())
+        await post(app, holder("user", strength="soft"))
+        ask = (await v0.stream_until(app, lambda m: m.type == UI_ASK, app_id="code"))[-1]
+        assert "Crash on start" in ask.payload["question"]
+        assert FIX not in await _types(app)
+
+        await v0.post(
+            app,
+            v0.outcome(ask, result={"answer": "Yes, PPMA takes it", "option_index": 0}, app="code"),
+        )
+        claim = await _claim_of(app)
+        assert claim.payload == {"work": WORK}
+        entry = await _commitment(app)
+        assert entry["hold"]["handover_kind"] == "answer"
+        assert [t for t in await _types(app) if t == UI_ASK] == [UI_ASK], "asked once"
+
+
+@pytest.mark.anyio
+async def test_other_soft_is_treated_as_nobody_and_claimed(tmp_path: Path) -> None:
+    agent = _agent(act)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _manifest())
+        await post(app, holder("other", strength="soft", other="Lin"))
+        claim = await _claim_of(app)
+        assert claim.payload["work"] == WORK
+        assert FIX not in await _types(app)
+
+
+@pytest.mark.anyio
+async def test_open_work_is_claimed_first_and_done_once_the_claim_wins(tmp_path: Path) -> None:
+    agent = _agent(act)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _manifest())
+        await post(app, holder("none"))
+        claim = await _claim_of(app)
+        assert FIX not in await _types(app), "the effect waits for the claim"
+        notes = await _holds(app)
+        assert any("claimed first" in note for note in notes)
+
+        await post(app, v0.outcome(claim, app="code"))
+        fix = (await v0.stream_until(app, lambda m: m.type == FIX, app_id="code"))[-1]
+        assert fix.payload == {"issue": WORK}
+        entry = await _commitment(app)
+        assert entry["hold"]["holder"] == "ppma"
+        assert entry["hold"]["claim_state"] == "won"
+        assert [t for t in await _types(app) if t == CLAIM] == [CLAIM], "claimed once"
+        assert not [r for r in v0.requests_for(agent, "ingest.extract")], "no model on claims"
+
+
+@pytest.mark.anyio
+async def test_a_lost_claim_starts_no_work_and_wakes_the_commander(tmp_path: Path) -> None:
+    agent = _agent(act)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _manifest())
+        await post(app, holder("none"))
+        claim = await _claim_of(app)
+        await post(app, v0.outcome(claim, status="rejected", app="code"))
+        await _decides(agent, 2)
+        woke = v0.block(v0.requests_for(agent, "command.decide")[1], "WOKE_BY")
+        assert "answer" in woke["kinds"]
+        await v0.wait_for(lambda: _lost_noted(app))
+
+        assert FIX not in await _types(app)
+        assert (await _commitment(app))["hold"]["claim_state"] == "lost"
+        # the app then says who won: Lin holds it, and PPMA keeps out
+        await post(app, holder("other", other="Lin"))
+        await _decides(agent, 3)
+        assert FIX not in await _types(app)
+        assert [t for t in await _types(app) if t == CLAIM] == [CLAIM]
+
+
+async def _lost_noted(app: Any) -> bool:
+    return any("was not won" in note for note in await _holds(app))
+
+
+@pytest.mark.anyio
+async def test_a_report_caused_by_ppmas_claim_reads_as_ppma(tmp_path: Path) -> None:
+    agent = _agent(act)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _manifest())
+        await post(app, holder("none"))
+        claim = await _claim_of(app)
+        # with the user's credential the app sees "the user" holds it; the cause says PPMA
+        await post(app, holder("user", causation_id=claim.id))
+        fix = (await v0.stream_until(app, lambda m: m.type == FIX, app_id="code"))[-1]
+        assert fix.payload == {"issue": WORK}
+        hold = (await _commitment(app))["hold"]
+        assert hold["holder"] == "ppma"
+        # a later refresh of the same hold, uncaused, is still PPMA's
+        await post(app, holder("user"))
+        assert (await _commitment(app))["hold"]["holder"] == "ppma"
+
+
+@pytest.mark.anyio
+async def test_internal_claim_when_the_app_has_no_claim_tool(tmp_path: Path) -> None:
+    agent = _agent(act)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _manifest(claim=False, release=False))
+        await post(app, holder("none"))
+        await v0.wait_for(lambda: _has(app, FIX))
+        assert sorted(await _types(app)) == [FIX, UI_NOTIFY]
+        notice = next(m for m in await _commands(app) if m.type == UI_NOTIFY)
+        assert notice.payload["title"] == "PPMA took on work"
+        hold = (await _commitment(app))["hold"]
+        assert hold["holder"] == "ppma"
+        assert hold["claim"].startswith("internal:")
+        # the app cannot see the internal claim: its "nobody" leaves PPMA's hold standing
+        await post(app, holder("none"))
+        assert (await _commitment(app))["hold"]["holder"] == "ppma"
+
+
+async def _has(app: Any, type_: str) -> bool:
+    return type_ in await _types(app)
+
+
+# ---------------------------------------------------------------- release
+
+
+def _dispatch_on_it(request: AskRequest) -> dict[str, Any]:
+    woke = v0.block(request, "WOKE_BY")
+    if "mission_report" in woke.get("kinds", []):
+        return v0.SILENT_DECIDE
+    return v0.decide(
+        dispatch={"goal": f"Fix {WORK}", "context": "", "tools": [], "about": [], "deadline": None}
+    )
+
+
+@pytest.mark.anyio
+async def test_a_failed_mission_releases_the_claimed_work(tmp_path: Path) -> None:
+    from ppma.hyper_agent.ports.errors import PermanentInferenceError
+
+    agent = _agent(_dispatch_on_it, **{"mission.run": PermanentInferenceError("crashed")})
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _manifest())
+        await post(app, holder("none"))
+        claim = await _claim_of(app)
+        await post(app, v0.outcome(claim, app="code"))
+        release = (await v0.stream_until(app, lambda m: m.type == RELEASE, app_id="code"))[-1]
+        assert release.payload == {"work": WORK}
+        hold = (await _commitment(app))["hold"]
+        assert hold["holder"] == "none"
+        assert claim.id in hold["released"]
+        # a late report the released claim caused no longer reads as PPMA's
+        await post(app, holder("ppma", causation_id=claim.id))
+        assert (await _commitment(app))["hold"]["holder"] == "none"
+
+
+@pytest.mark.anyio
+async def test_no_release_tool_tells_the_user_once(tmp_path: Path) -> None:
+    from ppma.hyper_agent.ports.errors import PermanentInferenceError
+
+    agent = _agent(_dispatch_on_it, **{"mission.run": PermanentInferenceError("crashed")})
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _manifest(release=False))
+        await post(app, holder("none"))
+        claim = await _claim_of(app)
+        await post(app, v0.outcome(claim, app="code"))
+        await v0.wait_for(lambda: _has(app, UI_NOTIFY))
+        notices = [m for m in await _commands(app) if m.type == UI_NOTIFY]
+        assert len(notices) == 1
+        assert "by hand" in notices[0].payload["body"]
+        assert (await _commitment(app))["hold"]["holder"] == "none"
+
+
+# ---------------------------------------------------------------- hand-over and take_open
+
+
+async def _pin(app: Any, take_open: bool, target: str = "code") -> dict[str, Any]:
+    response = await helpers.request(
+        app,
+        "PUT",
+        f"/v0/spaces/{v0.SPACE}/holding/{target}",
+        headers={**v0.AUTH, **v0.JSON},
+        body=b'{"take_open": ' + (b"true" if take_open else b"false") + b"}",
+    )
+    assert response.status == 200, response.body
+    value: dict[str, Any] = json.loads(response.body)
+    return value
+
+
+@pytest.mark.anyio
+async def test_take_open_is_teammate_by_default_and_the_owner_pins_it(tmp_path: Path) -> None:
+    agent = _agent(v0.SILENT_DECIDE)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _manifest())
+        response = await helpers.request(
+            app, "GET", f"/v0/spaces/{v0.SPACE}/holding", headers=v0.AUTH
+        )
+        policy = json.loads(response.body)
+        (code,) = [a for a in policy["apps"] if a["app"] == "code"]
+        assert code == {**code, "take_open": True, "pinned": False, "acts_as": "user"}
+        pinned = await _pin(app, False)
+        assert pinned["take_open"] is False
+        assert pinned["pinned"] is True
+        response = await helpers.request(
+            app, "GET", f"/v0/spaces/{v0.SPACE}/holding", headers=v0.AUTH
+        )
+        (code,) = [a for a in json.loads(response.body)["apps"] if a["app"] == "code"]
+        assert code["take_open"] is False
+        assert code["pinned"] is True
+
+
+@pytest.mark.anyio
+async def test_delegate_works_only_on_what_was_handed_over(tmp_path: Path) -> None:
+    agent = _agent(act)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _manifest())
+        await _pin(app, False)
+        await post(app, holder("none"))
+        await v0.wait_for(lambda: _holds(app))
+        assert "not handed to PPMA" in (await _holds(app))[0]
+        assert await _types(app) == []
+
+        await post(app, holder("none", offered=True))
+        claim = await _claim_of(app)
+        assert claim.payload["work"] == WORK
+        assert (await _commitment(app))["hold"]["handover_kind"] == "offered"
+
+
+@pytest.mark.anyio
+async def test_a_hand_over_ends_when_the_user_takes_the_work_in_the_app(tmp_path: Path) -> None:
+    def act_unless_claimed(request: AskRequest) -> dict[str, Any]:
+        return act(request)
+
+    agent = _agent(act_unless_claimed)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _manifest())
+        await _pin(app, False)
+        await post(app, holder("none"))
+        await v0.wait_for(lambda: _holds(app))
+        await post(app, v0.event("user.request", payload={"text": f"take {WORK} please"}))
+        claim = await _claim_of(app)
+        assert (await _commitment(app))["hold"]["handover_kind"] == "request"
+
+        # the user then assigns it to themselves in the app: a newer hard hold PPMA did not cause
+        await post(app, holder("user"))
+        hold = (await _commitment(app))["hold"]
+        assert hold["handover"] is None
+        await post(app, v0.outcome(claim, status="rejected", app="code"))
+        await v0.wait_for(lambda: _user_hold_noted(app))
+        assert FIX not in await _types(app)
+
+
+async def _user_hold_noted(app: Any) -> bool:
+    return any("held by the user" in note for note in await _holds(app))
+
+
+@pytest.mark.anyio
+async def test_a_hand_over_survives_a_refresh_of_the_hold_it_was_given_over(
+    tmp_path: Path,
+) -> None:
+    agent = _agent(act)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _manifest())
+        await post(app, holder("user"))
+        await v0.wait_for(lambda: _holds(app))
+        await post(app, v0.event("user.request", payload={"text": f"you take {WORK}"}))
+        claim = await _claim_of(app)
+        await post(app, holder("user"))
+        hold = (await _commitment(app))["hold"]
+        assert hold["handover_kind"] == "request", "a refresh is not a new hold"
+        assert hold["claim"] == claim.id
+
+
+# ---------------------------------------------------------------- PPMA's own initiative
+
+
+@pytest.mark.anyio
+async def test_a_self_set_dispatch_with_no_holder_runs_as_before(tmp_path: Path) -> None:
+    def check_again(request: AskRequest) -> dict[str, Any]:
+        woke = v0.block(request, "WOKE_BY")
+        if "mission_report" in woke.get("kinds", []):
+            return v0.SILENT_DECIDE
+        return v0.decide(
+            dispatch={
+                "goal": "Check for updates again and summarise them",
+                "context": "",
+                "tools": [],
+                "about": [e["id"] for e in v0.surface_entries(request) if "holder" not in e],
+                "deadline": None,
+            }
+        )
+
+    agent = _agent(check_again, **{"ingest.extract": v0.extract_title})
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _manifest())
+        # held work exists, but the dispatch binds none of it
+        await post(app, holder("user"))
+        await post(app, v0.event("code.digest_ready", payload={"title": "Weekly digest"}))
+
+        async def reported() -> bool:
+            return bool(await v0.ledger_of_type(app, "ppma.mission_reported"))
+
+        await v0.wait_for(reported)
+        assert CLAIM not in await _types(app)
+        assert await _holds(app) == [], "nothing was checked: the dispatch binds no held work"
+        dispatches = await v0.records(app, "dispatches/")
+        assert all(d["status"] == "completed" for d in dispatches.values())

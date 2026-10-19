@@ -5,6 +5,10 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
+    labels:
+      - type/chore
+      - source/routine
+      - priority/low
     groups:
       minor-patch:
         update-types:
@@ -15,6 +19,10 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
+    labels:
+      - type/chore
+      - source/routine
+      - priority/low
     groups:
       minor-patch:
         update-types:
@@ -25,6 +33,10 @@ updates:
     directory: "/contracts/ts"
     schedule:
       interval: weekly
+    labels:
+      - type/chore
+      - source/routine
+      - priority/low
     # TypeScript 7 (native compiler) drops the compiler API openapi-typescript needs; verified
     # 2026-10-09 (`make contracts-ts` fails). Revisit when openapi-typescript supports it.
     ignore:

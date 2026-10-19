@@ -5,6 +5,9 @@
 #
 # - publish (every trigger): when main's pyproject.toml names an untagged, newer version with a
 #   dated CHANGELOG.md section, tag the merged release PR's head and publish the GitHub Release.
+# - connectors (every trigger): the newest release without connectors.json gets each connector's
+#   wheel, connectors.json and connectors.json.sig (scripts/ci_connectors.py, #543), signed with
+#   PPMA_CONNECTOR_SIGNING_KEY; the Bridge downloads only from its own version's release.
 # - prepare (schedule and dispatch): while a release is owed, open the release PR on the newest
 #   main commit whose Nightly ran the soak and the live tests and passed, or move the open one
 #   to a newer candidate (never one with `ready`). The candidate first passes the upgrade test from
@@ -53,13 +56,13 @@ jobs:
     steps:
       - name: Fetch main's release scripts (contents API, not git)
         id: fetch
-        timeout-minutes: 3 # three files of at most 55 s each
+        timeout-minutes: 4 # four files of at most 55 s each
         env:
           GH_TOKEN: ${{ github.token }}
           REF: ${{ github.sha }} # main's commit this run belongs to: one tree for every file
         run: |
           mkdir -p "$RUNNER_TEMP/release/scripts"
-          for f in ci_gate.py ci_release.py ci_upgrade.py; do
+          for f in ci_gate.py ci_release.py ci_upgrade.py ci_connectors.py; do
             curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
               -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
               -o "$RUNNER_TEMP/release/scripts/$f" \
@@ -71,6 +74,17 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -m scripts.ci_release publish
+
+      # Signed connector downloads (#543): the newest release's connector wheels, connectors.json
+      # and its Ed25519 signature. Only this pool holds the key; without it nothing is attached.
+      - name: Attach signed connectors to the newest release
+        # Also after a failed publish: the newest release that lacks connectors still gets them.
+        if: ${{ !cancelled() && steps.fetch.outcome == 'success' }}
+        working-directory: ${{ runner.temp }}/release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PPMA_CONNECTOR_SIGNING_KEY: ${{ secrets.PPMA_CONNECTOR_SIGNING_KEY }}
+        run: uv run --no-project --python 3.12 --with 'cryptography>=44' python -m scripts.ci_connectors
 
       - name: Prepare the release PR
         # Also after a failed publish (an inconsistent version on main): a release still owed is

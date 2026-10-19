@@ -1,6 +1,7 @@
 """Tests for ``CallPolicyAgent``: the one retry level for an engine call (ADR-0028 §6, #157)."""
 
 import asyncio
+import selectors
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -11,6 +12,7 @@ from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports import (
     AnswerShapeError,
     AskAnswer,
+    AskBudget,
     AskRequest,
     BudgetExhaustedError,
     ContextBlock,
@@ -178,3 +180,235 @@ def test_answer_with_reask_marks_a_failed_reask_with_two_calls() -> None:
     with pytest.raises(TransientInferenceError) as info:
         asyncio.run(answer_with_reask(_request(), call))
     assert info.value.calls == 2
+
+
+def test_preflight_refused_reask_does_not_spend_an_extra_engine_call() -> None:
+    """#157: one malformed reply + unsent re-ask costs one call, not two."""
+    from ppma.hyper_agent.adapters.agents._render import RawAnswer, ReAsk, answer_with_reask
+    from ppma.hyper_agent.adapters.agents.tally import CallCap, CappedAgent
+    from ppma.hyper_agent.ports import ModelProvenance, Usage
+
+    class ReaskPreflight:
+        name = "reask-preflight"
+
+        def __init__(self) -> None:
+            self.sent = 0
+            self.refused = 0
+
+        async def ask(self, request: AskRequest) -> AskAnswer:
+            async def call(reask: ReAsk | None) -> RawAnswer:
+                if reask is not None:
+                    self.refused += 1
+                    error = BudgetExhaustedError("the repair request was rejected before egress")
+                    error.calls = 0
+                    raise error
+                self.sent += 1
+                return RawAnswer(
+                    text="not json",
+                    usage=Usage(),
+                    provenance=ModelProvenance(adapter=self.name, model=None, at=NOW),
+                )
+
+            return await answer_with_reask(request, call)
+
+    inner = ReaskPreflight()
+    cap = CallCap(2)
+    agent = CappedAgent(inner, cap)
+    with pytest.raises(BudgetExhaustedError, match="repair request") as raised:
+        asyncio.run(agent.ask(_request()))
+    assert raised.value.calls == 1, "the first request reached the engine; the repair did not"
+    assert inner.sent == 1
+    assert inner.refused == 1
+    assert cap.render() == {"max_calls": 2, "sent": 1, "refused": 0}
+
+
+@pytest.mark.parametrize("reask_calls", [0, 1, 2])
+def test_reask_error_preserves_reported_egress(reask_calls: int) -> None:
+    """#157: never turn a known-zero refusal into an invented model call."""
+    from ppma.hyper_agent.adapters.agents._render import RawAnswer, ReAsk, answer_with_reask
+    from ppma.hyper_agent.ports import ModelProvenance, Usage
+
+    async def call(reask: ReAsk | None) -> RawAnswer:
+        if reask is not None:
+            failed = TransientInferenceError("reask failed")
+            failed.calls = reask_calls
+            raise failed
+        return RawAnswer(
+            text="not json",
+            usage=Usage(),
+            provenance=ModelProvenance(adapter="stub", model=None, at=NOW),
+        )
+
+    with pytest.raises(TransientInferenceError, match="reask failed") as raised:
+        asyncio.run(answer_with_reask(_request(), call))
+    assert raised.value.calls == reask_calls + 1
+
+
+def test_two_invalid_shape_responses_report_both_engine_calls() -> None:
+    """A second malformed answer is permanent, but two model calls were spent (#157)."""
+    from ppma.hyper_agent.adapters.agents._render import RawAnswer, ReAsk, answer_with_reask
+    from ppma.hyper_agent.ports import ModelProvenance, Usage
+
+    count = 0
+
+    async def call(reask: ReAsk | None) -> RawAnswer:
+        nonlocal count
+        count += 1
+        return RawAnswer(
+            text="not json",
+            usage=Usage(),
+            provenance=ModelProvenance(adapter="stub", model=None, at=NOW),
+        )
+
+    with pytest.raises(AnswerShapeError) as raised:
+        asyncio.run(answer_with_reask(_request(), call))
+    assert count == 2
+    assert raised.value.calls == 2
+
+
+class _VirtualTimeSelector(selectors.DefaultSelector):
+    """Polls without blocking; a wait the loop would block for moves virtual time instead."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.now = 0.0
+
+    def select(self, timeout: float | None = None) -> list[tuple[selectors.SelectorKey, int]]:
+        events = super().select(0)
+        if not events and timeout is not None and timeout > 0:
+            self.now += timeout
+        elif not events and timeout is None:
+            raise RuntimeError("virtual-time loop would block forever")
+        return events
+
+
+class _VirtualTimeLoop(asyncio.SelectorEventLoop):
+    """An event loop whose ``time()`` only moves when every task waits on a timer.
+
+    ``asyncio.sleep`` and ``asyncio.timeout_at`` then follow a test's scripted timeline exactly,
+    however busy the machine is, so wall-budget tests assert outcomes instead of margins.
+    """
+
+    def __init__(self) -> None:
+        self._virtual = _VirtualTimeSelector()
+        super().__init__(self._virtual)
+
+    def time(self) -> float:
+        return self._virtual.now
+
+
+def test_retries_share_one_wall_budget_without_absolute_deadline() -> None:
+    """A short ask budget must not multiply across transient retries."""
+
+    async def scenario() -> None:
+        class SlowTransient:
+            name = "slow"
+
+            def __init__(self) -> None:
+                self.calls = 0
+                self.seen_budgets: list[float] = []
+
+            async def ask(self, request: AskRequest) -> AskAnswer:
+                self.calls += 1
+                self.seen_budgets.append(request.budget.max_seconds)
+                await asyncio.sleep(0.025)
+                raise TransientInferenceError("503")
+
+        inner = SlowTransient()
+        agent = CallPolicyAgent(
+            inner,
+            clock=lambda: NOW,
+            policy=CallPolicy(max_attempts=5, base_delay=0.01, max_delay=0.01),
+        )
+        request = replace(_request(), budget=AskBudget(max_seconds=0.065))
+        start = asyncio.get_running_loop().time()
+        # 0-25 ms attempt 1 fails, 10 ms backoff, 35-60 ms attempt 2 gets the 30 ms left and
+        # fails; a 10 ms backoff no longer fits the 5 ms left, so the 503 is raised.
+        with pytest.raises(TransientInferenceError):
+            await agent.ask(request)
+        elapsed = asyncio.get_running_loop().time() - start
+        assert elapsed == pytest.approx(0.06)
+        assert inner.calls == 2
+        assert inner.seen_budgets == pytest.approx([0.065, 0.03])
+
+    asyncio.run(scenario(), loop_factory=_VirtualTimeLoop)
+
+
+def test_inflight_attempt_is_cancelled_at_global_budget() -> None:
+    async def scenario() -> None:
+        class Hanging:
+            name = "hanging"
+
+            async def ask(self, request: AskRequest) -> AskAnswer:
+                await asyncio.sleep(1)
+                raise AssertionError("unreachable")
+
+        agent = CallPolicyAgent(Hanging(), clock=lambda: NOW)
+        with pytest.raises(BudgetExhaustedError, match="budget exhausted"):
+            await agent.ask(replace(_request(), budget=AskBudget(max_seconds=0.02)))
+
+    asyncio.run(scenario())
+
+
+def test_absolute_deadline_keeps_per_attempt_budget_semantics() -> None:
+    async def scenario() -> None:
+        clock = _Clock()
+        inner = _Flaky(TransientInferenceError("503"))
+        agent = _policy_agent(inner, clock)
+        request = replace(
+            _request(NOW + timedelta(seconds=30)),
+            budget=AskBudget(max_seconds=1.0),
+        )
+        answer = await agent.ask(request)
+        assert answer.calls == 2
+        assert inner.calls == 2
+        assert clock.slept == [2.0]
+
+    asyncio.run(scenario())
+
+
+def test_timeout_after_retry_accounts_for_inflight_call() -> None:
+    async def scenario() -> None:
+        class RetryThenHang:
+            name = "retry-then-hang"
+            calls = 0
+
+            async def ask(self, request: AskRequest) -> AskAnswer:
+                self.calls += 1
+                if self.calls == 1:
+                    raise TransientInferenceError("503")
+                await asyncio.sleep(1)
+                raise AssertionError("unreachable")
+
+        inner = RetryThenHang()
+        agent = CallPolicyAgent(
+            inner,
+            clock=lambda: NOW,
+            policy=CallPolicy(base_delay=0.0),
+        )
+        with pytest.raises(BudgetExhaustedError) as info:
+            await agent.ask(replace(_request(), budget=AskBudget(max_seconds=0.025)))
+        assert inner.calls == 2
+        assert info.value.calls == 2
+
+    asyncio.run(scenario())
+
+
+def test_expired_deadline_is_permanent_without_engine_call() -> None:
+    clock = _Clock()
+    inner = _Flaky()
+    request = _request(NOW - timedelta(seconds=1))
+    with pytest.raises(BudgetExhaustedError) as info:
+        asyncio.run(_policy_agent(inner, clock).ask(request))
+    assert inner.calls == 0
+    assert info.value.calls == 0
+
+
+def test_zero_seconds_budget_is_permanent_and_does_not_bill_a_call() -> None:
+    clock = _Clock()
+    inner = _Flaky()
+    request = replace(_request(), budget=AskBudget(max_seconds=0.0))
+    with pytest.raises(BudgetExhaustedError) as info:
+        asyncio.run(_policy_agent(inner, clock).ask(request))
+    assert inner.calls == 0
+    assert info.value.calls == 0

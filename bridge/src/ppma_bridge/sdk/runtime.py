@@ -30,6 +30,7 @@ from ppma_bridge.sdk.calls import Handler, LocalHandler, ToolCall
 from ppma_bridge.sdk.clock import Clock, SystemClock
 from ppma_bridge.sdk.decisions import Decision, DecisionAction
 from ppma_bridge.sdk.ids import IdSource
+from ppma_bridge.sdk.imports import ImportItem, ImportSession
 from ppma_bridge.sdk.resources import match_uri_template
 from ppma_bridge.sdk.store import CommandRecord, CommandState, Store
 from ppma_contracts.envelope import Kind, Message, ResourceRef, Source
@@ -43,6 +44,8 @@ from ppma_contracts.manifest import (
 )
 from ppma_contracts.standard import (
     COMMAND_OUTCOME,
+    IMPORT_FINISHED,
+    IMPORT_STARTED,
     POLICY_SET_THRESHOLD,
     RESOURCES_READ,
     STANDARD_TYPES,
@@ -66,6 +69,8 @@ type ReconcileHandler = Callable[[Message], Awaitable[CommandOutcomePayload]]
 
 INITIAL_BACKOFF = 0.5
 MAX_BACKOFF = 30.0
+OUTBOX_BATCH_SIZE = 100
+"""The north MessageBatch limit; every delivery pass is bounded by its starting sequence."""
 OUTBOX_POLL = 1.0
 EXPIRY_POLL = 1.0
 EXPIRED_ON_ARRIVAL = "expired before it could be shown or executed"
@@ -82,6 +87,9 @@ class Confirmation:
     args: dict[str, Any]
     rationale: str | None
     expires_at: datetime | None
+    decision_id: str | None = None
+    """The issuing decision, so a UI can offer "Why?" (``explain``, #621)."""
+    space: str | None = None
 
 
 @dataclass(frozen=True)
@@ -99,6 +107,7 @@ class Question:
     rationale: str | None
     expires_at: datetime | None
     decision_id: str | None
+    space: str | None = None
 
 
 class _Kind(StrEnum):
@@ -147,7 +156,18 @@ class AppRuntime:
         self._resources: list[tuple[str, ResourceReader]] = []
         self._reconciles: dict[str, ReconcileHandler] = {}
         self._outbox_wake = asyncio.Event()
+        self._delivery_lock = asyncio.Lock()
         self._store.seed_policy(PolicyEntry.from_tool(tool) for tool in manifest.tools)
+
+    @property
+    def manifest(self) -> AppManifest:
+        """The manifest this runtime registers: the app's, listing the ``ui.*`` commands it has
+        a handler for (``ui_commands``) unless the app listed them itself (#738)."""
+        if self._manifest.ui_commands is not None:
+            return self._manifest
+        handled = {*self._standards, *self._questions}
+        ui = tuple(sorted(name for name in handled if name.startswith("ui.")))
+        return self._manifest.model_copy(update={"ui_commands": ui})
 
     # ---------------------------------------------------------------- registration
 
@@ -330,6 +350,78 @@ class AppRuntime:
         self._wake_outbox()
         return message
 
+    def queue_import(
+        self,
+        conn: sqlite3.Connection,
+        source: str,
+        items: Sequence[ImportItem],
+        *,
+        import_id: str | None = None,
+    ) -> ImportSession:
+        """Queue a complete import inside the caller's transaction, with original item times.
+
+        Use runtime.transaction(), with no await in the block, to commit a connector's cursor
+        with the session. A savepoint prevents partial markers even if the caller catches a
+        validation/enqueue error and commits other work. Delivery reuses the queued envelopes.
+        """
+        if not conn.in_transaction:
+            raise RuntimeError("queue_import requires an open runtime transaction")
+        conn.execute("SAVEPOINT ppma_import_session")
+        try:
+            identifier = import_id if import_id is not None else self.new_id()
+            messages = [
+                self._build_event(
+                    IMPORT_STARTED,
+                    {"import_id": identifier, "source": source, "expected": len(items)},
+                    None,
+                    correlation_id=identifier,
+                )
+            ]
+            for item in items:
+                if item.type in (IMPORT_STARTED, IMPORT_FINISHED):
+                    raise ValueError("an import item cannot contain a session marker")
+                messages.append(
+                    self._build_event(
+                        item.type,
+                        item.payload,
+                        item.resources,
+                        occurred_at=item.occurred_at,
+                        correlation_id=identifier,
+                        causation_id=item.causation_id,
+                    )
+                )
+            messages.append(
+                self._build_event(
+                    IMPORT_FINISHED,
+                    {"import_id": identifier, "count": len(items)},
+                    None,
+                    correlation_id=identifier,
+                )
+            )
+            for message in messages:
+                self._store.enqueue_message(
+                    conn, message.id, message.space, message.model_dump_json()
+                )
+            conn.execute("RELEASE SAVEPOINT ppma_import_session")
+        except BaseException:
+            conn.execute("ROLLBACK TO SAVEPOINT ppma_import_session")
+            conn.execute("RELEASE SAVEPOINT ppma_import_session")
+            raise
+        return ImportSession(identifier, tuple(messages))
+
+    async def emit_import(
+        self,
+        source: str,
+        items: Sequence[ImportItem],
+        *,
+        import_id: str | None = None,
+    ) -> ImportSession:
+        """Commit the entire session to the outbox, then wake delivery; no network await."""
+        with self._store.transaction() as conn:
+            session = self.queue_import(conn, source, items, import_id=import_id)
+        self._wake_outbox()
+        return session
+
     def _build_event(
         self,
         type_: str,
@@ -409,6 +501,8 @@ class AppRuntime:
                     args=dict(command.payload),
                     rationale=command.rationale,
                     expires_at=command.expires_at,
+                    decision_id=command.decision_id,
+                    space=command.space,
                 )
             )
         return confirmations
@@ -428,6 +522,7 @@ class AppRuntime:
                     rationale=command.rationale,
                     expires_at=command.expires_at,
                     decision_id=command.decision_id,
+                    space=command.space,
                 )
             )
         return questions
@@ -550,7 +645,7 @@ class AppRuntime:
         backoff = INITIAL_BACKOFF
         while True:
             try:
-                await self._client.register_manifest(self._manifest)
+                await self._client.register_manifest(self.manifest)
                 return
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code < 500:
@@ -591,24 +686,28 @@ class AppRuntime:
             await self._finish(command, payload)
 
     async def deliver_outbox(self) -> int:
-        """Deliver every pending outbox message once; failures stay queued for the next pass.
+        """Deliver this space's starting snapshot in ordered batches of at most 100.
 
-        Events and outcomes share the outbox. Each envelope is posted with its stored ``id`` and
-        dropped only after a successful POST, so a lost response means the same message (same id)
-        is retried; PPMA dedupes it.
+        Stop on the first failed POST; all of its envelopes retain their original ids. A lost
+        response may replay a batch, so receiver deduplication remains required. Concurrent
+        flushes and the background loop share one lock: a later batch cannot overtake a retry.
+        Events queued during a POST belong to the next pass, keeping this pass finite.
         """
-        delivered = 0
-        for seq, message_id, space, payload_json in self._store.pending_messages():
-            if space != self._space:  # a previous space's row is not this runtime's to post
-                continue
-            try:
-                await self._client.post_events([Message.model_validate_json(payload_json)])
-            except Exception:
-                LOG.warning("message %s not delivered; will retry", message_id)
-                continue
-            self._store.delete_message(seq)
-            delivered += 1
-        return delivered
+        async with self._delivery_lock:
+            through = self._store.outbox_head(self._space)
+            delivered = 0
+            while rows := self._store.pending_messages(
+                space=self._space, limit=OUTBOX_BATCH_SIZE, through_seq=through
+            ):
+                try:
+                    messages = [Message.model_validate_json(row[3]) for row in rows]
+                    await self._client.post_events(messages)
+                except Exception:
+                    LOG.warning("outbox batch at message %s not delivered; will retry", rows[0][1])
+                    break
+                self._store.delete_messages(row[0] for row in rows)
+                delivered += len(rows)
+            return delivered
 
     async def flush(self) -> dict[str, int]:
         """Deliver the outbox now and report what the director needs to call this app settled.

@@ -14,10 +14,12 @@ never follows the slot to another. Local is never inferred from an address.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import importlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -33,7 +35,7 @@ from urllib.parse import urlsplit
 from ppma.api.auth import owner_token
 from ppma.hyper_agent.adapters.agents._media import FileResolver
 from ppma.hyper_agent.adapters.agents._sandbox import SandboxUnavailable, sandboxed
-from ppma.hyper_agent.adapters.agents._subprocess import scrub_env, windows_cli_argv
+from ppma.hyper_agent.adapters.agents._subprocess import child_env, windows_cli_argv
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 from ppma.hyper_agent.adapters.agents.cli_agents import CliAgent
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
@@ -41,7 +43,7 @@ from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
 from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.ports.ask import Agent, AskBudget, AskRequest, TextShape
-from ppma.hyper_agent.ports.settings import EngineUpdate, EngineView, Slot, TrustUpdate
+from ppma.hyper_agent.ports.settings import EngineUpdate, EngineView, Kind, Slot, TrustUpdate
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 
 SLOTS: tuple[Slot, ...] = ("main", "system1")
@@ -82,6 +84,102 @@ def _model_ready(base_url: str, model: str, secret: str | None) -> tuple[bool, s
         return False, "Model discovery unreachable (use Test connection)"
 
 
+def _cli_models(kind: str, hidden: Path) -> tuple[list[str], str]:
+    """Read a CLI's non-generating model catalog, when a safe command exists.
+
+    Only OpenCode currently has a documented noninteractive listing. Do not
+    synthesize model choices for other CLIs or start an inference session.
+    """
+    if kind != "opencode":
+        return [], "This CLI has no supported noninteractive model listing; enter its model ID."
+
+    if shutil.which("opencode") is None:
+        return [], "opencode CLI is not installed"
+
+    try:
+        argv = sandboxed(("opencode", "models"), (hidden,), environ=os.environ)
+        child = subprocess.Popen(
+            windows_cli_argv(argv),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=child_env(os.environ),
+        )
+    except (OSError, SandboxUnavailable):
+        return [], "Model listing unavailable or timed out"
+
+    # A bounded pipe reader prevents CLI output from filling RAM or a spool.
+    output = bytearray()
+    overflow = threading.Event()
+
+    def stop_child() -> None:
+        """Stop a child without ever waiting indefinitely for the final reap."""
+        with contextlib.suppress(OSError):
+            child.terminate()
+        try:
+            child.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(OSError):
+                child.kill()
+            # Fail closed; do not strand the request thread.
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                child.wait(timeout=1)
+
+    def read_limited() -> None:
+        stream = child.stdout
+        if stream is None:
+            return
+        try:
+            with stream:
+                while chunk := stream.read(8192):
+                    if len(output) + len(chunk) > 65_536:
+                        overflow.set()
+                        # A CLI may ignore a closed pipe; explicitly stop it
+                        # instead of waiting for the full health timeout.
+                        with contextlib.suppress(OSError):
+                            child.terminate()
+                        return
+                    output.extend(chunk)
+        except (OSError, ValueError):
+            return  # An unavailable pipe cannot yield a usable catalog.
+
+    reader = threading.Thread(target=read_limited, daemon=True)
+    reader.start()
+    timed_out = False
+    try:
+        child.wait(timeout=HEALTH_CLI_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        stop_child()
+    finally:
+        # A descendant may keep the pipe open after the parent exits. Never
+        # close a BufferedReader's raw fd behind its back: its later close()
+        # could then close an unrelated fd recycled by another worker thread.
+        reader.join(timeout=1)
+
+    if reader.is_alive():
+        return [], "Model listing incomplete; enter the model ID manually"
+    if overflow.is_set():
+        return [], "Model listing exceeded the safe response limit"
+    if timed_out:
+        return [], "Model listing unavailable or timed out"
+    if child.returncode != 0:
+        return [], "Model listing failed; enter the model ID manually"
+    names: list[str] = []
+    for raw in output.decode("utf-8", errors="replace").splitlines():
+        name = raw.strip()
+        if name not in names and re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}/[A-Za-z0-9][A-Za-z0-9_./:-]{0,159}",
+            name,
+        ):
+            names.append(name)
+        if len(names) >= 100:
+            break
+    if not names:
+        return [], "No usable model IDs were listed; enter one manually"
+    return names, "CLI-reported models (not account-entitlement or price verification)"
+
+
 def _cli_ready(kind: str, hidden: Path) -> tuple[bool, str | None]:
     """Check CLI login without starting inference or exposing provider output."""
     command = {
@@ -98,24 +196,50 @@ def _cli_ready(kind: str, hidden: Path) -> tuple[bool, str | None]:
             capture_output=True,
             check=False,
             timeout=HEALTH_CLI_TIMEOUT,
-            env=scrub_env(os.environ),
+            env=child_env(os.environ),
         )
     except (OSError, subprocess.TimeoutExpired, SandboxUnavailable):
         return False, "CLI login check unavailable or timed out"
-    if result.returncode != 0:
-        return False, f"{command[0]} is not logged in"
+    # Only a well-defined status line or structured response may revoke a
+    # real, verified CLI call; a status-command error is merely inconclusive.
+    logged_out_line = any(
+        re.fullmatch(
+            rb"(?:error:\s*)?not logged in(?:[.!]|\s+-\s+run codex login)?",
+            line.strip(),
+            flags=re.IGNORECASE,
+        )
+        for stream in (result.stdout, result.stderr)
+        for line in stream.splitlines()
+    )
     if kind == "claude-code":
-        try:
-            status = json.loads(result.stdout)
-        except ValueError:
-            status = {}
-        if isinstance(status, dict) and status.get("loggedIn") is False:
+        # Accept machine-readable logout on either stream, including a JSON
+        # line after diagnostics, but never infer logout from an exit code.
+        for stream in (result.stdout, result.stderr):
+            for payload in (stream, *stream.splitlines()):
+                try:
+                    status = json.loads(payload)
+                except (ValueError, UnicodeDecodeError):
+                    continue
+                if isinstance(status, dict) and status.get("loggedIn") is False:
+                    return False, "claude is not logged in"
+        if logged_out_line:
             return False, "claude is not logged in"
+    if kind == "codex" and logged_out_line:
+        return False, "codex is not logged in"
     if kind == "opencode":
-        # Empty credentials are not a usable login. Never show credential output.
-        listed = result.stdout.decode("utf-8", errors="replace").strip()
-        if not listed or "0 credentials" in listed.lower() or "no credentials" in listed.lower():
+        listed = result.stdout.decode("utf-8", errors="replace").strip().lower()
+        # Real CLI listings can prefix the zero count with tree punctuation,
+        # e.g. "— 0 credentials". Do not match counts such as "10 credentials"
+        # or diagnostic prose such as "error: no credentials file found".
+        if any(
+            re.fullmatch(r"\W*(?:0|no) credentials[.!]?", line.strip())
+            for line in listed.splitlines()
+        ):
             return False, "No authenticated opencode provider"
+        if not listed:
+            return False, "CLI login check unavailable or failed"
+    if result.returncode != 0:
+        return False, "CLI login check unavailable or failed"
     return True, None
 
 
@@ -240,7 +364,8 @@ def _normalize(slot: Slot, value: EngineUpdate) -> dict[str, Any]:
     if value.kind in {"claude-code", "codex", "opencode"}:
         if value.api_key or value.base_url:
             raise ValueError("CLI models use local login, not an API URL or key")
-        return {"kind": value.kind, "model": value.model or None}
+        model = value.model.strip() if value.model else None
+        return {"kind": value.kind, "model": model or None}
     if not value.base_url or not value.model or not value.model.strip():
         raise ValueError("OpenAI-compatible engines require a base URL and model")
     return {
@@ -398,6 +523,11 @@ class EngineManager:
         with self._guard:
             return [self._view(slot) for slot in SLOTS]
 
+    async def discover_models(self, kind: Kind) -> dict[str, list[str] | str]:
+        """Bounded, read-only discovery; never changes saved engine or its trust."""
+        models, detail = await asyncio.to_thread(_cli_models, kind, self.path.parent)
+        return {"models": models, "detail": detail}
+
     def update(self, slot: Slot, change: EngineUpdate) -> EngineView:
         # FastAPI executes this synchronous PUT in a worker thread. Serialize
         # settings writes, but release _guard during keychain and fsync operations.
@@ -488,69 +618,72 @@ class EngineManager:
                 self._cli_verified[slot] = ok
                 self._cli_observation_id[slot] += 1
 
-    async def refresh_health(self) -> list[EngineView]:
-        """Refresh per-slot readiness, at most once a second without inference calls.
+    async def _probe_slot(self, slot: Slot) -> None:
+        """Probe a single engine without erasing newer inference or hot-swap evidence."""
+        with self._guard:
+            config = dict(self._config[slot])
+            chosen = self.agent.selected(slot)
+            old = self._last_health[slot]
+            observed_id = self._cli_observation_id[slot]
+        if config["kind"] is None or chosen is None:
+            return
+        now = time.monotonic()
+        if old and now - old < HEALTH_INTERVAL:
+            return
+        with self._guard:
+            if self.agent.selected(slot) is chosen and self._cli_verified[slot] is None:
+                self._status[slot] = "untested"
+        result: tuple[bool, str | None]
+        try:
+            if config["kind"] == "openai":
+                try:
+                    key = await asyncio.to_thread(self._secrets.get, slot)
+                except RuntimeError:
+                    result = (False, "OS keychain is unavailable")
+                else:
+                    result = await asyncio.to_thread(
+                        _model_ready, config["base_url"], config["model"], key
+                    )
+            else:
+                result = await asyncio.to_thread(_cli_ready, config["kind"], self.path.parent)
+        except Exception:
+            result = (False, "Readiness probe failed")
+        with self._guard:
+            if self.agent.selected(slot) is not chosen:
+                return
+            if config["kind"] != "openai":
+                # A newer real result always wins over an old in-flight poll.
+                if observed_id != self._cli_observation_id[slot]:
+                    return
+                verified = self._cli_verified[slot]
+                # A successful login probe can recover a previous failed
+                # ask. An explicit logout or removed executable invalidates
+                # previous success; only inconclusive probe failures must
+                # not override a completed model call (#376, #536).
+                reason = result[1] or ""
+                revoked = (
+                    reason.endswith(" CLI is not installed")
+                    or reason.endswith(" is not logged in")
+                    or reason == "No authenticated opencode provider"
+                )
+                if verified is not None and not result[0] and not revoked:
+                    self._last_health[slot] = time.monotonic()
+                    return
+                if (verified is False and result[0]) or revoked:
+                    self._cli_verified[slot] = None
+            self._status[slot] = "works" if result[0] else "failing"
+            self._detail[slot] = result[1]
+            self._last_health[slot] = time.monotonic()
 
-        Multiple browser polls share one in-flight probe. Each result is bound to
-        the exact selected adapter, so an old response cannot override a hot swap.
+    async def refresh_health(self) -> list[EngineView]:
+        """Coalesce browser polls and refresh independent engine slots concurrently.
+
+        Each slot keeps its original stale-result and CLI verification guards.
         """
         if self._health_lock.locked():
             return self.views()
         async with self._health_lock:
-            for slot in SLOTS:
-                with self._guard:
-                    config = dict(self._config[slot])
-                    chosen = self.agent.selected(slot)
-                    old = self._last_health[slot]
-                    observed_id = self._cli_observation_id[slot]
-                if config["kind"] is None or chosen is None:
-                    continue
-                now = time.monotonic()
-                if old and now - old < HEALTH_INTERVAL:
-                    continue
-                with self._guard:
-                    if self.agent.selected(slot) is chosen and self._cli_verified[slot] is None:
-                        self._status[slot] = "untested"
-                result: tuple[bool, str | None]
-                try:
-                    if config["kind"] == "openai":
-                        try:
-                            key = await asyncio.to_thread(self._secrets.get, slot)
-                        except RuntimeError:
-                            result = (False, "OS keychain is unavailable")
-                        else:
-                            result = await asyncio.to_thread(
-                                _model_ready, config["base_url"], config["model"], key
-                            )
-                    else:
-                        result = await asyncio.to_thread(
-                            _cli_ready, config["kind"], self.path.parent
-                        )
-                except Exception:
-                    result = (False, "Readiness probe failed")
-                with self._guard:
-                    if self.agent.selected(slot) is not chosen:
-                        continue
-                    if config["kind"] != "openai":
-                        # A newer real result always wins over an old in-flight poll.
-                        if observed_id != self._cli_observation_id[slot]:
-                            continue
-                        verified = self._cli_verified[slot]
-                        # A successful login probe can recover a previous failed
-                        # ask; a missing executable can invalidate previous success.
-                        # Other auth probes are not equivalent to model inference
-                        # and must not override that stronger evidence.
-                        missing = result[1] is not None and result[1].endswith(
-                            " CLI is not installed"
-                        )
-                        if verified is not None and not result[0] and not missing:
-                            self._last_health[slot] = time.monotonic()
-                            continue
-                        if (verified is False and result[0]) or missing:
-                            self._cli_verified[slot] = None
-                    self._status[slot] = "works" if result[0] else "failing"
-                    self._detail[slot] = result[1]
-                    self._last_health[slot] = time.monotonic()
+            await asyncio.gather(*(self._probe_slot(slot) for slot in SLOTS))
             return self.views()
 
     @staticmethod

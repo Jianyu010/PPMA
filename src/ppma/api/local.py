@@ -36,6 +36,7 @@ from fastapi.params import Depends
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from ppma.core.records import OWNER_SPACE
 from ppma.core.views import Views
 from ppma.runtime.observe.activity import ActivityBoard
 from ppma.runtime.observe.export import EXPORT_VERSION, Exporter
@@ -43,7 +44,7 @@ from ppma.runtime.observe.flow import FlowHolds
 from ppma.runtime.observe.tap import LedgerTap
 from ppma.runtime.service import Runtime
 
-LOCAL_SPACE = "me"
+LOCAL_SPACE = OWNER_SPACE
 """The space the PPMA app (the GUI) and its importer use: v0 keeps one living memory per user."""
 
 _CHUNK = 1024 * 1024

@@ -7,10 +7,13 @@ An absent main engine is explicit, not a silent fake-model fallback.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, OptionsShape
 from ppma.hyper_agent.ports.errors import NotClearedError, PermanentInferenceError
+
+_log = logging.getLogger(__name__)
 
 
 class RuntimeAgent:
@@ -83,4 +86,8 @@ class RuntimeAgent:
     def _observe(self, slot: str, used: Agent, ok: bool) -> None:
         # A superseded in-flight call must not change the NEW engine's health.
         if self.selected(slot) is used and self._on_result is not None:
-            self._on_result(slot, ok)
+            try:
+                self._on_result(slot, ok)
+            except Exception as exc:
+                # Never expose callback error messages (they may contain credentials).
+                _log.warning("status observer failed (%s)", type(exc).__name__)

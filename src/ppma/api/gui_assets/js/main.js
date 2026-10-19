@@ -12,8 +12,11 @@ import { renderKnows } from "./knows.js";
 import { renderModel } from "./model.js";
 import { renderOrbit } from "./orbit.js";
 import { renderPrivacy } from "./privacy.js";
+import { renderTimezone, reportZone } from "./timezone.js";
+import { renderUsageWarning } from "./usage.js";
 
 const FIRST_LIST_WAIT_MS = 3000;
+const ZONE_WAIT_MS = 1500;
 
 const PAGES = {
   knows: { title: "What PPMA knows", eyebrow: "About you", render: renderKnows },
@@ -22,6 +25,7 @@ const PAGES = {
   privacy: { title: "Privacy", render: renderPrivacy },
   import: { title: "Import", render: renderImport },
   backup: { title: "Backup and export", render: renderBackup },
+  timezone: { title: "Timezone", render: renderTimezone },
 };
 
 async function boot() {
@@ -39,11 +43,16 @@ async function boot() {
     }
   }
 
+  // Tell PPMA the zone this computer is in (#668): it follows the user when they travel. Wait
+  // briefly, so the first paint already shows a pinned zone; never longer than a moment.
+  await Promise.race([reportZone(), new Promise((resolve) => setTimeout(resolve, ZONE_WAIT_MS))]);
+
   const app = document.getElementById("app");
   const feedRoot = h("main", { class: "feed", id: "feed" });
   const orbitRoot = h("aside", { class: "orbit-side" });
   const blocksRoot = h("div", { class: "blocks", role: "status" });
   const home = h("div", { class: "home" }, orbitRoot, feedRoot);
+  const usageRoot = h("div", { class: "usage-alert-host" });
   const status = h("div", { class: "conn", role: "status" });
   const menu = h("div", { class: "menu", role: "menu", hidden: true });
   const gear = h("button", { class: "gear", type: "button", "aria-label": "Settings", "aria-haspopup": "menu", "aria-expanded": "false" }, icon("gear", 20));
@@ -57,6 +66,7 @@ async function boot() {
 
   fill(app, 
     h("div", { class: "titlebar" }, knowsButton, h("span", { class: "wordmark" }, "PPMA"), status),
+    usageRoot,
     home,
     gear,
     menu,
@@ -77,6 +87,7 @@ async function boot() {
     menuItem("shield", "Privacy", "What apps and engines may see", () => openSheet("privacy")),
     menuItem("import", "Import", "Bring in what you already have", () => openSheet("import")),
     menuItem("archive", "Backup and export", "Keep a copy, take your data out", () => openSheet("backup")),
+    menuItem("clock", "Timezone", "The time PPMA writes in", () => openSheet("timezone")),
   );
 
   function menuItem(iconName, label, sub, onclick) {
@@ -165,6 +176,8 @@ async function boot() {
   memory.aboutMe().catch(() => {});
   memory.dispatches().catch(() => {});
 
+  renderUsageWarning(usageRoot, () => openSheet("model"));
+
   // With an app linked, the home screen splits: the orbit of linked apps left, the feed right.
   let linked = null; // unknown until the orbit's first app list
   const feedView = renderFeed(feedRoot, { openApps: () => openSheet("apps"), linked: () => linked, notice: blocksRoot });
@@ -197,6 +210,12 @@ async function boot() {
       feedView.redraw();
     },
   });
+  // A click on a desktop notification of a feed item (#629): the shell sends its id.
+  const openItem = (id) => {
+    if (!sheet.hidden) closeSheet();
+    feedView.focus(id);
+  };
+  shell?.onOpenItem?.(openItem);
   const followHash = () => {
     const page = location.hash.slice(1);
     if (PAGES[page] && sheet.dataset.page !== page) openSheet(page);

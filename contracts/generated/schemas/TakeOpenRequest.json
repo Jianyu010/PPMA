@@ -1,0 +1,15 @@
+{
+  "description": "Body of ``PUT /v0/spaces/{space}/holding/{app}``.",
+  "properties": {
+    "take_open": {
+      "description": "``true``: PPMA may claim work nobody holds (teammate); ``false``: only work the user handed over (delegate).",
+      "title": "Take Open",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "take_open"
+  ],
+  "title": "TakeOpenRequest",
+  "type": "object"
+}

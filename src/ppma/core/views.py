@@ -8,11 +8,15 @@ manifests read their state records.
 """
 
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
+
+from pydantic import ValidationError
 
 from ppma.core import records
 from ppma.core.commander.tools import load_manifests
+from ppma.core.commit import CONVERSE_TURN
+from ppma.core.feed import feed_items
 from ppma.core.flow.import_labels import import_label
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.skeleton.explain import explain
@@ -20,7 +24,7 @@ from ppma.core.surface.entry import Entry, Origin
 from ppma.core.surface.render import split
 from ppma.storage.ports.read import EventLedgerReader, StateReader, StateRecord
 from ppma_contracts.dispatches import DispatchList, DispatchStatus, DispatchView
-from ppma_contracts.envelope import ResourceRef
+from ppma_contracts.envelope import Message, ResourceRef
 from ppma_contracts.explain import Explanation
 from ppma_contracts.flow import Sensitivity
 from ppma_contracts.manifest import AppManifest
@@ -32,9 +36,13 @@ from ppma_contracts.memory import (
     Statement,
     StatementOrigin,
 )
-from ppma_contracts.standard import IMPORT_ITEM, UI_DELIVER_BRIEF, UI_NOTIFY
+from ppma_contracts.standard import IMPORT_ITEM, UI_ASK, USER_REQUEST, UiAskResult
 
 ENTRIES_PREFIX = "surface/entries/"
+WAKE_PREFIX = "surface/wake/"
+NODES_PREFIX = "skeleton/nodes/"
+RECENT_WINDOW = 1000
+"""How many of the newest ledger entries ``recent_requests`` reads first; it doubles as needed."""
 _DISPATCHES_PREFIX = "dispatches/"
 
 _ORIGINS: Mapping[Origin, StatementOrigin] = {
@@ -55,6 +63,9 @@ class Views:
         self._state = state
         self._registry = registry if registry is not None else PluginRegistry(state)
         self._ledger = ledger
+        # ``(space, wake decision id) -> the event it came from``: never changes, so the feed's
+        # polls read each pending wake's decision once (#725 review).
+        self._wake_triggers: dict[tuple[str, str], str] = {}
 
     async def external_surface(self, space: str) -> list[Entry]:
         """The space's active entries on the external surface."""
@@ -162,62 +173,173 @@ class Views:
                 found.extend(entry.message.resources)
         return found
 
-    async def feed_items(self, space: str) -> list[dict[str, Any]]:
-        """Project successful UI commands onto the owner's notification feed.
-
-        Issued is not delivered. A matching executed outcome proves that the
-        destination accepted the command, without trusting unauthenticated
-        remote App feed contents or manufacturing user-visible messages.
+    async def feed_items(self, space: str, *, now: datetime | None = None) -> list[dict[str, Any]]:
+        """The PPMA app's home feed (``core.feed``): every notice PPMA issued for the user and
+        the inbox's questions (#738). Only PPMA's own command records are read, never an app's
+        feed contents. An answered question's answer is read from its ``command.outcome`` on
+        the ledger.
         """
         commands = await self._state.list(space, prefix="commands/")
         labels = {
             row.key.removeprefix("calibration/labels/"): row.value
             for row in await self._state.list(space, prefix="calibration/labels/")
         }
-        items: list[dict[str, Any]] = []
+        answers: dict[str, Mapping[str, Any]] = {}
         for record in commands:
             value = record.value
-            kind = value.get("type")
-            command_id = value.get("command_id")
-            if (
-                kind not in (UI_NOTIFY, UI_DELIVER_BRIEF)
-                or value.get("target") != "megaentrance"
-                or not isinstance(command_id, str)
-                or labels.get(command_id, {}).get("status") != "executed"
-            ):
+            label = labels.get(str(value.get("command_id")), {})
+            if value.get("type") != UI_ASK or label.get("status") not in ("executed", "modified"):
                 continue
-            args = value.get("args")
-            if not isinstance(args, Mapping):
+            answer = await self._ask_answer(space, str(label.get("outcome_id") or ""))
+            if answer is not None:
+                answers[str(value.get("command_id"))] = answer
+        return feed_items(
+            [(record.value, record.updated_at) for record in commands],
+            labels,
+            answers,
+            now if now is not None else datetime.now(UTC),
+        )
+
+    async def decided_on(self, space: str, event_ids: Iterable[str]) -> set[str]:
+        """Which of ``event_ids`` PPMA has finished deciding on (the feed's ``request`` items).
+
+        An event is done once its intake committed (its skeleton node) and the Commander consumed
+        the wake record that intake left. The feed is polled, so this reads one node per event and
+        the few pending wakes, never every decision (#720 review).
+        """
+        wanted = [event_id for event_id in event_ids]
+        if not wanted:
+            return set()
+        waking: set[str] = set()
+        pending: set[tuple[str, str]] = set()
+        for record in await self._state.list(space, prefix=WAKE_PREFIX):
+            key = (space, record.key.removeprefix(WAKE_PREFIX))
+            pending.add(key)
+            if key not in self._wake_triggers:
+                made = await self._state.get(space, f"decisions/{key[1]}")
+                self._wake_triggers[key] = str(made.value.get("trigger")) if made else ""
+            waking.add(self._wake_triggers[key])
+        for key in [k for k in self._wake_triggers if k[0] == space and k not in pending]:
+            del self._wake_triggers[key]  # consumed: keep only the pending ones
+        done = set()
+        for event_id in wanted:
+            if event_id in waking:
                 continue
-            title = args.get("title")
-            body = args.get("body") if kind == UI_NOTIFY else args.get("body_markdown")
-            if not isinstance(title, str) or not isinstance(body, str):
-                continue
-            severity = args.get("severity", "info") if kind == UI_NOTIFY else "info"
-            if severity not in ("info", "warning", "critical"):
-                severity = "info"
-            created = value.get("issued_at")
-            decision = value.get("decision_id")
-            link = args.get("link")
-            items.append(
-                {
-                    "id": command_id,
-                    "kind": "notification" if kind == UI_NOTIFY else "brief",
-                    "title": title,
-                    "body": body,
-                    "status": "delivered",
-                    "severity": severity,
-                    "decision_id": decision if isinstance(decision, str) else None,
-                    "created_at": (
-                        created if isinstance(created, str) else record.updated_at.isoformat()
-                    ),
-                    "options": None,
-                    "allow_free_text": False,
-                    "link": link if isinstance(link, str) else None,
-                    "answer": None,
-                }
+            if await self._state.get(space, f"{NODES_PREFIX}{event_id}") is not None:
+                done.add(event_id)
+        return done
+
+    async def recent_requests(
+        self, space: str, app: str, *, limit: int
+    ) -> list[tuple[Message, tuple[str, str | None, datetime] | None]]:
+        """The newest ``limit`` ``user.request`` events ``app`` posted, oldest first, each with its
+        converse answer if one was recorded: ``(reply text, converse decision id, recorded at)``.
+
+        Read from the ledger (the request, the user turn and the reply that share its id as
+        correlation, ADR-0040) and, for the decision ids, the decisions once: for a start, never
+        for a poll. The ledger only grows, so it is read back from its head in a window that
+        doubles until it holds ``limit`` requests or reaches the start (#725 review); a request's
+        turns come after it, so they are inside the same window.
+        """
+        if self._ledger is None or limit <= 0:
+            return []
+        head = await self._ledger.head(space)
+        window = RECENT_WINDOW
+        while True:
+            start = max(0, head - window)
+            requests, turns, replies = await self._requests_since(space, app, start, head)
+            if len(requests) >= limit or start == 0:
+                break
+            window *= 2
+        return await self._with_decisions(space, requests, turns, replies, limit)
+
+    async def _requests_since(
+        self, space: str, app: str, start: int, head: int
+    ) -> tuple[dict[str, Message], dict[str, str], dict[str, tuple[str, datetime]]]:
+        """The requests, user turns and replies recorded after ``start`` up to ``head``."""
+        assert self._ledger is not None
+        requests: dict[str, Message] = {}
+        turns: dict[str, str] = {}  # the user turn's id -> the request's id
+        replies: dict[str, tuple[str, datetime]] = {}  # the request's id -> (reply, recorded at)
+        after = start
+        while after < head:
+            page = await self._ledger.read(space, after=after, limit=500)
+            if not page:
+                break
+            for entry in page:
+                message = entry.message
+                if message.type == USER_REQUEST and message.source.app == app:
+                    requests[message.id] = message
+                elif message.type == CONVERSE_TURN and message.correlation_id is not None:
+                    if message.payload.get("role") == "user" and message.source.app == app:
+                        turns[message.id] = message.correlation_id
+                    elif message.payload.get("role") == "assistant":
+                        text = message.payload.get("text")
+                        if isinstance(text, str):
+                            replies[message.correlation_id] = (text, entry.recorded_at)
+            after = page[-1].seq
+        return requests, turns, replies
+
+    async def _with_decisions(
+        self,
+        space: str,
+        requests: dict[str, Message],
+        turns: dict[str, str],
+        replies: dict[str, tuple[str, datetime]],
+        limit: int,
+    ) -> list[tuple[Message, tuple[str, str | None, datetime] | None]]:
+        """The newest ``limit`` requests with their answers and the answers' decision ids."""
+        kept = list(requests.values())[-limit:]
+        wanted = {m.id for m in kept}
+        decided: dict[str, str] = {}  # the request's id -> its converse decision
+        if any(turns[turn] in wanted for turn in turns):
+            for record in await self._state.list(space, prefix="decisions/"):
+                request_id = turns.get(str(record.value.get("trigger")))
+                if request_id in wanted:
+                    decided[request_id] = record.key.removeprefix("decisions/")
+        return [
+            (
+                m,
+                (replies[m.id][0], decided.get(m.id), replies[m.id][1])
+                if m.id in replies
+                else None,
             )
-        return sorted(items, key=lambda item: (item["created_at"], item["id"]))[-200:]
+            for m in kept
+        ]
+
+    async def failed_intakes(self, space: str, event_ids: Iterable[str]) -> set[str]:
+        """Which of ``event_ids`` a lane gave up on: a decision names the event and no intake
+        committed it. Lists every decision, so the feed asks only now and then."""
+        wanted = set(event_ids)
+        if not wanted:
+            return set()
+        named = {
+            str(record.value.get("trigger"))
+            for record in await self._state.list(space, prefix="decisions/")
+            if record.value.get("trigger") in wanted
+        }
+        return {
+            event_id
+            for event_id in named
+            if await self._state.get(space, f"{NODES_PREFIX}{event_id}") is None
+        }
+
+    async def has_outcome(self, space: str, command_id: str) -> bool:
+        """Whether the Core recorded an outcome (or app silence) for the command."""
+        return await self._state.get(space, records.label_key(command_id)) is not None
+
+    async def _ask_answer(self, space: str, outcome_id: str) -> dict[str, Any] | None:
+        """The ``UiAskResult`` a ``command.outcome`` carries, or ``None``."""
+        if self._ledger is None or not outcome_id:
+            return None
+        entry = await self._ledger.get(space, outcome_id)
+        if entry is None:
+            return None
+        try:
+            result = UiAskResult.model_validate(entry.message.payload.get("result"))
+        except ValidationError:
+            return None
+        return result.model_dump(mode="json")
 
     async def manifest(self, app: str) -> AppManifest | None:
         """An app's manifest from the reserved ``SYSTEM_SPACE``, or ``None`` if unregistered."""

@@ -748,6 +748,7 @@ def test_mark_space_writes_the_marker_once_and_never_for_the_system_space() -> N
         "space": _SPACE,
         "first_commit_at": _NOW.isoformat(),
         "history_version": 1,
+        "streams_version": 1,
     }
     assert marked[0].provenance.trigger == f"space:{_SPACE}"
     assert after_first == 1

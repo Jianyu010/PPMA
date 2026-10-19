@@ -21,13 +21,16 @@ _MEASUREMENT = re.compile(
     r"|[$€£¥]\s*\d+(?:[.,]\d+)*",
     re.UNICODE,
 )
-_QUOTED = re.compile(r'"([^"\n]+)"|“([^”\n]+)”|\u2018([^\u2019\n]+)\u2019|\'([^\'\n]+)\'')
+_QUOTED = re.compile(
+    r'"([^"\n]+)"|“([^”\n]+)”|\u2018([^\u2019\n]+)\u2019|(?<!\w)\'([^\'\n]+)\'(?!\w)'
+)
 
 
 def normalize(text: str) -> str:
     """Fold compatibility characters and case, and collapse whitespace."""
     folded = " ".join(unicodedata.normalize("NFKC", text).casefold().split())
-    return re.sub(r"(?<=\d)\s+(?=[^\W\d_]|%)", "", folded)
+    folded = re.sub(r"(?<=\d)\s+(?=[^\W\d_]|%)|(?<=[^\W\d_])\s+(?=\d)", "", folded)
+    return folded.strip(" .,!?:;\"'“”\u2018\u2019()[]{}。")
 
 
 def texts(value: Any, *, keys: bool = True) -> Iterator[str]:
@@ -48,9 +51,12 @@ def _contains(text: str, token: str) -> bool:
     start = text.find(token)
     while start >= 0:
         end = start + len(token)
-        if (not token[0].isalnum() or start == 0 or not text[start - 1].isalnum()) and (
-            not token[-1].isalnum() or end == len(text) or not text[end].isalnum()
-        ):
+        if (
+            not token[0].isalnum()
+            or start == 0
+            or not text[start - 1].isalnum()
+            or (token[0].isdigit() and text[start - 1].isalpha())
+        ) and (not token[-1].isalnum() or end == len(text) or not text[end].isalnum()):
             return True
         start = text.find(token, start + 1)
     return False
@@ -74,7 +80,7 @@ class ContentIndex:
                 tokens.add(claim)
             # Only values are fingerprints; common field names are not sensitive facts.
             values = list(texts(entry.claim.data, keys=False))
-            tokens.update(value for text in values if len(value := normalize(text)) >= 4)
+            tokens.update(value for text in values if len(value := normalize(text)) >= 8)
             for text in (entry.claim.text, *values):
                 tokens.update(normalize(m.group()) for m in _MEASUREMENT.finditer(text))
                 for match in _QUOTED.finditer(text):

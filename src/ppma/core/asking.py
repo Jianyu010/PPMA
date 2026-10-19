@@ -7,15 +7,20 @@ calls and tokens of the asks behind one decision (spec §15: each decision recor
 The Core never depends on prompt formats, CLI flags or model names: those live behind ``ask``.
 """
 
+import asyncio
 import json
+import logging
+import time
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
+from ppma.common.trace import TRACE_TOKEN
 from ppma.core.decisions import BasisRef
+from ppma.core.user_zone import USER_ZONE, instruction, is_utc, localise
 from ppma.hyper_agent.ports.ask import (
     Agent,
     AskAnswer,
@@ -28,6 +33,8 @@ from ppma.hyper_agent.ports.ask import (
     ToolSpec,
 )
 from ppma.hyper_agent.ports.errors import AnswerShapeError
+
+logger = logging.getLogger(__name__)
 
 PREAMBLE = (
     "You are part of PPMA, an agent that keeps a living memory of one user's world and acts "
@@ -64,8 +71,49 @@ def text_block(label: str, text: str) -> ContextBlock:
 
 
 def now_block(now: datetime) -> ContextBlock:
-    """The ``NOW`` block: the current time as ISO 8601 UTC."""
+    """The ``NOW`` block: the current time as ISO 8601 (in the user's zone once sent, #668)."""
     return ContextBlock(label="NOW", content=json.dumps(now.isoformat()))
+
+
+def in_user_zone(request: AskRequest, now: datetime) -> AskRequest:
+    """``request`` as the model sees it in the user's zone (``USER_ZONE``, #668): every instant
+    in the question and the context blocks written in that zone with its offset, and the
+    instructions saying which zone it is. Unchanged when the zone is UTC or unknown."""
+    tz = USER_ZONE.get()
+    if tz is None or is_utc(tz):
+        return request
+    return replace(
+        request,
+        instructions=f"{request.instructions}\n\n{instruction(tz, now)}",
+        question=localise(request.question, tz),
+        context=tuple(
+            replace(block, content=localise(block.content, tz)) for block in request.context
+        ),
+    )
+
+
+def _stamp_context(
+    blocks: Sequence[ContextBlock], labels: frozenset[str] | None
+) -> tuple[ContextBlock, ...]:
+    """Carry the already-aggregated Core labels onto otherwise unstamped blocks."""
+    return tuple(
+        replace(block, sensitivity=labels)
+        if labels is not None and block.sensitivity is None
+        else block
+        for block in blocks
+    )
+
+
+def _stamp_attachments(
+    attachments: Sequence[Attachment], labels: frozenset[str] | None
+) -> tuple[Attachment, ...]:
+    """Keep original attachment labels; stamp only missing labels from the Core."""
+    return tuple(
+        replace(item, sensitivity=labels)
+        if labels is not None and item.sensitivity is None
+        else item
+        for item in attachments
+    )
 
 
 def _json_default(value: Any) -> Any:
@@ -156,6 +204,35 @@ class Asks:
         """The same asks, each request stamped with ``sensitivity``."""
         return Asks(self._agent, clock=self._clock, sensitivity=frozenset(sensitivity))
 
+    async def _ask(self, request: AskRequest) -> AskAnswer:
+        """Time one agent call without logging prompt, context, attachments or error text."""
+        request = in_user_zone(request, self._clock())
+        started = time.monotonic()
+        try:
+            answer = await self._agent.ask(request)
+        except (Exception, asyncio.CancelledError) as exc:
+            # Cancellation is BaseException on modern Python; keep its timing without
+            # swallowing the cancellation or trapping process-exit signals.
+            logger.warning(
+                "core ask failed task=%s wall_s=%.3f error_type=%s token=%s",
+                request.task,
+                time.monotonic() - started,
+                type(exc).__name__,
+                TRACE_TOKEN.get() or "none",
+            )
+            raise
+        logger.info(
+            "core ask completed task=%s wall_s=%.3f calls=%d "
+            "input_tokens=%d output_tokens=%d token=%s",
+            request.task,
+            time.monotonic() - started,
+            answer.calls,
+            answer.usage.input_tokens,
+            answer.usage.output_tokens,
+            TRACE_TOKEN.get() or "none",
+        )
+        return answer
+
     async def json[T: BaseModel](
         self,
         task: str,
@@ -180,14 +257,14 @@ class Asks:
             instructions=instructions(framing),
             question=question,
             shape=JsonShape(schema=model.model_json_schema()),
-            context=tuple(context),
-            attachments=tuple(attachments),
+            context=_stamp_context(context, self._sensitivity),
+            attachments=_stamp_attachments(attachments, self._sensitivity),
             tools=tuple(tools),
             budget=budget,
             deadline=deadline,
             sensitivity=self._sensitivity,
         )
-        answer = await self._agent.ask(request)
+        answer = await self._ask(request)
         try:
             parsed = model.model_validate(answer.json)
         except ValidationError as exc:
@@ -209,9 +286,9 @@ class Asks:
             instructions=instructions(framing),
             question=question,
             shape=TextShape(),
-            context=tuple(context),
+            context=_stamp_context(context, self._sensitivity),
             budget=budget,
             sensitivity=self._sensitivity,
         )
-        answer = await self._agent.ask(request)
+        answer = await self._ask(request)
         return answer.text or "", answer

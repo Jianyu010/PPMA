@@ -1,4 +1,4 @@
-"""Local PPMA Feed is an owner-only read projection of executed UI commands."""
+"""Local PPMA Feed is an owner-only read projection of the ``ui.*`` PPMA issued for the user."""
 
 import asyncio
 from datetime import UTC, datetime
@@ -45,7 +45,7 @@ def outcome(id_: str, status: str) -> StateChange:
 
 
 @pytest.mark.anyio
-async def test_feed_renders_only_confirmed_notification_outcomes(
+async def test_feed_renders_every_notice_to_the_user_once_issued(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("PPMA_OWNER_TOKEN", OWNER)
@@ -81,7 +81,9 @@ async def test_feed_renders_only_confirmed_notification_outcomes(
         result = await helpers.request(app, "GET", "/_local/feed", headers=AUTH)
         assert result.status == 200
         items = result.json()
-        assert {item["id"] for item in items} == {"ok", "brief"}
+        # #738: issued is shown, whatever app it went to and whatever it answered
+        assert {item["id"] for item in items} == {"ok", "brief", "not-yet", "failed", "other"}
+        assert next(item for item in items if item["id"] == "other")["app"] == "diet"
         assert all(item["status"] == "delivered" for item in items)
         assert all(item["decision_id"] is not None for item in items)
         assert next(item for item in items if item["id"] == "ok")["body"] == (
@@ -165,3 +167,25 @@ async def test_a_second_feed_stream_reuses_the_read_this_window_already_made(
         finally:
             await first.aclose()
             await second.aclose()
+
+
+@pytest.mark.anyio
+async def test_an_invalidation_during_a_read_is_not_lost() -> None:
+    """Review of #720 (F1): a request posted while a read is in flight must make the next tick
+    read again; the in-flight read must not mark its older list as this window's."""
+    snapshot = feed_module._Snapshot()
+    reading = asyncio.Event()
+    release = asyncio.Event()
+    lists = [[{"n": 1}], [{"n": 2}]]
+
+    async def read() -> list[dict[str, Any]]:
+        reading.set()
+        await release.wait()
+        return lists.pop(0)
+
+    first = asyncio.create_task(snapshot.current(read))
+    await reading.wait()
+    snapshot.invalidate()  # the request route, while the read above is still waiting
+    release.set()
+    assert await first == '[{"n": 1}]'
+    assert await snapshot.current(read) == '[{"n": 2}]'

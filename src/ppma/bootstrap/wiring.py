@@ -318,12 +318,14 @@ def wire_core(
     trim_threshold: int = DEFAULT_TRIM_THRESHOLD,
     plugins: Sequence[PluginSeed] = (),
     harness: Harness | None = None,
+    default_zone: str = "UTC",
 ) -> WiredCore:
     """Build the object graph over the shared stores (plan §9.2).
 
     ``trim_threshold`` is the facade's surface size limit (tests lower it to exercise the trim);
     ``plugins`` are the seeds the Core registers at every start (``--plugins``, the suite guide);
-    ``harness`` runs missions (default: ``AskHarness`` over ``agent``).
+    ``harness`` runs missions (default: ``AskHarness`` over ``agent``); ``default_zone`` is the
+    user's timezone until the PPMA app reports one (#668).
     """
     registry = PluginRegistry(state)
     policy = expiry or ExpiryPolicy()
@@ -343,6 +345,7 @@ def wire_core(
         ids=ids,
         trim_threshold=trim_threshold,
         plugins=plugins,
+        default_zone=default_zone,
     )
     return WiredCore(
         core=core,

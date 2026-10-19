@@ -9,6 +9,7 @@ invariant 4).
 """
 
 import asyncio
+import math
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -44,8 +45,25 @@ def _budget_violation(envelope: DispatchEnvelope, result: DispatchResult) -> str
     """Return one line naming the budget the result exceeded, or ``None`` if within all limits."""
     budget = envelope.budget
     usage = result.usage
-    if budget.max_cost_usd is not None and usage.cost_usd > budget.max_cost_usd:
-        return f"cost budget exceeded (used {usage.cost_usd} of {budget.max_cost_usd})"
+    if budget.max_cost_usd is not None:
+        # Postflight safety only: unknown spending cannot authorize a COMPLETED
+        # proposal. Hard money enforcement still requires a trustworthy cap
+        # reserved *before* each provider attempt (#157 Stage B2).
+        try:
+            valid_cost = (
+                usage.cost_known
+                and isinstance(usage.cost_usd, (int, float))
+                and not isinstance(usage.cost_usd, bool)
+                and math.isfinite(usage.cost_usd)
+                and usage.cost_usd >= 0
+            )
+        except OverflowError:
+            # A malformed provider may hand us an integer too large for float.
+            valid_cost = False
+        if not valid_cost:
+            return "cost budget unverified (provider did not report complete valid spend)"
+        if usage.cost_usd > budget.max_cost_usd:
+            return f"cost budget exceeded (used {usage.cost_usd} of {budget.max_cost_usd})"
     if budget.max_tokens is not None:
         tokens = usage.input_tokens + usage.output_tokens
         if tokens > budget.max_tokens:

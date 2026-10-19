@@ -11,12 +11,12 @@ import pytest
 from keyring.backend import KeyringBackend
 from ppma_bridge.client import ContractClient
 from ppma_bridge.sdk import AppRuntime, ManualClock
+from ppma_bridge.sdk.dialogs import LATER, Choice, NoAnswer, Why
 from ppma_bridge.sdk.pairing import Connection
 
 from ppma_code import app as app_module
 from ppma_code import credentials
 from ppma_code.app import SENSOR_KEY, CodeApp
-from ppma_code.dialogs import NoAnswer
 from ppma_code.github import GitHub, GitHubError
 from ppma_code.manifest import APP, MANIFEST
 from ppma_code.pairing import Pairing, SkippingClient
@@ -55,27 +55,43 @@ class North:
 class FakeAsker:
     """A stand-in user: returns a canned button and records what it was shown."""
 
-    def __init__(self, answer: str | NoAnswer | None = None) -> None:
+    def __init__(self, answer: str | Exception | None = None) -> None:
         self.answer = answer
-        self.notified: list[tuple[str, str, str | None]] = []
+        self.notified: list[tuple[str, str, str]] = []
+        self.refs: list[Any] = []
         self.shown: list[tuple[str, str, list[str], float]] = []
+        self.whys: list[Why | None] = []
+        self.choices: list[list[Choice]] = []
 
-    async def notify(self, title: str, body: str, subtitle: str | None = None) -> None:
-        self.notified.append((title, body, subtitle))
+    async def notify(
+        self, title: str, body: str, *, kind: str = "update", app: Any = None, ref: Any = None
+    ) -> None:
+        self.notified.append((title, body, kind))
+        self.refs.append(ref)
 
     async def choose(
-        self, title: str, prompt: str, buttons: list[str], timeout_s: float
+        self,
+        heading: str,
+        prompt: str,
+        choices: Any,
+        timeout_s: float,
+        *,
+        kind: str = "decision",
+        why: Why | None = None,
+        app: Any = None,
     ) -> str | None:
-        self.shown.append((title, prompt, buttons, timeout_s))
-        if isinstance(self.answer, NoAnswer):
+        self.shown.append((heading, prompt, [c.label for c in choices], timeout_s))
+        self.whys.append(why)
+        self.choices.append(list(choices))
+        if isinstance(self.answer, Exception):
             raise self.answer
         return self.answer
 
-    async def text(self, title: str, prompt: str, timeout_s: float) -> str | None:
+    async def text(self, heading: str, prompt: str, timeout_s: float, **_: Any) -> str | None:
         return None
 
     async def pick(
-        self, title: str, prompt: str, options: list[str], timeout_s: float
+        self, heading: str, prompt: str, choices: Any, timeout_s: float, **_: Any
     ) -> str | None:
         return None
 
@@ -141,11 +157,21 @@ async def test_first_poll_is_one_import_session_then_only_changes(
     try:
         assert await app.poll_once() >= 1
         await runtime.deliver_outbox()
-        assert north.types()[0] == "import.started"
-        assert north.types()[-1] == "import.finished"
-        session = next(iter(north.messages.values()))["correlation_id"]
+        holders = [m for m in north.messages.values() if m["type"] == "app.holder"]
+        assert [m["payload"]["work"] for m in holders] == ["code://github/o/r/pulls/7"]
+        assert holders[0]["correlation_id"] is None  # a plain event after the session
+        imported_session = [m for m in north.messages.values() if m["type"] != "app.holder"]
+        assert imported_session[0]["type"] == "import.started"
+        assert imported_session[-1]["type"] == "import.finished"
+        assert list(north.messages.values())[-1]["type"] == "app.holder"
+        session = imported_session[0]["correlation_id"]
         assert session
-        assert {message["correlation_id"] for message in north.messages.values()} == {session}
+        assert {message["correlation_id"] for message in imported_session} == {session}
+        markers = imported_session
+        imported = len(markers) - 2
+        assert markers[0]["payload"]["source"] == "Git and GitHub history"
+        assert markers[0]["payload"]["expected"] == imported
+        assert markers[-1]["payload"] == {"import_id": session, "count": imported}
 
         north.messages.clear()
         north.attempts.clear()
@@ -159,9 +185,9 @@ async def test_first_poll_is_one_import_session_then_only_changes(
             updated="2026-10-19T09:00:00Z",
             created="2026-10-19T09:00:00Z",
         )
-        assert await app.poll_once() == 1
+        assert await app.poll_once() == 2
         await runtime.deliver_outbox()
-        assert north.types() == ["code.issue_opened"]
+        assert north.types() == ["code.issue_opened", "app.holder"]
         assert next(iter(north.messages.values()))["correlation_id"] is None
     finally:
         await close(runtime, client)
@@ -232,8 +258,8 @@ async def test_a_failed_commit_puts_the_sensor_back(
         assert await app.poll_once() >= 1  # the same changes are reported now
         await runtime.deliver_outbox()
         assert north.types()[0] == "import.started"
-        assert north.types()[-1] == "import.finished"
-        assert len(north.types()) >= 3
+        assert north.types()[-2:] == ["import.finished", "app.holder"]
+        assert len(north.types()) >= 4
     finally:
         await close(runtime, client)
 
@@ -256,6 +282,78 @@ async def test_a_confirmation_nobody_answered_is_shown_again(tmp_path: Path, git
         assert status(runtime, low.id) == "executed"
     finally:
         await close(runtime, client)
+
+
+@pytest.mark.anyio
+async def test_a_closed_or_failed_confirmation_is_shown_again(tmp_path: Path, github: Any) -> None:
+    github.hit(7)
+    asker = FakeAsker(answer=None)  # closed without a choice
+    _, client, runtime, app = build(tmp_path, github=github.client(), asker=asker)
+    try:
+        low = command(
+            "code.draft_review_comment", {"repo": "o/r", "number": 7, "body": "x"}, confidence=0.4
+        )
+        await runtime._handle_command(low)
+        assert await app.confirm_pending() == 1
+        asker.answer = RuntimeError("osascript broke")
+        assert await app.confirm_pending() == 1  # shown again after the close
+        asker.answer = "Allow"
+        assert await app.confirm_pending() == 1  # shown again after the failure
+        await runtime.deliver_outbox()
+        assert status(runtime, low.id) == "executed"
+        assert await app.confirm_pending() == 0
+        assert app._shown == set()  # the answered id is forgotten
+    finally:
+        await close(runtime, client)
+
+
+@pytest.mark.anyio
+async def test_ask_me_later_waits_ten_minutes_and_the_question_says_why(
+    tmp_path: Path, github: Any
+) -> None:
+    # #621: the whole matter, every choice with its effect, and the decision to explain.
+    github.hit(7)
+    asker = FakeAsker(answer=LATER)
+    _, client, runtime, app = build(tmp_path, github=github.client(), asker=asker)
+    try:
+        low = command(
+            "code.draft_review_comment", {"repo": "o/r", "number": 7, "body": "x"}, confidence=0.4
+        )
+        await runtime._handle_command(low)
+        assert await app.confirm_pending() == 1
+        why = asker.whys[0]
+        assert why is not None
+        assert (why.decision_id, why.rationale, why.space) == (low.decision_id, "test", "me")
+        assert all(choice.effect for choice in asker.choices[0])
+        assert "repo: o/r" in asker.shown[0][1]
+        assert await app.confirm_pending() == 0  # put off
+        app.clock.advance(timedelta(minutes=10))  # type: ignore[attr-defined]  # ManualClock
+        asker.answer = "Allow"
+        assert await app.confirm_pending() == 1
+        await runtime.deliver_outbox()
+        assert status(runtime, low.id) == "executed"
+    finally:
+        await close(runtime, client)
+
+
+def test_set_token_without_a_keyring_exits_with_a_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+    import sys
+
+    from keyring.errors import NoKeyringError
+
+    from ppma_code import main as main_module
+
+    def broken(service: str, account: str, token: str) -> None:
+        raise NoKeyringError("none")
+
+    monkeypatch.setattr(keyring, "set_password", broken)
+    monkeypatch.setattr(sys, "argv", ["ppma-code", "--set-token"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO("ghp_test\n"))
+    with pytest.raises(SystemExit, match="no usable keyring"):
+        main_module.main()
 
 
 @pytest.mark.anyio
@@ -451,3 +549,18 @@ async def test_an_unreadable_frame_is_skipped_and_the_stream_moves_on(
             await close(runtime, runtime_client)
     finally:
         await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_notice_names_its_command(tmp_path: Path) -> None:
+    """#738: the PPMA feed lists this command too; the desktop app shows one notification per
+    command id, so the connector hands it over."""
+    asker = FakeAsker()
+    _, client, runtime, _ = build(tmp_path, asker=asker)
+    try:
+        note = command("ui.notify", {"title": "PR merged", "body": "#740"})
+        await runtime._handle_command(note)
+        assert asker.notified == [("PR merged", "#740", "update")]
+        assert asker.refs == [note.id]
+    finally:
+        await close(runtime, client)

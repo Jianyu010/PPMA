@@ -14,6 +14,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
+from ppma.common.trace import TRACE_TOKEN
 from ppma.core import records
 from ppma.core.commander.wakes import WAKE_PREFIX
 from ppma.core.commit import CONVERSE_TURN
@@ -43,6 +44,7 @@ from ppma.runtime.lanes import (
     Lanes,
     RetryCallback,
     RetryPolicy,
+    _trigger_token,
 )
 from ppma.runtime.observe.activity import ActivityBoard
 from ppma.runtime.observe.liveness import Liveness
@@ -385,12 +387,18 @@ class Runtime:
     ) -> Handled:
         board = self.activity
         activity = _observe(lambda: board.start(trigger, profile.name)) if board else None
+        # Diagnostics only: use the same hashed token as the lane dequeue log.
+        # ContextVar confines the token to this asyncio task, including its awaits.
+        trace_scope = TRACE_TOKEN.set(_observe(lambda: _trigger_token(trigger)))
         try:
-            handled = await self._core.handle(trigger, profile, on_delta=on_delta)
-        except BaseException:
-            if board is not None and activity is not None:
-                _observe(lambda: board.finish(activity, None))
-            raise
+            try:
+                handled = await self._core.handle(trigger, profile, on_delta=on_delta)
+            except BaseException:
+                if board is not None and activity is not None:
+                    _observe(lambda: board.finish(activity, None))
+                raise
+        finally:
+            TRACE_TOKEN.reset(trace_scope)
         if board is not None and activity is not None:
             _observe(lambda: board.finish(activity, handled))
         for queued in handled.dispatches():

@@ -196,9 +196,48 @@ def test_install_app_refuses_fake(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_no_dialogs_uses_the_null_asker(monkeypatch: pytest.MonkeyPatch) -> None:
-    from ppma_eventkit.dialogs import MacAsker, NullAsker
+    from ppma_bridge.sdk.dialogs import DesktopAsker, NullAsker
 
     assert isinstance(main._asker(True), NullAsker)
     monkeypatch.setattr(sys, "platform", "darwin")
-    assert isinstance(main._asker(False), MacAsker)
+    assert isinstance(main._asker(False), DesktopAsker)
     assert isinstance(main._asker(True), NullAsker)
+
+
+@pytest.mark.anyio
+async def test_startup_fails_when_the_pairing_dies_before_it_is_ready() -> None:
+    import asyncio
+
+    async def dies() -> None:
+        raise OSError("port in use")
+
+    ready = asyncio.Event()
+    task = asyncio.create_task(dies())
+    with pytest.raises(RuntimeError, match="stopped before it was ready"):
+        await main.until_ready(ready, task)
+
+
+@pytest.mark.anyio
+async def test_startup_fails_when_the_pairing_never_gets_ready() -> None:
+    import asyncio
+
+    ready = asyncio.Event()
+    task = asyncio.create_task(asyncio.sleep(30))
+    try:
+        with pytest.raises(TimeoutError):
+            await main.until_ready(ready, task, timeout=0.05)
+    finally:
+        task.cancel()
+
+
+@pytest.mark.anyio
+async def test_startup_goes_on_once_the_pairing_is_ready() -> None:
+    import asyncio
+
+    ready = asyncio.Event()
+    task = asyncio.create_task(asyncio.sleep(30))
+    ready.set()
+    try:
+        await main.until_ready(ready, task)
+    finally:
+        task.cancel()

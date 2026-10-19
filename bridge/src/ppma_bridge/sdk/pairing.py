@@ -332,20 +332,21 @@ class NativePairing:
             self.last_error = None
             self._clear()
 
+    def guard(self, request: Request, response: Response) -> None:
+        """The pairing check, as a FastAPI dependency an app's own pairing-port routes reuse."""
+        host = request.client.host if request.client else None
+        if host not in {"127.0.0.1", "::1", "localhost"} or request.headers.get("origin"):
+            raise HTTPException(403, "Pairing is local to this computer")
+        key = request.headers.get("X-PPMA-Pairing-Key", "")
+        if not hmac.compare_digest(key.encode("utf-8"), self.key.encode("ascii")):
+            raise HTTPException(403, "Invalid pairing key")
+        response.headers["Cache-Control"] = "no-store"
+
     def router(self) -> APIRouter:
         """Pairing key from a private same-user file; never trust a browser origin."""
         from fastapi import Depends
 
-        def guard(request: Request, response: Response) -> None:
-            host = request.client.host if request.client else None
-            if host not in {"127.0.0.1", "::1", "localhost"} or request.headers.get("origin"):
-                raise HTTPException(403, "Pairing is local to this computer")
-            key = request.headers.get("X-PPMA-Pairing-Key", "")
-            if not hmac.compare_digest(key.encode("utf-8"), self.key.encode("ascii")):
-                raise HTTPException(403, "Invalid pairing key")
-            response.headers["Cache-Control"] = "no-store"
-
-        router = APIRouter(dependencies=[Depends(guard)])
+        router = APIRouter(dependencies=[Depends(self.guard)])
 
         @router.get("/_ppma/descriptor")
         async def descriptor() -> dict[str, Any]:

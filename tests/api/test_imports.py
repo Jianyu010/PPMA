@@ -275,10 +275,12 @@ async def test_a_finish_that_gets_the_lock_first_still_closes_the_session(
     session from the ledger and closes it; the late ``import.started`` then changes nothing."""
     event = EpistemicCore._event
 
-    async def late_start(self: EpistemicCore, space: str, message: Any, seq: int) -> Any:
+    async def late_start(
+        self: EpistemicCore, space: str, message: Any, seq: int, *, urgent: bool
+    ) -> Any:
         if message.type == IMPORT_STARTED:
             await asyncio.sleep(0.2)
-        return await event(self, space, message, seq)
+        return await event(self, space, message, seq, urgent=urgent)
 
     monkeypatch.setattr(EpistemicCore, "_event", late_start)
     agent = FakeAgent(
@@ -340,9 +342,11 @@ async def test_a_finish_with_no_start_reads_no_ledger(
 
     async def counting(self: Imports, space: str, message: Any, *, seq: int) -> Any:
         read = self._ledger.read
+        finishing = asyncio.current_task()
 
         async def spy(*args: Any, **kwargs: Any) -> Any:
-            reads.append(1)
+            if asyncio.current_task() is finishing:  # not another follower of the ledger (#599)
+                reads.append(1)
             return await read(*args, **kwargs)
 
         monkeypatch.setattr(self._ledger, "read", spy)
@@ -436,8 +440,8 @@ async def test_an_upload_over_the_cap_is_refused_while_it_streams(
 
 @pytest.mark.anyio
 async def test_a_refused_import_can_be_read_again_from_the_kept_files(tmp_path: Path) -> None:
-    """#530: an import whose parts the engine refused reads the same stored files again."""
-    refused = {"left": 1}
+    """#530, #611: a refused import reads its kept files again; only the newest one offers it."""
+    refused = {"left": 2}
 
     def extract(request: AskRequest) -> dict[str, Any]:
         if refused["left"]:
@@ -463,26 +467,47 @@ async def test_a_refused_import_can_be_read_again_from_the_kept_files(tmp_path: 
                     return job
             return None
 
+        async def offers() -> dict[str, bool]:
+            return {job["import_id"]: job["can_read_again"] for job in await _jobs(app)}
+
+        async def read_again(import_id: str) -> dict[str, Any]:
+            response = await helpers.request(
+                app, "POST", f"/_local/imports/{import_id}/again", headers=helpers.AUTH
+            )
+            assert response.status == 202, response.body
+            job: dict[str, Any] = response.json()
+            assert job["import_id"] != import_id
+            assert job["file_name"] == "runs.json"
+            return job
+
         await v0.wait_for(lambda: finished(first["import_id"]), timeout=10.0)
         assert await app.state.runtime.settle(10.0)
         job = await finished(first["import_id"])
         assert job is not None
-        assert "could not be read" in job["detail"]
+        assert job["detail"] == (
+            "PPMA learned nothing from these files yet. PPMA's agent (fake) may not see health "
+            "details, so PPMA skipped part 1 of 1 of these files. Nothing was sent."
+        )
+        assert "is not cleared for health" in job["reasons"][0]
         assert job["can_read_again"] is True
 
-        response = await helpers.request(
-            app, "POST", f"/_local/imports/{first['import_id']}/again", headers=helpers.AUTH
-        )
-        assert response.status == 202, response.body
-        again = response.json()
-        assert again["import_id"] != first["import_id"]
-        assert again["file_name"] == "runs.json"
-        await v0.wait_for(lambda: finished(again["import_id"]), timeout=10.0)
+        # Reading again hands the offer to the new import at once, before it is even read.
+        second = await read_again(first["import_id"])
+        assert (await offers())[first["import_id"]] is False
+
+        # Refused again: the card comes back, on the newer import only.
+        await v0.wait_for(lambda: finished(second["import_id"]), timeout=10.0)
         assert await app.state.runtime.settle(10.0)
-        redone = await finished(again["import_id"])
+        assert await offers() == {first["import_id"]: False, second["import_id"]: True}
+
+        third = await read_again(second["import_id"])
+        await v0.wait_for(lambda: finished(third["import_id"]), timeout=10.0)
+        assert await app.state.runtime.settle(10.0)
+        redone = await finished(third["import_id"])
         assert redone is not None
-        assert redone["detail"] == "1 things PPMA now holds from it"
-        assert redone["can_read_again"] is False
+        assert redone["detail"] == "PPMA learned 1 thing from these files."
+        assert redone["reasons"] == []
+        assert set((await offers()).values()) == {False}
 
         # the same stored file was attached again; nothing was uploaded twice
         extracts = v0.requests_for(agent, "ingest.batch_extract")

@@ -15,7 +15,7 @@ posts, streams and updates its manifest only as itself, and the doorbell checks 
 import asyncio
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import AbstractAsyncContextManager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Annotated, Any, cast
 
 from fastapi import Depends, FastAPI, Request
@@ -29,10 +29,13 @@ from ppma.api.engine_settings import owner_proof_router, router_for
 from ppma.api.feed import feed_router
 from ppma.api.gui import mount_gui
 from ppma.api.imports import imports_router
+from ppma.api.inbox import Inbox
 from ppma.api.local import LocalState, local_router, loopback_only
 from ppma.api.sse import frame, with_heartbeats
+from ppma.api.timezone import timezone_router
 from ppma.core.commander.wakes import FLOW_CLEARED
 from ppma.core.core import Core
+from ppma.core.records import BUILT_IN_APPS
 from ppma.core.views import Views
 from ppma.hyper_agent.ports.settings import EngineSettings
 from ppma.runtime.ingress.doorbell import IngestRejected
@@ -58,6 +61,7 @@ from ppma_contracts.flow import (
     LabelSetting,
     Sensitivity,
 )
+from ppma_contracts.holding import HoldingPolicy, TakeOpenRequest, TakeOpenSetting
 from ppma_contracts.http import ROUTES
 from ppma_contracts.ingest import IngestResult, MessageBatch
 from ppma_contracts.manifest import AppManifest, ManifestReceipt
@@ -162,9 +166,12 @@ OWNER_ONLY = frozenset(
         "get_flow_policy",
         "set_clearance",
         "set_flow_label",
+        "get_holding_policy",
+        "set_take_open",
     }
 )
-"""Routes only the owner may call in strict mode (ADR-0030 decisions 2, 5; flow: ADR-0033)."""
+"""Routes only the owner may call in strict mode (ADR-0030 decisions 2, 5; flow: ADR-0033;
+holding: ADR-0039)."""
 
 
 # ------------------------------------------------------------------ handlers
@@ -176,6 +183,7 @@ async def put_manifest(
     core: Annotated[Core, Depends(_get_core)],
     principal: Caller,
 ) -> ManifestReceipt:
+    _check_not_built_in(app)
     if not (principal.is_owner or principal.may_act_as(app)):
         raise ApiError(403, FORBIDDEN, f"only the owner or app {app!r} may update its manifest")
     if body.app != app:
@@ -188,12 +196,18 @@ def _check_app_id(app: str) -> None:
         raise ApiError(422, VALIDATION, f"app id {app!r} does not match {APP_ID_PATTERN}")
 
 
+def _check_not_built_in(app: str) -> None:
+    if app in BUILT_IN_APPS:
+        raise ApiError(403, FORBIDDEN, f"app id {app!r} is PPMA's own; no linked app may use it")
+
+
 async def issue_app_token(
     app: str,
     body: AppTokenRequest,
     core: Annotated[Core, Depends(_get_core)],
 ) -> AppToken:
     _check_app_id(app)
+    _check_not_built_in(app)
     try:
         issued = await core.issue_app_token(app, revoke_previous=body.revoke_previous)
     except LookupError as exc:
@@ -395,6 +409,19 @@ async def set_flow_label(
     return await core.set_flow_label(space, type, body.sensitivity)
 
 
+async def get_holding_policy(
+    space: str, core: Annotated[Core, Depends(_get_core)]
+) -> HoldingPolicy:
+    return await core.holding_policy(space)
+
+
+async def set_take_open(
+    space: str, app: str, body: TakeOpenRequest, core: Annotated[Core, Depends(_get_core)]
+) -> TakeOpenSetting:
+    _check_app_id(app)
+    return await core.set_take_open(space, app, body.take_open)
+
+
 HANDLERS: dict[str, Callable[..., Any]] = {
     "put_manifest": put_manifest,
     "issue_app_token": issue_app_token,
@@ -410,6 +437,8 @@ HANDLERS: dict[str, Callable[..., Any]] = {
     "get_flow_policy": get_flow_policy,
     "set_clearance": set_clearance,
     "set_flow_label": set_flow_label,
+    "get_holding_policy": get_holding_policy,
+    "set_take_open": set_take_open,
 }
 
 
@@ -447,6 +476,26 @@ async def _http_exception_handler(request: Request, exc: Exception) -> JSONRespo
 # ------------------------------------------------------------------ app factory
 
 
+def _with_inbox(
+    lifespan: Callable[[FastAPI], AbstractAsyncContextManager[None]] | None,
+    inbox: Inbox | None,
+) -> Callable[[FastAPI], AbstractAsyncContextManager[None]] | None:
+    """Run the PPMA app's ``inbox`` while the Runtime runs (inside the caller's lifespan)."""
+    if inbox is None or lifespan is None:
+        return lifespan
+
+    @asynccontextmanager
+    async def running(app: FastAPI) -> AsyncIterator[None]:
+        async with lifespan(app):
+            await inbox.start()
+            try:
+                yield
+            finally:
+                await inbox.stop()
+
+    return running
+
+
 def create_app(
     runtime: Runtime,
     views: Views,
@@ -472,7 +521,9 @@ def create_app(
         f"{set(HANDLERS) ^ {route.operation_id for route in ROUTES}}"
     )
 
-    app = FastAPI(openapi_url=None, lifespan=lifespan)
+    # Only where it runs: with no lifespan nothing would start it, and its answers would 409.
+    inbox = Inbox(core, runtime, views) if local is not None and lifespan is not None else None
+    app = FastAPI(openapi_url=None, lifespan=_with_inbox(lifespan, inbox))
     app.state.runtime = runtime
     app.state.core = core
     app.state.views = views
@@ -503,8 +554,9 @@ def create_app(
     if local is not None:
         guards = [Depends(loopback_only), Depends(_authenticate), Depends(_owner_only)]
         app.include_router(local_router(guards))
+        app.include_router(timezone_router(guards))
         app.include_router(imports_router(guards))
-        app.include_router(feed_router(views, guards))
+        app.include_router(feed_router(views, guards, inbox))
         if apps is not None:
             app.include_router(apps_router(apps, guards, liveness=runtime.liveness))
     mount_gui(app)

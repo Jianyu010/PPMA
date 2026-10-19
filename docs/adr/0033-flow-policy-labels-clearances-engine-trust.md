@@ -1,7 +1,8 @@
 # ADR-0033: Flow policy: sensitivity labels, clearances and engine trust
 
 - Status: Accepted (owner, 2026-10-17)
-- Amended: 2026-10-17 (Amendment 1, accepted by the owner, #428: `ui.*` back to the event's app)
+- Amended: 2026-10-17 (Amendment 1, accepted by the owner, #428: `ui.*` back to the event's app);
+  2026-10-18 (Amendment 2, accepted by the owner, #609: `ui.*` to the PPMA app's own inbox)
 - Date: 2026-10-17
 - Issues: #178 (green light for real personal data), #137 phase 3 (flow policy), #159 (engine
   trust levels), #164 (missions outside PPMA's process)
@@ -158,3 +159,38 @@ the Core's canned notice. Rejected: exempting every `ui.*` (any linked app could
 channel for sensitive details), no change (the user never hears the model on a default space),
 and an owner-chosen UI app (a new owner setting; can come later if real use asks for it).
 
+## Amendment 2 (Accepted 2026-10-18, owner, #609)
+
+**Context.** With #599 the PPMA app is an app itself: `inbox`, served by the PPMA process and
+read only by the owner, through loopback, owner-only routes (ADR-0030). A live check (Claude
+Code, a calendar clash plus a mail asking to move the event) showed the Commander following the
+decide framing. It sent the one `ui.ask` to the app where the mail came in, `mail`, although the
+question concerned two apps, and the inbox stayed empty. Under rule 13 as it stands, a `ui.*` to
+`inbox` would also be withheld on a default space. The flow of almost any cross-app notice
+carries a label (decision 1: unknown is sensitive), and the inbox is cleared for none.
+
+**Decision.**
+
+1. A `ui.*` command (`ui.notify`, `ui.ask`, `ui.deliver_brief`) to the PPMA app's own inbox
+   (`records.INBOX_APP`) is not checked by rule 13. The same holds for a plan's `ui.*` step to the
+   inbox, at install and at every fire. The inbox is PPMA's own process showing the owner what
+   PPMA holds. Nothing leaves PPMA, so there is no app to clear. Effect commands are never sent
+   to it (it has no tools), and every other app is checked as before. The exemption holds only
+   while `inbox` is PPMA's own identity: no other app may register a manifest as `inbox`, and no
+   app token is minted for it, so its stream reaches nobody but the PPMA process (#609).
+2. The decide framing names where `ui.*` goes. It goes to the app the event came in (`came_in`)
+   when the matter is that app's own. It goes to the inbox when the matter spans several apps or
+   none (a timer, a plan, a mission's result), when there is no `came_in`, or when the `came_in`
+   app cannot show it (no user, or not connected; TOOLS marks both). The Core does not enforce
+   the choice. The model may still pick another app, which rule 13 then checks.
+3. The Core's own notices (rule 12, the `user.request` acknowledgement) keep their target for
+   now. Moving them to the inbox is a separate change once the routing above has been seen live.
+
+**Consequences.** Cross-app notices and questions reach the user on a default space without the
+owner clearing each label for each app. The owner sees details from every source in the inbox,
+which is what `about_me` already shows them. If an inbox ever runs outside the owner's machine
+(a phone, a shared space, the bridge serving other people), this exemption no longer holds and
+needs revisiting. Rejected: clearing the inbox for every label by default, because a clearance
+is user-pinned state (decision 4) and a default pin is not the owner's choice. Also rejected:
+exempting every `ui.*`, for Amendment 1's reason, and keeping the framing as is, because the
+live check shows cross-app questions going to whichever app the last event came from.

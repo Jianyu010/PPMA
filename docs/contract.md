@@ -84,6 +84,7 @@ These are reserved and defined by the contract:
 | `user.correction` | `{text, statement_id?, structured?}` | User asserts something about themselves/project. **User authority: PPMA must accept**, then propagate. |
 | `user.request` | `{text, resources?}` | Explicit user ask. PPMA decides what it becomes (answer, command, dispatch). |
 | `app.status` | `{state, reason, since}` | Upstream availability: `ok`, `degraded` or `disconnected`; `since` is timezone-aware. The authenticated source identifies the app. |
+| `app.holder` | `{work, title?, holder, strength?, who?, offered?, closed?, until?, since?}` | Who holds one piece of the app's work now (ADR-0039): `holder` `user` \| `ppma` \| `other` \| `none` \| `unknown`, `strength` `hard` (default) \| `soft`; `who` only for `other`, `until` only for `soft`. Each report is the work's whole current state; an app that adopts it reports every open item it wants gated, `none` included. A hold caused by PPMA's claim names that command as `causation_id`. The source app is authoritative only for its own `work` URIs. |
 | `policy.changed` | `{tool, threshold, always_ask, pinned}` | User edited an execution-policy entry in the app. |
 | `import.started` | `{import_id, source, expected?}` | Opens an import session (below). `source` says what is imported, free text; `expected` is the item count if known. `correlation_id` = `import_id`. |
 | `import.item` | `{text?}` | Material with no app event type (an uploaded file, a note, an export). The material travels in the envelope's `resources` (`ResourceRef`: URI + media type); `text` is an optional inline note. Inside a session it is a member like an app event and is read by batch intake. |
@@ -109,7 +110,7 @@ PPMA holds the session's messages for batch intake instead of handling each on i
 answers on the importing app's `/stream` with `ppma.import_progress` (per chunk) and
 `ppma.import_finished` (once). `import` is a reserved namespace, so no app may use it as its id.
 
-**PPMA → App (commands)** — standard tools every app implements, plus its own manifest tools:
+**PPMA → App (commands)** — standard tools every app implements (the `ui.*` ones unless its manifest lists `ui_commands`, §5), plus its own manifest tools:
 
 | type | args | notes |
 |---|---|---|
@@ -132,8 +133,11 @@ AppManifest {
   emits:     [ { type, description, payload_schema, sensitivity? } ],
   tools:     [ { name, description, input_schema, output_schema?,
                  effect: none|create|update|delete|external,
-                 reversible, requires_confirmation, default_threshold } ],
+                 reversible, requires_confirmation, default_threshold,
+                 holding?: claim|release } ],
   resources: [ { uri_template, name, description, mime_type? } ],
+  acts_as?:  user|own_account,
+  ui_commands?: [ "ui.notify", … ],
 }
 ```
 
@@ -145,6 +149,15 @@ AppManifest {
   event type carries, for flow policy (§6a). An event type without one is unlabelled, which PPMA
   treats as `health`, `financial` and `personal` at once: a connector or app that wants its
   data to reach other apps declares it.
+- `holding` (optional) marks a tool that claims a piece of work for PPMA or releases it
+  (ADR-0039). Its args name the work's URI; the app settles a race and answers `rejected` when
+  the claim lost. A holding tool's `effect` is never `none`.
+- `acts_as` (default `user`) says how PPMA's writes appear in the app: with the user's
+  credential (`user`), or as PPMA's own account (`own_account`).
+- `ui_commands` (optional) lists the standard `ui.*` commands the app shows its user. Absent, the
+  app takes every one of them. PPMA sends an app no `ui.*` it does not list. In the owner's space
+  PPMA sends it to its own inbox instead; elsewhere it is withheld. The App SDK fills
+  `ui_commands` from the `ui.*` handlers the app registered.
 - **One tool per effect.** `calendar.add_block` and `calendar.delete_block`, not one tool with a
   mode flag — execution thresholds key on the tool name.
 - Resource reads travel over the command channel (`resources.read`), so an app needs no
@@ -234,6 +247,8 @@ a command, …). Both are optional and may be absent or empty; consumers tolerat
 | `GET` | `/v0/spaces/{space}/flow` | Owner only: `FlowPolicy{space, clearances[{label, target, level, set_at}], labels[{type, sensitivity, set_at}], pending[{label, target, first_held_at, last_held_at, held, example}]}` (§6a). |
 | `PUT` | `/v0/spaces/{space}/flow/clearances/{label}/{target}` | Owner only: `ClearanceRequest{level: full\|deny\|ask}` → `Clearance`; `ask` unpins the pair; any answer clears its pending flow. |
 | `PUT` | `/v0/spaces/{space}/flow/labels/{type}` | Owner only: `LabelRequest{sensitivity}` → `LabelSetting`. |
+| `GET` | `/v0/spaces/{space}/holding` | Owner only: `HoldingPolicy{space, default_take_open, apps[{app, take_open, pinned, set_at?, acts_as?}]}`: whether PPMA may take work nobody holds, per registered app (ADR-0039). |
+| `PUT` | `/v0/spaces/{space}/holding/{app}` | Owner only: `TakeOpenRequest{take_open}` → `TakeOpenSetting`. `true` (teammate, the default): PPMA may claim work nobody holds; `false` (delegate): only work the user handed over. A pin is never changed by learning. |
 
 Corrections are not an endpoint: they are `user.correction` events on `/messages`.
 
@@ -323,6 +338,7 @@ What each may do (`403 forbidden` otherwise):
 | `GET /stream?app=` | no | `app == X` |
 | memory views, dispatches, explain, `converse` | yes | no (they draw on every app's data) |
 | flow policy (`/flow`, its clearances and labels) | yes | no (an app never widens its own clearance) |
+| `take_open` (`/holding`) | yes | no (an app never lets PPMA take more of its work) |
 
 A backend serves this **strict** mode with `ppma serve --auth strict`. The default `--auth dev`
 (for app development against `ppma serve --profile fake`) accepts any non-empty token as the owner
@@ -471,3 +487,12 @@ settle; repeated failures keep the settle barrier unsuccessful until its timeout
 The Apps projection can be read while a transition is being recorded. Its cursor is
 in memory: each restart rebuilds the projection from the full ledger history of
 known spaces; subsequent reads scan only new records.
+
+### Copied content and flow policy (#448)
+
+Commander commands and pre-approved plan effects supplement declared bindings with sources
+of copied facts from the visible surface. Dispatch goals and context carry matched sources
+and sensitivity to the existing engine trust check and mission records. Exact text matching
+normalizes Unicode, case, surrounding punctuation and digit/letter spacing; structured values
+shorter than eight characters are omitted unless they contain a quoted span or measurement.
+Paraphrases and inferred facts remain outside this safeguard. No wire schema changes.

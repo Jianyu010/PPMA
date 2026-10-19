@@ -28,8 +28,14 @@ class ModelProvenance:
 
 @dataclass(frozen=True, slots=True)
 class Usage:
-    """Resource usage for one model or harness call."""
+    """Resource usage for one call.
+
+    cost_known marks a provider-reported amount, including explicit zero.
+    False means unknown, not free. The numeric default is kept for legacy
+    counters, never as proof of a hard pre-egress cost ceiling or a bill.
+    """
 
     input_tokens: int = 0
     output_tokens: int = 0
     cost_usd: float = 0.0
+    cost_known: bool = False

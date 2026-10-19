@@ -1,6 +1,8 @@
 """``ClearedAgent``: a request the engine is not cleared for is refused unsent (ADR-0033)."""
 
 import asyncio
+from dataclasses import replace
+from typing import Any
 
 import pytest
 
@@ -8,6 +10,8 @@ from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.ports import (
     AskRequest,
+    Attachment,
+    ContextBlock,
     EngineTrust,
     NotClearedError,
     PermanentInferenceError,
@@ -53,3 +57,79 @@ def test_general_and_cleared_labels_go_through_and_the_name_is_the_engines() -> 
     assert agent.name == engine.name
     with pytest.raises(NotClearedError):
         asyncio.run(agent.ask(_request(None)))
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"context": (ContextBlock("EVENT", "SECRET", sensitivity=frozenset({"health"})),)},
+        {"context": (ContextBlock("UNSTAMPED", "SECRET"),)},
+        {"attachments": (Attachment("unstamped.pdf", "application/pdf", data=b"secret"),)},
+        {
+            "attachments": (
+                Attachment(
+                    "remote-report.pdf",
+                    "application/pdf",
+                    uri="file:///private/health-report.pdf",
+                    sensitivity=frozenset({"health"}),
+                ),
+            )
+        },
+    ],
+)
+def test_explicit_general_stamp_cannot_override_nested_sensitive_labels(
+    extra: dict[str, Any],
+) -> None:
+    """The Core's underspecified union must never declassify nested material."""
+    engine = FakeAgent({"ingest.extract": "ok"})
+    agent = ClearedAgent(engine, EngineTrust.of(TrustLevel.CLOUD))
+    request = replace(_request(frozenset({"general"})), **extra)
+    with pytest.raises(NotClearedError):
+        asyncio.run(agent.ask(request))
+    assert engine.requests == []
+
+
+def test_unstamped_nested_content_fails_closed_without_request_stamp() -> None:
+    engine = FakeAgent({"ingest.extract": "ok"})
+    agent = ClearedAgent(engine, EngineTrust.of(TrustLevel.CLOUD))
+    request = replace(
+        _request(None),
+        context=(ContextBlock("UNKNOWN", "SECRET"),),
+    )
+    with pytest.raises(NotClearedError) as raised:
+        asyncio.run(agent.ask(request))
+    assert raised.value.missing == frozenset({"health", "financial", "personal"})
+    assert engine.requests == []
+
+
+def test_request_general_stamp_does_not_clear_unstamped_nested_content() -> None:
+    engine = FakeAgent({"ingest.extract": "ok"})
+    agent = ClearedAgent(engine, EngineTrust.of(TrustLevel.CLOUD))
+    request = replace(
+        _request(frozenset({"general"})),
+        context=(ContextBlock("SUMMARY", "public"),),
+    )
+    with pytest.raises(NotClearedError):
+        asyncio.run(agent.ask(request))
+    assert engine.requests == []
+
+
+def test_sensitive_uri_attachment_not_forwarded_to_cloud() -> None:
+    engine = FakeAgent({"ingest.extract": "ok"})
+    agent = ClearedAgent(engine, EngineTrust.of(TrustLevel.CLOUD))
+    request = replace(
+        _request(frozenset({"general"})),
+        attachments=(
+            Attachment(
+                "bank.csv",
+                "text/csv",
+                uri="https://private.example/bank.csv",
+                sensitivity=frozenset({"financial"}),
+            ),
+        ),
+    )
+    with pytest.raises(NotClearedError) as raised:
+        asyncio.run(agent.ask(request))
+    assert raised.value.missing == frozenset({"financial"})
+    assert SECRET not in str(raised.value)
+    assert engine.requests == []

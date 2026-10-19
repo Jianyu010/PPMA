@@ -131,3 +131,13 @@ class ConformanceClient:
             self._path("set_flow_label", space=space, type=event_type),
             json={"sensitivity": sensitivity},
         )
+
+    def get_holding_policy(self, space: str) -> httpx.Response:
+        """``GET /v0/spaces/{space}/holding`` (``take_open`` per app; owner only)."""
+        return self._client.get(self._path("get_holding_policy", space=space))
+
+    def set_take_open(self, space: str, app: str, take_open: bool) -> httpx.Response:
+        """``PUT /v0/spaces/{space}/holding/{app}`` (owner only)."""
+        return self._client.put(
+            self._path("set_take_open", space=space, app=app), json={"take_open": take_open}
+        )

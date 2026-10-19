@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 
 from ppma.core.asking import Cost
-from ppma.core.commander.answers import CommandAnswer, CommanderAnswer
+from ppma.core.commander.answers import CommandAnswer, CommanderAnswer, DispatchAnswer
 from ppma.core.commander.assemble import Settings, assemble
 from ppma.core.commander.call import SpaceView
 from ppma.core.commander.plans import PlanOp
@@ -35,6 +35,7 @@ def view(*, level: str = "ask", visible: bool = True) -> SpaceView:
         }
     )
     return SpaceView(
+        space="space1",
         entries={e.entry_id: e for e in (private, public)},
         external=(private, public) if visible else (public,),
         open_work={},
@@ -194,3 +195,56 @@ def test_retired_entries_and_common_data_keys_are_not_fingerprints() -> None:
     )
     index = ContentIndex.build((private, entry("old", "150 bpm", retired=True)))
     assert not index.copied_from({"body": "name patient 150 bpm"})
+
+
+@pytest.mark.parametrize("field", ["goal", "context"])
+@pytest.mark.parametrize("about", [[], ["public"]])
+def test_dispatch_copied_content_carries_sources_and_dependencies(
+    field: str, about: list[str]
+) -> None:
+    fields = {"goal": "Prepare a follow-up", "context": "Use the appointment"}
+    fields[field] = "Follow up on 120/80 mmHg"
+    result = assemble(
+        view(),
+        WokeBy(kinds=("surface",), refs=("public",)),
+        CommanderAnswer(dispatch=DispatchAnswer(**fields, about=about)),
+        cost=Cost(),
+        settings=Settings(
+            now=NOW, ids=ids(), default_deadline=timedelta(hours=1), mission_seconds=60
+        ),
+    )
+    assert result.dispatch is not None
+    assert result.dispatch.sensitivity is not None
+    assert "health" in result.dispatch.sensitivity
+    assert any(source.app == "health" for source in result.dispatch.flow_sources)
+    assert any(source.app == "calendar" for source in result.dispatch.flow_sources)
+    assert "private" in result.dispatch.sources
+    assert "surface/entries/private" in result.relied_on
+
+
+@pytest.mark.parametrize(
+    ("text", "outgoing", "matched"),
+    [
+        ("John's and Mary's readings", "s and mary", False),
+        ("Patient said 'private diagnosis' today", "private diagnosis", True),
+        (
+            "The confidential appointment is tomorrow.",
+            "The confidential appointment is tomorrow",
+            True,
+        ),
+        ("Appointment is in Room 12.", "Appointment is in Room12", True),
+        ("Appointment is in Room12.", "Appointment is in Room 12", True),
+    ],
+)
+def test_quote_and_format_variations(text: str, outgoing: str, matched: bool) -> None:
+    index = ContentIndex.build((entry("s1", text),))
+    assert bool(index.copied_from({"body": outgoing})) is matched
+
+
+@pytest.mark.parametrize("value", ["info", "high", "busy", "text"])
+def test_short_generic_values_do_not_match_outgoing_keys_or_values(value: str) -> None:
+    private = entry("s1", "A private clinical observation").model_copy(
+        update={"claim": Claim(text="A private clinical observation", data={"status": value})}
+    )
+    index = ContentIndex.build((private,))
+    assert not index.copied_from({value: value})

@@ -3,7 +3,7 @@
 import asyncio
 import json
 
-from ppma.core.commander.tools import check_command, load_manifests, render_tools
+from ppma.core.commander.tools import check_command, load_manifests, render_tools, user_target
 from ppma.storage.adapters.memory import InMemoryStateStore
 from ppma_contracts.manifest import AppManifest
 from tests.core.commander.helpers import (
@@ -36,6 +36,26 @@ def test_tools_block_names_every_tool_usage_and_the_standard_commands() -> None:
     assert "question" in standard["ui.ask"]["args"]["properties"]
     assert "severity" in standard["ui.notify"]["args"]["properties"]
     assert "body_markdown" in standard["ui.deliver_brief"]["args"]["properties"]
+
+
+def test_tools_marks_apps_that_do_not_read_their_commands() -> None:
+    """#609: an app with no stream record, or one not ``ok``, is ``connected: false``; without
+    stream records (no space read) nothing is marked."""
+    files = AppManifest(app="files", version="1", display_name="Files")
+    manifests = {**MANIFESTS, "files": files}
+
+    def flags(streams: dict[str, str] | None) -> dict[str, object]:
+        block = json.loads(render_tools(manifests, {}, streams))
+        return {app["app"]: app.get("connected") for app in block["apps"]}
+
+    assert flags({HEALTH: "ok", SHELL: "disconnected"}) == {
+        HEALTH: None,
+        SHELL: False,
+        "files": None,  # no_user says it already
+    }
+    assert flags({})[HEALTH] is False
+    assert flags(None) == {HEALTH: None, SHELL: None, "files": None}
+    assert "`connected: false`" in json.loads(render_tools(manifests, {}, {}))["note"]
 
 
 def test_check_command_rules() -> None:
@@ -105,3 +125,54 @@ def test_an_app_no_user_sees_takes_no_command_at_all() -> None:
         reason = check_command("files", type_, args, manifests)
         assert reason is not None
         assert "no user in front of it" in reason
+
+
+def test_an_app_that_lists_its_ui_commands_takes_no_other() -> None:
+    """#738: ``code`` handles only ``ui.notify``; a ``ui.ask`` to it was rejected and lost. TOOLS
+    lists an app's declared ``ui_commands``, and a ``ui.*`` it does not list is unmet with a
+    reason that sends it to ``inbox``. An app that lists none (older apps) takes all of them."""
+    code = AppManifest(app="code", version="1", display_name="Code", ui_commands=("ui.notify",))
+    manifests = {**MANIFESTS, "code": code}
+    apps = {app["app"]: app for app in json.loads(render_tools(manifests, {}))["apps"]}
+    assert apps["code"]["ui_commands"] == ["ui.notify"]
+    assert "ui_commands" not in apps[SHELL]
+    assert "`ui_commands`" in json.loads(render_tools(manifests, {}))["note"]
+
+    assert check_command("code", "ui.notify", {"title": "Hi", "body": ""}, manifests) is None
+    reason = check_command("code", "ui.ask", {"question": "Merge it?"}, manifests)
+    assert reason is not None
+    assert "does not take 'ui.ask'" in reason
+    assert "`inbox`" not in reason  # no inbox here: never point at an app that is not there
+    assert "an app whose TOOLS entry takes it" in reason
+    assert check_command(SHELL, "ui.ask", {"question": "Merge it?"}, manifests) is None
+
+    inbox = AppManifest(app="inbox", version="1", display_name="PPMA")
+    with_inbox = {**manifests, "inbox": inbox}
+    reason = check_command("code", "ui.ask", {"question": "Merge it?"}, with_inbox)
+    assert reason is not None
+    assert "send 'ui.ask' to `inbox`" in reason
+    # an inbox that does not take it is never offered as the way out
+    narrow = {**manifests, "inbox": inbox.model_copy(update={"ui_commands": ("ui.notify",)})}
+    reason = check_command("inbox", "ui.ask", {"question": "Merge it?"}, narrow)
+    assert reason is not None
+    assert "`inbox`" not in reason
+
+
+def test_a_command_for_the_user_in_the_owner_space_goes_where_it_can_be_shown() -> None:
+    """#738: in space ``me`` a question goes to the inbox (the feed takes its one answer), and
+    so does a ``ui.*`` its target does not take; elsewhere, and for effects, nothing moves."""
+    code = AppManifest(app="code", version="1", display_name="Code", ui_commands=("ui.notify",))
+    inbox = AppManifest(app="inbox", version="1", display_name="PPMA")
+    manifests = {**MANIFESTS, "code": code, "inbox": inbox}
+    assert user_target("code", "ui.ask", manifests, "me") == "inbox"
+    assert user_target(SHELL, "ui.ask", manifests, "me") == "inbox"
+    assert user_target("code", "ui.deliver_brief", manifests, "me") == "inbox"
+    assert user_target("code", "ui.notify", manifests, "me") == "code"
+    assert user_target(HEALTH, RECORD_ECG, manifests, "me") == HEALTH
+    assert user_target("code", "ui.ask", manifests, "s1") == "code"
+    # not an app (#428: a command name in `target`): left for check_command to report
+    assert user_target("ui.ask", "ui.ask", manifests, "me") == "ui.ask"
+    assert user_target("diet", "ui.ask", manifests, "me") == "diet"
+    assert user_target("code", "ui.ask", MANIFESTS | {"code": code}, "me") == "code"  # no inbox
+    narrow = {**manifests, "inbox": inbox.model_copy(update={"ui_commands": ("ui.notify",)})}
+    assert user_target("code", "ui.ask", narrow, "me") == "code"

@@ -1,6 +1,7 @@
 """``AskHarness``: a mission is one ``mission.run`` ask; failures are proposals, not exceptions."""
 
 import asyncio
+import json
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -18,7 +19,12 @@ from ppma.hyper_agent.ports import (
     EngineTrust,
     TrustLevel,
 )
-from ppma.hyper_agent.ports.errors import PermanentInferenceError, TransientInferenceError
+from ppma.hyper_agent.ports.errors import (
+    BudgetExhaustedError,
+    PermanentInferenceError,
+    TransientInferenceError,
+)
+from ppma.missions.worker import run_dispatch
 
 NOW = datetime(2026, 10, 16, 9, 0, tzinfo=UTC)
 
@@ -74,10 +80,36 @@ def test_mission_answer_becomes_a_proposal(tmp_path: Path) -> None:
         "CONTEXT",
         "COMPLETION",
         "DEADLINE",
+        "EFFECTS",
     ]
-    assert [tool.name for tool in request.tools] == ["health.schedule_ecg"]
     assert request.budget.max_seconds == 60.0
     assert request.budget.max_tokens == 5000
+
+
+def test_app_tools_are_effects_to_propose_never_callable_tools(tmp_path: Path) -> None:
+    """#693: a mission cannot call an app's tools (invariant 4); it proposes them as commands.
+
+    Offering them as ``tools`` made the agent look for functions it did not have and report
+    ``failed`` over a finished deliverable.
+    """
+    agent = FakeAgent({"mission.run": {"outcome": "completed", "report": "ok"}}, clock=_clock)
+    asyncio.run(AskHarness(agent, clock=_clock).run(_envelope(tmp_path)))
+
+    request = agent.requests[-1]
+    assert request.tools == ()
+    effects = next(block for block in request.context if block.label == "EFFECTS")
+    assert json.loads(effects.content) == ["health.schedule_ecg"]
+    assert "not functions you can call" in request.instructions
+    assert "proposed.commands" in request.instructions
+    assert '"completed"' in request.instructions
+
+
+def test_no_tool_scope_means_no_effects_block(tmp_path: Path) -> None:
+    agent = FakeAgent({"mission.run": {"outcome": "completed", "report": "ok"}}, clock=_clock)
+    envelope = replace(_envelope(tmp_path), tool_scope=())
+    asyncio.run(AskHarness(agent, clock=_clock).run(envelope))
+
+    assert "EFFECTS" not in [block.label for block in agent.requests[-1].context]
 
 
 def test_permanent_failure_is_a_failed_proposal(tmp_path: Path) -> None:
@@ -86,6 +118,36 @@ def test_permanent_failure_is_a_failed_proposal(tmp_path: Path) -> None:
     assert result.outcome is DispatchOutcome.FAILED
     assert "boom" in result.log
     assert result.proposed_delta is None
+
+
+@pytest.mark.parametrize("calls", [0, 1])
+def test_explicit_budget_refusal_is_not_a_generic_failure(tmp_path: Path, calls: int) -> None:
+    """Preflight and post-egress budget refusals need one outcome for the Core."""
+    error = BudgetExhaustedError("ask cost budget exhausted")
+    error.calls = calls
+    agent = FakeAgent({"mission.run": error}, clock=_clock)
+    result = asyncio.run(AskHarness(agent, clock=_clock).run(_envelope(tmp_path)))
+
+    assert result.outcome is DispatchOutcome.BUDGET_EXCEEDED
+    assert "BudgetExhaustedError: ask cost budget exhausted" in result.log
+    assert result.proposed_delta is None
+    assert result.report == ""
+    assert result.evidence == ()
+    assert result.artifacts == ()
+    assert agent.requests[-1].task == "mission.run"
+
+
+def test_budget_refusal_survives_the_dispatch_worker(tmp_path: Path) -> None:
+    """The worker must not turn a typed budget refusal back into FAILED/TIMED_OUT."""
+    agent = FakeAgent({"mission.run": BudgetExhaustedError("max tokens reached")}, clock=_clock)
+    harness = AskHarness(agent, clock=_clock)
+    envelope = replace(_envelope(tmp_path), deadline=None)
+    result = asyncio.run(run_dispatch(harness, envelope))
+
+    assert result.outcome is DispatchOutcome.BUDGET_EXCEEDED
+    assert "max tokens reached" in result.log
+    assert result.proposed_delta is None
+    assert result.artifacts == ()
 
 
 def test_answer_that_does_not_fit_is_failed(tmp_path: Path) -> None:

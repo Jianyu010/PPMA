@@ -30,9 +30,15 @@ def _request(
     )
 
 
-def test_the_requests_own_stamp_wins() -> None:
+def test_request_stamp_cannot_downgrade_explicitly_sensitive_context() -> None:
     block = ContextBlock("EVENT", "{}", sensitivity=frozenset({"health"}))
-    assert request_labels(_request(context=(block,), sensitivity=frozenset())) == frozenset()
+    assert request_labels(_request(context=(block,), sensitivity=frozenset())) == {"health"}
+    unlabeled = ContextBlock("NOW", "1")
+    assert request_labels(_request(context=(unlabeled,), sensitivity=frozenset({"general"}))) == (
+        SENSITIVE | {"general"}
+    )
+    # With no outer stamp, the same constituent is unknown and fails closed.
+    assert request_labels(_request(context=(unlabeled,))) == SENSITIVE
 
 
 def test_unstamped_blocks_and_attachments_count_as_every_sensitive_label() -> None:
