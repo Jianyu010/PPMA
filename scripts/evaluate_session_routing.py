@@ -22,9 +22,7 @@ FRESH = "fresh"
 # Fixed before looking at the evaluation labels: do not optimize on test cases.
 MIN_COSINE = 0.15
 MIN_MARGIN = 0.05
-STOPWORDS = frozenset(
-    {"a", "an", "and", "at", "for", "in", "is", "of", "on", "the", "to", "with"}
-)
+STOPWORDS = frozenset({"a", "an", "and", "at", "for", "in", "is", "of", "on", "the", "to", "with"})
 FIXTURE = Path(__file__).resolve().parents[1] / "tests/runtime/fixtures/session_routing.json"
 
 
@@ -187,9 +185,7 @@ def score(
         "macro_precision": round(
             sum(float(x["precision"]) for x in by_class.values()) / len(labels), 4
         ),
-        "macro_recall": round(
-            sum(float(x["recall"]) for x in by_class.values()) / len(labels), 4
-        ),
+        "macro_recall": round(sum(float(x["recall"]) for x in by_class.values()) / len(labels), 4),
         "classes": by_class,
     }
 
