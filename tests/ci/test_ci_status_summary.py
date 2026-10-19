@@ -15,9 +15,11 @@ import pytest
 from scripts.ci_gate import GitHub
 from scripts.ci_status_summary import (
     BRANCH,
+    ENTRIES,
     LOG,
     SUMMARY_LABEL,
     Repo,
+    file_entry,
     fold,
     main,
     model_summary,
@@ -177,6 +179,9 @@ class FakeGitHub(GitHub):
             return {"tree": {"sha": "tree"}}
         if path.startswith("/contents/"):
             name = path.removeprefix("/contents/").split("?ref=")[0]
+            inside = [key for key in self.contents if key.startswith(f"{name}/")]
+            if inside:  # a directory listing
+                return [{"name": key.rsplit("/", 1)[1], "type": "file"} for key in inside]
             if name not in self.contents:
                 raise urllib.error.HTTPError(path, 404, "missing", Message(), io.BytesIO(b""))
             if name in self.large:  # past 1 MiB: no content, only the blob's sha
@@ -187,6 +192,11 @@ class FakeGitHub(GitHub):
         if path.startswith("/pulls?"):
             return self.pulls
         raise AssertionError(path)
+
+
+def deleted(gh: FakeGitHub) -> list[str]:
+    trees = [body["tree"] for method, path, body in gh.writes if path == "/git/trees"]
+    return [item["path"] for tree in trees for item in tree if item["sha"] is None]
 
 
 def written(gh: FakeGitHub) -> list[str]:
@@ -244,3 +254,104 @@ def test_the_summary_takes_the_newest_folded_entry_date() -> None:
     text = agents(entry("2026-10-17", "A (#1)"), entry("2026-10-18", "B (#2)"))
     section = status(fold(text, None, None, "S.").agents)
     assert f"- 2026-10-18 — **{SUMMARY_LABEL}**" in section
+
+
+def test_entry_files_are_pending_after_the_section_entries() -> None:
+    """One file per entry (#809): parallel PRs never edit the same lines of AGENTS.md."""
+    files = {
+        "2026-10-19-b.md": entry("2026-10-19", "File B (#4)") + "\n",
+        "2026-10-18-a.md": entry("2026-10-18", "File A (#3)"),
+        "README.md": "- Not an entry.",
+    }
+    text = agents(entry("2026-10-17", "Listed (#1)"))
+    titled = [e.split("**")[1] for e in pending(text, files=files)]
+    assert titled == ["Listed (#1)", "File A (#3)", "File B (#4)"]
+    assert [e.split("**")[1] for e in pending(text, "2026-10-18", files)] == ["File A (#3)"]
+
+
+def test_an_undated_entry_file_takes_its_name_s_date() -> None:
+    lines = file_entry("2026-10-19-x.md", "**X (#5)**: one\ntwo\n")
+    assert lines == ["- 2026-10-19 — **X (#5)**: one", "  two"]
+
+
+def test_an_undated_entry_file_keeps_its_indentation() -> None:
+    lines = file_entry("2026-10-19-x.md", "**X (#5)**: one\n  - nested\n\n      code\n")
+    assert lines == ["- 2026-10-19 — **X (#5)**: one", "    - nested", "", "        code"]
+
+
+def test_a_blank_entry_file_is_neither_folded_nor_deleted() -> None:
+    files = {"2026-10-19-empty.md": " \n\n", "2026-10-18-a.md": entry("2026-10-18", "A (#3)")}
+    text = agents(summary("2026-10-16"))
+    assert [e.split("**")[1] for e in pending(text, files=files)] == ["A (#3)"]
+    result = fold(text, None, DAY, "One.", files=files)
+    assert result.removed == ("2026-10-18-a.md",)
+    assert "- 2026-10-19 — \n" not in result.log
+    assert fold(text, None, DAY, "unused", files={"2026-10-19-empty.md": ""}).folded == 0
+
+
+def test_fold_moves_entry_files_to_the_log_and_names_them() -> None:
+    files = {"2026-10-18-a.md": entry("2026-10-18", "File A (#3)")}
+    text = agents(entry("2026-10-17", "Listed (#1)"), summary("2026-10-16"))
+    result = fold(text, None, None, "Both.", files=files)
+    section = status(result.agents)
+    assert result.folded == 2
+    assert result.removed == ("2026-10-18-a.md",)
+    assert f"- 2026-10-18 — **{SUMMARY_LABEL}** (2 changes" in section
+    assert "File A (#3)" not in section
+    assert result.log.index("Listed (#1)") < result.log.index("File A (#3)")
+
+
+def test_fold_with_only_entry_files_folds_them() -> None:
+    text = agents(summary("2026-10-16"))
+    result = fold(text, None, DAY, "One.", files={"2026-10-18-a.md": entry("2026-10-18", "A (#3)")})
+    assert result.folded == 1
+    assert "A (#3)" in result.log
+
+
+def test_open_pr_folds_entry_files_and_deletes_them() -> None:
+    name = f"{ENTRIES}/2026-10-18-a.md"
+    gh = FakeGitHub(
+        {
+            "AGENTS.md": agents(summary("2026-10-16")),
+            name: entry("2026-10-18", "File A (#3)"),
+            f"{ENTRIES}/README.md": "How to write an entry.",
+        }
+    )
+    assert open_pr(Repo(gh), DAY, lambda e: "S.") == "pr: #900 folds 1 entries"
+    assert "File A (#3)" in written(gh)[1]
+    assert deleted(gh) == [name]
+
+
+def test_local_folds_and_deletes_entry_files(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / ENTRIES
+    folder.mkdir(parents=True)
+    (folder / "2026-10-18-a.md").write_text(entry("2026-10-18", "File A (#3)"), encoding="utf-8")
+    (folder / "README.md").write_text("How to write an entry.", encoding="utf-8")
+    (tmp_path / "AGENTS.md").write_text(agents(summary("2026-10-16")), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert main(["local", "--text", "S."]) == 0
+    assert [p.name for p in folder.iterdir()] == ["README.md"]
+    assert "File A (#3)" in (tmp_path / LOG).read_text(encoding="utf-8")
+    assert f"**{SUMMARY_LABEL}** (1 change," in (tmp_path / "AGENTS.md").read_text(encoding="utf-8")
+
+
+def test_an_entry_file_with_no_real_date_is_left_in_place() -> None:
+    files = {
+        "2026-13-45-bad-name.md": "**Bad (#6)**: undated text.",
+        "2026-10-18-bad-text.md": "- 2026-10-99 — **Bad (#7)**: wrong date.",
+        "2026-10-18-a.md": entry("2026-10-18", "A (#3)"),
+    }
+    result = fold(agents(summary("2026-10-16")), None, None, "One.", files=files)
+    assert result.removed == ("2026-10-18-a.md",)
+    assert "Bad" not in result.log
+
+
+def test_a_section_entry_with_no_real_date_stays_in_place() -> None:
+    bad = entry("2026-10-99", "Bad (#8)")
+    text = agents(bad, entry("2026-10-18", "A (#3)"), summary("2026-10-16"))
+    result = fold(text, None, None, "One.")
+    assert result.folded == 1
+    assert "Bad (#8)" in status(result.agents)
+    assert "Bad (#8)" not in result.log
