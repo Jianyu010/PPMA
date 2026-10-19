@@ -5,12 +5,12 @@ PPMA app's *Repositories* edit it one at a time (#663). With none saved and none
 connector exits with a clear message rather than sensing nothing.
 """
 
-import fcntl
 import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+from filelock import FileLock
 from ppma_bridge.sdk.files import write_private
 
 from ppma_code import reflog
@@ -49,12 +49,8 @@ def save_repos(data_dir: Path, repos: list[Path]) -> None:
 def _locked(data_dir: Path) -> Iterator[None]:
     """One edit of the list at a time, across processes (the GUI's connector and the CLI)."""
     data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with open(data_dir / LOCK_NAME, "a") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
+    with FileLock(str(data_dir / LOCK_NAME)):
+        yield
 
 
 def _same(a: Path, b: Path) -> bool:

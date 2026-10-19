@@ -180,11 +180,11 @@ def build(
 def login_command(args: argparse.Namespace, data_dir: Path) -> None:
     """``--login on|off|refresh``: serve the saved repositories at every login (#627).
 
-    ``on`` installs the LaunchAgent and (re)starts the connector; ``refresh`` does the same only
-    when the agent is already installed (an upgrade uses it); ``off`` stops it and removes the
-    agent. The data directory, the saved token and the link are untouched either way.
+    ``on`` installs the platform login item and starts the connector; ``refresh`` does the same
+    only when the login item is already installed (an upgrade uses it); ``off`` stops it and
+    removes the login item. The data directory, the saved token and the link are untouched.
     """
-    from ppma_bridge.sdk.login import LoginError, installed
+    from ppma_bridge.sdk.login import LoginError
 
     from ppma_code import login
 
@@ -193,10 +193,10 @@ def login_command(args: argparse.Namespace, data_dir: Path) -> None:
             removed = login.turn_off()
             print("Stopped; it no longer starts at login." if removed else "It was not on.")
             return
-        if args.login == "refresh" and not installed(login.LABEL):
+        if args.login == "refresh" and not login.is_installed():
             print("Not set to start at login; nothing to refresh.")
             return
-        log = login.LOG.expanduser()
+        log = login.log_path()
         agent = login.agent(
             Path(sys.executable),
             port=args.port,
@@ -277,8 +277,8 @@ def main() -> None:
     parser.add_argument(
         "--login",
         choices=["on", "off", "refresh"],
-        help="on: serve the saved repos at every login (macOS LaunchAgent); "
-        "off: stop and no longer start; refresh: restart it if it is on",
+        help="on: serve the saved repos at every login (macOS LaunchAgent or "
+        "Windows Scheduled Task); off: stop; refresh: restart if on",
     )
     args = parser.parse_args()
     if args.login and args.check:

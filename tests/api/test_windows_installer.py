@@ -8,6 +8,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 INSTALLER = REPO / "scripts" / "install.ps1"
+CONNECTOR_INSTALLER = REPO / "scripts" / "install-connectors.ps1"
 MAIN = REPO / "desktop" / "main.js"
 
 
@@ -23,6 +24,17 @@ def test_windows_installer_builds_a_native_electron_app() -> None:
     assert "New-Shortcut $DesktopShortcut" in script
     assert "desktop\\*.js" in script
     assert "$resources 'app'" in script
+    assert "install-connectors.ps1" in script
+
+
+def test_windows_installer_can_install_or_upgrade_the_standalone_code_connector() -> None:
+    script = CONNECTOR_INSTALLER.read_text(encoding="utf-8")
+    assert "$env:PPMA_CONNECTORS" in script
+    assert "ppma-connector-code" in (
+        CONNECTOR_INSTALLER.parent.parent / "connectors" / "code" / "pyproject.toml"
+    ).read_text(encoding="utf-8")
+    assert "ppma-code.exe" in script
+    assert "@('--login','refresh')" in script
 
 
 def test_windows_uninstall_keeps_owner_settings_and_data() -> None:
@@ -123,32 +135,28 @@ def test_windows_tray_update_uses_the_bundled_powershell_installer() -> None:
     assert 'if (process.argv.includes("--quit")) {' in main
 
 
-def test_windows_installer_parses_with_powershell() -> None:
+def test_windows_installers_parse_with_powershell() -> None:
     powershell = shutil.which("pwsh") or shutil.which("powershell")
     if powershell is None:
         return
-    parse_command = "; ".join(
-        (
-            "$tokens=$null; $errors=$null",
-            "[System.Management.Automation.Language.Parser]::ParseFile('"
-            + str(INSTALLER).replace("'", "''")
-            + "',[ref]$tokens,[ref]$errors) | Out-Null",
-            "if ($errors.Count) { exit 1 }",
+    for installer in (INSTALLER, CONNECTOR_INSTALLER):
+        parse_command = "; ".join(
+            (
+                "$tokens=$null; $errors=$null",
+                "[System.Management.Automation.Language.Parser]::ParseFile('"
+                + str(installer).replace("'", "''")
+                + "',[ref]$tokens,[ref]$errors) | Out-Null",
+                "if ($errors.Count) { exit 1 }",
+            )
         )
-    )
-    result = subprocess.run(
-        [
-            powershell,
-            "-NoProfile",
-            "-Command",
-            parse_command,
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=30,
-    )
-    assert result.returncode == 0, result.stderr
+        result = subprocess.run(
+            [powershell, "-NoProfile", "-Command", parse_command],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        assert result.returncode == 0, result.stderr
 
 
 def test_windows_installer_always_removes_temporary_work_directory() -> None:

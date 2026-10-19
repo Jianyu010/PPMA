@@ -32,6 +32,10 @@ Principles:
 3. **Two-sided MCP.** PPMA → App is MCP-shaped (tools = commands, resources = reads).
    App → PPMA is a durable event stream, which MCP lacks (ADR-0005).
 
+The north contract is platform-neutral. A connector's supported host platforms and installation
+requirements are documented by that connector; sharing the contract does not imply every connector
+runs on every operating system.
+
 ## 2. Space
 
 A **space** is one living memory. v0: one space per user (`space` = user's space id).

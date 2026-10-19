@@ -186,6 +186,14 @@ if ($Uninstall) {
     Remove-Item -LiteralPath $StartMenu,$DesktopShortcut -Force -ErrorAction SilentlyContinue
     $uv = Get-UvPath
     if ($uv) {
+        $toolBin = Invoke-UvCapture -UvExecutable $uv -Arguments @('tool','dir','--bin')
+        $codeExe = Join-Path $toolBin 'ppma-code.exe'
+        if (Test-Path $codeExe) {
+            & $codeExe --login off
+            if ($LASTEXITCODE -ne 0) { throw 'Could not stop the Git and GitHub connector.' }
+            & $uv tool uninstall ppma-connector-code
+            if ($LASTEXITCODE -ne 0) { throw "uv could not remove the Git and GitHub connector (exit $LASTEXITCODE)." }
+        }
         $toolDir = Invoke-UvCapture -UvExecutable $uv -Arguments @('tool','dir')
         if (-not $toolDir) { throw 'Could not locate uv tool installations.' }
         if (Test-Path (Join-Path $toolDir 'ppma')) {
@@ -286,6 +294,15 @@ try {
         if ((Get-Content $connectorFile.FullName -Raw) -match '\[project\.entry-points\."ppma\.connectors"\]') {
             Invoke-Native $uv @('build','--quiet','--wheel','--python',$python,'--out-dir',$offerDir,$connectorFile.Directory.FullName)
         }
+    }
+    $requestedConnectors = @($env:PPMA_CONNECTORS -split '[,;\s]+' | Where-Object { $_ })
+    try {
+        & (Join-Path $sourceDir 'scripts\install-connectors.ps1') `
+            -SourceDir $sourceDir -WheelDir $wheelDir -UvExecutable $uv -ToolBin $toolBin
+        if ($LASTEXITCODE -ne 0) { throw 'The standalone connector installer failed.' }
+    } catch {
+        if ('code' -in $requestedConnectors) { throw }
+        Write-Warning "Git & GitHub connector setup did not finish: $_"
     }
 
     $electronArch = switch -Regex ($arch) { 'ARM64' { 'arm64'; break } 'AMD64' { 'x64'; break } default { throw "Unsupported Windows architecture: $arch" } }

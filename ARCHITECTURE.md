@@ -89,6 +89,10 @@ them, and the owner adds one from the GUI, which installs it into the bridge's d
 A stable install can also add the connectors its own release carries, signed (Ed25519, key on the
 release runner) and checked against the public key the bridge ships.
 
+Standalone connectors run as their own tools rather than inside the bridge. `connectors/code`
+(Git & GitHub) supports macOS and Windows; macOS uses a LaunchAgent and Windows a per-user
+Scheduled Task. `connectors/eventkit` uses Apple EventKit and remains macOS-only.
+
 ### 2.3 Interfaces between components
 
 In-process calls today. The arrows are allowed directions; under #152 each becomes a Protocol in
