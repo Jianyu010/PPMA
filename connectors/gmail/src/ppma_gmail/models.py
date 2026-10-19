@@ -7,7 +7,6 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from ppma_contracts.flow import Sensitivity
 from ppma_contracts.manifest import AppManifest, EventTypeDecl, ResourceDecl
 
 
@@ -85,7 +84,6 @@ def manifest() -> AppManifest:
                 type="gmail.message_received",
                 description="An incoming message was observed.",
                 payload_schema={"type": "object", "required": ["upstream_id", "received_at"]},
-                sensitivity=Sensitivity.PERSONAL,
             )
         ],
         tools=[],
