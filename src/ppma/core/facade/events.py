@@ -149,6 +149,7 @@ def shown_only(payload: CommandOutcomePayload, work: WorkRecord | None) -> bool:
     return (
         work is not None
         and work.kind == "command"
+        and work.target is not None
         and work.type in SHOWN_TYPES
         and payload.status is OutcomeStatus.EXECUTED
         and payload.path is OutcomePath.AUTO

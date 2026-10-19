@@ -5,7 +5,9 @@ from datetime import UTC, datetime
 import pytest
 
 from ppma.core.commander.work import WorkRecord
+from ppma.core.facade.events import SHOWN_TYPES, shown_only, stays_on_work
 from ppma.core.facade.wake import still_holds
+from ppma_contracts.standard import CommandOutcomePayload, OutcomePath, OutcomeStatus
 
 AT = datetime(2026, 10, 19, 9, 0, tzinfo=UTC)
 LATER = datetime(2026, 10, 19, 9, 1, tzinfo=UTC)
@@ -20,7 +22,7 @@ def _answered(
     status: str, type_: str = "ui.notify", *, result: object = None, shown: bool | None = None
 ) -> WorkRecord:
     """As ``events.outcome`` answers it: ``shown`` only for a plain executed notice."""
-    plain = status == "executed" and result is None and type_.startswith("ui.")
+    plain = status == "executed" and result is None and type_ in SHOWN_TYPES
     return _work(
         type_,
         status="answered",
@@ -54,6 +56,10 @@ def test_another_command_answered_meanwhile_does_not_hold() -> None:
     assert not still_holds(_work("notes.add_block"), _answered("executed", "notes.add_block"))
 
 
+def test_an_ask_answered_meanwhile_does_not_hold() -> None:
+    assert not still_holds(_work("ui.ask"), _answered("executed", "ui.ask"))
+
+
 def test_another_field_changed_meanwhile_does_not_hold() -> None:
     now = _answered("executed").model_copy(update={"title": "changed"})
     assert not still_holds(_work(), now)
@@ -61,3 +67,13 @@ def test_another_field_changed_meanwhile_does_not_hold() -> None:
 
 def test_a_record_gone_meanwhile_does_not_hold() -> None:
     assert not still_holds(_work(), None)
+
+
+def test_only_a_notice_with_a_target_is_marked_shown() -> None:
+    """Review F4: ``shown_only`` agrees with ``stays_on_work``, which ingests a targetless one."""
+    plain = CommandOutcomePayload(status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO)
+    assert shown_only(plain, _work())
+    assert stays_on_work(plain, _work(), {}) is not None
+    targetless = _work(target=None)
+    assert not shown_only(plain, targetless)
+    assert stays_on_work(plain, targetless, {}) is None
