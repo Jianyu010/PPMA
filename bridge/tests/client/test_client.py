@@ -135,6 +135,26 @@ async def test_stream_commands_parses_sse() -> None:
     assert received[0].is_command
 
 
+async def test_stream_frames_preserve_validated_message_contract() -> None:
+    """Malformed payloads cannot change the public StreamFrame.message type."""
+    first = _command()
+    second = _command()
+    body = (
+        f"id: 1\ndata: {first.model_dump_json()}\n\n"
+        "id: 2\ndata: {bad-json}\n\n"
+        f"id: 3\ndata: {second.model_dump_json()}\n\n"
+    ).encode()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+
+    async with _client(httpx.MockTransport(handler)) as client:
+        frames = [frame async for frame in client.stream_frames()]
+
+    assert [frame.id for frame in frames] == ["1", "3"]
+    assert [frame.message.id for frame in frames] == [first.id, second.id]
+
+
 async def test_stream_commands_forwards_last_event_id() -> None:
     seen: list[httpx.Request] = []
 

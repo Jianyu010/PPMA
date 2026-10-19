@@ -26,6 +26,7 @@ import jsonschema
 from pydantic import ValidationError
 
 from ppma_bridge.client import ContractClient
+from ppma_bridge.client.client import InvalidStreamFrame
 from ppma_bridge.sdk.calls import Handler, LocalHandler, ToolCall
 from ppma_bridge.sdk.clock import Clock, SystemClock
 from ppma_bridge.sdk.decisions import Decision, DecisionAction
@@ -1201,9 +1202,15 @@ class AppRuntime:
         while True:
             last = self._store.get_last_event_id(self._space)
             try:
-                async for frame in self._client.stream_frames(last_event_id=last):
-                    backoff = INITIAL_BACKOFF
-                    await self._handle_command(frame.message)
+                async for frame in self._client._stream_frames_with_invalid(last_event_id=last):
+                    if isinstance(frame, InvalidStreamFrame) and frame.id is None:
+                        # Without an SSE id no durable checkpoint is possible.
+                        # Retain reconnect backoff instead of resetting it.
+                        LOG.warning("invalid stream frame lacks SSE id; cannot checkpoint")
+                    else:
+                        backoff = INITIAL_BACKOFF
+                    if not isinstance(frame, InvalidStreamFrame):
+                        await self._handle_command(frame.message)
                     if frame.id is not None:
                         self._store.set_last_event_id(self._space, frame.id)
             except asyncio.CancelledError:
