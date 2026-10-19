@@ -25,7 +25,7 @@ judgements and are left out: an auto-executed command was executed *because* its
 cleared the app's threshold, so counting it as correct would feed the calibrator its own output.
 
 ``learn`` writes one ``calibration/issued/<command_id>`` record per learned command (the bucket,
-the raw confidence, configured prior, effective cold-start prior and emitted value): the fit joins
+the raw confidence, configured prior, cold-start prior and emitted value): the fit joins
 these with
 ``calibration/labels/<command_id>``. It reads only through ``StateReader`` (invariant 3);
 the facade commits the records with the decision. Everything here is deterministic and offline.
@@ -467,7 +467,7 @@ class LearnedCalibrator:
                 continue
             tool = tool_bucket(phase, draft.origin, draft.target, draft.type)
             fine = band_bucket(tool, draft.origin, draft.confidence)
-            effective_prior = cold_start_prior(
+            cold_prior = cold_start_prior(
                 prior,
                 draft.confidence,
                 phase=phase,
@@ -475,7 +475,7 @@ class LearnedCalibrator:
                 learning=self.learning,
             )
             emitted = fitted.confidence(
-                prior, tool, fine, self.learning, cold_start=effective_prior
+                prior, tool, fine, self.learning, cold_start=cold_prior
             )
             confidences.append(emitted)
             records.append(
@@ -490,7 +490,7 @@ class LearnedCalibrator:
                         "type": draft.type,
                         "raw": draft.confidence,
                         "prior": prior,
-                        "effective_prior": effective_prior,
+                        "cold_start_prior": cold_prior,
                         "confidence": emitted,
                     },
                 )
