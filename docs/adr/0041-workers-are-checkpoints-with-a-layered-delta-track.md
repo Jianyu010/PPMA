@@ -236,6 +236,14 @@ them appended in ledger order. Two decisions racing for one Worker conflict on i
 version; the loser re-reads and becomes pending. Once #170 adds the mailbox (ADR-0029 point 5),
 a running mission may instead be sent an input directly; until then, pending inputs wait.
 
+**Nothing changes a running Worker's transcript under its mission.** A reset (point 7), a
+compaction (point 6) or a retirement that falls due while a mission runs is committed on the
+Worker as owed and applied only after the Core has reviewed that mission's result and appended
+its report and verdict to the transcript it ran on. Then, in this order: the owed retirement
+(pending inputs go back to the Commander), else the owed reset or compaction, then the next
+mission for the pending inputs, in the new partition if the reset changed it. The in-flight
+mission is never cancelled by any of these; stopping it stays the Core's ordinary decision.
+
 **Retirement is event-driven**, the commit of the event that closes the work: the app reports it
 closed (`app.holder` with `closed: true`, ADR-0039; an issue closed or a PR merged); the
 commitment or goal entry the Worker is keyed by is retired or reached; a mail thread the app
