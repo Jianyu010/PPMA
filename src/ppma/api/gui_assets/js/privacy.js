@@ -153,8 +153,8 @@ export function renderPrivacy(root) {
                 "div",
                 { class: "row", "data-pending": `${item.label}/${item.target}` },
                 h("span", {}, `Your ${infoText(item.label)} information`),
-                h("button", { class: "btn", type: "button", disabled: busy, onclick: () => answer([item], "full") }, "Allow"),
-                h("button", { class: "btn", type: "button", disabled: busy, onclick: () => answer([item], "deny") }, "Never"),
+                h("button", { class: "btn", type: "button", "aria-label": `Allow PPMA to use your ${infoText(item.label)} information in ${name}`, disabled: busy, onclick: () => answer([item], "full") }, "Allow"),
+                h("button", { class: "btn", type: "button", "aria-label": `Never let PPMA use your ${infoText(item.label)} information in ${name}`, disabled: busy, onclick: () => answer([item], "deny") }, "Never"),
               ),
             ),
           h(
@@ -186,6 +186,7 @@ export function renderPrivacy(root) {
         level === "full"
           ? `PPMA may now use your ${what} information when acting in ${name}.`
           : `PPMA will never use your ${what} information when acting in ${name}.`,
+      { reload: false },
     );
   };
 
