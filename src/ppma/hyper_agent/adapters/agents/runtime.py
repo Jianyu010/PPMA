@@ -6,7 +6,8 @@ An absent main engine is explicit, not a silent fake-model fallback.
 
 The call policy runs per slot, inside this agent (#852): a 429, timeout or 5xx is retried first,
 and only a failure that outlasts the retries, or a refused key or provider, makes the engine
-unavailable and marks its slot failing.
+unavailable. A privacy refusal, a reached call cap or a malformed answer never marks a slot
+failing.
 """
 
 from __future__ import annotations
@@ -18,6 +19,8 @@ from dataclasses import replace
 
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, OptionsShape
 from ppma.hyper_agent.ports.errors import (
+    AnswerShapeError,
+    BudgetExhaustedError,
     EngineUnavailableError,
     InferenceError,
     NotClearedError,
@@ -98,8 +101,9 @@ class RuntimeAgent:
     async def _invoke(self, slot: str, agent: Agent, request: AskRequest) -> AskAnswer:
         try:
             answer = await (self._wrap(agent) if self._wrap is not None else agent).ask(request)
-        except NotClearedError:
-            raise  # A privacy refusal is not a health failure.
+        except (NotClearedError, BudgetExhaustedError, AnswerShapeError):
+            # A privacy refusal, a reached cap or a malformed answer is not an engine failure.
+            raise
         except Exception as exc:
             self._observe(slot, agent, False)
             _unavailable(exc)

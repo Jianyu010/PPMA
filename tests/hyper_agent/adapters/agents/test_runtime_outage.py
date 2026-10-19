@@ -156,3 +156,19 @@ async def test_a_refused_key_suspends_work_without_retrying() -> None:
         await runtime.ask(_request())
     assert flaky.calls == 1
     assert waits == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "failure",
+    [AnswerShapeError("shape"), BudgetExhaustedError("--max-calls reached"), NotClearedError("x")],
+)
+async def test_request_failures_leave_the_engine_health_alone(failure: Exception) -> None:
+    """#852: a malformed answer, a reached call cap or a privacy refusal is not an outage."""
+    runtime = RuntimeAgent()
+    runtime.replace("main", StubAgent("main", failure))
+    seen: list[tuple[str, bool]] = []
+    runtime.bind_status(lambda slot, ok: seen.append((slot, ok)))
+    with pytest.raises(type(failure)):
+        await runtime.ask(_request())
+    assert seen == []
