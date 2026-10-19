@@ -93,24 +93,43 @@ def _learn(
     return asyncio.run(calibrator.learn(state, SPACE, [draft], [prior], ["next"], phase=phase))
 
 
-def test_cold_start_emits_the_prior_exactly_and_records_the_command() -> None:
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [(0.1, 0.3), (0.5, 0.5), (0.9, 0.7)],
+)
+def test_cold_start_shrinks_raw_confidence_toward_the_configured_prior(
+    raw: float, expected: float
+) -> None:
     state = InMemoryStateStore(clock=_clock)
-    learned = _learn(LearnedCalibrator(FixedCalibrator()), state, _draft(confidence=0.9), 0.5)
-    assert learned.confidences == (0.5,)
+    learned = _learn(LearnedCalibrator(FixedCalibrator()), state, _draft(confidence=raw), 0.5)
+    assert learned.confidences == pytest.approx((expected,))
     (record,) = learned.records
     assert record.key == issued_key("next")
     assert record.value is not None
-    assert record.value["raw"] == 0.9
+    assert record.value["raw"] == raw
     assert record.value["prior"] == 0.5
-    assert record.value["confidence"] == 0.5
-    assert record.value["band"] == "normal|model|calendar|calendar.add_block|high"
+    assert record.value["effective_prior"] == pytest.approx(expected)
+    assert record.value["confidence"] == pytest.approx(expected)
 
 
-def test_below_min_labels_the_prior_is_kept() -> None:
+def test_cold_start_keeps_the_raw_band_auditable() -> None:
+    state = InMemoryStateStore(clock=_clock)
+    learned = _learn(LearnedCalibrator(FixedCalibrator()), state, _draft(confidence=0.9), 0.5)
+    assert learned.records[0].value is not None
+    assert learned.records[0].value["band"] == "normal|model|calendar|calendar.add_block|high"
+
+
+def test_below_min_labels_keeps_the_raw_informed_cold_start() -> None:
     state = InMemoryStateStore(clock=_clock)
     calibrator = LearnedCalibrator(FixedCalibrator(), Learning(min_labels=10))
     asyncio.run(_history(state, calibrator, _draft(), [("executed", "asked")] * 9))
-    assert _learn(calibrator, state, _draft()).confidences == (0.5,)
+    assert _learn(calibrator, state, _draft()).confidences == pytest.approx((0.55,))
+
+
+def test_raw_weight_zero_restores_the_fixed_cold_start() -> None:
+    state = InMemoryStateStore(clock=_clock)
+    calibrator = LearnedCalibrator(FixedCalibrator(), Learning(raw_weight=0.0))
+    assert _learn(calibrator, state, _draft(confidence=0.9)).confidences == (0.5,)
 
 
 def test_judged_successes_raise_the_confidence_by_tool_then_band() -> None:
@@ -151,7 +170,7 @@ def test_auto_outcomes_and_silence_are_not_labels(status: str, path: str) -> Non
     state = InMemoryStateStore(clock=_clock)
     calibrator = LearnedCalibrator(FixedCalibrator())
     asyncio.run(_history(state, calibrator, _draft(), [(status, path)] * 30))
-    assert _learn(calibrator, state, _draft()).confidences == (0.5,)
+    assert _learn(calibrator, state, _draft()).confidences == pytest.approx((0.55,))
 
 
 def test_judged_statuses() -> None:
@@ -225,7 +244,16 @@ def test_bands() -> None:
 
 @pytest.mark.parametrize(
     "learning",
-    [{"min_labels": 0}, {"strength": 0.0}, {"strength": float("inf")}, {"strength": float("nan")}],
+    [
+        {"min_labels": 0},
+        {"strength": 0.0},
+        {"strength": float("inf")},
+        {"strength": float("nan")},
+        {"raw_weight": -0.1},
+        {"raw_weight": 1.1},
+        {"raw_weight": float("inf")},
+        {"raw_weight": float("nan")},
+    ],
 )
 def test_invalid_learning_is_rejected(learning: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match="calibration"):
@@ -240,7 +268,7 @@ def test_reliability_summarises_judged_commands() -> None:
     report = reliability(asyncio.run(judged_pairs(state, SPACE)))
     assert report["judged"] == 4
     assert report["correct"] == 3
-    assert report["brier"] == pytest.approx(0.25)
+    assert report["brier"] == pytest.approx(0.2275)
     (cell,) = [cell for cell in report["bins"] if cell["count"]]
     assert cell["lower"] == 0.5
     assert cell["correct_rate"] == 0.75
@@ -249,7 +277,7 @@ def test_reliability_summarises_judged_commands() -> None:
         "bucket": "normal|model|calendar|calendar.add_block",
         "judged": 4,
         "correct_rate": 0.75,
-        "mean_confidence": 0.5,
+        "mean_confidence": pytest.approx(0.55),
     }
 
 
