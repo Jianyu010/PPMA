@@ -323,7 +323,7 @@ dollar price of any route:
 | App event requiring another category pass | gate → extract → extract → jurisdiction | 4 |
 | Non-`ui.ask` command outcome with no further records | extract | 1 |
 | `ui.ask` answer | extract → jurisdiction | 2 |
-| User request (gate bypass) | extract → jurisdiction | 2 |
+| User event (gate bypass, #858) | `ingest.intake` | 1 |
 | Ordinary event with no extract records | gate → extract → jurisdiction | 3 |
 
 The final row **must not** use the history batch shortcut: single-event
@@ -331,7 +331,9 @@ jurisdiction can identify an unplaced earlier PPMA action or deviations even
 when extraction produced no records. Gate and jurisdiction see both surfaces;
 ordinary event extraction deliberately sees only the event and its attachment
 labels. Merging these tasks without protecting that privacy boundary is not
-a safe cost optimization.
+a safe cost optimization. The one merge made is scoped to a fresh `user.*` event
+(§2a, #858): the user's own words, asked once with both surfaces; every app
+event keeps extract on the event alone.
 
 `Cost.calls` and each decision's `cost` basis count successful answered asks;
 `core ask completed task=… calls=… input_tokens=… output_tokens=… cache_read_tokens=…
