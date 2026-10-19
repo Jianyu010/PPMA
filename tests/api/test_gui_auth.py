@@ -174,9 +174,8 @@ def test_windows_cli_isolation_and_update_are_mutually_exclusive() -> None:
 def test_windows_cli_isolation_recovers_after_thrown_restart(recovery_throws: bool) -> None:
     """F12: a throw after stopping the backend restores the env and retries recovery."""
     shell = (DESKTOP / "main.js").read_text(encoding="utf-8")
-    block = "let updating = false;" + shell.split("let updating = false;", 1)[1].split(
-        "/**\n * Update within the channel:", 1
-    )[0]
+    after_lock = shell.split("let updating = false;", 1)[1]
+    block = "let updating = false;" + after_lock.split("/**\n * Update within the channel:", 1)[0]
     scenario = _node(
         f"""
         const vm = require("node:vm");
