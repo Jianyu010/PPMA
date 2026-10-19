@@ -751,19 +751,23 @@ an ingestion commit is two calls, one commit each, and never a second commit per
   `unplaced` entry, or whose declared `premises` resolve to nothing on record, is withheld as
   unmet (a `ui.*` command may name an unplaced entry as its premise); an unplaced entry no `ui.*` command names gets a Core `ui.notify` (rule 12, ADR-0032).
 - **Confidence** (invariant 10): every command passes the calibrator before it is emitted; the
-  model's own number never leaves PPMA. `issue` gives it a prior (the suite's per command type,
-  `--calibration`, ADR-0013; the `fast` prior on an early wake), then `Commit.apply` learns it from
-  the space's outcome labels (#821): a beta-binomial update per (phase, origin, app, type) and,
-  for a model's command, per band of its raw confidence (< 0.5, < 0.8, ≥ 0.8; a band is centred on
-  its tool's other bands, so each label counts once), that keeps the prior until a bucket has
-  `min_labels` (10) judged labels. Judged means a person answered (`path:
-  asked`): `executed` is correct, `rejected`/`modified`/`dismissed`/`failed` are not; `expired`,
-  `no_outcome` and every `auto` outcome are left out (an auto-executed command would feed the
-  calibrator its own output). Each learned command commits `calibration/issued/<command_id>` (bucket,
-  raw, prior, emitted) with its decision; the fit joins it with `calibration/labels/<command_id>`
-  through `StateReader`. `[learning]` in the TOML sets `min_labels`, `strength` (10) and
-  `enabled`. `/_local/status.calibration` reports the Brier score, a reliability table and the
-  judged labels per bucket. Deadlines come from `ExpiryPolicy`; a command already past its deadline is withheld.
+  model's own number never leaves PPMA unchanged. `issue` gives it a configured prior (the suite's
+  per command type, `--calibration`, ADR-0013; the `fast` prior on an early wake). For a normal
+  model-origin command whose tool bucket has fewer than `min_labels` judged outcomes, cold start
+  uses the model's 0–1 self-rating only as a bounded signal around that configured prior: raw 0.5
+  is neutral, and `raw_weight` (default 0.5) limits the move. Fast-phase commands and plan steps do
+  not use this adjustment. Once the tool bucket has enough labels, `Commit.apply` uses the empirical
+  calibration from #821: a beta-binomial update per (phase, origin, app, type) and, for a model's
+  command, per band of raw confidence (< 0.5, < 0.8, ≥ 0.8; a band is centred on its tool's other
+  bands, so each label counts once). Judged means a person answered (`path: asked`): `executed` is
+  correct, `rejected`/`modified`/`dismissed`/`failed` are not; `expired`, `no_outcome` and every
+  `auto` outcome are left out (an auto-executed command would feed the calibrator its own output).
+  Each learned command commits `calibration/issued/<command_id>` (bucket, raw, configured prior,
+  cold-start prior when used, emitted) with its decision; the fit joins it with
+  `calibration/labels/<command_id>` through `StateReader`. `[learning]` in the TOML sets
+  `min_labels`, `strength` (10), `raw_weight` (0.5) and `enabled`.
+  `/_local/status.calibration` reports the Brier score, a reliability table and the judged labels
+  per bucket. Deadlines come from `ExpiryPolicy`; a command already past its deadline is withheld.
 - **Plans** are versioned state with committed timers per step occurrence: an **effect** step
   issues its pre-approved command with no model call (rechecked against the current manifests when
   it fires), a **review** step wakes the Commander with its question. `amend` bumps the version and
