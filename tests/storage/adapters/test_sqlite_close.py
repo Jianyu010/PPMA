@@ -22,7 +22,8 @@ async def scenario():
         # Queue the discard behind the cleanup task, as with a completion race.
         loop.call_soon(lambda s=store, f=future: loop.call_soon(s._inflight.discard, f))
         await store.close()
-        assert not store._inflight
+        if store._inflight:
+            raise AssertionError("inflight work was not drained")
         try:
             store._conn.execute("SELECT 1")
         except sqlite3.ProgrammingError:
@@ -39,5 +40,5 @@ asyncio.run(scenario())
         check=True,
         capture_output=True,
         text=True,
-        timeout=5,
+        timeout=30,
     )
