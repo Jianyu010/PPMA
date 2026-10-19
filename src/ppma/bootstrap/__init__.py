@@ -612,13 +612,23 @@ def build(
         directory.sandbox if directory is not None else Path(tempfile.mkdtemp(prefix="ppma-"))
     )
     cap = CallCap(max_calls) if max_calls is not None else None
-    if cap is not None:
-        # Under the call policy, so every attempt counts, a failed one or a retry included.
-        inner = CappedAgent(inner, cap)
-    if live:
-        # One retry level per engine call (ADR-0028 §6): the call policy, never the adapter.
-        # Outermost but the tally, so every live agent goes through it, however it was built.
-        inner = CallPolicyAgent(inner, clock=_utcnow)
+
+    def per_call(engine: Agent) -> Agent:
+        if cap is not None:
+            # Under the call policy, so every attempt counts, a failed one or a retry included.
+            engine = CappedAgent(engine, cap)
+        if live:
+            # One retry level per engine call (ADR-0028 §6): the call policy, never the adapter.
+            engine = CallPolicyAgent(engine, clock=_utcnow)
+        return engine
+
+    if manager is not None:
+        # Configured engines retry inside the runtime agent, so only a failure that outlasts the
+        # retries makes the engine unavailable and its slot failing (#852).
+        manager.agent.wrap_calls(per_call)
+    else:
+        # Outermost but the tally, so every other live agent goes through it.
+        inner = per_call(inner)
     built_agent = TallyAgent(inner, mode=inference, cassette=store, cap=cap)
     missions: Harness | None = None
     if agent == "claude-code" and inference == "live" and agent_instance is None:

@@ -713,7 +713,8 @@ class EngineManager:
             instructions="You are a connection test. Reply with exactly OK.",
             question="Reply with OK.",
             shape=TextShape(),
-            budget=AskBudget(max_seconds=30, max_tokens=32),
+            # A reasoning model (GLM-5.3) may spend a small cap thinking and return no text (#852).
+            budget=AskBudget(max_seconds=30, max_tokens=1024),
             sensitivity=frozenset({"general"}),
         )
         try:

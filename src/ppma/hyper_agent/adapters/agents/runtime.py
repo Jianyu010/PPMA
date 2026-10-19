@@ -3,6 +3,10 @@
 The Core and Missions keep one stable Agent reference while a setup API swaps
 providers. Each in-flight ask finishes on the provider selected at its start.
 An absent main engine is explicit, not a silent fake-model fallback.
+
+The call policy runs per slot, inside this agent (#852): a 429, timeout or 5xx is retried first,
+and only a failure that outlasts the retries, or a refused key or provider, makes the engine
+unavailable and marks its slot failing.
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ class RuntimeAgent:
         self._main: Agent | None = None
         self._system1: Agent | None = None
         self._on_result: Callable[[str, bool], None] | None = None
+        self._wrap: Callable[[Agent], Agent] | None = None
 
     @property
     def name(self) -> str:
@@ -39,6 +44,10 @@ class RuntimeAgent:
     def bind_status(self, callback: Callable[[str, bool], None]) -> None:
         """Record success/failure without allowing the observer to affect an answer."""
         self._on_result = callback
+
+    def wrap_calls(self, wrap: Callable[[Agent], Agent]) -> None:
+        """Run every slot's call through ``wrap`` (the call policy) before judging its health."""
+        self._wrap = wrap
 
     def replace(self, slot: str, agent: Agent | None) -> None:
         """Atomically switch future requests; never cancel an in-flight model call."""
@@ -88,7 +97,7 @@ class RuntimeAgent:
 
     async def _invoke(self, slot: str, agent: Agent, request: AskRequest) -> AskAnswer:
         try:
-            answer = await agent.ask(request)
+            answer = await (self._wrap(agent) if self._wrap is not None else agent).ask(request)
         except NotClearedError:
             raise  # A privacy refusal is not a health failure.
         except Exception as exc:

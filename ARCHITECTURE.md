@@ -546,6 +546,9 @@ retried up to five attempts with waits of 2, 4, 8 and 16 s, and no retry starts 
 end at or past the request's `deadline`; each attempt stays inside the `AskBudget` the adapter
 enforces. Permanent failures, `AnswerShapeError` and `BudgetExhaustedError` (the Claude Code CLI's
 `error_max_budget_usd`) are raised at once. The failed attempts count in the answer's `calls`.
+The engines configured in the app retry per slot, inside the runtime agent (#852): only a failure
+that outlasts the retries, or a refused key or provider, becomes `EngineUnavailableError` and
+marks the slot failing.
 `LLMClient` makes one POST per call (two, once, when an endpoint rejects the budget fields
 below). The conformance kit checks that an adapter raises the first
 transient failure instead of calling again (R7) and that a reached cap is `BudgetExhaustedError`
