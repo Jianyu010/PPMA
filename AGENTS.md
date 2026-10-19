@@ -34,6 +34,10 @@ its date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   (dropped after a 400), Codex `model_reasoning_effort` over the user's config, Claude Code
   `--effort`. An answer cut off at the cap is re-asked once, shorter, then fails as a shape error.
 
+- 2026-10-19 — **The soak answers the PPMA inbox (#758)**: a stand-in user (`tests/soak/apps.py`
+  `InboxUser`) reads `/_local/feed` and answers each open inbox question (first option, else a
+  short reply) through `POST /_local/feed/{id}/answer`; the settle waits for its answers too.
+
 - 2026-10-19 — **HyperAgent hardening (#754)**: JSON answers reject non-finite numbers (including nested/structured values and overflowing exponents); unresolved local schema references fail closed.
 
 - 2026-10-19 — **HyperAgent hardening (#755)**: Status observers cannot alter inference results or mask typed failures; stale in-flight adapters cannot update the new slot's health.
