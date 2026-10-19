@@ -31,6 +31,11 @@ JEV-class System-1 models, vision models) through swappable adapters and depends
   changes only by its own app: the model's verbs may add evidence but never supersede, replace
   or retire it, and an `observe` naming its `work` reinforces it; a request that hands the work
   back reaches the Commander, which releases.
+- 2026-10-19 — **The About you panel is four cards that open (#778)**: *What PPMA knows* shows its
+  four sections (what you told PPMA, what it worked out, work at hand, work done) as compact
+  cards in a grid, each with its title, count and a one-line preview. Clicking a card — a keyboard-
+  accessible button — opens that section's full list with a Back control; counts match the lists, and
+  a growing section no longer pushes the others out of view. Loading and `?sample=1` are unchanged.
 - 2026-10-19 — **Calendar events are labelled (#813)**: `gcal.*` declares `personal`, as `code.*` and `eventkit.*` already did. `gmail.*` stays unlabelled on purpose: a mailbox mixes financial, health and personal mail and a manifest carries one label. The suite apps are still unlabelled.
 - 2026-10-19 — **Windows gets a native PPMA desktop executable (#336)**: `scripts/install.ps1`
   installs PPMA's backend and checksum-verified Electron runtime as `PPMA.exe`, with Start menu

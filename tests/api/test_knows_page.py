@@ -1,4 +1,4 @@
-"""#480 point 4: *What PPMA knows* sorts about_me statements and dispatches into its sections.
+"""#480 point 4 / #778: *What PPMA knows* shows four sections as cards that open a full list.
 
 Runs ``knows.js`` in node against a stubbed ``fetch`` (skipped without node).
 """
@@ -10,130 +10,205 @@ import subprocess
 import pytest
 
 from ppma.api.gui import ASSETS
-from tests.api.test_privacy import PAGE
 
-SCRIPT = (
-    PAGE.split("const calls = [];")[0]
-    + """
-const statements = [
-  { id: "a", text: "Vegetarian.", confidence: 1, origin: "user", editable: false,
-    updated_at: "2026-10-17T08:00:00Z" },
-  { id: "b", text: "Race on Saturday.", confidence: 0.9, origin: "app", editable: false,
-    updated_at: "2026-10-17T08:00:00Z" },
-  { id: "c", text: "Sleeps badly after late meetings.", confidence: 0.7, origin: "inferred",
-    editable: false, updated_at: "2026-10-17T08:00:00Z" },
-];
+# The stub the module renders into: enough DOM for ``dom.js`` (createElement/textNode, append,
+# replaceChildren, setAttribute, addEventListener, className, flatten). ``Node`` must be a
+# constructor because ``dom.js`` checks ``child instanceof Node``.
+PREFIX = """
+class TestNode {
+  constructor(tag, text = null) {
+    this.tag = tag; this.text = text; this.children = []; this.events = {}; this.attrs = {};
+    this.className = ""; this.isConnected = true;
+  }
+  setAttribute(k, v) { this.attrs[k] = v; }
+  addEventListener(name, cb) { this.events[name] = cb; }
+  append(child) { this.children.push(child); }
+  replaceChildren() { this.children = []; }
+  closest() { return null; }
+  flatten() { return [this, ...this.children.flatMap((n) => (n.flatten ? n.flatten() : []))]; }
+  get textContent() { return this.text ?? this.children.map((c) => c.textContent).join(""); }
+}
+globalThis.Node = TestNode;
+globalThis.document = {
+  createElement: (tag) => new TestNode(tag),
+  createTextNode: (text) => new TestNode("text", text),
+};
+globalThis.window = { location: { search: "" } };
+const settle = () => new Promise((r) => setTimeout(r, 0));
+const boot = async () => {
+  const client = await import(__CLIENT__);
+  client.setSetupToken("owner-token");
+  const { renderKnows } = await import(__KNOWS__);
+  const root = new TestNode("root");
+  renderKnows(root);
+  for (let i = 0; i < 6; i++) await settle();
+  return root;
+};
+const cards = (root) =>
+  root.flatten().filter((n) => n.tag === "button" && n.className === "knows-card");
+const cardOf = (root, title) =>
+  cards(root).find((c) =>
+    c.flatten().some((n) => n.className === "knows-card-title" && n.textContent === title));
+const partOf = (card, cls) => card.flatten().find((n) => n.className === cls)?.textContent;
+"""
+
+
+def _run(script: str) -> str:
+    script = script.replace(
+        "__CLIENT__", json.dumps((ASSETS / "js" / "client.js").as_uri())
+    ).replace("__KNOWS__", json.dumps((ASSETS / "js" / "knows.js").as_uri()))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_the_four_sections_are_cards_with_counts_that_open_a_full_list_and_come_back() -> None:
+    """#778: cards at a glance; a card opens its whole list; Back returns to the cards."""
+    script = (
+        PREFIX
+        + """
+import assert from "node:assert/strict";
+const st = (id, text, origin, confidence = 1) => ({
+  id, text, origin, confidence, editable: false, updated_at: "2026-10-17T08:00:00Z",
+});
+const statements = [st("u1", "Vegetarian.", "user"), st("u2", "Prefers mornings.", "user")];
+for (let i = 1; i <= 12; i++)
+  statements.push(st("l" + i, "Learned fact " + i + ".", i % 2 ? "app" : "inferred", 0.7));
+const disp = (id, status, title, when) => ({
+  dispatch_id: id, status, title, created_at: "2026-10-17T08:00:00Z", updated_at: when,
+});
 const dispatches = [
-  { dispatch_id: "d1", status: "running", title: "Find a slot", created_at: "2026-10-17T08:00:00Z",
-    updated_at: "2026-10-17T08:00:00Z" },
-  { dispatch_id: "d2", status: "completed", title: "Draft a taper",
-    created_at: "2026-10-17T08:00:00Z", updated_at: "2026-10-17T09:00:00Z",
-    summary: "Sent to Workout." },
+  disp("d1", "running", "Find a slot", "2026-10-17T08:00:00Z"),
+  disp("d2", "queued", "Hold a room", "2026-10-17T08:00:00Z"),
+  disp("d3", "reviewing", "Check the draft", "2026-10-17T08:00:00Z"),
 ];
+for (let i = 1; i <= 5; i++)
+  dispatches.push(disp("done" + i, i === 5 ? "failed" : "completed",
+    "Finished task " + i, "2026-10-17T0" + i + ":00:00Z"));
+const request = { id: "r1", kind: "request", status: "working",
+  body: "Plan my week", created_at: "2026-10-17T08:00:00Z" };
 globalThis.fetch = async (path) => {
   let body = null;
   if (path === "/v0/spaces/me/memory/views") body = { views: [{ view: "about_me", version: 3 }] };
   else if (path === "/v0/spaces/me/memory/views/about_me")
     body = { view: "about_me", version: 3, statements };
   else if (path === "/v0/spaces/me/dispatches") body = { dispatches };
+  else if (path === "/_local/feed") body = [request];
   return new Response(JSON.stringify(body), { status: 200 });
 };
-const settle = () => new Promise((r) => setTimeout(r, 0));
-const client = await import(__CLIENT__);
-client.setSetupToken("owner-token");
-const { renderKnows } = await import(__KNOWS__);
-const root = new TestNode("root");
-renderKnows(root);
-for (let i = 0; i < 5; i++) await settle();
-const sections = root.flatten().filter((n) => n.tag === "section")
-  .map((s) => s.textContent);
-console.log(JSON.stringify(sections));
+const root = await boot();
+const titles = ["What you told PPMA", "What PPMA has worked out", "Work at hand", "Work done"];
+assert.equal(cards(root).length, 4, "four cards shown together");
+assert.deepEqual(cards(root).map((c) => partOf(c, "knows-card-title")), titles);
+const counts = Object.fromEntries(
+  titles.map((t) => [t, partOf(cardOf(root, t), "knows-card-count")]));
+assert.deepEqual(counts, {
+  "What you told PPMA": "2", "What PPMA has worked out": "12",
+  "Work at hand": "4", "Work done": "5",
+});
+assert.equal(partOf(cardOf(root, "What you told PPMA"), "knows-card-preview"), "Vegetarian.");
+assert.equal(partOf(cardOf(root, "What PPMA has worked out"), "knows-card-preview"),
+  "Learned fact 1.");
+assert.equal(partOf(cardOf(root, "Work at hand"), "knows-card-preview"),
+  "You asked: Plan my week");
+assert.equal(partOf(cardOf(root, "Work done"), "knows-card-preview"), "Finished task 5");
+
+// Opening a card replaces the grid with that section's whole list.
+cardOf(root, "What PPMA has worked out").events.click();
+assert.equal(cards(root).length, 0, "cards give way to the open section");
+const open = root.flatten().find((n) => n.tag === "section");
+assert.ok(open, "the section is open");
+assert.equal(open.flatten().filter((n) => n.tag === "li").length, 12, "the full list is shown");
+assert.ok(open.textContent.includes("Learned fact 12."), "the last item is not cut off");
+assert.equal(partOf(open, "knows-card-count"), "12");
+
+// Back returns to the cards.
+const back = root.flatten().find((n) => n.tag === "button" && n.textContent === "Back");
+assert.ok(back, "the open list has a Back control");
+back.events.click();
+assert.equal(cards(root).length, 4, "Back returns to the four cards");
+assert.equal(root.flatten().filter((n) => n.tag === "section").length, 0);
+console.log("ok");
 """
-)
-
-
-@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
-def test_statements_and_work_land_in_their_sections() -> None:
-    script = SCRIPT.replace(
-        "__CLIENT__", json.dumps((ASSETS / "js" / "client.js").as_uri())
-    ).replace("__KNOWS__", json.dumps((ASSETS / "js" / "knows.js").as_uri()))
-    result = subprocess.run(
-        ["node", "--input-type=module"],
-        input=script,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=30,
     )
-    assert result.returncode == 0, result.stderr
-    told, learned, at_hand, done = json.loads(result.stdout)
-    assert "Vegetarian." in told
-    assert "Race on Saturday." not in told
-    for text in ("Race on Saturday.", "From your apps", "Sleeps badly", "Noticed"):
-        assert text in learned
-    for text in ("Find a slot", "Working on it"):
-        assert text in at_hand
-    for text in ("Draft a taper", "Sent to Workout."):
-        assert text in done
+    assert _run(script) == "ok"
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
 def test_a_missing_dispatch_route_does_not_hide_live_statements() -> None:
     """Review F1: the two reads have their own live/preview areas."""
-    script = SCRIPT.replace(
-        'else if (path === "/v0/spaces/me/dispatches") body = { dispatches };',
-        'else if (path === "/v0/spaces/me/dispatches")\n'
-        '    return new Response("{}", { status: 404 });',
+    script = (
+        PREFIX
+        + """
+const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
+const statements = [
+  { id: "a", text: "Vegetarian.", confidence: 1, origin: "user", editable: false,
+    updated_at: "2026-10-17T08:00:00Z" },
+  { id: "b", text: "Race on Saturday.", confidence: 0.9, origin: "app", editable: false,
+    updated_at: "2026-10-17T08:00:00Z" },
+];
+globalThis.fetch = async (path) => {
+  if (path === "/v0/spaces/me/memory/views")
+    return json({ views: [{ view: "about_me", version: 3 }] });
+  if (path === "/v0/spaces/me/memory/views/about_me")
+    return json({ view: "about_me", version: 3, statements });
+  if (path === "/v0/spaces/me/dispatches") return json({}, 404);
+  if (path === "/_local/feed") return json([]);
+  return json({});
+};
+const root = await boot();
+console.log(JSON.stringify({
+  page: root.textContent,
+  told: partOf(cardOf(root, "What you told PPMA"), "knows-card-preview"),
+  learned: partOf(cardOf(root, "What PPMA has worked out"), "knows-card-preview"),
+}));
+"""
     )
-    script = script.replace(
-        "__CLIENT__", json.dumps((ASSETS / "js" / "client.js").as_uri())
-    ).replace("__KNOWS__", json.dumps((ASSETS / "js" / "knows.js").as_uri()))
-    script = script.replace(
-        "console.log(JSON.stringify(sections));",
-        "console.log(JSON.stringify([root.textContent, ...sections]));",
-    )
-    result = subprocess.run(
-        ["node", "--input-type=module"],
-        input=script,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=30,
-    )
-    assert result.returncode == 0, result.stderr
-    page, told, *_ = json.loads(result.stdout)
-    assert "Vegetarian." in told
-    assert "sample content" not in page
-    assert "Work isn't shown" in page
+    observed = json.loads(_run(script))
+    assert observed["told"] == "Vegetarian."
+    assert observed["learned"] == "Race on Saturday."
+    assert "sample content" not in observed["page"]
+    assert "Work isn't shown" in observed["page"]
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
 def test_a_failing_dispatch_read_keeps_the_statements() -> None:
     """Review F3: one read failing with a real error never discards the other's data."""
-    script = SCRIPT.replace(
-        'else if (path === "/v0/spaces/me/dispatches") body = { dispatches };',
-        'else if (path === "/v0/spaces/me/dispatches")\n'
-        '    return new Response(JSON.stringify({ detail: "store down" }), { status: 500 });',
+    script = (
+        PREFIX
+        + """
+const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
+const statements = [
+  { id: "a", text: "Vegetarian.", confidence: 1, origin: "user", editable: false,
+    updated_at: "2026-10-17T08:00:00Z" },
+];
+globalThis.fetch = async (path) => {
+  if (path === "/v0/spaces/me/memory/views")
+    return json({ views: [{ view: "about_me", version: 3 }] });
+  if (path === "/v0/spaces/me/memory/views/about_me")
+    return json({ view: "about_me", version: 3, statements });
+  if (path === "/v0/spaces/me/dispatches") return json({ detail: "store down" }, 500);
+  if (path === "/_local/feed") return json([]);
+  return json({});
+};
+const root = await boot();
+console.log(JSON.stringify({
+  page: root.textContent,
+  told: partOf(cardOf(root, "What you told PPMA"), "knows-card-preview"),
+}));
+"""
     )
-    script = script.replace(
-        "__CLIENT__", json.dumps((ASSETS / "js" / "client.js").as_uri())
-    ).replace("__KNOWS__", json.dumps((ASSETS / "js" / "knows.js").as_uri()))
-    script = script.replace(
-        "console.log(JSON.stringify(sections));",
-        "console.log(JSON.stringify([root.textContent, ...sections]));",
-    )
-    result = subprocess.run(
-        ["node", "--input-type=module"],
-        input=script,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=30,
-    )
-    assert result.returncode == 0, result.stderr
-    page, told, *_ = json.loads(result.stdout)
-    assert "Vegetarian." in told
-    assert "store down" in page
+    observed = json.loads(_run(script))
+    assert observed["told"] == "Vegetarian."
+    assert "store down" in observed["page"]
 
 
 PLANS = [
@@ -160,63 +235,67 @@ PLANS = [
     },
 ]
 
+PLANS_SCRIPT = """
+const plans = __PLANS__;
+const dispatches = __DISPATCHES__;
+globalThis.fetch = async (path) => {
+  let body = null;
+  if (path === "/v0/spaces/me/memory/views") body = { views: [] };
+  else if (path === "/v0/spaces/me/memory/views/about_me")
+    body = { view: "about_me", version: 1, statements: [] };
+  else if (path === "/v0/spaces/me/dispatches") body = { dispatches };
+  else if (path === "/v0/spaces/me/plans") body = { space: "me", items: plans };
+  else if (path === "/_local/feed") body = [];
+  return new Response(JSON.stringify(body), { status: 200 });
+};
+const root = await boot();
+const opened = (title) => {
+  cardOf(root, title).events.click();
+  const text = root.flatten().find((n) => n.tag === "section").textContent;
+  root.flatten().find((n) => n.tag === "button" && n.textContent === "Back").events.click();
+  return text;
+};
+const hand = cardOf(root, "Work at hand");
+console.log(JSON.stringify({
+  handCount: partOf(hand, "knows-card-count"),
+  handPreview: partOf(hand, "knows-card-preview"),
+  atHand: opened("Work at hand"),
+  done: opened("Work done"),
+}));
+"""
+
+
+def _plans_run(dispatches: list[dict[str, str]]) -> dict[str, str]:
+    script = PREFIX + PLANS_SCRIPT.replace("__PLANS__", json.dumps(PLANS)).replace(
+        "__DISPATCHES__", json.dumps(dispatches)
+    )
+    observed: dict[str, str] = json.loads(_run(script))
+    return observed
+
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
 def test_active_plans_are_work_at_hand_and_finished_plans_are_work_done() -> None:
     """#781: the Commander's plans join the work sections; only active plans are at hand."""
-    script = SCRIPT.replace(
-        'else if (path === "/v0/spaces/me/dispatches") body = { dispatches };',
-        'else if (path === "/v0/spaces/me/dispatches") body = { dispatches };\n'
-        '  else if (path === "/v0/spaces/me/plans") body = { items: plans };',
-    ).replace(
-        "const dispatches = [",
-        f"const plans = {json.dumps(PLANS)};\nconst dispatches = [",
-    )
-    script = script.replace(
-        "__CLIENT__", json.dumps((ASSETS / "js" / "client.js").as_uri())
-    ).replace("__KNOWS__", json.dumps((ASSETS / "js" / "knows.js").as_uri()))
-    result = subprocess.run(
-        ["node", "--input-type=module"],
-        input=script,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=30,
-    )
-    assert result.returncode == 0, result.stderr
-    _, _, at_hand, done = json.loads(result.stdout)
-    for text in ("Race on Saturday", "Did the easy run land?", "Due", "Planned"):
-        assert text in at_hand, text
+    running = {
+        "dispatch_id": "d1",
+        "status": "running",
+        "title": "Find a slot",
+        "updated_at": "2026-10-17T07:00:00Z",
+    }
+    observed = _plans_run([running])
+    assert observed["handCount"] == "2"
+    for text in ("Race on Saturday", "Did the easy run land?", "Due", "Planned", "Find a slot"):
+        assert text in observed["atHand"], text
     for text in ("Taper week", "Done"):
-        assert text in done, text
-    assert "Race on Saturday" not in done
-    assert "Taper week" not in at_hand
+        assert text in observed["done"], text
+    assert "Race on Saturday" not in observed["done"]
+    assert "Taper week" not in observed["atHand"]
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
 def test_work_at_hand_is_empty_only_without_plans_and_running_dispatches() -> None:
     """#781: an active plan keeps *Work at hand* from reading empty with no dispatch running."""
-    script = SCRIPT.replace(
-        'else if (path === "/v0/spaces/me/dispatches") body = { dispatches };',
-        'else if (path === "/v0/spaces/me/dispatches") body = { dispatches: [] };\n'
-        '  else if (path === "/v0/spaces/me/plans") body = { items: plans };',
-    ).replace(
-        "const dispatches = [",
-        f"const plans = {json.dumps(PLANS)};\nconst dispatches = [",
-    )
-    script = script.replace(
-        "__CLIENT__", json.dumps((ASSETS / "js" / "client.js").as_uri())
-    ).replace("__KNOWS__", json.dumps((ASSETS / "js" / "knows.js").as_uri()))
-    result = subprocess.run(
-        ["node", "--input-type=module"],
-        input=script,
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=30,
-    )
-    assert result.returncode == 0, result.stderr
-    _, _, at_hand, done = json.loads(result.stdout)
-    assert "Race on Saturday" in at_hand
-    assert "Nothing in progress." not in at_hand
-    assert "Taper week" in done
+    observed = _plans_run([])
+    assert observed["handCount"] == "1"
+    assert observed["handPreview"] == "Race on Saturday"
+    assert "Nothing in progress." not in observed["atHand"]
