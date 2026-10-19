@@ -1,0 +1,310 @@
+{
+  "sessions": [
+    {
+      "id": "code",
+      "anchors": [
+        "entry:pr",
+        "entry:ci",
+        "goal:repo"
+      ],
+      "summary": "github pull request tests continuous integration repository refactor",
+      "latest": "resolved failing pytest checks in github pull request",
+      "drift_summary": "scenic mountain hiking route trail planning",
+      "drift_latest": "compared forest hiking trail equipment"
+    },
+    {
+      "id": "travel",
+      "anchors": [
+        "entry:flight",
+        "entry:hotel",
+        "goal:trip"
+      ],
+      "summary": "flight itinerary airport transfer hotel booking travel",
+      "latest": "checked connecting flights and airport transfer",
+      "drift_summary": "python packaging pytest code review",
+      "drift_latest": "debugged failing python tests"
+    },
+    {
+      "id": "study",
+      "anchors": [
+        "entry:paper",
+        "entry:deadline",
+        "goal:study"
+      ],
+      "summary": "university assignment research lecture thesis writing",
+      "latest": "revised thesis literature review assignment",
+      "drift_summary": "dinner calories protein meal logging",
+      "drift_latest": "planned meal nutrition and exercise"
+    },
+    {
+      "id": "nutrition",
+      "anchors": [
+        "entry:meal",
+        "entry:workout",
+        "goal:fitness"
+      ],
+      "summary": "diet meal calories protein exercise health",
+      "latest": "tracked lunch protein and calories",
+      "drift_summary": "flight arrival airport hotel booking",
+      "drift_latest": "planned hotel and connecting flights"
+    }
+  ],
+  "cases": [
+    {
+      "id": "baseline-01",
+      "phase": "baseline",
+      "text": "github pull request tests fail on CI",
+      "touched": [
+        "entry:pr"
+      ],
+      "expected": "code"
+    },
+    {
+      "id": "baseline-02",
+      "phase": "baseline",
+      "text": "repository refactor code review",
+      "touched": [],
+      "expected": "code"
+    },
+    {
+      "id": "baseline-03",
+      "phase": "baseline",
+      "text": "fix failing pytest in pull request",
+      "touched": [
+        "entry:ci"
+      ],
+      "expected": "code"
+    },
+    {
+      "id": "baseline-04",
+      "phase": "baseline",
+      "text": "flight airport transfer itinerary",
+      "touched": [
+        "entry:flight"
+      ],
+      "expected": "travel"
+    },
+    {
+      "id": "baseline-05",
+      "phase": "baseline",
+      "text": "book hotel near airport",
+      "touched": [],
+      "expected": "travel"
+    },
+    {
+      "id": "baseline-06",
+      "phase": "baseline",
+      "text": "check connecting flight booking",
+      "touched": [
+        "entry:flight"
+      ],
+      "expected": "travel"
+    },
+    {
+      "id": "baseline-07",
+      "phase": "baseline",
+      "text": "thesis literature review writing",
+      "touched": [
+        "entry:paper"
+      ],
+      "expected": "study"
+    },
+    {
+      "id": "baseline-08",
+      "phase": "baseline",
+      "text": "university research assignment deadline",
+      "touched": [],
+      "expected": "study"
+    },
+    {
+      "id": "baseline-09",
+      "phase": "baseline",
+      "text": "prepare lecture assignment",
+      "touched": [
+        "entry:deadline"
+      ],
+      "expected": "study"
+    },
+    {
+      "id": "baseline-10",
+      "phase": "baseline",
+      "text": "track meal calories protein",
+      "touched": [
+        "entry:meal"
+      ],
+      "expected": "nutrition"
+    },
+    {
+      "id": "baseline-11",
+      "phase": "baseline",
+      "text": "plan workout and exercise diet",
+      "touched": [],
+      "expected": "nutrition"
+    },
+    {
+      "id": "baseline-12",
+      "phase": "baseline",
+      "text": "health calories meal logged",
+      "touched": [
+        "entry:meal"
+      ],
+      "expected": "nutrition"
+    },
+    {
+      "id": "baseline-13",
+      "phase": "baseline",
+      "text": "quarterly tax invoice accounting",
+      "touched": [],
+      "expected": "fresh"
+    },
+    {
+      "id": "baseline-14",
+      "phase": "baseline",
+      "text": "purchase mechanical keyboard switches",
+      "touched": [],
+      "expected": "fresh"
+    },
+    {
+      "id": "baseline-15",
+      "phase": "baseline",
+      "text": "replace apartment plumbing fixtures",
+      "touched": [],
+      "expected": "fresh"
+    },
+    {
+      "id": "baseline-16",
+      "phase": "baseline",
+      "text": "repair bicycle chain sprocket",
+      "touched": [],
+      "expected": "fresh"
+    },
+    {
+      "id": "drift-01",
+      "phase": "drift",
+      "text": "github pull request CI regression",
+      "touched": [
+        "entry:pr"
+      ],
+      "expected": "code"
+    },
+    {
+      "id": "drift-02",
+      "phase": "drift",
+      "text": "repository refactor code review",
+      "touched": [],
+      "expected": "code"
+    },
+    {
+      "id": "drift-03",
+      "phase": "drift",
+      "text": "pytest tests failing in pull request",
+      "touched": [
+        "entry:ci"
+      ],
+      "expected": "code"
+    },
+    {
+      "id": "drift-04",
+      "phase": "drift",
+      "text": "flight itinerary airport transfer",
+      "touched": [
+        "entry:flight"
+      ],
+      "expected": "travel"
+    },
+    {
+      "id": "drift-05",
+      "phase": "drift",
+      "text": "hotel booking travel planning",
+      "touched": [],
+      "expected": "travel"
+    },
+    {
+      "id": "drift-06",
+      "phase": "drift",
+      "text": "connecting flights at airport",
+      "touched": [
+        "entry:hotel"
+      ],
+      "expected": "travel"
+    },
+    {
+      "id": "drift-07",
+      "phase": "drift",
+      "text": "thesis literature research",
+      "touched": [
+        "entry:paper"
+      ],
+      "expected": "study"
+    },
+    {
+      "id": "drift-08",
+      "phase": "drift",
+      "text": "university lecture assignment writing",
+      "touched": [],
+      "expected": "study"
+    },
+    {
+      "id": "drift-09",
+      "phase": "drift",
+      "text": "coursework research deadline",
+      "touched": [
+        "entry:deadline"
+      ],
+      "expected": "study"
+    },
+    {
+      "id": "drift-10",
+      "phase": "drift",
+      "text": "diet meal calories protein",
+      "touched": [
+        "entry:meal"
+      ],
+      "expected": "nutrition"
+    },
+    {
+      "id": "drift-11",
+      "phase": "drift",
+      "text": "health exercise workout planning",
+      "touched": [],
+      "expected": "nutrition"
+    },
+    {
+      "id": "drift-12",
+      "phase": "drift",
+      "text": "lunch calories tracking",
+      "touched": [
+        "entry:workout"
+      ],
+      "expected": "nutrition"
+    },
+    {
+      "id": "drift-13",
+      "phase": "drift",
+      "text": "quarterly tax invoice accounting",
+      "touched": [],
+      "expected": "fresh"
+    },
+    {
+      "id": "drift-14",
+      "phase": "drift",
+      "text": "purchase mechanical keyboard switches",
+      "touched": [],
+      "expected": "fresh"
+    },
+    {
+      "id": "drift-15",
+      "phase": "drift",
+      "text": "replace apartment plumbing fixtures",
+      "touched": [],
+      "expected": "fresh"
+    },
+    {
+      "id": "drift-16",
+      "phase": "drift",
+      "text": "repair bicycle chain sprocket",
+      "touched": [],
+      "expected": "fresh"
+    }
+  ]
+}
