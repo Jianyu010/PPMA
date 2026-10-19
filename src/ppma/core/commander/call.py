@@ -1,9 +1,9 @@
 """The call: everything one ``command.decide`` ask reads, gathered from state (plan §8).
 
 ``gather`` reads the space's entries, open work, plans, the manifests, the plug-ins (usage,
-guide, thresholds, versions) and renders the context blocks in the prompts doc's order:
-``NOW``, ``SURFACE_EXTERNAL``, ``WOKE_BY``, ``OPEN_WORK``, ``ASKED`` (when PPMA asked the user
-anything lately, #690), ``TOOLS``, ``GUIDE``. The same
+guide, thresholds, versions) and assembles the task's context blocks. At the Core ask
+boundary, stable ``TOOLS`` and ``GUIDE`` move first, then the external surface, the
+wake and open work, and ``NOW`` last (#783). The same
 loaders serve the exit check. Reads only, through ``StateReader``.
 """
 

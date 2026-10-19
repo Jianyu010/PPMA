@@ -13,6 +13,14 @@ They are a starting point and will change with the first live runs. Keep them sh
 Every request is: the **shared preamble**, the **task framing**, then labelled context blocks,
 then the answer shape. Context blocks are JSON unless noted.
 
+**Prefix-cache order (#783):** Core asks reorder their existing blocks: `CATEGORIES`,
+`VERBS`, `TOOLS`, `GUIDE` first; external and internal surfaces next; event, command,
+chunk, records, open work and other volatile blocks next; `NOW` last. Missing blocks stay
+missing (extract never receives a surface); privacy labels and content remain unchanged.
+Surface entries sort by `(first_seen, entry_id)` so adding a later entry leaves the earlier
+prefix alone. Prompts still have task-specific framing; caching across different tasks is
+not guaranteed. Verify savings with #782's real usage report, not FakeAgent counters.
+
 | Block | Contents |
 |---|---|
 | `NOW` | the current time (`time`: ISO 8601, in the user's zone with its offset; #668) and its weekday there (`weekday`, #688) |
@@ -58,8 +66,8 @@ has not reported one): re-record it.
 
 ## 1. Gate (`ingest.gate`)
 
-Context: `NOW`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, `EVENT`, `CATEGORIES` (names and one-line
-descriptions only).
+Context: `CATEGORIES` (names and one-line descriptions only), `SURFACE_EXTERNAL`,
+`SURFACE_INTERNAL`, `EVENT`, `NOW`.
 
 > A new event arrived. Decide whether it is worth digesting into memory or is noise.
 >
@@ -80,8 +88,8 @@ reports to the gate (spec §14 rule 1); they go straight to extract with all cat
 
 ## 2. Extract (`ingest.extract`)
 
-Context: `NOW`, `EVENT` (with attachments), for an outcome `COMMAND`, `CATEGORIES` (full
-descriptions of the categories the gate picked). No surface.
+Context: `CATEGORIES` (full descriptions of the categories the gate picked), `EVENT`
+(with attachments), for an outcome `COMMAND`, then `NOW`. No surface.
 
 > Extract what this event says, as records of the given categories. Use only what the event and
 > its attachments contain. Do not guess what it refers to elsewhere: write names and references as
@@ -136,8 +144,8 @@ always runs:
 
 ## 3. Jurisdiction (`ingest.jurisdiction`)
 
-Context: `NOW`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, `EVENT` (summary), `RECORDS`, `VERBS`,
-`CATEGORIES`.
+Context: `CATEGORIES`, `VERBS`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`,
+`EVENT` (summary), `RECORDS`, `NOW`.
 
 > Decide what these records do to PPMA's memory, using the verbs offered.
 >
@@ -275,8 +283,8 @@ changing the chain. No model inference is needed to run the regression.
 
 ## 5. Commander (`command.decide`)
 
-Context: `NOW`, `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_WORK`, `ASKED` (when PPMA asked anything
-lately), `TOOLS`, `GUIDE`.
+Context: `TOOLS`, `GUIDE` (when provided), `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_WORK`,
+`ASKED` (when PPMA asked anything lately), `NOW`.
 
 > You decide what PPMA does next for the user, through the user's apps. Something changed
 > (`WOKE_BY`). Look at the whole surface and the open work, then decide: issue commands, ask the
@@ -373,7 +381,8 @@ others: all) and the most asks in a row (Off 1, Quiet 2, Balanced 3, Active 4, E
 
 ## 6. Exit check (`command.exit_check`)
 
-Context: `NOW`, the entry whose `until` passed (with its links and open work), `SURFACE_EXTERNAL`.
+Context: `SURFACE_EXTERNAL`, the entry whose `until` passed (with its links and open work),
+then `NOW`.
 
 > This situation was expected to stop mattering by now. Decide:
 > - `keep`: it still matters; give a new `until` and why.
@@ -386,7 +395,8 @@ Context: `NOW`, the entry whose `until` passed (with its links and open work), `
 
 ## 7. Trimming (`ingest.trim`)
 
-Context: `NOW`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, `VERBS`, the size and the threshold.
+Context: `VERBS`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, the size and the threshold,
+then `NOW`.
 
 > The surface has grown past its size limit. Make it smaller without losing what matters:
 > retire situations that no longer matter, merge entries that say the same thing, replace many
@@ -455,7 +465,8 @@ again, completely and in fewer words"):
 
 ## 10. Converse (`converse.reply`)
 
-Context: `NOW`, `SURFACE_EXTERNAL`, `OPEN_WORK`, the user's turn (`TURN`, plain text).
+Context: `SURFACE_EXTERNAL`, `OPEN_WORK`, the user's turn (`TURN`, plain text),
+then `NOW`.
 
 > The user is talking to PPMA. Answer in a few sentences from what the surface and the open
 > work show. Do not promise actions: PPMA acts through its own decisions, not through this
