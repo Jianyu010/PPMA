@@ -1090,3 +1090,40 @@ async def test_registered_manifest_lists_the_ui_commands_the_app_handles(
     request = next(r for r in backend.requests if r.url.path.endswith("/manifest"))
     sent = AppManifest.model_validate_json(request.content)
     assert sent.ui_commands == ("ui.notify",)
+
+
+async def test_malformed_stream_frame_advances_cursor_and_preserves_following_commands(
+    runtime: AppRuntime,
+    backend: Any,
+    command: CommandFactory,
+    sse: Callable[..., bytes],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An invalid SSE payload must not replay forever or block later commands."""
+    received: list[int] = []
+
+    @runtime.local_tool("demo.do_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        received.append(call.args["n"])
+        return {"ok": True}
+
+    first = command("demo.do_thing", args={"n": 1})
+    second = command("demo.do_thing", args={"n": 2})
+    bad = b"id: 2\\nevent: command\\ndata: {not valid JSON}\\n\\n"
+    backend.stream_body = sse(first, ids=["1"]) + bad + sse(second, ids=["3"])
+
+    task = asyncio.create_task(runtime._stream_loop())
+    try:
+        for _ in range(200):
+            if runtime._store.get_last_event_id(runtime._space) == "3":
+                break
+            await asyncio.sleep(0.01)
+        assert runtime._store.get_last_event_id(runtime._space) == "3"
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+    assert received == [1, 2]
+    assert "id='2'" in caplog.text
+
