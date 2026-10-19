@@ -84,11 +84,14 @@ def report(log: str, *, status: dict[str, Any] | None = None) -> dict[str, Any]:
             "input_tokens": input_total,
             "output_tokens": sum(row["output_tokens"] for row in rows.values()),
             "status_live_asks": status_total,
-            "status_consistent": log_total == status_total if isinstance(status_total, int) else None,
+            "status_consistent": (
+                log_total == status_total if isinstance(status_total, int) else None
+            ),
         },
         "event_type_calls": None,
         "event_type_caveat": (
-            "Core ask lines carry opaque trace tokens, not event types; status has aggregates only. "
+            "Core ask lines carry opaque trace tokens, not event types; "
+            "status has aggregates only. "
             "Event-type attribution is impossible from these permitted inputs."
         ),
         "spend_usd_by_task": None,
