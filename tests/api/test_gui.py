@@ -1543,6 +1543,98 @@ def test_saved_model_shows_read_only_summary_until_update() -> None:
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_disabling_system1_clears_an_update_editor() -> None:
+    """#818 review F9: after Update, turning System-1 off and on again leaves no Cancel."""
+    model = (ASSETS / "js" / "model.js").as_uri()
+    client = (ASSETS / "js" / "client.js").as_uri()
+    script = """
+      class TestNode {
+        constructor(tag, text = null) {
+          this.tag = tag; this.text = text; this.children = [];
+          this.events = {}; this.attrs = {}; this.isConnected = true;
+        }
+        setAttribute(k, v) { this.attrs[k] = v; }
+        addEventListener(name, cb) { this.events[name] = cb; }
+        append(child) { this.children.push(child); if (child) child.parent = this; }
+        contains(node) { return this.flatten().includes(node); }
+        replaceWith(node) {
+          const at = this.parent.children.indexOf(this);
+          this.parent.children[at] = node; node.parent = this.parent;
+        }
+        replaceChildren() { this.children = []; }
+        closest() { return null; }
+        querySelector(query) {
+          if (query === '[data-engine-refresh]')
+            return this.flatten().find(n => n.attrs["data-engine-refresh"] === "") ?? null;
+          const key = query.match(/data-engine-(test|status|detail|message|update|summary)/)?.[0];
+          const slot = query.match(/main|system1/)?.[0];
+          return key ? this.flatten().find(n => n.attrs[key] === slot) ?? null : null;
+        }
+        flatten() { return [this, ...this.children.flatMap(n =>
+          typeof n.flatten === "function" ? n.flatten() : [])]; }
+        set textContent(value) { this.text = value; this.children = []; }
+        get textContent() { return this.text ?? this.children.map(c => c.textContent).join(""); }
+      }
+      globalThis.Node = TestNode;
+      globalThis.document = {createElement: tag => new TestNode(tag),
+        createTextNode: text => new TestNode("text", text)};
+      let poll = null;
+      globalThis.window = {location:{search:""},
+        setInterval: (cb) => { poll = cb; return 1; }, clearInterval: () => {}};
+      let health = [];
+      let payload = null;
+      globalThis.fetch = async (url, options) => {
+        if (url === "/_local/engines") return new Response(JSON.stringify([
+          {slot:"main",kind:"openai",base_url:"https://api.example.test/v1",
+           model:"saved-model",has_api_key:true,status:"works"},
+          {slot:"system1",kind:"openai",base_url:"https://s1.example.test/v1",
+           model:"s1-model",has_api_key:true,status:"works"},
+        ]), {status:200});
+        if (url === "/_local/engines/health") return new Response(JSON.stringify(health),
+          {status:200});
+        if (url === "/_local/engines/system1" && options.method === "PUT") {
+          return new Response(JSON.stringify({slot:"system1",kind:null,
+            status:"not_configured"}), {status:200});
+        }
+        if (url === "/_local/engines/main" && options.method === "PUT") {
+          payload = JSON.parse(options.body);
+          return new Response(JSON.stringify({slot:"main",kind:"openai",
+            base_url:"https://api.example.test/v1",model:"saved-model",
+            has_api_key:true,status:"untested"}), {status:200});
+        }
+        throw new Error("Unexpected request: " + url);
+      };
+      const {setSetupToken} = await import(__CLIENT__);
+      setSetupToken("owner");
+      const {renderModel} = await import(__MODEL__);
+      const root = new TestNode("root");
+      renderModel(root);
+      await new Promise(r => setImmediate(r));
+      const find = (tag, pred = () => true) =>
+        root.flatten().find(n => n.tag === tag && pred(n));
+      const s1Update = () => root.flatten().find(n => n.tag === "button"
+        && n.attrs["data-engine-update"] === "system1");
+      s1Update().events.click();
+      const box = () => find("input", n => n.attrs.type === "checkbox");
+      box().events.change({target:{checked:false}});
+      for (let i = 0; i < 4; i++) await new Promise(r => setImmediate(r));
+      box().events.change({target:{checked:true}});
+      const cancelShown = Boolean(find("button", n => n.textContent === "Cancel"));
+      console.log(JSON.stringify({cancelShown}));
+    """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"cancelShown": False}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
 def test_usage_threshold_accepts_arbitrary_values_and_rounds() -> None:
     """#780: any non-negative integer persists; floats round; bad input is ignored."""
     usage = (ASSETS / "js" / "usage.js").as_uri()
