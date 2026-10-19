@@ -152,7 +152,7 @@ def load_calibration(path: Path) -> LearnedCalibrator:
     ``raw_weight``, ``enabled``).
 
     Every prior must lie in [0, 1] or startup fails (``FixedCalibrator`` enforces it). Before a
-    normal model-origin bucket has enough judged labels, ``raw_weight`` (0–0.5) may move that
+    normal model-origin bucket has enough judged labels, ``raw_weight`` (0-0.5) may move that
     configured prior conservatively toward the model's raw score (#865); learned calibration then
     takes over (#821).
     """
