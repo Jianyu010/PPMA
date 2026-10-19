@@ -32,6 +32,7 @@ from ppma.core.decisions import (
     Delta,
     StaleDecision,
 )
+from ppma.core.calibration import tally_deltas
 from ppma.core.history import ENTRIES, EVIDENCE, LINKS, externalise
 from ppma.core.liveness import STREAM_STATUS, StreamStatus
 from ppma.core.observations import (
@@ -308,6 +309,9 @@ class Committer:
             basis=(trigger,),
             at=at,
         )
+        changes.extend(_to_change(delta) for delta in await tally_deltas(
+            self._state, space, extra
+        ))
         result = await self._state.commit(space, tuple(changes), provenance)
         self._observed(
             StateObserved(
@@ -482,6 +486,9 @@ class Committer:
                     },
                 )
             )
+        changes.extend(_to_change(delta) for delta in await tally_deltas(
+            self._state, space, decision.deltas
+        ))
         try:
             result = await self._state.commit(
                 space, changes, provenance, expected_version=decision.expected_version
