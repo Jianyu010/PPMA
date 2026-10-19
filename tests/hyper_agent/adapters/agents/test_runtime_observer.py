@@ -123,3 +123,18 @@ async def test_stale_in_flight_result_does_not_report_new_slot_health() -> None:
     assert events == []
     assert (await runtime.ask(_request())).provenance.adapter == "new"
     assert events == [("main", True)]
+
+@pytest.mark.anyio
+async def test_broken_status_observer_warning_does_not_leak_details(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    runtime = RuntimeAgent()
+    runtime.replace("main", StubAgent("main"))
+
+    def leaking_observer(slot: str, ok: bool) -> None:
+        raise RuntimeError("private-provider-credential")
+
+    runtime.bind_status(leaking_observer)
+    assert (await runtime.ask(_request())).text == "OK"
+    assert "status observer failed (RuntimeError)" in caplog.text
+    assert "private-provider-credential" not in caplog.text
