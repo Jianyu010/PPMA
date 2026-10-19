@@ -708,80 +708,47 @@ def test_cli_model_choice_round_trips_from_editor_to_engine_settings() -> None:
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
-def test_usage_warning_is_token_only_configurable_and_never_invokes_model() -> None:
-    """#677: status polling is read-only, warns above threshold, and can be disabled."""
+def test_usage_session_total_and_retrigger_multiple_are_pure() -> None:
+    """#779: session = cumulative minus the session baseline; total = cumulative."""
     usage = (ASSETS / "js" / "usage.js").as_uri()
     client = (ASSETS / "js" / "client.js").as_uri()
     script = """
-      class TestNode {
-        constructor(tag, text = "") {
-          this.tag = tag; this.text = text; this.children = []; this.attrs = {};
-          this.events = {};
-        }
-        setAttribute(key, value) { this.attrs[key] = value; }
-        addEventListener(name, callback) { this.events[name] = callback; }
-        append(node) { this.children.push(node); }
-        replaceChildren() { this.children = []; }
-        get textContent() { return this.text + this.children.map(c => c.textContent).join(""); }
-      }
-      globalThis.Node = TestNode;
-      globalThis.document = { createElement: tag => new TestNode(tag),
-        createTextNode: text => new TestNode("text", text) };
-      const stored = new Map();
-      const listeners = new Map();
-      globalThis.window = {
-        location: { search: "" },
-        localStorage: {
-          getItem: key => stored.get(key) ?? null,
-          setItem: (key, value) => stored.set(key, value),
-        },
-        addEventListener: (key, callback) => listeners.set(key, callback),
-        removeEventListener: key => listeners.delete(key),
-        dispatchEvent: event => listeners.get(event.type)?.(),
-        setTimeout: fn => { globalThis.tick = fn; return 1; },
-        clearTimeout: () => {},
-      };
-      let calls = 0, total = 25000;
-      globalThis.fetch = async (url, opts) => {
-        if (url !== "/_local/status?space=me" ||
-            opts.method !== "GET" ||
-            opts.headers["X-PPMA-Setup-Token"] !== "owner")
-          throw new Error("unexpected paid or unauthenticated request: " + url);
-        calls++;
-        return new Response(JSON.stringify({inference: {live: {
-          calls: 4, input_tokens: total, output_tokens: 0,
-        }}}), {status: 200});
-      };
-      const {setSetupToken} = await import(__CLIENT__);
-      setSetupToken("owner");
-      const {renderUsageWarning, setUsageThreshold, completedLiveTokens} =
-        await import(__USAGE__);
-      const root = new TestNode("root");
-      let opened = 0;
-      const stop = renderUsageWarning(root, () => opened++);
-      const settle = () => new Promise(r => setImmediate(r));
-      await settle();
-      const high = root.textContent.includes("Model usage warning");
-      const button = root.children[0].children.find(c => c.tag === "button");
-      button.events.click();
-      setUsageThreshold(50000);
-      await settle();
-      const belowThreshold = root.children.length === 0;
-      setUsageThreshold(10000);
-      await settle();
-      const lowered = root.textContent.includes((25000).toLocaleString());
-      total = -1; // malformed evidence must not show a warning
-      await globalThis.tick();
-      await settle();
-      const unknown = root.children.length === 0;
-      setUsageThreshold(0);
-      await settle();
-      const disabled = root.children.length === 0;
-      const totalCalls = calls;
-      stop();
-      console.log(JSON.stringify({high, belowThreshold, lowered, unknown,
-        disabled, opened, calls: totalCalls, invalid: completedLiveTokens({
-          live: {input_tokens: -5, output_tokens: 1}})}));
+      globalThis.window = { location: { search: "" },
+        localStorage: { getItem: () => null, setItem: () => {} },
+        dispatchEvent: () => {} };
+      const {usageCounters, shouldWarn, acknowledgedMultipleFor, formatTokenCount,
+        backendSettingsChanged} = await import(__USAGE__);
+      const observed = {};
+      const counters = usageCounters({tokens: 30000, calls: 12}, {tokens: 25000, calls: 10});
+      observed.sessionTokens = counters.session.tokens;
+      observed.sessionCalls = counters.session.calls;
+      observed.totalTokens = counters.total.tokens;
+      observed.totalCalls = counters.total.calls;
+      const restart = usageCounters({tokens: 5, calls: 1}, {tokens: 25000, calls: 10});
+      observed.restartSessionTokens = restart.session.tokens;
+      observed.restartTotalTokens = restart.total.tokens;
+      observed.unknown = usageCounters({tokens: null}, null);
+      observed.warnAt = shouldWarn(10000, 10000, 0);
+      observed.silentAfterDismiss = shouldWarn(10000, 10000, 1);
+      observed.warnAt2x = shouldWarn(10000, 20000, 1);
+      observed.silentAt2x = shouldWarn(10000, 20000, 2);
+      observed.warnAt3x = shouldWarn(10000, 30000, 2);
+      observed.offNever = shouldWarn(0, 999999, 0);
+      observed.ackAt = acknowledgedMultipleFor(10000, 25000);
+      observed.format20k = formatTokenCount(20000);
+      observed.format100k = formatTokenCount(100000);
+      observed.sameSettings = backendSettingsChanged(
+        {kind: "claude-code", model: "a"}, {kind: "claude-code", model: "a"});
+      observed.changedModel = backendSettingsChanged(
+        {kind: "claude-code", model: "a"}, {kind: "claude-code", model: "b"});
+      observed.changedKind = backendSettingsChanged(
+        {kind: "claude-code", model: "a"}, {kind: "codex", model: "a"});
+      observed.changedUrl = backendSettingsChanged(
+        {kind: "openai", base_url: "https://a", model: "m"},
+        {kind: "openai", base_url: "https://b", model: "m"});
+      observed.blankEqualsNull = backendSettingsChanged(
+        {kind: "claude-code", model: ""}, {kind: "claude-code", model: null});
+      console.log(JSON.stringify(observed));
     """.replace("__CLIENT__", json.dumps(client)).replace("__USAGE__", json.dumps(usage))
     result = subprocess.run(
         ["node", "--input-type=module"],
@@ -793,14 +760,27 @@ def test_usage_warning_is_token_only_configurable_and_never_invokes_model() -> N
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {
-        "high": True,
-        "belowThreshold": True,
-        "lowered": True,
-        "unknown": True,
-        "disabled": True,
-        "opened": 1,
-        "calls": 4,
-        "invalid": None,
+        "sessionTokens": 5000,
+        "sessionCalls": 2,
+        "totalTokens": 30000,
+        "totalCalls": 12,
+        "restartSessionTokens": 0,
+        "restartTotalTokens": 5,
+        "unknown": None,
+        "warnAt": True,
+        "silentAfterDismiss": False,
+        "warnAt2x": True,
+        "silentAt2x": False,
+        "warnAt3x": True,
+        "offNever": False,
+        "ackAt": 2,
+        "format20k": "20k",
+        "format100k": "100k",
+        "sameSettings": False,
+        "changedModel": True,
+        "changedKind": True,
+        "changedUrl": True,
+        "blankEqualsNull": False,
     }
 
 
@@ -892,89 +872,107 @@ def test_model_draft_survives_actual_settings_refresh() -> None:
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
-def test_usage_warning_handles_inflight_threshold_changes_and_timeout() -> None:
-    """#684 F1: Off applies immediately, aborts work, and timed-out reads recover."""
+def test_usage_display_and_dismissible_warning_track_the_session() -> None:
+    """#779: the fixed display always shows; the warning dismisses and returns only at 2x, 3x, …"""
     usage = (ASSETS / "js" / "usage.js").as_uri()
     client = (ASSETS / "js" / "client.js").as_uri()
     script = """
       class TestNode {
-        constructor(tag, text = "") {
-          this.tag = tag; this.text = text; this.children = []; this.events = {};
-          this.attrs = {};
+        constructor(tag, text = null) {
+          this.tag = tag; this.text = text; this.children = [];
+          this.events = {}; this.attrs = {};
         }
-        setAttribute(k, v) { this.attrs[k] = v; }
-        addEventListener(k, fn) { this.events[k] = fn; }
-        append(child) { this.children.push(child); }
+        setAttribute(key, value) { this.attrs[key] = value; }
+        get className() { return this.attrs.class ?? ""; }
+        set className(value) { this.attrs.class = value; }
+        addEventListener(name, callback) { this.events[name] = callback; }
+        append(node) { this.children.push(node); }
         replaceChildren() { this.children = []; }
-        get textContent() { return this.text + this.children.map(c => c.textContent).join(""); }
+        flatten() { return [this, ...this.children.flatMap(node =>
+          typeof node.flatten === "function" ? node.flatten() : [])]; }
+        set textContent(value) { this.text = value; this.children = []; }
+        get textContent() { return (this.text ?? "") +
+          this.children.map(child => child.textContent).join(""); }
       }
       globalThis.Node = TestNode;
-      globalThis.document = {createElement: tag => new TestNode(tag),
-        createTextNode: text => new TestNode("text", text)};
-      const timers = new Map(), listeners = new Map(), saved = new Map();
+      globalThis.document = { createElement: tag => new TestNode(tag),
+        createTextNode: text => new TestNode("text", text) };
+      const stored = new Map();
+      const listeners = new Map();
+      const timers = new Map();
       let nextTimer = 1;
       globalThis.window = {
-        location: {search:""},
+        location: { search: "" },
         localStorage: {
-          getItem: k => saved.get(k) ?? null,
-          setItem: (k, v) => saved.set(k, v),
+          getItem: key => stored.get(key) ?? null,
+          setItem: (key, value) => stored.set(key, value),
         },
-        setTimeout: (fn, ms) => {
-          const id = nextTimer++; timers.set(id, {fn, ms}); return id;
-        },
-        clearTimeout: id => timers.delete(id),
-        addEventListener: (name, fn) => listeners.set(name, fn),
+        addEventListener: (name, callback) => listeners.set(name, callback),
         removeEventListener: name => listeners.delete(name),
         dispatchEvent: event => listeners.get(event.type)?.(),
+        setTimeout: (fn, ms) => { const id = nextTimer++; timers.set(id, {fn, ms}); return id; },
+        clearTimeout: id => timers.delete(id),
       };
-      let hung = false, requests = 0, aborts = 0;
-      globalThis.fetch = (url, options) => {
-        if (url !== "/_local/status?space=me" || options.method !== "GET")
-          throw new Error("unexpected request");
-        requests++;
-        if (hung) return new Promise((resolve, reject) =>
-          options.signal.addEventListener("abort", () => {
-            aborts++;
-            reject(new Error("aborted"));
-          }, {once:true}));
-        return Promise.resolve(new Response(JSON.stringify({inference: {
-          live: {calls:1,input_tokens:25000,output_tokens:0}
-        }}), {status:200}));
+      let total = 25000, calls = 4, reads = 0;
+      globalThis.fetch = async (url, options) => {
+        if (url !== "/_local/status?space=me" || options.method !== "GET" ||
+            options.headers["X-PPMA-Setup-Token"] !== "owner")
+          throw new Error("unexpected request: " + url);
+        reads++;
+        return new Response(JSON.stringify({inference: {live: {
+          calls, input_tokens: total, output_tokens: 0,
+        }}}), {status: 200});
       };
-      const {setSetupToken} = await import(__CLIENT__);
-      setSetupToken("owner");
-      const {renderUsageWarning, setUsageThreshold} = await import(__USAGE__);
-      const root = new TestNode("root");
-      const settle = () => new Promise(r => setImmediate(r));
-      const stop = renderUsageWarning(root, () => {});
-      await settle();
-      const initial = root.textContent.includes("Model usage warning");
       const tick = ms => {
         const found = [...timers].find(([, entry]) => entry.ms === ms);
         if (!found) throw new Error("missing timeout " + ms);
         timers.delete(found[0]);
-        found[1].fn();
+        return found[1].fn();
       };
-      hung = true;
-      tick(30000);
+      const {setSetupToken} = await import(__CLIENT__);
+      setSetupToken("owner");
+      const {renderUsage, setUsageThreshold, beginUsageSession} = await import(__USAGE__);
+      const display = new TestNode("div");
+      const warning = new TestNode("div");
+      const settle = async () => {
+        for (let i = 0; i < 3; i++) await new Promise(r => setImmediate(r));
+      };
+      const stop = renderUsage({display, warning});
       await settle();
+      const shown = warning.textContent.includes(
+        "Usage warning: token usage passed threshold of 20k");
+      const showsDisplay = display.textContent.includes("Session") &&
+        display.textContent.includes("Total") &&
+        display.textContent.includes((25000).toLocaleString());
+      warning.flatten().find(n =>
+        n.attrs["aria-label"] === "Dismiss usage warning").events.click();
+      const dismissed = warning.children.length === 0 && display.children.length > 0;
+      await tick(30000);
+      await settle();
+      const stillDismissed = warning.children.length === 0;
+      total = 40000;
+      await tick(30000);
+      await settle();
+      const at2x = warning.textContent.includes("Usage warning");
+      warning.flatten().find(n =>
+        n.attrs["aria-label"] === "Dismiss usage warning").events.click();
+      total = 60000;
+      await tick(30000);
+      await settle();
+      const at3x = warning.textContent.includes("Usage warning");
       setUsageThreshold(0);
-      const offNow = root.children.length === 0;
+      const off = warning.children.length === 0 && display.children.length > 0;
+      setUsageThreshold(20000);
+      beginUsageSession(total); // a new session resets the count and acknowledgement
+      const newSession = warning.children.length === 0;
+      total = 80000;
+      await tick(30000);
       await settle();
-      const cancelled = aborts === 1;
-      setUsageThreshold(10000);
-      await settle();
-      const secondRead = requests >= 3;
-      tick(5000); // a stuck transport must be aborted, not wedge polling
-      await settle();
-      hung = false;
-      setUsageThreshold(10000);
-      await settle();
-      const recovered = root.textContent.includes("Model usage warning");
-      const total = requests;
+      const warnAgain = warning.textContent.includes(
+        "Usage warning: token usage passed threshold of 20k");
       stop();
-      console.log(JSON.stringify({initial, offNow, cancelled, secondRead,
-        recovered, timedOut: aborts === 2, total}));
+      console.log(JSON.stringify({shown, showsDisplay, dismissed, stillDismissed,
+        at2x, at3x, off, newSession, warnAgain, reads}));
     """.replace("__CLIENT__", json.dumps(client)).replace("__USAGE__", json.dumps(usage))
     result = subprocess.run(
         ["node", "--input-type=module"],
@@ -986,13 +984,16 @@ def test_usage_warning_handles_inflight_threshold_changes_and_timeout() -> None:
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {
-        "initial": True,
-        "offNow": True,
-        "cancelled": True,
-        "secondRead": True,
-        "recovered": True,
-        "timedOut": True,
-        "total": 4,
+        "shown": True,
+        "showsDisplay": True,
+        "dismissed": True,
+        "stillDismissed": True,
+        "at2x": True,
+        "at3x": True,
+        "off": True,
+        "newSession": True,
+        "warnAgain": True,
+        "reads": 5,
     }
 
 
@@ -1471,3 +1472,136 @@ def test_usage_threshold_field_is_free_form_with_quick_presets() -> None:
         "negativeIgnored": True,
         "offFilled": True,
     }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_only_a_saved_backend_change_starts_a_new_usage_session() -> None:
+    """#779: reset on a saved change; nothing on an unsaved edit or an identical save."""
+    model = (ASSETS / "js" / "model.js").as_uri()
+    client = (ASSETS / "js" / "client.js").as_uri()
+    usage = (ASSETS / "js" / "usage.js").as_uri()
+    script = (
+        """
+      class TestNode {
+        constructor(tag, text = null) {
+          this.tag = tag; this.text = text; this.children = [];
+          this.events = {}; this.attrs = {}; this.isConnected = true;
+        }
+        setAttribute(k, v) { this.attrs[k] = v; }
+        addEventListener(k, fn) { this.events[k] = fn; }
+        append(child) { this.children.push(child); }
+        replaceChildren() { this.children = []; }
+        closest() { return null; }
+        querySelector(query) {
+          if (query === '[data-engine-refresh]')
+            return this.flatten().find(n => n.attrs["data-engine-refresh"] === "") ?? null;
+          const key = query.match(/data-engine-(test|status|detail|message|update|summary)/)?.[0];
+          const slot = query.match(/main|system1/)?.[0];
+          return key ? this.flatten().find(n => n.attrs[key] === slot) ?? null : null;
+        }
+        flatten() { return [this, ...this.children.flatMap(n =>
+          typeof n.flatten === "function" ? n.flatten() : [])]; }
+        get value() { return this.attrs.value ?? ""; }
+        set value(v) { this.attrs.value = String(v); }
+        set textContent(value) { this.text = value; this.children = []; }
+        get textContent() { return this.text ?? this.children.map(c => c.textContent).join(""); }
+      }
+      globalThis.Node = TestNode;
+      globalThis.document = {createElement: tag => new TestNode(tag),
+        createTextNode: text => new TestNode("text", text)};
+      const stored = new Map([
+        ["ppma:usage-session:v1", JSON.stringify({tokens: 25000, calls: 9})],
+        ["ppma:usage-warning-ack:v1", "3"],
+      ]);
+      globalThis.window = {location: {search:""},
+        localStorage: {getItem: k => stored.get(k) ?? null,
+          setItem: (k, v) => stored.set(k, v)},
+        dispatchEvent: () => {},
+        setInterval: () => 1, clearInterval: () => {}};
+      let savedModel = "saved-model", writes = 0;
+      globalThis.fetch = async (url, options) => {
+        if (url === "/_local/engines" && options.method === "GET")
+          return new Response(JSON.stringify([
+            {slot:"main", kind:"claude-code", model:savedModel, status:"works"},
+            {slot:"system1", kind:null, status:"not_configured"},
+          ]), {status:200});
+        if (url === "/_local/engines/main" && options.method === "PUT") {
+          writes++;
+          const body = JSON.parse(options.body);
+          savedModel = body.model ?? savedModel;
+          return new Response(JSON.stringify({slot:"main", status:"untested",
+            ...body}), {status:200});
+        }
+        throw new Error("Unexpected request: " + url);
+      };
+      const {setSetupToken} = await import(__CLIENT__);
+      setSetupToken("owner");
+      const {renderModel} = await import(__MODEL__);
+      const root = new TestNode("root");
+      renderModel(root);
+      const settle = () => new Promise(r => setImmediate(r));
+      await settle();
+      const find = (tag, predicate = () => true) =>
+        root.flatten().find(n => n.tag === tag && predicate(n));
+      const session = () => stored.get("ppma:usage-session:v1");
+      const ack = () => stored.get("ppma:usage-warning-ack:v1");
+      find("button", n => n.textContent === "Update").events.click();
+      // An unsaved edit must change nothing.
+      find("input", n => n.attrs.name === "model")
+        .events.input({target:{value:"draft-model"}});
+      const afterEdit = session() === JSON.stringify({tokens: 25000, calls: 9}) &&
+        ack() === "3";
+      // Saving the same settings must change nothing either.
+      find("input", n => n.attrs.name === "model")
+        .events.input({target:{value:"saved-model"}});
+      find("button", n => n.textContent === "Save").events.click();
+      await settle();
+      const afterIdentical = session() === JSON.stringify({tokens: 25000, calls: 9}) &&
+        ack() === "3";
+      // A saved change starts a new session.
+      find("button", n => n.textContent === "Update").events.click();
+      find("input", n => n.attrs.name === "model")
+        .events.input({target:{value:"changed-model"}});
+      find("button", n => n.textContent === "Save").events.click();
+      await settle();
+      const reset = JSON.parse(session());
+      const afterChange = reset.tokens === 0 && reset.calls === 0 && ack() === "0";
+      console.log(JSON.stringify({afterEdit, afterIdentical, afterChange, writes}));
+    """.replace("__CLIENT__", json.dumps(client))
+        .replace("__MODEL__", json.dumps(model))
+        .replace("__USAGE__", json.dumps(usage))
+    )
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "afterEdit": True,
+        "afterIdentical": True,
+        "afterChange": True,
+        "writes": 2,
+    }
+
+
+def test_usage_layout_places_display_greeting_and_warning() -> None:
+    """#779: display fixed bottom-right, greeting centered at top, warning beside the greeting."""
+    styles = (ASSETS / "styles.css").read_text(encoding="utf-8")
+    main = (ASSETS / "js" / "main.js").read_text(encoding="utf-8")
+    feed = (ASSETS / "js" / "feed.js").read_text(encoding="utf-8")
+    display_rule = styles.split(".usage-display {", 1)[1].split("}", 1)[0]
+    assert "position: fixed" in display_rule
+    assert "bottom:" in display_rule
+    assert "right:" in display_rule
+    greeting_rule = styles.split(".greeting-row {", 1)[1].split("}", 1)[0]
+    assert "justify-content: center" in greeting_rule
+    assert ".usage-warning {" in styles
+    assert 'class: "usage-display"' in main
+    assert '"data-usage-display"' in main
+    assert 'class: "greeting-row"' in feed
+    assert 'class: "greeting"' in feed
+    assert "warning: usageWarning" in main

@@ -4,7 +4,10 @@
 
 import { engines, PpmaError, sources } from "./client.js";
 import { fill, h } from "./dom.js";
-import { usageThreshold, setUsageThreshold, normalizeThreshold, WARNING_LEVELS } from "./usage.js";
+import {
+  usageThreshold, setUsageThreshold, normalizeThreshold, WARNING_LEVELS,
+  beginUsageSession, backendSettingsChanged,
+} from "./usage.js";
 
 export const MAIN_KINDS = [
   {
@@ -603,8 +606,12 @@ export function renderModel(root) {
       draw();
       return;
     }
-    return run(slot, "save", () => engines.update(slot, change), () => {
+    const previous = state[slot] ?? { kind: null };
+    return run(slot, "save", () => engines.update(slot, change), (view) => {
       editing[slot] = false;
+      // #779: only a *saved* change of the main Backend starts a new usage session;
+      // an unsaved edit and a save of the same settings leave the session alone.
+      if (slot === "main" && backendSettingsChanged(previous, view)) beginUsageSession();
       return { slot, tone: "ok", text: "Saved. Test the connection to be sure it works." };
     });
   };

@@ -1,13 +1,19 @@
-// Token-only, advisory usage warnings (#677). Existing /_local/status does not
+// Token-only, advisory usage warnings (#677, #779). Existing /_local/status does not
 // perform inference. The threshold is a per-browser UI preference, not a budget.
+
 import { inference } from "./client.js";
 import { fill, h } from "./dom.js";
 
-const KEY = "ppma:usage-warning-tokens:v1";
+const THRESHOLD_KEY = "ppma:usage-warning-tokens:v1";
+const SESSION_KEY = "ppma:usage-session:v1";
+const ACK_KEY = "ppma:usage-warning-ack:v1";
 const DEFAULT = 20000;
 const POLL_MS = 30000;
 const REQUEST_TIMEOUT_MS = 5000;
 let fallback = DEFAULT;
+// The latest observed cumulative counts, shared with beginUsageSession() (#779).
+let lastKnownTokens = null;
+let lastKnownCalls = null;
 
 // Quick values that fill the free-form threshold field. 0 disables the warning.
 export const WARNING_LEVELS = [
@@ -30,15 +36,28 @@ export function normalizeThreshold(value) {
   return Number.isSafeInteger(rounded) ? rounded : null;
 }
 
-export function usageThreshold() {
+function readRaw(key) {
   try {
-    const saved = window.localStorage?.getItem(KEY);
-    if (saved !== null && saved !== undefined) {
-      const value = normalizeThreshold(saved);
-      if (value !== null) return value;
-    }
+    return window.localStorage?.getItem(key) ?? null;
   } catch {
     // Private/incognito contexts can refuse localStorage access.
+    return null;
+  }
+}
+
+function writeRaw(key, value) {
+  try {
+    window.localStorage?.setItem(key, value);
+  } catch {
+    // A writable browser store is not required to configure this session.
+  }
+}
+
+export function usageThreshold() {
+  const saved = readRaw(THRESHOLD_KEY);
+  if (saved !== null && saved !== undefined) {
+    const value = normalizeThreshold(saved);
+    if (value !== null) return value;
   }
   return fallback;
 }
@@ -47,11 +66,7 @@ export function setUsageThreshold(value) {
   const applied = normalizeThreshold(value);
   if (applied === null) return false;
   fallback = applied;
-  try {
-    window.localStorage?.setItem(KEY, String(applied));
-  } catch {
-    // A writable browser store is not required to configure this session.
-  }
+  writeRaw(THRESHOLD_KEY, String(applied));
   window.dispatchEvent?.(new Event("ppma:usage-threshold"));
   return true;
 }
@@ -68,35 +83,176 @@ export function completedLiveTokens(snapshot) {
   return Number.isSafeInteger(total) ? total : null;
 }
 
-export function renderUsageWarning(root, openSettings) {
+// Calls recorded in completed live calls from a status tally; null when unknown.
+export function completedLiveCalls(snapshot) {
+  if (!snapshot || typeof snapshot !== "object") return null;
+  const calls = snapshot.live?.calls;
+  return Number.isSafeInteger(calls) && calls >= 0 ? calls : null;
+}
+
+// #779: The session counts from the session's start; the total is the cumulative count.
+// ``current`` and ``baseline`` are ``{tokens, calls}``; either count may be null (unknown).
+export function usageCounters(current, baseline) {
+  const now = current ?? {};
+  const totalTokens = Number.isSafeInteger(now.tokens) && now.tokens >= 0 ? now.tokens : null;
+  if (totalTokens === null) return null;
+  const totalCalls = Number.isSafeInteger(now.calls) && now.calls >= 0 ? now.calls : null;
+  const base = baseline ?? {};
+  const baseTokens = Number.isSafeInteger(base.tokens) && base.tokens >= 0 ? base.tokens : 0;
+  const baseCalls = Number.isSafeInteger(base.calls) && base.calls >= 0 ? base.calls : 0;
+  return {
+    session: {
+      tokens: Math.max(0, totalTokens - baseTokens),
+      calls: totalCalls === null ? null : Math.max(0, totalCalls - baseCalls),
+    },
+    total: { tokens: totalTokens, calls: totalCalls },
+  };
+}
+
+// #779: The integer multiple of the threshold the session has reached (1, 2, …), or 0 below it.
+export function warningMultiple(threshold, sessionTokens) {
+  if (!Number.isSafeInteger(threshold) || threshold <= 0) return 0;
+  if (!Number.isSafeInteger(sessionTokens) || sessionTokens < threshold) return 0;
+  return Math.floor(sessionTokens / threshold);
+}
+
+// #779: Warn when a new multiple is reached; a dismissed multiple stays silent until the next one.
+export function shouldWarn(threshold, sessionTokens, acknowledgedMultiple) {
+  const multiple = warningMultiple(threshold, sessionTokens);
+  if (multiple < 1) return false;
+  const acknowledged = Number.isSafeInteger(acknowledgedMultiple) && acknowledgedMultiple > 0
+    ? acknowledgedMultiple
+    : 0;
+  return multiple > acknowledged;
+}
+
+// #779: The multiple to remember once the warning for this session is dismissed.
+export function acknowledgedMultipleFor(threshold, sessionTokens) {
+  return Math.max(1, warningMultiple(threshold, sessionTokens));
+}
+
+// #779: "20k" for round thousands, else the plain localized number.
+export function formatTokenCount(value) {
+  if (!Number.isFinite(value) || value < 0) return String(value);
+  if (value >= 1000 && value % 1000 === 0) return `${value / 1000}k`;
+  return Math.round(value).toLocaleString();
+}
+
+// #779: Whether a *saved* Backend change differs from the previously saved one: the backend
+// kind, model, API URL and key presence -- anything in the model box. An unsaved edit never
+// reaches here, and a save of identical settings is not a change.
+function backendSignature(settings) {
+  const view = settings ?? {};
+  const kind = view.kind ?? null;
+  if (kind === null) return "none";
+  const model = String(view.model ?? "").trim() || null;
+  return JSON.stringify({
+    kind,
+    model,
+    base_url: kind === "openai" ? (view.base_url ?? null) : null,
+    allow_insecure_http: kind === "openai" ? Boolean(view.allow_insecure_http) : false,
+    api_key: Boolean(view.api_key) || Boolean(view.has_api_key),
+  });
+}
+
+export function backendSettingsChanged(previous, next) {
+  return backendSignature(previous) !== backendSignature(next);
+}
+
+function readSession() {
+  const raw = readRaw(SESSION_KEY);
+  if (raw === null) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object") {
+      return {
+        tokens: Number.isSafeInteger(parsed.tokens) && parsed.tokens >= 0 ? parsed.tokens : 0,
+        calls: Number.isSafeInteger(parsed.calls) && parsed.calls >= 0 ? parsed.calls : 0,
+      };
+    }
+  } catch {
+    // A malformed value counts as no baseline: the session starts at zero.
+  }
+  return null;
+}
+
+function readAcknowledged() {
+  const value = Number.parseInt(readRaw(ACK_KEY) ?? "", 10);
+  return Number.isSafeInteger(value) && value > 0 ? value : 0;
+}
+
+function writeAcknowledged(multiple) {
+  writeRaw(ACK_KEY, String(multiple));
+}
+
+/**
+ * #779: Begin a new current session at the latest observed cumulative counts. A saved Backend
+ * change calls this; an unsaved edit does not. The acknowledged multiple resets to zero so the
+ * warning can fire again from the new session's first threshold.
+ */
+export function beginUsageSession(cumulative = lastKnownTokens, calls = lastKnownCalls) {
+  writeRaw(SESSION_KEY, JSON.stringify({
+    tokens: Number.isSafeInteger(cumulative) && cumulative >= 0 ? cumulative : 0,
+    calls: Number.isSafeInteger(calls) && calls >= 0 ? calls : 0,
+  }));
+  writeAcknowledged(0);
+  window.dispatchEvent?.(new Event("ppma:usage-session"));
+}
+
+/**
+ * #779: Draw the fixed session/total display and the dismissible warning beside the greeting.
+ * ``display`` and ``warning`` are the two host nodes; either may be null in a unit test.
+ */
+export function renderUsage({ display = null, warning = null } = {}) {
   let stopped = false;
   let polling = false;
   let pendingRefresh = false;
   let timer = null;
   let activeController = null;
-  let lastTally = null;
+  let session = null;
 
-  // A change to the threshold applies instantly, even during a slow status request.
-  // Use the latest value at render time, never a limit captured before an await.
-  const show = (tally) => {
+  const counterRow = (label, tokens, calls) =>
+    h("div", { class: "usage-display-row" },
+      h("span", { class: "usage-display-label" }, label),
+      h("span", { class: "usage-display-value" },
+        `${tokens.toLocaleString()} tokens · ${(calls ?? 0).toLocaleString()} calls`));
+
+  const dismiss = () => {
+    if (stopped || session === null) return;
+    const limit = usageThreshold();
+    if (!shouldWarn(limit, session.tokens, readAcknowledged())) return;
+    writeAcknowledged(acknowledgedMultipleFor(limit, session.tokens));
+    paint();
+  };
+
+  const paint = () => {
     if (stopped) return;
     const limit = usageThreshold();
-    const count = completedLiveTokens(tally);
-    if (!limit || count === null || count < limit) {
-      fill(root);
-      return;
+    const counters = usageCounters(
+      { tokens: lastKnownTokens, calls: lastKnownCalls },
+      readSession(),
+    );
+    session = counters?.session ?? null;
+    if (display) {
+      fill(display, counters === null
+        ? null
+        : [
+            counterRow("Session", counters.session.tokens, counters.session.calls),
+            counterRow("Total", counters.total.tokens, counters.total.calls),
+          ]);
     }
-    const calls = tally.live?.calls;
-    fill(root, h("div", { class: "usage-alert", role: "status", "data-usage-warning": "" },
-      h("strong", {}, "Model usage warning"),
-      h("span", {},
-        ` ${count.toLocaleString()} tokens in completed live calls since PPMA started ` +
-        `(warning at ${limit.toLocaleString()}).`),
-      Number.isSafeInteger(calls) && calls >= 0
-        ? h("span", {}, ` ${calls.toLocaleString()} calls recorded.`)
-        : null,
-      h("button", { class: "btn", type: "button", onclick: openSettings },
-        "Adjust warning")));
+    if (!warning) return;
+    if (counters !== null && shouldWarn(limit, counters.session.tokens, readAcknowledged())) {
+      fill(warning, h("div", { class: "usage-warning", role: "status", "data-usage-warning": "" },
+        h("span", { class: "usage-warning-text" },
+          `Usage warning: token usage passed threshold of ${formatTokenCount(limit)}`),
+        h("button", {
+          class: "usage-warning-dismiss", type: "button",
+          "aria-label": "Dismiss usage warning", onclick: dismiss,
+        }, "×")));
+    } else {
+      fill(warning);
+    }
   };
 
   const refresh = async () => {
@@ -109,25 +265,23 @@ export function renderUsageWarning(root, openSettings) {
     if (timer !== null) window.clearTimeout(timer);
     timer = null;
     try {
-      if (!usageThreshold()) {
-        show(null);
-        return;
-      }
       const controller = new AbortController();
       activeController = controller;
       // The browser fetch accepts this signal, so a stalled server cannot
-      // wedge the warning loop indefinitely or prevent preference changes.
+      // wedge the display loop indefinitely.
       const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
       try {
         const tally = await inference.tally(controller.signal);
         if (!stopped) {
-          lastTally = tally;
-          show(tally);
+          lastKnownTokens = completedLiveTokens(tally);
+          lastKnownCalls = completedLiveCalls(tally);
+          paint();
         }
       } catch {
         if (!stopped) {
-          lastTally = null;
-          fill(root); // Unknown is not zero usage; do not display stale evidence.
+          lastKnownTokens = null;
+          lastKnownCalls = null;
+          paint(); // Unknown is not zero usage; do not display stale evidence.
         }
       } finally {
         window.clearTimeout(timeout);
@@ -146,27 +300,24 @@ export function renderUsageWarning(root, openSettings) {
     }
   };
 
+  // A threshold change or a new session only repaints: the tally is unchanged.
   const onThresholdChange = () => {
     if (stopped) return;
-    show(lastTally);
-    if (!usageThreshold()) {
-      pendingRefresh = false;
-      activeController?.abort();
-    } else if (polling) {
-      // The in-flight request will render using the latest threshold. Make
-      // one additional read if changes arrived during its lifetime.
-      pendingRefresh = true;
-    } else {
-      refresh();
-    }
+    paint();
+  };
+  const onSessionChange = () => {
+    if (stopped) return;
+    paint();
   };
 
   window.addEventListener?.("ppma:usage-threshold", onThresholdChange);
+  window.addEventListener?.("ppma:usage-session", onSessionChange);
   refresh();
   return () => {
     stopped = true;
     activeController?.abort();
     if (timer !== null) window.clearTimeout(timer);
     window.removeEventListener?.("ppma:usage-threshold", onThresholdChange);
+    window.removeEventListener?.("ppma:usage-session", onSessionChange);
   };
 }

@@ -85,33 +85,63 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .light.orange, .tone-orange .light, .status-untested .light { background: var(--orange); }
 .tone-red .light, .status-failing .light { background: var(--red); }
 
-.usage-alert-host {
-  max-width: 720px;
-  padding: 0 24px;
-  margin: 12px auto 0;
-}
-.usage-alert {
-  padding: 10px 14px;
-  border: 1px solid var(--orange);
-  border-radius: 10px;
-  background: var(--surface);
-  color: var(--ink);
+/* Usage display (#779): a constant, small readout fixed bottom-right. It never takes flow space,
+   so no panel pushes the greeting down. */
+.usage-display {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 20;
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  font-size: 13px;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  box-shadow: var(--shadow);
+  color: var(--muted);
+  font-size: 12px;
+  pointer-events: none;
 }
-.usage-alert strong { color: var(--orange); }
-.usage-alert .btn { margin-left: auto; }
+.usage-display-row { display: flex; align-items: baseline; gap: 8px; white-space: nowrap; }
+.usage-display-label { width: 52px; color: var(--faint); text-transform: uppercase; letter-spacing: 0.04em; font-size: 10.5px; }
+.usage-display-value { color: var(--ink); font-variant-numeric: tabular-nums; }
 
 /* ---------------------------------------------------------------- feed */
 
 .feed { max-width: 660px; margin: 0 auto; padding: 28px 24px 120px; }
-.feed-head { margin: 20px 0 28px; }
+.feed-head { margin: 20px 0 28px; text-align: center; }
 .eyebrow { margin: 0 0 4px; font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); }
+/* The greeting is always top and centered; the usage warning rides to its right. */
+.greeting-row { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 12px; }
 .greeting { margin: 0; font: 400 40px/1.1 var(--serif); letter-spacing: -0.01em; }
 .lede { margin: 8px 0 0; color: var(--muted); font-size: 16px; }
+.usage-warning {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 4px 4px 12px;
+  border: 1px solid var(--orange);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--orange);
+  font-size: 13px;
+}
+.usage-warning-dismiss {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--orange);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+.usage-warning-dismiss:hover { background: color-mix(in srgb, var(--orange) 15%, transparent); }
 
 .feed-section { margin-top: 28px; }
 .section-title { margin: 0 0 10px; font-size: 12px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); }

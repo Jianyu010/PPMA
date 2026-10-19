@@ -6,7 +6,7 @@ import { ago, fill, h, icon, inZone } from "./dom.js";
 const KIND_ICON = { notification: "bell", question: "ask", brief: "brief", request: "check", answer: "brief" };
 const BODY_PREVIEW_LIMIT = 240;
 
-export function renderFeed(root, { openApps, linked = () => 0, notice = null }) {
+export function renderFeed(root, { openApps, linked = () => 0, notice = null, warning = null }) {
   // linked() is null until the app list first answers: the feed then shows no empty state yet,
   // so a returning user never sees "Link your apps" flash before their apps are known.
   let items = [];
@@ -56,7 +56,9 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
       "header",
       { class: "feed-head" },
       h("p", { class: "eyebrow" }, today.toLocaleDateString(undefined, inZone({ weekday: "long", month: "long", day: "numeric" }))),
-      h("h1", { class: "greeting" }, greeting + "."),
+      h("div", { class: "greeting-row" },
+        h("h1", { class: "greeting" }, greeting + "."),
+        warning),
       h(
         "p",
         { class: "lede" },
