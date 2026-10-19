@@ -272,6 +272,9 @@ def set_claim(entries: Entries, actor: Actor, entry_id: str, claim: Claim) -> En
     entry = _changeable(entries, entry_id)
     _authorized(entry, actor)
     _not_held(entry, actor)
+    if entry.hold is not None and _fold(claim.data.get("work")) != _fold(entry.hold.work):
+        # the work URI is the held entry's identity: its own app may retitle it, never move it
+        raise InvalidValue(f"entry {entry_id!r} holds {entry.hold.work}; its work cannot change")
     _not_held_work(entries, claim, other_than=entry_id)
     return _changed(entries, entry, actor, claim=claim)
 

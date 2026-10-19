@@ -9,7 +9,13 @@ from ppma.core.surface import holding
 from ppma.core.surface.categories import BUILTIN_CATEGORIES
 from ppma.core.surface.entry import Claim, Entries, Hold, Origin, Tier
 from ppma.core.surface.identity import identity_key
-from ppma.core.surface.primitives import Actor, NotAuthorized, create_entry, set_holder
+from ppma.core.surface.primitives import (
+    Actor,
+    InvalidValue,
+    NotAuthorized,
+    create_entry,
+    set_holder,
+)
 
 T0 = datetime(2026, 10, 19, 9, 0, tzinfo=UTC)
 WORK = "code://github/acme/app/issues/7"
@@ -231,6 +237,8 @@ def test_no_new_entry_names_held_work() -> None:
     with pytest.raises(NotAuthorized):
         set_claim(entries, user, "c4", copy)
     assert set_claim(entries, code, "c1", Claim(text="Crash!", data={"work": WORK})).active
+    with pytest.raises(InvalidValue):
+        set_claim(entries, code, "c1", Claim(text="Moved", data={"work": f"{WORK}0"}))
     other = Claim(text="Other", data={"work": f"{WORK}0"})
     create_entry(
         entries, user, entry_id="c3", claim=other, origin=Origin.USER, source_app=None, **common
