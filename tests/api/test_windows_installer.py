@@ -8,6 +8,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 INSTALLER = REPO / "scripts" / "install.ps1"
+MAIN = REPO / "desktop" / "main.js"
 
 
 def test_windows_installer_builds_a_native_electron_app() -> None:
@@ -36,6 +37,33 @@ def test_windows_uninstall_keeps_owner_settings_and_data() -> None:
     assert "$ConfigDir" not in " ".join(
         line for line in uninstall.splitlines() if "Remove-Item" in line
     )
+
+
+def test_windows_installer_waits_for_app_and_backend_before_replacing_them() -> None:
+    script = INSTALLER.read_text(encoding="utf-8")
+    assert "function Stop-InstalledPpma" in script
+    assert "-ArgumentList '--quit'" in script
+    assert "Wait-ExecutableExit $appExe 12" in script
+    assert "System32\\taskkill.exe" in script
+    assert "/T /F" in script
+    assert "Wait-ExecutableExit $backend 10" in script
+    assert "Stop-InstalledPpma" in script.split("$sourceDir = $null", maxsplit=1)[1]
+
+
+def test_uv_bootstrap_is_pinned_and_checksum_verified() -> None:
+    script = INSTALLER.read_text(encoding="utf-8")
+    assert "$UvVersion = '0.13.1'" in script
+    assert "Get-FileHash -Algorithm SHA256 -LiteralPath $uvZip" in script
+    assert "3b2661a463a5baea7f5076ea2b25ab71d77f36a6c0d809e5350651792f80a672" in script
+    assert "ec7846a5939b4654afee24f2d82bf6fde71bd7a6952d7748f1135ab301dd0a49" in script
+
+
+def test_windows_tray_update_uses_the_bundled_powershell_installer() -> None:
+    main = MAIN.read_text(encoding="utf-8")
+    assert 'process.platform !== "win32" && {' not in main
+    assert 'process.platform === "win32" ? "powershell.exe" : "/bin/sh"' in main
+    assert "windowsHide: true" in main
+    assert 'if (process.argv.includes("--quit")) {' in main
 
 
 def test_windows_installer_parses_with_powershell() -> None:

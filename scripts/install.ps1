@@ -6,6 +6,7 @@ param([switch]$Uninstall)
 
 $ErrorActionPreference = 'Stop'
 $ElectronVersion = '44.4.5'
+$UvVersion = '0.13.1'
 $Repo = if ($env:PPMA_REPO) { $env:PPMA_REPO } else { 'Jianyu010/PPMA' }
 $Port = if ($env:PPMA_PORT) { [int]$env:PPMA_PORT } else { 8765 }
 $ConfigDir = Join-Path $env:USERPROFILE '.config\ppma'
@@ -24,6 +25,66 @@ function Get-CommandPath([string]$Name) {
     $found = Get-Command $Name -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($found) { return $found.Source }
     return $null
+}
+function Get-UvPath {
+    $uv = Get-CommandPath 'uv'
+    if ($uv) { return $uv }
+    $localUv = Join-Path $env:USERPROFILE '.local\bin\uv.exe'
+    if (Test-Path $localUv) { return $localUv }
+    return $null
+}
+function Read-InstalledConfig {
+    $path = Join-Path $ConfigDir 'desktop.json'
+    if (-not (Test-Path $path)) { return @{} }
+    try { return Get-Content $path -Raw | ConvertFrom-Json } catch { return @{} }
+}
+function Get-RunningProcessesAtPath([string]$Executable) {
+    if (-not $Executable) { return @() }
+    $target = [IO.Path]::GetFullPath($Executable)
+    return @(Get-CimInstance Win32_Process -Filter "Name='PPMA.exe' OR Name='ppma.exe'" |
+        Where-Object { $_.ExecutablePath -and [IO.Path]::GetFullPath($_.ExecutablePath) -ieq $target })
+}
+function Wait-ExecutableExit([string]$Executable, [int]$TimeoutSeconds) {
+    $until = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    while ([DateTime]::UtcNow -lt $until) {
+        if (-not (Get-RunningProcessesAtPath $Executable).Count) { return $true }
+        Start-Sleep -Milliseconds 250
+    }
+    return -not (Get-RunningProcessesAtPath $Executable).Count
+}
+function Stop-InstalledPpma {
+    $appExe = Join-Path $ProgramDir 'PPMA.exe'
+    if ((Test-Path $appExe) -and (Get-RunningProcessesAtPath $appExe).Count) {
+        Write-Step 'Closing the running PPMA app cleanly'
+        Start-Process -FilePath $appExe -ArgumentList '--quit' -WindowStyle Hidden
+        if (-not (Wait-ExecutableExit $appExe 12)) {
+            # Older app builds do not recognize --quit. Kill only the exact installed app PID and
+            # its children (the sidecar it started), then still verify both executable paths exit.
+            $taskkill = Join-Path $env:WINDIR 'System32\taskkill.exe'
+            foreach ($process in (Get-RunningProcessesAtPath $appExe)) {
+                & $taskkill /PID $process.ProcessId /T /F | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw "Could not stop the PPMA process tree (pid $($process.ProcessId))." }
+            }
+        }
+        if (-not (Wait-ExecutableExit $appExe 8)) {
+            throw 'PPMA did not exit. Close it from the tray, then retry; no files were replaced.'
+        }
+    }
+    $config = Read-InstalledConfig
+    $backend = if ($config.ppma) { [string]$config.ppma } else { $null }
+    if ($backend -and (Get-RunningProcessesAtPath $backend).Count) {
+        if (-not (Wait-ExecutableExit $backend 10)) {
+            # A backend left by an older, force-closed app has no owner left to stop it cleanly.
+            $taskkill = Join-Path $env:WINDIR 'System32\taskkill.exe'
+            foreach ($process in (Get-RunningProcessesAtPath $backend)) {
+                & $taskkill /PID $process.ProcessId /T /F | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw "Could not stop the PPMA backend process tree (pid $($process.ProcessId))." }
+            }
+        }
+        if (-not (Wait-ExecutableExit $backend 8)) {
+            throw "The PPMA backend is still running ($backend); no files were replaced."
+        }
+    }
 }
 function Resolve-InstallRef {
     if ($env:PPMA_SOURCE) { return @{ Channel = 'source'; Ref = '' } }
@@ -78,12 +139,15 @@ function Convert-PngToIcon([string]$PngPath, [string]$IcoPath) {
 }
 
 if ($Uninstall) {
+    Stop-InstalledPpma
     Write-Step 'Removing PPMA desktop app and shortcuts'
-    Get-Process PPMA -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.Id -Force }
     Remove-Item -LiteralPath $ProgramDir -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $StartMenu,$DesktopShortcut -Force -ErrorAction SilentlyContinue
-    $uv = Get-CommandPath 'uv'
-    if ($uv) { & $uv tool uninstall ppma 2>$null | Out-Null }
+    $uv = Get-UvPath
+    if ($uv) {
+        & $uv tool uninstall ppma
+        if ($LASTEXITCODE -ne 0) { throw "uv could not remove the ppma tool (exit $LASTEXITCODE)." }
+    }
     Write-Host "Done. Settings in $ConfigDir and PPMA data were kept."
     exit 0
 }
@@ -116,16 +180,36 @@ try {
     }
     if (-not (Test-Path (Join-Path $sourceDir 'desktop\main.js'))) { throw "$sourceDir has no desktop shell." }
 
-    $uv = Get-CommandPath 'uv'
+    # Ask Electron to run before-quit so it stops the sidecar and releases the data-directory lock.
+    # Never replace the tool or app if either process cannot exit cleanly.
+    Stop-InstalledPpma
+
+    $uv = Get-UvPath
     if (-not $uv) {
-        Write-Step 'Installing uv'
-        $uvInstaller = Join-Path $workDir 'uv-install.ps1'
-        Invoke-WebRequest 'https://astral.sh/uv/install.ps1' -UseBasicParsing -OutFile $uvInstaller
-        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $uvInstaller
-        if ($LASTEXITCODE -ne 0) { throw 'uv installer failed.' }
-        $uv = Join-Path $env:USERPROFILE '.local\bin\uv.exe'
-        if (-not (Test-Path $uv)) { $uv = Get-CommandPath 'uv' }
-        if (-not $uv) { throw 'uv was installed but could not be found.' }
+        Write-Step "Installing verified uv $UvVersion"
+        $uvArch = switch -Regex ($env:PROCESSOR_ARCHITECTURE) {
+            'ARM64' { 'aarch64'; break }
+            'AMD64' { 'x86_64'; break }
+            default { throw "Unsupported Windows architecture for uv: $env:PROCESSOR_ARCHITECTURE" }
+        }
+        $uvZipName = "uv-$uvArch-pc-windows-msvc.zip"
+        $uvHashes = @{
+            'x86_64' = '3b2661a463a5baea7f5076ea2b25ab71d77f36a6c0d809e5350651792f80a672'
+            'aarch64' = 'ec7846a5939b4654afee24f2d82bf6fde71bd7a6952d7748f1135ab301dd0a49'
+        }
+        $uvZip = Join-Path $workDir $uvZipName
+        $uvUrl = "https://github.com/astral-sh/uv/releases/download/$UvVersion/$uvZipName"
+        Invoke-WebRequest $uvUrl -UseBasicParsing -OutFile $uvZip
+        $uvHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $uvZip).Hash.ToLowerInvariant()
+        if ($uvHash -ne $uvHashes[$uvArch]) { throw "uv checksum verification failed for $uvZipName." }
+        $uvExtract = Join-Path $workDir 'uv'
+        Expand-Archive -LiteralPath $uvZip -DestinationPath $uvExtract
+        $uvExe = Get-ChildItem $uvExtract -Filter uv.exe -Recurse | Select-Object -First 1
+        if (-not $uvExe) { throw 'The verified uv archive did not contain uv.exe.' }
+        $uvDir = Join-Path $env:USERPROFILE '.local\bin'
+        New-Item -ItemType Directory -Force -Path $uvDir | Out-Null
+        $uv = Join-Path $uvDir 'uv.exe'
+        Copy-Item -LiteralPath $uvExe.FullName -Destination $uv
     }
 
     $python = '3.12'
@@ -189,7 +273,7 @@ try {
     Copy-Item (Join-Path $sourceDir 'desktop\trayTemplate*.png') $appDir -ErrorAction SilentlyContinue
     Copy-Item (Join-Path $sourceDir 'desktop\icon.png') (Join-Path $electronDir 'ppma.png')
     Copy-Item (Join-Path $sourceDir 'scripts\install.ps1') (Join-Path $appDir 'install.ps1')
-    if (Test-Path $ProgramDir) { Get-Process PPMA -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.Id -Force }; Remove-Item -LiteralPath $ProgramDir -Recurse -Force }
+    if (Test-Path $ProgramDir) { Remove-Item -LiteralPath $ProgramDir -Recurse -Force }
     New-Item -ItemType Directory -Force -Path (Split-Path $ProgramDir -Parent) | Out-Null
     Move-Item -LiteralPath $electronDir -Destination $ProgramDir
     Rename-Item -LiteralPath (Join-Path $ProgramDir 'electron.exe') -NewName 'PPMA.exe'

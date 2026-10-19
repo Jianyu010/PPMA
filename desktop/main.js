@@ -312,7 +312,7 @@ function createTray() {
         { type: "separator" },
         { label: `Running on 127.0.0.1:${PORT}${sidecar ? ` (${AUTH} auth)` : " (attached)"}`, enabled: false },
         { label: versionLabel(INSTALL), enabled: false },
-        process.platform !== "win32" && {
+        {
           // Only for the PPMA this shell started: quitting the app does not stop an attached one,
           // which would keep running from the environment the installer replaces.
           label: updating ? "Updating PPMA…" : sidecar ? updateLabel(INSTALL) : "Update (quit the attached PPMA first)",
@@ -377,12 +377,19 @@ async function updatePpma() {
   let out = null;
   try {
     fs.mkdirSync(path.dirname(logPath), { recursive: true });
-    script = fs.openSync(INSTALLER, "r");
+    if (process.platform !== "win32") script = fs.openSync(INSTALLER, "r");
     out = fs.openSync(logPath, "w");
     const env = updateEnv(INSTALL, { ...process.env, PATH: sidecarPath(os.homedir(), process.env.PATH, config.path) });
     const updateCommand = process.platform === "win32" ? "powershell.exe" : "/bin/sh";
-    const updateArgs = process.platform === "win32" ? ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", INSTALLER] : ["-s"];
-    const child = spawn(updateCommand, updateArgs, { detached: true, stdio: [script, out, out], env });
+    const updateArgs = process.platform === "win32"
+      ? ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", INSTALLER]
+      : ["-s"];
+    const child = spawn(updateCommand, updateArgs, {
+      detached: true,
+      stdio: [process.platform === "win32" ? "ignore" : script, out, out],
+      windowsHide: true,
+      env,
+    });
     // Reached only if the installer ends without quitting the app; a non-zero exit is a failure.
     child.on("exit", (code) => failed(code === 0 ? null : `See ${logPath}.`));
     child.on("error", (error) => failed(String(error.message ?? error)));
@@ -676,7 +683,10 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.setName("PPMA");
-  app.on("second-instance", showWindow);
+  app.on("second-instance", (_event, argv) => {
+    if (argv.includes("--quit")) app.quit();
+    else showWindow();
+  });
   app.on("activate", showWindow);
   // Quit waits for the sidecar to stop (SIGKILL after a grace period), then quits for real.
   app.on("before-quit", (event) => {
@@ -708,6 +718,10 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(async () => {
+    if (process.argv.includes("--quit")) {
+      app.quit();
+      return;
+    }
     createTray();
     const started = await ensurePpma();
     refreshTray(); // the sidecar (and its auth mode) is known only now
