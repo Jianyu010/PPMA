@@ -83,7 +83,8 @@ async def test_reread_kept_event_once_with_provenance(tmp_path: Path) -> None:
             == 1
         )
         progress = await built.state.get("s1", f"ingest/{message.id}")
-        assert progress is not None and progress.value["ingestion"]["status"] == "committed"
+        assert progress is not None
+        assert progress.value["ingestion"]["status"] == "committed"
     finally:
         await built.runtime.stop()
 
