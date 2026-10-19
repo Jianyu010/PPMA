@@ -316,6 +316,7 @@ def test_load_calibration_reads_the_learning_table(tmp_path: Path) -> None:
         "strength = -1",
         "strength = inf",
         "raw_weight = -0.1",
+        "raw_weight = 0.6",
         "raw_weight = 1.1",
         "enabled = 1",
         "window = 3",
