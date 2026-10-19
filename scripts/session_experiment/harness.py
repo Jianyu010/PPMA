@@ -54,7 +54,8 @@ class Run:
     ok: bool = False
     why: str = ""
     rc: int = 0
-    wall_s: float = 0.0
+    wall_s: float = 0.0  # the attempt that ran; a lock retry ends before any model call
+    attempts: int = 0
     steps: int = 0
     tools: int = 0
     input_miss: int = 0
@@ -104,6 +105,7 @@ def opencode(
         argv += ["--session", fork_of, "--fork"]
     argv.append(prompt)
     for attempt in range(4):
+        run.attempts = attempt + 1
         start = time.monotonic()
         try:
             done = subprocess.run(argv, cwd=ws, capture_output=True, text=True, timeout=timeout)
