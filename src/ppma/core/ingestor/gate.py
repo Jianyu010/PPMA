@@ -27,6 +27,9 @@ class Gated:
     categories: tuple[Category, ...]
     unknown: tuple[str, ...]
     """Category names the gate named that no plug-in registers (dropped, noted)."""
+    fast: bool = False
+    """Whether the gate says the user is waiting on this event right now (#405). Meaningless on a
+    noise verdict, and only acted on when the ``fast_events`` setting is on."""
 
 
 async def run_gate(
@@ -69,5 +72,6 @@ async def run_gate(
         reason=answer.reason.strip() or ("noise" if answer.verdict == "noise" else "digest"),
         categories=tuple(picked),
         unknown=tuple(unknown),
+        fast=answer.fast and answer.verdict != "noise",
     )
     return gated, Cost().plus(raw)

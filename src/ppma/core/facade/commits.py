@@ -15,7 +15,7 @@ from datetime import datetime
 from weakref import WeakValueDictionary
 
 from ppma.core import records
-from ppma.core.calibration import Calibrator
+from ppma.core.calibration import NORMAL, Calibrator
 from ppma.core.commander.plan_timers import timer_record
 from ppma.core.commander.work import WorkRecord, parse_work
 from ppma.core.commit import Committer, emitted_id
@@ -128,12 +128,14 @@ class Commit:
         self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     # ------------------------------------------------------------------ commands
-    def issue(self, drafts: Sequence[CommandDraft]) -> Issued:
+    def issue(self, drafts: Sequence[CommandDraft], *, phase: str = NORMAL) -> Issued:
         """Fill missing deadlines and reasons, withhold commands already past their deadline,
         calibrate the rest.
 
         A command's ``rationale`` is non-empty on the wire; a model that gave no reason must not
         make the commit fail after the state is written (rule 1), so an empty one is filled here.
+        ``phase`` is what the command was decided on (#405): the calibrator may hold a different
+        prior for an early wake, which is the Core's business and never a source's.
         """
         now = self.clock()
         filled = [
@@ -154,7 +156,7 @@ class Commit:
         withheld = tuple(reason for reason in reasons if reason is not None)
         return Issued(
             commands=tuple(kept),
-            confidences=tuple(self._calibrator.calibrate(draft) for draft in kept),
+            confidences=tuple(self._calibrator.calibrate(draft, phase=phase) for draft in kept),
             withheld=withheld,
             kept=positions,
         )
