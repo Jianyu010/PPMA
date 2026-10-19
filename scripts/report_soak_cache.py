@@ -49,14 +49,13 @@ def report(log: str, *, status: dict[str, Any] | None = None) -> dict[str, Any]:
         match = ASK.search(line)
         if match is None:
             continue
-        data = match.groupdict()
-        row = rows[data["task"]]
+        row = rows[match.group("task")]
         row["asks"] += 1
-        row["calls"] += int(data["calls"])
-        row["input_tokens"] += int(data["input"])
-        row["output_tokens"] += int(data["output"])
+        row["calls"] += int(match.group("calls"))
+        row["input_tokens"] += int(match.group("input"))
+        row["output_tokens"] += int(match.group("output"))
         for field in ("read", "write"):
-            count = _cache(data[field])
+            count = _cache(match.group(field))
             if count is None:
                 row[f"cache_{field}_unknown_asks"] += 1
             else:
@@ -103,7 +102,7 @@ def report(log: str, *, status: dict[str, Any] | None = None) -> dict[str, Any]:
 
 def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
     """Before/after cache reads by matching task, only when both providers reported them."""
-    rows = {}
+    rows: dict[str, dict[str, float | None]] = {}
     for task in sorted(set(before.get("tasks", {})) | set(after.get("tasks", {}))):
         previous = before.get("tasks", {}).get(task, {})
         current = after.get("tasks", {}).get(task, {})
