@@ -47,6 +47,14 @@ credential at the same endpoint; changing the endpoint clears it unless a new
 key is supplied. Disconnect removes the credential. Remote HTTP endpoints require
 the GUI's explicit insecure-HTTP checkbox; HTTPS is the default requirement.
 
+Each slot remembers every backend's last saved settings (#904), under `remembered` in
+`engines.json` (never a credential; never a trust pin) and in `EngineView.remembered` with
+`has_api_key`. Saving a CLI backend leaves the slot's API key in the keychain for the base URL it
+was saved with, so switching back to API at that URL with a blank key keeps it, and a draft test
+there may use it. The GUI refills a backend's fields from its unsaved edits in this session, else
+from what the slot remembers. Saving API at another URL without a key, clearing the key, or
+**Not configured (remove saved model)** deletes the key; the last also forgets every backend.
+
 ## Engine trust per slot (#433, ADR-0033)
 
 Each slot's engine sits behind its own `ClearedAgent`: a request carrying a label the engine is

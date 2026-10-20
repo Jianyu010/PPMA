@@ -13,6 +13,11 @@ never follows the slot to another. Local is never inferred from an address.
 The dispatch roster (#855) lives here too: the CLI engines detectable on this machine plus every
 slot configured as an openai engine, each one the owner checks in or out; only those booleans
 are persisted, under ``"dispatch"`` in engines.json.
+
+Each slot also remembers every backend's last saved settings (#904), under ``"remembered"``:
+switching the slot to another backend and back offers them again. A slot's API key stays in the
+keychain while the slot uses a CLI backend, for the base URL it was saved with; another URL, a
+cleared key or removing the slot's model (kind ``None``) deletes it, as before.
 """
 
 from __future__ import annotations
@@ -57,6 +62,7 @@ from ppma.hyper_agent.ports.settings import (
     EngineUpdate,
     EngineView,
     Kind,
+    RememberedEngine,
     Slot,
     TrustUpdate,
 )
@@ -385,6 +391,11 @@ def _same_endpoint(old: dict[str, Any], new: dict[str, Any]) -> bool:
     return old["kind"] is not None and all(old.get(f) == new.get(f) for f in fields)
 
 
+def _remembered(config: dict[str, Any]) -> dict[str, Any]:
+    """What a slot remembers of a saved backend: its settings, never its trust pin."""
+    return {key: item for key, item in config.items() if key not in {"kind", "trust", "cleared"}}
+
+
 def _normalize(slot: Slot, value: EngineUpdate) -> dict[str, Any]:
     if slot == "system1" and value.kind in {"claude-code", "codex", "opencode"}:
         raise ValueError("System-1 supports OpenAI-compatible APIs only")
@@ -448,6 +459,9 @@ class EngineManager:
         self.agent = RuntimeAgent()
         self.agent.bind_status(self._record)
         self._config: dict[str, dict[str, Any]] = {slot: {"kind": None} for slot in SLOTS}
+        # Per slot, per backend kind: its last saved settings, the current one included (#904).
+        self._remembered: dict[str, dict[str, dict[str, Any]]] = {slot: {} for slot in SLOTS}
+        # The slot's API key is in the keychain, for its current or remembered openai URL.
         self._has_key: dict[str, bool] = {slot: False for slot in SLOTS}
         self._status: dict[str, Literal["not_configured", "untested", "works", "failing"]] = {
             slot: "not_configured" for slot in SLOTS
@@ -514,6 +528,9 @@ class EngineManager:
                         TrustUpdate(trust=raw.get("trust"), cleared=raw.get("cleared"))
                     )
                 self._config[slot] = config
+                self._remembered[slot] = self._load_remembered(
+                    slot, data.get("remembered", {}), config
+                )
                 if config["kind"] is not None:
                     try:
                         secret = self._secrets.get(slot) if config["kind"] == "openai" else None
@@ -523,6 +540,12 @@ class EngineManager:
                     except RuntimeError:
                         self._status[slot] = "failing"
                         self._detail[slot] = "OS keychain is unavailable"
+                    if config["kind"] != "openai" and "openai" in self._remembered[slot]:
+                        # Only what the summary says of a remembered key: never fails the slot.
+                        try:
+                            self._has_key[slot] = bool(self._secrets.get(slot))
+                        except RuntimeError:
+                            self._has_key[slot] = False
             # The dispatch roster's check-ins (#855): a file without the key (before #855)
             # loads with nothing checked in; a value that is not a boolean is dropped.
             roster = data.get("dispatch", {})
@@ -538,9 +561,39 @@ class EngineManager:
             self._status["main"] = "failing"
             self._detail["main"] = f"Cannot load engine settings: {type(exc).__name__}"
 
-    def _persist(self, next_config: dict[str, dict[str, Any]], dispatch: dict[str, bool]) -> None:
+    @staticmethod
+    def _load_remembered(
+        slot: Slot, raw: object, config: dict[str, Any]
+    ) -> dict[str, dict[str, Any]]:
+        """One slot's remembered backends; a malformed entry is dropped, never fatal (#904)."""
+        entries = raw.get(slot, {}) if isinstance(raw, dict) else {}
+        remembered: dict[str, dict[str, Any]] = {}
+        for kind, value in entries.items() if isinstance(entries, dict) else ():
+            if not isinstance(value, dict):
+                continue
+            try:
+                normalized = _normalize(slot, EngineUpdate(kind=kind, **value))
+            except (ValueError, TypeError):
+                continue
+            if normalized["kind"] is not None:
+                remembered[normalized["kind"]] = _remembered(normalized)
+        if config["kind"] is not None:
+            remembered[config["kind"]] = _remembered(config)
+        return remembered
+
+    def _persist(
+        self,
+        next_config: dict[str, dict[str, Any]],
+        dispatch: dict[str, bool],
+        remembered: dict[str, dict[str, dict[str, Any]]] | None = None,
+    ) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        payload = {"version": 1, "slots": next_config, "dispatch": dispatch}
+        payload = {
+            "version": 1,
+            "slots": next_config,
+            "dispatch": dispatch,
+            "remembered": self._remembered if remembered is None else remembered,
+        }
         fd, temporary = tempfile.mkstemp(prefix=".engines-", dir=self.path.parent)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as out:
@@ -561,13 +614,19 @@ class EngineManager:
             kind=current["kind"],
             base_url=current.get("base_url"),
             model=current.get("model"),
-            has_api_key=self._has_key[slot],
+            has_api_key=self._has_key[slot] and current["kind"] == "openai",
             allow_insecure_http=current.get("allow_insecure_http", False),
             status=self._status[slot],
             detail=self._detail[slot],
             trust=self._trust(current).level.value,
             cleared=sorted(self._trust(current).cleared),
             trust_source="owner" if "trust" in current else "default",
+            remembered={
+                cast(Kind, kind): RememberedEngine(
+                    **value, has_api_key=kind == "openai" and self._has_key[slot]
+                )
+                for kind, value in self._remembered[slot].items()
+            },
         )
 
     def views(self) -> list[EngineView]:
@@ -742,28 +801,45 @@ class EngineManager:
                 if config["kind"] != "openai":
                     # A slot's check-in names its openai engine; a CLI kind has its own id.
                     dispatch.pop(slot, None)
-            old_secret = self._secrets.get(slot) if old["kind"] == "openai" else None
-            keep_key = (
-                config["kind"] == "openai"
-                and old["kind"] == "openai"
-                and change.api_key is None
-                and not change.clear_api_key
-                and old.get("base_url") == config.get("base_url")
-            )
-            new_secret = (
-                (old_secret if keep_key else change.api_key)
-                if config["kind"] == "openai" and not change.clear_api_key
-                else None
-            )
+                # Every backend keeps its last saved settings in the slot; removing the slot's
+                # model forgets them all, with the key (#904).
+                remembered = dict(self._remembered)
+                if config["kind"] is None:
+                    remembered[slot] = {}
+                else:
+                    remembered[slot] = self._remembered[slot] | {
+                        config["kind"]: _remembered(config)
+                    }
+                # The openai settings the slot's key was saved with, current or remembered.
+                keyed = old if old["kind"] == "openai" else self._remembered[slot].get("openai")
+            cli = config["kind"] is not None and config["kind"] != "openai"
+            if cli and not change.clear_api_key:
+                # A CLI backend leaves the API key where it is: no keychain access at all.
+                old_secret = new_secret = None
+                changed_key = False
+            else:
+                old_secret = self._secrets.get(slot) if keyed is not None else None
+                keep_key = (
+                    config["kind"] == "openai"
+                    and keyed is not None
+                    and change.api_key is None
+                    and not change.clear_api_key
+                    and keyed.get("base_url") == config.get("base_url")
+                )
+                new_secret = (
+                    (old_secret if keep_key else change.api_key)
+                    if config["kind"] == "openai" and not change.clear_api_key
+                    else None
+                )
+                changed_key = old_secret != new_secret
             replacement = self._guarded(config, self._build(config, new_secret))
-            changed_key = old_secret != new_secret
             try:
                 if changed_key:
                     if new_secret:
                         self._secrets.set(slot, new_secret)
                     else:
                         self._secrets.delete(slot)
-                self._persist(next_config, dispatch)
+                self._persist(next_config, dispatch, remembered)
             except Exception:
                 if changed_key:
                     try:
@@ -777,7 +853,9 @@ class EngineManager:
             with self._guard:
                 self._config = next_config
                 self._dispatch = dispatch
-                self._has_key[slot] = bool(new_secret)
+                self._remembered = remembered
+                if not cli or change.clear_api_key:
+                    self._has_key[slot] = bool(new_secret)
                 self._status[slot] = "untested" if replacement is not None else "not_configured"
                 self._detail[slot] = None
                 self._last_health[slot] = 0.0
@@ -934,7 +1012,11 @@ class EngineManager:
         with self._update_lock:
             with self._guard:
                 current = self._config[slot]
-                matches = current["kind"] == "openai" and current.get("base_url") == base_url
+                keyed = (
+                    current if current["kind"] == "openai" else self._remembered[slot].get("openai")
+                )
+                # The key of the slot's current or remembered openai backend (#904).
+                matches = keyed is not None and keyed.get("base_url") == base_url
             return self._secrets.get(slot) if matches else None
 
     async def probe(self, slot: Slot, change: EngineUpdate) -> EngineView:

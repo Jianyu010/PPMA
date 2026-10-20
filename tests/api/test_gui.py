@@ -2054,3 +2054,80 @@ def test_usage_layout_docks_warning_above_counters_away_from_greeting() -> None:
     assert "renderUsage({ display: usageDisplay, warning: usageWarning });" in main
     assert 'h("h1", { class: "greeting" }, greeting + ".")' in feed
     assert "greeting-row" not in feed
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_model_backend_switch_restores_remembered_settings_and_drafts() -> None:
+    """#904: switching the Backend and back refills its last saved settings or unsaved edits."""
+    model = (ASSETS / "js" / "model.js").as_uri()
+    client = (ASSETS / "js" / "client.js").as_uri()
+    script = """
+      class TestNode {
+        constructor(tag, text = null) {
+          this.tag = tag; this.text = text; this.children = [];
+          this.events = {}; this.attrs = {}; this.isConnected = true;
+        }
+        setAttribute(k, v) { this.attrs[k] = v; }
+        addEventListener(name, cb) { this.events[name] = cb; }
+        append(child) { this.children.push(child); }
+        replaceChildren() { this.children = []; }
+        closest() { return null; }
+        querySelector() { return null; }
+        flatten() { return [this, ...this.children.flatMap(n =>
+          typeof n.flatten === "function" ? n.flatten() : [])]; }
+        get textContent() { return this.text ?? this.children.map(c => c.textContent).join(""); }
+      }
+      globalThis.Node = TestNode;
+      globalThis.document = { createElement: tag => new TestNode(tag),
+        createTextNode: text => new TestNode("text", text) };
+      globalThis.window = { location: { search: "" }, setInterval: () => 1,
+        clearInterval: () => {} };
+      const main = {slot:"main", kind:"claude-code", model:"opus", status:"works",
+        remembered:{"claude-code":{model:"opus"},
+          openai:{base_url:"https://api.example/v1", model:"m", has_api_key:true}}};
+      globalThis.fetch = async (url) => {
+        if (url === "/_local/engines/dispatch") return Response.json([]);
+        if (url !== "/_local/engines") throw new Error("Unexpected URL: " + url);
+        return Response.json([main, {slot:"system1", kind:null, status:"not_configured"}]);
+      };
+      const {setSetupToken} = await import(__CLIENT__);
+      setSetupToken("test-owner-token");
+      const {renderModel} = await import(__MODEL__);
+      const root = new TestNode("root");
+      renderModel(root);
+      await new Promise(r => setImmediate(r));
+      const all = () => root.flatten();
+      const input = name => all().find(n => n.tag === "input" && n.attrs.name === name);
+      const pick = kind => all().find(n => n.tag === "select").events.change(
+        {target: {value: kind}});
+      all().find(n => n.tag === "button" && n.textContent === "Update").events.click();
+      pick("openai");
+      const api = {url: input("base_url").attrs.value, model: input("model").attrs.value,
+        key: input("api_key").attrs.placeholder};
+      input("model").events.input({target: {value: "edited"}});
+      pick("codex");
+      const codex = input("model").attrs.value;
+      pick("openai");
+      const draft = input("model").attrs.value;
+      pick("claude-code");
+      console.log(JSON.stringify({api, codex, draft, cli: input("model").attrs.value}));
+    """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "api": {
+            "url": "https://api.example/v1",
+            "model": "m",
+            "key": "Saved in keychain (leave blank to keep)",
+        },
+        "codex": "",
+        "draft": "edited",
+        "cli": "opus",
+    }
