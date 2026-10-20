@@ -622,6 +622,10 @@ below). The conformance kit checks that an adapter raises the first
 transient failure instead of calling again (R7) and that a reached cap is `BudgetExhaustedError`
 (R6). Still to come under #157: per-space and per-dispatch money budgets, and cost accounting per
 space. PPMA imposes no rate limits on engine calls (ADR-0028 Amendment 1).
+An explicit, unverifiable live `max_cost_usd` hard ceiling is refused before
+HTTP or CLI egress with `UnverifiableBudgetError(calls=0)` (#157 B3):
+this is an unsupported ceiling, not spent funds (`BudgetExhaustedError`).
+It does not implement #157 B2's authoritative Space/day or Dispatch reservation.
 
 **Output budgets** (#688). A model call's time follows its output length, and a reasoning model's
 hidden reasoning is most of that output (DeepSeek-V4.1-Flash on #688: two thirds or more, and a
