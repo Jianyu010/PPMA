@@ -311,8 +311,9 @@ def fold(
     # Above the newest summary; with none yet, where the first entry was.
     bullets = [i for i, b in enumerate(blocks) if _is_bullet(b)]
     at = summaries[0] if summaries else (bullets[0] if bullets else len(blocks))
-    kept = [b for i, b in enumerate(blocks[:at]) if i not in gone]
-    kept += [summary, *(b for i, b in enumerate(blocks) if i >= at and i not in gone)]
+    # A removed bullet leaves a blank line, so the text around it stays two paragraphs.
+    left = [[""] if i in gone else b for i, b in enumerate(blocks)]
+    kept = [*left[:at], summary, *left[at:]]
     body = _join(kept)
     new_agents = "\n".join([*lines[: start + 1], "", *body, "", *lines[end:]])
 

@@ -408,3 +408,11 @@ def test_text_and_a_following_bullet_get_a_blank_line_between() -> None:
     text = agents(entry("2026-10-18", "A (#1)"), "A note.\n" + summary("2026-10-17"))
     section = status(fold(text, None, None, "S.").agents)
     assert "A note.\n\n- 2026-10-18 — **Since" in section
+
+
+def test_text_around_a_folded_bullet_stays_two_paragraphs() -> None:
+    text = agents(
+        "Intro one.\n" + entry("2026-10-18", "A (#1)") + "\nIntro two.", summary("2026-10-17")
+    )
+    section = status(fold(text, None, None, "S.").agents)
+    assert "Intro one.\n\nIntro two." in section
