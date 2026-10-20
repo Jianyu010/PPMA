@@ -23,6 +23,50 @@ pytestmark = pytest.mark.anyio
 CommandFactory = Callable[..., Message]
 
 
+async def test_headless_question_rejects_with_question_specific_reason(
+    runtime_factory: Callable[..., AppRuntime],
+    tmp_path: Any,
+    backend: Any,
+    command: CommandFactory,
+) -> None:
+    app = runtime_factory(tmp_path / "headless-question.db", can_ask=False)
+    app.question("ui.ask")
+    cmd = command("ui.ask", args={"question": "How are you?"})
+    await app._handle_command(cmd)
+    await app.deliver_outbox()
+
+    assert app.pending_questions() == []
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "rejected"
+    assert payload["path"] == "auto"
+    assert "question requires the user" in payload["detail"]
+    assert "confirmation" not in payload["detail"]
+
+
+async def test_headless_recovery_rejects_pending_question(
+    runtime_factory: Callable[..., AppRuntime],
+    tmp_path: Any,
+    backend: Any,
+    command: CommandFactory,
+) -> None:
+    store = tmp_path / "headless-question-recovery.db"
+    first = runtime_factory(store)
+    first.question("ui.ask")
+    cmd = command("ui.ask", args={"question": "How are you?"})
+    await first._handle_command(cmd)
+    assert len(first.pending_questions()) == 1
+
+    second = runtime_factory(store, can_ask=False)
+    second.question("ui.ask")
+    await second._recover()
+    await second.deliver_outbox()
+
+    assert second.pending_questions() == []
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "rejected"
+    assert "question requires the user" in payload["detail"]
+
+
 async def test_question_waits_then_answer_executes(
     runtime: AppRuntime, backend: Any, command: CommandFactory
 ) -> None:
