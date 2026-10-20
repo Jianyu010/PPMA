@@ -58,8 +58,8 @@ def load_fixture(path: Path = FIXTURE) -> tuple[tuple[Session, ...], tuple[Case,
             anchors=frozenset(item["anchors"]),
             summary=item["summary"],
             latest=item["latest"],
-            drift_summary=item["drift_summary"],
-            drift_latest=item["drift_latest"],
+            drift_summary=item.get("drift_summary"),
+            drift_latest=item.get("drift_latest"),
         )
         for item in raw["sessions"]
     )
@@ -80,8 +80,15 @@ def load_fixture(path: Path = FIXTURE) -> tuple[tuple[Session, ...], tuple[Case,
         raise ValueError("case IDs must be unique and nonempty")
     if any(c.phase not in PHASES or c.expected not in ids | {FRESH} for c in cases):
         raise ValueError("unknown phase or expected session")
-    if any(not s.anchors or not s.summary or not s.latest for s in sessions):
-        raise ValueError("sessions need anchors, summary and latest output")
+    if any(
+        not s.anchors
+        or any(
+            not isinstance(value, str) or not value.strip()
+            for value in (s.summary, s.latest, s.drift_summary, s.drift_latest)
+        )
+        for s in sessions
+    ):
+        raise ValueError("sessions need anchors and nonempty summary/latest and drift_summary/drift_latest")
     return sessions, cases
 
 
@@ -175,6 +182,7 @@ def score(
             "precision": round(tp / predicted, 4) if predicted else 0.0,
             "recall": round(tp / actual, 4) if actual else 0.0,
         }
+    predicted_labels = set(predictions)
     return {
         "cases": len(cases),
         "accuracy": round(
@@ -183,9 +191,13 @@ def score(
             4,
         ),
         "macro_precision": round(
-            sum(float(x["precision"]) for x in by_class.values()) / len(labels), 4
+            sum(float(by_class[label]["precision"]) for label in labels if label in predicted_labels)
+            / len(predicted_labels), 4
+        ) if predicted_labels else 0.0,
+        "macro_recall": round(
+            sum(float(by_class[label]["recall"]) for label in labels if by_class[label]["support"])
+            / sum(bool(by_class[label]["support"]) for label in labels), 4
         ),
-        "macro_recall": round(sum(float(x["recall"]) for x in by_class.values()) / len(labels), 4),
         "classes": by_class,
     }
 
