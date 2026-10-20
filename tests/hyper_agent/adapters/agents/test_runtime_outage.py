@@ -18,6 +18,7 @@ from ppma.hyper_agent.ports.errors import (
     PermanentInferenceError,
     ProviderUnavailableError,
     TransientInferenceError,
+    UnverifiableBudgetError,
 )
 from tests.hyper_agent.adapters.agents.test_runtime_observer import StubAgent, _request
 
@@ -206,3 +207,18 @@ async def test_a_missing_cli_executable_marks_the_slot_failing() -> None:
     with pytest.raises(PermanentInferenceError):
         await runtime.ask(_request())
     assert seen == [("main", False)]
+
+
+@pytest.mark.anyio
+async def test_unverifiable_money_cap_is_request_fault_not_engine_outage() -> None:
+    """#157 B3: zero-egress hard-cap refusal must not poison a healthy engine slot."""
+    runtime = RuntimeAgent()
+    failure = UnverifiableBudgetError("hard monetary ceiling cannot be verified; nothing sent")
+    runtime.replace("main", StubAgent("main", failure))
+    seen: list[tuple[str, bool]] = []
+    runtime.bind_status(lambda slot, ok: seen.append((slot, ok)))
+    with pytest.raises(UnverifiableBudgetError) as caught:
+        await runtime.ask(_request())
+    assert caught.value is failure
+    assert caught.value.calls == 0
+    assert seen == []
