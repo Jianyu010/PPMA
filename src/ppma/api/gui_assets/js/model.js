@@ -71,8 +71,8 @@ export function renderModel(root) {
   // The dispatch roster (#855) is a plain read: no probe, no model call. It is re-read whenever
   // an engine changes: the roster is derived from the configured slots, so a slot that stops
   // being an openai engine must not keep its checkbox (#934).
-  // Reads are sequenced: a read applies only if no newer read has applied yet, so an older read
-  // that settles last never restores a stale roster, yet a fresher one is never thrown away. A
+  // Reads are sequenced: a read applies only if no newer read has settled yet (applied, or failed
+  // as the newest), so an older read that settles last never restores a stale roster. A
   // failed read keeps the last good roster (a blip is no evidence an agent left) and never
   // replaces another slot's message (a save's confirmation); a successful one clears a dispatch
   // error. Returns "ok", "failed", or "superseded" (a newer read owns the outcome).
@@ -89,6 +89,9 @@ export function renderModel(root) {
       return "ok";
     } catch (error) {
       if (id !== dispatchRequest || dispatchApplied > id) return "superseded";
+      // The newest read settles the outcome even when it fails: an older read that resolves
+      // later may predate an engine change, so it must not reapply its roster.
+      dispatchApplied = id;
       state.dispatch = state.dispatch ?? [];
       if (sources.engines.mode === "live" && (!state.message || state.message.slot === "dispatch")) {
         state.message = { slot: "dispatch", tone: "error", text: describe(error) };
