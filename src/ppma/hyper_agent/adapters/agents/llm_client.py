@@ -10,6 +10,8 @@ An ask's output budget (#688) travels as the optional ``max_tokens`` and ``reaso
 fields. Not every endpoint takes them (OpenAI's reasoning models want ``max_completion_tokens``;
 other models reject ``reasoning_effort``): an HTTP 400 to a request that carried them is sent
 once more without them, and when that succeeds the client stops sending them.
+A money-capped request is always refused before either POST: neither this endpoint
+nor the fallback proves an enforceable physical-call dollar ceiling (#157 B3).
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from ppma.hyper_agent.adapters.agents._hard_money import refuse_unverified_hard_cost
 from ppma.hyper_agent.ports import (
     TransientInferenceError,
     Usage,
@@ -128,6 +131,7 @@ class LLMClient:
         reasoning_effort: str | None = None,
         temperature: float = 0.0,
         timeout: float | None = None,
+        max_cost_usd: float | None = None,
     ) -> Completion:
         """One JSON-mode-aware chat completion: one POST, or two when the endpoint rejects the
         budget fields (module docstring).
@@ -135,6 +139,9 @@ class LLMClient:
         A transport failure (timeout, connection error, HTTP 429 or 5xx) raises
         ``LLMTransientError``; any other failure raises ``LLMError``.
         """
+        # Direct-client callers are guarded too, before the first POST and any
+        # HTTP 400 fallback that would drop output budget fields.
+        refuse_unverified_hard_cost(max_cost_usd)
         body: dict[str, Any] = {
             "model": self._model,
             "messages": messages,
