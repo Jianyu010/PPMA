@@ -813,7 +813,6 @@ def test_normalized_model_names_cannot_share_a_workdir(tmp_path: Path) -> None:
     assert agent("model/a")._core_path() != agent("model_a")._core_path()
 
 
-
 def test_two_ppma_instances_never_share_a_core_workdir(tmp_path: Path) -> None:
     """#959 review F3: instances with different data dirs (hidden paths) get their own dir."""
 
