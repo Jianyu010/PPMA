@@ -759,8 +759,75 @@ async def test_cancel_during_threaded_clear_does_not_reuse_busy_slot(
     with pytest.raises(asyncio.CancelledError):
         await first
     await agent.ask(_request())
-    assert calls[-1].cwd != calls[0].cwd, "released slot zero must be reused"
+    assert calls[-1].cwd == agent._core_path(), "released slot zero must be reused"
     assert not cli_agents._core_slots
+
+
+@pytest.mark.anyio
+async def test_cancelled_stuck_cleanup_quarantines_slot_and_returns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F11: cancellation returns within a bounded grace, but cannot reuse a busy cwd."""
+    import threading
+
+    from ppma.hyper_agent.adapters.agents import cli_agents
+
+    entered = threading.Event()
+    released = threading.Event()
+    original = cli_agents._empty_dir
+
+    def slow_clear(path: Path) -> None:
+        if "-slot-" not in path.name:
+            entered.set()
+            assert released.wait(timeout=5)
+        original(path)
+
+    monkeypatch.setattr(cli_agents, "_empty_dir", slow_clear)
+    monkeypatch.setattr(cli_agents, "CANCEL_CLEANUP_GRACE_SECONDS", 0.05)
+    calls: list[Invocation] = []
+    agent = CliAgent(
+        "opencode",
+        clock=lambda: datetime.now(UTC),
+        hidden=(),
+        run=_answering_runner(calls, "opencode"),
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
+        workdir_root=tmp_path,
+    )
+    first = asyncio.create_task(agent.ask(_request()))
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(first, timeout=1)
+        assert cli_agents._core_slots.get(agent._core_path()) == {0}
+        assert (await agent.ask(_request())).text == "OK"
+        assert "-slot-1" in calls[0].cwd.name
+    finally:
+        released.set()
+
+    # The completion callback, not the cancelled caller, frees slot zero.
+    for _ in range(100):
+        if not cli_agents._core_slots:
+            break
+        await asyncio.sleep(0.01)
+    assert not cli_agents._core_slots
+    await agent.ask(_request())
+    assert calls[-1].cwd == agent._core_path()
+
+
+def test_concurrent_core_slot_claims_are_thread_safe(tmp_path: Path) -> None:
+    """F12: different event loops/threads cannot claim the same cwd slot."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from ppma.hyper_agent.adapters.agents import cli_agents
+
+    base = tmp_path / "stable"
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        claims = list(pool.map(lambda _: cli_agents._acquire_core_slot(base), range(64)))
+    assert len({cwd for cwd, _index in claims}) == len(claims)
+    for _cwd, index in claims:
+        cli_agents._release_core_slot(base, index)
+    assert base not in cli_agents._core_slots
 
 
 @pytest.mark.anyio
