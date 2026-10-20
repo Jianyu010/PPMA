@@ -10,6 +10,7 @@ import { renderFeed } from "./feed.js";
 import { renderImport } from "./imports.js";
 import { renderKnows } from "./knows.js";
 import { renderModel } from "./model.js";
+import { renderNotifications, renderNotifyCard } from "./notifications.js";
 import { renderOrbit } from "./orbit.js";
 import { renderPrivacy } from "./privacy.js";
 import { renderProactivity } from "./proactivity.js";
@@ -29,6 +30,7 @@ const PAGES = {
   backup: { title: "Backup and export", render: renderBackup },
   timezone: { title: "Timezone", render: renderTimezone },
   proactivity: { title: "Proactivity", render: renderProactivity },
+  notifications: { title: "Notifications", render: renderNotifications, shellOnly: true },
 };
 
 async function boot() {
@@ -54,6 +56,7 @@ async function boot() {
   const feedRoot = h("main", { class: "feed", id: "feed" });
   const orbitRoot = h("aside", { class: "orbit-side" });
   const blocksRoot = h("div", { class: "blocks", role: "status" });
+  const notifyRoot = h("div", { class: "blocks", role: "status" }); // can PPMA reach you? (#908)
   const home = h("div", { class: "home" }, feedRoot, orbitRoot);
   // #870: keep the dismissible warning with the session/total counts in the bottom-right dock.
   const usageDisplay = h("div", { class: "usage-display", "data-usage-display": "", role: "status" });
@@ -96,6 +99,9 @@ async function boot() {
     menuItem("clock", "Timezone", "The time PPMA writes in", () => openSheet("timezone")),
     menuItem("gauge", "Proactivity", "How readily PPMA acts on its own", () => openSheet("proactivity")),
   );
+  if (shell?.notifyCheck) {
+    menu.append(menuItem("bell", "Notifications", "Check that PPMA can reach you", () => openSheet("notifications")));
+  }
 
   function menuItem(iconName, label, sub, onclick) {
     return h(
@@ -141,6 +147,7 @@ async function boot() {
   }
 
   function closeSheet() {
+    if (sheet.dataset.page === "notifications") notifyCard.refresh();
     disposePage?.();
     disposePage = null;
     document.body.classList.remove("sheet-open");
@@ -190,8 +197,9 @@ async function boot() {
   // With an app linked, the home screen splits: the feed left, the orbit of linked apps right.
   let linked = null; // unknown until the orbit's first app list
   const feedView = renderFeed(feedRoot, {
-    openApps: () => openSheet("apps"), linked: () => linked, notice: blocksRoot,
+    openApps: () => openSheet("apps"), linked: () => linked, notice: h("div", {}, notifyRoot, blocksRoot),
   });
+  const notifyCard = renderNotifyCard(notifyRoot);
   // What PPMA set aside (#530): its button opens Privacy and scrolls to the engines.
   renderBlocks(blocksRoot, {
     openPrivacy: () => {
@@ -227,9 +235,11 @@ async function boot() {
     feedView.focus(id);
   };
   shell?.onOpenItem?.(openItem);
+  // The tray's "Check that PPMA can notify you…" (#908).
+  shell?.onOpenNotifyCheck?.(() => openSheet("notifications"));
   const followHash = () => {
     const page = location.hash.slice(1);
-    if (PAGES[page] && sheet.dataset.page !== page) openSheet(page);
+    if (PAGES[page] && !(PAGES[page].shellOnly && !shell?.notifyCheck) && sheet.dataset.page !== page) openSheet(page);
   };
   window.addEventListener("hashchange", followHash);
   followHash();
