@@ -384,7 +384,7 @@ export function renderPrivacy(root) {
       h(
         "p",
         { class: "slot-sub" },
-        "PPMA never sends an engine what it isn't cleared for. A new engine counts as cloud and sees only general information. Only you can say an engine is local: PPMA never guesses it from an address.",
+        "PPMA never sends an engine what it isn't cleared for. A new engine counts as cloud and sees only general information. Only you can say an engine is local: PPMA never guesses it from an address. What you choose stays when you change the model, and each backend keeps its own when you switch back.",
       ),
       state.engines.length === 0
         ? h("p", { class: "hint" }, sources.engines.mode === "live" ? "No engine is configured yet (Configure your model)." : "HyperAgent isn't connected, so engine trust can't be shown.")
@@ -402,6 +402,7 @@ export function renderPrivacy(root) {
       "div",
       { class: "engine-trust", "data-engine-trust": view.slot },
       h("p", { class: "ask-title" }, SLOT_TEXT[view.slot] ?? view.slot, h("span", { class: "rule-sub" }, `${view.kind}${view.model ? ` · ${view.model}` : ""}`)),
+      view.trust_kept_from ? keptNotice(view) : null,
       h(
         "label",
         { class: "field" },
@@ -449,6 +450,25 @@ export function renderPrivacy(root) {
     );
   };
 
+  // #789: a switch to another provider kept the previous one's choice; keep it or change it.
+  const keptNotice = (view) =>
+    h(
+      "div",
+      { class: "note", "data-trust-kept": view.slot },
+      h("strong", {}, "Still as before. "),
+      `You switched from ${view.trust_kept_from}, and PPMA kept what it could see for this engine: ${seesText(view)}. Keep that, or change it below and Save.`,
+      h(
+        "div",
+        { class: "row" },
+        h("button", { class: "btn", type: "button", disabled: state.busy !== null, onclick: () => keepTrust(view) }, "Keep"),
+      ),
+    );
+
+  const keepTrust = (view) => {
+    state.trust[view.slot] = { trust: view.trust, cleared: new Set(view.cleared) };
+    return saveTrust(view.slot);
+  };
+
   const saveTrust = (slot) => {
     const draft = state.trust[slot];
     const change = draft.trust ? { trust: draft.trust, cleared: [...draft.cleared].sort() } : { trust: null };
@@ -460,8 +480,7 @@ export function renderPrivacy(root) {
         delete state.trust[slot];
         return view;
       },
-      (view) =>
-        `${SLOT_TEXT[slot]}: ${view.trust}${view.cleared.length ? `, may see ${view.cleared.join(", ")}` : ", general information only"}.`,
+      (view) => `${SLOT_TEXT[slot]}: ${seesText(view)}.`,
       { reload: false },
     );
   };
@@ -485,6 +504,11 @@ export function renderPrivacy(root) {
 
   draw();
   load();
+}
+
+/** "local, may see financial, health, personal". */
+function seesText(view) {
+  return `${view.trust}${view.cleared.length ? `, may see ${view.cleared.join(", ")}` : ", general information only"}`;
 }
 
 /** The cleared labels a trust level starts with (ports.trust.DEFAULT_CLEARED). */

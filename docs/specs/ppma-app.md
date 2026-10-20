@@ -296,8 +296,9 @@ EngineView  += { trust, cleared, trust_source: owner | default }
   owner's label, else the manifest's, else *Unlabelled* (counts as every sensitive label).
 - Engine trust: `trust: null` drops the owner's pin, so the slot takes the install default
   (cloud, or `--agent-trust`/`--agent-clear`). `cleared` omitted takes the level's defaults.
-  PPMA never infers `local` from an address (ADR-0033 decision 6). A pin is dropped when the
-  slot's kind, base URL or model changes (a gateway URL can front any vendor).
+  PPMA never infers `local` from an address (ADR-0033 decision 6). A pin stays across a model
+  change and comes back when the slot switches back to a backend; after a switch to another
+  provider the engine card says the previous choice was kept, with *Keep* (#789).
 - Like engine settings, a privacy choice is never "saved" to a preview: writes need the live Core.
 
 ### 3.6 Backup and export — the Runtime's local reads (#464, ADR-0035)
