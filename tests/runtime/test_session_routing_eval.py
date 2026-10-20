@@ -145,9 +145,9 @@ def test_bad_fixture_rejected(tmp_path: Path) -> None:
         load_fixture(path)
 
 
-@pytest.mark.parametrize("field", ["drift_summary", "drift_latest"])
+@pytest.mark.parametrize("field", ["summary", "latest", "drift_summary", "drift_latest"])
 @pytest.mark.parametrize("invalid", [None, "", "   ", 42])
-def test_invalid_drift_fields_rejected(tmp_path: Path, field: str, invalid: object) -> None:
+def test_invalid_session_text_fields_rejected(tmp_path: Path, field: str, invalid: object) -> None:
     raw = json.loads(FIXTURE.read_text(encoding="utf-8"))
     if invalid is None:
         del raw["sessions"][0][field]
@@ -155,7 +155,7 @@ def test_invalid_drift_fields_rejected(tmp_path: Path, field: str, invalid: obje
         raw["sessions"][0][field] = invalid
     path = tmp_path / "bad-drift.json"
     path.write_text(json.dumps(raw), encoding="utf-8")
-    with pytest.raises(ValueError, match="drift fields"):
+    with pytest.raises(ValueError, match="summary/latest/drift fields"):
         load_fixture(path)
 
 
@@ -175,6 +175,12 @@ def test_macro_precision_and_recall_use_separate_defined_denominators() -> None:
     metrics = score(cases, (FRESH,), ("code", "travel", FRESH))
     assert metrics["macro_precision"] == 0.0
     assert metrics["macro_recall"] == 0.0
+
+
+def test_score_rejects_unrepresented_expected_labels() -> None:
+    cases = (Case("one", "baseline", "", (), "code"),)
+    with pytest.raises(ValueError, match="expected label outside label set"):
+        score(cases, (FRESH,), (FRESH,))
 
 
 def test_no_provider_dependencies_or_real_user_content() -> None:
