@@ -195,6 +195,20 @@ async def test_public_repository_search_rejects_incomplete_results(github: Any) 
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    "query",
+    ["agent is:private", "agent IS:PRIVATE", "agent visibility:private", "agent -is:public"],
+)
+async def test_public_repository_search_rejects_visibility_overrides(
+    github: Any, query: str
+) -> None:
+    status, reason = await Tools(github.client()).run("search_repositories", {"query": query})
+    assert status == "rejected"
+    assert "public only" in reason
+    assert github.repository_search == {}
+
+
+@pytest.mark.anyio
 async def test_public_repository_search_validates_bounds(github: Any) -> None:
     status, reason = await Tools(github.client()).run(
         "search_repositories", {"query": "agent", "limit": 31}
