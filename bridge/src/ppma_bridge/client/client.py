@@ -7,6 +7,7 @@ as SSE) and report exactly one outcome per command (docs/contract.md §4, §6). 
 ``ppma_contracts`` model, so the wire shapes cannot drift from the contract.
 """
 
+import logging
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -14,6 +15,7 @@ from types import TracebackType
 from typing import Any
 
 import httpx
+from pydantic import ValidationError
 
 from ppma_bridge.client.sse import parse_sse
 from ppma_contracts.envelope import Kind, Message, Source
@@ -27,6 +29,8 @@ from ppma_contracts.standard import (
     OutcomePath,
     OutcomeStatus,
 )
+
+LOG = logging.getLogger(__name__)
 
 STREAM_READ_TIMEOUT = 60.0
 """Max silence on the command stream before it counts as dead. PPMA sends an SSE heartbeat
@@ -44,6 +48,13 @@ class StreamFrame:
 
     id: str | None
     message: Message
+
+
+@dataclass(frozen=True)
+class InvalidStreamFrame:
+    """Invalid SSE payload, retaining its cursor for the internal runtime stream."""
+
+    id: str | None
 
 
 class ContractClient:
@@ -138,7 +149,15 @@ class ContractClient:
     async def stream_frames(
         self, *, last_event_id: str | None = None
     ) -> AsyncIterator[StreamFrame]:
-        """Yield PPMA-originated frames, each with its SSE resume cursor (``GET /stream?app=``)."""
+        """Yield only validated frames, preserving the public Message-typed contract."""
+        async for frame in self._stream_frames_with_invalid(last_event_id=last_event_id):
+            if isinstance(frame, StreamFrame):
+                yield frame
+
+    async def _stream_frames_with_invalid(
+        self, *, last_event_id: str | None = None
+    ) -> AsyncIterator[StreamFrame | InvalidStreamFrame]:
+        """Preserve invalid frame cursors for the SDK without widening the public API."""
         headers = {"Last-Event-ID": last_event_id} if last_event_id is not None else {}
         try:
             async with self._client.stream(
@@ -152,7 +171,14 @@ class ContractClient:
                 self.stream_connected = True
                 self.last_seen_at = datetime.now(UTC)
                 async for event in parse_sse(self._observed_lines(response)):
-                    message = Message.model_validate_json(event.data)
+                    try:
+                        message = Message.model_validate_json(event.data)
+                    except ValidationError:
+                        # Expose the cursor to the runtime so a malformed frame cannot
+                        # trap reconnects at the same Last-Event-ID indefinitely.
+                        LOG.error("discarding invalid command stream frame id=%r", event.id)
+                        yield InvalidStreamFrame(id=event.id)
+                        continue
                     yield StreamFrame(id=event.id, message=message)
         finally:
             self.stream_connected = False

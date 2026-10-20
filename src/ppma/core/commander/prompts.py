@@ -44,6 +44,9 @@ user, hand a larger piece of work to a mission, install or change a plan, or do 
   `type`. Read each app's usage instructions. If what you want no app can do, say so in `unmet`.
 - Ask the user (`ui.ask`) when the decision is theirs or you lack something only they know.
 - PPMA itself tells the user that a request arrived: never send a command only to say so.
+- `answered_in_feed` is what PPMA already answered the user's request with, from memory. The
+  user has read it: never send a `ui.notify` or `ui.deliver_brief` that answers the request
+  again. Act only on what that answer could not do, and do not contradict it.
 - `ASKED` lists what you asked the user lately and how each ask ended. Never ask again what
   the user answered, dismissed or left unanswered (`expired`, `silent`): silence is an answer
   too. When an answer puts a matter off or waves it away ("later", "don't worry about it"), the
@@ -57,6 +60,8 @@ user, hand a larger piece of work to a mission, install or change a plan, or do 
   in its `ui_commands`).
 - Use a mission for work that needs several steps, research or drafting. If it needs the answer
   to a query or an ask, issue that first and dispatch the mission once the answer is in.
+- A dispatch's `difficulty` says how hard the work is for an agent: `easy` is one small
+  well-defined change, `hard` is open-ended, multi-step or needs judgment.
 - Use a plan for work that runs over time: effect steps run on schedule without asking you
   again; review steps wake you with a question.
 - Bind everything to the entries it serves with `about`. In `premises`, name the entries or open
@@ -77,6 +82,22 @@ user, hand a larger piece of work to a mission, install or change a plan, or do 
   restate the surface, the open work or the tools.
 """  # noqa: RUF001  (the en dash is the prompts doc's text, verbatim)
 """The ``command.decide`` framing (prompts doc §5)."""
+
+
+def decide_framing(level_line: str, *, dispatch_capabilities: str = "") -> str:
+    """The stable framing with optional proactivity and vendor-free dispatch capabilities.
+
+    The capability line (#861) is supplied by the live roster, not guessed by the Core.
+    Without a roster the original framing is unchanged (fake, record and replay).
+    """
+    if not level_line and not dispatch_capabilities:
+        return DECIDE_FRAMING
+    level = f"- {level_line}\n" if level_line else ""
+    capabilities = (
+        f"- Mission capabilities: {dispatch_capabilities}\n" if dispatch_capabilities else ""
+    )
+    return f"{DECIDE_FRAMING}{level}{capabilities}"
+
 
 DECIDE_QUESTION = (
     "What does PPMA do next? Answer with the review, the commands, the dispatch (or null), the "

@@ -3,7 +3,7 @@
 import hashlib
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol
+from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -26,11 +26,12 @@ class Sensor(Protocol):
 
 
 class ConnectorSpec(BaseModel):
-    """One explicitly declared test account; a vault name replaces credential material."""
+    """Connector account metadata; a vault name replaces credential material."""
 
     model_config = ConfigDict(frozen=True)
     account: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,47}$")
-    test_account: Literal[True]
+    # Test-only authorization is a Google policy, not a generic host requirement.
+    test_account: bool = Field(default=False, strict=True)
     poll_interval: float = Field(default=30, ge=1, le=3600)
     api_url: str | None = None
     options: dict[str, Any] = Field(default_factory=dict)

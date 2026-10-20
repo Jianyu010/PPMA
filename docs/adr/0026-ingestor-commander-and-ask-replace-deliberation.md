@@ -2,7 +2,9 @@
 
 - Status: Accepted (2026-10-16, owner, #305)
 - Amended: 2026-10-18 (Amendment 1, proposed, #405: one commit *per trigger*, not per event — the
-  early wake and the durable continuation it owes)
+  early wake and the durable continuation it owes); 2026-10-19 (Amendment 2, proposed, #858: one
+  ask for a user's own event); 2026-10-19 (Amendment 3, proposed, #859: one jurisdiction per
+  burst of app events, gate and extract before the ingest lock)
 - Date: 2026-10-16
 - Supersedes: ADR-0017 (decomposition inside the one Deliberation), ADR-0019
   (intake and action as phases of Deliberation), ADR-0022 (the demo's temporary inference
@@ -119,3 +121,62 @@ The fixed fast prior defaults to 0.25 and can be set by calibration TOML; it is 
 Remaining rollout work: richer intent amendments beyond exact effect receipts, admission and
 backpressure, a shadow-classification mode, and adapter-specific latency/cost measurements (#407).
 This amendment remains Proposed; the early branch is experimental and off by default.
+
+## Amendment 2 (Proposed 2026-10-19, #858)
+
+**Context.** Decision 1 fixes the Ingestor's stages as "gate → extract → jurisdiction, each one
+`ask`", and extract's context is the event alone — no surface. A `user.*` event is never noise
+(rule 1), so it always pays both asks: extract over the event, then jurisdiction over the records
+and both surfaces. The user is waiting while this happens, and the two calls are serial: on #858's
+offline replay (DeepSeek-V4.1-Flash) the pair answered a user request in 12.7 s p50 where one
+merged call answered the same requests in 6.8 s with the same results. The split exists for the
+app-event path, where extract must not see the surfaces (ADR-0033: the event's own labels alone
+stamp it); a user's own words carry the user's labels either way, and the two calls send the same
+event twice.
+
+**Decision.** A `user.*` event that answers no command (`command` is `None`) and resumes from no
+gate checkpoint is asked once — task `ingest.intake` — with the event (and its attachments), both
+surfaces, the verbs and the full categories as context, and no `RECORDS` block. Its answer shape
+is extract's and jurisdiction's merged: `records`, `other_categories`, `apply`, `deviations`, and
+no `unplaced` (rule 12: the user's own words are never a response PPMA must place). A verb's
+`record` argument indexes the answer's own `records` list; the Core drops records of unknown
+categories, remaps each application's index to what stayed, and drops an application whose record
+was dropped. A non-empty `other_categories` is noted, never given a second pass: every registered
+category was offered already. Extract no longer always runs without the surfaces — on this one
+path it does not run at all. The output budget is `INTAKE_BUDGET` (`max_tokens` 8192, effort
+`low`): extract's and jurisdiction's runaway caps together.
+
+**Scope.** Everything else keeps the two calls: app events, outcomes (a `command` is set),
+continuations resuming from a gate checkpoint (Amendment 1), and batch imports. A permanent
+failure of the intake ask fails the ingestion for good, and rule 2 still surfaces a
+`user.request`, the failure basis naming stage `ingest.intake`.
+
+## Amendment 3 (Proposed 2026-10-19, #859)
+
+**Context.** Decision 1 fixes the stages as "gate → extract → jurisdiction, each one `ask`", and
+the facade holds the space's ingest lock across all of them, so app events that arrive together
+(a sync, a batch of notifications) pay their model calls one after another. Measured offline
+(DeepSeek-V4.1-Flash, issue #859), one jurisdiction call over the records of three events
+answered in 22.4 s what three calls in a row answered in 41.5 s — same verbs, same deviations,
+`unplaced` still attributed to its own event — because the serialisation, not the model, was the
+cost. Spec §6 always let gate run ahead; extract needs no surface either.
+
+**Decision.** A plain app event's gate and extract run *before* the ingest lock, and the ready
+events of a space are judged together: one `ingest.burst_jurisdiction` ask per burst, at most 8
+events, in ledger order. Each eligible event registers with its ledger `seq` before preparing;
+the first lock-taker gathers every `ready` event below the lowest `seq` still preparing, so a
+later event is never judged before an earlier one, and a member another holder took is never
+handled twice. A burst of one asks exactly today's `ingest.jurisdiction` (byte-identical
+request). The burst is one commit: the burst's decision for the first member, a decision record
+naming every other member as its trigger, and every member's durable progress record, so a
+restart owes nothing. An application bound to a record acts as that record's event's actor, else
+as the first event's; `unplaced` is answered per event. A permanent failure of the burst ask
+falls back to today's single-event path per member, in order, under the same lock hold; any
+other exception releases the members to handle themselves.
+
+**Scope.** Only plain app events (not `user.*` events, outcomes, holder facts, first `ok`
+stream statuses, checkpointed events, picture-held events, import markers or members), and only
+with the early-wake setting off (`PPMA_FAST_EVENTS=on` keeps Amendment 1's path). The ingest
+lock itself is unchanged — urgent work still goes first — and the background lane grows to 4
+workers so app events prepare in parallel. Batch imports (§6.5) and every other caller of the
+two-call path are untouched.

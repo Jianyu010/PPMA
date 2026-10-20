@@ -63,6 +63,27 @@ APPLY_SCHEMA = {
     "properties": {"apply": {"type": "array"}, "deviations": {"type": "array"}},
     "required": ["apply", "deviations"],
 }
+INTAKE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "records": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "category": {"type": "string"},
+                    "text": {"type": "string"},
+                    "data": {"type": "object"},
+                },
+                "required": ["category", "text"],
+            },
+        },
+        "other_categories": {"type": "array", "items": {"type": "string"}},
+        "apply": {"type": "array"},
+        "deviations": {"type": "array"},
+    },
+    "required": ["records", "other_categories", "apply", "deviations"],
+}
 CATEGORIES = json.dumps([{"name": "fact", "description": "a fact"}, {"name": "goal"}])
 
 
@@ -135,10 +156,20 @@ def test_default_batch_extract_tags_event_ids() -> None:
     assert [r["text"] for r in answer.json["records"]] == ["a.x", "b.y"]
 
 
-def test_default_jurisdiction_observes_each_record() -> None:
-    context = (ContextBlock("RECORDS", '[{"category": "fact"}, {"category": "goal"}]'),)
-    answer = _ask(FakeAgent(), _request("ingest.jurisdiction", JsonShape(APPLY_SCHEMA), context))
+def test_default_intake_records_each_category_and_observes_it() -> None:
+    """#858: the one user-event ask defaults to records like extract's plus observes like
+    jurisdiction's."""
+    context = (
+        ContextBlock("EVENT", '{"type": "user.request", "message_id": "m1"}'),
+        ContextBlock("CATEGORIES", CATEGORIES),
+    )
+    answer = _ask(FakeAgent(), _request("ingest.intake", JsonShape(INTAKE_SCHEMA), context))
     assert answer.json == {
+        "records": [
+            {"category": "fact", "text": "user.request", "data": {}},
+            {"category": "goal", "text": "user.request", "data": {}},
+        ],
+        "other_categories": [],
         "apply": [
             {
                 "verb": "observe",
@@ -153,6 +184,32 @@ def test_default_jurisdiction_observes_each_record() -> None:
         ],
         "deviations": [],
     }
+
+
+def test_default_jurisdiction_observes_each_record() -> None:
+    context = (ContextBlock("RECORDS", '[{"category": "fact"}, {"category": "goal"}]'),)
+    expected = {
+        "apply": [
+            {
+                "verb": "observe",
+                "args": {"record": 0, "confidence": 0.6},
+                "reason": "fake agent: observe each record",
+            },
+            {
+                "verb": "observe",
+                "args": {"record": 1, "confidence": 0.6},
+                "reason": "fake agent: observe each record",
+            },
+        ],
+        "deviations": [],
+        "unplaced": [],
+    }
+    answer = _ask(FakeAgent(), _request("ingest.jurisdiction", JsonShape(APPLY_SCHEMA), context))
+    assert answer.json == expected
+    burst = _ask(
+        FakeAgent(), _request("ingest.burst_jurisdiction", JsonShape(APPLY_SCHEMA), context)
+    )
+    assert burst.json == expected, "a burst's default answer observes each record too (#859)"
 
 
 def test_default_trim_commander_exit_check_and_mission() -> None:

@@ -8,6 +8,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 INSTALLER = REPO / "scripts" / "install.ps1"
+CONNECTOR_INSTALLER = REPO / "scripts" / "install-connectors.ps1"
 MAIN = REPO / "desktop" / "main.js"
 
 
@@ -23,6 +24,17 @@ def test_windows_installer_builds_a_native_electron_app() -> None:
     assert "New-Shortcut $DesktopShortcut" in script
     assert "desktop\\*.js" in script
     assert "$resources 'app'" in script
+    assert "install-connectors.ps1" in script
+
+
+def test_windows_installer_can_install_or_upgrade_the_standalone_code_connector() -> None:
+    script = CONNECTOR_INSTALLER.read_text(encoding="utf-8")
+    assert "$env:PPMA_CONNECTORS" in script
+    assert "ppma-connector-code" in (
+        CONNECTOR_INSTALLER.parent.parent / "connectors" / "code" / "pyproject.toml"
+    ).read_text(encoding="utf-8")
+    assert "ppma-code.exe" in script
+    assert "@('--login','refresh')" in script
 
 
 def test_windows_uninstall_keeps_owner_settings_and_data() -> None:
@@ -89,12 +101,26 @@ def test_uninstall_skips_uv_tool_when_ppma_is_already_removed() -> None:
     assert "Test-Path (Join-Path $toolDir 'ppma')" in uninstall
 
 
-def test_installer_checks_uv_output_before_trimming_it() -> None:
+def test_installer_decodes_uv_paths_as_utf8_for_unicode_windows_profiles() -> None:
     script = INSTALLER.read_text(encoding="utf-8")
-    assert "$toolDir = & $uv tool dir" in script
-    assert '$toolDir = "$toolDir".Trim()' in script
-    assert "$toolBin = & $uv tool dir --bin" in script
-    assert '$toolBin = "$toolBin".Trim()' in script
+    assert "function Invoke-UvCapture" in script
+    assert "-RedirectStandardOutput $outputPath" in script
+    assert "[IO.File]::ReadAllText($outputPath, [Text.Encoding]::UTF8).Trim()" in script
+    assert "Invoke-UvCapture -UvExecutable $uv -Arguments @('tool','dir')" in script
+    assert "Invoke-UvCapture -UvExecutable $uv -Arguments @('tool','dir','--bin')" in script
+    assert "$toolBin = & $uv tool dir --bin" not in script
+
+
+def test_installer_quotes_captured_arguments_for_uv() -> None:
+    script = INSTALLER.read_text(encoding="utf-8")
+    # Start-Process joins -ArgumentList with spaces and quotes nothing, so a path with a space
+    # would reach uv split in two. The helper quotes the line itself.
+    assert "function ConvertTo-UvArgumentLine" in script
+    assert "$argumentLine = ConvertTo-UvArgumentLine $Arguments" in script
+    assert "-ArgumentList $argumentLine" in script
+    assert "-ArgumentList $Arguments" not in script
+    # An empty element must become "" rather than a bare token the target's parser drops.
+    assert "if ($_ -eq '') { return '\"\"' }" in script
 
 
 def test_windows_tray_update_uses_the_bundled_powershell_installer() -> None:
@@ -109,32 +135,28 @@ def test_windows_tray_update_uses_the_bundled_powershell_installer() -> None:
     assert 'if (process.argv.includes("--quit")) {' in main
 
 
-def test_windows_installer_parses_with_powershell() -> None:
+def test_windows_installers_parse_with_powershell() -> None:
     powershell = shutil.which("pwsh") or shutil.which("powershell")
     if powershell is None:
         return
-    parse_command = "; ".join(
-        (
-            "$tokens=$null; $errors=$null",
-            "[System.Management.Automation.Language.Parser]::ParseFile('"
-            + str(INSTALLER).replace("'", "''")
-            + "',[ref]$tokens,[ref]$errors) | Out-Null",
-            "if ($errors.Count) { exit 1 }",
+    for installer in (INSTALLER, CONNECTOR_INSTALLER):
+        parse_command = "; ".join(
+            (
+                "$tokens=$null; $errors=$null",
+                "[System.Management.Automation.Language.Parser]::ParseFile('"
+                + str(installer).replace("'", "''")
+                + "',[ref]$tokens,[ref]$errors) | Out-Null",
+                "if ($errors.Count) { exit 1 }",
+            )
         )
-    )
-    result = subprocess.run(
-        [
-            powershell,
-            "-NoProfile",
-            "-Command",
-            parse_command,
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-        timeout=30,
-    )
-    assert result.returncode == 0, result.stderr
+        result = subprocess.run(
+            [powershell, "-NoProfile", "-Command", parse_command],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        assert result.returncode == 0, result.stderr
 
 
 def test_windows_installer_always_removes_temporary_work_directory() -> None:

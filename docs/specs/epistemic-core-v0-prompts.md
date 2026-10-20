@@ -13,6 +13,14 @@ They are a starting point and will change with the first live runs. Keep them sh
 Every request is: the **shared preamble**, the **task framing**, then labelled context blocks,
 then the answer shape. Context blocks are JSON unless noted.
 
+**Prefix-cache order (#783):** Core asks reorder their existing blocks: `CATEGORIES`,
+`VERBS`, `TOOLS`, `GUIDE` first; external and internal surfaces next; event, command,
+chunk, records, open work and other volatile blocks next; `NOW` last. Missing blocks stay
+missing (extract never receives a surface); privacy labels and content remain unchanged.
+Surface entries sort by `(first_seen, entry_id)` so adding a later entry leaves the earlier
+prefix alone. Prompts still have task-specific framing; caching across different tasks is
+not guaranteed. Verify savings with #782's real usage report, not FakeAgent counters.
+
 | Block | Contents |
 |---|---|
 | `NOW` | the current time (`time`: ISO 8601, in the user's zone with its offset; #668) and its weekday there (`weekday`, #688) |
@@ -24,7 +32,7 @@ then the answer shape. Context blocks are JSON unless noted.
 | `CATEGORIES` | the descriptions of the categories offered (built-in and plug-in) |
 | `RECORDS` | extract's output |
 | `VERBS` | the descriptions and arguments of the registered verbs |
-| `WOKE_BY` | what woke the Commander: `came_in`, the apps the waking events came in; the changed entries (an unplaced one with its `unplaced` phrase and its own `came_in`), the outcome or answer, the due plan step, the entry whose `until` passed; after a restart, kind `missed` names the plans and entries whose timers fell due while PPMA was down (ADR-0031); kind `flow_cleared` with a `text` naming the pair (and what was held) when the owner cleared a flow PPMA had withheld commands for (rule 13, #437) |
+| `WOKE_BY` | what woke the Commander: `came_in`, the apps the waking events came in; the changed entries (an unplaced one with its `unplaced` phrase and its own `came_in`), the outcome or answer, the due plan step, the entry whose `until` passed; after a restart, kind `missed` names the plans and entries whose timers fell due while PPMA was down (ADR-0031); kind `flow_cleared` with a `text` naming the pair (and what was held) when the owner cleared a flow PPMA had withheld commands for (rule 13, #437); `answered_in_feed`, the reply the PPMA inbox already gave the waking request from memory (ADR-0040, #810) |
 | `TOOLS` | per app: its tools with their argument schemas and the app's usage instructions, `no_user` for an app no user sees, `connected: false` for one with no `ok` stream record in the space (#609), `ui_commands` for an app that takes only those `ui.*` (#738); plus the standard `ui.*` commands |
 | `GUIDE` | the suite guide (plain text) |
 | `OPEN_WORK` | commands and dispatches not yet settled (`open`, `answered` or `silent`, with answers so far) and active plans |
@@ -58,8 +66,8 @@ has not reported one): re-record it.
 
 ## 1. Gate (`ingest.gate`)
 
-Context: `NOW`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, `EVENT`, `CATEGORIES` (names and one-line
-descriptions only).
+Context: `CATEGORIES` (names and one-line descriptions only), `SURFACE_EXTERNAL`,
+`SURFACE_INTERNAL`, `EVENT`, `NOW`.
 
 > A new event arrived. Decide whether it is worth digesting into memory or is noise.
 >
@@ -76,12 +84,13 @@ descriptions only).
 ```
 
 The Core never sends `user.*` events, answers to asks, outcomes of PPMA's commands or mission
-reports to the gate (spec §14 rule 1); they go straight to extract with all categories.
+reports to the gate (spec §14 rule 1); they go straight to extract with all categories (a
+`user.*` event to §2a's one ask instead, #858).
 
 ## 2. Extract (`ingest.extract`)
 
-Context: `NOW`, `EVENT` (with attachments), for an outcome `COMMAND`, `CATEGORIES` (full
-descriptions of the categories the gate picked). No surface.
+Context: `CATEGORIES` (full descriptions of the categories the gate picked), `EVENT`
+(with attachments), for an outcome `COMMAND`, then `NOW`. No surface.
 
 > Extract what this event says, as records of the given categories. Use only what the event and
 > its attachments contain. Do not guess what it refers to elsewhere: write names and references as
@@ -134,10 +143,69 @@ always runs:
 > This event is the user's answer to a question PPMA asked (`COMMAND` holds the question). The
 > answer is the user's own words: extract what it says about the user or their world.
 
+## 2a. One-call intake (`ingest.intake`)
+
+A `user.*` event that answers no command and resumes from no gate checkpoint is asked once, not
+twice (#858, spec §6.2a): the one answer carries §2's records and §3's applications together.
+Context: `CATEGORIES` (full descriptions; every registered category is offered, since a user
+event skips the gate), `VERBS`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, `EVENT` (with
+attachments), `NOW`. No `RECORDS` block: a verb's `record` argument indexes the answer's own
+`records` list (0-based).
+
+The framing is this records part, then §3's body (every paragraph after its first line — the
+records part's "Second…" already says what that line said), then §3's user-words addition
+(`USER_WORDS_ADDITION`):
+
+> Read this event, the user's own words to PPMA, and decide what it does to PPMA's memory, in one
+> answer with two parts.
+>
+> First, `records`: extract what the event says, as records of the given categories, exactly as
+> you would if no surface were shown. Use only what the event and its attachments contain. Do not
+> guess what it refers to elsewhere: write names and references as they appear ("Alex", "the usual
+> run", "that reminder"), and keep the source's numbers and times exactly. One record per distinct
+> thing, including what a surface already holds (the second part then reinforces that entry
+> instead) and a person the user names with their link to the user ("my mother"). Give each a
+> one-line `text` a person could read, and the structured `data` that matters (including the
+> category's identity hint fields where the event gives them). If the event clearly contains
+> things of other categories than those offered, name them in `other_categories`.
+>
+> If a picture is attached, say what is in it: name what you identify in the picture in the
+> record's `text`, and list it in `data` under `seen`. Do not estimate numbers the event does not
+> give (an amount, a size, a total).
+>
+> When a record could fit two categories, pick the plainer one.
+>
+> Second, `apply` and `deviations`: decide what these records do to PPMA's memory, using the verbs
+> offered. A verb's `record` argument is the index of the record in your own `records` list
+> (0-based). "Keep the answer short" below is about `apply`, never about `records`; and always fill
+> `deviations` when the words change or depart from something a surface holds.
+
+Question: "What records does this event contain, which verb applications do they call for, and
+what deviates?"
+
+```json
+{"records": [{"category": "...", "text": "...", "data": {}, "asserted": false}],
+ "other_categories": ["..."],
+ "apply": [{"verb": "...", "args": {}, "reason": "..."}],
+ "deviations": ["one line each, or empty"]}
+```
+
+The answer has no `unplaced` (rule 12: the user's own words are never a response PPMA must
+place). The Core still holds the fixed rules: a record of a category nobody registers is dropped
+with a note as in §2, each application's `record` index is remapped to the kept list (an
+application whose record was dropped is dropped with a note), and a non-empty `other_categories`
+never runs a second pass — every registered category was offered already; known names are noted,
+unknown ones dropped with a note.
+
+Budget (#858): `max_tokens` 8192 and effort `low` (`INTAKE_BUDGET`) — extract's and
+jurisdiction's caps together, a runaway bound like theirs. Measured on the offline replay of
+#858 (DeepSeek-V4.1-Flash), one ask answered a user request in 6.8 s p50 where the two asks
+took 12.7 s, with the same results.
+
 ## 3. Jurisdiction (`ingest.jurisdiction`)
 
-Context: `NOW`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, `EVENT` (summary), `RECORDS`, `VERBS`,
-`CATEGORIES`.
+Context: `CATEGORIES`, `VERBS`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`,
+`EVENT` (summary), `RECORDS`, `NOW`.
 
 > Decide what these records do to PPMA's memory, using the verbs offered.
 >
@@ -176,8 +244,10 @@ The last paragraph is single-event only (`RESPONDS_ADDITION`); batch intake (§4
 paragraphs above it. A non-empty `unplaced` on an app event marks the entries the event created,
 or an `episode` the Core creates (spec §14 rule 12, #262).
 
-For a `user.*` event the last paragraph is this one instead (`USER_WORDS_ADDITION`, #691; the
-user's own words are never a response PPMA must place):
+For a `user.*` event that still reaches this stage — §2a's one ask replaced it elsewhere; a
+continuation resuming from a gate checkpoint (#405) keeps it — the last paragraph is this one
+instead (`USER_WORDS_ADDITION`, #691; the user's own words are never a response PPMA must
+place):
 
 > This event is the user's own words to PPMA. A question or a one-off ask ("what model are you
 > using?", "look into X", "any actionable items?") is not something to remember: create no entry
@@ -202,6 +272,35 @@ shortened by the "decide without deliberating" paragraph and the weekday in `NOW
  "deviations": ["one line each, or empty"],
  "unplaced": ["what the event takes for granted that PPMA has no record of, or empty"]}
 ```
+
+## 3a. Burst jurisdiction (`ingest.burst_jurisdiction`)
+
+App events that arrived together are judged in one ask (#859): the framing of §3 with its
+single-event paragraph, plus this addition.
+
+Context: `CATEGORIES`, `VERBS`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, `EVENTS`, `RECORDS`,
+`NOW`. `EVENTS` lists each event's id, type, app, time and gate summary, in the order they
+happened; `RECORDS` holds every event's records, indexed across the whole burst, each naming
+its `event_id`.
+
+> These events arrived together and are listed in EVENTS in the order they happened. Judge them in
+> that order, as if each came alone: what an earlier event in the list establishes counts as held
+> when a later one refers to it ("that reminder" may be a record of an earlier event here, not an
+> entry). Every record names its `event_id`. `unplaced` is per event: give each item's `event_id`.
+
+A burst of one asks §3's `ingest.jurisdiction` exactly (byte-identical request); two or more ask
+this. Budget: effort `low` and `max_tokens` 4096 per event in the burst, up to 16384
+(`burst_jurisdiction_budget`): one jurisdiction cap per event it replaces, a runaway bound.
+
+```json
+{"apply": [{"verb": "...", "args": {}, "reason": "..."}],
+ "deviations": ["one line each, or empty"],
+ "unplaced": [{"event_id": "...", "what": "what that event takes for granted, or empty"}]}
+```
+
+An application bound to a record acts as that record's event's app, one without a record as the
+first event's; each event's `unplaced` items mark the entries its own event created (spec §14
+rule 12). A permanent failure of the ask judges each member alone on §3's path.
 
 ## 4. Batch intake (`ingest.batch_extract`, `ingest.batch_jurisdiction`)
 
@@ -253,15 +352,18 @@ dollar price of any route:
 | App event requiring another category pass | gate → extract → extract → jurisdiction | 4 |
 | Non-`ui.ask` command outcome with no further records | extract | 1 |
 | `ui.ask` answer | extract → jurisdiction | 2 |
-| User request (gate bypass) | extract → jurisdiction | 2 |
+| User event (gate bypass, #858) | `ingest.intake` | 1 |
 | Ordinary event with no extract records | gate → extract → jurisdiction | 3 |
+| Burst of N app events arriving together (#859) | N × (gate → extract) + one burst jurisdiction | 2N+1 |
 
 The final row **must not** use the history batch shortcut: single-event
 jurisdiction can identify an unplaced earlier PPMA action or deviations even
 when extraction produced no records. Gate and jurisdiction see both surfaces;
 ordinary event extraction deliberately sees only the event and its attachment
 labels. Merging these tasks without protecting that privacy boundary is not
-a safe cost optimization.
+a safe cost optimization. The one merge made is scoped to a fresh `user.*` event
+(§2a, #858): the user's own words, asked once with both surfaces; every app
+event keeps extract on the event alone.
 
 `Cost.calls` and each decision's `cost` basis count successful answered asks;
 `core ask completed task=… calls=… input_tokens=… output_tokens=… cache_read_tokens=…
@@ -275,8 +377,8 @@ changing the chain. No model inference is needed to run the regression.
 
 ## 5. Commander (`command.decide`)
 
-Context: `NOW`, `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_WORK`, `ASKED` (when PPMA asked anything
-lately), `TOOLS`, `GUIDE`.
+Context: `TOOLS`, `GUIDE` (when provided), `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_WORK`,
+`ASKED` (when PPMA asked anything lately), `NOW`.
 
 > You decide what PPMA does next for the user, through the user's apps. Something changed
 > (`WOKE_BY`). Look at the whole surface and the open work, then decide: issue commands, ask the
@@ -293,6 +395,9 @@ lately), `TOOLS`, `GUIDE`.
 >   `type`. Read each app's usage instructions. If what you want no app can do, say so in `unmet`.
 > - Ask the user (`ui.ask`) when the decision is theirs or you lack something only they know.
 > - PPMA itself tells the user that a request arrived: never send a command only to say so.
+> - `answered_in_feed` is what PPMA already answered the user's request with, from memory. The
+>   user has read it: never send a `ui.notify` or `ui.deliver_brief` that answers the request
+>   again. Act only on what that answer could not do, and do not contradict it.
 > - `ASKED` lists what you asked the user lately and how each ask ended. Never ask again what
 >   the user answered, dismissed or left unanswered (`expired`, `silent`): silence is an answer
 >   too. When an answer puts a matter off or waves it away ("later", "don't worry about it"), the
@@ -306,6 +411,8 @@ lately), `TOOLS`, `GUIDE`.
 >   in its `ui_commands`).
 > - Use a mission for work that needs several steps, research or drafting. If it needs the answer
 >   to a query or an ask, issue that first and dispatch the mission once the answer is in.
+> - A dispatch's `difficulty` says how hard the work is for an agent: `easy` is one small
+>   well-defined change, `hard` is open-ended, multi-step or needs judgment.
 > - Use a plan for work that runs over time: effect steps run on schedule without asking you
 >   again; review steps wake you with a question.
 > - Bind everything to the entries it serves with `about`. In `premises`, name the entries or open
@@ -331,7 +438,7 @@ lately), `TOOLS`, `GUIDE`.
                "premises": ["entry or open work id"],
                "confidence": 0.0, "reason": "...", "expires_at": "time or null"}],
  "dispatch": {"goal": "...", "context": "...", "tools": ["tool"], "about": ["entry id"],
-              "deadline": "time"} ,
+              "deadline": "time", "difficulty": "easy | medium | hard"} ,
  "plans": [{"op": "install | amend | stop", "plan_id": "...", "about": ["entry id"],
             "ends": "time",
             "steps": [{"step_id": "...", "kind": "effect | review",
@@ -342,7 +449,9 @@ lately), `TOOLS`, `GUIDE`.
  "silence": "reason, if nothing is done"}
 ```
 
-`dispatch` may be `null`; empty lists are fine.
+`dispatch` may be `null`; empty lists are fine. Its `difficulty` (default `medium`) is how hard
+the work is for an agent — `easy`: one small well-defined change; `hard`: open-ended, multi-step
+or needs judgment — and picks the engine, model and effort the mission runs with (#855).
 
 Budget (#688): `max_tokens` 6144 and effort `medium` (`DECIDE_BUDGET`), as for jurisdiction; one
 step more effort, since this is where PPMA acts.
@@ -353,9 +462,25 @@ most of the shorter question's, or, on an entry that ask served (`about`), two a
 (#690). Sharing an entry alone is not a repeat. An answered ask is not checked by the
 Core (a follow-up on its answer is legitimate, #494); the framing above keeps it closed.
 
+Proactivity (#820, `core/proactivity.py`): the owner's dial adds one last bullet to the framing,
+by level; Balanced (the default) adds none, so the framing above is unchanged there.
+
+| Level | Added bullet |
+|---|---|
+| Off | Proactivity is off: answer the user's request and start nothing else. |
+| Quiet | Proactivity is quiet: act on what the user asked and continue work already out; do not open new matters or ask about things the user did not raise. |
+| Balanced | — |
+| Active | Proactivity is active: when something on the surface could use a next step, take or propose it rather than wait; ask when the step is the user's to decide. |
+| Eager | Proactivity is eager: for every open matter on the surface with no work out, take or propose a next step now; prefer acting to waiting, and ask when the choice is the user's. |
+
+The level also sets which wake kinds reach this ask at all (Off: `user_request`; Quiet: also
+`answer`, `outcome`, `mission_report`, `plan_step`, `unplaced`, `flow_cleared`, `missed`; the
+others: all) and the most asks in a row (Off 1, Quiet 2, Balanced 3, Active 4, Eager 5).
+
 ## 6. Exit check (`command.exit_check`)
 
-Context: `NOW`, the entry whose `until` passed (with its links and open work), `SURFACE_EXTERNAL`.
+Context: `SURFACE_EXTERNAL`, the entry whose `until` passed (with its links and open work),
+then `NOW`.
 
 > This situation was expected to stop mattering by now. Decide:
 > - `keep`: it still matters; give a new `until` and why.
@@ -368,7 +493,8 @@ Context: `NOW`, the entry whose `until` passed (with its links and open work), `
 
 ## 7. Trimming (`ingest.trim`)
 
-Context: `NOW`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, `VERBS`, the size and the threshold.
+Context: `VERBS`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, the size and the threshold,
+then `NOW`.
 
 > The surface has grown past its size limit. Make it smaller without losing what matters:
 > retire situations that no longer matter, merge entries that say the same thing, replace many
@@ -437,7 +563,8 @@ again, completely and in fewer words"):
 
 ## 10. Converse (`converse.reply`)
 
-Context: `NOW`, `SURFACE_EXTERNAL`, `OPEN_WORK`, the user's turn (`TURN`, plain text).
+Context: `SURFACE_EXTERNAL`, `OPEN_WORK`, the user's turn (`TURN`, plain text),
+then `NOW`.
 
 > The user is talking to PPMA. Answer in a few sentences from what the surface and the open
 > work show. Do not promise actions: PPMA acts through its own decisions, not through this

@@ -95,9 +95,10 @@ class Replay:
     """Basis refs computed over the entries as they stand after applying (trim's ``size``)."""
     may_wake: bool = True
     """False during batch intake: the facade wakes the Commander once when the batch ends."""
-    unplaced: UnplacedEvent | None = None
-    """An app event jurisdiction said presupposes something PPMA has no record of (rule 12,
-    #262); the run marks the entries it created and applies no verb to an existing entry."""
+    unplaced: tuple[UnplacedEvent, ...] = ()
+    """The app events jurisdiction said presuppose something PPMA has no record of (rule 12,
+    #262): each is marked on the entries its own event created, and no verb is applied to an
+    existing entry for it. One per event of a burst (#859), at most one otherwise."""
 
 
 @dataclass(frozen=True)
@@ -120,9 +121,17 @@ class SurfaceProposal:
     file (the facade merges), so a re-apply that drops this field changes nothing."""
     fast: bool = False
     """This run stopped at the gate: the full ingestion is owed as a continuation (#405)."""
+    refusal: tuple[str, tuple[str, ...]] | None = None
+    """Structured engine identity/missing labels, only for a NotClearedError (#560)."""
 
 
-def skipped(reason: str, *, basis: Iterable[BasisRef], cost: Cost) -> SurfaceProposal:
+def skipped(
+    reason: str,
+    *,
+    basis: Iterable[BasisRef],
+    cost: Cost,
+    refusal: tuple[str, tuple[str, ...]] | None = None,
+) -> SurfaceProposal:
     """A proposal for a stage that failed for good: recorded, nothing applied (spec §15)."""
     return SurfaceProposal(
         deltas=(),
@@ -133,6 +142,7 @@ def skipped(reason: str, *, basis: Iterable[BasisRef], cost: Cost) -> SurfacePro
         external_changed=False,
         wake=None,
         skipped=reason,
+        refusal=refusal,
     )
 
 

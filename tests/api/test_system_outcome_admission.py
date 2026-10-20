@@ -130,8 +130,7 @@ async def test_an_expired_or_failed_outcome_reaches_no_model(tmp_path: Path, sta
 @pytest.mark.anyio
 @pytest.mark.parametrize("type_", ["ui.notify", "ui.deliver_brief"])
 async def test_a_shown_notice_reaches_no_model(tmp_path: Path, type_: str) -> None:
-    """#688: "shown" is all an automatic ``executed`` notice says, and the feed lists a notice
-    only once its label is committed: an extract (and jurisdiction) before that only delays it."""
+    """#721: a plain shown notice is recorded but does not make the Commander decide again."""
     args = (
         {"title": "Noted", "body": "On record.", "severity": "info"}
         if type_ == "ui.notify"
@@ -144,14 +143,29 @@ async def test_a_shown_notice_reaches_no_model(tmp_path: Path, type_: str) -> No
         await v0.register(app, _manifest())
         await v0.post(app, v0.event("notes.page_saved", payload={"title": "Plan"}))
         command = await _issued(app, type_)
+        entries_before = await v0.records(app, "surface/entries/")
 
         await v0.post(app, v0.outcome(command))
-        woke_by = await _answer_wake(app, agent, command)
-        assert woke_by["work"][0]["answer"]["status"] == "executed"
+
+        async def answered() -> dict[str, Any] | None:
+            record = (await v0.records(app, "surface/work/")).get(f"surface/work/{command.id}")
+            return record if record is not None and record["status"] == "answered" else None
+
+        work = await v0.wait_for(answered)
+        assert work["shown"] is True
+        assert work["answer"]["status"] == "executed"
+        assert await v0.records(app, "surface/wake/") == {}
+        assert len(v0.requests_for(agent, DECIDE)) == 1
         assert _outcome_asks(agent, "ingest.extract") == []
         assert _outcome_asks(agent, "ingest.jurisdiction") == []
+        assert await v0.records(app, "surface/entries/") == entries_before
         labels = await v0.records(app, "calibration/labels/")
         assert labels[f"calibration/labels/{command.id}"]["status"] == "executed"
+
+        # The next real wake still observes and settles the answered work (#377).
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Next"}))
+        await v0.work_settled(app, command.id)
+        assert len(v0.requests_for(agent, DECIDE)) == 2
 
 
 @pytest.mark.anyio

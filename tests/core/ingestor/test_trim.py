@@ -52,8 +52,8 @@ async def test_trim_retires_moves_until_and_records_the_size() -> None:
     )
     assert tasks(agent) == ["ingest.trim"]
     labels = [block.label for block in agent.requests[0].context]
-    assert labels == ["NOW", "SURFACE_EXTERNAL", "SURFACE_INTERNAL", "VERBS", "SIZE"]
-    assert '"tokens": 70000' in agent.requests[0].context[4].content
+    assert labels == ["VERBS", "SURFACE_EXTERNAL", "SURFACE_INTERNAL", "SIZE", "NOW"]
+    assert '"tokens": 70000' in agent.requests[0].context[3].content
     assert "grown past its size limit" in agent.requests[0].instructions
 
     changed = entries_of(proposal)

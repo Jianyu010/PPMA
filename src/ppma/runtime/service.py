@@ -32,6 +32,7 @@ from ppma.core.triggers import (
     Trigger,
     UserMessageTrigger,
 )
+from ppma.hyper_agent.ports.errors import EngineUnavailableError
 from ppma.hyper_agent.ports.harness import Harness
 from ppma.missions.sandbox import Sandbox
 from ppma.runtime.delivery import Delivery
@@ -65,6 +66,11 @@ from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
 
 logger = logging.getLogger(__name__)
+
+BACKGROUND_WORKERS = 4
+"""The background lane's workers (#859): a plain app event's gate and extract run before the
+space's ingest lock, so up to four intakes read their event at once (jurisdiction, commits and
+every other lane stay as they were)."""
 
 _UNKNOWN_APP_VERSION = "0.0.0"
 
@@ -128,8 +134,13 @@ class Runtime:
         activity: ActivityBoard | None = None,
         owed: OwedAnswers | None = None,
         backups: BackupTimer | None = None,
+        engine_ready: Callable[[], bool] | None = None,
+        engine_sleep: Sleeper = default_sleep,
     ) -> None:
         self._core = core
+        self._engine_ready = engine_ready
+        self._engine_sleep = engine_sleep
+        self._ledger = ledger
         self.backups = backups
         self._router = router
         self._harness = harness
@@ -170,7 +181,7 @@ class Runtime:
             BACKGROUND.name: Lane(
                 BACKGROUND.name,
                 BACKGROUND,
-                2,
+                BACKGROUND_WORKERS,
                 self._handle,
                 on_failure=self._record_failure,
                 retry=retry,
@@ -296,6 +307,9 @@ class Runtime:
                 continuation_lane = RESPONSES.name if fast_wake_pending else BACKGROUND.name
                 for continuation in await self._core.owed_continuations(space):
                     self._lanes[continuation_lane].submit_detached(LaneItem(trigger=continuation))
+                # A read-again claim was committed before queueing; a crash may cut the handoff.
+                for event_id in await self._core.queued_refusals(space):
+                    await self._queue_refused_event(space, event_id)
         # A dispatch a restart cut off runs again from the envelope its record kept (#171).
         for resumed in resumed_dispatches:
             task = asyncio.create_task(self._dispatches.resume_dispatch(resumed))
@@ -303,6 +317,28 @@ class Runtime:
             task.add_done_callback(self._tasks.discard)
         if self.backups is not None:
             self.backups.start()
+
+    async def reread_available(self, space: str) -> int:
+        """Number of refused app events the owner can ask to re-read (#560)."""
+        return await self._core.available_refusals(space)
+
+    async def reread_refused(self, space: str) -> int:
+        """Claim at most 25 events durably, then queue on the ordinary intake lane."""
+        claimed = await self._core.claim_refusals(space)
+        for event_id in claimed:
+            await self._queue_refused_event(space, event_id)
+        return len(claimed)
+
+    async def _queue_refused_event(self, space: str, event_id: str) -> None:
+        entry = await self._ledger.get(space, event_id)
+        if entry is None:
+            logger.error("clearance reread: missing ledger event %s in %s", event_id, space)
+            return
+        # Do not pass through doorbell: its dedupe is correct. This is a new Core trigger with
+        # the kept event, not a second app message or a bypass of the engine trust check.
+        self._lanes[BACKGROUND.name].submit_detached(
+            LaneItem(trigger=EventTrigger(space, entry.seq, entry.message, reread=True))
+        )
 
     async def wake_due(self, space: str, *, kind: str | None = None) -> bool:
         """Queue a Commander wake for ``space``'s wake records, if it has any; ``True`` if queued.
@@ -405,6 +441,44 @@ class Runtime:
             await close()
 
     async def _handle(
+        self,
+        trigger: Trigger,
+        profile: Profile,
+        on_delta: Callable[[str], Awaitable[None]] | None,
+    ) -> Handled:
+        """Keep accepted work pending while its engine is disconnected (#679).
+
+        The doorbell continues recording independently. Cancellation at shutdown leaves the
+        event without a terminal decision, so normal ledger recovery resumes it on restart.
+        Only the explicit availability error parks work; malformed answers and trust refusals
+        keep their existing failure handling. Recovery starts a fresh Core view and ask budget.
+        """
+        while True:
+            while (
+                not isinstance(trigger, TimerTrigger)
+                and self._engine_ready is not None
+                and not self._engine_ready()
+            ):
+                await self._engine_sleep(1.0)
+            emitted = False
+
+            async def delta(chunk: str) -> None:
+                nonlocal emitted
+                emitted = True
+                if on_delta is not None:
+                    await on_delta(chunk)
+
+            try:
+                return await self._handle_once(trigger, profile, delta if on_delta else None)
+            except EngineUnavailableError:
+                if emitted:
+                    raise  # Never replay a streamed prefix the caller already received.
+                # No tight retry loop (in particular when /models works but quota is empty).
+                # This wait is outside the ask budget and is cancelled with the lane worker.
+                logger.warning("lane %s waiting for its model to recover", profile.name)
+                await self._engine_sleep(30.0)
+
+    async def _handle_once(
         self,
         trigger: Trigger,
         profile: Profile,

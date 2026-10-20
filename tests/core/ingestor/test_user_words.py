@@ -19,6 +19,7 @@ from tests.core.ingestor.helpers import (
     entries_of,
     entry,
     extract,
+    intake,
     jurisdiction,
     message,
     observe,
@@ -51,13 +52,11 @@ async def test_one_user_message_saying_one_thing_makes_one_entry() -> None:
     """The owner's case: a procedure and an episode restating it, from one message."""
     ingestor, _, _ = build(
         {
-            "ingest.extract": extract(
+            "ingest.intake": intake(
                 record("procedure", STOP, action="Stop checking"),
                 record("episode", TOLD, occurrence="checks stopped"),
-            ),
-            "ingest.jurisdiction": jurisdiction(
-                observe(1, 1.0, until=at(6).isoformat()), observe(0, 1.0)
-            ),
+                apply=(observe(1, 1.0, until=at(6).isoformat()), observe(0, 1.0)),
+            )
         }
     )
     proposal = await ingestor.ingest(
@@ -78,11 +77,11 @@ async def test_one_user_message_saying_one_thing_makes_one_entry() -> None:
 async def test_two_things_said_in_one_message_stay_two_entries() -> None:
     ingestor, _, _ = build(
         {
-            "ingest.extract": extract(
+            "ingest.intake": intake(
                 record("preference", "Prefers morning tennis slots"),
                 record("commitment", "Tennis with Alex on Friday"),
-            ),
-            "ingest.jurisdiction": jurisdiction(observe(0, 1.0), observe(1, 1.0)),
+                apply=(observe(0, 1.0), observe(1, 1.0)),
+            )
         }
     )
     proposal = await ingestor.ingest(
@@ -112,10 +111,10 @@ async def test_restatements_from_an_app_are_left_to_the_verbs() -> None:
 async def test_a_newer_user_instruction_supersedes_the_one_it_contradicts() -> None:
     ingestor, _, state = build(
         {
-            "ingest.extract": extract(record("procedure", STOP)),
-            "ingest.jurisdiction": jurisdiction(
-                observe(0, 1.0, links=[{"kind": "contradicts", "to": "old"}])
-            ),
+            "ingest.intake": intake(
+                record("procedure", STOP),
+                apply=(observe(0, 1.0, links=[{"kind": "contradicts", "to": "old"}]),),
+            )
         }
     )
     await seed(
@@ -143,8 +142,10 @@ async def test_a_newer_user_instruction_supersedes_the_one_it_contradicts() -> N
 async def test_a_user_contradict_supersedes_an_inferred_belief() -> None:
     ingestor, _, state = build(
         {
-            "ingest.extract": extract(record("preference", "Runs in the evening")),
-            "ingest.jurisdiction": jurisdiction(_contradict("old", "Runs in the evening")),
+            "ingest.intake": intake(
+                record("preference", "Runs in the evening"),
+                apply=(_contradict("old", "Runs in the evening"),),
+            )
         }
     )
     await seed(
@@ -169,8 +170,10 @@ async def test_a_user_contradict_supersedes_an_inferred_belief() -> None:
 async def test_an_apps_own_record_is_kept_beside_the_users_contradiction() -> None:
     ingestor, _, state = build(
         {
-            "ingest.extract": extract(record("fact", "The meeting is at 4 pm")),
-            "ingest.jurisdiction": jurisdiction(_contradict("cal", "The meeting is at 4 pm")),
+            "ingest.intake": intake(
+                record("fact", "The meeting is at 4 pm"),
+                apply=(_contradict("cal", "The meeting is at 4 pm"),),
+            )
         }
     )
     await seed(
@@ -195,12 +198,17 @@ async def test_a_situation_never_ends_a_standing_preference() -> None:
     """ "Skip runs this week" contradicts "runs every Tuesday" without ending it."""
     ingestor, _, state = build(
         {
-            "ingest.extract": extract(record("episode", "Skips runs this week")),
-            "ingest.jurisdiction": jurisdiction(
-                observe(
-                    0, 1.0, until=at(72).isoformat(), links=[{"kind": "contradicts", "to": "pref"}]
-                )
-            ),
+            "ingest.intake": intake(
+                record("episode", "Skips runs this week"),
+                apply=(
+                    observe(
+                        0,
+                        1.0,
+                        until=at(72).isoformat(),
+                        links=[{"kind": "contradicts", "to": "pref"}],
+                    ),
+                ),
+            )
         }
     )
     await seed(
@@ -220,12 +228,12 @@ async def test_a_situation_never_ends_a_standing_preference() -> None:
     assert "pref" not in entries_of(proposal)
 
 
-async def test_jurisdiction_of_the_users_words_says_what_to_keep() -> None:
-    ingestor, agent, _ = build({"ingest.extract": extract(), "ingest.jurisdiction": jurisdiction()})
+async def test_intake_of_the_users_words_says_what_to_keep() -> None:
+    ingestor, agent, _ = build({"ingest.intake": intake()})
     await ingestor.ingest(
         SPACE, user_request("any actionable items?"), skip_gate=True, decision_id=DECISION
     )
-    asked = next(r for r in agent.requests if r.task == "ingest.jurisdiction")
+    asked = next(r for r in agent.requests if r.task == "ingest.intake")
     assert prompts.USER_WORDS_ADDITION in asked.instructions
     assert prompts.RESPONDS_ADDITION not in asked.instructions
 

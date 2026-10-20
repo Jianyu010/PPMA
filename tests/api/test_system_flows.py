@@ -451,6 +451,17 @@ async def test_the_until_timer_runs_the_exit_check_with_its_three_verdicts(
             v0.observe(0, tier="situation", until=_iso(timedelta(milliseconds=600)))
         )
 
+    def burst_jurisdiction(request: AskRequest) -> dict[str, Any]:
+        """The same situation for every record of a burst of app events (#859)."""
+        offered = v0.block(request, "RECORDS")
+        count = len(offered) if isinstance(offered, list) else 0
+        return v0.jurisdiction(
+            *(
+                v0.observe(index, tier="situation", until=_iso(timedelta(milliseconds=600)))
+                for index in range(count)
+            )
+        )
+
     def exit_check(request: AskRequest) -> dict[str, Any]:
         entry = v0.block(request, "ENTRY")
         text = str(entry["text"])
@@ -464,6 +475,7 @@ async def test_the_until_timer_runs_the_exit_check_with_its_three_verdicts(
         {
             "ingest.extract": v0.extract_title,
             "ingest.jurisdiction": jurisdiction,
+            "ingest.burst_jurisdiction": burst_jurisdiction,
             "command.exit_check": exit_check,
             "command.decide": v0.SILENT_DECIDE,
         },
@@ -647,7 +659,12 @@ async def test_an_idle_check_looks_at_the_newest_member_not_the_last_entry(
     """A member arrived recently but a ``user.request`` (not a member) was recorded after it: the
     idle timer re-arms instead of closing the session."""
     agent = FakeAgent(
-        {"ingest.extract": v0.extract_title, "command.decide": v0.SILENT_DECIDE}, clock=v0.utcnow
+        {
+            "ingest.extract": v0.extract_title,
+            "ingest.intake": v0.intake_title,
+            "command.decide": v0.SILENT_DECIDE,
+        },
+        clock=v0.utcnow,
     )
     async with v0.v0_backend(tmp_path, agent) as app:
         await v0.register(app, v0.manifest())

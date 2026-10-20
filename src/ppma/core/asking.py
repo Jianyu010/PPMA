@@ -96,6 +96,27 @@ def in_user_zone(request: AskRequest, now: datetime) -> AskRequest:
     )
 
 
+_PREFIX_RANK = {
+    "CATEGORIES": 0,
+    "VERBS": 1,
+    "TOOLS": 2,
+    "GUIDE": 3,
+    "SURFACE_EXTERNAL": 4,
+    "SURFACE_INTERNAL": 5,
+    # Volatile event / command / record blocks keep their original relative order.
+    "NOW": 99,
+}
+
+
+def cache_order(blocks: Sequence[ContextBlock]) -> tuple[ContextBlock, ...]:
+    """Keep every block and label, placing reusable context before the volatile NOW block.
+
+    Python's stable sort preserves the input order inside each volatility group. In particular
+    an extractor never gains a surface, and individually stamped sensitivity labels stay put.
+    """
+    return tuple(sorted(blocks, key=lambda block: _PREFIX_RANK.get(block.label, 6)))
+
+
 def _stamp_context(
     blocks: Sequence[ContextBlock], labels: frozenset[str] | None
 ) -> tuple[ContextBlock, ...]:
@@ -269,7 +290,7 @@ class Asks:
             instructions=instructions(framing),
             question=question,
             shape=JsonShape(schema=model.model_json_schema()),
-            context=_stamp_context(context, self._sensitivity),
+            context=_stamp_context(cache_order(context), self._sensitivity),
             attachments=_stamp_attachments(attachments, self._sensitivity),
             tools=tuple(tools),
             budget=budget,
@@ -298,7 +319,7 @@ class Asks:
             instructions=instructions(framing),
             question=question,
             shape=TextShape(),
-            context=_stamp_context(context, self._sensitivity),
+            context=_stamp_context(cache_order(context), self._sensitivity),
             budget=budget,
             sensitivity=self._sensitivity,
         )

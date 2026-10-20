@@ -1,0 +1,1 @@
+- 2026-10-20 — **OpenAI-compatible HTTP responses are bounded (#759, #760)**: Chat-completions transport reads at most 8 MiB plus a one-byte overflow probe, regardless of `Content-Length`. Oversized, invalid UTF-8, malformed JSON, or non-object envelopes fail as sanitized permanent inference errors; existing transient HTTP/transport classifications remain unchanged.

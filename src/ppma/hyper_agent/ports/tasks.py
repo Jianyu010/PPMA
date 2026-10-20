@@ -22,8 +22,12 @@ class Task(StrEnum):
     INGEST_GATE = "ingest.gate"  # is an event worth digesting, and which categories it touches
     INGEST_EXTRACT = "ingest.extract"  # what records of the offered categories an event holds
     INGEST_JURISDICTION = "ingest.jurisdiction"  # which verbs the extracted records call for
+    # extract and jurisdiction in one ask, for a user's own event (#858)
+    INGEST_INTAKE = "ingest.intake"
     INGEST_BATCH_EXTRACT = "ingest.batch_extract"  # extract over a chunk of an imported history
     INGEST_BATCH_JURISDICTION = "ingest.batch_jurisdiction"  # jurisdiction over an import chunk
+    # one jurisdiction over a burst of app events that arrived together (#859)
+    INGEST_BURST_JURISDICTION = "ingest.burst_jurisdiction"
     INGEST_TRIM = "ingest.trim"  # shrink an oversize surface without losing what matters
     COMMAND_DECIDE = "command.decide"  # what PPMA does next on a wake
     COMMAND_EXIT_CHECK = "command.exit_check"  # does an entry whose ``until`` passed still matter

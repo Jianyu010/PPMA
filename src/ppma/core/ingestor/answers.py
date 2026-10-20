@@ -54,6 +54,18 @@ class JurisdictionAnswer(_Answer):
     PPMA has no record of (spec §6.3, #262); empty when it responds to nothing or to known work."""
 
 
+class IntakeAnswer(_Answer):
+    """``ingest.intake``: a user event's records and what they do to memory, in one answer (#858).
+
+    A verb's ``record`` indexes ``records``.
+    """
+
+    records: list[ExtractRecord] = Field(default_factory=list)
+    other_categories: list[str] = Field(default_factory=list)
+    apply: list[VerbApplication] = Field(default_factory=list)
+    deviations: list[str] = Field(default_factory=list)
+
+
 class BatchRecord(ExtractRecord):
     """A record of batch extract: it names the event it came from (§4)."""
 
@@ -65,3 +77,23 @@ class BatchExtractAnswer(_Answer):
     ``event_id`` (§4)."""
 
     records: list[BatchRecord] = Field(default_factory=list)
+
+
+class BurstUnplaced(BaseModel):
+    """One ``unplaced`` item of ``ingest.burst_jurisdiction``: what the event it names takes
+    for granted that PPMA has no record of (#859)."""
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    event_id: str
+    what: str
+
+
+class BurstJurisdictionAnswer(_Answer):
+    """``ingest.burst_jurisdiction``: one jurisdiction over a burst of app events — the same
+    applications and deviations as the single-event answer, with ``unplaced`` per event (#859,
+    prompts doc §3a)."""
+
+    apply: list[VerbApplication] = Field(default_factory=list)
+    deviations: list[str] = Field(default_factory=list)
+    unplaced: list[BurstUnplaced] = Field(default_factory=list)

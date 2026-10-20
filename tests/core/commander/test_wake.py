@@ -128,6 +128,7 @@ def test_dispatch_budget_derives_from_the_deadline() -> None:
             "tools": [RECORD_ECG, RECORD_ECG],
             "about": ["s1"],
             "deadline": at(0.05).isoformat(),
+            "difficulty": "hard",
         }
     )
     proposal, _ = asyncio.run(_wake(answer))
@@ -138,7 +139,21 @@ def test_dispatch_budget_derives_from_the_deadline() -> None:
     assert proposal.dispatch.sources == ("s1",)
     assert proposal.dispatch.title == "Investigate the elevated resting heart rate"
     assert proposal.dispatch.context[0].content == "HR 92 vs usual 60"
+    assert proposal.dispatch.difficulty == "hard"
     assert [ref.ref for ref in proposal.basis if ref.kind == "memory"] == ["s1"]
+
+
+def test_dispatch_difficulty_defaults_to_medium_and_reads_unreadable_values_as_medium() -> None:
+    """#855: the Core judges how hard the work is; a value it cannot read is ``medium``."""
+    proposal, _ = asyncio.run(_wake(decide(dispatch={"goal": "Look"})))
+    assert proposal.dispatch is not None
+    assert proposal.dispatch.difficulty == "medium"
+    proposal, _ = asyncio.run(_wake(decide(dispatch={"goal": "Look", "difficulty": "brutal"})))
+    assert proposal.dispatch is not None
+    assert proposal.dispatch.difficulty == "medium"
+    proposal, _ = asyncio.run(_wake(decide(dispatch={"goal": "Look", "difficulty": "easy"})))
+    assert proposal.dispatch is not None
+    assert proposal.dispatch.difficulty == "easy"
 
 
 def test_dispatch_budget_is_capped_by_mission_seconds() -> None:
@@ -478,3 +493,88 @@ def test_rule_2_does_not_claim_an_unplaced_entry_rule_12_must_tell() -> None:
     bodies = [d.args["body"] for d in proposal.commands if d.type == "ui.notify"]
     assert len(bodies) == 2
     assert any("an invitation PPMA sent" in body for body in bodies)
+
+
+def test_decide_sees_live_mission_capabilities_without_vendor_names() -> None:
+    async def scenario() -> None:
+        state = InMemoryStateStore(clock=clock)
+        await seed_system(state, (health_manifest(),))
+        await seed(state, SPACE, [entry_delta(entry("s1"))])
+        agent = FakeAgent({"command.decide": decide(silence="no action")}, clock=clock)
+        seen: list[frozenset[str]] = []
+
+        async def capabilities(labels: frozenset[str]) -> str:
+            seen.append(labels)
+            return "A checked-in mission agent can edit files in a private workspace."
+
+        from ppma.core.commander.commander import Commander
+        from ppma.core.expiry import ExpiryPolicy
+        from ppma.core.plugins.registry import PluginRegistry
+
+        actor = Commander(
+            state,
+            agent,
+            PluginRegistry(state),
+            clock=clock,
+            ids=lambda: "id",
+            expiry=ExpiryPolicy(),
+            dispatch_capabilities=capabilities,
+        )
+        await actor.wake(SPACE, woke())
+        assert len(seen) == 1
+        assert isinstance(seen[0], frozenset)
+        instructions = agent.requests[0].instructions
+        assert "- Mission capabilities: A checked-in mission agent can edit files" in instructions
+        assert "claude-code" not in instructions
+
+        # Early wakes are not allowed to dispatch, so they must not query the roster.
+        agent.requests.clear()
+        await actor.wake(SPACE, woke(), fast=True)
+        assert len(seen) == 1
+        assert "Mission capabilities:" not in agent.requests[0].instructions
+
+    asyncio.run(scenario())
+
+
+def test_decide_capability_lookup_error_does_not_abort_the_wake() -> None:
+    async def scenario() -> None:
+        state = InMemoryStateStore(clock=clock)
+        await seed_system(state, (health_manifest(),))
+        await seed(state, SPACE, [entry_delta(entry("s1"))])
+        agent = FakeAgent({"command.decide": decide(silence="no action")}, clock=clock)
+
+        async def broken(_: frozenset[str]) -> str:
+            raise RuntimeError("roster unavailable")
+
+        from ppma.core.commander.commander import Commander
+        from ppma.core.expiry import ExpiryPolicy
+        from ppma.core.plugins.registry import PluginRegistry
+
+        actor = Commander(
+            state,
+            agent,
+            PluginRegistry(state),
+            clock=clock,
+            ids=lambda: "id",
+            expiry=ExpiryPolicy(),
+            dispatch_capabilities=broken,
+        )
+        proposal = await actor.wake(SPACE, woke())
+        assert proposal.skipped is None
+        assert "do not assume file editing" in agent.requests[0].instructions
+
+    asyncio.run(scenario())
+
+
+def test_decide_label_failure_is_contained_as_skipped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # F3: deriving decision sensitivity used to be within the ask's exception boundary.
+    def broken(*args: object, **kwargs: object) -> frozenset[str]:
+        raise ValueError("labels unavailable")
+
+    monkeypatch.setattr("ppma.core.commander.call.decide_labels", broken)
+    proposal, agent = asyncio.run(_wake(decide(silence="no action")))
+    assert proposal.skipped is not None
+    assert "labels unavailable" in proposal.skipped
+    assert agent.requests == []

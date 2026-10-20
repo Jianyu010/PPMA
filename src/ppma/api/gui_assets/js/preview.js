@@ -42,6 +42,11 @@ export const engines = {
     return engineView(slot);
   },
   test: async (slot) => engineView(slot),
+  // The dispatch roster (#855): a stand-in list for the sample view, never sent anywhere.
+  dispatch: async () =>
+    sample
+      ? [{ id: "claude-code", kind: "claude-code", available: true, checked_in: false, detail: null, workspace: true }]
+      : [],
 };
 
 // ------------------------------------------------------------------ apps
@@ -471,8 +476,16 @@ const DISPATCHES = sample
     ]
   : [];
 
+const PLANS = sample
+  ? [
+      { id: "p-morning", version: 2, status: "active", title: "Race on Saturday", about: ["Half-marathon on Saturday 24 October."], ends: null, next_step: { at: new Date(Date.now() + 20 * 3600_000).toISOString(), what: "Did the easy run land?" }, steps: 3, updated_at: minutesAgo(120) },
+      { id: "p-taper", version: 1, status: "ended", title: "Daily target of 2,100 kcal", about: ["Daily target of 2,100 kcal."], ends: minutesAgo(60), next_step: null, steps: 7, updated_at: minutesAgo(90) },
+    ]
+  : [];
+
 export const memory = {
   views: async () => ({ views: ABOUT_ME.length ? [{ view: "about_me", version: 1, title: "About me" }] : [] }),
   aboutMe: async () => clone({ view: "about_me", version: 1, statements: ABOUT_ME, updated_at: now() }),
   dispatches: async () => clone({ dispatches: DISPATCHES }),
+  plans: async () => clone({ items: PLANS }),
 };

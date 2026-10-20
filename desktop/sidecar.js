@@ -11,6 +11,7 @@
 "use strict";
 
 const crypto = require("node:crypto");
+const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
@@ -148,6 +149,37 @@ function stopSidecar(child, { graceMs = 8000 } = {}) {
   // No pid: it never started (spawn failed), so there is nothing to wait for.
   if (!child || child.pid === undefined || child.exitCode !== null || child.signalCode !== null) {
     return Promise.resolve();
+  }
+  if (process.platform === "win32") {
+    // The uv launcher may spawn Python grandchildren: stop precisely this process tree.
+    // The watchdog bounds a broken taskkill invocation; the caller checks the port again.
+    return new Promise((resolve) => {
+      let finished = false;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const force = () => { try { child.kill("SIGKILL"); } catch {} };
+      const timer = setTimeout(() => { force(); finish(); }, graceMs);
+      child.once("exit", finish);
+      let killer;
+      try {
+        killer = spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+          windowsHide: true, stdio: "ignore",
+        });
+      } catch {
+        force();
+        finish();
+        return;
+      }
+      killer.once("error", () => { force(); finish(); });
+      killer.once("exit", (code) => {
+        if (code !== 0) force();
+        if (child.exitCode !== null || child.signalCode !== null) finish();
+      });
+    });
   }
   return new Promise((resolve) => {
     const timer = setTimeout(() => child.kill("SIGKILL"), graceMs);

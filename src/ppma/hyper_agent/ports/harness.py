@@ -54,6 +54,10 @@ class DispatchEnvelope:
     sensitivity: frozenset[str] | None = None
     """The union of the labels of everything the dispatch was decided on (ADR-0033): the
     harness's engine must be cleared for all of them; ``None`` counts as every sensitive one."""
+    difficulty: str = "medium"
+    """How hard the work is for an agent (``easy`` / ``medium`` / ``hard``), the Core's judgement
+    (#855): HyperAgent picks the engine, model and effort by it. An unreadable value is
+    ``medium``. Never names an engine or vendor."""
 
 
 class DispatchOutcome(StrEnum):
@@ -92,6 +96,9 @@ class DispatchResult:
     proposed_delta: Mapping[str, Any] | None
     usage: Usage
     provenance: ModelProvenance
+    engine: str | None = None
+    """The engine a roster harness chose and ran (``"<kind>[:<model>] effort=<e>"``, #855);
+    ``None`` when no choice was made. The provenance names the agent that answered."""
 
 
 class Harness(Protocol):

@@ -89,6 +89,10 @@ them, and the owner adds one from the GUI, which installs it into the bridge's d
 A stable install can also add the connectors its own release carries, signed (Ed25519, key on the
 release runner) and checked against the public key the bridge ships.
 
+Standalone connectors run as their own tools rather than inside the bridge. `connectors/code`
+(Git & GitHub) supports macOS and Windows; macOS uses a LaunchAgent and Windows a per-user
+Scheduled Task. `connectors/eventkit` uses Apple EventKit and remains macOS-only.
+
 ### 2.3 Interfaces between components
 
 In-process calls today. The arrows are allowed directions; under #152 each becomes a Protocol in
@@ -206,10 +210,13 @@ The persistent, doorbell-triggered daemon.
   and diagnostic failures never affect lane processing. This distinguishes queue delay from
   `core ask completed` wall time; it does not alter priorities or record durable state.
   A lane's profile may be `urgent` (`interactive` is): the Core's per-space ingest lock, held
-  across an intake's model calls, then lets its events in before queued background work, never
-  interrupting the holder (`core/facade/locks.py`, #688). An import's close, which holds it over
-  every chunk, lets urgent work in between two chunk commits, so a request waits one chunk, not
-  the whole import. Which lane is urgent stays the profile's choice.
+  across a judgment's model calls and every commit, then lets its events in before queued
+  background work, never interrupting the holder (`core/facade/locks.py`, #688). A plain app
+  event's gate and extract run before that lock, and the ready events of a space are judged by
+  one `ingest.burst_jurisdiction` per burst of at most 8, in ledger order (#859,
+  `core/facade/bursts.py`); a user event never joins a burst. An import's close, which holds
+  the lock over every chunk, lets urgent work in between two chunk commits, so a request waits
+  one chunk, not the whole import. Which lane is urgent stays the profile's choice.
 - **Early wake and owed continuations (#405, off by default)** — an event whose gate verdict says
   the user is waiting stops at the gate, and the rest of its ingestion is handed back as a durable
   continuation (`ContinuationTrigger`) rather than run inline. The Runtime queues the surface
@@ -237,6 +244,14 @@ The persistent, doorbell-triggered daemon.
   marked `failed` on a permanent one, so it is never stuck `pending`; only the version that fired
   is marked, never a newer reschedule of the same key; restart recovery skips `failed` timers. An app resending the same event id is
   still a duplicate (doorbell dedupe), so the recorded failure is how a lost event stays visible.
+  **Engine-clearance exception (#560):** a `NotClearedError` from normal app-event intake
+  additionally commits a `refusals/<event_id>` record with the engine, missing labels and the
+  original failure decision. The owner can request a bounded (25 per click, last seven days)
+  re-read from the home banner. The Core commits the queued intent before Runtime schedules the
+  original ledger message on an ordinary lane; restart resubmits outstanding claims. The
+  reread's decision names the original failure, and the claim becomes done in the same commit
+  as the new intake (or refused again if permission still blocks it). Doorbell id dedupe and
+  engine trust remain enforced; other permanent failures are not offered for re-reading.
 - **Delivery** — `/stream?app=X` carries only commands targeted at X plus untargeted PPMA→App events
   (`ppma.*`). Stream delivery state is not durable (an app resumes with `Last-Event-ID`).
 - **Timers** — every timer is committed state the Core writes in the decision that needs it:
@@ -326,7 +341,8 @@ modules and their record shapes; its §12 lists where the code deviates from the
   written in the same commit as the change; `explain` reads it and returns a readable `summary`
   and `steps` (contract: additive).
 - **Ingestor** (`core/ingestor/`) ─ gate → extract → jurisdiction → one commit per event, each
-  stage one `ask`; `user.*`, outcomes and mission reports skip the gate; jurisdiction's verbs are
+  stage one `ask`, except a `user.*` event that answers no command: one `ingest.intake` ask does
+  both jobs (#858); `user.*`, outcomes and mission reports skip the gate; jurisdiction's verbs are
   validated against the primitives and the invalid ones dropped with their reason; batch intake
   (an import session) chunks the history and runs extract and jurisdiction per chunk; the trimming
   pass runs when the rendered surface passes the threshold (64k estimated tokens). With
@@ -336,8 +352,8 @@ modules and their record shapes; its §12 lists where the code deviates from the
   status, the ingestion's status) and owes extract and jurisdiction as a continuation, which
   resumes from the checkpoint instead of asking the gate a second time. With the setting off the
   checkpoint is not kept at all — nothing will resume it.
-- **Commander** (`core/commander/`) ─ wakes on an external surface change, an answer or outcome,
-  a due plan step, an entry's `until`, or a finished batch; one `ask` with the surface, the open
+- **Commander** (`core/commander/`) ─ wakes on an external surface change, an answer or outcome
+  (except a plain auto-shown notice, #721), a due plan step, an entry's `until`, or a finished batch; one `ask` with the surface, the open
   work, the tools (manifests, usage instructions, the standard `ui.*` commands) and the guide;
   per-command validation records an unknown tool as an unmet capability and issues the rest;
   `about` binds commands, dispatches and plans to entries; plans are committed timers (effect
@@ -398,11 +414,21 @@ modules and their record shapes; its §12 lists where the code deviates from the
   neither, the host's zone). `handle` sets the space's zone for its trigger and `core/asking.py`
   writes every instant a model sees in that zone with its offset and tells the model to write
   times for the user in it. Owner routes: `/_local/timezone` (`api/timezone.py`).
+- **The proactivity dial** (`core/proactivity.py`, `core/facade/proactivity.py`, #820) ─ how
+  readily PPMA acts on its own, one owner setting per space (`settings/proactivity`), snapped to
+  five levels: Off, Quiet, Balanced (the default, today's behavior), Active, Eager. Not a
+  confidence threshold (emitted confidence is a calibrated prior, and auto-execute vs ask stays
+  the app's, ADR-0006). A level sets which wake kinds reach `command.decide` (`facade/wake.py`
+  holds the rest with no model call and records `proactivity/held/*`; at Off a plan's effect step
+  is held too), one line of the decide framing, and the most asks in a row. A user request is
+  answered at every level; the exit check runs at every level. Owner routes:
+  `/_local/proactivity` (`api/proactivity.py`), with the last week's counts.
 - **Agents** (`hyper_agent/adapters/agents/`) ─ `fake` (scriptable per task; every test),
   headless Claude Code (`claude -p`, the development agent), OpenAI-compatible, record/replay, a
-  routing table by task and media class; missions run as one `mission.run` ask (`AskHarness`), or,
-  with live Claude Code, as that ask of a tool-using agent in its own confined process
-  (`WorkspaceHarness`, #164).
+  routing table by task and media class; missions run as one `mission.run` ask (`AskHarness`), as
+  that ask of a tool-using agent in its own confined process (`WorkspaceHarness`, #164), or — live,
+  with an engine manager — on one engine of the dispatch roster the owner checked in, picked by the
+  dispatch's difficulty (`RosterHarness`, #855).
 
 ### Missions — `src/ppma/missions/` (scope: ADR-0029; tracker #172)
 
@@ -422,8 +448,10 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
   own process, Claude Code with file tools only (`Read`, `Write`, `Edit`, `Glob`, `Grep`; no Bash,
   no web) in its workspace, under `_sandbox.confined`: it cannot read PPMA's config or data dir and
   writes only to the workspace and the engine's own state. The worker's deadline kills the
-  process group, so nothing the agent started outlives the mission. Record/replay and the other
-  agents keep the in-process `AskHarness`, which runs no tools.
+  process group, so nothing the agent started outlives the mission. A roster-checked-in codex or
+  opencode mission runs the same way, in its CLI's workspace-write mode under the same wall
+  (#855). Record/replay and the other agents keep the in-process `AskHarness`, which runs no
+  tools.
 - **Envelope** — goal, completion criteria, allowed context, tool scope, budget, deadline, stop
   conditions. The Core decides it; the Runtime assembles it. Missions get context as data in the
   envelope and never read memory.
@@ -479,7 +507,7 @@ calls two ports:
 | Port | Shape | Adapters |
 |---|---|---|
 | `Agent.ask` | `AskRequest` (task, instructions, question, labelled context blocks, attachments, tools, budget, an answer shape: text, JSON schema or closed options) → `AskAnswer` (text, JSON or option probabilities; `calibrated`; provenance; usage; calls) | `fake` (scriptable per task; every test), headless Claude Code (`claude -p`), OpenAI-compatible (`llm_client`), record/replay (cassette), a routing table by task and media class |
-| `Harness.run` | DispatchEnvelope → DispatchResult | `AskHarness`: one `mission.run` ask of the configured agent; `WorkspaceHarness`: the same ask of a tool-using agent made for the mission's workspace (#164) |
+| `Harness.run` | DispatchEnvelope → DispatchResult | `AskHarness`: one `mission.run` ask of the configured agent; `WorkspaceHarness`: the same ask of a tool-using agent made for the mission's workspace (#164); `RosterHarness`: the same ask of the checked-in engine `choose` picks by the dispatch's difficulty (#855) |
 
 Claude Code stdout is consumed as JSON events arrive (#388): only the final answer and Read
 metadata survive parsing. The runner drains stdout and stderr concurrently, retains at most
@@ -537,6 +565,9 @@ retried up to five attempts with waits of 2, 4, 8 and 16 s, and no retry starts 
 end at or past the request's `deadline`; each attempt stays inside the `AskBudget` the adapter
 enforces. Permanent failures, `AnswerShapeError` and `BudgetExhaustedError` (the Claude Code CLI's
 `error_max_budget_usd`) are raised at once. The failed attempts count in the answer's `calls`.
+The engines configured in the app retry per slot, inside the runtime agent (#852): only a failure
+that outlasts the retries, or a refused key or provider, becomes `EngineUnavailableError` and
+marks the slot failing.
 `LLMClient` makes one POST per call (two, once, when an endpoint rejects the budget fields
 below). The conformance kit checks that an adapter raises the first
 transient failure instead of calling again (R7) and that a reached cap is `BudgetExhaustedError`
@@ -548,7 +579,8 @@ hidden reasoning is most of that output (DeepSeek-V4.1-Flash on #688: two thirds
 70 s tail spent weighing verbs and working out the weekday). Two things shorten it: `NOW` names the
 weekday in the user's zone, and the extract, jurisdiction and decide framings say "without
 deliberating". `AskBudget` carries `max_tokens` and `effort`; `ingest.extract`,
-`ingest.jurisdiction` and `command.decide` set both (`EXTRACT_BUDGET`, `JURISDICTION_BUDGET`,
+`ingest.jurisdiction`, `ingest.intake` (#858: the two caps together) and `command.decide` set
+both (`EXTRACT_BUDGET`, `JURISDICTION_BUDGET`, `INTAKE_BUDGET`,
 `DECIDE_BUDGET`). The cap bounds a runaway,
 not a normal answer. The OpenAI-compatible client sends them as `max_tokens` and
 `reasoning_effort` (and stops sending them after an endpoint rejects them with HTTP 400). Codex
@@ -684,7 +716,9 @@ an ingestion commit is two calls, one commit each, and never a second commit per
   from the event alone, each marked `asserted` when it is the app's own record), **jurisdiction**
   (verbs over both surfaces), one commit. An outcome lives on its command's work record and
   becomes an entry only when it can change a belief: a query's answer, an `expired` or `failed`
-  outcome and a plainly shown notice (#688) reach no model; any other outcome is extracted with its `COMMAND` (#297). A
+  outcome and a plainly shown notice (#688) reach no model; a plain auto-shown notice also
+  leaves its answer and label on record without waking the Commander (#721). Any other outcome
+  is extracted with its `COMMAND` (#297). A
   `user.request` always reaches the external surface: if the model created nothing for it, the
   Core adds an `episode` situation itself (rule 2). An app event that responds to something PPMA
   has no record of (jurisdiction's `unplaced`) marks what it created `unplaced`, or an `episode`
@@ -692,7 +726,8 @@ an ingestion commit is two calls, one commit each, and never a second commit per
   intake**: an import session (`import.started` … `import.finished`) is held record-only by the
   router and ingested on close in chunks of whole days, extract and jurisdiction per chunk, each
   chunk a resumable commit.
-- **Commander** — wakes on an external surface change, an answer or outcome tied to open work, a
+- **Commander** — wakes on an external surface change, an answer or outcome tied to open work
+  (except a plain auto-shown notice, whose answered work waits for the next wake, #721), a
   due plan step, an `until` passing, or a finished batch. Wakes are `surface/wake/*` records, so
   they coalesce and survive a restart. **One `ask`** with the external surface, what woke it, the
   open work, the tools (manifests, usage instructions, the standard `ui.*` commands) and the guide
@@ -723,9 +758,20 @@ an ingestion commit is two calls, one commit each, and never a second commit per
   turn, ADR-0040), the Core adds nothing. An effect bound to an
   `unplaced` entry, or whose declared `premises` resolve to nothing on record, is withheld as
   unmet (a `ui.*` command may name an unplaced entry as its premise); an unplaced entry no `ui.*` command names gets a Core `ui.notify` (rule 12, ADR-0032).
-- **Confidence** (invariant 10): every command passes the calibrator before it is emitted (the
-  suite's priors per command type, `--calibration`; ADR-0013); the model's own number never leaves
-  PPMA. Deadlines come from `ExpiryPolicy`; a command already past its deadline is withheld.
+- **Confidence** (invariant 10): every command passes the calibrator before it is emitted; the
+  model's own number never leaves PPMA. `issue` gives it a prior (the suite's per command type,
+  `--calibration`, ADR-0013; the `fast` prior on an early wake), then `Commit.apply` learns it from
+  the space's outcome labels (#821): a beta-binomial update per (phase, origin, app, type) and,
+  for a model's command, per band of its raw confidence (< 0.5, < 0.8, ≥ 0.8; a band is centred on
+  its tool's other bands, so each label counts once), that keeps the prior until a bucket has
+  `min_labels` (10) judged labels. Judged means a person answered (`path:
+  asked`): `executed` is correct, `rejected`/`modified`/`dismissed`/`failed` are not; `expired`,
+  `no_outcome` and every `auto` outcome are left out (an auto-executed command would feed the
+  calibrator its own output). Each learned command commits `calibration/issued/<command_id>` (bucket,
+  raw, prior, emitted) with its decision; the fit joins it with `calibration/labels/<command_id>`
+  through `StateReader`. `[learning]` in the TOML sets `min_labels`, `strength` (10) and
+  `enabled`. `/_local/status.calibration` reports the Brier score, a reliability table and the
+  judged labels per bucket. Deadlines come from `ExpiryPolicy`; a command already past its deadline is withheld.
 - **Plans** are versioned state with committed timers per step occurrence: an **effect** step
   issues its pre-approved command with no model call (rechecked against the current manifests when
   it fires), a **review** step wakes the Commander with its question. `amend` bumps the version and
@@ -819,6 +865,20 @@ is the health suite demo (`docs/plans/2026-10-09-route-a-health-demo.md`).
 
 ## 11. Invariants (enforced where possible)
 
+Configured-engine outages (#679) leave accepted observations pending: the Runtime waits before
+handling when main is disconnected and parks a trigger on `EngineUnavailableError`, resuming at
+most once per 30 seconds with a fresh Core view and ask budget. Ingress still records through the
+Core. No terminal failure decision consumes the event during an outage; shutdown cancellation
+leaves it for the existing ledger recovery (ADR-0031), and committed wakes/timers retain their
+existing recovery. Model-free timers may still run. Shape, per-request budget and clearance
+failures retain their existing semantics. The optional System-1 slot falls back to main on an
+outage. These are lifecycle changes within the existing Runtime/HyperAgent ports, with no new
+ingestion or storage-write path.
+
+SQLite store shutdown (#825) waits for its in-flight snapshot and explicitly drains that snapshot
+before closing an owned connection. It does not depend on done callbacks being scheduled before
+the next drain check; cancellation shielding and caller-owned connections retain their semantics.
+
 Failed dispatch review preserves the Gate verdict alongside bounded harness report/evidence and
 worker log in an internal `diagnostics` field (#253). Both the default and pipeline review paths
 commit it, and so does the v0 Core's mission-report handler (the mission outcome stands in for the
@@ -867,7 +927,8 @@ Response work has one reserved worker independent of slow intake. The Commander 
 8 early events per round (16,000 text characters each, attachments through the usual mechanism),
 with their original source privacy labels. Fast asks expire 30 seconds after the wake was committed;
 this is an execution bound, not a measured response SLO. Calibration TOML accepts `fast = 0.25`
-(the default fixed prior), independent of the ordinary per-type priors.
+(the default prior), independent of the ordinary per-type priors; the fast phase learns only from
+fast-phase labels, so it keeps that prior until it has labels of its own (#821).
 
 Full ingestion persists its owed post-commit hook version with the memory writes; recovery pays
 those hooks without repeating extraction. Duplicate event triggers reuse their checkpoint.

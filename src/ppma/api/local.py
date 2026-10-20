@@ -2,20 +2,25 @@
 
 Served on every profile under ``/_local/`` (the prefix of the GUI's local API,
 docs/specs/ppma-app.md §3), for loopback clients only, and for the owner only: the same bearer
-token the contract's owner routes take (any token under ``--auth dev``). They read; nothing here
-changes state.
+token the contract's owner routes take (any token under ``--auth dev``). Observation
+routes read only; the explicitly requested event re-read below commits recovery intent.
 
 - ``GET /_local/ledger`` — the ledger tap: what this server committed since it started, as
   rendered entries with per-space ascending cursors (``after``/``limit`` page it).
 - ``GET /_local/status`` — idle / working / waiting, the running and recent activities, owed
   commands and dispatches, failed dispatches, when the agent keeps one its call tally, and the
   automatic backup's last run and last good copy (``null`` when backups are off; #461);
-  ``flow`` counts the flow policy's rule-13 holds and the engine's refusals (ADR-0033, #437).
+  ``flow`` counts the flow policy's rule-13 holds and the engine's refusals (ADR-0033, #437);
+  ``calibration`` is how well emitted confidences matched judged outcomes (ADR-0006, #821).
 - ``POST /_local/settle`` — wait until the work accepted so far has settled (lanes empty, no
   running task, no command a listening app still owes an answer to); ``504`` if it has not within
   ``timeout`` seconds. No clock moves: a timer due later is not waited for.
 - ``GET /_local/export`` — the owner's readable copy of a space: a versioned zip of JSON and
   files (``docs/specs/export-format.md``; ADR-0035, #462), plaintext.
+- ``GET /_local/events/refusals`` — count of recent, durable engine-clearance failures
+  eligible for owner-requested app-event re-reading (seven-day lookback).
+- ``POST /_local/events/read-again`` — persist up to 25 re-read claims and queue the
+  original events on the existing intake lane. Owner-only, never a doorbell resend.
 - ``GET /_local/flow/event-types`` — every event type the registered manifests declare, with its
   declared sensitivity label: what the app's Privacy area offers to relabel (ADR-0033, #433).
 
@@ -40,6 +45,7 @@ from ppma.core.records import OWNER_SPACE
 from ppma.core.views import Views
 from ppma.runtime.observe.activity import ActivityBoard
 from ppma.runtime.observe.attention import AttentionMetrics
+from ppma.runtime.observe.calibration import CalibrationReport
 from ppma.runtime.observe.export import EXPORT_VERSION, Exporter
 from ppma.runtime.observe.flow import FlowHolds
 from ppma.runtime.observe.tap import LedgerTap
@@ -89,6 +95,7 @@ class LocalState:
     exporter: Exporter | None = None
     backup: Callable[[], Any] | None = None
     attention: AttentionMetrics | None = None
+    calibration: CalibrationReport | None = None
 
 
 def _flow(local: LocalState, space: str, inference: Any) -> dict[str, Any]:
@@ -180,7 +187,20 @@ def local_router(dependencies: Sequence[Depends]) -> APIRouter:
             "inference": inference,
             "flow": _flow(local, space, inference),
             "backup": local.backup() if local.backup is not None else None,
+            "calibration": (
+                await local.calibration.snapshot(space) if local.calibration is not None else None
+            ),
         }
+
+    @router.get("/_local/events/refusals")
+    async def event_refusals(request: Request, space: str = LOCAL_SPACE) -> dict[str, int]:
+        """Owner-only count of clearance-refused app events eligible for a re-read (#560)."""
+        return {"available": await _runtime(request).reread_available(space)}
+
+    @router.post("/_local/events/read-again")
+    async def read_events_again(request: Request, space: str = LOCAL_SPACE) -> dict[str, int]:
+        """Request bounded, durable re-ingestion of refused app events (#560)."""
+        return {"queued": await _runtime(request).reread_refused(space)}
 
     @router.post("/_local/settle")
     async def settle(

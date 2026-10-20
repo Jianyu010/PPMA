@@ -29,12 +29,29 @@ class TransientInferenceError(InferenceError):
     """A failure that may succeed on a bounded retry: timeout, rate limit, connection reset."""
 
 
+class EngineUnavailableError(TransientInferenceError):
+    """A configured engine is offline; keep its trigger pending for reconnection (#679).
+
+    Runtime resumes the trigger outside the bounded ask budget. This is not an answer-shape,
+    trust or per-request budget failure, and must never become a terminal NOOP decision.
+    """
+
+
 class PermanentInferenceError(InferenceError):
     """A failure a retry cannot fix: validation, malformed output, a replay miss, bad config."""
 
 
+class ProviderUnavailableError(PermanentInferenceError):
+    """A CLI/provider refused execution; configured engines can await user repair (#679)."""
+
+
 class AnswerShapeError(PermanentInferenceError):
     """An ``ask`` answer still broke its shape after the one re-ask (spec §15); permanent."""
+
+
+class AttachmentError(PermanentInferenceError):
+    """A request's attachment could not be used (gone, malformed or too big); the request's fault,
+    not the engine's, so it never marks an engine failing (#852)."""
 
 
 class BudgetExhaustedError(PermanentInferenceError):

@@ -121,8 +121,10 @@ evidence        replicas: event id, when, a one-line summary   ← never rendere
 
 ## 6. The Ingestor
 
-One event at a time per space, in ledger order. Gate calls may run ahead in parallel; jurisdiction
-is sequential, so each decision sees the surface the previous one committed.
+One event at a time per space, in ledger order. Gate and extract calls may run ahead in
+parallel; jurisdiction is sequential, so each decision sees the surface the previous one
+committed. App events that arrive together go further: their gate and extract run before the
+ingest lock and their jurisdictions are asked once, as a burst (§6.3a, #859).
 
 ### 6.0 Reading the event's own resources first (ADR-0036)
 
@@ -141,15 +143,19 @@ the event with each read resource re-pointed to its stored file, and deletes the
 - **Answer shape:** `{"verdict": "noise" | "digest", "categories": [...], "reason": "..."}`.
 - **Fixed rules:** `user.*` events, answers to PPMA's asks, outcomes of PPMA's commands and
   mission reports are never noise. The Core does not send them to the gate; they go straight to
-  extract with all categories.
+  extract with all categories (a `user.*` event that answers no command to §6.2a's one ask
+  instead, #858).
 - **Outcomes** (#297) live on their command's work record (§8.2), which the Commander sees; they
   become entries only when they can change a belief about the user or their world. The answer to
   one of PPMA's own queries (a tool declared `effect: none`, or `resources.read`) and an
   `expired` or `failed` outcome reach no model: they leave a skeleton node and a wake, no entry.
-  So does a `ui.notify` or `ui.deliver_brief` its app reported `executed` on its own (`auto`)
-  with no result or detail: it says only that it was shown (#688). Intake runs under the space's
-  ingest lock; an event of an urgent lane (a user waiting) is let in before queued background
-  work, and an import's close lets it in between two chunk commits (#688).
+  A `ui.notify` or `ui.deliver_brief` its app reported `executed` on its own (`auto`) with no
+  result or detail also reaches no model (#688), and leaves a skeleton node, answered work and
+  calibration label **without** a wake (#721): its only news is that the notice was shown.
+  The next substantive wake may see and settle that work (§8.2). Judgment and every commit run
+  under the space's ingest lock (a plain app event's gate and extract run before it, §6.3a); an
+  event of an urgent lane (a user waiting) is let in before queued background work, and an
+  import's close lets it in between two chunk commits (#688).
   Any other outcome (an executed effect, a rejection or modification, an answer to a `ui.ask`)
   goes to extract with the command it answers (`COMMAND`), and jurisdiction runs only when
   extract found something beyond the command having run. A `ui.ask` answer is the user's own
@@ -160,7 +166,7 @@ the event with each read resource re-pointed to its stored file, and deletes the
 ### 6.2 Extract
 
 - **In:** the event (with attachments) and the descriptions of the categories the gate picked.
-  **No surface.**
+  **No surface (but see §6.2a).**
 - **Asks:** extract records for each category; report any other categories present.
 - **Answer shape:** `{"records": [{"category", "text", "data"}], "other_categories": [...]}`.
 - Extract never resolves identity (which Alex, "the usual run"). Jurisdiction does that.
@@ -168,6 +174,27 @@ the event with each read resource re-pointed to its stored file, and deletes the
   `data.seen`, and estimates no numbers the event does not give (§13.3, #370).
 - **One call by default.** A category plug-in may ask for its own call (e.g. a different agent).
   A non-empty `other_categories` triggers one second pass with those descriptions.
+
+### 6.2a One call for the user's own words (#858)
+
+- A `user.*` event that answers no command (`command` is `None`) and resumes from no gate
+  checkpoint is asked **once**, task `ingest.intake`, instead of extract then jurisdiction.
+- **In:** the event (with attachments), both surfaces, the verbs and the categories (full
+  descriptions; every registered category is offered, since a user event skips the gate). There
+  is no `RECORDS` block: a verb's `record` argument indexes the answer's own `records` list.
+- **Answer shape:** records plus what they do to memory in one answer —
+  `{"records": [...], "other_categories": [...], "apply": [...], "deviations": [...]}` — with no
+  `unplaced` (rule 12: the user's own words are never a response PPMA must place).
+- The Core still drops records of unknown categories with a note, remaps each application's
+  `record` index to the kept list (dropping an application whose record was dropped), and notes
+  `other_categories` without a second pass: every registered category was offered already.
+- **Why:** one ask instead of two halves the latency the user feels on their own words —
+  measured 6.8 s vs 12.7 s p50 on the same requests (offline replay, DeepSeek-V4.1-Flash;
+  issue #858) — with the same results.
+- **What keeps two calls:** app events, outcomes (a `command` is set), continuations resuming
+  from a gate checkpoint, and imports (batch intake). An app event's jurisdiction may still be
+  one shared ask over a burst (§6.3a). A permanent failure of the intake ask
+  fails the whole ingestion for good, and rule 2 still surfaces a `user.request`.
 
 ### 6.3 Jurisdiction
 
@@ -177,19 +204,23 @@ the event with each read resource re-pointed to its stored file, and deletes the
 - The model chooses confidence, tier (override), `until` and links.
 - The Core validates each verb against the primitives (§7.1) and applies the valid ones. An
   invalid verb application is dropped with its reason in the decision; the rest still apply.
-- **Same identity reinforces** (#389): before applying an `observe`, the Core compares the
-  record's identity with the entries held. A category's `identity_hint` fields, normalised
-  (`identity.identity_key`), are matched against an active entry of the same category; a match
-  turns the application into a `reinforce` of that entry instead of a new one, unless a field
-  outside the hint that both carry has another value (a moved detail is a new observation, not
-  more evidence). Only categories whose default tier is profile are matched: an `episode`'s or a
-  `commitment`'s hint names a kind of thing, so two lunches share it. A record that would make an
-  app or user entry stronger than the held one (an app's own record of what PPMA only inferred)
-  keeps its observe, so that authority is not dropped. The evidence is added whoever the held entry came from (another app's or the user's record; only adding
-  evidence is open to every actor), the observe's links are dropped, and a proposed confidence
-  above an inferred or extracted entry's is kept. The match is against the working entries, so
-  two observes of one identity in one answer make one entry. The model is told the same rule; the
-  Core applies it whatever the answer.
+- **Same identity reinforces, except an overwrite** (#389, #697): before applying an
+  `observe`, the Core compares its record's identity with active entries of the same category
+  and requested tier. Two ordinary same-identity observations reinforce, keeping evidence and
+  provenance, when overlapping nonidentity fields do not disagree. Benign links such as `about`
+  do not force a duplicate. An explicit `contradicts` link remains an `observe` so rule 14
+  may supersede an earlier user-owned claim; a user never silently retires an app-owned one.
+  Profile and situation observations are never merged across tiers, even if the other tier has
+  a stronger identity match. An existing same-tier situation may refresh its `until`.
+  A profile observation with `until` stays invalid under the primitive contract (§9); the
+  Core reports it rather than silently inferring a new scope. Categories whose default tier
+  is not profile do not take the generic identity redirect (#389).
+  **Held work wins first** (#792, ADR-0039): an observation naming the `work` of a holder-bearing
+  entry always reinforces that entry before overwrite/scope rules apply. The holder never
+  moves to another entry, and its protected claim/tier/expiry never changes through this path.
+  As before, a stronger app or user origin than the matched unheld entry keeps an `observe`,
+  so evidence folding cannot silently downgrade provenance. The matcher reads working entries
+  and the Core enforces the rule regardless of the model answer.
 - **Responses PPMA cannot place** (#262, ADR-0032): single-event jurisdiction also answers
   `unplaced`, what the event takes for granted that PPMA did (a reply to an invitation, an answer
   to a question) when neither surface nor the open work shows it. On an app event (never a
@@ -199,6 +230,51 @@ the event with each read resource re-pointed to its stored file, and deletes the
   commit wakes the Commander (wake kind `unplaced`). The mark is
   committed state, rendered on the entry; it is never cleared in place: an entry that supersedes
   it (the user or a record accounted for it) starts placed. Batch intake does not ask it.
+
+### 6.3a One jurisdiction per burst of app events (#859)
+
+App events often arrive in bursts (a sync, a batch of notifications), and one jurisdiction call
+over all their records answers what several calls in a row would — measured offline
+(DeepSeek-V4.1-Flash, issue #859): 22.4 s vs 41.5 s for three events, with the same verbs,
+deviations and `unplaced` attribution. User events never join a burst: they stay one at a time,
+urgent first, on §6.2a's one ask (#858).
+
+- **Eligible events.** A plain app event on the ordinary path: not a `user.*` event, not a
+  `command.outcome`, not an `app.holder` fact, not a first `ok` stream status, no checkpointed
+  progress, not held for its picture reads (ADR-0036), not an import marker or member, and the
+  early-wake setting off (`PPMA_FAST_EVENTS=on` keeps today's path). Everything else is
+  unchanged.
+- **Prepare before the lock.** The event's gate (on the surfaces as they are) and extract run
+  *before* the space's ingest lock, so app events that arrive together prepare in parallel. A
+  prepare that ends in a final proposal (the gate says noise, or a stage fails for good) is
+  committed alone under the lock, as today; noise never joins a burst.
+- **Ordering.** Each eligible event registers in a per-space registry with its ledger `seq`
+  before it starts preparing. The first caller to take the ingest lock gathers every `ready`
+  event whose `seq` is lower than the lowest `seq` still `preparing` (at most 8, in `seq`
+  order) and judges them as one burst; a caller whose own event is not among them releases the
+  lock and waits. A later event is never judged before an earlier one of the same space, and an
+  event taken by another holder's burst is never handled twice: its call returns that burst's
+  `Handled`.
+- **The ask.** One `ingest.burst_jurisdiction` over two or more prepared events: the
+  single-event jurisdiction framing plus a burst addition, `NOW`, both surfaces, an `EVENTS`
+  block (each event's id, type, app, time and gate summary, in the order they happened), all
+  the records indexed across the burst (each naming its `event_id`), the verbs and the
+  categories, with one output budget. A burst of one asks exactly today's `ingest.jurisdiction`
+  — byte-identical request. The answer carries `apply` and `deviations` as ever, and
+  `unplaced` per event (`{event_id, what}`).
+- **Applying.** An application bound to a record acts as that record's event's actor, else as
+  the first event's (like a chunk's rules); each event's `unplaced` items mark the entries its
+  own event created.
+- **One commit.** The burst is judged under the lock, committed once and followed by the
+  post-entry hooks once. The commit writes the burst's decision for the first member and, for
+  every other member, a decision record naming that member as its trigger, plus every member's
+  durable progress record — so a restart owes no member its intake.
+- **Failures.** A permanent failure of the burst ask (an answer-shape failure included) judges
+  each member alone, in `seq` order, under the same lock hold, each with its own commit —
+  today's path. Any other exception releases the members to handle themselves and re-raises
+  for the holder.
+- **Urgent work still goes first.** The ingest lock is unchanged (§6.1): a user event queued
+  during a burst's judgment is let in before it.
 
 ### 6.4 Commit
 
@@ -326,7 +402,7 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
 | Trigger | Example |
 |---|---|
 | An external surface change | a situation entry created, updated or retired; an entry crossing into the external surface |
-| An answer or outcome tied to open work | a query answer, an answered ask, a mission report, a command that went silent |
+| An answer or outcome tied to open work | a query answer, an answered ask, a mission report, a command that went silent; not a plain shown notice (§6.1, #721) |
 | A plan step falling due | "review the readings every 12 h"; "set monitoring back to normal on Tue 10:00" |
 | An entry's `until` passing | the exit check (§9) |
 | Batch intake finished | §6.5 |
@@ -340,7 +416,7 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
   {"review": "...",
    "commands": [{"target", "type", "args", "about": [entry ids], "premises": [ids],
                  "confidence", "reason", "expires_at"}],
-   "dispatch": {"goal", "context", "tools", "budget", "about": [entry ids]} | null,
+   "dispatch": {"goal", "context", "tools", "difficulty", "budget", "about": [entry ids]} | null,
    "plans":   [{"op": "install"|"amend"|"stop", "plan_id", "about", "steps": [...], "ends"}],
    "silence": "reason, when nothing is done"}
   ```
@@ -353,9 +429,11 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
 - **Open work** (#377) is the Commander's record of what PPMA did and what came of it: one record
   per issued command or dispatch, written by the facade (never a model) and never on `about_me`.
   Its status is `open`, `answered` (an outcome or report came back), `silent` (the deadline passed
-  with no outcome, ADR-0011) or `settled`. The wake an answer or a silence causes shows that
-  record in `WOKE_BY`; every record not yet settled is in `OPEN_WORK` and in its entries'
-  `open_work`. The decision that saw a finished record (`answered` or `silent`) settles it, unless
+  with no outcome, ADR-0011) or `settled`. Except for a plain shown notice (§6.1, #721),
+  an answer or silence wakes the Commander with that record in `WOKE_BY`; a plain shown notice
+  stays `answered` and appears in `OPEN_WORK` on the next substantive wake instead. Every record
+  not yet settled is in `OPEN_WORK` and in its entries' `open_work`. The decision that saw a
+  finished record (`answered` or `silent`) settles it, unless
   work of the decision that issued it is still open, so the answers a held mission waits for
   stay together (§8.6). The skeleton keeps every record for good.
 - **Asked before** (#690): a settled `ui.ask` record keeps its question, and every decide sees
@@ -377,8 +455,10 @@ other commands of the same decision (#248).
 
 Each command carries the model's confidence. It passes through a **confidence step** before it
 is emitted (invariant 10): on Route A it is replaced by the suite's declared prior per command
-type (`FixedCalibrator`, ADR-0022 §4); on Route B a System-1 model answers it, calibrated on
-outcomes (#52, #160). The apps' execution policy decides auto vs ask from it (ADR-0006).
+type (`FixedCalibrator`, ADR-0022 §4), which `LearnedCalibrator` then moves by the space's judged
+outcome labels per (phase, origin, app, type) and raw-confidence band, keeping the prior exactly
+until a bucket has enough labels (#821; ARCHITECTURE.md "Confidence"); on Route B a System-1 model
+answers it, calibrated on outcomes (#52, #160). The apps' execution policy decides auto vs ask from it (ADR-0006).
 
 ### 8.5 Plans
 
@@ -466,7 +546,7 @@ answers wake the Commander, which dispatches with them in `OPEN_WORK`.
 | Category | name, description for the model, extraction hints, data fields, identity hint, default tier, surface threshold |
 | Verb | name, description, preconditions, effect as primitives |
 | Suite guide | playbook text, in every Commander prompt |
-| Calibration priors | per command type (suite TOML at startup; not a state record) |
+| Calibration priors | per command type (suite TOML at startup; not a state record); learned from `calibration/labels/` joined with `calibration/issued/` (#821) |
 
 - **Plug-ins are state records**, like manifests: stored through `core.commit` with provenance,
   and read from state on every call. A new or changed plug-in takes effect on the next call that
@@ -605,7 +685,12 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     (`Entry.hold`: holder, strength, who, offered, until, the report's id, the Core's
     `held_since` keyed on `(holder, who, strength)`, the hand-over, PPMA's claim and released
     claims); `closed` retires it. Only the Core or the entry's own app sets a holder
-    (`set_holder`, no verb names it), so no model answer can. A report whose `causation_id`
+    (`set_holder`, no verb names it), so no model answer can. A held commitment changes only by
+    its own app (primitives rule 9, #792): the user's words, another app and the Core actor may
+    add evidence and links, never supersede, replace, retire it or move its tier or `until`,
+    no new entry may name its `work` (a `contradict` is dropped), and an `observe` naming
+    it reinforces it, so the work keeps one entry and its
+    holder. Words that hand work back reach the Commander, which releases. A report whose `causation_id`
     names PPMA's claim in force reads as `ppma`; a released claim's does not. In the Commander
     (`commander/holding.py`), a command, dispatch or plan effect step bound to a held commitment
     (`about`, `premises`, or its `work` URI in args, goal or context) is checked: `ppma` passes;
@@ -619,8 +704,12 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     wakes the Commander; `executed` makes PPMA the holder, `rejected`/`failed` leaves the work
     unstarted until the app reports again. An app with no claim tool gets an internal claim
     and the user is told. A dispatch on held work that ends other than `completed` releases it
-    (the app's `holding: release` tool, else the user is told once); a release only ever ends
-    PPMA's own hold. A plan's effect step is checked again when it fires, and held unless PPMA
+    (the app's `holding: release` tool, else the user is told once); so does a won claim no
+    work uses: on the wake its outcome caused, when the decision binds no command (a `ui.*` or
+    query included; a claim or release is not a use), dispatch or plan (whatever its steps) to
+    the work, issued or withheld, and no other open work or active plan hangs on it,
+    the Core releases it (#792; the held effect is not kept to start by itself, the outcome
+    wake decides). A release only ever ends PPMA's own hold. A plan's effect step is checked again when it fires, and held unless PPMA
     holds the work then (firing can neither claim nor ask). A work URI binds only itself, never
     a longer URI it prefixes. The Core's ask or notice goes to the PPMA inbox in the owner's
     space, else to the work's app only if that app shows it. Claims, releases, `ui.*`
@@ -629,9 +718,19 @@ These hold whatever the model answers. They are the guarantee tests (§17).
 
 ## 15. Concurrency, ordering, failures
 
+- The ingest lock covers what must not interleave: jurisdiction, every commit, the post-entry
+  hooks, outcomes, continuations, resumes, import closes and command-expiry timers. Since #859
+  it no longer covers a plain app event's gate and extract, which run before it (§6.3a): up to
+  as many app events as the background lane has workers prepare at once, while the lock still
+  hands jurisdiction and commits one at a time per space, in ledger order, urgent work first.
 - The Commander reads a surface version. It commits unless an entry it relied on (its `about`
-  and the entries its review cited) changed meanwhile. Any change to the surface is not enough to
-  discard it. Otherwise it reruns on the newer version.
+  and the entries its review cited) or an open work record it saw changed meanwhile. Any change to
+  the surface is not enough to discard it. Otherwise it reruns on the newer version. A notice or
+  brief (`ui.notify`, `ui.deliver_brief`) it saw open and that the app reported `executed` on its
+  own with no result or detail meanwhile (§6.1) does not count: that answer says only that it was
+  shown, and creates no separate `answer` wake (#721). Its answered work remains in `OPEN_WORK`
+  until the next substantive wake lets the Commander see and settle it (§8.2); a decision already
+  made while it was open is still valid (#834).
 - One Commander wake at a time per space. Triggers arriving during a wake are coalesced into the
   next one.
 - **An answer that breaks its schema is re-asked once**, with the validation error. If the second

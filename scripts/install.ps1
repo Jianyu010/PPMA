@@ -21,6 +21,43 @@ function Invoke-Native([string]$File, [string[]]$Arguments) {
     & $File @Arguments
     if ($LASTEXITCODE -ne 0) { throw "$File failed with exit code $LASTEXITCODE" }
 }
+function ConvertTo-UvArgumentLine([string[]]$Arguments) {
+    # Start-Process joins -ArgumentList with spaces and quotes nothing, so an argument holding a
+    # space (a path under a Unicode profile) would reach uv as several arguments, and an empty one
+    # would vanish into the separator run. Quote each element, doubling the backslashes that
+    # precede an embedded quote or close the argument.
+    ($Arguments | ForEach-Object {
+        if ($_ -eq '') { return '""' }
+        if ($_ -notmatch '[\s"]') { return $_ }
+        $quoted = '"'
+        $pending = 0
+        foreach ($character in $_.ToCharArray()) {
+            if ($character -eq '\') { $pending++; continue }
+            if ($character -eq '"') { $quoted += ('\' * ($pending * 2 + 1)) + '"'; $pending = 0; continue }
+            $quoted += ('\' * $pending) + $character
+            $pending = 0
+        }
+        $quoted + ('\' * ($pending * 2)) + '"'
+    }) -join ' '
+}
+function Invoke-UvCapture([string]$UvExecutable, [string[]]$Arguments) {
+    # Windows PowerShell 5.1 decodes redirected native output using a legacy code page. uv emits
+    # UTF-8, so capture bytes to files and decode explicitly before using Unicode filesystem paths.
+    $argumentLine = ConvertTo-UvArgumentLine $Arguments
+    $outputPath = Join-Path ([IO.Path]::GetTempPath()) ("ppma-uv-" + [guid]::NewGuid().ToString('N') + '.out')
+    $errorPath = Join-Path ([IO.Path]::GetTempPath()) ("ppma-uv-" + [guid]::NewGuid().ToString('N') + '.err')
+    try {
+        $process = Start-Process -FilePath $UvExecutable -ArgumentList $argumentLine -Wait -PassThru `
+            -NoNewWindow -RedirectStandardOutput $outputPath -RedirectStandardError $errorPath
+        if ($process.ExitCode -ne 0) {
+            $details = if (Test-Path $errorPath) { [IO.File]::ReadAllText($errorPath, [Text.Encoding]::UTF8).Trim() } else { '' }
+            throw "uv $($Arguments -join ' ') failed with exit code $($process.ExitCode). $details"
+        }
+        return [IO.File]::ReadAllText($outputPath, [Text.Encoding]::UTF8).Trim()
+    } finally {
+        Remove-Item -LiteralPath $outputPath,$errorPath -Force -ErrorAction SilentlyContinue
+    }
+}
 function Get-CommandPath([string]$Name) {
     $found = Get-Command $Name -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($found) { return $found.Source }
@@ -149,9 +186,16 @@ if ($Uninstall) {
     Remove-Item -LiteralPath $StartMenu,$DesktopShortcut -Force -ErrorAction SilentlyContinue
     $uv = Get-UvPath
     if ($uv) {
-        $toolDir = & $uv tool dir
-        if ($LASTEXITCODE -ne 0 -or -not $toolDir) { throw 'Could not locate uv tool installations.' }
-        $toolDir = "$toolDir".Trim()
+        $toolBin = Invoke-UvCapture -UvExecutable $uv -Arguments @('tool','dir','--bin')
+        $codeExe = Join-Path $toolBin 'ppma-code.exe'
+        if (Test-Path $codeExe) {
+            & $codeExe --login off
+            if ($LASTEXITCODE -ne 0) { throw 'Could not stop the Git and GitHub connector.' }
+            & $uv tool uninstall ppma-connector-code
+            if ($LASTEXITCODE -ne 0) { throw "uv could not remove the Git and GitHub connector (exit $LASTEXITCODE)." }
+        }
+        $toolDir = Invoke-UvCapture -UvExecutable $uv -Arguments @('tool','dir')
+        if (-not $toolDir) { throw 'Could not locate uv tool installations.' }
         if (Test-Path (Join-Path $toolDir 'ppma')) {
             & $uv tool uninstall ppma
             if ($LASTEXITCODE -ne 0) { throw "uv could not remove the ppma tool (exit $LASTEXITCODE)." }
@@ -237,18 +281,28 @@ try {
         Where-Object { $_.Name -match '^ppma-[0-9]' } | Select-Object -First 1).FullName
     if (-not $contractWheel -or -not $bridgeWheel -or -not $ppmaWheel) { throw 'PPMA wheels were not built.' }
     Invoke-Native $uv @('tool','install','--force','--python',$python,'--with','keyring>=25.0','--with',$contractWheel,'--with',$bridgeWheel,$ppmaWheel)
-    $toolBin = & $uv tool dir --bin
-    if ($LASTEXITCODE -ne 0 -or -not $toolBin) { throw 'Could not locate uv tool executables.' }
-    $toolBin = "$toolBin".Trim()
+    $toolBin = Invoke-UvCapture -UvExecutable $uv -Arguments @('tool','dir','--bin')
+    if (-not $toolBin) { throw 'Could not locate uv tool executables.' }
     $ppmaExe = Join-Path $toolBin 'ppma.exe'
     if (-not (Test-Path $ppmaExe)) { throw "ppma.exe was not installed in $toolBin." }
 
-    $offerDir = Join-Path (& $uv tool dir) 'ppma\share\ppma\connectors'
+    $toolDir = Invoke-UvCapture -UvExecutable $uv -Arguments @('tool','dir')
+    if (-not $toolDir) { throw 'Could not locate uv tool installations.' }
+    $offerDir = Join-Path $toolDir 'ppma\share\ppma\connectors'
     New-Item -ItemType Directory -Force -Path $offerDir | Out-Null
     foreach ($connectorFile in (Get-ChildItem (Join-Path $sourceDir 'connectors') -Filter pyproject.toml -Recurse -ErrorAction SilentlyContinue)) {
         if ((Get-Content $connectorFile.FullName -Raw) -match '\[project\.entry-points\."ppma\.connectors"\]') {
             Invoke-Native $uv @('build','--quiet','--wheel','--python',$python,'--out-dir',$offerDir,$connectorFile.Directory.FullName)
         }
+    }
+    $requestedConnectors = @($env:PPMA_CONNECTORS -split '[,;\s]+' | Where-Object { $_ })
+    try {
+        & (Join-Path $sourceDir 'scripts\install-connectors.ps1') `
+            -SourceDir $sourceDir -WheelDir $wheelDir -UvExecutable $uv -ToolBin $toolBin
+        if ($LASTEXITCODE -ne 0) { throw 'The standalone connector installer failed.' }
+    } catch {
+        if ('code' -in $requestedConnectors) { throw }
+        Write-Warning "Git & GitHub connector setup did not finish: $_"
     }
 
     $electronArch = switch -Regex ($arch) { 'ARM64' { 'arm64'; break } 'AMD64' { 'x64'; break } default { throw "Unsupported Windows architecture: $arch" } }

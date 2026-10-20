@@ -2,12 +2,20 @@
 
 import asyncio
 import email.message
+import io
 import urllib.error
 from typing import Any
+from unittest.mock import Mock, patch
 
 import pytest
 
-from ppma.hyper_agent.adapters.agents.llm_client import LLMClient, LLMError, LLMTransientError
+from ppma.hyper_agent.adapters.agents.llm_client import (
+    MAX_RESPONSE_BYTES,
+    LLMClient,
+    LLMError,
+    LLMTransientError,
+    post_json,
+)
 from ppma.hyper_agent.ports import TransientInferenceError
 
 
@@ -20,6 +28,140 @@ def _response(
         "choices": [{"message": {"role": "assistant", "content": text}}],
         "usage": {"prompt_tokens": 12, "completion_tokens": 3},
     }
+
+
+class FakeHTTPResponse(io.BytesIO):
+    """A real byte stream that records the maximum HTTP read and response closure."""
+
+    def __init__(self, data: bytes, content_length: str | None = None) -> None:
+        super().__init__(data)
+        self.headers = {"Content-Length": content_length} if content_length else {}
+        self.read_sizes: list[int] = []
+        self.bytes_read = 0
+
+    def read(self, size: int | None = -1) -> bytes:
+        assert size is not None
+        assert 0 < size <= 64 * 1024
+        self.read_sizes.append(size)
+        chunk = super().read(size)
+        self.bytes_read += len(chunk)
+        return chunk
+
+
+def _http_post(data: bytes, content_length: str | None = None) -> tuple[FakeHTTPResponse, Any]:
+    response = FakeHTTPResponse(data, content_length)
+    opener = Mock(return_value=response)
+
+    def call() -> dict[str, Any]:
+        with patch("urllib.request.urlopen", opener):
+            return post_json("https://example.invalid/v1/chat/completions", {}, {}, 3.0)
+
+    return response, (call, opener)
+
+
+@pytest.mark.parametrize("size", [MAX_RESPONSE_BYTES - 1, MAX_RESPONSE_BYTES])
+def test_http_response_at_or_below_cap_is_accepted(size: int) -> None:
+    body = b'{"value":"' + b"a" * (size - len(b'{"value":""}')) + b'"}'
+    response, (call, opener) = _http_post(body, "1")
+    assert len(body) == size
+    assert len(call()["value"]) > 0
+    assert response.closed
+    assert opener.call_count == 1
+
+
+@pytest.mark.parametrize("content_length", [None, "1", str(MAX_RESPONSE_BYTES * 2)])
+def test_oversized_http_body_is_rejected_before_json_decode(content_length: str | None) -> None:
+    body = b"SECRET-PROVIDER-BODY" + b"x" * MAX_RESPONSE_BYTES
+    response, (call, opener) = _http_post(body, content_length)
+    with pytest.raises(LLMError, match="exceeds 8 MiB") as info:
+        call()
+    assert "SECRET" not in str(info.value)
+    assert response.bytes_read == MAX_RESPONSE_BYTES + 1
+    assert response.closed
+    assert opener.call_count == 1
+
+
+@pytest.mark.parametrize("body", [b"secret-invalid-json", b"\xff", b"[]", b"null"])
+def test_malformed_http_envelope_is_permanent_and_sanitized(body: bytes) -> None:
+    response, (call, opener) = _http_post(body)
+    with pytest.raises(LLMError) as info:
+        call()
+    assert not isinstance(info.value, LLMTransientError)
+    assert "secret" not in str(info.value)
+    assert response.closed
+    assert opener.call_count == 1
+
+
+@pytest.mark.parametrize("body", [b"secret-invalid-json", b"\xff", b"[]", b"null"])
+def test_malformed_http_envelope_through_client_is_permanent_without_retry(body: bytes) -> None:
+    response, (call, opener) = _http_post(body)
+    client = LLMClient(
+        base_url="https://example.invalid/v1",
+        model="model",
+        api_key="never-leak-key",
+        post=lambda _url, _headers, _body, _timeout: call(),
+    )
+    with pytest.raises(LLMError) as info:
+        _complete(client)
+    assert not isinstance(info.value, TransientInferenceError)
+    assert "never-leak-key" not in str(info.value)
+    assert "secret-invalid-json" not in str(info.value)
+    assert response.closed
+    assert opener.call_count == 1
+
+
+def test_deeply_nested_json_envelope_is_permanent_without_retry() -> None:
+    # Some JSON decoders report excessive nesting as RecursionError, not JSONDecodeError.
+    raw = b"[" * 20_000 + b"]" * 20_000
+    response, (call, opener) = _http_post(raw)
+    client = LLMClient(base_url="https://example.invalid/v1", model="m", post=lambda *args: call())
+    with pytest.raises(LLMError, match="invalid JSON or UTF-8"):
+        _complete(client)
+    assert opener.call_count == 1
+    assert response.closed
+
+
+def test_valid_http_envelope_flows_through_client_without_retry() -> None:
+    encoded = b'{"model":"m","id":"r","choices":[{"message":{"content":"ok"}}]}'
+    response, (call, opener) = _http_post(encoded)
+    client = LLMClient(base_url="https://example.invalid/v1", model="m", post=lambda *args: call())
+    assert _complete(client).text == "ok"
+    assert response.closed
+    assert opener.call_count == 1
+
+
+def test_bad_http_envelope_with_budget_does_not_trigger_fallback_retry() -> None:
+    response, (call, opener) = _http_post(b"invalid JSON and PRIVATE-SERVER-TEXT")
+    client = LLMClient(base_url="https://example.invalid/v1", model="m", post=lambda *args: call())
+    with pytest.raises(LLMError) as info:
+        asyncio.run(
+            client.complete(
+                "ingest.gate",
+                [{"role": "user", "content": "hi"}],
+                json_mode=True,
+                max_tokens=32,
+            )
+        )
+    assert "PRIVATE-SERVER-TEXT" not in str(info.value)
+    assert response.closed
+    assert opener.call_count == 1
+
+
+class ChunkedHTTPResponse(FakeHTTPResponse):
+    def read(self, size: int | None = -1) -> bytes:
+        assert size is not None
+        return super().read(min(size, 4096))
+
+
+def test_chunked_response_without_content_length_obeys_actual_byte_limit() -> None:
+    response = ChunkedHTTPResponse(b"{" + b"x" * (MAX_RESPONSE_BYTES + 100))
+    opener = Mock(return_value=response)
+    with patch("urllib.request.urlopen", opener), pytest.raises(LLMError, match="exceeds 8 MiB"):
+        post_json("https://example.invalid/v1/chat/completions", {}, {}, 3.0)
+    assert response.bytes_read == MAX_RESPONSE_BYTES + 1
+    assert response.closed
+    assert all(0 < size <= 64 * 1024 for size in response.read_sizes)
+    assert opener.call_count == 1
 
 
 class FakeTransport:

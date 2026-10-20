@@ -31,6 +31,10 @@ PostJson = Callable[[str, dict[str, str], dict[str, Any], float], dict[str, Any]
 """Injected transport: one POST returning the decoded JSON object (no vendor SDK)."""
 
 
+MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+"""Maximum accepted bytes for one HTTP chat-completions response (8 MiB)."""
+
+
 class LLMError(Exception):
     """A chat-completions call failed; the message carries the task and status, never the key."""
 
@@ -66,7 +70,22 @@ def post_json(
         method="POST",
     )
     with urllib.request.urlopen(request, timeout=timeout) as response:
-        decoded = json.loads(response.read().decode("utf-8"))
+        # Count actual bytes rather than trusting Content-Length (which may be absent or false).
+        # Bounded reads include a one-byte overflow probe at exactly the limit.
+        chunks: list[bytes] = []
+        remaining = MAX_RESPONSE_BYTES
+        while remaining:
+            chunk = response.read(min(64 * 1024, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        if remaining == 0 and response.read(1):
+            raise LLMError("chat-completions response exceeds 8 MiB limit")
+        try:
+            decoded = json.loads(b"".join(chunks).decode("utf-8"))
+        except (ValueError, RecursionError):
+            raise LLMError("chat-completions response contains invalid JSON or UTF-8") from None
     if not isinstance(decoded, dict):
         raise LLMError("chat-completions response is not a JSON object")
     return decoded

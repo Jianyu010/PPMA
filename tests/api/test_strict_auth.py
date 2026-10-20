@@ -194,6 +194,7 @@ async def test_cross_app_reads_and_converse_are_the_owners(tmp_path: Path) -> No
             f"/v0/spaces/{_SPACE}/memory/views/about_me",
             f"/v0/spaces/{_SPACE}/dispatches",
             f"/v0/spaces/{_SPACE}/dispatches/{missing}",
+            f"/v0/spaces/{_SPACE}/plans",
             f"/v0/spaces/{_SPACE}/decisions/{missing}/explain",
         ]
         for path in reads:

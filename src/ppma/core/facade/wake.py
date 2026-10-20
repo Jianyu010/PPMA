@@ -14,7 +14,9 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from functools import partial
 
+from ppma.core import proactivity
 from ppma.core.calibration import FAST, NORMAL
 from ppma.core.commander import allowlist, receipts
 from ppma.core.commander.commander import Commander
@@ -22,9 +24,9 @@ from ppma.core.commander.plan_ops import apply_ops
 from ppma.core.commander.plans import PlanOp
 from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.tools import MANIFESTS_PREFIX, load_manifests
-from ppma.core.commander.wakes import WAKE_PREFIX, woke_by_from
+from ppma.core.commander.wakes import WAKE_PREFIX, WokeBy, woke_by_from
 from ppma.core.commander.work import WorkRecord, closed
-from ppma.core.commit import PPMA_TRIGGER_FAILED, command_id
+from ppma.core.commit import CONVERSE_TURN, PPMA_TRIGGER_FAILED, command_id
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, BasisRef, CommandDraft, DecisionKind, Delta
 from ppma.core.facade.commits import Commit, decision, decision_kind
@@ -35,14 +37,20 @@ from ppma.core.ingestor.progress import parse as parse_progress
 from ppma.core.ingestor.proposal import USER_REQUEST_WAKE, until_timer_key
 from ppma.core.ingestor.surfaces import entry_key
 from ppma.core.ingestor.user_words import answered_requests
-from ppma.core.records import SYSTEM_SPACE
+from ppma.core.records import (
+    COULD_NOT_ANSWER,
+    INBOX_APP,
+    NOTHING_TO_ADD,
+    OWNER_SPACE,
+    SYSTEM_SPACE,
+)
 from ppma.core.skeleton.nodes import Node, entry_node
 from ppma.core.surface import holding
 from ppma.core.surface.entry import EventSource, Hold
 from ppma.core.surface.primitives import set_holder
 from ppma.storage.ports.read import EventLedgerReader, StateRecord
 from ppma_contracts.manifest import AppManifest
-from ppma_contracts.standard import UI_ASK
+from ppma_contracts.standard import UI_ASK, USER_REQUEST
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +58,10 @@ RERUNS = 3
 """How often a wake reruns its ask because a relied-on key changed meanwhile (spec §15)."""
 
 COMMAND_EXPIRY = "command_expiry"
+
+ANSWER_SCAN = 2000
+"""How many ledger entries after a request ``Wake._feed_answers`` reads for its converse reply:
+the reply is recorded seconds after the request, so it lies well inside this window."""
 
 
 def _slots(commands: Sequence[CommandDraft], kept: Sequence[CommandDraft]) -> tuple[int, ...]:
@@ -85,6 +97,34 @@ def _events_of(wakes: Sequence[StateRecord]) -> tuple[str, ...]:
             if isinstance(event_id, str) and event_id not in found:
                 found.append(event_id)
     return tuple(found)
+
+
+def still_holds(seen: WorkRecord, now: WorkRecord | None) -> bool:
+    """Whether a decision taken on ``seen`` still holds for the record as it is ``now`` (#834):
+    the Commander read it as it is (it changed only before that read), or it was a notice or
+    brief since reported shown (:func:`shown_meanwhile`)."""
+    return now == seen or shown_meanwhile(seen, now)
+
+
+def shown_meanwhile(seen: WorkRecord, now: WorkRecord | None) -> bool:
+    """Whether the only change from ``seen`` to ``now`` is a notice or brief, open when the
+    Commander read it, answered by a plain "shown" outcome (``WorkRecord.shown``, #834).
+
+    Such a command asks nothing: that answer says it was shown, which a decision taken while it
+    was open already assumed. It creates no separate ``answer`` wake (#721); the next substantive
+    wake sees the answered record. A ``failed`` or ``expired`` answer, or one with a result or
+    detail, can change what to do, so it
+    still makes the Commander ask again, as does any other change to the record.
+    """
+    if now is None or not now.shown or seen.finished:
+        return False
+    update = {
+        "status": now.status,
+        "answer": now.answer,
+        "answered_at": now.answered_at,
+        "shown": now.shown,
+    }
+    return seen.model_copy(update=update) == now
 
 
 class ReliedOnChanged(Exception):
@@ -143,8 +183,17 @@ class Wake:
                 # Consume only early wakes: unrelated normal work must retain its full review.
                 wakes = fast_wakes[:8]
             woke_by = woke_by_from(wakes, kinds=extra.kinds, refs=extra.refs, text=extra.text)
+            # The owner's dial (#820): kinds the level does not decide on never reach the model;
+            # a wake left with none is recorded as held, its records consumed.
+            level = await proactivity.load(self._commit.state, space)
+            kept = proactivity.allowed(level, woke_by.kinds)
+            if woke_by.kinds and not kept:
+                return await self._held(space, wakes, woke_by, level, trigger=trigger, extra=extra)
+            if kept != woke_by.kinds:
+                woke_by = woke_by.model_copy(update={"kinds": kept})
             phase = FAST if FAST_WAKE in woke_by.kinds else NORMAL
             events = _events_of(wakes)
+            woke_by = await self._with_feed_answers(space, woke_by, events, wakes)
             work = await self._commit.work(space)
             events = tuple(
                 dict.fromkeys(
@@ -186,6 +235,7 @@ class Wake:
             proposal = await self._commander.wake(
                 space,
                 woke_by,
+                refresh=partial(self._late_answers, space, woke_by, _events_of(wakes), wakes),
                 fast=phase == FAST,
                 events=original_events,
                 receipt_text=receipt_text,
@@ -228,6 +278,99 @@ class Wake:
                 logger.info("v0 wake on %s: a relied-on entry changed; asking again", trigger)
         raise AssertionError("unreachable")
 
+    async def _late_answers(
+        self,
+        space: str,
+        woke_by: WokeBy,
+        events: Sequence[str],
+        wakes: Sequence[StateRecord],
+    ) -> WokeBy:
+        """The feed's answer may be recorded while the Commander decides: read it again before
+        the repeat guard, never waiting for it (#815 review F5)."""
+        if woke_by.answered_only:
+            return woke_by
+        return await self._with_feed_answers(space, woke_by, events, wakes)
+
+    async def _with_feed_answers(
+        self,
+        space: str,
+        woke_by: WokeBy,
+        events: Sequence[str],
+        wakes: Sequence[StateRecord],
+    ) -> WokeBy:
+        """``woke_by`` with the feed's answers to the waking inbox requests (ADR-0040, #810).
+
+        ``answered_only`` (the repeat guard) holds only when every waking event is such an
+        answered request: a folded wake may carry another event whose notice is not a repeat,
+        and a record written before ``WakeNote.events`` names none, so it cannot be ruled out
+        (#815 review F3).
+        """
+        if USER_REQUEST_WAKE not in woke_by.kinds or space != OWNER_SPACE:
+            return woke_by
+        answered = await self._feed_answers(space, (*events, *woke_by.plain_refs))
+        if not answered:
+            return woke_by
+        every_record_named = all(
+            isinstance(wake.value.get("events"), list) and wake.value["events"] for wake in wakes
+        )
+        only = bool(events) and every_record_named and set(events) <= set(answered)
+        return woke_by.model_copy(
+            update={"answered": tuple(answered.values()), "answered_only": only}
+        )
+
+    async def _feed_answers(self, space: str, refs: Sequence[str]) -> dict[str, str]:
+        """The replies the PPMA inbox already gave the requests among ``refs``, by request id
+        (ADR-0040, #810).
+
+        A request from the request box is answered from memory by a converse turn beside its
+        intake; the reply shares the request's id as correlation and is recorded after it. A
+        reply that says the engine could not answer is no answer. A reply not yet recorded is
+        not waited for: acting never waits on the answer.
+        """
+        if self._ledger is None:
+            return {}
+        found: dict[str, str] = {}
+        for ref in dict.fromkeys(refs):
+            request = await self._ledger.get(space, ref)
+            if request is None:
+                continue
+            message = request.message
+            if message.type != USER_REQUEST or message.source.app != INBOX_APP:
+                continue
+            reply = await self._reply_to(space, message.id, after=request.seq)
+            # Neither "could not answer" nor an empty reply answered the user (#815 F7).
+            if (
+                reply is not None
+                and not reply.startswith(COULD_NOT_ANSWER)
+                and reply != NOTHING_TO_ADD
+            ):
+                found[message.id] = reply
+        return found
+
+    async def _reply_to(self, space: str, request_id: str, *, after: int) -> str | None:
+        """The converse reply correlated with ``request_id``, recorded after seq ``after``."""
+        assert self._ledger is not None
+        end = after + ANSWER_SCAN
+        # The reply is usually among the first entries after the request: read a small page
+        # first and grow only while pages come back full (#815 review F6).
+        size = 20
+        while after < end:
+            page = await self._ledger.read(space, after=after, limit=min(size, end - after))
+            if not page:
+                return None
+            for entry in page:
+                message = entry.message
+                if (
+                    message.type == CONVERSE_TURN
+                    and message.correlation_id == request_id
+                    and message.payload.get("role") == "assistant"
+                ):
+                    text = message.payload.get("text")
+                    return text.strip() or None if isinstance(text, str) else None
+            after = page[-1].seq
+            size = min(size * 2, 500)
+        return None
+
     async def _receipts(self, space: str, events: Sequence[str]) -> dict[str, receipts.Receipt]:
         """The effects the waking events have already caused, by effect digest (#405 §3)."""
         found: dict[str, receipts.Receipt] = {}
@@ -245,6 +388,22 @@ class Wake:
             record = await self._commit.state.get(space, key)
             found[key] = None if record is None else record.version
         return found
+
+    async def _relied_on_changed(
+        self, space: str, snapshot: Mapping[str, int | None], seen: Sequence[WorkRecord]
+    ) -> bool:
+        """Whether a key the Commander relied on changed since its read. ``snapshot`` holds the
+        versions taken before the ask, so a work record is judged by the copy the Commander read
+        (:func:`still_holds`, #834)."""
+        current = await self._versions(space, tuple(snapshot))
+        changed = [key for key in snapshot if current[key] != snapshot[key]]
+        if not changed:
+            return False
+        by_key = {record.key: record for record in seen}
+        if any(key not in by_key for key in changed):
+            return True
+        now = await self._commit.work(space)
+        return not all(still_holds(by_key[key], now.get(by_key[key].id)) for key in changed)
 
     async def _manifest_versions(self) -> dict[str, int]:
         """Every app manifest's version: the tools a proposal was validated against."""
@@ -336,7 +495,7 @@ class Wake:
             basis = (*basis, BasisRef("phase", FAST))
 
         async def build(version: int) -> ActivationDecision:
-            if await self._versions(space, tuple(snapshot)) != snapshot:
+            if await self._relied_on_changed(space, snapshot, proposal.work):
                 raise ReliedOnChanged
             if (issued.commands or plans) and await self._manifest_versions() != manifests:
                 # An app re-registered while the model was thinking: its tools may have changed.
@@ -534,6 +693,44 @@ class Wake:
             nodes=tuple(entry_node(entry) for entry in retired),
             note=f" — rule 14: answered, retired {ids}",
         )
+
+    async def _held(
+        self,
+        space: str,
+        wakes: Sequence[StateRecord],
+        woke_by: WokeBy,
+        level: proactivity.Level,
+        *,
+        trigger: str,
+        extra: WakeInput,
+    ) -> Handled:
+        """The dial held this wake (#820): its records consumed, no model call, and a held
+        record the owner's counts read (older ones pruned)."""
+        decision_id = self._ids()
+        now = self._commit.clock()
+        rationale = f"proactivity is {level.name}: not deciding on {', '.join(woke_by.kinds)}"
+        held = [
+            (row.key, row.value)
+            for row in await self._commit.state.list(space, prefix=proactivity.HELD_PREFIX)
+        ]
+        deltas = (
+            *extra.deltas,
+            *(Delta(key=record.key, value=None) for record in wakes),
+            proactivity.held_delta(decision_id, woke_by.kinds, at=now),
+            *proactivity.expired_held(held, now),
+        )
+
+        async def build(version: int) -> ActivationDecision:
+            return decision(
+                decision_id,
+                rationale=rationale,
+                basis=(BasisRef("owner", f"proactivity:{level.name}"),),
+                deltas=deltas,
+                expected_version=version,
+            )
+
+        logger.info("v0 wake on %s held: %s", trigger, rationale)
+        return await self._commit.apply(space, build, trigger=trigger)
 
     async def _record_failure(
         self,

@@ -1,0 +1,333 @@
+"""A clearance-refused app event can be read again without doorbell redelivery (#560)."""
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import anyio
+import pytest
+
+from ppma.bootstrap.wiring import wire_core
+from ppma.core.calibration import FixedCalibrator
+from ppma.core.commit import Committer
+from ppma.core.triggers import EventTrigger
+from ppma.hyper_agent.adapters.agents.fake import FakeAgent, default_answer
+from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
+from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest
+from ppma.hyper_agent.ports.errors import NotClearedError, PermanentInferenceError
+from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
+from ppma.missions.sandbox import Sandbox
+from ppma.runtime.lanes import LaneItem
+from ppma.runtime.service import Runtime
+from ppma.storage.adapters.memory import InMemoryEventLedger, InMemoryStateStore
+from ppma_contracts.ids import new_ulid
+from ppma_contracts.ingest import MessageBatch
+from tests.runtime import helpers
+
+
+async def _refused(built: helpers.Built, event_id: str) -> dict[str, Any]:
+    with anyio.fail_after(5):
+        while True:
+            marker = await built.state.get("s1", f"refusals/{event_id}")
+            if marker is not None:
+                return dict(marker.value)
+            await anyio.sleep(0.01)
+
+
+async def _done(built: helpers.Built, event_id: str) -> dict[str, Any]:
+    with anyio.fail_after(5):
+        while True:
+            marker = await built.state.get("s1", f"refusals/{event_id}")
+            if marker is not None and marker.value.get("status") == "done":
+                return dict(marker.value)
+            await anyio.sleep(0.01)
+
+
+def _agent() -> FakeAgent:
+    return helpers.fake_agent(
+        {
+            "ingest.gate": [
+                NotClearedError(
+                    "not cleared for health",
+                    engine="fake",
+                    level="cloud",
+                    missing=frozenset({"health"}),
+                ),
+                default_answer,
+            ]
+        }
+    )
+
+
+@pytest.mark.anyio
+async def test_reread_kept_event_once_with_provenance(tmp_path: Path) -> None:
+    built = helpers.build_runtime(tmp_path, agent=_agent())
+    await built.runtime.start()
+    try:
+        message = helpers.event("s1", "notes.page_saved", payload={"title": "Planning"})
+        await built.runtime.doorbell.ingest("s1", MessageBatch(messages=[message]))
+        refused = await _refused(built, message.id)
+        assert refused["status"] == "refused"
+        assert refused["engine"] == "fake"
+        assert refused["missing"] == ["health"]
+        assert await built.runtime.reread_available("s1") == 1
+
+        assert await built.runtime.reread_refused("s1") == 1
+        assert await built.runtime.reread_refused("s1") == 0
+        done = await _done(built, message.id)
+        assert await built.runtime.reread_available("s1") == 0
+        assert done["original_failure_id"] == refused["original_failure_id"]
+
+        decisions = await built.state.list("s1", prefix="decisions/")
+        reread = [r for r in decisions if r.value.get("trigger") == f"reread:{message.id}"]
+        assert len(reread) == 1
+        assert {"kind": "reread", "ref": refused["original_failure_id"], "note": None} in (
+            reread[0].value["basis"]
+        )
+        assert (
+            sum(
+                1
+                for entry in await built.ledger.read("s1", limit=100)
+                if entry.message.id == message.id
+            )
+            == 1
+        )
+        progress = await built.state.get("s1", f"ingest/{message.id}")
+        assert progress is not None
+        assert progress.value["ingestion"]["status"] == "committed"
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_queued_reread_survives_restart_before_handoff(tmp_path: Path) -> None:
+    built = helpers.build_runtime(tmp_path, agent=_agent())
+    await built.runtime.start()
+    message = helpers.event("s1", "notes.page_saved", payload={"title": "Planning"})
+    try:
+        await built.runtime.doorbell.ingest("s1", MessageBatch(messages=[message]))
+        await _refused(built, message.id)
+        assert await built.core.claim_refusals("s1") == [message.id]
+        assert await built.core.claim_refusals("s1") == []
+        assert await built.core.queued_refusals("s1") == [message.id]
+    finally:
+        await built.runtime.stop()
+
+    # The server stopped after the durable claim but before submitting the lane item.
+    resumed = Runtime(
+        built.core,
+        built.router,
+        built.ledger,
+        built.runtime._harness,
+        Sandbox(tmp_path),
+        state=built.state,
+    )
+    await resumed.start()
+    try:
+        assert (await _done(built, message.id))["status"] == "done"
+        assert await built.core.queued_refusals("s1") == []
+    finally:
+        await resumed.stop()
+
+
+@pytest.mark.anyio
+async def test_other_permanent_failures_never_offer_reread(tmp_path: Path) -> None:
+    agent = helpers.fake_agent({"ingest.gate": PermanentInferenceError("bad output")})
+    built = helpers.build_runtime(tmp_path, agent=agent)
+    await built.runtime.start()
+    try:
+        message = helpers.event("s1", "notes.page_saved", payload={"title": "Planning"})
+        await built.runtime.doorbell.ingest("s1", MessageBatch(messages=[message]))
+        with anyio.fail_after(5):
+            while await built.state.get("s1", f"ingest/{message.id}") is None:
+                await asyncio.sleep(0.01)
+        assert await built.runtime.reread_available("s1") == 0
+        assert await built.runtime.reread_refused("s1") == 0
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_uncaught_reread_failure_retires_claim_in_same_decision(tmp_path: Path) -> None:
+    """A failed lane handoff cannot leave an endless restart/re-read loop (#560)."""
+    built = helpers.build_runtime(tmp_path, agent=_agent())
+    await built.runtime.start()
+    try:
+        message = helpers.event("s1", "notes.page_saved", payload={"title": "Planning"})
+        await built.runtime.doorbell.ingest("s1", MessageBatch(messages=[message]))
+        refused = await _refused(built, message.id)
+        assert await built.core.claim_refusals("s1") == [message.id]
+        entry = await built.ledger.get("s1", message.id)
+        assert entry is not None
+        await built.runtime._record_failure(
+            LaneItem(trigger=EventTrigger("s1", entry.seq, message, reread=True)),
+            PermanentInferenceError("unexpected permanent failure outside Ingestor"),
+            transient=False,
+        )
+        marker = await _done(built, message.id)
+        assert marker["status"] == "done"
+        assert marker["original_failure_id"] == refused["original_failure_id"]
+        assert await built.core.queued_refusals("s1") == []
+        assert await built.core.claim_refusals("s1") == []
+        decided = await built.state.list("s1", prefix="decisions/")
+        failed = [x for x in decided if x.value.get("trigger") == f"reread:{message.id}"]
+        assert len(failed) == 1
+        assert {"kind": "reread", "ref": refused["original_failure_id"], "note": None} in (
+            failed[0].value["basis"]
+        )
+    finally:
+        await built.runtime.stop()
+
+
+class _SwitchAgent:
+    """Hot-swap ClearedAgent after owner approval without bypassing its actual trust check."""
+
+    def __init__(self, inner: FakeAgent) -> None:
+        self.name = "trust-switch"
+        self.inner = inner
+        self._current = ClearedAgent(inner, EngineTrust.of(TrustLevel.CLOUD))
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        return await self._current.ask(request)
+
+    def approve(self) -> None:
+        self._current = ClearedAgent(
+            self.inner,
+            EngineTrust.of(TrustLevel.CLOUD, ("health", "financial", "personal")),
+        )
+
+
+@pytest.mark.anyio
+async def test_real_clearance_guard_refuses_unsent_then_allows_reread(tmp_path: Path) -> None:
+    ledger = InMemoryEventLedger()
+    state = InMemoryStateStore()
+    committer = Committer(ledger, state)
+    inner = helpers.fake_agent()
+    switched = _SwitchAgent(inner)
+    wired = wire_core(
+        committer,
+        state,
+        ledger,
+        switched,
+        calibrator=FixedCalibrator(),
+        clock=helpers.utcnow,
+        ids=new_ulid,
+    )
+    runtime = Runtime(
+        wired.core, wired.router, ledger, wired.harness, Sandbox(tmp_path), state=state
+    )
+    built = helpers.Built(runtime, wired.core, ledger, state, wired.views, inner, wired.router)
+    await runtime.start()
+    try:
+        message = helpers.event("s1", "notes.page_saved", payload={"title": "Planning"})
+        await runtime.doorbell.ingest("s1", MessageBatch(messages=[message]))
+        refused = await _refused(built, message.id)
+        assert refused["missing"]
+        assert inner.requests == [], "uncleared agent must refuse before egress"
+        switched.approve()
+        assert await runtime.reread_refused("s1") == 1
+        assert (await _done(built, message.id))["status"] == "done"
+        assert inner.requests, "the cleared agent must receive the reread"
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_transient_reread_lane_failure_can_be_reoffered_without_restart(
+    tmp_path: Path,
+) -> None:
+    """A temporary failure returns to owner-actionable state without a server restart (#560)."""
+    built = helpers.build_runtime(tmp_path, agent=_agent())
+    await built.runtime.start()
+    message = helpers.event("s1", "notes.page_saved", payload={"title": "Planning"})
+    try:
+        await built.runtime.doorbell.ingest("s1", MessageBatch(messages=[message]))
+        refused = await _refused(built, message.id)
+        assert await built.core.claim_refusals("s1") == [message.id]
+        entry = await built.ledger.get("s1", message.id)
+        assert entry is not None
+        await built.runtime._record_failure(
+            LaneItem(trigger=EventTrigger("s1", entry.seq, message, reread=True)),
+            TimeoutError("temporary outage"),
+            transient=True,
+        )
+        marker = await built.state.get("s1", f"refusals/{message.id}")
+        assert marker is not None
+        assert marker.value["status"] == "refused"
+        assert marker.value["original_failure_id"] == refused["original_failure_id"]
+        assert await built.core.queued_refusals("s1") == []
+        assert await built.runtime.reread_available("s1") == 1
+        assert await built.runtime.reread_refused("s1") == 1
+        done = await _done(built, message.id)
+        assert done["original_failure_id"] == refused["original_failure_id"]
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_renewed_refusal_extends_window_but_keeps_original_failure(tmp_path: Path) -> None:
+    """Re-refusal updates eligibility time without rewriting its first failure (#560 F3)."""
+    now = [datetime(2026, 10, 1, tzinfo=UTC)]
+
+    def clock() -> datetime:
+        return now[0]
+
+    refusals = [
+        NotClearedError(
+            "health not cleared",
+            engine="fake",
+            level="cloud",
+            missing=frozenset({"health"}),
+        )
+        for _ in range(2)
+    ]
+    agent = helpers.fake_agent({"ingest.gate": refusals}, clock=clock)
+    built = helpers.build_runtime(tmp_path, agent=agent, clock=clock)
+    await built.runtime.start()
+    try:
+        message = helpers.event("s1", "notes.page_saved", payload={"title": "Planning"})
+        await built.runtime.doorbell.ingest("s1", MessageBatch(messages=[message]))
+        first = await _refused(built, message.id)
+        assert first["at"] == now[0].isoformat()
+        now[0] += timedelta(days=6, hours=23)
+        assert await built.runtime.reread_refused("s1") == 1
+        with anyio.fail_after(5):
+            while True:
+                rerefused = await built.state.get("s1", f"refusals/{message.id}")
+                if (
+                    rerefused is not None
+                    and rerefused.value.get("status") == "refused"
+                    and rerefused.value.get("latest_failure_id") != first["latest_failure_id"]
+                ):
+                    break
+                await anyio.sleep(0.01)
+        assert rerefused is not None
+        assert rerefused.value["at"] == now[0].isoformat()
+        assert rerefused.value["original_failure_id"] == first["original_failure_id"]
+        assert await built.runtime.reread_available("s1") == 1
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_missing_original_event_is_retired_before_a_replay_claim(tmp_path: Path) -> None:
+    """Ledger eviction cannot produce an unfinishable queued marker (#560 F5)."""
+    built = helpers.build_runtime(tmp_path, agent=_agent())
+    await built.runtime.start()
+    try:
+        message = helpers.event("s1", "notes.page_saved", payload={"title": "Planning"})
+        await built.runtime.doorbell.ingest("s1", MessageBatch(messages=[message]))
+        refused = await _refused(built, message.id)
+        assert refused["status"] == "refused"
+        # Simulate the ledger's retention/eviction deleting the original lookup.
+        built.ledger._by_id["s1"].pop(message.id)
+        assert await built.ledger.get("s1", message.id) is None
+        assert await built.runtime.reread_refused("s1") == 0
+        record = await built.state.get("s1", f"refusals/{message.id}")
+        assert record is not None
+        assert record.value["status"] == "gone"
+        assert await built.core.queued_refusals("s1") == []
+        assert await built.runtime.reread_available("s1") == 0
+    finally:
+        await built.runtime.stop()

@@ -1,9 +1,9 @@
 """The call: everything one ``command.decide`` ask reads, gathered from state (plan §8).
 
 ``gather`` reads the space's entries, open work, plans, the manifests, the plug-ins (usage,
-guide, thresholds, versions) and renders the context blocks in the prompts doc's order:
-``NOW``, ``SURFACE_EXTERNAL``, ``WOKE_BY``, ``OPEN_WORK``, ``ASKED`` (when PPMA asked the user
-anything lately, #690), ``TOOLS``, ``GUIDE``. The same
+guide, thresholds, versions) and assembles the task's context blocks. At the Core ask
+boundary, stable ``TOOLS`` and ``GUIDE`` move first, then the external surface, the
+wake and open work, and ``NOW`` last (#783). The same
 loaders serve the exit check. Reads only, through ``StateReader``.
 """
 
@@ -32,6 +32,9 @@ from ppma.core.commander.work import (
 from ppma.core.flow import state as flow_state
 from ppma.core.flow.labels import Labeller, entry_sources
 from ppma.core.plugins.registry import PluginRegistry
+from ppma.core.proactivity import DEFAULT as BALANCED
+from ppma.core.proactivity import Level
+from ppma.core.proactivity import load as load_proactivity
 from ppma.core.records import STREAMS_PREFIX
 from ppma.core.surface.entry import Entry, EventSource
 from ppma.core.surface.render import OpenWorkItem, split
@@ -91,6 +94,8 @@ class SpaceView:
     """Every finished ``ui.ask`` of the space, newest first (#690); ``recent`` picks the window."""
     take_open: dict[str, bool] = field(default_factory=dict)
     """Per app, the owner's pinned ``take_open`` (ADR-0039 point 7); unpinned apps default."""
+    proactivity: Level = BALANCED
+    """The owner's proactivity dial (#820): the decide framing's level line and the ask cap."""
 
     event_sources: tuple[EventSource, ...] = ()
 
@@ -148,6 +153,7 @@ async def view(state: StateReader, registry: PluginRegistry, space: str) -> Spac
         },
         asked=past_asks(every.values()),
         take_open=await load_take_open(state, space),
+        proactivity=await load_proactivity(state, space),
     )
 
 

@@ -32,6 +32,8 @@ from ppma_contracts.standard import UI_ASK
 GATE = Task.INGEST_GATE
 EXTRACT = Task.INGEST_EXTRACT
 JURISDICTION = Task.INGEST_JURISDICTION
+INTAKE = Task.INGEST_INTAKE
+BURST_JURISDICTION = Task.INGEST_BURST_JURISDICTION
 BATCH_EXTRACT = Task.INGEST_BATCH_EXTRACT
 BATCH_JURISDICTION = Task.INGEST_BATCH_JURISDICTION
 TRIM = Task.INGEST_TRIM
@@ -53,6 +55,23 @@ output tokens, nearly all reasoning (whether `asserted` holds, whether "my mothe
 relation). The framing's "extract without deliberating" shortened it with the same records
 (replays: p50 898/710 -> 641/516 tokens); its "include it" keeps such a relation, which a bare
 "pick the plainer reading" dropped."""
+
+INTAKE_BUDGET = AskBudget(max_tokens=8192, effort="low")
+"""``ingest.intake``'s output budget (prompts doc §2a), a runaway bound: extract's and
+jurisdiction's caps together, since the one answer does both jobs (#858)."""
+
+BURST_JURISDICTION_CAP = 16384
+"""The most output one ``ingest.burst_jurisdiction`` answer may take (#859): a runaway bound."""
+
+
+def burst_jurisdiction_budget(events: int) -> AskBudget:
+    """``ingest.burst_jurisdiction``'s output budget (prompts doc §3a): one answer does the
+    jurisdiction of ``events`` events, so it carries a single jurisdiction's cap per event, up to
+    ``BURST_JURISDICTION_CAP`` (review F4: a fixed cap cut larger bursts' answers off, and the
+    fallback then asked once per event, the cost bursts exist to avoid)."""
+    tokens = JURISDICTION_BUDGET.max_tokens or 4096
+    return AskBudget(max_tokens=min(tokens * max(events, 1), BURST_JURISDICTION_CAP), effort="low")
+
 
 # ------------------------------------------------------------------ framings (§1-§4, §7)
 GATE_FRAMING = """\
@@ -127,9 +146,15 @@ def extract_framing(command: Mapping[str, JsonValue] | None) -> str:
     return EXTRACT_ASK_ANSWER_FRAMING if is_ask_answer(command) else EXTRACT_OUTCOME_FRAMING
 
 
-JURISDICTION_FRAMING = """\
-Decide what these records do to PPMA's memory, using the verbs offered.
+def single_intake(message: Message, command: Mapping[str, JsonValue] | None) -> bool:
+    """Whether one ``ingest.intake`` ask replaces extract and jurisdiction for this event (#858):
+    a ``user.*`` event that answers no command (``command`` is ``None``)."""
+    return message.type.startswith("user.") and command is None
 
+
+JURISDICTION_LEAD = "Decide what these records do to PPMA's memory, using the verbs offered."
+
+JURISDICTION_BODY = """\
 For each record, work out whether it is new, more evidence for an existing entry, a change to
 one, in conflict with one, or not worth keeping. Match records to existing entries by meaning,
 not wording ("Alex" may be an entry about a tennis partner). An entry with the same category,
@@ -154,6 +179,8 @@ Decide without deliberating: when two verbs fit, pick the simpler one and move o
 re-check dates, weekdays or arithmetic, and do not weigh how the answer will be judged. Keep
 the answer short: list only the entries you create or change, a few words per reason, and
 never restate entries or records that stay as they are."""  # noqa: RUF001  # prompts doc §3 verbatim
+
+JURISDICTION_FRAMING = f"{JURISDICTION_LEAD}\n\n{JURISDICTION_BODY}"
 
 RESPONDS_ADDITION = """\
 Last, ask whether this event **responds to** something PPMA did: a reply to a message or an
@@ -185,6 +212,17 @@ BATCH_JURISDICTION_FRAMING = f"{JURISDICTION_FRAMING}\n\n{BATCH_JURISDICTION_ADD
 SINGLE_JURISDICTION_FRAMING = f"{JURISDICTION_FRAMING}\n\n{RESPONDS_ADDITION}"
 """What ``ingest.jurisdiction`` is asked with: the base framing plus ``RESPONDS_ADDITION``."""
 
+BURST_ADDITION = """\
+These events arrived together and are listed in EVENTS in the order they happened. Judge them in
+that order, as if each came alone: what an earlier event in the list establishes counts as held
+when a later one refers to it ("that reminder" may be a record of an earlier event here, not an
+entry). Every record names its `event_id`. `unplaced` is per event: give each item's `event_id`.
+"""
+"""The burst addition to the single-event jurisdiction framing (prompts doc §3a, #859)."""
+
+BURST_JURISDICTION_FRAMING = f"{SINGLE_JURISDICTION_FRAMING}\n\n{BURST_ADDITION}"
+"""What ``ingest.burst_jurisdiction`` is asked with over a burst of app events (#859)."""
+
 USER_WORDS_ADDITION = """\
 This event is the user's own words to PPMA. A question or a one-off ask ("what model are you
 using?", "look into X", "any actionable items?") is not something to remember: create no entry
@@ -199,6 +237,41 @@ thing said: never add an episode that only restates the user's message."""
 USER_JURISDICTION_FRAMING = f"{JURISDICTION_FRAMING}\n\n{USER_WORDS_ADDITION}"
 """What ``ingest.jurisdiction`` is asked with for a ``user.*`` event: never ``unplaced`` (the
 user's own words are never a response PPMA must place, rule 12)."""
+
+INTAKE_RECORDS_PART = """\
+Read this event, the user's own words to PPMA, and decide what it does to PPMA's memory, in one
+answer with two parts.
+
+First, `records`: extract what the event says, as records of the given categories, exactly as
+you would if no surface were shown. Use only what the event and its attachments contain. Do not
+guess what it refers to elsewhere: write names and references as they appear ("Alex", "the usual
+run", "that reminder"), and keep the source's numbers and times exactly. One record per distinct
+thing, including what a surface already holds (the second part then reinforces that entry
+instead) and a person the user names with their link to the user ("my mother"). Give each a
+one-line `text` a person could read, and the structured `data` that matters (including the
+category's identity hint fields where the event gives them). If the event clearly contains
+things of other categories than those offered, name them in `other_categories`.
+
+If a picture is attached, say what is in it: name what you identify in the picture in the
+record's `text`, and list it in `data` under `seen`. Do not estimate numbers the event does not
+give (an amount, a size, a total).
+
+When a record could fit two categories, pick the plainer one.
+
+Second, `apply` and `deviations`: decide what these records do to PPMA's memory, using the verbs
+offered. A verb's `record` argument is the index of the record in your own `records` list
+(0-based). "Keep the answer short" below is about `apply`, never about `records`; and always fill
+`deviations` when the words change or depart from something a surface holds."""
+
+USER_INTAKE_FRAMING = f"{INTAKE_RECORDS_PART}\n\n{JURISDICTION_BODY}\n\n{USER_WORDS_ADDITION}"
+"""What ``ingest.intake`` is asked with for a ``user.*`` event (#858): the records part, then the
+jurisdiction body, then the user-words addition. The answer has no ``unplaced`` (rule 12: the
+user's own words are never a response PPMA must place)."""
+
+INTAKE_QUESTION = (
+    "What records does this event contain, which verb applications do they call for, "
+    "and what deviates?"
+)
 
 
 def jurisdiction_framing(message: Message) -> str:

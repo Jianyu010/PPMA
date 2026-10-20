@@ -40,9 +40,9 @@ from tests.runtime import helpers
 _NOW = datetime(2026, 10, 13, 6, 0, 0, tzinfo=UTC)
 
 
-def _flaky_extract(failures: int, error: Exception) -> list[Any]:
-    """An ``ingest.extract`` script: ``failures`` errors, then the text-extracting answer."""
-    return [error] * failures + [helpers.extract_text]
+def _flaky_intake(failures: int, error: Exception) -> list[Any]:
+    """An ``ingest.intake`` script: ``failures`` errors, then the text-intake answer (#858)."""
+    return [error] * failures + [helpers.intake_text]
 
 
 def _build(
@@ -86,8 +86,8 @@ def _batch(space: str, type_: str, payload: dict[str, object]) -> MessageBatch:
     return MessageBatch(messages=[helpers.event(space, type_, payload=payload)])
 
 
-def _extract_calls(agent: FakeAgent) -> int:
-    return sum(1 for request in agent.requests if request.task == "ingest.extract")
+def _intake_calls(agent: FakeAgent) -> int:
+    return sum(1 for request in agent.requests if request.task == "ingest.intake")
 
 
 async def _event_decisions(state: InMemoryStateStore, space: str, message_id: str) -> list[Any]:
@@ -101,7 +101,7 @@ async def _event_decisions(state: InMemoryStateStore, space: str, message_id: st
 @pytest.mark.anyio
 async def test_transient_failure_is_retried_until_exactly_one_decision(tmp_path: Path) -> None:
     agent = helpers.fake_agent(
-        {"ingest.extract": _flaky_extract(2, TransientInferenceError("429 rate limited"))}
+        {"ingest.intake": _flaky_intake(2, TransientInferenceError("429 rate limited"))}
     )
     runtime, state, _, _ = _build(tmp_path, agent=agent)
     await runtime.start()
@@ -114,7 +114,7 @@ async def test_transient_failure_is_retried_until_exactly_one_decision(tmp_path:
             await anyio.sleep(0.05)
         # the whole handle was retried (nothing committed before the ask), and decided once
         assert len(await _event_decisions(state, "s1", message.id)) == 1
-        assert _extract_calls(agent) == 3
+        assert _intake_calls(agent) == 3
     finally:
         await runtime.stop()
 
@@ -130,7 +130,7 @@ async def test_transient_retry_uses_wall_time_not_the_domain_clock(tmp_path: Pat
         retry_delays.append(seconds)
 
     agent = helpers.fake_agent(
-        {"ingest.extract": _flaky_extract(1, TransientInferenceError("429 rate limited"))}
+        {"ingest.intake": _flaky_intake(1, TransientInferenceError("429 rate limited"))}
     )
     runtime, state, _, _ = _build(
         tmp_path,
@@ -145,7 +145,7 @@ async def test_transient_retry_uses_wall_time_not_the_domain_clock(tmp_path: Pat
         with anyio.fail_after(5.0):
             while not await _event_decisions(state, "s1", message.id):
                 await anyio.sleep(0.01)
-        assert _extract_calls(agent) == 2
+        assert _intake_calls(agent) == 2
         assert retry_delays == [0.0]
     finally:
         await runtime.stop()
@@ -162,7 +162,7 @@ async def test_status_reports_a_lane_waiting_to_retry(tmp_path: Path) -> None:
 
     board = ActivityBoard(clock=lambda: _NOW, state=None)
     agent = helpers.fake_agent(
-        {"ingest.extract": _flaky_extract(1, TransientInferenceError("429 rate limited"))}
+        {"ingest.intake": _flaky_intake(1, TransientInferenceError("429 rate limited"))}
     )
     runtime, _, _, _ = _build(tmp_path, agent=agent, retry_sleep=hold, activity=board)
     await runtime.start()

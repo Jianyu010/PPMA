@@ -43,12 +43,40 @@ ppma-code --repo ~/code/proj --login on               # save the repos, serve th
 ppma-code --login off                                 # stop; no longer start at login
 ```
 
-`--login on` writes a LaunchAgent (`~/Library/LaunchAgents/com.ppma.connector.code.login.plist`)
+On macOS, `--login on` writes a LaunchAgent (`~/Library/LaunchAgents/com.ppma.connector.code.login.plist`)
 that runs the connector on the saved repos and restarts it whenever it stops. It hands on the
-shell's proxy variables, and its log is `~/Library/Logs/ppma-code.log`. It refuses when no repo is
-saved. `--login refresh` restarts the connector only when the agent is on. An install or update of
-PPMA upgrades an installed connector and refreshes it (ADR-0037). The data directory, the token
-and the link are never touched. macOS only for now.
+shell's proxy variables, and its log is `~/Library/Logs/ppma-code.log`. On Windows, `--login on`
+registers a per-user Task Scheduler task, starts it immediately, and retries up to three times if
+the connector exits. On both platforms it refuses when no repository is saved. `--login off`
+stops and removes the login item; `--login refresh` restarts the connector only when it is already
+enabled. An install or update of PPMA upgrades an installed connector and refreshes it (ADR-0037).
+The data directory, token and link are never touched.
+
+### Windows
+
+From a PPMA checkout in PowerShell, install PPMA and the standalone connector with:
+
+```powershell
+$env:PPMA_SOURCE = (Get-Location).Path
+$env:PPMA_CONNECTORS = 'code'
+.\scripts\install.ps1
+```
+
+After installation, make the `uv` tool directory available in `PATH` if the installer reported
+that it is missing, then save a GitHub CLI token in Windows Credential Manager and start watching
+one or more native Git work trees:
+
+```powershell
+gh auth token | ppma-code.exe --set-token
+ppma-code.exe --repo 'E:\code\project' --login on
+```
+
+The second command saves the repository and starts the connector now and at the next user login.
+Open PPMA → *Link your apps* → **Git & GitHub** → Link. To add another repository later, use
+*Repositories* on the linked app, or `ppma-code.exe --add-repo 'E:\code\another-project'`.
+`ppma-code.exe --login off` stops the connector and removes its login task; it keeps the saved
+token, repositories, connector data and link. Re-running `scripts/install.ps1` upgrades the
+connector when installed; `PPMA_CONNECTORS=code` also installs it on a fresh setup.
 
 Without a token the connector runs local-only (reflogs only); GitHub is `None` and the tools
 report that a token is missing. `PPMA_CODE_GITHUB_TOKEN` overrides the keyring (tests and a live

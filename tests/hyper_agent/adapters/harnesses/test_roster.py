@@ -1,0 +1,565 @@
+"""The dispatch roster: ``choose`` and ``RosterHarness`` (#855) — fake agents only, no CLI run."""
+
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import ClassVar
+
+import pytest
+
+from ppma.hyper_agent.adapters.harnesses import roster
+from ppma.hyper_agent.adapters.harnesses.roster import (
+    Candidate,
+    Choice,
+    RosterHarness,
+    choose,
+    engine_of,
+)
+from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest
+from ppma.hyper_agent.ports.harness import (
+    Budget,
+    DispatchEnvelope,
+    DispatchOutcome,
+    DispatchResult,
+)
+from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
+from ppma.hyper_agent.ports.types import ModelProvenance, Usage
+
+CLOUD = EngineTrust.of(TrustLevel.CLOUD)
+LOCAL = EngineTrust.of(TrustLevel.LOCAL)
+
+
+def _cli(
+    kind: str,
+    *,
+    checked_in: bool = True,
+    available: bool = True,
+    trust: EngineTrust = LOCAL,
+    model: str | None = None,
+    models: tuple[str, ...] = (),
+) -> Candidate:
+    return Candidate(
+        id=kind,
+        kind=kind,
+        available=available,
+        checked_in=checked_in,
+        workspace=True,
+        trust=trust,
+        model=model,
+        models=models,
+    )
+
+
+def _openai(
+    agent_id: str = "main",
+    *,
+    checked_in: bool = True,
+    available: bool = True,
+    trust: EngineTrust = CLOUD,
+    model: str | None = "slot-model",
+    agent: Agent | None = None,
+) -> Candidate:
+    return Candidate(
+        id=agent_id,
+        kind="openai",
+        available=available,
+        checked_in=checked_in,
+        workspace=False,
+        trust=trust,
+        model=model,
+        agent=agent if agent is not None else RecordingAgent("unused"),
+    )
+
+
+class RecordingAgent:
+    """A stand-in engine: answers the mission ask and records what it was asked."""
+
+    def __init__(self, label: str) -> None:
+        self.label = label
+        self.requests: list[AskRequest] = []
+
+    @property
+    def name(self) -> str:
+        return self.label
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        self.requests.append(request)
+        return AskAnswer(
+            text=None,
+            json={
+                "outcome": "completed",
+                "report": f"ran on {self.label}",
+                "evidence": [],
+                "proposed": {"commands": [], "plan": None},
+            },
+            options=None,
+            calibrated=False,
+            provenance=ModelProvenance(adapter=self.label, model=None, at=datetime.now(UTC)),
+            usage=Usage(),
+        )
+
+
+class StubCliAgent:
+    """Stand-in for ``CliAgent``: records how the roster built it, answers like an engine."""
+
+    built: ClassVar[list["StubCliAgent"]] = []
+
+    def __init__(
+        self,
+        kind: str,
+        *,
+        model: str | None = None,
+        clock: object = None,
+        hidden: object = (),
+        files: object = None,
+        command: str | None = None,
+        run: object = None,
+        sandbox: object = None,
+        cwd: Path | None = None,
+        workspace: bool = False,
+    ) -> None:
+        self.kind = kind
+        self.model = model
+        self.cwd = cwd
+        self.workspace = workspace
+        self.inner = RecordingAgent(f"cli-{kind}")
+        StubCliAgent.built.append(self)
+
+    @property
+    def name(self) -> str:
+        return self.inner.name
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        return await self.inner.ask(request)
+
+
+class FixedSource:
+    """A roster source the test mutates between runs (a check-in without a restart)."""
+
+    def __init__(self, candidates: list[Candidate]) -> None:
+        self.candidates = candidates
+
+    async def dispatch_candidates(self) -> list[Candidate]:
+        return list(self.candidates)
+
+
+class StubHarness:
+    """The fallback: records the envelope and answers like today's main-agent ask."""
+
+    def __init__(self) -> None:
+        self.ran: list[DispatchEnvelope] = []
+
+    @property
+    def name(self) -> str:
+        return "stub"
+
+    async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
+        self.ran.append(envelope)
+        return _result(envelope, "fallback ran")
+
+
+def _result(envelope: DispatchEnvelope, report: str) -> DispatchResult:
+    return DispatchResult(
+        dispatch_id=envelope.dispatch_id,
+        outcome=DispatchOutcome.COMPLETED,
+        report=report,
+        evidence=(),
+        artifacts=(),
+        log="",
+        proposed_delta=None,
+        usage=Usage(),
+        provenance=ModelProvenance(adapter="stub", model=None, at=datetime.now(UTC)),
+    )
+
+
+def _envelope(
+    *,
+    difficulty: str = "medium",
+    sensitivity: frozenset[str] | None = frozenset({"general"}),
+    workspace: Path | None = None,
+) -> DispatchEnvelope:
+    return DispatchEnvelope(
+        dispatch_id="dispatch-1",
+        goal="G",
+        completion_criteria=(),
+        context=(),
+        tool_scope=(),
+        budget=Budget(max_wall_seconds=60),
+        deadline=None,
+        stop_conditions=(),
+        workspace=workspace or Path("/tmp/dispatch-1"),
+        sensitivity=sensitivity,
+        difficulty=difficulty,
+    )
+
+
+# ------------------------------------------------------------------ choose
+
+
+@pytest.mark.parametrize(
+    ("difficulty", "model", "effort"),
+    [("easy", "haiku", "low"), ("medium", "sonnet", "medium"), ("hard", "opus", "high")],
+)
+def test_choose_maps_claude_code_model_and_effort_by_difficulty(
+    difficulty: str, model: str, effort: str
+) -> None:
+    choice = choose([_cli("claude-code")], difficulty, frozenset({"general"}))
+    assert choice is not None
+    assert (choice.kind, choice.model, choice.effort) == ("claude-code", model, effort)
+    assert engine_of(choice) == f"claude-code:{model} effort={effort}"
+
+
+def test_choose_returns_none_when_nothing_is_checked_in() -> None:
+    assert choose([_cli("claude-code", checked_in=False)], "hard", None) is None
+    assert choose([], "hard", None) is None
+
+
+def test_choose_skips_unavailable_candidates() -> None:
+    candidates = [_cli("claude-code", available=False), _openai()]
+    choice = choose(candidates, "hard", frozenset({"general"}))
+    assert choice is not None
+    assert choice.kind == "openai"
+    assert choose([_cli("claude-code", available=False)], "hard", None) is None
+
+
+@pytest.mark.parametrize("difficulty", ["easy", "medium", "hard"])
+def test_choose_prefers_a_workspace_cli_over_an_openai_engine(difficulty: str) -> None:
+    choice = choose([_openai(), _cli("codex")], difficulty, frozenset({"general"}))
+    assert choice is not None
+    assert choice.kind == "codex"
+
+
+@pytest.mark.parametrize("difficulty", ["medium", "hard"])
+def test_choose_prefers_claude_code_then_codex_then_opencode(difficulty: str) -> None:
+    candidates = [_cli("opencode"), _cli("codex"), _cli("claude-code")]
+    for expected in ("claude-code", "codex", "opencode"):
+        choice = choose(candidates, difficulty, frozenset({"general"}))
+        assert choice is not None
+        assert choice.kind == expected
+        candidates = [item for item in candidates if item.id != expected]
+
+
+def test_choose_easy_prefers_opencode_over_codex_over_claude_code() -> None:
+    candidates = [_cli("claude-code"), _cli("codex"), _cli("opencode")]
+    for expected in ("opencode", "codex", "claude-code"):
+        choice = choose(candidates, "easy", frozenset({"general"}))
+        assert choice is not None
+        assert choice.kind == expected
+        candidates = [item for item in candidates if item.id != expected]
+
+
+def test_choose_excludes_a_candidate_whose_trust_does_not_clear_the_sensitivity() -> None:
+    cloud = _cli("claude-code", trust=CLOUD)
+    # A named sensitive label the engine is not cleared for...
+    assert choose([cloud], "hard", frozenset({"health"})) is None
+    # ...and an unstamped envelope, which counts as every sensitive label.
+    assert choose([cloud], "hard", None) is None
+    local = _cli("claude-code", trust=LOCAL)
+    assert choose([local], "hard", frozenset({"health", "personal"})) is not None
+    cleared = _openai(trust=LOCAL)
+    assert choose([cloud, cleared], "hard", frozenset({"financial"})) is not None
+
+
+def test_choose_keeps_the_configured_model_for_codex_and_openai() -> None:
+    choice = choose([_cli("codex", model="cfg-model")], "easy", frozenset({"general"}))
+    assert choice is not None
+    assert choice.model == "cfg-model"
+    assert engine_of(choice) == "codex:cfg-model effort=low"
+    choice = choose([_openai(model="slot-model")], "hard", frozenset({"general"}))
+    assert choice is not None
+    assert engine_of(choice) == "openai:slot-model effort=high"
+
+
+@pytest.mark.parametrize(
+    ("difficulty", "models", "expected"),
+    [
+        ("easy", ("vendor/big-pro", "vendor/flash-mini"), "vendor/flash-mini"),
+        ("easy", ("vendor/x-lite", "vendor/flash", "vendor/small"), "vendor/x-lite"),
+        ("hard", ("vendor/flash-mini", "vendor/gpt-pro"), "vendor/gpt-pro"),
+        ("hard", ("vendor/a", "vendor/b-max"), "vendor/b-max"),
+        ("medium", ("vendor/pro", "vendor/mini"), "vendor/pro"),
+        ("easy", ("vendor/none-match",), "vendor/none-match"),
+        ("hard", ("vendor/none-match",), "vendor/none-match"),
+        ("easy", (), None),
+        ("hard", (), None),
+    ],
+)
+def test_choose_picks_the_opencode_model_by_name(
+    difficulty: str, models: tuple[str, ...], expected: str | None
+) -> None:
+    choice = choose([_cli("opencode", models=models)], difficulty, frozenset({"general"}))
+    assert choice is not None
+    assert choice.model == expected
+
+
+def test_choose_reads_an_unreadable_difficulty_as_medium() -> None:
+    choice = choose([_cli("claude-code")], "brutal", frozenset({"general"}))
+    assert choice is not None
+    assert (choice.model, choice.effort) == ("sonnet", "medium")
+    assert choose([_cli("claude-code")], "brutal", frozenset({"general"})) == choose(
+        [_cli("claude-code")], "medium", frozenset({"general"})
+    )
+
+
+# ------------------------------------------------------------------ RosterHarness
+
+
+def _harness(
+    source: FixedSource,
+    *,
+    claude_calls: list[tuple[Path, str | None]] | None = None,
+    fallback: StubHarness | None = None,
+) -> tuple[RosterHarness, StubHarness]:
+    stub = fallback if fallback is not None else StubHarness()
+    calls = claude_calls if claude_calls is not None else []
+
+    def claude(workspace: Path, model: str | None) -> Agent:
+        calls.append((workspace, model))
+        return RecordingAgent("claude-code")
+
+    harness = RosterHarness(
+        source,
+        stub,
+        clock=lambda: datetime.now(UTC),
+        claude=claude,
+        cli_sandbox=lambda kind, workspace: lambda argv, hidden, *, environ: tuple(argv),
+        hidden=(),
+    )
+    return harness, stub
+
+
+@pytest.mark.anyio
+async def test_roster_runs_a_claude_code_dispatch_in_its_workspace(tmp_path: Path) -> None:
+    claude_calls: list[tuple[Path, str | None]] = []
+    source = FixedSource([_cli("claude-code")])
+    harness, fallback = _harness(source, claude_calls=claude_calls)
+    envelope = _envelope(difficulty="easy", workspace=tmp_path)
+    result = await harness.run(envelope)
+    assert result.engine == "claude-code:haiku effort=low"
+    assert result.report == "ran on claude-code"
+    assert result.provenance.adapter == "workspace:claude-code", "the agent that ran is named"
+    assert claude_calls == [(tmp_path, "haiku")]
+    assert not fallback.ran
+
+
+@pytest.mark.anyio
+async def test_roster_runs_codex_and_opencode_dispatches_as_workspace_clis(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    StubCliAgent.built.clear()
+    monkeypatch.setattr(roster, "CliAgent", StubCliAgent)
+    envelope = _envelope(difficulty="hard", workspace=tmp_path)
+    harness, _fallback = _harness(FixedSource([_cli("codex")]))
+    result = await harness.run(envelope)
+    assert result.engine == "codex effort=high"
+    assert result.report == "ran on cli-codex"
+    (built,) = StubCliAgent.built
+    assert (built.kind, built.cwd, built.workspace, built.model) == ("codex", tmp_path, True, None)
+
+    StubCliAgent.built.clear()
+    source = FixedSource([_cli("opencode", models=("vendor/mini", "vendor/pro"))])
+    harness, _fallback = _harness(source)
+    envelope = _envelope(difficulty="easy", workspace=tmp_path)
+    result = await harness.run(envelope)
+    assert result.engine == "opencode:vendor/mini effort=low"
+    (built,) = StubCliAgent.built
+    assert (built.kind, built.cwd, built.workspace) == ("opencode", tmp_path, True)
+    assert built.model == "vendor/mini"
+
+
+@pytest.mark.anyio
+async def test_roster_runs_an_openai_slot_as_one_ask_of_its_agent() -> None:
+    agent = RecordingAgent("slot-engine")
+    source = FixedSource([_openai(agent=agent, model="slot-model")])
+    harness, fallback = _harness(source)
+    result = await harness.run(_envelope(difficulty="medium"))
+    assert result.engine == "openai:slot-model effort=medium"
+    assert result.report == "ran on slot-engine"
+    assert result.provenance.adapter == "ask:slot-engine"
+    assert not fallback.ran
+
+
+@pytest.mark.anyio
+async def test_roster_pins_the_chosen_effort_on_the_mission_ask() -> None:
+    agent = RecordingAgent("slot-engine")
+    source = FixedSource([_openai(agent=agent)])
+    harness, _fallback = _harness(source)
+    await harness.run(_envelope(difficulty="hard"))
+    assert agent.requests[0].budget.effort == "high"
+
+
+@pytest.mark.anyio
+async def test_roster_falls_back_when_no_candidate_is_checked_in() -> None:
+    source = FixedSource([_cli("claude-code", checked_in=False), _openai(checked_in=False)])
+    harness, fallback = _harness(source)
+    envelope = _envelope(difficulty="medium")
+    result = await harness.run(envelope)
+    assert result.engine is None
+    assert result.report == "fallback ran"
+    assert fallback.ran == [envelope]
+
+
+@pytest.mark.anyio
+async def test_a_check_in_reaches_the_next_dispatch_without_a_restart() -> None:
+    source = FixedSource([_cli("claude-code", checked_in=False)])
+    harness, fallback = _harness(source)
+    first = await harness.run(_envelope(difficulty="medium"))
+    assert first.report == "fallback ran"
+    source.candidates = [replace(source.candidates[0], checked_in=True)]
+    second = await harness.run(_envelope(difficulty="medium"))
+    assert second.report == "ran on claude-code"
+    assert second.engine == "claude-code:sonnet effort=medium"
+    assert len(fallback.ran) == 1
+
+
+@pytest.mark.anyio
+async def test_roster_does_not_send_to_an_engine_that_is_not_cleared(tmp_path: Path) -> None:
+    """``choose`` excludes a candidate whose trust does not clear the envelope's sensitivity,
+    so the fallback answers and nothing is sent to an uncleared engine (ADR-0033)."""
+    claude_calls: list[tuple[Path, str | None]] = []
+    source = FixedSource([_cli("claude-code", trust=CLOUD)])
+    harness, fallback = _harness(source, claude_calls=claude_calls)
+    envelope = _envelope(difficulty="medium", sensitivity=frozenset({"health"}))
+    result = await harness.run(envelope)
+    assert result.report == "fallback ran"
+    assert claude_calls == []
+    assert fallback.ran == [envelope]
+
+    # A local engine is cleared for every sensitive label and runs the dispatch.
+    source.candidates = [_cli("claude-code", trust=LOCAL)]
+    result = await harness.run(
+        _envelope(difficulty="medium", sensitivity=frozenset({"health"}), workspace=tmp_path)
+    )
+    assert result.report == "ran on claude-code"
+    assert len(fallback.ran) == 1
+
+
+def test_engine_of_formats_kind_model_and_effort() -> None:
+    choice = Choice(id="codex", kind="codex", model=None, effort="medium")
+    assert engine_of(choice) == "codex effort=medium"
+    choice = Choice(id="x", kind="openai", model="m", effort="high")
+    assert engine_of(choice) == "openai:m effort=high"
+
+
+def test_a_pinned_claude_code_model_wins_over_the_difficulty_alias() -> None:
+    """#860 review F7: ``--agent-model`` still reaches missions under ``--agent claude-code``."""
+    for difficulty in ("easy", "medium", "hard"):
+        choice = choose(
+            [_cli("claude-code", model="claude-pinned")], difficulty, frozenset({"general"})
+        )
+        assert choice is not None
+        assert choice.model == "claude-pinned"
+
+
+@pytest.mark.anyio
+async def test_decide_capabilities_follow_check_in_and_are_vendor_free() -> None:
+    source = FixedSource([_cli("codex", checked_in=False), _openai()])
+    harness, _ = _harness(source)
+    # The decide hint must not promise workspace tools from an unchecked CLI or from
+    # an engine that could be refused if the dispatch adds unknown sensitive sources.
+    no_workspace = await harness.capabilities(frozenset({"general"}))
+    assert "depends on mission sensitivity" in no_workspace
+    assert "can research and draft only" in no_workspace
+
+    source.candidates = [_cli("claude-code"), _openai()]
+    files_only = await harness.capabilities(frozenset({"general"}))
+    assert "easy: can read and edit files; no command execution" in files_only
+    assert "hard: can read and edit files; no command execution" in files_only
+
+    source.candidates = [_cli("opencode")]
+    shell = await harness.capabilities(frozenset({"general"}))
+    assert "medium: can read and edit files and run commands" in shell
+    assert "no repository checkout" in shell
+    assert "proposal for Core review" in shell
+    assert not shell.startswith("Mission capabilities")
+    for statement in (no_workspace, files_only, shell):
+        for vendor in ("claude-code", "codex", "opencode", "openai"):
+            assert vendor not in statement
+
+    source.candidates = [_cli("codex", checked_in=False)]
+    assert "no checked-in engine qualifies" in await harness.capabilities(frozenset({"general"}))
+
+
+@pytest.mark.anyio
+async def test_decide_capabilities_report_the_chosen_engine_at_each_difficulty() -> None:
+    # F1: hard/medium prefer a file-only engine over a command-capable engine,
+    # while easy chooses the command-capable one. Never promise the union.
+    source = FixedSource([_cli("claude-code"), _cli("codex")])
+    harness, _ = _harness(source)
+    hint = await harness.capabilities(frozenset({"general"}))
+    assert "easy: can read and edit files and run commands" in hint
+    assert "medium: can read and edit files; no command execution" in hint
+    assert "hard: can read and edit files; no command execution" in hint
+    assert "medium: can read and edit files and run commands" not in hint
+
+
+@pytest.mark.anyio
+async def test_decide_capabilities_do_not_advertise_unavailable_or_uncleared_engines() -> None:
+    source = FixedSource(
+        [
+            _cli("codex", available=False),
+            _cli("opencode", trust=CLOUD),
+            _openai(trust=LOCAL),
+        ]
+    )
+    harness, _ = _harness(source)
+    assert "can research and draft only" in await harness.capabilities(frozenset({"health"}))
+    source.candidates = [_cli("opencode", trust=CLOUD)]
+    assert "no checked-in engine qualifies" in await harness.capabilities(frozenset({"health"}))
+
+    # F2: even when decide has only general labels, a subsequent dispatch could have
+    # sensitivity=None (all-sensitive). Capabilities must be conditional, not guaranteed.
+    conditional = await harness.capabilities(frozenset({"general"}))
+    assert "depends on mission sensitivity" in conditional
+    assert "the selected tool capability is not guaranteed until dispatch" in conditional
+    assert "can read and edit files and run commands" in conditional
+    source.candidates = [_cli("opencode", trust=LOCAL)]
+    assert "run commands" in await harness.capabilities(frozenset({"general"}))
+
+
+@pytest.mark.anyio
+async def test_decide_capabilities_qualify_the_engine_when_clearances_change_ranking() -> None:
+    # F4: with only general data, a file-only CLI wins; for sensitive data,
+    # that CLI is excluded and a command-capable CLI wins instead.
+    source = FixedSource([_cli("claude-code", trust=CLOUD), _cli("codex", trust=LOCAL)])
+    harness, _ = _harness(source)
+    hint = await harness.capabilities(frozenset({"general"}))
+    assert "medium: depends on mission sensitivity" in hint
+    assert "can read and edit files; no command execution" in hint
+    assert "can read and edit files and run commands" in hint
+    assert "the selected tool capability is not guaranteed until dispatch" in hint
+    assert ") OR (" in hint
+    assert "medium: can read and edit files and run commands" not in hint
+
+
+@pytest.mark.anyio
+async def test_decide_capabilities_describe_each_configured_fallback() -> None:
+    # F5: a checked-in CLI may be excluded while a workspace fallback still
+    # has file tools. The URL fallback has no workspace tools.
+    from ppma.hyper_agent.adapters.harnesses.ask import AskHarness
+    from ppma.hyper_agent.adapters.harnesses.workspace import WorkspaceHarness
+    from ppma.hyper_agent.ports.harness import Harness
+
+    source = FixedSource([_cli("claude-code", trust=CLOUD)])
+
+    def now() -> datetime:
+        return datetime.now(UTC)
+
+    def with_fallback(fallback: Harness) -> RosterHarness:
+        return RosterHarness(
+            source,
+            fallback,
+            clock=now,
+            claude=lambda workspace, model: RecordingAgent("unused"),
+            cli_sandbox=lambda kind, workspace: lambda argv, hidden, *, environ: tuple(argv),
+        )
+
+    workspace = WorkspaceHarness(lambda path: RecordingAgent("workspace"), clock=now)
+    workspace_hint = await with_fallback(workspace).capabilities(frozenset({"health"}))
+    assert "fallback can read and edit workspace files" in workspace_hint
+    assert "subject to its own clearance" in workspace_hint
+    assert "not run commands" in workspace_hint
+
+    url_only = AskHarness(RecordingAgent("url"), clock=now)
+    url_hint = await with_fallback(url_only).capabilities(frozenset({"health"}))
+    assert "text-only fallback can research and draft" in url_hint

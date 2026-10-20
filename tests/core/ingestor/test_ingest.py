@@ -22,6 +22,7 @@ from tests.core.ingestor.helpers import (
     entry,
     extract,
     gate,
+    intake,
     jurisdiction,
     keys,
     message,
@@ -101,11 +102,11 @@ async def test_the_gate_sees_both_surfaces_and_one_line_categories() -> None:
     await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
     request = agent.requests[0]
     labels = [block.label for block in request.context]
-    assert labels == ["NOW", "SURFACE_EXTERNAL", "SURFACE_INTERNAL", "EVENT", "CATEGORIES"]
+    assert labels == ["CATEGORIES", "SURFACE_EXTERNAL", "SURFACE_INTERNAL", "EVENT", "NOW"]
     assert "On the external surface" in request.context[1].content
     assert "A hypothesis" in request.context[2].content
     assert "A hypothesis" not in request.context[1].content
-    assert '"identity_hint"' not in request.context[4].content
+    assert '"identity_hint"' not in request.context[0].content
     assert isinstance(request.shape, JsonShape)
 
 
@@ -192,8 +193,10 @@ async def test_a_dropped_application_leaves_the_others_applied_and_is_named() ->
 async def test_a_user_event_ignores_model_origin_and_confidence() -> None:
     ingestor, _, _ = build(
         {
-            "ingest.extract": extract(record("preference", "Prefers morning runs")),
-            "ingest.jurisdiction": jurisdiction(observe(0, 0.3, origin="app", source_app="diet")),
+            "ingest.intake": intake(
+                record("preference", "Prefers morning runs"),
+                apply=(observe(0, 0.3, origin="app", source_app="diet"),),
+            )
         }
     )
     proposal = await ingestor.ingest(
@@ -236,7 +239,7 @@ async def test_an_asserted_app_record_is_the_apps_own_entry() -> None:
 
 
 async def test_rule_2_fallback_keeps_a_user_request_the_model_ignored() -> None:
-    ingestor, _, _ = build({"ingest.extract": extract(), "ingest.jurisdiction": jurisdiction()})
+    ingestor, _, _ = build({"ingest.intake": intake()})
     proposal = await ingestor.ingest(
         SPACE, user_request("Book a dentist"), skip_gate=True, decision_id=DECISION
     )
@@ -256,10 +259,7 @@ async def test_rule_2_fallback_keeps_a_user_request_the_model_ignored() -> None:
 
 async def test_rule_2_does_not_double_an_entry_the_verbs_made() -> None:
     ingestor, _, _ = build(
-        {
-            "ingest.extract": extract(record("commitment", "Dentist, Friday")),
-            "ingest.jurisdiction": jurisdiction(observe(0, 0.9)),
-        }
+        {"ingest.intake": intake(record("commitment", "Dentist, Friday"), apply=(observe(0, 0.9),))}
     )
     proposal = await ingestor.ingest(
         SPACE, user_request("Book a dentist"), skip_gate=True, decision_id=DECISION
@@ -426,20 +426,20 @@ async def test_jurisdiction_sees_records_verbs_and_the_event_summary() -> None:
     request = agent.requests[2]
     labels = [block.label for block in request.context]
     assert labels == [
-        "NOW",
+        "CATEGORIES",
+        "VERBS",
         "SURFACE_EXTERNAL",
         "SURFACE_INTERNAL",
         "EVENT",
         "RECORDS",
-        "VERBS",
-        "CATEGORIES",
+        "NOW",
     ]
-    event = request.context[3].content
+    event = request.context[4].content
     assert '"summary": "weight logged"' in event
     assert '"payload"' not in event
-    assert '"index": 0' in request.context[4].content
-    assert '"name": "observe"' in request.context[5].content
-    assert json.loads(request.context[0].content)["time"] == NOW.isoformat()
+    assert '"index": 0' in request.context[5].content
+    assert '"name": "observe"' in request.context[1].content
+    assert json.loads(request.context[-1].content)["time"] == NOW.isoformat()
 
 
 async def test_an_inline_picture_is_attached_once_never_pasted_into_the_prompt() -> None:
@@ -558,6 +558,25 @@ async def test_an_observe_of_a_different_object_creates_an_entry() -> None:
     entries = entries_of(proposal)
     assert "e0001" in entries
     assert "r1" not in entries
+
+
+async def test_an_observe_with_a_bogus_link_id_still_creates_the_entry() -> None:
+    """#764: a model putting a non-existent entry id in an observe's links must not lose it."""
+    ingestor, _, _ = build(
+        {
+            "ingest.gate": gate("digest", ["episode"]),
+            "ingest.extract": extract(record("episode", "Lunch of 1450 kcal", kcal=1450)),
+            "ingest.jurisdiction": jurisdiction(
+                observe(0, 0.9, links=[{"kind": "about", "to": "01J0000000000000000000EV99"}])
+            ),
+        }
+    )
+    proposal = await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
+    created = entries_of(proposal)["e0001"]
+    assert created.claim.text == "Lunch of 1450 kcal"
+    assert created.links == ()
+    assert "dropped observe" not in proposal.rationale
+    assert "ignored link to unknown entry '01J0000000000000000000EV99'" in proposal.rationale
 
 
 async def test_an_observe_of_a_changed_value_is_not_folded_into_the_old_one() -> None:

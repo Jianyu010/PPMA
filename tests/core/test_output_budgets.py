@@ -1,5 +1,6 @@
-"""#688: ``ingest.extract``, ``ingest.jurisdiction`` and ``command.decide`` ask with their output
-budgets, and an answer cut off at the budget is applied nowhere."""
+"""#688, #858: ``ingest.extract``, ``ingest.jurisdiction``, ``ingest.intake`` and
+``command.decide`` ask with their output budgets, and an answer cut off at the budget is applied
+nowhere."""
 
 import pytest
 
@@ -15,7 +16,9 @@ from tests.core.ingestor.helpers import (
     SPACE,
     build,
     extract,
+    intake,
     jurisdiction,
+    message,
     observe,
     record,
     user_request,
@@ -28,12 +31,14 @@ def test_the_budgets_bound_output_and_effort() -> None:
     for budget in (
         ingestor_prompts.EXTRACT_BUDGET,
         ingestor_prompts.JURISDICTION_BUDGET,
+        ingestor_prompts.INTAKE_BUDGET,
         commander_prompts.DECIDE_BUDGET,
     ):
         assert budget.max_tokens is not None
         assert budget.max_seconds == AskBudget().max_seconds
     assert ingestor_prompts.EXTRACT_BUDGET.effort == "low"
     assert ingestor_prompts.JURISDICTION_BUDGET.effort == "low"
+    assert ingestor_prompts.INTAKE_BUDGET.effort == "low"
     assert commander_prompts.DECIDE_BUDGET.effort == "medium"
 
 
@@ -53,14 +58,20 @@ def test_the_framings_ask_for_an_answer_without_deliberation() -> None:
         assert "re-check dates, weekdays or arithmetic" in flat
 
 
-async def test_extract_and_jurisdiction_ask_with_their_budgets() -> None:
+async def test_extract_jurisdiction_and_intake_ask_with_their_budgets() -> None:
     ingestor, agent, _ = build(
         {"ingest.extract": extract(record()), "ingest.jurisdiction": jurisdiction(observe())}
     )
-    await ingestor.ingest(SPACE, user_request(), skip_gate=True, decision_id=DECISION)
+    await ingestor.ingest(
+        SPACE, message(kind="command.outcome"), skip_gate=True, decision_id=DECISION
+    )
     budgets = {request.task: request.budget for request in agent.requests}
     assert budgets["ingest.jurisdiction"] == ingestor_prompts.JURISDICTION_BUDGET
     assert budgets["ingest.extract"] == ingestor_prompts.EXTRACT_BUDGET
+
+    ingestor, agent, _ = build({"ingest.intake": intake(record(), apply=(observe(),))})
+    await ingestor.ingest(SPACE, user_request(), skip_gate=True, decision_id=DECISION)
+    assert agent.requests[0].budget == ingestor_prompts.INTAKE_BUDGET
 
 
 async def test_decide_asks_with_its_budget() -> None:
@@ -68,13 +79,13 @@ async def test_decide_asks_with_its_budget() -> None:
     assert agent.requests[0].budget == commander_prompts.DECIDE_BUDGET
 
 
-async def test_a_cut_off_jurisdiction_applies_no_verb_and_is_recorded() -> None:
-    cut = AnswerShapeError(f"task=ingest.jurisdiction: broke its shape twice: $: {TRUNCATED}")
-    ingestor, _, _ = build({"ingest.extract": extract(record()), "ingest.jurisdiction": cut})
+async def test_a_cut_off_intake_applies_no_verb_and_is_recorded() -> None:
+    cut = AnswerShapeError(f"task=ingest.intake: broke its shape twice: $: {TRUNCATED}")
+    ingestor, _, _ = build({"ingest.intake": cut})
     proposal = await ingestor.ingest(SPACE, user_request(), skip_gate=True, decision_id=DECISION)
     failures = [ref for ref in proposal.basis if ref.kind == "failure"]
     assert [(ref.ref, TRUNCATED in (ref.note or "")) for ref in failures] == [
-        ("ingest.jurisdiction", True)
+        ("ingest.intake", True)
     ]
     # Only the Core's own fallback for the request (rule 2) is written, no model verb.
     assert "surfaces by the core rule" in proposal.rationale

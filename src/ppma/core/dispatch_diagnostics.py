@@ -40,6 +40,7 @@ def failure_fields(result: DispatchResult, reasons: Sequence[str]) -> dict[str, 
             or log != result.log
             or evidence != list(result.evidence)
             or bounded_reasons != list(reasons),
+            "engine": result.engine,
             "source": {
                 "adapter": source.adapter,
                 "model": source.model,

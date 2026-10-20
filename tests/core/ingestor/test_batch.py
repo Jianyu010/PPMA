@@ -93,12 +93,20 @@ async def test_two_days_become_two_chunks_through_the_batch_prompts() -> None:
     )
     assert tasks(agent) == ["ingest.batch_extract", "ingest.batch_jurisdiction"]
     labels = [block.label for block in agent.requests[0].context]
-    assert labels == ["NOW", "CHUNK", "CATEGORIES"]
+    assert labels == ["CATEGORIES", "CHUNK", "NOW"]
     assert "These are past events" in agent.requests[0].instructions
     assert "history being imported" in agent.requests[1].instructions
     labels = [block.label for block in agent.requests[1].context]
-    assert labels[:4] == ["NOW", "SURFACE_EXTERNAL", "SURFACE_INTERNAL", "CHUNK"]
-    assert '"kcal"' not in agent.requests[1].context[3].content  # summary only
+    assert labels == [
+        "CATEGORIES",
+        "VERBS",
+        "SURFACE_EXTERNAL",
+        "SURFACE_INTERNAL",
+        "CHUNK",
+        "RECORDS",
+        "NOW",
+    ]
+    assert '"kcal"' not in agent.requests[1].context[4].content  # summary only
 
     created = entries_of(proposal)
     lunch, run = created["e0001"], created["e0002"]

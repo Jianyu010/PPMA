@@ -46,6 +46,90 @@ def test_blocks_and_instructions() -> None:
 
 
 @pytest.mark.anyio
+async def test_cache_order_keeps_each_block_and_privacy_label_with_now_last() -> None:
+    agent = FakeAgent({"ingest.gate": {"verdict": "digest"}}, clock=_clock)
+    blocks = [
+        json_block("NOW", {"time": NOW}),
+        ContextBlock("EVENT", "volatile"),
+        ContextBlock("SURFACE_INTERNAL", "private", sensitivity=frozenset({"health"})),
+        ContextBlock("CATEGORIES", "stable"),
+        ContextBlock("SURFACE_EXTERNAL", "public"),
+        ContextBlock("VERBS", "verbs"),
+        ContextBlock("RECORDS", "records"),
+        ContextBlock("TOOLS", "tools"),
+        text_block("GUIDE", "guide"),
+    ]
+    await (
+        Asks(agent, clock=_clock)
+        .labelled({"general"})
+        .json("ingest.gate", "Decide.", "noise?", Verdict, context=blocks)
+    )
+    context = agent.requests[-1].context
+    assert [block.label for block in context] == [
+        "CATEGORIES",
+        "VERBS",
+        "TOOLS",
+        "GUIDE",
+        "SURFACE_EXTERNAL",
+        "SURFACE_INTERNAL",
+        "EVENT",
+        "RECORDS",
+        "NOW",
+    ]
+    assert {block.label: block.content for block in context} == {
+        block.label: block.content for block in blocks
+    }
+    assert next(block for block in context if block.label == "SURFACE_INTERNAL").sensitivity == (
+        frozenset({"health"})
+    )
+
+
+@pytest.mark.anyio
+async def test_serialized_core_prefix_is_stable_when_event_and_clock_change() -> None:
+    """Check the actual adapter prompt, not just the ordered AskRequest (#783)."""
+    from ppma.hyper_agent.adapters.agents._render import render_prompt
+
+    agent = FakeAgent({"ingest.gate": {"verdict": "digest"}}, clock=_clock)
+    asks = Asks(agent, clock=_clock)
+    shared = (
+        json_block("CATEGORIES", {"fact": "facts"}),
+        text_block("SURFACE_EXTERNAL", '[{"id":"e1"}]'),
+    )
+    for payload, current in (("first", NOW), ("second", NOW.replace(minute=1))):
+        await asks.json(
+            "ingest.gate",
+            "Decide.",
+            "noise?",
+            Verdict,
+            context=(now_block(current), text_block("EVENT", payload), *shared),
+        )
+
+    first, second = (render_prompt(request) for request in agent.requests)
+    first_prefix, first_event = first.split("### EVENT\n", 1)
+    second_prefix, second_event = second.split("### EVENT\n", 1)
+    assert first_prefix == second_prefix
+    assert first != second
+    assert first_event != second_event
+    assert first.index("### CATEGORIES") < first.index("### SURFACE_EXTERNAL")
+    assert first.index("### SURFACE_EXTERNAL") < first.index("### EVENT")
+    assert first.index("### EVENT") < first.index("### NOW")
+
+
+@pytest.mark.anyio
+async def test_text_ask_uses_stable_prefix_and_keeps_question_unchanged() -> None:
+    agent = FakeAgent({"converse.reply": "hello"}, clock=_clock)
+    await Asks(agent, clock=_clock).text(
+        "converse.reply",
+        "Reply.",
+        "answer me",
+        context=[now_block(NOW), text_block("TURN", "hello"), text_block("SURFACE_EXTERNAL", "x")],
+    )
+    request = agent.requests[-1]
+    assert [block.label for block in request.context] == ["SURFACE_EXTERNAL", "TURN", "NOW"]
+    assert request.question == "answer me"
+
+
+@pytest.mark.anyio
 async def test_json_ask_parses_and_counts() -> None:
     agent = FakeAgent({"ingest.gate": {"verdict": "digest", "reason": "new"}}, clock=_clock)
     asks = Asks(agent, clock=_clock)
@@ -152,8 +236,8 @@ async def test_labelled_asks_stamp_nested_content_without_downgrading_explicit_l
     request = agent.requests[-1]
     assert request.sensitivity == frozenset({"general"})
     assert [block.sensitivity for block in request.context] == [
-        frozenset({"general"}),
         frozenset({"health"}),
+        frozenset({"general"}),
     ]
     assert [item.sensitivity for item in request.attachments] == [
         frozenset({"general"}),
@@ -263,11 +347,11 @@ async def test_asks_show_times_in_the_users_zone() -> None:
     finally:
         USER_ZONE.reset(token)
     request = agent.requests[-1]
-    assert json.loads(request.context[0].content) == {
+    assert json.loads(request.context[-1].content) == {
         "time": "2026-10-16T16:00:00+08:00",
         "weekday": "Friday",
     }
-    assert request.context[1].content == '{"occurred_at": "2026-10-16T16:00:00+08:00"}'
+    assert request.context[0].content == '{"occurred_at": "2026-10-16T16:00:00+08:00"}'
     assert request.question == "anything before 2026-10-16T17:00:00+08:00?"
     assert request.instructions.startswith(instructions("Decide."))
     assert "Asia/Shanghai" in request.instructions

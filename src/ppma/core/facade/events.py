@@ -1,7 +1,9 @@
 """The v0 handlers for recorded events: intake, outcomes, mission reports, converse (plan §9.1).
 
 Each handler runs under the space's ``ingest_lock``, asks the Ingestor for a proposal and commits
-it once (rule 1). An outcome also answers its open-work record and sets its label, and reaches
+it once (rule 1) — since #859 a plain app event's gate and extract run *before* the lock and the
+ready events of the space are judged by one jurisdiction per burst (``bursts.py``, spec §6.3a).
+An outcome also answers its open-work record and sets its label, and reaches
 the model only when it can change a belief (``stays_on_work``, #297); a mission report
 closes its dispatch and its work record; a plain event is followed by the size check (rule 6).
 The facade's own deltas and the answered work's id on the wake record (#377) are added again
@@ -9,8 +11,9 @@ after every re-apply, so a commit retried on newer state never drops them, and a
 intake fails for good still commits them beside the failure (#385).
 """
 
+import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
@@ -20,22 +23,35 @@ from ppma.core.commander.tools import awaits_answer, holding_tool, load_manifest
 from ppma.core.commander.wakes import APP_REF_PREFIX
 from ppma.core.commander.work import WorkRecord
 from ppma.core.core import Handled
-from ppma.core.decisions import ActivationDecision, BasisRef, Delta
+from ppma.core.decisions import ActivationDecision, BasisRef, DecisionKind, Delta
 from ppma.core.dispatch_diagnostics import failure_fields
-from ppma.core.facade.commits import Commit, decision, label_delta
+from ppma.core.facade.bursts import TAKEN, Bursts, Member
+from ppma.core.facade.commits import Commit, decision, decision_kind, label_delta
+from ppma.core.facade.locks import UrgentFirstLock
 from ppma.core.facade.reads import IntakeReads, complete, held_key, repointed
 from ppma.core.facade.streams import stream_delta, stream_status
 from ppma.core.flow.labels import SENSITIVE
 from ppma.core.ingestor import progress as ingest_progress
-from ppma.core.ingestor.ingestor import Ingestor, event_summary
+from ppma.core.ingestor.ingestor import Ingestor, Prepared, event_summary
 from ppma.core.ingestor.proposal import SurfaceProposal, WakeNote, event_app_refs
 from ppma.core.ingestor.surfaces import wake_key
-from ppma.core.records import INBOX_APP, flow_sources
+from ppma.core.liveness import StreamStatus
+from ppma.core.records import (
+    COULD_NOT_ANSWER,
+    INBOX_APP,
+    NOTHING_TO_ADD,
+    decision_delta,
+    flow_sources,
+)
 from ppma.core.surface.entry import UNKNOWN_SOURCE, JsonValue
 from ppma.core.surface.render import render_surface, split
 from ppma.core.triggers import ContinuationTrigger, TimerTrigger
 from ppma.hyper_agent.ports.ask import Agent
-from ppma.hyper_agent.ports.errors import InferenceError, TransientInferenceError
+from ppma.hyper_agent.ports.errors import (
+    InferenceError,
+    PermanentInferenceError,
+    TransientInferenceError,
+)
 from ppma.hyper_agent.ports.harness import DispatchResult
 from ppma.hyper_agent.ports.tasks import Task
 from ppma.storage.ports.read import EventLedgerReader
@@ -46,6 +62,8 @@ from ppma_contracts.manifest import AppManifest
 from ppma_contracts.standard import (
     APP_HOLDER,
     COMMAND_OUTCOME,
+    IMPORT_FINISHED,
+    IMPORT_STARTED,
     UI_ASK,
     UI_DELIVER_BRIEF,
     UI_NOTIFY,
@@ -65,6 +83,8 @@ PPMA_SURFACE_OVERSIZE = "ppma.surface_oversize"
 
 USER_NAMESPACE = "user."
 EXPIRY_PREFIX = "scheduler/timers/expiry:"
+REFUSALS_PREFIX = "refusals/"
+"""An event's re-readable clearance failure, persisted with the failing decision (#560)."""
 
 CONVERSE_FRAMING = (
     "The user is talking to PPMA. Answer in a few sentences from what the surface and the open "
@@ -119,18 +139,22 @@ class Answering:
     """
 
     work_id: str
-    wake_kind: str
+    wake_kind: str | None
+    """No wake for a plain shown notice: its answer waits for the next substantive wake (#721)."""
     extra: tuple[Delta, ...]
     message: Message | None = None
     """The answer itself: its app is named on a skipped intake's wake (``came_in``, #434)."""
 
     def finish(self, proposal: SurfaceProposal) -> SurfaceProposal:
         """The proposal with the work id on its wake record and the facade's deltas."""
-        proposal = with_wake_ref(proposal, self.work_id)
+        if self.wake_kind is not None:
+            proposal = with_wake_ref(proposal, self.work_id)
         return replace(proposal, deltas=(*proposal.deltas, *self.extra))
 
     def skipped(self, decision_id: str, *, at: datetime) -> tuple[Delta, ...]:
         """The facade's deltas and a wake on the answered work, for a skipped intake."""
+        if self.wake_kind is None:
+            return self.extra
         apps = event_app_refs((self.message,)) if self.message is not None else ()
         note = WakeNote(kinds=(self.wake_kind,), refs=(self.work_id, *apps), at=at)
         return (*self.extra, Delta(key=wake_key(decision_id), value=note.model_dump(mode="json")))
@@ -139,8 +163,43 @@ class Answering:
 NO_BELIEF_STATUSES = (OutcomeStatus.EXPIRED, OutcomeStatus.FAILED)
 """Outcome statuses that say how delivery went, never something about the user (#297)."""
 
+
+def _prepared_of(member: Member) -> Prepared:
+    """The member's prepared event: it is ``ready`` or ``taken`` when the holder reads it."""
+    assert member.prepared is not None
+    return member.prepared
+
+
+def _quiet(handled: Handled) -> Handled:
+    """What a burst member other than the holder returns (#859 review F5): the burst's commit,
+    as a NOOP with no deltas, nothing queued and nothing owed, so the Runtime submits the burst's
+    surface change once (from the holder's call) instead of once per member."""
+    decision = ActivationDecision(
+        decision_id=handled.decision.decision_id,
+        kind=DecisionKind.NOOP,
+        rationale=f"taken in with burst {handled.decision.decision_id}",
+        basis=handled.decision.basis,
+    )
+    return replace(handled, decision=decision, queued=(), owed=(), dispatch_id=None)
+
+
 SHOWN_TYPES = (UI_NOTIFY, UI_DELIVER_BRIEF)
 """Commands whose plain automatic ``executed`` outcome means only "shown to the user" (#688)."""
+
+
+def shown_only(payload: CommandOutcomePayload, work: WorkRecord | None) -> bool:
+    """Whether ``payload`` says only that a notice or brief was shown: ``executed`` by the app
+    on its own (``auto``) with no result or detail (#688)."""
+    return (
+        work is not None
+        and work.kind == "command"
+        and work.target is not None
+        and work.type in SHOWN_TYPES
+        and payload.status is OutcomeStatus.EXECUTED
+        and payload.path is OutcomePath.AUTO
+        and payload.result is None
+        and payload.detail is None
+    )
 
 
 def stays_on_work(
@@ -162,13 +221,7 @@ def stays_on_work(
         return f"outcome {payload.status.value}: kept on its work record"
     if work is None or work.kind != "command" or work.target is None or work.type is None:
         return None
-    if (
-        work.type in SHOWN_TYPES
-        and payload.status is OutcomeStatus.EXECUTED
-        and payload.path is OutcomePath.AUTO
-        and payload.result is None
-        and payload.detail is None
-    ):
+    if shown_only(payload, work):
         return f"{work.type} shown: kept on its work record"
     if holding_tool(work.target, work.type, manifests) is not None:
         # ADR-0039: a claim's or release's outcome says who holds the work (the holder step).
@@ -190,6 +243,8 @@ class Events:
         ids: Callable[[], str],
         trim_threshold: int,
         ledger: EventLedgerReader,
+        bursts: Bursts,
+        lock: Callable[[str], UrgentFirstLock],
         reads: IntakeReads | None = None,
         fast: bool = False,
     ) -> None:
@@ -204,9 +259,13 @@ class Events:
         self._fast = fast
         """Whether an early wake is allowed at all (#405). Off unless the setting turns it on: a
         gate verdict that asks for one is then simply a digest verdict like any other."""
+        self._bursts = bursts
+        """The per-space registry of app events preparing outside the ingest lock (#859)."""
+        self._lock = lock
+        """The space's ingest lock, taken for jurisdiction and commits (#859)."""
 
     # ------------------------------------------------------------------ intake
-    async def ingest(self, space: str, message: Message) -> Handled:
+    async def ingest(self, space: str, message: Message, *, reread: bool = False) -> Handled:
         """A plain app or user event: gate (unless rule 1), extract, jurisdiction, one commit.
 
         With ``fast`` on, a gate verdict that says the user is waiting stops the run at the gate:
@@ -215,7 +274,12 @@ class Events:
         """
         previous = await self._commit.state.get(space, ingest_progress.progress_key(message.id))
         progress = ingest_progress.parse(previous.value) if previous is not None else None
-        if progress is not None:
+        marker = await self._commit.state.get(space, f"{REFUSALS_PREFIX}{message.id}")
+        if reread and (marker is None or marker.value.get("status") != "queued"):
+            return await self._noop(
+                space, f"no queued re-read for {message.id}", trigger=f"reread:{message.id}"
+            )
+        if progress is not None and not reread:
             handled = await self._noop(
                 space, f"event {message.id} already checkpointed", trigger=message.id
             )
@@ -256,9 +320,304 @@ class Events:
                 fast=self._fast,
             )
         handled = await self._commit_proposal(
-            space, message, proposal, decision_id=None, extra=streams
+            space,
+            message,
+            proposal,
+            decision_id=None,
+            trigger=f"reread:{message.id}" if reread else None,
+            extra=streams,
+            allow_reread=True,
         )
         return await self.after_entries(space, handled, trigger=message.id)
+
+    # ------------------------------------------------------------------ bursts (#859)
+    def may_burst(self, message: Message) -> bool:
+        """Whether a plain app event can prepare outside the ingest lock and join a burst
+        (#859): not a user event (one at a time, urgent first), an outcome, a holder fact or
+        an import marker, and the early-wake setting off (that path stays as it is)."""
+        return (
+            not self._fast
+            and message.type != APP_HOLDER
+            and message.type != COMMAND_OUTCOME
+            and message.type not in (IMPORT_STARTED, IMPORT_FINISHED)
+            and not message.type.startswith(USER_NAMESPACE)
+        )
+
+    async def ingest_burst(self, space: str, message: Message, seq: int) -> Handled:
+        """A plain app event on the burst path (#859): gate and extract before the ingest lock,
+        then one jurisdiction ask over the ready events of the space.
+
+        The dynamic checks are today's: an event already checkpointed, a holder fact, transport
+        alone, or an event held for its picture reads takes today's locked path instead. A
+        prepare that ends in a final proposal (noise, or a stage that failed for good) is
+        committed alone under the lock, as today. Everything else registers, prepares and joins
+        the lock protocol of :meth:`_judge_when_due`.
+        """
+        # Registered first (review F3): from here on a later event of the space waits for this
+        # one, so the ledger order holds over the checks below too, not only over prepare.
+        await self._bursts.register(space, message.id, seq)
+        try:
+            previous = await self._commit.state.get(space, ingest_progress.progress_key(message.id))
+            progress = ingest_progress.parse(previous.value) if previous is not None else None
+            status = stream_status(message)
+            today = (
+                progress is not None
+                or message.type == APP_HOLDER
+                or (status is not None and status.initial and status.state == "ok")
+            )
+            held: Handled | None = None
+            if not today and message.resources:
+                # ADR-0036's hold issues reads and commits: it runs under the lock as everywhere
+                # else (review F1). An event with no resources has nothing to read.
+                async with self._lock(space).hold():
+                    held = await self._reads.start(space, message, decision_id=self._ids())
+        except BaseException:
+            await self._bursts.discard(space, message.id)
+            raise
+        if today or held is not None:
+            # Still registered while today's path commits (review F7): a later event of the
+            # space keeps waiting until this one's record is in.
+            try:
+                if held is not None:
+                    return held
+                async with self._lock(space).hold():
+                    return await self.ingest(space, message)
+            finally:
+                await self._bursts.discard(space, message.id)
+        try:
+            outcome = await self._ingestor.prepare(space, message, decision_id=self._ids())
+        except BaseException:
+            await self._bursts.discard(space, message.id)
+            raise
+        if isinstance(outcome, SurfaceProposal):
+            await self._bursts.final(space, message.id, outcome)
+            try:
+                return await self._commit_final(space, message, outcome, status)
+            finally:
+                await self._bursts.discard(space, message.id)
+        try:
+            await self._bursts.ready(space, message.id, outcome)
+            return await self._judge_when_due(space, message)
+        except BaseException:
+            await self._bursts.discard_if_ready(space, message.id)
+            raise
+
+    async def _commit_final(
+        self, space: str, message: Message, proposal: SurfaceProposal, status: StreamStatus | None
+    ) -> Handled:
+        """A final proposal (noise, or a failure for good) committed alone under the lock, on
+        today's path (#859)."""
+        streams = (stream_delta(status),) if status is not None else ()
+        async with self._lock(space).hold():
+            handled = await self._commit_proposal(
+                space,
+                message,
+                proposal,
+                decision_id=None,
+                trigger=None,
+                extra=streams,
+                allow_reread=True,
+            )
+            return await self.after_entries(space, handled, trigger=message.id)
+
+    async def _judge_when_due(self, space: str, message: Message) -> Handled:
+        """The lock protocol of a ready event (#859): wait while an earlier event of the space
+        is still preparing, then judge one burst — own event included — under a single lock
+        hold. An event another holder's burst took is never handled twice: its call awaits that
+        burst's ``Handled``."""
+        while True:
+            shared: asyncio.Future[Handled] | None = None
+            async with self._lock(space).hold():
+                shared = self._bursts.taken_by_other(space, message.id)
+                if shared is None:
+                    members, blocker, version = await self._bursts.take(space, message.id)
+                    if blocker is None:
+                        try:
+                            return await self._run_burst(space, message.id, members)
+                        finally:
+                            # Whatever the burst did, the holder's own entry leaves the
+                            # registry, a failing post-entry hook included (review F6).
+                            await self._bursts.discard(space, message.id)
+            if shared is not None:
+                handled = await shared
+                await self._bursts.discard(space, message.id)
+                return handled
+            await self._bursts.changed(space, version)
+
+    async def _run_burst(self, space: str, own_id: str, members: Sequence[Member]) -> Handled:
+        """Judge the gathered members under the lock hold (#859): one ask and one commit for a
+        burst of two or more, today's single ask for one. A permanent failure of the burst ask
+        judges each member alone, in seq order, each with its own commit; any other exception
+        before the commit releases the members to handle themselves and re-raises for the holder.
+
+        Members are settled as soon as the commit is in, before the post-entry hooks (review
+        F2): a hook that fails then fails only the holder's call (whose own event is committed, so
+        its retry is a no-op), and never hands committed members back to be judged again. Every
+        member but the holder gets a quiet ``Handled`` (review F5): the Runtime queues the
+        burst's surface change once, from the holder's call, not once per member.
+        """
+        streams = self._streams_of(members)
+        try:
+            committed = await self._commit_together(space, members, streams)
+        except PermanentInferenceError:
+            return await self._judge_apart(space, own_id, members)
+        except BaseException:
+            await self._bursts.release(
+                space, [member for member in members if member.event_id != own_id]
+            )
+            await self._bursts.discard(space, own_id)
+            raise
+        quiet = _quiet(committed)
+        for member in members:
+            await self._bursts.settle(
+                space, (member,), committed if member.event_id == own_id else quiet
+            )
+        first = _prepared_of(members[0]).message
+        return await self.after_entries(space, committed, trigger=first.id)
+
+    async def _commit_together(
+        self, space: str, members: Sequence[Member], streams: tuple[Delta, ...]
+    ) -> Handled:
+        """One jurisdiction over the whole burst and its one commit, without the post-entry
+        hooks (#859): today's single ask and commit for a burst of one."""
+        first = _prepared_of(members[0])
+        prepared = tuple(_prepared_of(member) for member in members)
+        if len(members) == 1:
+            proposal = await self._ingestor.judge(space, prepared, decision_id=self._ids())
+            return await self._commit_proposal(
+                space,
+                first.message,
+                proposal,
+                decision_id=None,
+                trigger=None,
+                extra=streams,
+                allow_reread=True,
+            )
+        decision_id = self._ids()
+        proposal = await self._ingestor.judge(space, prepared, decision_id=decision_id)
+        return await self._commit_proposal(
+            space,
+            first.message,
+            proposal,
+            decision_id=decision_id,
+            trigger=None,
+            extra=(*streams, *self._member_deltas(members, decision_id, proposal, streams)),
+            allow_reread=True,
+        )
+
+    async def _judge_apart(self, space: str, own_id: str, members: Sequence[Member]) -> Handled:
+        """A burst ask that failed for good: each member alone, in seq order, under the same
+        lock hold, each with its own commit and hooks — today's path (#859).
+
+        Each member is settled as soon as its own commit is in, before its hooks (review F2), so
+        a hook that fails never hands a committed member back to be judged again. Another
+        member's failure is that member's alone (review F8): one not yet committed goes back to
+        ``ready`` and its own call judges it, one already committed keeps its result, and the
+        loop goes on, so the holder's own event is always reached. Only a failure of the
+        holder's own event, or a cancellation, stops the loop; the members not yet reached are
+        then released to handle themselves.
+        """
+        own_handled: Handled | None = None
+
+        async def release_rest() -> None:
+            await self._bursts.release(
+                space,
+                [item for item in members if item.state == TAKEN and item.event_id != own_id],
+            )
+
+        for member in members:
+            is_own = member.event_id == own_id
+            try:
+                committed = await self._commit_one(space, member)
+            except Exception:
+                if is_own:
+                    await release_rest()
+                    raise
+                await self._bursts.release(space, (member,))
+                continue
+            except BaseException:
+                await release_rest()
+                raise
+            await self._bursts.settle(space, (member,), committed)
+            try:
+                handled = await self.after_entries(
+                    space, committed, trigger=_prepared_of(member).message.id
+                )
+            except Exception:
+                if is_own:
+                    await release_rest()
+                    raise
+                continue
+            except BaseException:
+                await release_rest()
+                raise
+            if is_own:
+                own_handled = handled
+        assert own_handled is not None, "the holder's own event is among the members"
+        return own_handled
+
+    async def _commit_one(self, space: str, member: Member) -> Handled:
+        """One member alone: today's jurisdiction ask and commit, without the hooks (#859)."""
+        prepared = _prepared_of(member)
+        proposal = await self._ingestor.judge(space, (prepared,), decision_id=self._ids())
+        return await self._commit_proposal(
+            space,
+            prepared.message,
+            proposal,
+            decision_id=None,
+            trigger=None,
+            extra=self._streams_of((member,)),
+            allow_reread=True,
+        )
+
+    def _member_deltas(
+        self,
+        members: Sequence[Member],
+        decision_id: str,
+        proposal: SurfaceProposal,
+        streams: tuple[Delta, ...],
+    ) -> tuple[Delta, ...]:
+        """What the burst's one commit writes for every member after the first (#859): its own
+        durable progress record, and a decision record naming it as its trigger — the same
+        commit, so a restart never owes a member its intake."""
+        first = _prepared_of(members[0]).message
+        progress = self._progress(first, proposal, decision_id, prior=None, early=None)
+        kind = decision_kind(
+            tuple({delta.key: delta for delta in (*proposal.deltas, progress, *streams)}.values()),
+            (),
+            None,
+        )
+        deltas: list[Delta] = []
+        for member in members[1:]:
+            message = _prepared_of(member).message
+            deltas.append(
+                decision_delta(
+                    self._ids(),
+                    kind=kind,
+                    rationale=f"taken in with burst {decision_id}",
+                    basis=(BasisRef("burst", decision_id),),
+                    trigger=message.id,
+                )
+            )
+            deltas.append(
+                ingest_progress.delta(
+                    ingest_progress.IngestProgress(
+                        event_id=message.id,
+                        at=self._commit.clock(),
+                        ingestion=ingest_progress.Ingestion(status=ingest_progress.COMMITTED),
+                    )
+                )
+            )
+        return tuple(deltas)
+
+    def _streams_of(self, members: Sequence[Member]) -> tuple[Delta, ...]:
+        """The stream records the members' messages carry, committed with the burst (#609)."""
+        deltas: list[Delta] = []
+        for member in members:
+            status = stream_status(_prepared_of(member).message)
+            if status is not None:
+                deltas.append(stream_delta(status))
+        return tuple(deltas)
 
     async def continue_ingest(self, trigger: ContinuationTrigger) -> Handled:
         """#405: the extract and jurisdiction an early wake left owed for one event.
@@ -328,6 +687,7 @@ class Events:
             trigger=event_id,
             prior=progress,
             early=early.taken() if taken and early is not None else early,
+            allow_reread=True,
         )
         return await self.after_entries(space, handled, trigger=event_id)
 
@@ -436,6 +796,7 @@ class Events:
             decision_id=None,
             trigger=trigger_ref,
             extra=(Delta(key=hold.key, value=None), *done),
+            allow_reread=True,
         )
         return await self.after_entries(space, handled, trigger=message.id)
 
@@ -452,6 +813,7 @@ class Events:
         work = (await self._commit.work(space)).get(command_id)
         command = await self._command(space, work)
         manifests = await load_manifests(self._commit.state)
+        shown = shown_only(payload, work)
         reason = stays_on_work(payload, work, manifests)
         if reason is None and work is None and await self._reads.issued_read(space, command_id):
             # A late answer to an intake read whose event already resumed (ADR-0036): its content
@@ -463,7 +825,7 @@ class Events:
                 message,
                 decision_id=decision_id,
                 summary=f"{event_summary(message)}: {reason}",
-                wake_kinds=("answer",),
+                wake_kinds=() if shown else ("answer",),
             )
         else:
             proposal = await self._ingestor.ingest(
@@ -488,6 +850,7 @@ class Events:
                     "status": "answered",
                     "answer": {"status": payload.status.value, "result": payload.result},
                     "answered_at": self._commit.clock(),
+                    "shown": shown_only(payload, work),
                 }
             )
             extra.append(self._commit.work_delta(answered))
@@ -506,7 +869,7 @@ class Events:
             message,
             proposal,
             decision_id=decision_id,
-            answering=Answering(command_id, "answer", tuple(extra), message),
+            answering=Answering(command_id, None if shown else "answer", tuple(extra), message),
         )
         return await self.after_entries(space, handled, trigger=message.id)
 
@@ -616,9 +979,9 @@ class Events:
             reason = f"{type(exc).__name__}: {exc}"
             basis.append(BasisRef("failure", Task.CONVERSE_REPLY, reason))
             rationale = f"Could not answer in conversation: {reason}"
-            text = f"I could not answer this here. {exc}"
+            text = f"{COULD_NOT_ANSWER} {exc}"
 
-        reply = text or "I have nothing to add yet."
+        reply = text or NOTHING_TO_ADD
         if on_delta is not None:
             await on_delta(reply)
 
@@ -733,6 +1096,7 @@ class Events:
         extra: tuple[Delta, ...] = (),
         prior: ingest_progress.IngestProgress | None = None,
         early: ingest_progress.EarlyWake | None = None,
+        allow_reread: bool = False,
     ) -> Handled:
         """Commit a proposal once; a skipped proposal is recorded as a failure (rule 9).
 
@@ -745,6 +1109,22 @@ class Events:
         neither is needed on the ordinary path, where this commit is the whole of the event.
         """
         trigger_ref = trigger or message.id
+        refusal_key = f"{REFUSALS_PREFIX}{message.id}"
+        refused = await self._commit.state.get(space, refusal_key) if allow_reread else None
+        original_failure = (
+            str(refused.value.get("original_failure_id")) if refused is not None else None
+        )
+        reread_basis: tuple[BasisRef, ...] = ()
+        if refused is not None and refused.value.get("status") == "queued":
+            # The reread attempt is a separate decision, linked to the original refusal.
+            reread_basis = (
+                BasisRef("reread", original_failure or message.id),
+                BasisRef(
+                    "reread_request",
+                    str(refused.value.get("request_decision_id") or "unknown"),
+                ),
+            )
+            proposal = replace(proposal, basis=(*proposal.basis, *reread_basis))
         # #405: a run that stopped at the gate owes the rest of its ingestion. The Runtime queues
         # the continuation after the early wake this same commit left due, never before it.
         owed = (ContinuationTrigger(space=space, event_id=message.id),) if proposal.fast else ()
@@ -756,6 +1136,30 @@ class Events:
                 if answering is not None
                 else ()
             ) + extra
+            refusal_deltas: tuple[Delta, ...] = ()
+            if allow_reread and proposal.refusal is not None:
+                engine, missing = proposal.refusal
+                refusal_deltas = (
+                    Delta(
+                        refusal_key,
+                        {
+                            "status": "refused",
+                            "original_failure_id": original_failure or failed_id,
+                            "latest_failure_id": failed_id,
+                            "engine": engine,
+                            "missing": list(missing),
+                            # Retain original failure ID for provenance but refresh
+                            # the eligibility window on each newly denied attempt.
+                            "at": self._commit.clock().isoformat(),
+                        },
+                    ),
+                )
+            elif refused is not None and refused.value.get("status") == "queued":
+                refusal_deltas = (
+                    Delta(
+                        refusal_key, {**refused.value, "status": "done", "decision_id": failed_id}
+                    ),
+                )
             applied = await self._commit.committer.record_failure(
                 space,
                 decision_id=failed_id,
@@ -763,13 +1167,16 @@ class Events:
                 reason=proposal.skipped,
                 causation_id=message.id,
                 correlation_id=message.correlation_id,
-                extra=(*kept, progress),
+                extra=(*kept, progress, *refusal_deltas),
+                explain_basis=tuple(
+                    item for item in proposal.basis if item.kind in ("reread", "reread_request")
+                ),
             )
             noop = decision(
                 failed_id,
                 rationale=f"could not decide on {trigger_ref} because {proposal.skipped}",
                 basis=proposal.basis,
-                deltas=(*kept, progress),
+                deltas=(*kept, progress, *refusal_deltas),
             )
             return Handled(decision=noop, applied=applied, owed=owed)
 
@@ -778,11 +1185,23 @@ class Events:
         # which is the one this commit is written with. Built once, from the proposal the run
         # returned: a re-apply drops the run's own fields, and the record must not follow it.
         progress = self._progress(message, proposal, chosen, prior=prior, early=early)
+        settled = (
+            (Delta(refusal_key, {**refused.value, "status": "done", "decision_id": chosen}),)
+            if refused is not None and refused.value.get("status") == "queued"
+            else ()
+        )
 
         def prepared(proposal: SurfaceProposal) -> SurfaceProposal:
             proposal = with_requesting_app(proposal, message)
             proposal = answering.finish(proposal) if answering is not None else proposal
-            return replace(proposal, deltas=(*proposal.deltas, progress, *extra))
+            # A stale-version reapply builds from replay.basis and may drop late
+            # provenance refs. Restore them for every rebuilt commit candidate.
+            add_basis = tuple(item for item in reread_basis if item not in proposal.basis)
+            return replace(
+                proposal,
+                basis=(*proposal.basis, *add_basis),
+                deltas=(*proposal.deltas, progress, *settled, *extra),
+            )
 
         current = prepared(proposal)
 

@@ -133,7 +133,11 @@ class SqliteStoreBase:
     async def _finish_close(self) -> None:
         async with self._gate:
             while self._inflight:
-                await asyncio.gather(*list(self._inflight), return_exceptions=True)
+                pending = tuple(self._inflight)
+                await asyncio.gather(*pending, return_exceptions=True)
+                # gather on already-completed futures need not yield to their done callbacks.
+                # Drain what we awaited explicitly rather than spinning until discard runs.
+                self._inflight.difference_update(pending)
             if self._owns_connection:
                 await asyncio.to_thread(self._close_connection)
 

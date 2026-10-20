@@ -3,15 +3,31 @@
 The Core and Missions keep one stable Agent reference while a setup API swaps
 providers. Each in-flight ask finishes on the provider selected at its start.
 An absent main engine is explicit, not a silent fake-model fallback.
+
+The call policy runs per slot, inside this agent (#852): a 429, timeout or 5xx is retried first,
+and only a failure that outlasts the retries, or a refused key or provider, makes the engine
+unavailable. A failure of the request (a privacy refusal, a reached call cap, a malformed answer,
+a missing attachment) never marks a slot failing; any other failure does.
 """
 
 from __future__ import annotations
 
 import logging
+import urllib.error
 from collections.abc import Callable
+from dataclasses import replace
 
 from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest, OptionsShape
-from ppma.hyper_agent.ports.errors import NotClearedError, PermanentInferenceError
+from ppma.hyper_agent.ports.errors import (
+    AnswerShapeError,
+    AttachmentError,
+    BudgetExhaustedError,
+    EngineUnavailableError,
+    InferenceError,
+    NotClearedError,
+    ProviderUnavailableError,
+    TransientInferenceError,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -23,6 +39,8 @@ class RuntimeAgent:
         self._main: Agent | None = None
         self._system1: Agent | None = None
         self._on_result: Callable[[str, bool], None] | None = None
+        self._wrap: Callable[[Agent], Agent] | None = None
+        self._retry: Callable[[Agent], Agent] | None = None
 
     @property
     def name(self) -> str:
@@ -31,6 +49,21 @@ class RuntimeAgent:
     def bind_status(self, callback: Callable[[str, bool], None]) -> None:
         """Record success/failure without allowing the observer to affect an answer."""
         self._on_result = callback
+
+    def wrap_calls(
+        self, wrap: Callable[[Agent], Agent], *, retry: Callable[[Agent], Agent] | None = None
+    ) -> None:
+        """Run every slot's call through ``wrap`` (call cap and policy) before judging its health.
+
+        ``retry`` is the call policy alone, for the connection test (``retrying``): an owner's
+        test is not a Core ask, so it does not draw from the call cap.
+        """
+        self._wrap = wrap
+        self._retry = retry
+
+    def retrying(self, agent: Agent) -> Agent:
+        """``agent`` behind the call policy alone, so one 429 does not fail a connection test."""
+        return self._retry(agent) if self._retry is not None else agent
 
     def replace(self, slot: str, agent: Agent | None) -> None:
         """Atomically switch future requests; never cancel an in-flight model call."""
@@ -59,26 +92,36 @@ class RuntimeAgent:
         slot = "system1" if use_s1 else "main"
         agent = system1 if use_s1 else main
         if agent is None:
-            raise PermanentInferenceError(
+            error = EngineUnavailableError(
                 "No AI engine is configured. Connect a main agent in PPMA Settings."
             )
+            error.calls = 0
+            raise error
         try:
-            answer = await agent.ask(request)
-        except NotClearedError:
-            # A trust refusal is not a broken engine (#433): nothing was sent. A System-1 the
-            # request may not reach hands it to main, which applies its own check.
+            return await self._invoke(slot, agent, request)
+        except (NotClearedError, EngineUnavailableError) as exc:
+            # Optional System-1 must not stop an available main engine.
             if not use_s1 or main is None:
                 raise
-            slot, agent = "main", main
+            spent = exc.calls
             try:
-                answer = await agent.ask(request)
-            except NotClearedError:
+                answer = await self._invoke("main", main, request)
+            except InferenceError as fallback_error:
+                fallback_error.calls += spent
                 raise
-            except Exception:
+            return replace(answer, calls=answer.calls + spent)
+
+    async def _invoke(self, slot: str, agent: Agent, request: AskRequest) -> AskAnswer:
+        try:
+            answer = await (self._wrap(agent) if self._wrap is not None else agent).ask(request)
+        except Exception as exc:
+            try:
+                _unavailable(exc)
+            except EngineUnavailableError:
                 self._observe(slot, agent, False)
                 raise
-        except Exception:
-            self._observe(slot, agent, False)
+            if not _request_fault(exc):
+                self._observe(slot, agent, False)
             raise
         self._observe(slot, agent, True)
         return answer
@@ -91,3 +134,33 @@ class RuntimeAgent:
             except Exception as exc:
                 # Never expose callback error messages (they may contain credentials).
                 _log.warning("status observer failed (%s)", type(exc).__name__)
+
+
+def _request_fault(exc: Exception) -> bool:
+    """A failure of the request, not the engine: it leaves the slot's health alone (#852).
+
+    A privacy refusal, a reached call cap, a malformed answer or an unusable attachment. Any other
+    failure (a rejected model, a CLI that exits non-zero, an untyped crash) marks the slot failing.
+    """
+    return isinstance(
+        exc, (NotClearedError, BudgetExhaustedError, AnswerShapeError, AttachmentError)
+    )
+
+
+def _unavailable(exc: Exception) -> None:
+    """Translate transport/authentication failures, preserving other typed failures."""
+    if isinstance(exc, EngineUnavailableError):
+        raise exc
+    cause: BaseException | None = exc
+    seen: set[int] = set()
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        if (
+            isinstance(cause, (TransientInferenceError, ProviderUnavailableError))
+            or (isinstance(cause, urllib.error.HTTPError) and cause.code in {401, 402, 403})
+            or isinstance(cause, ConnectionError)
+        ):
+            error = EngineUnavailableError("The configured model is unavailable; awaiting recovery")
+            error.calls = exc.calls if isinstance(exc, InferenceError) else 1
+            raise error from exc
+        cause = cause.__cause__

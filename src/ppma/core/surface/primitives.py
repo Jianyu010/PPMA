@@ -16,7 +16,13 @@ from the event, never from a model's arguments (spec §14 rules 4-6; plan §4.2 
 6. a link's target must exist and a link is never duplicated;
 7. every change stamps ``times.last_changed``; evidence stamps ``times.last_seen``;
 8. a holder record (ADR-0039) is set only by the Core actor or by the app whose own record the
-   entry is, never through a verb (``set_holder`` is not a verb primitive).
+   entry is, never through a verb (``set_holder`` is not a verb primitive);
+9. an entry that carries a holder record keeps its claim, tier and ``until`` and stays active
+   until its own app changes them (a ``closed`` report retires it): the user, another app and
+   the Core actor (a let-go, a trim) may only add evidence and links (#792), and no new entry
+   (nor an existing one, rewritten) may name the same ``work``. So the model's verbs reinforce
+   held work but never supersede, replace, retire or duplicate it, and the hold never strays
+   from the work it names.
 """
 
 import math
@@ -133,6 +139,40 @@ def _authorized(entry: Entry, actor: Actor, *, attention: bool = False) -> None:
         )
 
 
+def _not_held(entry: Entry, actor: Actor) -> None:
+    """Rule 9: held work changes only by its own app."""
+    if entry.hold is None:
+        return
+    own_app = actor.source_app is not None and actor.source_app == entry.source_app
+    if own_app and not actor.user and not actor.core:
+        return
+    raise NotAuthorized(
+        f"entry {entry.entry_id!r} carries who holds {entry.hold.work}: it changes only by "
+        f"{entry.source_app!r} (it ends when the work is closed there)"
+    )
+
+
+def _fold(value: object) -> str | None:
+    """A work URI as identity compares it (``identity._normalise``), or None."""
+    if not isinstance(value, str):
+        return None
+    return " ".join(value.split()).casefold() or None
+
+
+def _not_held_work(entries: Entries, claim: Claim, *, other_than: str | None = None) -> None:
+    """Rule 9: no other entry may name work an entry already holds (one entry per held work)."""
+    work = _fold(claim.data.get("work"))
+    if work is None:
+        return
+    for entry in entries.values():
+        if entry.entry_id == other_than:
+            continue
+        if entry.active and entry.hold is not None and _fold(entry.hold.work) == work:
+            raise NotAuthorized(
+                f"{entry.hold.work} is held on entry {entry.entry_id!r}: reinforce it instead"
+            )
+
+
 def _check_origin(actor: Actor, origin: Origin, source_app: str | None) -> None:
     """Rule 2: an origin is only what the actor can vouch for."""
     if origin is Origin.USER and not actor.user:
@@ -198,6 +238,7 @@ def create_entry(
     if not category:
         raise InvalidValue("category is required")
     _check_origin(actor, origin, source_app)
+    _not_held_work(entries, claim)
     value = _check_confidence(confidence)
     _check_until(tier, until)
     kept: list[Link] = []
@@ -230,6 +271,11 @@ def set_claim(entries: Entries, actor: Actor, entry_id: str, claim: Claim) -> En
     """Overwrite the claim in place (the entry's value changed)."""
     entry = _changeable(entries, entry_id)
     _authorized(entry, actor)
+    _not_held(entry, actor)
+    if entry.hold is not None and _fold(claim.data.get("work")) != _fold(entry.hold.work):
+        # the work URI is the held entry's identity: its own app may retitle it, never move it
+        raise InvalidValue(f"entry {entry_id!r} holds {entry.hold.work}; its work cannot change")
+    _not_held_work(entries, claim, other_than=entry_id)
     return _changed(entries, entry, actor, claim=claim)
 
 
@@ -247,6 +293,7 @@ def set_tier(
 ) -> Entry:
     """Move the entry between profile and situation; moving to profile drops its ``until``."""
     entry = _changeable(entries, entry_id)
+    _not_held(entry, actor)
     until = entry.until if tier is Tier.SITUATION else None
     return _changed(entries, entry, actor, tier=tier, tier_reason=reason, until=until)
 
@@ -255,6 +302,7 @@ def set_until(entries: Entries, actor: Actor, entry_id: str, until: datetime | N
     """Set when a situation is expected to stop mattering (rule 5: situations only)."""
     entry = _changeable(entries, entry_id)
     _authorized(entry, actor, attention=True)
+    _not_held(entry, actor)
     _check_until(entry.tier, until)
     return _changed(entries, entry, actor, until=until)
 
@@ -307,6 +355,7 @@ def retire(
     if actor.core and not reason.strip():
         raise InvalidValue("the Core retires an entry only with a reason")
     _authorized(entry, actor, attention=True)
+    _not_held(entry, actor)
     if replaced_by is not None:
         if replaced_by == entry_id:
             raise InvalidValue("an entry cannot replace itself")

@@ -1,7 +1,7 @@
 // App frame: the feed fills the window; a gear in the bottom-left corner opens the settings menu,
 // and each item opens a settings sheet over the feed.
 
-import { memory, onSourceChange, setSetupToken, sources } from "./client.js";
+import { connection, memory, onSourceChange, setSetupToken, sources } from "./client.js";
 import { renderApps } from "./apps.js";
 import { renderBlocks } from "./blocks.js";
 import { renderBackup } from "./backup.js";
@@ -12,8 +12,10 @@ import { renderKnows } from "./knows.js";
 import { renderModel } from "./model.js";
 import { renderOrbit } from "./orbit.js";
 import { renderPrivacy } from "./privacy.js";
+import { renderProactivity } from "./proactivity.js";
 import { renderTimezone, reportZone } from "./timezone.js";
-import { renderUsageWarning } from "./usage.js";
+import { renderUsage } from "./usage.js";
+import { modelState, onModelChange, watchModel } from "./readiness.js";
 
 const FIRST_LIST_WAIT_MS = 3000;
 const ZONE_WAIT_MS = 1500;
@@ -26,6 +28,7 @@ const PAGES = {
   import: { title: "Import", render: renderImport },
   backup: { title: "Backup and export", render: renderBackup },
   timezone: { title: "Timezone", render: renderTimezone },
+  proactivity: { title: "Proactivity", render: renderProactivity },
 };
 
 async function boot() {
@@ -51,8 +54,11 @@ async function boot() {
   const feedRoot = h("main", { class: "feed", id: "feed" });
   const orbitRoot = h("aside", { class: "orbit-side" });
   const blocksRoot = h("div", { class: "blocks", role: "status" });
-  const home = h("div", { class: "home" }, orbitRoot, feedRoot);
-  const usageRoot = h("div", { class: "usage-alert-host" });
+  const home = h("div", { class: "home" }, feedRoot, orbitRoot);
+  // #870: keep the dismissible warning with the session/total counts in the bottom-right dock.
+  const usageDisplay = h("div", { class: "usage-display", "data-usage-display": "", role: "status" });
+  const usageWarning = h("div", { class: "usage-warning-slot", "data-usage-warning-slot": "" });
+  const usageDock = h("div", { class: "usage-dock" }, usageWarning, usageDisplay);
   const status = h("div", { class: "conn", role: "status" });
   const menu = h("div", { class: "menu", role: "menu", hidden: true });
   const gear = h("button", { class: "gear", type: "button", "aria-label": "Settings", "aria-haspopup": "menu", "aria-expanded": "false" }, icon("gear", 20));
@@ -66,8 +72,8 @@ async function boot() {
 
   fill(app, 
     h("div", { class: "titlebar" }, knowsButton, h("span", { class: "wordmark" }, "PPMA"), status),
-    usageRoot,
     home,
+    usageDock,
     gear,
     menu,
     scrim,
@@ -88,6 +94,7 @@ async function boot() {
     menuItem("import", "Import", "Bring in what you already have", () => openSheet("import")),
     menuItem("archive", "Backup and export", "Keep a copy, take your data out", () => openSheet("backup")),
     menuItem("clock", "Timezone", "The time PPMA writes in", () => openSheet("timezone")),
+    menuItem("gauge", "Proactivity", "How readily PPMA acts on its own", () => openSheet("proactivity")),
   );
 
   function menuItem(iconName, label, sub, onclick) {
@@ -159,28 +166,32 @@ async function boot() {
   });
 
   const drawStatus = () => {
-    const live = Object.values(sources).filter((s) => s.mode === "live").length;
-    const all = Object.keys(sources).length;
+    const { all, label } = connection(sources);
     fill(
       status,
-      h("span", { class: `light ${live === all ? "green" : live > 0 ? "orange" : "gray"}` }),
-      live === all ? "Connected" : live > 0 ? "Partly connected" : "Preview",
+      h("span", { class: `light ${modelState() === "waiting" ? "orange" : all && modelState() === "ready" ? "green" : "gray"}` }),
+      label +
+        (modelState() === "waiting" ? " · Model disconnected" : modelState() === "unknown" ? " · Model status unavailable" : ""),
     );
     status.title = Object.entries(sources)
       .map(([area, s]) => `${area}: ${s.mode}${s.reason ? ` (${s.reason})` : ""}`)
       .join("\n");
   };
   onSourceChange(drawStatus);
+  onModelChange(drawStatus);
   drawStatus();
+  watchModel();
   // Probe the two areas only the ☰ panel reads, so the light can say Connected without opening it.
   memory.aboutMe().catch(() => {});
   memory.dispatches().catch(() => {});
 
-  renderUsageWarning(usageRoot, () => openSheet("model"));
+  renderUsage({ display: usageDisplay, warning: usageWarning });
 
-  // With an app linked, the home screen splits: the orbit of linked apps left, the feed right.
+  // With an app linked, the home screen splits: the feed left, the orbit of linked apps right.
   let linked = null; // unknown until the orbit's first app list
-  const feedView = renderFeed(feedRoot, { openApps: () => openSheet("apps"), linked: () => linked, notice: blocksRoot });
+  const feedView = renderFeed(feedRoot, {
+    openApps: () => openSheet("apps"), linked: () => linked, notice: blocksRoot,
+  });
   // What PPMA set aside (#530): its button opens Privacy and scrolls to the engines.
   renderBlocks(blocksRoot, {
     openPrivacy: () => {

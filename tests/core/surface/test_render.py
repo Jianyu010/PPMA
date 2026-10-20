@@ -120,7 +120,7 @@ def test_render_entry_lists_open_work() -> None:
     ]
 
 
-def test_render_surface_is_json_in_the_given_order_without_any_replica() -> None:
+def test_render_surface_is_creation_ordered_without_any_replica() -> None:
     entries = _space()
     external, internal = split(entries.values(), {})
     work = {"low": [OpenWorkItem(kind="dispatch", id="d1", title="look", status="open", since=T0)]}
@@ -130,10 +130,30 @@ def test_render_surface_is_json_in_the_given_order_without_any_replica() -> None
         assert SECRET_EVENT not in text
         assert "evidence_count" in text
         parsed = json.loads(text)
-        assert [item["id"] for item in parsed] == [e.entry_id for e in surface]
+        expected = sorted(surface, key=lambda entry: (entry.times.first_seen, entry.entry_id))
+        assert [item["id"] for item in parsed] == [entry.entry_id for entry in expected]
         assert all("evidence" not in item for item in parsed)
+    assert render_surface(external, work) == render_surface(list(reversed(external)), work)
     assert render_surface([], {}) == "[]"
     assert json.loads(render_surface(internal, work))[0]["open_work"][0]["id"] == "d1"
+
+
+def test_later_surface_entry_keeps_existing_serialized_prefix() -> None:
+    """Creation time beats an earlier-sorting id, preserving the useful cache prefix (#783)."""
+    entries = _space()
+    original, _ = split(entries.values(), {})
+    before = render_surface(list(reversed(original)), {})
+
+    # This id sorts before older ids alphabetically, but is created later.
+    add(entries, core_actor(when=at(10)), entry_id="aaa", confidence=0.9)
+    updated, _ = split(entries.values(), {})
+    after = render_surface(list(reversed(updated)), {})
+
+    assert after.startswith(before[:-2] + ",\n")
+    assert [item["id"] for item in json.loads(after)] == [
+        *[item["id"] for item in json.loads(before)],
+        "aaa",
+    ]
 
 
 def test_estimate_tokens_rounds_up() -> None:

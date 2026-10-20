@@ -186,6 +186,28 @@ async def test_a_superseded_unplaced_entry_can_be_acted_on(tmp_path: Path) -> No
             }
         )
 
+    def intake_answer(request: AskRequest) -> dict[str, Any]:
+        """The user's correction, in the one ask a user event gets (#858): it supersedes the
+        unplaced entry with a placed one."""
+        unplaced = [e["id"] for e in v0.surface_entries(request) if e.get("unplaced")]
+        if not unplaced:
+            return v0.intake()
+        return v0.intake(
+            v0.record("I sent that invite"),
+            apply=(
+                {
+                    "verb": "supersede",
+                    "args": {
+                        "entry": unplaced[0],
+                        "text": "Alex accepted my invite",
+                        "confidence": 0.9,
+                        "record": 0,
+                    },
+                    "reason": "the user sent it",
+                },
+            ),
+        )
+
     def decide(request: AskRequest) -> dict[str, Any]:
         if _unplaced_ids(request):
             return v0.SILENT_DECIDE
@@ -196,6 +218,7 @@ async def test_a_superseded_unplaced_entry_can_be_acted_on(tmp_path: Path) -> No
         {
             "ingest.extract": v0.extract(v0.record("Alex: 2pm works")),
             "ingest.jurisdiction": jurisdiction,
+            "ingest.intake": intake_answer,
             "command.decide": decide,
         },
         clock=v0.utcnow,
@@ -243,12 +266,14 @@ async def test_a_command_whose_premise_does_not_resolve_is_withheld(tmp_path: Pa
 async def test_outcomes_and_user_events_are_never_unplaced(tmp_path: Path) -> None:
     """A model that calls a ``user.*`` event unplaced changes nothing: the user's own words are
     never a response PPMA must place (and outcomes answer PPMA's work by construction)."""
+    # A user event takes the one intake ask (#858), whose answer has no ``unplaced``: a model
+    # that names one anyway is ignored, so the entry it observes is placed.
+    unplaced_anyway = {
+        **v0.intake(v0.record("I will be there"), apply=(v0.observe(0, confidence=0.8),)),
+        "unplaced": [PRESUPPOSES],
+    }
     agent = FakeAgent(
-        {
-            "ingest.extract": v0.extract(v0.record("I will be there")),
-            "ingest.jurisdiction": _unplaced_jurisdiction(v0.observe(0, confidence=0.8)),
-            "command.decide": v0.SILENT_DECIDE,
-        },
+        {"ingest.intake": unplaced_anyway, "command.decide": v0.SILENT_DECIDE},
         clock=v0.utcnow,
     )
     async with v0.v0_backend(tmp_path, agent) as app:
@@ -259,6 +284,7 @@ async def test_outcomes_and_user_events_are_never_unplaced(tmp_path: Path) -> No
             return bool(await v0.records(app, "surface/entries/"))
 
         await v0.wait_for(ingested)
+        assert len(v0.requests_for(agent, "ingest.intake")) == 1
         assert not await _unplaced_entries(app)
 
 

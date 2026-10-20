@@ -9,6 +9,7 @@
 //                             /_local/flow/event-types   (#433, the manifests' event types)
 //   backup   ->  Runtime      /_local/status, /_local/export  (ADR-0035, #461, #462, #464)
 //   timezone ->  Core         /_local/timezone          (#668, the user's zone)
+//   proactivity -> Core       /_local/proactivity       (#820, how readily PPMA acts)
 //   holding  ->  Core         /v0/spaces/me/holding     (ADR-0039, #735: take_open per app)
 //
 // Each area is "live" when PPMA answers its collection route, and falls back to "preview" (in-memory
@@ -38,19 +39,37 @@ export function hasSetupToken() {
   return Boolean(setupToken);
 }
 
+const UNCHECKED = "not checked yet";
+const CORE_AREAS = ["engines", "apps", "feed", "memory", "work"];
+
 /** Which backend answered each area last: { mode: "live" | "preview", reason: string | null }. */
 export const sources = {
-  engines: { mode: "preview", reason: "not checked yet" },
-  apps: { mode: "preview", reason: "not checked yet" },
-  feed: { mode: "preview", reason: "not checked yet" },
-  imports: { mode: "preview", reason: "not checked yet" },
-  flow: { mode: "preview", reason: "not checked yet" },
-  backup: { mode: "preview", reason: "not checked yet" },
-  timezone: { mode: "preview", reason: "not checked yet" },
-  holding: { mode: "preview", reason: "not checked yet" },
-  memory: { mode: "preview", reason: "not checked yet" },
-  work: { mode: "preview", reason: "not checked yet" },
+  engines: { mode: "preview", reason: UNCHECKED },
+  apps: { mode: "preview", reason: UNCHECKED },
+  feed: { mode: "preview", reason: UNCHECKED },
+  imports: { mode: "preview", reason: UNCHECKED },
+  flow: { mode: "preview", reason: UNCHECKED },
+  backup: { mode: "preview", reason: UNCHECKED },
+  timezone: { mode: "preview", reason: UNCHECKED },
+  proactivity: { mode: "preview", reason: UNCHECKED },
+  holding: { mode: "preview", reason: UNCHECKED },
+  memory: { mode: "preview", reason: UNCHECKED },
+  work: { mode: "preview", reason: UNCHECKED },
 };
+
+/**
+ * The overall connection (#531): areas nobody has asked yet (a page the owner has not opened) are
+ * unknown, not broken, so only the checked ones count.
+ */
+export function connection(areas = sources) {
+  const checked = Object.values(areas).filter((s) => s.reason !== UNCHECKED);
+  const live = checked.filter((s) => s.mode === "live").length;
+  // Not Connected until the areas the home screen always probes have answered (no early green).
+  const waiting = CORE_AREAS.some((area) => areas[area]?.reason === UNCHECKED);
+  const all = !waiting && checked.length > 0 && live === checked.length;
+  const label = all ? "Connected" : live > 0 && !(waiting && live === checked.length) ? "Partly connected" : "Preview";
+  return { live, checked: checked.length, label, all };
+}
 
 const listeners = new Set();
 
@@ -155,6 +174,13 @@ async function live(area, attempt, fallback, { probe = false } = {}) {
 
 const PROBE = { probe: true };
 
+// Re-read a bounded set of kept app events after the owner clears an engine (#560).
+// Never fall back to a preview for this mutation: it must be committed by the Core.
+export const appEvents = {
+  count: () => call("GET", "/_local/events/refusals"),
+  again: () => call("POST", "/_local/events/read-again"),
+};
+
 // ------------------------------------------------------------------ engines (HyperAgent, #289)
 //
 // EngineView   { slot: "main"|"system1", kind, base_url, model, has_api_key,
@@ -163,10 +189,23 @@ const PROBE = { probe: true };
 // Kind         "claude-code" | "codex" | "opencode" | "openai"
 //              (#325 serves claude-code and openai; codex and opencode arrive with #292 and are
 //               refused with a 422 until then, which the page shows in plain words)
+// DispatchAgentView { id, kind, available, checked_in, detail, workspace }   (#855)
+// DispatchCheckIn   { checked_in }
 
 export const engines = {
-  list: () => live("engines", () => call("GET", "/_local/engines"), preview.engines.list, PROBE),
-  health: () => live("engines", () => call("GET", "/_local/engines/health"), preview.engines.list),
+  list: (signal) => live("engines", () => call("GET", "/_local/engines", undefined, { signal }), preview.engines.list, PROBE),
+  health: (signal) => live("engines", () => call("GET", "/_local/engines/health", undefined, { signal }), preview.engines.list),
+  dispatch: {
+    list: (signal) => live("engines", () => call("GET", "/_local/engines/dispatch", undefined, { signal }), preview.engines.dispatch),
+    /** Check one dispatch agent in or out; the next dispatch PPMA runs uses it (#855). */
+    set: async (id, change) => {
+      if (sources.engines.mode === "preview") await engines.list();
+      if (sources.engines.mode !== "live") {
+        throw new PpmaError(503, "PPMA is not ready. Open or restart its desktop app and try again.");
+      }
+      return call("PUT", `/_local/engines/dispatch/${encodeURIComponent(id)}`, change);
+    },
+  },
   models: (kind) => {
     if (sources.engines.mode !== "live") {
       throw new PpmaError(503, "Connect PPMA before listing available CLI models.");
@@ -180,7 +219,7 @@ export const engines = {
     if (sources.engines.mode !== "live") {
       throw new PpmaError(503, "PPMA is not ready. Open or restart its desktop app and retry Save.");
     }
-    return call("PUT", `/_local/engines/${slot}`, change);
+    return call("PUT", `/_local/engines/${slot}`, change).then(enginesChanged);
   },
   /** Pin what this slot's engine may see: { trust: "local"|"approved-cloud"|"cloud"|null, cleared? }. */
   setTrust: async (slot, change) => {
@@ -200,9 +239,14 @@ export const engines = {
     if (sources.engines.mode !== "live") {
       throw new PpmaError(503, "PPMA is not ready. Save your model in the desktop app before testing.");
     }
-    return call("POST", `/_local/engines/${slot}/test`);
+    return call("POST", `/_local/engines/${slot}/test`).then(enginesChanged);
   },
 };
+
+function enginesChanged(result) {
+  window.dispatchEvent?.(new Event("ppma:engines-changed"));
+  return result;
+}
 
 // ------------------------------------------------------------------ inference usage (read-only status, #677)
 // The existing owner-only local status route reports completed live calls and tokens.
@@ -330,6 +374,42 @@ export const timezone = {
       throw new PpmaError(503, "PPMA is not connected, so nothing was saved. Open PPMA from its desktop app and retry.");
     }
     return call("PUT", "/_local/timezone", { zone });
+  },
+};
+
+// ------------------------------------------------------------------ proactivity (Core, #820)
+//
+// Proactivity { value, level, pinned, set_at, levels: [{value, level, summary}], window_days,
+//               counts: {asks, notifications, actions, missions, held} }
+// PUT snaps the value to the nearest stop. Preview shows Balanced and sends nothing.
+
+const PREVIEW_LEVELS = [
+  { value: 0, level: "off", summary: "PPMA only answers what you ask it. It starts nothing on its own." },
+  { value: 0.25, level: "quiet", summary: "PPMA answers you and finishes work already under way, but opens nothing new." },
+  { value: 0.5, level: "balanced", summary: "PPMA acts when acting clearly helps you now." },
+  { value: 0.75, level: "active", summary: "PPMA looks for next steps and takes or suggests them rather than wait." },
+  { value: 1, level: "eager", summary: "PPMA moves every open matter forward, and asks you whenever a choice is yours." },
+];
+
+const previewProactivity = () => ({
+  value: 0.5,
+  level: "balanced",
+  pinned: false,
+  set_at: null,
+  levels: PREVIEW_LEVELS,
+  window_days: 7,
+  counts: { asks: 0, notifications: 0, actions: 0, missions: 0, held: 0 },
+});
+
+export const proactivity = {
+  get: () => live("proactivity", () => call("GET", "/_local/proactivity"), previewProactivity, PROBE),
+  /** Set the dial; needs the live route: preview saves nothing. */
+  set: async (value) => {
+    if (sources.proactivity.mode !== "live") await proactivity.get();
+    if (sources.proactivity.mode !== "live") {
+      throw new PpmaError(503, "PPMA is not connected, so nothing was saved. Open PPMA from its desktop app and retry.");
+    }
+    return call("PUT", "/_local/proactivity", { value });
   },
 };
 
@@ -587,8 +667,9 @@ async function readEvents(path, onData, signal) {
 
 // ------------------------------------------------------------------ what PPMA knows (Core, #480)
 //
-// The owner's read of the space: the about_me memory view (statements with their origin) and the
-// dispatches (work at hand, work done). Both are owner-only routes of the north contract.
+// The owner's read of the space: the about_me memory view (statements with their origin), the
+// dispatches and the plans (work at hand, work done). All are owner-only routes of the north
+// contract.
 
 const MEMORY_SPACE = "me";
 
@@ -608,4 +689,19 @@ export const memory = {
     live("work", () => call("GET", `/v0/spaces/${MEMORY_SPACE}/dispatches`), preview.memory.dispatches, PROBE).then(
       (list) => list.dispatches,
     ),
+  /**
+   * The Commander's plans, or [] on a backend that doesn't serve the route yet. Its own read, not
+   * gated on the dispatches probe, so the panel reads it beside the others (#836 review F2); with
+   * no PPMA to reach it shows the samples, like the rest of the page.
+   */
+  plans: async () => {
+    try {
+      const result = await call("GET", `/v0/spaces/${MEMORY_SPACE}/plans`);
+      return result?.items ?? [];
+    } catch (error) {
+      if (!(error instanceof Missing)) throw error;
+      if (error.status === 404 || error.status === 405) return [];
+      return (await preview.memory.plans()).items ?? [];
+    }
+  },
 };

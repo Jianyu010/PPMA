@@ -11,7 +11,8 @@ no record of marks the entries it created ``unplaced``, or gets an ``episode`` t
 The pending applications are kept so the facade can replay them on fresh entries after a stale
 commit, without a new model call (``Ingestor.reapply``). One deterministic rule runs before a verb
 is applied: an ``observe`` whose record names an existing entry's identity is redirected to
-``reinforce`` (#389), so the same thing is never observed twice.
+``reinforce`` (#389), so the same thing is never observed twice; one naming held work (ADR-0039)
+always is, so the work keeps one entry and its holder (#792).
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -30,7 +31,7 @@ from ppma.core.surface.entry import (
     Tier,
     Unplaced,
 )
-from ppma.core.surface.identity import find_same
+from ppma.core.surface.identity import find_held, find_same
 from ppma.core.surface.primitives import Actor, add_evidence, create_entry, derive_origin
 from ppma.core.surface.verb_types import (
     Applied,
@@ -227,17 +228,13 @@ def _same_identity_redirect(
     entries: Entries,
     categories: Mapping[str, Category],
 ) -> VerbApplication | None:
-    """An ``observe`` of a record naming a held entry's identity becomes a ``reinforce`` (#389).
+    """Reinforce an entry of the same identity and tier, unless observation intent differs.
 
-    The effective category and data are the application's own when given, else the bound record's;
-    a record index that is not in range leaves the application unchanged for ``apply_verb`` to
-    drop. Returns the replacement, or None to apply the observe as it stands. The observe's links
-    are dropped: the record is not a new thing to relate, it is evidence for one already held.
-
-    Two cases keep the observe. A category whose default tier is not profile (``episode``,
-    ``commitment``, ``decision``, ``fact``): its hint names a kind of thing, so two lunches share
-    it. And a record that would get a stronger origin than the held entry's (an app's own record
-    of what PPMA only inferred): folding it in as evidence would drop the app's authority.
+    A held work item always reinforces its holder-bearing entry (#792), even if the observation
+    carries a contradiction: user or other app observations must not bypass the holder invariant.
+    Otherwise explicit contradictions retain their link for user supersession (rule 14, #697);
+    benign links are still ordinary duplicate evidence (#389). Profile and situation observations
+    never reinforce across tiers, and same-tier situations may refresh their expiry.
     """
     args = application.args
     index = args.get("record")
@@ -248,12 +245,43 @@ def _same_identity_redirect(
     if not isinstance(category_name, str):
         category_name = record.category
     category = categories.get(category_name)
-    if category is None or category.default_tier is not Tier.PROFILE:
-        return None
     data = args.get("data")
     if not isinstance(data, dict):
         data = record.data
-    entry = find_same(entries.values(), category, data)
+    if category is None:
+        return None
+
+    # ADR-0039: held work must never split into a second entry or lose its holder.
+    held = find_held(entries.values(), category, data)
+    if held is not None:
+        return VerbApplication(
+            verb="reinforce",
+            args={"entry": held.entry_id, "record": index},
+            reason=f"the work {held.entry_id} holds; {application.reason}",
+        )
+
+    links = args.get("links")
+    if links is not None and not isinstance(links, list):
+        return None
+    if isinstance(links, list) and any(
+        isinstance(link, dict) and link.get("kind") == "contradicts" for link in links
+    ):
+        return None
+
+    tier = args.get("tier")
+    if tier not in (None, Tier.PROFILE.value, Tier.SITUATION.value):
+        return None
+    wanted_tier = Tier.SITUATION if tier == Tier.SITUATION.value else Tier.PROFILE
+    # Explicit profile + until is invalid; let the original observe report its validation error.
+    if wanted_tier is Tier.PROFILE and args.get("until") is not None:
+        return None
+    if category.default_tier is not Tier.PROFILE:
+        return None
+    entry = find_same(
+        (candidate for candidate in entries.values() if candidate.tier is wanted_tier),
+        category,
+        data,
+    )
     if entry is None:
         return None
     origin, _ = derive_origin(actor, from_record=True, asserted=record.asserted)
@@ -269,7 +297,7 @@ def _same_identity_redirect(
     ):
         redirected["confidence"] = confidence
     until = args.get("until")
-    if until is not None and entry.tier is Tier.SITUATION:
+    if until is not None and wanted_tier is Tier.SITUATION:
         redirected["until"] = until
     hint = ", ".join(category.identity_hint)
     reason = f"same {category_name} as {entry.entry_id} by identity ({hint}); {application.reason}"

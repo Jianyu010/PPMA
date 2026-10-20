@@ -1,5 +1,18 @@
 # PPMA app: the GUI shell and the seams it expects
 
+Model availability (#679) is separate from HTTP connectivity. The home screen reads the existing
+non-generating engine health endpoint, uses the main slot's readiness, and shows an orange static
+dot with "PPMA is waiting for its model" when it is disconnected. Optional System-1 failure does
+not disable main. Unknown health and preview use explicit text and a static gray dot; preview
+never promises event recording. Saved model changes refresh the indicator immediately.
+
+For configured engines, ingress continues recording while main is disconnected or a provider
+reports a connection, authentication or execution failure. Runtime workers wait for configuration
+or retry an unavailable trigger every 30 seconds. A fresh Core view is used on resumption; its
+existing ledger/wake/timer recovery survives a restart. Format, clearance and per-ask budget
+failures still follow the normal failure rules. This uses the existing event path and does not
+open an import session or change the north contract.
+
 Status: shell built (feed, model setup, linked apps, privacy, import, backup and export); import
 (#354), privacy (#433) and backup and export (#464) are live, the other backends are pending.
 Tracker #283.
@@ -13,13 +26,14 @@ these routes answer with these shapes, and the GUI works with no GUI change.**
 
 | Screen | How you get there | What it does |
 |---|---|---|
-| **Feed** (home) | opening PPMA | PPMA's notices, questions and briefs, newest first, questions that need you on top. Answer, dismiss, "Why?". Under the greeting, a request box (*Ask PPMA to do something…*, #653): the text goes in as a `user.request` from the PPMA app, and PPMA's acknowledgement and replies come back as cards. Empty state on day one: "PPMA is listening" + *Link your apps*. Once an app is linked (#480), the home splits: left, the listening dot with each linked app floating around it on a line (dashed and flowing when connected, red with a cross when not; a new app grows out of the dot, an unlinked one sinks into it, the rest glide to new places); right, the feed. Below 900 px the orbit stacks above the feed; reduced motion keeps the apps still. Under the greeting, *PPMA set some things aside* (#530) shows while an engine is still not cleared for a label it refused (`/_local/status` `flow.refused.recent`: the tally's last 50 refusals with task, engine, level and missing labels), with *Choose what it may see* (Privacy, at the engines); once cleared, it offers *Read again* for imports with `can_read_again`. |
-| **What PPMA knows** | ☰ (top-left) | Read-only (#480): *What you told PPMA* (`about_me` statements with origin `user`), *What PPMA has worked out* (origin `app`, tagged "From your apps", and `inferred`, tagged "Noticed", each with a confidence bar), *Work at hand* (dispatches queued/running/reviewing) and *Work done* (the last 10 finished). Owner routes `GET /v0/spaces/me/memory/views[/about_me]` and `GET /v0/spaces/me/dispatches`. |
-| **Configure your model** | gear (bottom-left) → first item | Main agent: *Claude Code*, *Codex*, *opencode* (logged-in local CLIs) or *API: URL + API key* (+ model). Save, Test connection, status light. Checkbox *Include a System-1 model* → its own URL + key + model. |
+| **Feed** (home) | opening PPMA | PPMA's notices, questions and briefs, newest first, questions that need you on top. Answer, dismiss, "Why?". Under the greeting, a request box (*Ask PPMA to do something…*, #653): the text goes in as a `user.request` from the PPMA app, and PPMA's acknowledgement and replies come back as cards. Empty state on day one: "PPMA is listening" + *Link your apps*. Once an app is linked (#480), the home splits: left, the listening dot with each linked app floating around it on a line (dashed and flowing when connected, red with a cross when not; a new app grows out of the dot, an unlinked one sinks into it, the rest glide to new places); right, the feed. Below 900 px the orbit stacks above the feed; reduced motion keeps the apps still. Under the greeting, *PPMA set some things aside* (#530) shows while an engine is still not cleared for a label it refused (`/_local/status` `flow.refused.recent`: the tally's last 50 refusals with task, engine, level and missing labels), with *Choose what it may see* (Privacy, at the engines); once cleared, it offers *Read again* for imports with `can_read_again`, and for app events with a persisted engine-clearance refusal (#560; at most 25 events per click from the last seven days). The latter uses `GET /_local/events/refusals` (count) and `POST /_local/events/read-again` (durable queue), both loopback/owner-only. |
+| **What PPMA knows** | ☰ (top-left) | Read-only (#480): *What you told PPMA* (`about_me` statements with origin `user`), *What PPMA has worked out* (origin `app`, tagged "From your apps", and `inferred`, tagged "Noticed", each with a confidence bar), *Work at hand* (requests PPMA is taking in, the Commander's active plans with their next step and due time, and dispatches queued/running/reviewing) and *Work done* (stopped or ended plans and finished dispatches, newest first). The four show as compact cards (title, count, one-line preview, #778); a card opens its full list, with *Back* to the cards. Owner routes `GET /v0/spaces/me/memory/views[/about_me]`, `GET /v0/spaces/me/dispatches` and `GET /v0/spaces/me/plans` (#781). |
+| **Configure your model** | gear (bottom-left) → first item | Main agent *Backend*: *Claude Code*, *Codex*, *opencode* (logged-in local CLIs) or *API* (base URL + key + model). A saved slot reads back what is stored and stays read-only until *Update* reopens the fields prefilled; Save, Test connection, status light. Checkbox *Include a System-1 model* → its own URL + key + model. A free-form *Usage warning* token threshold (0 = Off) with quick 10k/20k/50k/100k values; a saved Backend change starts a new usage session. The home shows session and total tokens and calls bottom-right, and a dismissible warning beside the greeting (#779). |
 | **Link your apps** | gear → second item | Gray dashed `+` tile. `+` lists compatible apps by name (this computer, network, bridge connectors); a description that is only event types reads as words ("Tells PPMA when: event added, …"). Linking by address is folded away as *Can't find your app? Link it by address (for developers)* (#478). Each linked app is a tile with a light: 🟢 connected, 🟠 disconnected, 🔴 not supported. Tile → details, Unlink. The details' *Work in this app* (ADR-0039 point 7, #735) says how PPMA appears there, from the manifest's `acts_as` (*PPMA acts as you* / *PPMA acts as its own account*; nothing when the Core has no manifest), and whether PPMA may take work nobody holds: *Take open work* (teammate, `take_open: true`) or *Only what I hand over* (delegate), marked as PPMA's default or the owner's choice. Read from owner-only `GET /v0/spaces/me/holding`; a choice is pinned at once with `PUT /v0/spaces/me/holding/{app}`. Preview shows the choice disabled and saves nothing. |
 | **Privacy** | gear → third item | A warning when the setup silently blocks PPMA (an engine not cleared for labels the linked apps' events carry; apps that declare no sensitivity). *Questions for you*: each pending flow as an ask-once question ("Allow health details in Calendar?" *Allow fully* / *Never*). *What each app may receive*: a grid, one row per app, columns Health / Financial / Personal, each cell *Ask me* / *Allowed* / *Never*, with "N held" where flows wait (#480). *What kind of information each event is*: every registered event type, grouped by app, with its kind (the app's, or the owner's choice; undeclared reads "Not said: all three"). *What your AI engines may see*: per configured engine, its trust level and cleared labels. |
 | **Import** | gear → fourth item | A dashed drop zone (or *choose a file*) and the formats PPMA reads (calendar, spreadsheet, notes, PPMA backup), then past imports with status (queued / importing / done / failed) and how many facts came in. |
 | **Backup and export** | gear → fifth item | *Export*: *Export as zip* downloads the space, with a plain warning that the zip is not encrypted. *Automatic backup*: the last run (when, worked or failed and why, which copy stands), the location, and whether it is on the same disk as PPMA's data; in the desktop app, *Move to another disk…*. How to restore (`ppma restore`). |
+| **Proactivity** | gear → after *Timezone* | How readily PPMA acts on its own (#820): a slider with five stops (*Off*, *Quiet*, *Balanced*, *Active*, *Eager*), one sentence on what the chosen stop means, and *In the last 7 days*: questions, notes, actions in apps, missions, and how many wakes the dial held. A stop is saved when chosen (§3.9). |
 
 The title bar shows **Connected / Partly connected / Preview**: how many of the three areas below
 a live backend answered (hover for which): engines, apps, feed, imports, flow and backup.
@@ -376,6 +390,28 @@ TakeOpenSetting { app, take_open: boolean, pinned: boolean, set_at, acts_as: use
 `take_open: true` is a teammate (*Take open work*), `false` a delegate (*Only what I hand
 over*); `acts_as` reads "PPMA acts as you" or "PPMA acts as its own account". Preview shows the
 choice disabled and sends nothing.
+
+### 3.9 Proactivity — the Core's dial (#820)
+
+Settings → *Proactivity*. Loopback, owner, space `me`, like Timezone. The Core snaps a value to
+the nearest stop (`core/proactivity.py`): Off 0, Quiet 0.25, Balanced 0.5 (the default), Active
+0.75, Eager 1. Each change is one decision; a value outside `[0, 1]` is a 422 and commits
+nothing. What a stop changes: ARCHITECTURE.md (*The proactivity dial*) and the prompts doc §5.
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/_local/proactivity` | — | `Proactivity` (the area's probe) |
+| PUT | `/_local/proactivity` | `{value: number}` | `Proactivity` (now pinned) |
+
+```text
+Proactivity { value, level: off | quiet | balanced | active | eager, pinned, set_at,
+              levels: [{value, level, summary}], window_days,
+              counts: {asks, notifications, actions, missions, held} }
+```
+
+`counts` covers the last `window_days` (7): `ui.ask` commands, `ui.notify` and
+`ui.deliver_brief`, every other command, missions dispatched, and the wakes the dial held with no
+model call. Preview shows Balanced, the slider disabled, and sends nothing.
 
 ## 4. Not in v0
 

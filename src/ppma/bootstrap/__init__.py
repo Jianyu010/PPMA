@@ -18,10 +18,12 @@ wrapped in a ``TallyAgent``, so ``/_local/status`` reports live calls against ca
 startup logs the inference mode and the cassette's record count (PPMA#324). A live agent sits
 behind the call policy, just inside the tally (``CallPolicyAgent``; ADR-0028 §6).
 
-No agent child process may read the config dir or the data dir. With live ``--agent
-claude-code`` a mission runs in its own confined Claude Code process with file tools
-(``wiring.mission_harness``, #164); record and replay keep ``AskHarness`` so the cassette sees the
-mission's ask.
+No agent child process may read the config dir or the data dir. Live inference runs missions
+through the dispatch roster (``harnesses.roster.RosterHarness``, #855): one checked-in engine per
+dispatch, chosen by the difficulty the Core judged — with live ``--agent claude-code`` that CLI
+is checked in implicitly, and its missions run in their own confined Claude Code processes with
+file tools (``wiring.mission_harness``, #164). Record and replay keep ``AskHarness`` so the
+cassette sees the mission's ask.
 """
 
 import logging
@@ -51,24 +53,31 @@ from ppma.bootstrap.trust import engine_trust
 from ppma.bootstrap.wiring import (
     AGENT_HIDDEN_PATHS,
     AGENTS,
+    CheckedInClaude,
     build_agent,
+    check_mission_sandbox,
+    cli_mission_sandbox,
+    engine_reads,
     fast_events_enabled,
     is_live,
     load_plugin_dir,
+    mission_agent_for,
     mission_harness,
     wire_core,
 )
-from ppma.core.calibration import FixedCalibrator
+from ppma.core.calibration import Calibrator, FixedCalibrator, LearnedCalibrator, Learning
 from ppma.core.commit import Committer
 from ppma.core.core import Core
 from ppma.core.facade import PluginSeed
 from ppma.core.observations import Observation
 from ppma.core.views import Views
-from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
+from ppma.hyper_agent.adapters.agents.call_policy import CallPolicy, CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
 from ppma.hyper_agent.adapters.agents.tally import CallCap, CappedAgent, TallyAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
+from ppma.hyper_agent.adapters.harnesses.ask import AskHarness
+from ppma.hyper_agent.adapters.harnesses.roster import RosterHarness
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.harness import Harness
@@ -76,6 +85,7 @@ from ppma.missions.sandbox import Sandbox
 from ppma.runtime.lanes import DEFAULT_RETRY, RetryPolicy
 from ppma.runtime.observe.activity import ActivityBoard
 from ppma.runtime.observe.attention import AttentionMetrics
+from ppma.runtime.observe.calibration import CalibrationReport
 from ppma.runtime.observe.export import Exporter
 from ppma.runtime.observe.flow import FlowHolds
 from ppma.runtime.observe.owed import OwedAnswers
@@ -118,6 +128,10 @@ re-ask), with about 90 s of waiting (PPMA#200, #331).
 """
 
 
+# Test connection: one retry after 2 s, not the 30 s schedule of a Core ask (#852).
+_CONNECTION_TEST = CallPolicy(max_attempts=2)
+
+
 def build_llm_client() -> LLMClient:
     """Build the live LLM client from the environment; ``PPMA_LLM_BASE_URL`` is required.
 
@@ -145,10 +159,12 @@ def _llm_timeout() -> float:
         raise ValueError(f"PPMA_LLM_TIMEOUT must be a number of seconds, got {raw!r}") from exc
 
 
-def load_calibration(path: Path) -> FixedCalibrator:
-    """Load a TOML calibration: ``default = <float>`` and a ``[per_type]`` table.
+def load_calibration(path: Path) -> LearnedCalibrator:
+    """Load a TOML calibration: ``default = <float>``, ``fast = <float>``, a ``[per_type]`` table
+    of priors and an optional ``[learning]`` table (``min_labels``, ``strength``, ``enabled``).
 
-    Every value must lie in [0, 1] or startup fails (``FixedCalibrator`` enforces it).
+    Every prior must lie in [0, 1] or startup fails (``FixedCalibrator`` enforces it). The
+    priors are what a command emits until its bucket has ``min_labels`` judged labels (#821).
     """
     try:
         with path.open("rb") as handle:
@@ -169,7 +185,28 @@ def load_calibration(path: Path) -> FixedCalibrator:
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValueError(f"calibration value for {key!r} must be a number")
         values[str(key)] = float(value)
-    return FixedCalibrator(default=float(default), per_type=values, fast=float(fast))
+    prior = FixedCalibrator(default=float(default), per_type=values, fast=float(fast))
+    return LearnedCalibrator(prior, _learning(document.get("learning", {})))
+
+
+def _learning(table: object) -> Learning:
+    """The ``[learning]`` table of a calibration TOML (defaults for missing keys)."""
+    if not isinstance(table, dict):
+        raise ValueError("calibration `learning` must be a table")
+    unknown = set(table) - {"min_labels", "strength", "enabled"}
+    if unknown:
+        raise ValueError(f"unknown calibration `learning` keys: {sorted(unknown)}")
+    base = Learning()
+    min_labels = table.get("min_labels", base.min_labels)
+    strength = table.get("strength", base.strength)
+    enabled = table.get("enabled", base.enabled)
+    if isinstance(min_labels, bool) or not isinstance(min_labels, int):
+        raise ValueError("calibration `learning.min_labels` must be an integer")
+    if isinstance(strength, bool) or not isinstance(strength, (int, float)):
+        raise ValueError("calibration `learning.strength` must be a number")
+    if not isinstance(enabled, bool):
+        raise ValueError("calibration `learning.enabled` must be true or false")
+    return Learning(min_labels=min_labels, strength=float(strength), enabled=enabled)
 
 
 def _utcnow() -> datetime:
@@ -188,6 +225,7 @@ class Wired:
     holds: FlowHolds
     exporter: Exporter
     attention: AttentionMetrics
+    calibration: CalibrationReport
 
 
 def _wire(
@@ -198,12 +236,13 @@ def _wire(
     clock: Callable[[], datetime] = _utcnow,
     sleep: Sleeper | None = None,
     agent: Agent | None = None,
-    calibrator: FixedCalibrator | None = None,
+    calibrator: Calibrator | None = None,
     plugins: Sequence[PluginSeed] = (),
     live: bool = False,
     harness: Harness | None = None,
     backups: BackupTimer | None = None,
     default_zone: str = "UTC",
+    engine_ready: Callable[[], bool] | None = None,
 ) -> Wired:
     """Wire one server: the Core, its views and harness, a Runtime over the stores, observers.
 
@@ -252,11 +291,14 @@ def _wire(
         state,
         ledger,
         agent if agent is not None else build_agent("fake", clock=clock),
-        calibrator=calibrator if calibrator is not None else FixedCalibrator(),
+        calibrator=calibrator if calibrator is not None else LearnedCalibrator(FixedCalibrator()),
         clock=clock,
         ids=new_ulid,
         plugins=plugins,
         harness=harness,
+        dispatch_capabilities=(
+            harness.capabilities if isinstance(harness, RosterHarness) else None
+        ),
         # #405: off unless the owner opted in; the durable progress and continuation below are
         # written either way, so turning it on changes no stored shape.
         fast_events=fast_events_enabled(os.environ),
@@ -280,6 +322,7 @@ def _wire(
         owed=owed,
         retry=LLM_LANE_RETRY if live else DEFAULT_RETRY,
         backups=backups,
+        engine_ready=engine_ready,
     )
     exporter = Exporter(state, ledger, file_store, wired.views, clock=clock)
     return Wired(
@@ -291,6 +334,7 @@ def _wire(
         holds,
         exporter,
         AttentionMetrics(ledger, state, clock=clock),
+        CalibrationReport(state),
     )
 
 
@@ -352,6 +396,7 @@ def _app(
             exporter=wired.exporter,
             backup=wired.runtime.backups.snapshot if wired.runtime.backups else None,
             attention=wired.attention,
+            calibration=wired.calibration,
         ),
         engine_settings=engine_settings,
         setup_token=engine_settings.setup_token if engine_settings is not None else None,
@@ -583,26 +628,83 @@ def build(
         directory.sandbox if directory is not None else Path(tempfile.mkdtemp(prefix="ppma-"))
     )
     cap = CallCap(max_calls) if max_calls is not None else None
-    if cap is not None:
-        # Under the call policy, so every attempt counts, a failed one or a retry included.
-        inner = CappedAgent(inner, cap)
-    if live:
+
+    def retry(engine: Agent) -> Agent:
         # One retry level per engine call (ADR-0028 §6): the call policy, never the adapter.
-        # Outermost but the tally, so every live agent goes through it, however it was built.
-        inner = CallPolicyAgent(inner, clock=_utcnow)
+        return CallPolicyAgent(engine, clock=_utcnow) if live else engine
+
+    def per_call(engine: Agent) -> Agent:
+        # Under the call policy, so every attempt counts, a failed one or a retry included.
+        return retry(CappedAgent(engine, cap) if cap is not None else engine)
+
+    def test_retry(engine: Agent) -> Agent:
+        # The owner's connection test rides out one blip (a 429), then answers within seconds.
+        return CallPolicyAgent(engine, clock=_utcnow, policy=_CONNECTION_TEST) if live else engine
+
+    if manager is not None:
+        # Configured engines retry inside the runtime agent, so only a failure that outlasts the
+        # retries makes the engine unavailable and its slot failing (#852). The connection test
+        # retries too but is not counted against the call cap.
+        manager.agent.wrap_calls(per_call, retry=test_retry)
+    else:
+        # Outermost but the tally, so every other live agent goes through it.
+        inner = per_call(inner)
     built_agent = TallyAgent(inner, mode=inference, cassette=store, cap=cap)
     missions: Harness | None = None
-    if agent == "claude-code" and inference == "live" and agent_instance is None:
-        missions = mission_harness(
-            clock=_utcnow,
-            hidden=hidden,
-            workspace_root=sandbox_root,
-            model=agent_model,
-            files=files.resolve,
-            # A mission's own agent is counted in the same tally as every other ask.
-            wrap=built_agent.over,
-            trust=engine_trust(agent, level=agent_trust, cleared=agent_clear),
+    if inference == "live":
+        # The dispatch roster (#855): one checked-in engine per dispatch, chosen by the
+        # difficulty the Core judged. Record and replay keep AskHarness, so the cassette sees
+        # the mission's ask. A mission's own agent is counted in the same tally as every other
+        # ask, behind the call policy (ADR-0028 §6) like the main one.
+        def mission_wrap(agent: Agent) -> Agent:
+            return built_agent.over(CallPolicyAgent(agent, clock=_utcnow))
+
+        roster_claude = mission_agent_for(
+            clock=_utcnow, hidden=hidden, files=files.resolve, reads=engine_reads()
         )
+        if manager is not None:
+            # Probe the mission sandbox once now, as ``--agent claude-code`` does (#164): on a
+            # host where it does not run, every CLI is unavailable for dispatch with the reason,
+            # instead of each mission failing late. Not fatal: URL engines need no sandbox.
+            try:
+                check_mission_sandbox(sandbox_root, hidden)
+            except ValueError as exc:
+                logger.warning("dispatch: workspace missions unavailable: %s", exc)
+                manager.set_mission_sandbox_problem("The mission sandbox does not run on this host")
+            missions = RosterHarness(
+                manager,
+                fallback=AskHarness(built_agent, clock=_utcnow),
+                clock=_utcnow,
+                claude=roster_claude,
+                cli_sandbox=cli_mission_sandbox,
+                hidden=hidden,
+                files=files.resolve,
+                wrap=mission_wrap,
+            )
+        elif agent == "claude-code" and agent_instance is None:
+            # ``--agent claude-code``: the CLI is the one dispatch agent, checked in implicitly
+            # and never persisted; the fallback is the harness today's flag built (#164).
+            missions = RosterHarness(
+                CheckedInClaude(
+                    engine_trust(agent, level=agent_trust, cleared=agent_clear),
+                    model=agent_model,
+                ),
+                fallback=mission_harness(
+                    clock=_utcnow,
+                    hidden=hidden,
+                    workspace_root=sandbox_root,
+                    model=agent_model,
+                    files=files.resolve,
+                    wrap=built_agent.over,
+                    trust=engine_trust(agent, level=agent_trust, cleared=agent_clear),
+                ),
+                clock=_utcnow,
+                claude=roster_claude,
+                cli_sandbox=cli_mission_sandbox,
+                hidden=hidden,
+                files=files.resolve,
+                wrap=mission_wrap,
+            )
     calibrator = load_calibration(calibration) if calibration is not None else None
     wired = _wire(
         sandbox_root,
@@ -616,6 +718,7 @@ def build(
         harness=missions,
         backups=backups,
         default_zone=default_zone,
+        engine_ready=(lambda: manager.agent.selected("main") is not None) if manager else None,
     )
     return _app(
         wired,

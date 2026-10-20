@@ -41,21 +41,47 @@ def extract_text(request: AskRequest) -> dict[str, Any]:
     The fake agent's built-in default names the event type instead; the runtime tests want to
     see what the user said come back through ``about_me``.
     """
+    record = _text_record(request)
+    return {"records": [record], "other_categories": []}
+
+
+def intake_text(request: AskRequest) -> dict[str, Any]:
+    """An intake answer with the same one ``fact`` :func:`extract_text` gives, observed once
+    (#858: a ``user.*`` event is asked once, so the user's words still come back through
+    ``about_me``)."""
+    return {
+        "records": [_text_record(request)],
+        "other_categories": [],
+        "apply": [
+            {
+                "verb": "observe",
+                "args": {"record": 0, "confidence": 0.6},
+                "reason": "fake agent: observe each record",
+            }
+        ],
+        "deviations": [],
+    }
+
+
+def _text_record(request: AskRequest) -> dict[str, Any]:
+    """One ``fact`` record whose text is the event payload's ``text`` or ``title``."""
     event = block_value(request, "EVENT")
     payload = event.get("payload", {}) if isinstance(event, dict) else {}
     text = None
     if isinstance(payload, dict):
         text = payload.get("text") or payload.get("title")
     kind = event.get("type", "event") if isinstance(event, dict) else "event"
-    record = {"category": "fact", "text": str(text or kind), "data": {}, "asserted": False}
-    return {"records": [record], "other_categories": []}
+    return {"category": "fact", "text": str(text or kind), "data": {}, "asserted": False}
 
 
 def fake_agent(
     script: Mapping[str, Any] | None = None, *, clock: Callable[[], datetime] = utcnow
 ) -> FakeAgent:
     """A ``FakeAgent`` that extracts the event's text; ``script`` adds or overrides tasks."""
-    return FakeAgent({"ingest.extract": extract_text, **(script or {})}, clock=clock)
+    return FakeAgent(
+        {"ingest.extract": extract_text, "ingest.intake": intake_text, **(script or {})},
+        clock=clock,
+    )
 
 
 @dataclass

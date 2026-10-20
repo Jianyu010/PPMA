@@ -34,6 +34,7 @@ from ppma_contracts.manifest import (
     ToolDecl,
 )
 from ppma_contracts.memory import MemoryView, MemoryViewList, MemoryViewSummary, Statement
+from ppma_contracts.plans import PlanNextStep, PlansResponse, PlanView
 from ppma_contracts.standard import (
     AppHolderPayload,
     AppStatusPayload,
@@ -128,4 +129,8 @@ SCHEMA_MODELS: tuple[type[BaseModel], ...] = (
     TakeOpenRequest,
     TakeOpenSetting,
     HoldingPolicy,
+    # plans.py — the Commander's plans as the owner reads them (docs/contract.md §8)
+    PlanNextStep,
+    PlanView,
+    PlansResponse,
 )

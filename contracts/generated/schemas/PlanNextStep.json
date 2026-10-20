@@ -1,0 +1,27 @@
+{
+  "description": "The earliest upcoming step of a plan, as the user reads it.",
+  "properties": {
+    "at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "When the step is next due (UTC).",
+      "title": "At"
+    },
+    "what": {
+      "default": "",
+      "description": "Human-readable step: the question, or the effect.",
+      "title": "What",
+      "type": "string"
+    }
+  },
+  "title": "PlanNextStep",
+  "type": "object"
+}

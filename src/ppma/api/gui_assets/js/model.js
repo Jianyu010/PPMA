@@ -1,10 +1,15 @@
 // Settings → Configure your model (#287). Two HyperAgent slots (#289): the main agent, and an
 // optional System-1 model. Unchecked System-1 means HyperAgent sends fast typed questions to the
-// main agent (today's behaviour). Field names follow EngineUpdate/EngineView (PR #325).
+// main agent (today's behaviour). Field names follow EngineUpdate/EngineView (PR #325). The
+// dispatch roster (#855) lists the agents PPMA can hand larger tasks to; the owner only checks
+// them in, and PPMA picks the model and reasoning effort per task.
 
 import { engines, PpmaError, sources } from "./client.js";
 import { fill, h } from "./dom.js";
-import { usageThreshold, setUsageThreshold, WARNING_LEVELS } from "./usage.js";
+import {
+  usageThreshold, setUsageThreshold, normalizeThreshold, WARNING_LEVELS,
+  beginUsageSession, backendSettingsChanged,
+} from "./usage.js";
 
 export const MAIN_KINDS = [
   {
@@ -27,7 +32,7 @@ export const MAIN_KINDS = [
   },
   {
     kind: "openai",
-    label: "API: URL + API key",
+    label: "API",
     hint: "Any OpenAI-compatible endpoint. The key goes to your system keychain, never to a file.",
     cli: null,
   },
@@ -48,8 +53,17 @@ const STATUS_TEXT = {
   failing: "Disconnected",
 };
 
+const DISPATCH_KIND_LABELS = {
+  "claude-code": "Claude Code",
+  codex: "Codex",
+  opencode: "opencode",
+};
+
 export function renderModel(root) {
-  const state = { loaded: false, main: null, system1: null, s1Enabled: false, busy: null, message: null };
+  const state = {
+    loaded: false, main: null, system1: null, s1Enabled: false, busy: null,
+    message: null, dispatch: [],
+  };
   let loading = false;
   let modelLookup = { kind: null, models: [], detail: null, loading: false };
   let modelRequest = 0;
@@ -72,6 +86,15 @@ export function renderModel(root) {
       }
     } catch (error) {
       state.message = { slot: "main", tone: "error", text: describe(error) };
+    }
+    // The dispatch roster (#855) is a plain read: no probe, no model call.
+    try {
+      state.dispatch = await engines.dispatch.list();
+    } catch (error) {
+      state.dispatch = [];
+      if (sources.engines.mode === "live") {
+        state.message = { slot: "dispatch", tone: "error", text: describe(error) };
+      }
     }
     // Re-authentication must not discard unsaved URL, model, key or kind.
     if (!kindTouched && live) {
@@ -100,6 +123,21 @@ export function renderModel(root) {
             if (!next) continue;
             const previous = state[slot];
             state[slot] = next;
+            // A read-only summary reads back what is stored: keep it current in place (#818 F2).
+            const summary = root.querySelector(`[data-engine-summary="${slot}"]`);
+            if (summary && !editing[slot] && !next.kind) {
+              // Removed elsewhere: no saved settings to read back, so the editor again (#818 F5).
+              // Never redraw under the user's caret: wait until they leave the field (#838 F9).
+              form[slot] = { kind: null };
+              if (slot === "system1") state.s1Enabled = false;
+              // Until then the card says what is stored now, like its status light (#818 F7).
+              summary.replaceWith?.(modelSummary(slot, next, null));
+              redrawWanted = true;
+            } else if (summary && !editing[slot] && summaryKey(previous) !== summaryKey(next)) {
+              form[slot] = { kind: next.kind ?? null };
+              const meta = MAIN_KINDS.find((k) => k.kind === next.kind);
+              summary.replaceWith?.(modelSummary(slot, next, meta));
+            }
             const pill = root.querySelector(`[data-engine-status="${slot}"]`);
             const matchesDraft = !isDirty(slot);
             if (pill && matchesDraft) {
@@ -122,6 +160,10 @@ export function renderModel(root) {
                 && String(state.message.text ?? "").trim() === String(next.detail).trim()
               );
             }
+          }
+          if (redrawWanted && !typing()) {
+            redrawWanted = false;
+            draw();
           }
         } catch {
           // The next tick may recover. Never claim an old success is still live.
@@ -155,6 +197,18 @@ export function renderModel(root) {
   // Form values survive redraws: we read them back from the DOM before re-rendering.
   const form = { main: {}, system1: {} };
   let kindTouched = false;
+  // A saved, untouched slot shows a read-only summary until the user presses Update.
+  const editing = { main: false, system1: false };
+  // Update opened the editor over saved settings: Cancel stays offered even if a poll then
+  // reports the slot removed (#818 F8).
+  const editingSaved = { main: false, system1: false };
+  // A redraw a health poll wants waits while the user types in this sheet (#838 F9).
+  let redrawWanted = false;
+  const typing = () => {
+    const active = globalThis.document?.activeElement;
+    return Boolean(active && root.contains?.(active)
+      && ["INPUT", "SELECT", "TEXTAREA"].includes(active.tagName));
+  };
 
   const draw = () => {
     const main = state.main ?? { kind: null };
@@ -162,7 +216,7 @@ export function renderModel(root) {
       fill(root, h("p", { class: "panel-intro" }, "Reading your model settings…"));
       return;
     }
-    fill(root, 
+    fill(root,
       h("p", { class: "panel-intro" }, "Choose the AI that PPMA thinks with. You can change it any time; PPMA picks it up without a restart."),
       sources.engines.mode === "preview" && previewNote(),
       h("button", {
@@ -170,31 +224,126 @@ export function renderModel(root) {
         "data-engine-refresh": "", onclick: () => load(),
       }, "Refresh saved settings"),
       slotCard("main", "Main agent", "Answers every question PPMA asks today.", main),
+      dispatchCard(),
       s1Card(),
       usageSettings(),
     );
   };
 
-  const usageSettings = () =>
-    h(
+  // The dispatch roster (#855): agents PPMA can hand a larger piece of work to. The owner only
+  // checks them in; PPMA picks the model and the reasoning effort for each task.
+  const dispatchCard = () => {
+    const agents = Array.isArray(state.dispatch) ? state.dispatch : [];
+    return h(
+      "section",
+      { class: "slot", "data-dispatch": "" },
+      h(
+        "div",
+        { class: "slot-head" },
+        h("div", {},
+          h("h3", { class: "slot-title" }, "Dispatch agents"),
+          h("p", { class: "slot-sub" }, "Agents PPMA can hand a larger piece of work to.")),
+      ),
+      h("p", { class: "hint" }, "PPMA chooses the model and reasoning effort for each task."),
+      agents.every((agent) => !agent.checked_in)
+        ? h("p", { class: "hint" },
+            "No dispatch agent checked in: tasks PPMA hands off get a text-only answer from the main agent.")
+        : null,
+      agents.map(dispatchRow),
+      messageFor("dispatch"),
+    );
+  };
+
+  const dispatchRow = (view) => {
+    const label = view.kind === "openai"
+      ? `API engine (${view.id})`
+      : DISPATCH_KIND_LABELS[view.kind] ?? view.id;
+    const sub = view.detail
+      ?? (view.available
+        ? (view.workspace ? "Can edit files in the task's workspace." : "Answers in text; it cannot edit files.")
+        : "Not available");
+    return h(
+      "label",
+      { class: "check" },
+      h("input", {
+        type: "checkbox",
+        checked: Boolean(view.checked_in),
+        // An agent that is checked in can always be checked out, even while unavailable.
+        disabled: state.busy !== null || sources.engines.mode !== "live"
+          || (!view.available && !view.checked_in),
+        "data-dispatch-agent": view.id,
+        onchange: (event) => setDispatch(view, event.target.checked),
+      }),
+      h(
+        "span",
+        {},
+        h("span", { class: "slot-title" }, label),
+        h("span", { class: "slot-sub block" }, sub),
+      ),
+    );
+  };
+
+  const setDispatch = async (view, checked_in) => {
+    if (state.busy !== null) return;
+    state.busy = "dispatch";
+    state.message = null;
+    draw();
+    try {
+      const updated = await engines.dispatch.set(view.id, { checked_in });
+      state.dispatch = (state.dispatch ?? []).map((item) => (item.id === updated.id ? updated : item));
+    } catch (error) {
+      state.message = { slot: "dispatch", tone: "error", text: describe(error, view.kind) };
+    }
+    state.busy = null;
+    draw();
+  };
+
+  const usageSettings = () => {
+    const input = h("input", {
+      class: "input",
+      type: "number",
+      min: "0",
+      step: "1",
+      inputmode: "numeric",
+      "data-usage-threshold": "",
+      value: String(usageThreshold()),
+      onchange: (event) => {
+        const applied = normalizeThreshold(event.target.value);
+        if (applied === null) {
+          event.target.value = String(usageThreshold());
+          return;
+        }
+        event.target.value = String(applied);
+        setUsageThreshold(applied);
+      },
+    });
+    return h(
       "section",
       { class: "slot" },
       h("h3", { class: "slot-title" }, "Usage warning"),
       h("p", { class: "slot-sub" },
-        "Warn on the home screen after completed live model calls use this many tokens."),
+        "Warn on the home screen when this session's completed live model calls use this many " +
+        "tokens. A session starts when you save a change to the main Backend."),
       h("label", { class: "field" },
-        h("span", { class: "field-label" }, "Tokens since PPMA started"),
-        h("select", {
-          class: "input",
-          "data-usage-threshold": "",
-          onchange: (event) => setUsageThreshold(Number(event.target.value)),
-        }, WARNING_LEVELS.map(({ tokens, label }) =>
-          h("option", { value: tokens, selected: tokens === usageThreshold() }, label))),
+        h("span", { class: "field-label" }, "Tokens this session"),
+        input,
       ),
+      h("div", { class: "usage-presets" },
+        WARNING_LEVELS.map(({ tokens, label }) =>
+          h("button", {
+            class: "btn", type: "button", "data-usage-preset": String(tokens),
+            onclick: () => {
+              setUsageThreshold(tokens);
+              input.value = String(tokens);
+            },
+          }, label))),
+      h("p", { class: "hint" },
+        "Enter any number of tokens; decimals are rounded. 0 turns the warning off."),
       h("p", { class: "hint" },
         "An advisory only: no model call limit, dollar estimate, or usage history. " +
         "Failed calls may be missing; totals reset on PPMA restart."),
     );
+  };
 
   const discoverCliModels = async (kind) => {
     if (!["claude-code", "codex", "opencode"].includes(kind) ||
@@ -260,6 +409,44 @@ export function renderModel(root) {
       { class: "hint", role: "status" },
       "PPMA is not ready to save model settings. Open or restart the PPMA desktop app, then retry Save.",
     );
+
+  // A saved slot with no unsaved edits and no open editor is shown read-only until Update.
+  const isReadOnly = (slot) =>
+    Boolean(state[slot]?.kind) && !isDirty(slot) && !editing[slot];
+
+  const summaryRow = (label, value) =>
+    h(
+      "div",
+      { class: "summary-row" },
+      h("span", { class: "summary-label" }, label),
+      h("span", { class: "summary-value" }, value),
+    );
+
+  const summaryKey = (view) =>
+    JSON.stringify([view?.kind, view?.base_url, view?.model, Boolean(view?.has_api_key)]);
+
+  const modelSummary = (slot, view, meta) => {
+    const rows = [summaryRow("Backend", meta?.label ?? "Not configured")];
+    if (view.kind === "openai") {
+      rows.push(summaryRow("Base URL", view.base_url ?? ""));
+      rows.push(summaryRow("Model", view.model ?? ""));
+      rows.push(summaryRow("API key", view.has_api_key ? "Saved in keychain" : "Not set"));
+    } else if (view.kind) {
+      rows.push(summaryRow("Model", String(view.model ?? "").trim() || "CLI default"));
+    }
+    return h("div", { class: "model-summary", "data-engine-summary": slot }, rows);
+  };
+
+  // The saved diagnostic, hidden while it is edited away or repeated by the operation message.
+  const detailNode = (slot, view) =>
+    h("p", {
+      class: `detail status-${view.status}`,
+      "data-engine-detail": slot,
+      hidden: isDirty(slot) || !view.detail || (
+        state.message?.slot === slot
+        && String(state.message.text ?? "").trim() === String(view.detail).trim()
+      ),
+    }, view.detail ?? "");
 
   const slotCard = (slot, title, subtitle, view) => {
     const values = form[slot];
@@ -330,11 +517,45 @@ export function renderModel(root) {
           statusPill(view, slot),
         )
       : h("div", { class: "slot-head nested-head" }, statusPill(view, slot));
+
+    // A saved slot shows what is stored, read-only, with Update to reopen the fields.
+    if (isReadOnly(slot)) {
+      return h(
+        "section",
+        { class: title ? "slot" : "slot nested" },
+        head,
+        modelSummary(slot, view, meta),
+        detailNode(slot, view),
+        messageFor(slot),
+        h(
+          "div",
+          { class: "row" },
+          h("button", {
+            class: "btn btn-primary", type: "button",
+            disabled: state.busy !== null,
+            "data-engine-update": slot,
+            onclick: () => {
+              editing[slot] = true;
+              editingSaved[slot] = true;
+              state.message = null;
+              draw();
+            },
+          }, "Update"),
+          h("button", {
+            class: "btn", type: "button",
+            disabled: state.busy !== null || !isTestable(slot),
+            "data-engine-test": slot,
+            onclick: () => test(slot),
+          }, state.busy === `test-${slot}` ? "Testing…" : "Test connection"),
+        ),
+      );
+    }
+
     return h(
       "section",
       { class: title ? "slot" : "slot nested" },
       head,
-      select && h("label", { class: "field" }, h("span", { class: "field-label" }, "Connect"), select),
+      select && h("label", { class: "field" }, h("span", { class: "field-label" }, "Backend"), select),
       select && h("p", { class: "hint" }, meta.hint),
       ...fields,
       !isApi && meta.cli && h("p", { class: "hint mono" }, `$ ${meta.cli}  ·  login checked when you test`),
@@ -342,19 +563,28 @@ export function renderModel(root) {
       // existing nodes in place, so it must be possible to restore this detail on edit/revert.
       // Keep one dormant detail node for configured engines even before their first error:
       // health polls update the existing node in place without redrawing edited fields.
-      view.kind && kind === view.kind && h("p", {
-        class: `detail status-${view.status}`,
-        "data-engine-detail": slot,
-        hidden: isDirty(slot) || !view.detail || (
-          state.message?.slot === slot
-          && String(state.message.text ?? "").trim() === String(view.detail).trim()
-        ),
-      }, view.detail ?? ""),
+      view.kind && kind === view.kind && detailNode(slot, view),
       messageFor(slot),
       h(
         "div",
         { class: "row" },
         h("button", { class: "btn btn-primary", type: "button", disabled: state.busy !== null, onclick: () => save(slot) }, state.busy === `save-${slot}` ? "Saving…" : "Save"),
+        // Update opened this editor over a saved slot: Cancel drops the edits and goes back to
+        // the read-only summary without saving (#818 F1).
+        editing[slot] && editingSaved[slot] && h("button", {
+          class: "btn", type: "button",
+          disabled: state.busy !== null,
+          "data-engine-cancel": slot,
+          onclick: () => {
+            editing[slot] = false;
+            editingSaved[slot] = false;
+            // The live saved state: a poll may have changed it since this card was drawn (#818 F6).
+            form[slot] = { kind: state[slot]?.kind ?? null };
+            if (slot === "main") kindTouched = false;
+            state.message = null;
+            draw();
+          },
+        }, "Cancel"),
         h("button", {
           class: "btn", type: "button",
           disabled: state.busy !== null || !isTestable(slot),
@@ -543,7 +773,18 @@ export function renderModel(root) {
       draw();
       return;
     }
-    return run(slot, "save", () => engines.update(slot, change), () => ({ slot, tone: "ok", text: "Saved. Test the connection to be sure it works." }));
+    const previous = state[slot] ?? { kind: null };
+    return run(slot, "save", () => engines.update(slot, change), (view) => {
+      editing[slot] = false;
+      editingSaved[slot] = false;
+      // #779: only a *saved* change of the main Backend starts a new usage session;
+      // an unsaved edit and a save of the same settings leave the session alone.
+      // A new key alone is a change too: both views only say a key is present (#838 review F2).
+      if (slot === "main" && (Boolean(change.api_key) || backendSettingsChanged(previous, view))) {
+        beginUsageSession();
+      }
+      return { slot, tone: "ok", text: "Saved. Test the connection to be sure it works." };
+    });
   };
 
   const test = async (slot) => {
@@ -582,7 +823,12 @@ export function renderModel(root) {
 
   const disconnect = async (slot) => {
     // System-1 checkbox off: clear only the optional slot; there is no Disconnect button.
-    await run(slot, "save", () => engines.update(slot, { kind: null }), () => ({ slot, tone: "ok", text: "System-1 disabled." }));
+    await run(slot, "save", () => engines.update(slot, { kind: null }), () => {
+      // Nothing saved any more: an editor opened by Update has nothing to go back to (#818 F9).
+      editing[slot] = false;
+      editingSaved[slot] = false;
+      return { slot, tone: "ok", text: "System-1 disabled." };
+    });
     state.s1Enabled = Boolean(state.system1?.kind);
     draw();
   };

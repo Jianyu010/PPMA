@@ -17,13 +17,14 @@ from ppma.api.engine_settings import router_for
 from ppma.bootstrap.engine_runtime import EngineManager
 from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent
 from ppma.hyper_agent.ports.ask import (
+    Agent,
     AskAnswer,
     AskBudget,
     AskRequest,
     OptionsShape,
     TextShape,
 )
-from ppma.hyper_agent.ports.errors import PermanentInferenceError
+from ppma.hyper_agent.ports.errors import EngineUnavailableError
 from ppma.hyper_agent.ports.settings import EngineUpdate, Kind, Slot
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
@@ -82,7 +83,7 @@ def _ask(*, s1: bool = False) -> AskRequest:
 
 def test_missing_main_is_not_silently_replaced_with_fake() -> None:
     switch = RuntimeAgent()
-    with pytest.raises(PermanentInferenceError, match="No AI engine"):
+    with pytest.raises(EngineUnavailableError, match="No AI engine"):
         asyncio.run(switch.ask(_ask()))
 
 
@@ -99,6 +100,27 @@ def test_runtime_switch_and_system1_fallback() -> None:
     assert asyncio.run(switch.ask(_ask())).provenance.adapter == "main-v2"
     switch.replace("system1", None)
     assert asyncio.run(switch.ask(_ask(s1=True))).provenance.adapter == "main-v2"
+
+
+@pytest.mark.anyio
+async def test_model_discovery_cannot_clear_generation_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("ppma.bootstrap.engine_runtime._model_ready", lambda *args: (True, None))
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    manager.update(
+        "main", EngineUpdate(kind="openai", base_url="https://example.test/v1", model="stub")
+    )
+    manager._record("main", False)
+    assert (await manager.refresh_health())[0].status == "failing"
+
+    async def success(selected: Agent) -> bool:
+        return True
+
+    monkeypatch.setattr(EngineManager, "_connection_probe", staticmethod(success))
+    assert (await manager.test("main")).status == "works"
+    manager._last_health["main"] = 0
+    assert (await manager.refresh_health())[0].status == "works"
 
 
 def test_secrets_never_enter_settings_file_and_survive_restart(tmp_path: Path) -> None:
@@ -388,6 +410,79 @@ def test_cli_login_status_only_claims_logout_from_explicit_evidence(
         lambda argv, **kwargs: subprocess.CompletedProcess(argv, returncode, stdout, stderr),
     )
     assert engine_runtime._cli_ready(kind, tmp_path) == expected
+
+
+@pytest.mark.parametrize(
+    ("kind", "platform", "sandbox", "windows_warning"),
+    [
+        ("claude-code", "win32", None, True),
+        ("codex", "win32", "strict", True),
+        ("opencode", "win32", None, True),
+        ("codex", "win32", "off", False),
+        ("codex", "linux", None, False),
+        ("openai", "win32", None, False),
+    ],
+)
+def test_windows_cli_failure_detail_is_scoped_to_unisolated_cli_policy(
+    kind: str, platform: str, sandbox: str | None, windows_warning: bool
+) -> None:
+    from ppma.bootstrap.engine_runtime import _connection_failure_detail
+
+    detail = _connection_failure_detail(kind, platform, sandbox)
+    assert ("Windows CLI isolation is unavailable" in detail) is windows_warning
+    if windows_warning:
+        assert "for this session" in detail
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["claude-code", "codex", "opencode"])
+async def test_windows_cli_health_poll_reports_isolation_not_login(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: Kind
+) -> None:
+    """F11: live polling explains Windows fail-closed without a Test click."""
+    from types import SimpleNamespace
+
+    from ppma.bootstrap import engine_runtime
+
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(manager, "_build", lambda value, secret: ReplyAgent(value["kind"]))
+    monkeypatch.setattr(engine_runtime, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(engine_runtime, "HEALTH_INTERVAL", 0.0)
+    monkeypatch.setattr(
+        engine_runtime,
+        "_cli_ready",
+        lambda name, hidden: (False, "CLI login check unavailable or timed out"),
+    )
+    monkeypatch.delenv("PPMA_AGENT_SANDBOX", raising=False)
+    manager.update("main", EngineUpdate(kind=kind))
+
+    blocked = (await manager.refresh_health())[0]
+    assert blocked.status == "failing"
+    assert blocked.detail is not None
+    assert "Windows CLI isolation is unavailable" in blocked.detail
+    assert "Allow unisolated CLI for this session" in blocked.detail
+
+    # Opt-in affects only messaging when the CLI readiness itself still fails.
+    monkeypatch.setenv("PPMA_AGENT_SANDBOX", "off")
+    unisolated = (await manager.refresh_health())[0]
+    assert unisolated.detail == "CLI login check unavailable or timed out"
+
+    # Definite missing executables are never obscured by the sandbox explanation.
+    monkeypatch.delenv("PPMA_AGENT_SANDBOX")
+    monkeypatch.setattr(
+        engine_runtime, "_cli_ready", lambda name, hidden: (False, "CLI is not installed")
+    )
+    missing = (await manager.refresh_health())[0]
+    assert missing.detail == "CLI is not installed"
+
+    # Unexpected probe errors are not sandbox refusals; never suggest weakening isolation.
+    def broken_probe(name: str, hidden: Path) -> tuple[bool, str | None]:
+        raise RuntimeError("unexpected readiness failure")
+
+    monkeypatch.setattr(engine_runtime, "_cli_ready", broken_probe)
+    unexpected = (await manager.refresh_health())[0]
+    assert unexpected.status == "failing"
+    assert unexpected.detail == "Readiness probe failed"
 
 
 @pytest.mark.anyio
@@ -770,7 +865,7 @@ def test_failed_keychain_persist_never_swaps_agent(
     manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
     monkeypatch.setattr(manager, "_build", lambda value, secret: ReplyAgent("next"))
 
-    def failing_write(next_config: dict[str, dict[str, object]]) -> None:
+    def failing_write(next_config: dict[str, dict[str, object]], dispatch: dict[str, bool]) -> None:
         raise OSError("disk full")
 
     monkeypatch.setattr(manager, "_persist", failing_write)
@@ -1325,3 +1420,41 @@ async def test_parallel_health_keeps_new_cli_success_after_stale_auth_probe(
     assert manager.views()[0].status == "works"
     assert manager.views()[0].detail is None
     assert manager.views()[1].status == "works"
+
+
+@pytest.mark.anyio
+async def test_connection_test_retries_a_rate_limit_like_any_ask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#852: one 429 during Test connection does not leave the slot failing."""
+    from ppma.hyper_agent.adapters.agents.call_policy import CallPolicyAgent
+    from ppma.hyper_agent.ports.errors import TransientInferenceError
+
+    class RateLimitedOnce(ReplyAgent):
+        async def ask(self, request: AskRequest) -> AskAnswer:
+            if not self.fail:
+                self.fail = True
+                raise TransientInferenceError("HTTP 429")
+            self.fail = False
+            return await super().ask(request)
+
+    async def no_wait(delay: float) -> None:
+        return None
+
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    monkeypatch.setattr(
+        manager,
+        "_build",
+        lambda value, secret: RateLimitedOnce(value["kind"]) if value["kind"] else None,
+    )
+
+    def retry(inner: Agent) -> Agent:
+        return CallPolicyAgent(inner, clock=lambda: datetime.now(UTC), sleep=no_wait)
+
+    def capped(inner: Agent) -> Agent:
+        raise AssertionError("an owner's connection test does not draw from the call cap")
+
+    manager.agent.wrap_calls(capped, retry=retry)
+    manager.update("main", EngineUpdate(kind="claude-code"))
+    assert (await manager.test("main")).status == "works"
+    assert (await manager.probe("main", EngineUpdate(kind="claude-code"))).status == "works"
