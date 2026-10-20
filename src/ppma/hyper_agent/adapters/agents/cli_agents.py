@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import atexit
 import contextlib
+import hashlib
 import json
 import os
 import re
 import shutil
 import stat
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Sequence
 from datetime import datetime
@@ -223,17 +225,32 @@ def _default_workdir_root() -> Path:
         root.mkdir(mode=0o700, exist_ok=True)
     if _ours(root):
         return root
-    if _fallback_root is None:  # one private fallback per process, removed at exit
-        _fallback_root = Path(tempfile.mkdtemp(prefix="ppma-cli-"))
-        atexit.register(shutil.rmtree, _fallback_root, ignore_errors=True)
-    return _fallback_root
+    with _fallback_lock:  # asks reach here on worker threads: one fallback per process (F5)
+        if _fallback_root is None:  # removed at exit
+            _fallback_root = Path(tempfile.mkdtemp(prefix="ppma-cli-"))
+            atexit.register(shutil.rmtree, _fallback_root, ignore_errors=True)
+        return _fallback_root
 
 
 _fallback_root: Path | None = None
 """The private root used when the stable one is not ours (review F4: one per process)."""
 
+_fallback_lock = threading.Lock()
+
 _in_flight: dict[Path, int] = {}
 """Core asks running per stable working directory: only the first one in clears it (F3)."""
+
+_clearing: dict[Path, asyncio.Future[None]] = {}
+"""The first ask's clearing of a directory, which later asks wait for before they start."""
+
+
+def _instance_tag(hidden: Sequence[Path]) -> str:
+    """A short tag for one PPMA instance: its hidden paths include its own data dir.
+
+    One process holds a data dir at a time (``ppma.lock``), so two PPMA processes of one user
+    never share a working directory, while one instance keeps its directory across restarts."""
+    joined = "\n".join(sorted(str(path) for path in hidden))
+    return hashlib.sha256(joined.encode()).hexdigest()[:8]
 
 
 def _ours(path: Path) -> bool:
@@ -358,7 +375,8 @@ class CliAgent:
         """Where this kind and model's Core asks run (the root is chosen once per agent)."""
         if self._workdir_root is None:
             self._workdir_root = _default_workdir_root()
-        return self._workdir_root / f"{self.kind}-{_workdir_slug(self._model or '')}"
+        name = f"{self.kind}-{_workdir_slug(self._model or '')}-{_instance_tag(self._hidden)}"
+        return self._workdir_root / name
 
     async def ask(self, request: AskRequest) -> AskAnswer:
         started = time.monotonic()
@@ -388,11 +406,18 @@ class CliAgent:
             first = not _in_flight.get(workdir)
             _in_flight[workdir] = _in_flight.get(workdir, 0) + 1
         try:
-            if core:
-                await asyncio.to_thread(
-                    _empty_dir if first else _make_dir,
-                    workdir,
-                )
+            if core and first:
+                cleared = _clearing[workdir] = asyncio.get_running_loop().create_future()
+                try:
+                    await asyncio.to_thread(_empty_dir, workdir)
+                finally:
+                    cleared.set_result(None)
+                    _clearing.pop(workdir, None)
+            elif core:
+                pending = _clearing.get(workdir)
+                if pending is not None:  # never start inside a directory still being cleared
+                    await asyncio.shield(pending)
+                await asyncio.to_thread(_make_dir, workdir)
             try:
                 argv = self._sandbox(self._argv(request), self._hidden, environ=os.environ)
             except SandboxUnavailable as exc:

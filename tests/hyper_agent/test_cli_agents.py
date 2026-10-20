@@ -683,3 +683,34 @@ async def test_a_concurrent_core_ask_does_not_clear_a_running_one(tmp_path: Path
         await started.wait()
         group.start_soon(agent.ask, _request())
     assert seen == [True]
+
+
+def test_two_ppma_instances_never_share_a_core_workdir(tmp_path: Path) -> None:
+    """#959 review F3: instances with different data dirs (hidden paths) get their own dir."""
+
+    def agent(data_dir: str) -> CliAgent:
+        return CliAgent(
+            "codex",
+            clock=lambda: datetime.now(UTC),
+            hidden=(tmp_path / data_dir,),
+            workdir_root=tmp_path,
+        )
+
+    assert agent("a")._core_path() != agent("b")._core_path()
+    assert agent("a")._core_path() == agent("a")._core_path(), "stable across restarts"
+
+
+def test_concurrent_first_asks_share_one_fallback_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#959 review F5: threads racing into the fallback create one root, not several."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from ppma.hyper_agent.adapters.agents import cli_agents
+
+    monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(cli_agents, "_fallback_root", None)
+    (tmp_path / f"ppma-cli-{os.getuid()}").write_text("not a dir", encoding="utf-8")
+    with ThreadPoolExecutor(8) as pool:
+        roots = set(pool.map(lambda _: cli_agents._default_workdir_root(), range(32)))
+    assert len(roots) == 1
