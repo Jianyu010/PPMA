@@ -88,9 +88,7 @@ def load_fixture(path: Path = FIXTURE) -> tuple[tuple[Session, ...], tuple[Case,
         )
         for s in sessions
     ):
-        raise ValueError(
-            "sessions need nonempty anchors and summary/latest/drift fields"
-        )
+        raise ValueError("sessions need nonempty anchors and summary/latest/drift fields")
     return sessions, cases
 
 
@@ -190,9 +188,7 @@ def score(
         for label, metric in by_class.items()
         if label in predicted_labels
     ]
-    recall_values = [
-        float(metric["recall"]) for metric in by_class.values() if metric["support"]
-    ]
+    recall_values = [float(metric["recall"]) for metric in by_class.values() if metric["support"]]
     return {
         "cases": len(cases),
         "accuracy": round(
