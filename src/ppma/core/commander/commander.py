@@ -49,6 +49,7 @@ class Commander:
         ids: Callable[[], str],
         expiry: ExpiryPolicy,
         mission_seconds: int = 600,
+        dispatch_capabilities: Callable[[frozenset[str]], Awaitable[str]] | None = None,
     ) -> None:
         self._state = state
         self._asks = Asks(agent, clock=clock)
@@ -57,6 +58,7 @@ class Commander:
         self._ids = ids
         self._expiry = expiry
         self._mission_seconds = mission_seconds
+        self._dispatch_capabilities = dispatch_capabilities
 
     async def wake(
         self,
@@ -109,10 +111,25 @@ class Commander:
 
             blocks = (*blocks, text_block("RESPONSE_RECEIPTS", receipt_text))
         try:
-            asks = self._asks.labelled(call.decide_labels(space_view, woke_by, now=now))
+            # A label failure is a contained skipped decision, as before #861.
+            labels = call.decide_labels(space_view, woke_by, now=now)
+            # Early wakes cannot dispatch (#405). Roster inspection must not prevent deciding.
+            capabilities = ""
+            if self._dispatch_capabilities is not None and not fast:
+                try:
+                    capabilities = await self._dispatch_capabilities(labels)
+                except Exception:
+                    logger.warning("could not read dispatch capabilities", exc_info=True)
+                    capabilities = (
+                        "Workspace capabilities are unavailable; do not assume file editing "
+                        "or command execution."
+                    )
+            asks = self._asks.labelled(labels)
             answer, raw = await asks.json(
                 prompts.DECIDE_TASK,
-                prompts.decide_framing(space_view.proactivity.framing),
+                prompts.decide_framing(
+                    space_view.proactivity.framing, dispatch_capabilities=capabilities
+                ),
                 prompts.DECIDE_QUESTION,
                 CommanderAnswer,
                 context=blocks,

@@ -209,6 +209,65 @@ class RosterHarness:
         """The harness id recorded in provenance."""
         return "roster"
 
+    async def capabilities(self, sensitivity: frozenset[str]) -> str:
+        """Describe possible tools without assuming the decide and dispatch labels agree.
+
+        A later dispatch can include additional sensitive sources (#861). Enumerate
+        their possible labels and use the same chooser as run(). A capability is
+        unconditional only if every resulting engine has that ability. The fallback
+        harness has its own tools and clearance; it is not necessarily text-only.
+        """
+        candidates = await self._source.dispatch_candidates()
+        labels_by_mission = [frozenset(sensitivity)]
+        for extra in sorted(SENSITIVE - sensitivity):
+            labels_by_mission += [labels | {extra} for labels in labels_by_mission]
+
+        levels: list[str] = []
+        for difficulty in ("easy", "medium", "hard"):
+            outcomes: set[str] = set()
+            for labels in labels_by_mission:
+                choice = choose(candidates, difficulty, labels)
+                picked = next(
+                    (item for item in candidates if choice is not None and item.id == choice.id),
+                    None,
+                )
+                if picked is None:
+                    if isinstance(self._fallback, WorkspaceHarness):
+                        ability = (
+                            "no checked-in engine qualifies; the fallback can read and edit "
+                            "workspace files (subject to its own clearance), but not run commands"
+                        )
+                    elif isinstance(self._fallback, AskHarness):
+                        ability = (
+                            "no checked-in engine qualifies; text-only fallback can research "
+                            "and draft, but not edit files or run commands"
+                        )
+                    else:
+                        ability = "no checked-in engine qualifies; fallback tools are unspecified"
+                elif not picked.workspace or picked.kind == "openai":
+                    ability = "can research and draft only; no file editing or commands"
+                elif picked.kind == "claude-code":
+                    ability = "can read and edit files; no command execution"
+                else:
+                    ability = "can read and edit files and run commands"
+                outcomes.add(ability)
+            if len(outcomes) == 1:
+                description = next(iter(outcomes))
+            else:
+                description = (
+                    "depends on mission sensitivity ("
+                    + ") OR (".join(sorted(outcomes))
+                    + "); the selected tool capability is not guaranteed until dispatch"
+                )
+            levels.append(f"{difficulty}: {description}")
+        return (
+            f"{'; '.join(levels)}. "
+            "Mission selection rechecks sensitivity and availability at dispatch. "
+            "Mission workspaces start empty: no repository checkout, GitHub credentials "
+            "or access to the owner's files is implied. "
+            "A mission's result is a proposal for Core review."
+        )
+
     async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
         """Run the dispatch on the chosen engine, or the fallback when nothing is checked in.
 
