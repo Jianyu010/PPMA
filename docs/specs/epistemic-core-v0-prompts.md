@@ -549,8 +549,8 @@ it had tools it could not call reported a finished brief as failed (#693).
 
 The last three are optional and land on `DispatchResult` (ADR-0041 point 2); a Worker uses them
 once the Core reviews them (#910). `handoff_applied` is `true`, `false` or `null`. None of them can
-fail an answer: a value of the wrong type reads as not given, and a text past 200 words is cut
-there.
+fail an answer: a value of the wrong type reads as not given, and a text past 200 words or 2,000
+characters is cut there.
 
 The report returns to PPMA as an event and goes through the Ingestor; proposed commands and plans
 reach the Commander through it.

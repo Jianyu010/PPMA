@@ -288,14 +288,23 @@ class MissionHarness:
 HANDOFF_WORDS = 200
 """The most words a ``report_for_worker`` or ``handoff_note`` keeps (ADR-0041 point 2): a
 Worker replays them into every later mission on its work, so the bound is enforced (#914 F2)."""
+HANDOFF_CHARS = 2000
+"""The most characters either keeps: a whitespace-free run (minified JSON, a blob) is one
+"word", so words alone do not bound the size (#945 F3)."""
 
 
 def _text(value: str | None) -> str | None:
-    """A field's text cut to ``HANDOFF_WORDS`` words, or ``None`` when the mission left it empty."""
+    """A field's text cut to ``HANDOFF_WORDS`` words and ``HANDOFF_CHARS`` characters, or
+    ``None`` when the mission left it empty."""
     words = (value or "").split()
-    if len(words) > HANDOFF_WORDS:
-        return " ".join(words[:HANDOFF_WORDS]) + " …"
     text = (value or "").strip()
+    cut = False
+    if len(words) > HANDOFF_WORDS:
+        text, cut = " ".join(words[:HANDOFF_WORDS]), True
+    if len(text) > HANDOFF_CHARS:
+        text, cut = text[:HANDOFF_CHARS], True
+    if cut:
+        return f"{text} …"
     return text or None
 
 

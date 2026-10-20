@@ -346,3 +346,14 @@ def test_a_long_handoff_is_cut_to_two_hundred_words(tmp_path: Path) -> None:
     words = result.handoff_note.split()
     assert words[:200] == long.split()[:200]
     assert words[200:] == ["…"]
+
+
+def test_a_long_unspaced_handoff_is_cut_by_characters(tmp_path: Path) -> None:
+    """#945 F3: one whitespace-free run is one word; the character cap still bounds it."""
+    blob = "x" * 10_000
+    agent = FakeAgent(
+        {"mission.run": {"outcome": "completed", "report": "Done.", "report_for_worker": blob}},
+        clock=_clock,
+    )
+    result = asyncio.run(AskHarness(agent, clock=_clock).run(_envelope(tmp_path)))
+    assert result.report_for_worker == "x" * 2000 + " …"
