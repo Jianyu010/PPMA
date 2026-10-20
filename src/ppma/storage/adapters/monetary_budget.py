@@ -130,12 +130,16 @@ def _lookup(conn: sqlite3.Connection, attempt_id: str) -> MoneyReservation | Non
 
 def _used(conn: sqlite3.Connection, where: str, params: tuple[str, ...]) -> int:
     # where is a fixed SQL fragment from the internal callers, never user data.
-    # SQLite SUM() raises "integer overflow" when several settled overages
-    # exceed int64 even though each recorded amount is a valid SQLite INTEGER.
-    # Accumulate in Python's unbounded integers to preserve exact accounting.
+    # Only proven terminal states can release reserved liability. Invalid
+    # legacy rows retain max(original reservation, reported actual).
+    # Missing or nonpositive reserved is corrupt: charge the maximum so new
+    # admission fails closed. Accumulate in Python to avoid SQLite SUM overflow.
     rows = conn.execute(
-        "SELECT CASE WHEN status IN ('pending', 'unknown') OR actual IS NULL "
-        "THEN reserved ELSE actual END FROM budget_reservations WHERE " + where,
+        f"SELECT CASE WHEN reserved IS NULL OR reserved <= 0 THEN {MAX_MICRO_USD} "
+        "WHEN status = 'settled' AND actual IS NOT NULL AND actual >= 0 "
+        "THEN actual WHEN status = 'unsent' AND actual = 0 THEN 0 "
+        "ELSE MAX(reserved, COALESCE(actual, 0)) END "
+        "FROM budget_reservations WHERE " + where,
         params,
     )
     return sum(int(row[0]) for row in rows)
@@ -145,15 +149,18 @@ def _balance(
     conn: sqlite3.Connection, where: str, params: tuple[str, ...], ceiling: int
 ) -> BudgetBalance:
     rows = conn.execute(
-        # Classify every charged row into a reported liability bucket.  A
-        # legacy/foreign unsent row with nonzero actual is not a verified refund;
-        # pending/unknown rows with an unexpected actual still charge reserved.
-        "SELECT CASE WHEN status = 'pending' AND actual IS NULL THEN 'pending' "
-        "WHEN status = 'settled' AND actual IS NOT NULL THEN 'settled' "
+        # Classify every charged row into a reported liability bucket.
+        # Invalid legacy/foreign rows count as unknown and retain at least
+        # the original reservation or any larger reported actual.
+        "SELECT CASE WHEN reserved IS NULL OR reserved <= 0 THEN 'unknown' "
+        "WHEN status = 'pending' AND actual IS NULL THEN 'pending' "
+        "WHEN status = 'settled' AND actual IS NOT NULL AND actual >= 0 THEN 'settled' "
         "WHEN status = 'unsent' AND actual = 0 THEN 'unsent' "
         "ELSE 'unknown' END, "
-        "CASE WHEN status IN ('pending', 'unknown') OR actual IS NULL "
-        "THEN reserved ELSE actual END "
+        f"CASE WHEN reserved IS NULL OR reserved <= 0 THEN {MAX_MICRO_USD} "
+        "WHEN status = 'settled' AND actual IS NOT NULL AND actual >= 0 "
+        "THEN actual WHEN status = 'unsent' AND actual = 0 THEN 0 "
+        "ELSE MAX(reserved, COALESCE(actual, 0)) END "
         "FROM budget_reservations WHERE " + where,
         params,
     )

@@ -51,6 +51,7 @@ from ppma.runtime.observe.attention import AttentionMetrics
 from ppma.runtime.observe.calibration import CalibrationReport
 from ppma.runtime.observe.export import EXPORT_VERSION, Exporter
 from ppma.runtime.observe.flow import FlowHolds
+from ppma.runtime.observe.surface import SurfaceGrowth
 from ppma.runtime.observe.tap import LedgerTap
 from ppma.runtime.service import Runtime
 
@@ -100,6 +101,7 @@ class LocalState:
     backup: Callable[[], Any] | None = None
     attention: AttentionMetrics | None = None
     calibration: CalibrationReport | None = None
+    surface: SurfaceGrowth | None = None
     refusals: Callable[[str], Awaitable[Sequence[Mapping[str, Any]]]] | None = None
     engines: Callable[[], list[dict[str, Any]]] | None = None
 
@@ -193,6 +195,22 @@ def local_router(dependencies: Sequence[Depends]) -> APIRouter:
         if metrics is None:
             raise HTTPException(status_code=404, detail="this server has no attention metrics")
         return await metrics.snapshot(space, days=days)
+
+    @router.get("/_local/surface")
+    async def surface(
+        request: Request,
+        space: str = LOCAL_SPACE,
+        days: Annotated[int, Query(ge=1, le=366)] = 7,
+    ) -> dict[str, Any]:
+        """UTC daily surface size and growth from decision records, including empty days (#953).
+
+        Per day: the last and largest size, entries created and changed (split by resistance
+        level) and the trims; ``current`` holds the latest size and the next trim trigger.
+        """
+        growth = _local(request).surface
+        if growth is None:
+            raise HTTPException(status_code=404, detail="this server has no surface growth report")
+        return await growth.snapshot(space, days=days)
 
     @router.get("/_local/ledger")
     async def ledger(

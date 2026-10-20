@@ -31,6 +31,7 @@ from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.size import DEFAULT_TRIM_THRESHOLD
 from ppma.core.views import Views
+from ppma.core.workers.settings import WorkerSettings
 from ppma.hyper_agent.adapters.agents._media import FileResolver
 from ppma.hyper_agent.adapters.agents._sandbox import (
     SANDBOX_ENV,
@@ -386,6 +387,8 @@ class WiredCore:
     views: Views
     harness: Harness
     router: Router
+    trim_threshold: int = DEFAULT_TRIM_THRESHOLD
+    """The base surface size the Core runs with, for the surface growth report (#953)."""
 
 
 FAST_EVENTS_ENV = "PPMA_FAST_EVENTS"
@@ -413,6 +416,24 @@ Off by default while the Workers are built step by step; nothing reads it until 
 def workers_enabled(environ: Mapping[str, str]) -> bool:
     """Whether the environment opted into mission Workers (default: off, ADR-0041)."""
     return environ.get(WORKERS_ENV, "").strip().lower() == "on"
+
+
+WORKERS_COMPACT_ENV = "PPMA_WORKERS_COMPACT_AT"
+"""A Worker's transcript is compacted past this many times its base (ADR-0041 point 6; 2)."""
+
+
+def worker_settings(environ: Mapping[str, str]) -> WorkerSettings:
+    """The Workers' tunables from the environment; an unreadable value keeps the default."""
+    raw = environ.get(WORKERS_COMPACT_ENV, "").strip()
+    if not raw:
+        return WorkerSettings()
+    try:
+        return WorkerSettings(compact_factor=float(raw))
+    except ValueError:
+        logger.warning(
+            "%s=%r is not a factor of at least 1; using the default", WORKERS_COMPACT_ENV, raw
+        )
+        return WorkerSettings()
 
 
 def wire_core(
@@ -477,6 +498,7 @@ def wire_core(
         views=Views(state, registry, ledger),
         harness=harness if harness is not None else AskHarness(agent, clock=clock),
         router=Router(core),
+        trim_threshold=trim_threshold,
     )
 
 

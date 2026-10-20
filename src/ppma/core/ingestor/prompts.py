@@ -298,6 +298,17 @@ stated and still holds. Use only the verbs offered."""
 
 TRIM_QUESTION = "Which verb applications compress the surface without losing what matters?"
 
+TRIM_SLICE_ADDITION = """\
+The surface is too large for one call, so you see one part of it (`SLICE`): whole categories, or
+one category's entries from the least recently seen. Other calls trim the other parts. Compress
+what you see; an entry may link to one you do not see, so leave such links as they are."""
+
+
+def trim_framing(sliced: bool) -> str:
+    """The trim framing; a sliced trim's ask is told it sees one part (#953)."""
+    return f"{TRIM_FRAMING}\n\n{TRIM_SLICE_ADDITION}" if sliced else TRIM_FRAMING
+
+
 # ------------------------------------------------------------------ resistance (#953)
 RESISTANCE_ADDITIONS = (
     "",
@@ -391,6 +402,11 @@ def surface_blocks(
 def size_block(measured: int) -> ContextBlock:
     """``SIZE``: the surface's measured size (trim). No threshold: a trim has no size to reach."""
     return json_block("SIZE", {"tokens": measured})
+
+
+def slice_block(part: int, of: int) -> ContextBlock:
+    """``SLICE``: which part of a sliced trim this ask sees, counted from 1 (#953)."""
+    return json_block("SLICE", {"part": part, "of": of})
 
 
 DEFAULT_MIME_TYPE = "application/octet-stream"

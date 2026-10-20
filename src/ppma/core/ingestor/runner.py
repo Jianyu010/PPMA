@@ -93,12 +93,17 @@ class Runner:
         """How ``space`` labels event sources now (ADR-0033): the asks are stamped with it."""
         return await load_labeller(self.state, space)
 
+    async def work_answers(self, space: str) -> tuple[EventSource, ...]:
+        """The sources of the answers the space's open work renders (an answering app's own
+        information): read once, they count in every ask that shows the surfaces."""
+        return answer_sources((await load_work(self.state, space)).values())
+
     async def surface_labels(
         self, space: str, labeller: Labeller, surfaces: Surfaces
     ) -> frozenset[str]:
         """What both surfaces carry when an ask shows them whole: every active entry and what it
         links to, and the answers their open work renders (an answering app's own information)."""
-        answers = answer_sources((await load_work(self.state, space)).values())
+        answers = await self.work_answers(space)
         return labeller.sensitivity((*active_sources(surfaces.entries), *answers))
 
     async def filter_rows(self, space: str) -> tuple[list[dict[str, Any]], tuple[EventSource, ...]]:

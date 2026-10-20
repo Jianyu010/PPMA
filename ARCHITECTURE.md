@@ -317,7 +317,11 @@ trust, so the home screen's list survives a restart while the tally keeps the pr
 asleep on the `ParkingSleep` until a later deadline counts as parked. The `Exporter` (#462,
 ADR-0035) writes the owner's readable copy of a space (`GET /_local/export`, `ppma export`): a
 versioned zip of JSON and files read from one state snapshot, the ledger up to the head after it
-and the files its events name (`docs/specs/export-format.md`). None of them writes state.
+and the files its events name (`docs/specs/export-format.md`). `SurfaceGrowth` (#953) reads the
+`size` refs of decision records into UTC daily cohorts (`GET /_local/surface?days=N`): the last
+and largest surface size, entries created and changed split by resistance level, the trims with
+their before and after, and the current size, level and trim trigger (`surface/size`). None of
+them writes state.
 
 **Inference timing (#688).** The Core's common `Asks` boundary logs `core ask completed`
 with task key, monotonic wall seconds, physical call count, input/output tokens, and an
@@ -459,8 +463,20 @@ modules and their record shapes; its §12 lists where the code deviates from the
   partition's labels. A running Worker takes the dispatch as a pending input and no second
   mission starts; an idle one gets the covered track deltas since its watermark and starts,
   its input kept as `current` until the review. The dispatch runner replays the transcript in
-  `DispatchEnvelope.transcript` (`core/workers/replay.py`). The review, compaction, resets
-  (#916) and the lifecycle (#917) follow; until #916 a Worker stays running after its review.
+  `DispatchEnvelope.transcript` (`core/workers/replay.py`). The review (`core/facade/workers.py`,
+  `workers/review.py`, `workers/settle.py`, #916) is its own commit right after the report's
+  intake: it appends the mission's input, report and a model-free verdict (accepted, modified,
+  rejected) to the transcript the mission ran on, takes the handoff note only from a mission it
+  did not reject, then applies what is owed in order (retire > one reset > one compaction) and
+  starts one next mission for the pending inputs, in ledger order. Compaction
+  (`workers/compact.py`) replaces the transcript with a new base and the dated note once it
+  passes `PPMA_WORKERS_COMPACT_AT` (default 2) times its base; a reset does the same into a new
+  partition (clearance, partition; drift on `handoff_applied: false` or two rejections in a row),
+  keeping the note only where rule 13 still covers it. Model and trust resets are coded but
+  cannot fire yet: a partition records no engine, model or trust generation until the roster's
+  `preferred_engine` (ADR-0041 point 7) lands. Operations that
+  fall due while a mission runs wait in `owed`; `workers/stats` counts each by reason. The
+  lifecycle (#917) follows.
 - **Agents** (`hyper_agent/adapters/agents/`) ─ `fake` (scriptable per task; every test),
   headless Claude Code (`claude -p`, the development agent), OpenAI-compatible, record/replay, a
   routing table by task and media class; missions run as one `mission.run` ask (`AskHarness`), as
@@ -735,10 +751,11 @@ enter prompts as untrusted text; the primitives bound what they can cause.
 - **Size is a trigger, not a budget.** Every model question carries the whole relevant surface.
   After an entry commit the Core measures the rendered surface (estimated tokens); above the trim
   threshold (64k by default) it emits `ppma.surface_oversize` and runs one trimming pass, a
-  jurisdiction ask with the same verbs, recorded with the size before and after. What that ask
-  leaves over the threshold, or cannot answer in time, the Core trims itself
-  (`core/ingestor/shrink.py`, #835): it retires the stalest situations, then extracted episodes,
-  never stated, lasting or held entries.
+  jurisdiction ask with the same verbs, recorded with the size before and after. The surface has
+  no limit (#953), but one ask does: a surface over `TRIM_SLICE_TOKENS` (32k) is trimmed in slices
+  by category, one ask each (`core/ingestor/trim_slices.py`). Whatever the asks did, the Core then
+  retires the situations whose `until` has passed (`core/ingestor/shrink.py`, #835), never stated,
+  lasting or held entries.
 - **Silence** (ADR-0011): a command whose deadline passes with no outcome gets `no_outcome` from
   its committed expiry timer, and its open work becomes `silent`; that wakes the Commander like an
   outcome, with the silent record in `WOKE_BY`. The decision that sees a finished record

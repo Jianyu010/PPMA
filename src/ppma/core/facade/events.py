@@ -31,6 +31,7 @@ from ppma.core.facade.filtering import gate_tally
 from ppma.core.facade.locks import UrgentFirstLock
 from ppma.core.facade.reads import IntakeReads, complete, held_key, repointed
 from ppma.core.facade.streams import stream_delta, stream_status
+from ppma.core.facade.workers import review_worker
 from ppma.core.flow.labels import SENSITIVE
 from ppma.core.ingestor import progress as ingest_progress
 from ppma.core.ingestor.ingestor import Ingestor, Prepared, event_summary
@@ -935,13 +936,20 @@ class Events:
                     )
                 )
             )
-        return await self._commit_proposal(
+        handled = await self._commit_proposal(
             space,
             message,
             proposal,
             decision_id=decision_id,
             answering=Answering(dispatch_id, "mission_report", tuple(extra), message),
         )
+        if not self._commit.committer.workers:
+            return handled
+        # ADR-0041 point 8: the review on the mission's Worker, which may start the next mission.
+        review = await review_worker(self._commit, self._ids, space, dispatch_id, result, proposal)
+        if review is None or review.decision.dispatch is None:
+            return handled
+        return replace(handled, queued=(*handled.queued, review))
 
     async def converse(
         self,

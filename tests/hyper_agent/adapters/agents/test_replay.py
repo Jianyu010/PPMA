@@ -397,4 +397,53 @@ def test_history_is_part_of_the_key() -> None:
     assert ask_request_key(_request(history=(HistoryMessage("assistant", "a"),))) != one
     assert ask_request_key(_request(history=(HistoryMessage("user", "b"),))) != one
     labelled = HistoryMessage("user", "a", sensitivity=frozenset({"health"}), sources=("e1",))
-    assert ask_request_key(_request(history=(labelled,))) == one
+    assert ask_request_key(_request(history=(labelled,))) != one
+    assert ask_request_key(_request(history=(HistoryMessage("user", "a", sources=("e2",)),))) != one
+
+
+def test_replay_key_separates_trust_and_source_contexts() -> None:
+    base = ask_request_key(_request())
+    assert ask_request_key(_request(sensitivity=frozenset())) != base
+    assert ask_request_key(_request(sensitivity=frozenset({"health"}))) != base
+
+    context = (ContextBlock("NOW", '"t"', sensitivity=frozenset({"health"})),)
+    assert ask_request_key(_request(context=context)) != base
+    assert ask_request_key(_request(context=context)) != ask_request_key(
+        _request(context=(ContextBlock("NOW", '"t"', sensitivity=frozenset({"work"})),))
+    )
+
+    plain = Attachment("a", "image/png", data=b"same")
+    sensitive = Attachment("a", "image/png", data=b"same", sensitivity=frozenset({"health"}))
+    assert ask_request_key(_request(attachments=(plain,))) != ask_request_key(
+        _request(attachments=(sensitive,))
+    )
+    source_a = _request(history=(HistoryMessage("user", "a", sources=("source-a",)),))
+    source_b = _request(history=(HistoryMessage("user", "a", sources=("source-b",)),))
+    assert ask_request_key(source_a) != ask_request_key(source_b)
+    sources_one = _request(history=(HistoryMessage("user", "a", sources=("source-a", "source-b")),))
+    sources_two = _request(history=(HistoryMessage("user", "a", sources=("source-b", "source-a")),))
+    assert ask_request_key(sources_one) == ask_request_key(sources_two)
+    assert ask_request_key(sources_one) != ask_request_key(source_a)
+
+
+def test_replay_with_another_source_or_clearance_misses_without_egress(tmp_path: Path) -> None:
+    path = tmp_path / "isolated.json"
+    first = _request(
+        sensitivity=frozenset({"health"}),
+        history=(HistoryMessage("user", "a", sources=("source-a",)),),
+    )
+    other_source = _request(
+        sensitivity=frozenset({"health"}),
+        history=(HistoryMessage("user", "a", sources=("source-b",)),),
+    )
+    other_clearance = _request(
+        sensitivity=frozenset({"work"}),
+        history=(HistoryMessage("user", "a", sources=("source-a",)),),
+    )
+    asyncio.run(ReplayAgent(_store(path, "record"), _Counting()).ask(first))
+    replay = ReplayAgent(_store(path, "replay"), _Sentinel())
+    assert asyncio.run(replay.ask(first)).provenance.adapter == "replay:fake"
+    with pytest.raises(ReplayMiss):
+        asyncio.run(replay.ask(other_source))
+    with pytest.raises(ReplayMiss):
+        asyncio.run(replay.ask(other_clearance))
