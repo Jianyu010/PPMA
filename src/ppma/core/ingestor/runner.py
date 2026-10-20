@@ -17,7 +17,7 @@ from datetime import datetime
 from ppma.core.asking import Asks, Cost
 from ppma.core.commander.work import answer_sources, load_work
 from ppma.core.decisions import BasisRef
-from ppma.core.flow.labels import Labeller, active_sources, entry_sources
+from ppma.core.flow.labels import Labeller, active_sources
 from ppma.core.flow.load import load_labeller
 from ppma.core.ingestor.applying import (
     Pending,
@@ -35,7 +35,7 @@ from ppma.core.ingestor.surfaces import Surfaces, Thresholds, load, load_open_wo
 from ppma.core.ingestor.user_words import merge_restatements, supersede_contradicted, user_actors
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.categories import Category
-from ppma.core.surface.entry import Entries
+from ppma.core.surface.entry import Entries, EventSource
 from ppma.core.surface.primitives import Actor
 from ppma.core.surface.verb_types import Verb
 from ppma.hyper_agent.ports.ask import Agent
@@ -91,24 +91,18 @@ class Runner:
         """How ``space`` labels event sources now (ADR-0033): the asks are stamped with it."""
         return await load_labeller(self.state, space)
 
+    async def work_answers(self, space: str) -> tuple[EventSource, ...]:
+        """The sources of the answers the space's open work renders (an answering app's own
+        information): read once, they count in every ask that shows the surfaces."""
+        return answer_sources((await load_work(self.state, space)).values())
+
     async def surface_labels(
-        self,
-        space: str,
-        labeller: Labeller,
-        surfaces: Surfaces,
-        *,
-        ids: Sequence[str] | None = None,
+        self, space: str, labeller: Labeller, surfaces: Surfaces
     ) -> frozenset[str]:
         """What both surfaces carry when an ask shows them whole: every active entry and what it
-        links to, and the answers their open work renders (an answering app's own information).
-        ``ids`` narrows the entries to the ones a sliced trim's ask shows (#953)."""
-        answers = answer_sources((await load_work(self.state, space)).values())
-        shown = (
-            active_sources(surfaces.entries)
-            if ids is None
-            else entry_sources(surfaces.entries, ids)
-        )
-        return labeller.sensitivity((*shown, *answers))
+        links to, and the answers their open work renders (an answering app's own information)."""
+        answers = await self.work_answers(space)
+        return labeller.sensitivity((*active_sources(surfaces.entries), *answers))
 
     async def surfaces(self, space: str, registered: Registered) -> Surfaces:
         """The space's entries and open work as a working copy."""

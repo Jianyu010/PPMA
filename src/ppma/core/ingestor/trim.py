@@ -20,7 +20,7 @@ from datetime import datetime
 
 from ppma.core.asking import Cost
 from ppma.core.decisions import BasisRef
-from ppma.core.flow.labels import Labeller, sorted_sources
+from ppma.core.flow.labels import Labeller, entry_sources, sorted_sources
 from ppma.core.ingestor import prompts
 from ppma.core.ingestor.answers import JurisdictionAnswer
 from ppma.core.ingestor.applying import Pending, core_actor
@@ -29,6 +29,7 @@ from ppma.core.ingestor.proposal import SurfaceProposal, skipped
 from ppma.core.ingestor.runner import Registered, Runner
 from ppma.core.ingestor.surfaces import Surfaces
 from ppma.core.ingestor.trim_slices import TRIM_CONCURRENCY, TRIM_SLICE_TOKENS, slice_ids
+from ppma.core.surface.entry import EventSource
 from ppma.hyper_agent.ports.errors import InferenceError
 
 
@@ -62,7 +63,8 @@ async def trim(
     now = runner.clock()
     trigger = caused_by or trim_trigger(decision_id)
     labeller = await runner.labeller(space)
-    asker = _Asker(runner, space, labeller, surfaces, registered, now, measured)
+    answers = await runner.work_answers(space)
+    asker = _Asker(runner, space, labeller, answers, surfaces, registered, now, measured)
     asked = await asker.all()
     cost = Cost()
     for item in asked:
@@ -113,6 +115,8 @@ class _Asker:
     runner: Runner
     space: str
     labeller: Labeller
+    answers: tuple[EventSource, ...]
+    """The open work's answer sources, read once for every ask of the trim."""
     surfaces: Surfaces
     registered: Registered
     now: datetime
@@ -136,14 +140,18 @@ class _Asker:
             async with bound:
                 return await self.ask(tuple(ids), (part, len(slices)))
 
-        return list(await asyncio.gather(*(one(n, ids) for n, ids in enumerate(slices, 1))))
+        # A task group: an unexpected error in one ask cancels the others, none left running.
+        async with asyncio.TaskGroup() as group:
+            running = [group.create_task(one(n, ids)) for n, ids in enumerate(slices, 1)]
+        return [task.result() for task in running]
 
     async def ask(self, ids: tuple[str, ...], part: tuple[int, int] | None) -> _Asked:
         """One ``ingest.trim`` ask over ``ids`` (the whole surface when ``part`` is None),
         stamped with the labels of what it shows (ADR-0033); a failure is noted, never raised."""
         sliced = part is not None
-        labels = await self.runner.surface_labels(
-            self.space, self.labeller, self.surfaces, ids=ids if sliced else None
+        # What the ask shows (its entries and what they link to) and the open work's answers.
+        labels = self.labeller.sensitivity(
+            (*entry_sources(self.surfaces.entries, ids), *self.answers)
         )
         try:
             answer, cost = await run_trim(
