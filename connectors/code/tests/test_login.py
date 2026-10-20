@@ -18,7 +18,7 @@ def test_missing_windows_startup_command_is_reported_as_unavailable(
     def missing(*args: object, **kwargs: object) -> subprocess.CompletedProcess[bytes]:
         raise FileNotFoundError("schtasks.exe")
 
-    monkeypatch.setattr(windows_login.subprocess, "run", missing)
+    monkeypatch.setattr(subprocess, "run", missing)
     assert windows_login.run_command(["schtasks.exe", "/Query"]) == 127
 
 
