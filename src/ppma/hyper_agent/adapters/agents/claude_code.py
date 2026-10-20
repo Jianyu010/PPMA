@@ -227,7 +227,12 @@ class ClaudeCodeAgent:
             environ = await asyncio.to_thread(_provider_environ, base_environ)
             try:
                 argv = self._sandbox(
-                    self._argv(request, workdir, with_files=bool(files)),
+                    self._argv(
+                        request,
+                        workdir,
+                        with_files=bool(files),
+                        environment_model=environ.get("ANTHROPIC_MODEL"),
+                    ),
                     self._hidden,
                     environ=environ,
                 )
@@ -271,7 +276,14 @@ class ClaudeCodeAgent:
             limit = min(limit, remaining)
         return limit
 
-    def _argv(self, request: AskRequest, workdir: Path, *, with_files: bool) -> tuple[str, ...]:
+    def _argv(
+        self,
+        request: AskRequest,
+        workdir: Path,
+        *,
+        with_files: bool,
+        environment_model: str | None = None,
+    ) -> tuple[str, ...]:
         tools = ",".join(self._tools) if self._tools else ("Read" if with_files else "")
         argv = [
             self._command,
@@ -291,7 +303,8 @@ class ClaudeCodeAgent:
             argv += ["--allowedTools", tools, "--add-dir", str(workdir)]
         elif with_files:
             argv += ["--add-dir", str(workdir)]
-        if isinstance(request.shape, JsonShape) and _native_json_schema(self._model):
+        effective_model = self._model or environment_model
+        if isinstance(request.shape, JsonShape) and _native_json_schema(effective_model):
             argv += ["--json-schema", json.dumps(dict(request.shape.schema), sort_keys=True)]
         if self._model is not None:
             argv += ["--model", self._model]

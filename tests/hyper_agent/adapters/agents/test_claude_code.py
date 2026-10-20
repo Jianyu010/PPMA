@@ -186,6 +186,19 @@ def test_non_claude_model_uses_the_prompt_schema_instead_of_the_cli_flag() -> No
     )
 
 
+def test_non_claude_model_from_environment_uses_the_prompt_schema() -> None:
+    """The effective model can come from the provider environment, not the PPMA form."""
+    runner = StubRunner([_ok(_result(structured=None, text='{"verdict": "digest"}'))])
+
+    answer = asyncio.run(
+        _agent(runner, environ={**ENV, "ANTHROPIC_MODEL": "DeepSeek-V4.1-Flash"}).ask(_request())
+    )
+
+    assert answer.json == {"verdict": "digest"}
+    (invocation,) = runner.invocations
+    assert "--json-schema" not in invocation.argv
+
+
 def test_a_result_without_cache_counts_reports_them_unknown_not_zero() -> None:
     # #776: a missing cache key is unreported; input_tokens is still the uncached count.
     document = json.loads(_result(structured={"verdict": "digest"}))
@@ -818,7 +831,13 @@ def test_the_users_own_cli_configuration_is_kept() -> None:
     assert scrub_env(kept) == kept
 
 
-def test_provider_env_is_loaded_without_enabling_other_claude_settings(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("explicit_model", "expected_model"),
+    [(None, "gateway-model"), ("explicit-model", "explicit-model")],
+)
+def test_provider_env_is_loaded_without_enabling_other_claude_settings(
+    tmp_path: Path, explicit_model: str | None, expected_model: str
+) -> None:
     config = tmp_path / ".claude"
     config.mkdir()
     (config / "settings.json").write_text(
@@ -838,20 +857,19 @@ def test_provider_env_is_loaded_without_enabling_other_claude_settings(tmp_path:
     )
     runner = StubRunner([_ok(_result(structured={"verdict": "digest"}))])
 
-    asyncio.run(
-        _agent(
-            runner,
-            environ={"HOME": str(tmp_path), "ANTHROPIC_MODEL": "explicit-model"},
-        ).ask(_request())
-    )
+    environ = {"HOME": str(tmp_path)}
+    if explicit_model is not None:
+        environ["ANTHROPIC_MODEL"] = explicit_model
+    asyncio.run(_agent(runner, environ=environ).ask(_request()))
 
     (invocation,) = runner.invocations
     assert invocation.env["ANTHROPIC_BASE_URL"] == "https://gateway.example"
     assert invocation.env["ANTHROPIC_AUTH_TOKEN"] == "settings-token"
-    assert invocation.env["ANTHROPIC_MODEL"] == "explicit-model"
+    assert invocation.env["ANTHROPIC_MODEL"] == expected_model
     assert "PPMA_OWNER_TOKEN" not in invocation.env
     assert "CLAUDE_CODE_MESSAGING_TOKEN" not in invocation.env
     assert invocation.argv[invocation.argv.index("--setting-sources") + 1] == ""
+    assert "--json-schema" not in invocation.argv
 
 
 @pytest.mark.parametrize(
