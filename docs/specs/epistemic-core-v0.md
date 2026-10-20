@@ -732,7 +732,10 @@ These hold whatever the model answers. They are the guarantee tests (§17).
   until the next substantive wake lets the Commander see and settle it (§8.2); a decision already
   made while it was open is still valid (#834).
 - One Commander wake at a time per space. Triggers arriving during a wake are coalesced into the
-  next one.
+  next one. A wake round starts its decide only once no user's intake holds or waits for the
+  space's ingest lock (bounded, 30 s): a request posted with another then reaches the same
+  decide instead of waiting a whole decide for its own, or committing during it and making it
+  ask again (#926). Background intake is never waited for.
 - **An answer that breaks its schema is re-asked once**, with the validation error. If the second
   answer also fails, the failure is logged and recorded (`ppma.trigger_failed` plus a NOOP
   decision readable by `explain`), and processing continues with the next event, chunk or wake.

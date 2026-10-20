@@ -80,6 +80,11 @@ UNTIL = "until"
 WAKE_ROUNDS = 5
 """How many consecutive wakes one surface-change trigger may run (coalesced records)."""
 
+USER_INTAKE_WAIT = 30.0
+"""How long a wake round waits, at most, for a user's intake already in flight (#926): its
+change then reaches this round's decide instead of a decide of its own after it. An intake is
+one model call, seconds; the bound keeps a stuck or retrying one from holding the wake."""
+
 
 JOINED_WAKE = "a wake is running; this change joins the next one"
 """The rationale of the NOOP a surface change records when it joins a running wake: scheduling,
@@ -683,6 +688,7 @@ class EpistemicCore:
             # for it, up to twice that, so a record flagged during the last round still runs.
             while rounds < WAKE_ROUNDS or (space in self._rewake and rounds < 2 * WAKE_ROUNDS):
                 rounds += 1
+                await self._user_intake_done(space)
                 self._rewake.discard(space)
                 result = await self._wake.run(space, trigger=trigger_ref)
                 if result is None and space not in self._rewake:
@@ -719,6 +725,24 @@ class EpistemicCore:
 
     def _ingest_lock(self, space: str) -> UrgentFirstLock:
         return self._ingest_locks.setdefault(space, UrgentFirstLock())
+
+    async def _user_intake_done(self, space: str) -> None:
+        """Wait, bounded, while a user's intake holds or waits for the ingest lock (#926).
+
+        Two requests posted together: deciding the first at once makes the second wait for that
+        whole decide and then a decide of its own, or its intake commits during the decide and
+        makes it ask again (spec §15). Waiting for it gives one decide that sees both. Nothing
+        that holds the ingest lock takes the command lock, so the wait cannot deadlock.
+        """
+        lock = self._ingest_lock(space)
+        if not lock.urgent_busy():
+            return
+        try:
+            await asyncio.wait_for(lock.urgent_done(), USER_INTAKE_WAIT)
+        except TimeoutError:
+            logger.info(
+                "wake on %s: a user's intake is still in flight; deciding without it", space
+            )
 
     async def _let_urgent_in(self, space: str) -> None:
         await self._ingest_lock(space).let_urgent_in()

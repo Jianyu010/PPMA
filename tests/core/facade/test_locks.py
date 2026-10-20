@@ -131,3 +131,37 @@ async def test_a_holder_cancelled_while_it_let_urgent_in_never_double_releases()
     assert isinstance(results[0], asyncio.CancelledError)
     assert order == ["user", "later"]
     assert not lock.locked()
+
+
+@pytest.mark.anyio
+async def test_urgent_done_waits_for_urgent_holders_and_waiters_only() -> None:
+    """#926: a wake waits while urgent work holds or waits for the lock, never for the rest."""
+    lock = UrgentFirstLock()
+    await asyncio.wait_for(lock.urgent_done(), 1)  # free: at once
+    async with lock.hold():
+        assert not lock.urgent_busy()  # a background holder is not waited for
+        order: list[str] = []
+        user = asyncio.create_task(_take(lock, "user", order, urgent=True))
+        await asyncio.sleep(0)
+        assert lock.urgent_busy()  # an urgent waiter is
+        done = asyncio.create_task(lock.urgent_done())
+        background = asyncio.create_task(_take(lock, "background", order, urgent=False))
+        await asyncio.sleep(0)
+        assert not done.done()
+    await done  # the user held the lock and let it go; the background waiter does not count
+    assert order[0] == "user"
+    await asyncio.gather(user, background)
+    assert not lock.urgent_busy()
+
+
+@pytest.mark.anyio
+async def test_urgent_done_returns_when_the_only_urgent_waiter_is_cancelled() -> None:
+    lock = UrgentFirstLock()
+    async with lock.hold():
+        user = asyncio.create_task(_take(lock, "user", [], urgent=True))
+        await asyncio.sleep(0)
+        done = asyncio.create_task(lock.urgent_done())
+        await asyncio.sleep(0)
+        user.cancel()
+        await asyncio.wait_for(done, 1)
+    assert not lock.locked()
