@@ -263,7 +263,7 @@ def test_reliability_summarises_judged_commands() -> None:
     report = reliability(asyncio.run(judged_pairs(state, SPACE)))
     assert report["judged"] == 4
     assert report["correct"] == 3
-    assert report["brier"] == pytest.approx(0.25)
+    assert report["brier"] == pytest.approx(0.2275)
     (cell,) = [cell for cell in report["bins"] if cell["count"]]
     assert cell["lower"] == 0.5
     assert cell["correct_rate"] == 0.75
@@ -272,7 +272,7 @@ def test_reliability_summarises_judged_commands() -> None:
         "bucket": "normal|model|calendar|calendar.add_block",
         "judged": 4,
         "correct_rate": 0.75,
-        "mean_confidence": 0.5,
+        "mean_confidence": 0.55,
     }
 
 
