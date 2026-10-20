@@ -59,13 +59,16 @@ export function renderOrbit(root, { onCount, openApps }) {
     const line = document.createElementNS(SVG, "line");
     const cross = document.createElementNS(SVG, "path");
     cross.setAttribute("class", "orbit-cross");
-    svg.append(line, cross);
+    const pulse = document.createElementNS(SVG, "circle");
+    pulse.setAttribute("class", "orbit-pulse");
+    pulse.setAttribute("r", "3.5");
+    svg.append(line, cross, pulse);
     const logo = h("span", { class: `orbit-logo hue-${hue(link.app_id)}` }, monogram(link.name));
     const name = h("span", { class: "orbit-name" }, link.name);
     const el = h("button", { class: "orbit-app", type: "button", onclick: openApps }, logo, name);
     field.append(el);
     const seed = hue(link.app_id) + link.app_id.length;
-    return { el, name, line, cross, angle: slot, target: slot, presence: 0, leaving: false, phase: seed * 1.7, speed: 0.00011 + (seed % 3) * 0.00003 };
+    return { el, name, line, cross, pulse, angle: slot, target: slot, presence: 0, leaving: false, phase: seed * 1.7, speed: 0.00011 + (seed % 3) * 0.00003 };
   };
 
   const update = (links) => {
@@ -80,6 +83,7 @@ export function renderOrbit(root, { onCount, openApps }) {
         node?.el.remove();
         node?.line.remove();
         node?.cross.remove();
+        node?.pulse.remove();
         node = makeNode(link, slots[index]);
         nodes.set(link.app_id, node);
       }
@@ -88,6 +92,7 @@ export function renderOrbit(root, { onCount, openApps }) {
       node.el.classList.toggle("is-bad", !node.ok);
       node.line.setAttribute("class", node.ok ? "orbit-line ok" : "orbit-line bad");
       node.cross.style.display = node.ok ? "none" : "";
+      node.pulse.style.display = node.ok && !still ? "" : "none";
       node.el.title = `${link.name}: ${node.ok ? "connected" : link.status_detail ?? link.status.replace("_", " ")}`;
       node.el.setAttribute("aria-label", `${link.name}, ${node.ok ? "connected" : "not connected"}. Open Link your apps.`);
       fill(node.name, link.name);
@@ -120,6 +125,7 @@ export function renderOrbit(root, { onCount, openApps }) {
     node.el.remove();
     node.line.remove();
     node.cross.remove();
+    node.pulse.remove();
     nodes.delete(id);
   };
 
@@ -179,6 +185,15 @@ export function renderOrbit(root, { onCount, openApps }) {
       node.line.setAttribute("y2", String(SIZE / 2 + dy * endAt));
       node.line.style.opacity = String(p);
       node.cross.style.opacity = String(p);
+      if (node.ok && !still) {
+        // Travel from the app towards PPMA; keep the marker on the trimmed, drifting line.
+        // Each app has a stable offset so multiple connections do not pulse in lockstep.
+        const progress = ((t + node.phase * 500) % 2400) / 2400;
+        const along = endAt + (startAt - endAt) * progress;
+        node.pulse.setAttribute("cx", String(SIZE / 2 + dx * along));
+        node.pulse.setAttribute("cy", String(SIZE / 2 + dy * along));
+        node.pulse.style.opacity = String(p * Math.min(1, progress * 8, (1 - progress) * 8));
+      }
       if (!node.ok) {
         // Center the failure marker on the trimmed line segment. Its center point
         // stays on the connector while its strokes stop short of the app bubble.
