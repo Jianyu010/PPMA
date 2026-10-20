@@ -41,14 +41,16 @@ async def test_a_small_surface_meets_no_resistance() -> None:
     instructions, seen = await _framing(size_base=1_000_000)
     assert prompts.RESISTANCE_ADDITIONS[1] not in instructions
     assert prompts.RESISTANCE_ADDITIONS[2] not in instructions
-    assert "level=0 created=1 changed=0" in str(seen["size"])
+    assert "level=0 after=" in str(seen["size"])
+    assert str(seen["size"]).endswith("created=1 changed=0")
 
 
 async def test_a_large_surface_is_told_to_update_and_still_may_add() -> None:
     instructions, seen = await _framing(size_base=1)
     assert instructions.endswith(prompts.RESISTANCE_ADDITIONS[2])
     assert "Adding is never refused" in instructions
-    assert "level=2 created=1" in str(seen["size"])
+    assert " level=2 " in str(seen["size"])
+    assert "created=1" in str(seen["size"])
     assert "e0001" in seen["entries"]  # type: ignore[operator]  # a dict of entries
 
 
@@ -57,3 +59,12 @@ def test_the_wording_is_fixed_per_level_and_the_last_level_holds() -> None:
     assert prompts.resisted(framing, 0) == framing
     assert prompts.resisted(framing, 1).endswith(prompts.RESISTANCE_ADDITIONS[1])
     assert prompts.resisted(framing, 9) == prompts.resisted(framing, 2)
+
+
+async def test_the_recorded_level_is_the_one_the_framing_was_given() -> None:
+    """The basis keeps the size and level the ask saw, before the run's own entries (F2)."""
+    _, seen = await _framing(size_base=1_000_000)
+    size = str(seen["size"])
+    before = int(size.split("before=")[1].split()[0])
+    after = int(size.split("after=")[1].split()[0])
+    assert after > before

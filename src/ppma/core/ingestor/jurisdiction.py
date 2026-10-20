@@ -32,9 +32,10 @@ async def run_jurisdiction(
 ) -> tuple[JurisdictionAnswer, Cost]:
     """One ``ingest.jurisdiction`` ask over the event's records and both surfaces."""
     external, internal = surfaces.blocks()
+    level = surfaces.resistance(external, internal)
     answer, raw = await asks.json(
         prompts.JURISDICTION,
-        prompts.resisted(prompts.jurisdiction_framing(message), surfaces.resistance()),
+        prompts.resisted(prompts.jurisdiction_framing(message), level),
         prompts.JURISDICTION_QUESTION,
         JurisdictionAnswer,
         context=[
@@ -103,9 +104,10 @@ async def run_burst_jurisdiction(
     each member alone on today's path.
     """
     external, internal = surfaces.blocks()
+    level = surfaces.resistance(external, internal)
     answer, raw = await asks.json(
         prompts.BURST_JURISDICTION,
-        prompts.resisted(prompts.BURST_JURISDICTION_FRAMING, surfaces.resistance()),
+        prompts.resisted(prompts.BURST_JURISDICTION_FRAMING, level),
         prompts.JURISDICTION_QUESTION,
         BurstJurisdictionAnswer,
         context=[
@@ -134,9 +136,10 @@ async def run_batch_jurisdiction(
 ) -> tuple[JurisdictionAnswer, Cost]:
     """One ``ingest.batch_jurisdiction`` ask over the chunk's records and both surfaces."""
     external, internal = surfaces.blocks()
+    level = surfaces.resistance(external, internal)
     answer, raw = await asks.json(
         prompts.BATCH_JURISDICTION,
-        prompts.resisted(prompts.BATCH_JURISDICTION_FRAMING, surfaces.resistance()),
+        prompts.resisted(prompts.BATCH_JURISDICTION_FRAMING, level),
         prompts.JURISDICTION_QUESTION,
         JurisdictionAnswer,
         context=[

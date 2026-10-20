@@ -156,6 +156,7 @@ class Runner:
             extra_basis=extra_basis,
             may_wake=may_wake,
             unplaced=_unplaced_of(unplaced),
+            asked=surfaces.asked,
             trim_threshold=trim_threshold,
         )
         return await self.replay(replay, surfaces, registered)

@@ -24,7 +24,7 @@ from ppma.core.skeleton.links import node_key, skeleton_deltas
 from ppma.core.skeleton.nodes import Node, decision_node, entry_node, event_node
 from ppma.core.surface.entry import AwareUtc, Entry
 from ppma.core.surface.primitives import Actor
-from ppma.core.surface.size import SIZE_KEY, resistance_level
+from ppma.core.surface.size import SIZE_KEY
 from ppma.storage.ports.read import StateReader
 from ppma_contracts.base import RESERVED_NAMESPACES
 from ppma_contracts.envelope import Message
@@ -100,6 +100,9 @@ class Replay:
     """The app events jurisdiction said presuppose something PPMA has no record of (rule 12,
     #262): each is marked on the entries its own event created, and no verb is applied to an
     existing entry for it. One per event of a burst (#859), at most one otherwise."""
+    asked: tuple[int, int] | None = None
+    """The size and resistance level the run's creating framing was given (#953): set only for
+    jurisdiction, burst, batch and intake, and kept across a re-apply."""
     trim_threshold: int | None = None
     """A trimming pass's trigger (the size it passed): once the applications ran, the Core lets
     go of what has run its course itself (``shrink``, #835), and the proposal records the size
@@ -196,17 +199,19 @@ async def _existing_nodes(state: StateReader, space: str, ids: Iterable[str]) ->
 
 
 def _growth(surfaces: Surfaces, replay: Replay, changed: Sequence[str]) -> tuple[BasisRef, ...]:
-    """``size``: what a jurisdiction's verbs added and changed, and the size they left (#953).
-
-    The measure of resistance: the add/update ratio and the size over time read from these.
-    A trim records its own size (``extra_basis``).
+    """``size``: the size and level a creating framing was given, what the run added and changed,
+    and the size it left (#953). The measure of resistance: the add/update ratio per level and
+    the size over time read from these. Runs with no such framing record none; a trim records
+    its own size (``extra_basis``).
     """
-    if replay.trim_threshold is not None or not replay.pending:
+    if replay.asked is None:
         return ()
+    before, level = replay.asked
     created = sum(1 for entry_id in changed if entry_id not in surfaces.before)
-    size = surfaces.size()
-    level = resistance_level(size, surfaces.size_base)
-    value = f"after={size} level={level} created={created} changed={len(changed) - created}"
+    value = (
+        f"before={before} level={level} after={surfaces.size()} "
+        f"created={created} changed={len(changed) - created}"
+    )
     return (BasisRef("size", value),)
 
 

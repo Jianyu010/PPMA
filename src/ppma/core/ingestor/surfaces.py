@@ -123,6 +123,8 @@ class Surfaces:
     size_base: int = DEFAULT_TRIM_THRESHOLD
     """The base trim threshold: the unit of the resistance levels (#953)."""
     before: Entries = field(init=False)
+    asked: tuple[int, int] | None = field(init=False, default=None)
+    """The size and resistance level the last creating framing was given (#953), or None."""
 
     def __post_init__(self) -> None:
         self.before = dict(self.entries)
@@ -143,9 +145,13 @@ class Surfaces:
             render_surface(external, self.open_work), render_surface(internal, self.open_work)
         )
 
-    def resistance(self) -> int:
-        """How firmly jurisdiction is told to update rather than add, at this size (#953)."""
-        return resistance_level(self.size(), self.size_base)
+    def resistance(self, external: ContextBlock, internal: ContextBlock) -> int:
+        """How firmly jurisdiction is told to update rather than add (#953), measured on the
+        blocks the ask carries (no second render), and kept in ``asked`` for the proposal."""
+        size = measure(external.content, internal.content)
+        level = resistance_level(size, self.size_base)
+        self.asked = (size, level)
+        return level
 
     def is_external(self, entry: Entry) -> bool:
         """Whether ``entry`` is (or was) on the external surface."""

@@ -287,8 +287,9 @@ Level 2:
 > When nothing on either surface fits, create the entry, and begin its reason with "new:" and why
 > no existing entry fits. Adding is never refused.
 
-Each such proposal records `size` in its basis: `after=<tokens> level=<n> created=<n>
-changed=<n>`, the add/update ratio and the size over time.
+Each such proposal records `size` in its basis: `before=<tokens> level=<n> after=<tokens>
+created=<n> changed=<n>`, where `before` and `level` are what the framing was given (measured on
+the blocks the ask carries) and survive a re-apply; runs with no such framing record none.
 
 ```json
 {"apply": [{"verb": "...", "args": {}, "reason": "..."}],
