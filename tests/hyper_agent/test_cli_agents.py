@@ -749,9 +749,13 @@ def test_fifo_leftover_is_unlinked_without_blocking(tmp_path: Path) -> None:
 def test_normalized_model_names_cannot_share_a_workdir(tmp_path: Path) -> None:
     def agent(model: str) -> CliAgent:
         return CliAgent(
-            "codex", clock=lambda: datetime.now(UTC), hidden=(), model=model,
+            "codex",
+            clock=lambda: datetime.now(UTC),
+            hidden=(),
+            model=model,
             workdir_root=tmp_path,
         )
+
     assert agent("model/a")._core_path() != agent("model_a")._core_path()
 
 
