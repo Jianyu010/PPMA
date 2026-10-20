@@ -259,6 +259,7 @@ def main() -> None:
     )
     parser.add_argument("--poll", type=float, default=60.0, help="seconds between polls")
     parser.add_argument("--no-dialogs", action="store_true", help="log notifications, never ask")
+    parser.add_argument("--login-fallback", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(
         "--set-token", action="store_true", help="read a token from stdin and save it"
     )
@@ -283,6 +284,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.login and args.check:
         parser.error("--login and --check do not go together")
+    if args.login_fallback and (args.login or args.check):
+        parser.error("--login-fallback is reserved for the Windows startup entry")
     editing = bool(args.add_repo or args.remove_repo)
     if editing and (args.repo or args.check):
         parser.error("--add-repo/--remove-repo go with neither --repo nor --check")
@@ -307,6 +310,12 @@ def main() -> None:
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     data_dir = args.data_dir.expanduser()
+    if args.login_fallback:
+        if sys.platform != "win32":
+            parser.error("--login-fallback is only available on Windows")
+        from ppma_code.windows_login import record_current_process
+
+        record_current_process(data_dir)
     if editing:
         edit_repos(args.add_repo, args.remove_repo, data_dir)
         if not args.login:

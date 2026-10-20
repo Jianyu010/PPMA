@@ -43,6 +43,8 @@ $env:PPMA_SOURCE = $source
 $env:PPMA_CONNECTORS = 'code'
 $powershell = (Get-Process -Id $PID).Path
 Invoke-Native $powershell @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $source 'scripts\install.ps1'))
+$config = Get-Content -LiteralPath $desktopConfig -Raw | ConvertFrom-Json
+$port = if ($null -ne $config.port -and [int]$config.port -gt 0) { [int]$config.port } else { 8765 }
 
 $gh = Get-Command gh -ErrorAction SilentlyContinue
 if (-not $gh) { throw 'GitHub CLI (gh) is required. Install it, then rerun this script.' }
@@ -71,15 +73,14 @@ Invoke-Native $connectorPython @('-m','ppma_code.main','--check')
 # Ensure the desktop backend is available; the user may link apps later from the desktop UI.
 $ready = $false
 for ($i = 0; $i -lt 30; $i++) {
-    try { Invoke-WebRequest -Uri "http://127.0.0.1:$port/app/" -TimeoutSec 2 | Out-Null; $ready = $true; break }
+    try { Invoke-WebRequest -Uri "http://127.0.0.1:$port/app/" -TimeoutSec 2 -UseBasicParsing | Out-Null; $ready = $true; break }
     catch { Start-Sleep -Seconds 1 }
 }
 if (-not $ready) {
     if (-not (Test-Path -LiteralPath $desktopConfig)) { throw 'PPMA desktop config was not created by the installer.' }
-    $config = Get-Content -LiteralPath $desktopConfig -Raw | ConvertFrom-Json
     Start-Process -FilePath $config.ppma
     for ($i = 0; $i -lt 60; $i++) {
-        try { Invoke-WebRequest -Uri "http://127.0.0.1:$port/app/" -TimeoutSec 2 | Out-Null; $ready = $true; break }
+        try { Invoke-WebRequest -Uri "http://127.0.0.1:$port/app/" -TimeoutSec 2 -UseBasicParsing | Out-Null; $ready = $true; break }
         catch { Start-Sleep -Seconds 1 }
     }
 }

@@ -1,19 +1,30 @@
 """Windows per-user Scheduled Task for the Git and GitHub connector (#851)."""
 
 import csv
+import ctypes
 import getpass
+import json
+import os
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Any
 
+from ppma_bridge.sdk.files import write_private
 from ppma_bridge.sdk.login import LoginAgent, LoginError
+from ppma_bridge.sdk.paths import app_data_dir
 
 Runner = Callable[[Sequence[str]], int]
 TASK_NAME = f"PPMA Git and GitHub - {getpass.getuser()}"
 RUN_KEY = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE = "PPMA Git and GitHub"
+PROCESS_RECORD = "login-process.json"
+
+
+class _FileTime(ctypes.Structure):
+    _fields_ = [("low", ctypes.c_uint32), ("high", ctypes.c_uint32)]
 
 
 def run_command(argv: Sequence[str]) -> int:
@@ -88,18 +99,140 @@ def installed(run: Runner = run_command) -> bool:
 
 
 def _start_now(loginagent: LoginAgent) -> None:
-    """Start the current-user fallback without opening a console window."""
-    subprocess.Popen(
-        loginagent.arguments,
+    """Start and record the current-user fallback without opening a console window."""
+    record_path = _record_path(_agent_data_dir(loginagent))
+    _stop_tracked(record_path)
+    arguments = (*loginagent.arguments, "--login-fallback")
+    process = subprocess.Popen(
+        arguments,
         cwd=str(Path(loginagent.arguments[0]).parent),
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         close_fds=True,
     )
+    identity = _process_identity(process.pid)
+    if identity is None:
+        process.terminate()
+        raise OSError("could not inspect the started connector process")
+    try:
+        write_private(
+            record_path, {"pid": process.pid, "created": identity[0], "image": identity[1]}
+        )
+    except OSError:
+        process.terminate()
+        raise
+
+
+def record_current_process(data_dir: Path) -> None:
+    """Record a Run-key child so later refresh/off commands can stop this exact process."""
+    identity = _process_identity(os.getpid())
+    if identity is None:
+        raise LoginError("could not inspect the connector process started at login")
+    write_private(
+        _record_path(data_dir), {"pid": os.getpid(), "created": identity[0], "image": identity[1]}
+    )
+
+
+def _agent_data_dir(loginagent: LoginAgent) -> Path:
+    """Read the connector's data directory from its launch arguments."""
+    try:
+        index = loginagent.arguments.index("--data-dir")
+        return Path(loginagent.arguments[index + 1])
+    except (ValueError, IndexError) as exc:
+        raise LoginError("the connector login command has no data directory") from exc
+
+
+def _record_path(data_dir: Path | None = None) -> Path:
+    return (data_dir or app_data_dir("code")).expanduser() / PROCESS_RECORD
+
+
+def _process_identity(
+    pid: int, *, terminate_if_matches: dict[str, Any] | None = None
+) -> tuple[int, str] | None:
+    """Inspect a process and terminate only when its creation time and image still match."""
+    kernel32 = ctypes.__dict__["WinDLL"]("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_bool, ctypes.c_uint32]
+    kernel32.GetProcessTimes.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(_FileTime),
+        ctypes.POINTER(_FileTime),
+        ctypes.POINTER(_FileTime),
+        ctypes.POINTER(_FileTime),
+    ]
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_wchar_p,
+        ctypes.POINTER(ctypes.c_uint32),
+    ]
+    kernel32.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+    query = 0x1000
+    terminate = 0x0001 if terminate_if_matches is not None else 0
+    handle = kernel32.OpenProcess(query | terminate, False, pid)
+    if not handle:
+        return None
+    try:
+        created, exited, kernel, user = _FileTime(), _FileTime(), _FileTime(), _FileTime()
+        if not kernel32.GetProcessTimes(
+            handle,
+            ctypes.byref(created),
+            ctypes.byref(exited),
+            ctypes.byref(kernel),
+            ctypes.byref(user),
+        ):
+            return None
+        image_buffer = ctypes.create_unicode_buffer(32768)
+        image_size = ctypes.c_uint32(len(image_buffer))
+        if not kernel32.QueryFullProcessImageNameW(
+            handle, 0, image_buffer, ctypes.byref(image_size)
+        ):
+            return None
+        identity = ((created.high << 32) | created.low, image_buffer.value)
+        if terminate_if_matches is not None:
+            expected_image = str(terminate_if_matches.get("image", ""))
+            if identity[0] != terminate_if_matches.get("created") or not _same_path(
+                identity[1], expected_image
+            ):
+                return identity
+            if not kernel32.TerminateProcess(handle, 1):
+                raise OSError(
+                    ctypes.__dict__["get_last_error"](), "could not stop the connector process"
+                )
+            kernel32.WaitForSingleObject(handle, 5000)
+        return identity
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _same_path(left: str, right: str) -> bool:
+    return str(Path(left).resolve()).casefold() == str(Path(right).resolve()).casefold()
+
+
+def _stop_tracked(record_path: Path) -> bool:
+    """Stop the tracked fallback only if the PID still identifies the same process."""
+    try:
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        pid = record.get("pid")
+        if not isinstance(pid, int) or pid < 1:
+            record_path.unlink(missing_ok=True)
+            return False
+        identity = _process_identity(pid, terminate_if_matches=record)
+        record_path.unlink(missing_ok=True)
+        return (
+            identity is not None
+            and identity[0] == record.get("created")
+            and _same_path(identity[1], str(record.get("image", "")))
+        )
+    except (OSError, ValueError, TypeError):
+        record_path.unlink(missing_ok=True)
+        return False
 
 
 def _register_run_key(loginagent: LoginAgent, run: Runner) -> Path:
     """Use the current user's Run key when Task Scheduler denies per-user registration."""
-    command = subprocess.list2cmdline(loginagent.arguments)
+    command = subprocess.list2cmdline((*loginagent.arguments, "--login-fallback"))
     if run(["reg.exe", "add", RUN_KEY, "/v", RUN_VALUE, "/t", "REG_SZ", "/d", command, "/f"]) != 0:
         raise LoginError(
             "Task Scheduler denied startup registration, and the current-user startup fallback "
@@ -115,6 +248,7 @@ def _register_run_key(loginagent: LoginAgent, run: Runner) -> Path:
 
 def turn_on(loginagent: LoginAgent, *, run: Runner = run_command, sid: str | None = None) -> Path:
     """Register or replace the user task, then start it immediately."""
+    _stop_tracked(_record_path(_agent_data_dir(loginagent)))
     if installed(run):
         run(["schtasks.exe", "/End", "/TN", TASK_NAME])
     task_file: Path | None = None
@@ -131,6 +265,11 @@ def turn_on(loginagent: LoginAgent, *, run: Runner = run_command, sid: str | Non
     if run(["schtasks.exe", "/Run", "/TN", TASK_NAME]) != 0:
         run(["schtasks.exe", "/Delete", "/TN", TASK_NAME, "/F"])
         return _register_run_key(loginagent, run)
+    if (
+        run(["reg.exe", "query", RUN_KEY, "/v", RUN_VALUE]) == 0
+        and run(["reg.exe", "delete", RUN_KEY, "/v", RUN_VALUE, "/f"]) != 0
+    ):
+        raise LoginError("The old current-user startup fallback could not be removed")
     return Path(TASK_NAME)
 
 
@@ -143,6 +282,7 @@ def turn_off(*, run: Runner = run_command) -> bool:
             raise LoginError("Task Scheduler could not remove the Git and GitHub connector")
         removed = True
     if run(["reg.exe", "query", RUN_KEY, "/v", RUN_VALUE]) == 0:
+        _stop_tracked(_record_path())
         if run(["reg.exe", "delete", RUN_KEY, "/v", RUN_VALUE, "/f"]) != 0:
             raise LoginError("The current-user startup fallback could not be removed")
         removed = True
