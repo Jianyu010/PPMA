@@ -393,3 +393,12 @@ def test_the_first_summary_goes_where_the_first_entry_was() -> None:
     text = agents(entry("2026-10-18", "A (#1)"), "A note below the entries.")
     section = status(fold(text, None, None, "S.").agents)
     assert section.index(f"**{SUMMARY_LABEL}**") < section.index("A note below")
+
+
+def test_a_bullet_keeps_its_second_paragraph() -> None:
+    two = "- 2026-10-18 — **Two paragraphs (#3)**: first.\n\n  Second paragraph."
+    text = agents(two, "A note.", summary("2026-10-17"))
+    result = fold(text, None, None, "S.")
+    assert "Second paragraph." not in status(result.agents)
+    assert two in result.log
+    assert "A note." in status(result.agents)

@@ -104,14 +104,26 @@ def _blocks(lines: list[str]) -> list[list[str]]:
     """§2's lines as blocks: a bullet with its indented lines, or one line of anything else.
 
     Text that is not indented under a bullet (the section's intro, a note) is its own block, so
-    it stays in §2 wherever it sits, also below an entry someone placed above it.
+    it stays in §2 wherever it sits, also below an entry someone placed above it. A blank line
+    belongs to the bullet when indented text follows it (a bullet's second paragraph).
     """
+
+    def indented(line: str) -> bool:
+        return line[:1].isspace() and bool(line.strip())
+
     blocks: list[list[str]] = []
-    for line in lines:
-        if BULLET.match(line) or not blocks or not BULLET.match(blocks[-1][0]):
+    for i, line in enumerate(lines):
+        in_bullet = bool(blocks) and _is_bullet(blocks[-1])
+        if BULLET.match(line) or not in_bullet:
             blocks.append([line])
-        elif line[:1].isspace() and line.strip():
+        elif indented(line):
             blocks[-1].append(line)
+        elif not line.strip():
+            following = next((n for n in lines[i + 1 :] if n.strip()), "")
+            if indented(following):
+                blocks[-1].append(line)
+            else:
+                blocks.append([line])
         else:
             blocks.append([line])
     return blocks
