@@ -26,6 +26,8 @@ from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
+from pydantic import ValidationError
+
 from ppma.core import records
 from ppma.core.commit import CONVERSE_TURN, Committer
 from ppma.core.core import ResumedDispatch
@@ -36,6 +38,8 @@ from ppma.core.ingestor.progress import INGEST_PREFIX, parse
 from ppma.core.ingestor.progress import resumable as progress_resumable
 from ppma.core.liveness import STREAM_STATUS
 from ppma.core.triggers import ContinuationTrigger
+from ppma.core.workers.keys import LIVE_PREFIX, parse_worker, worker_of
+from ppma.core.workers.model import WorkerStatus
 from ppma.storage.ports.read import EventLedgerReader, LedgerEntry, StateReader
 from ppma_contracts.dispatches import DispatchStatus
 
@@ -47,6 +51,10 @@ CURSOR = "handled_through"
 IN_FLIGHT = frozenset(
     {DispatchStatus.QUEUED.value, DispatchStatus.RUNNING.value, DispatchStatus.REVIEWING.value}
 )
+FINAL = frozenset(
+    {DispatchStatus.COMPLETED.value, DispatchStatus.FAILED.value, DispatchStatus.CANCELLED.value}
+)
+"""A dispatch record's final statuses: no run and no review is left for it."""
 MAX_ATTEMPTS = 3
 """Run attempts a dispatch gets across restarts before it is marked failed."""
 REQUEUED = "interrupted by a restart; resumed"
@@ -151,6 +159,31 @@ class Recovery:
             if found is not None:
                 resumed.append(found)
         return resumed
+
+    async def owed_worker_reviews(self, space: str) -> list[tuple[str, str]]:
+        """The ``(worker key, dispatch id)`` of live running Workers whose mission's review a
+        restart cut off (ADR-0041 point 10, #917).
+
+        The mission's report commit landed — the dispatch record is final (completed, failed or
+        cancelled) — but the review commit after it never ran, so the Worker is still
+        ``running``. Each is settled once from its record; a Worker whose dispatch is still in
+        flight keeps running, its dispatch re-queued by ``resume_dispatches``."""
+        found: list[tuple[str, str]] = []
+        for record in await self._state.list(space, prefix=LIVE_PREFIX):
+            key = worker_of(record.key)
+            if key is None:
+                continue
+            try:
+                worker = parse_worker(record.value)
+            except ValidationError:
+                continue
+            # ``pending`` still runs its mission, with inputs waiting behind it (#973 F4).
+            if worker.status is WorkerStatus.IDLE or worker.running is None:
+                continue
+            dispatch = await self._state.get(space, records.dispatch_key(worker.running))
+            if dispatch is not None and dispatch.value.get("status") in FINAL:
+                found.append((key, worker.running))
+        return found
 
     async def _resume(
         self, space: str, dispatch_id: str, value: Mapping[str, Any]

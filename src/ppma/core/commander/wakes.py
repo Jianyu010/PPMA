@@ -58,6 +58,7 @@ KINDS = frozenset(
         "batch_finished",
         "missed",
         "unplaced",
+        "worker_retired",
         FLOW_CLEARED,
         "noise_pattern",
         "filter_probe",

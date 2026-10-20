@@ -16,7 +16,7 @@ import shutil
 import subprocess
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import cast
 
@@ -31,7 +31,7 @@ from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.size import DEFAULT_TRIM_THRESHOLD
 from ppma.core.views import Views
-from ppma.core.workers.settings import WorkerSettings
+from ppma.core.workers.settings import CAP, COMPACT_FACTOR, IDLE_AFTER, WorkerSettings
 from ppma.hyper_agent.adapters.agents._media import FileResolver
 from ppma.hyper_agent.adapters.agents._sandbox import (
     SANDBOX_ENV,
@@ -421,19 +421,62 @@ def workers_enabled(environ: Mapping[str, str]) -> bool:
 WORKERS_COMPACT_ENV = "PPMA_WORKERS_COMPACT_AT"
 """A Worker's transcript is compacted past this many times its base (ADR-0041 point 6; 2)."""
 
+WORKERS_IDLE_ENV = "PPMA_WORKERS_IDLE_DAYS"
+"""Days without an input before a Worker is archived (ADR-0041 point 8; 7)."""
+
+WORKERS_CAP_ENV = "PPMA_WORKERS_CAP"
+"""The most live Workers a space keeps (ADR-0041 point 8; 512)."""
+
+
+def _tunable[T](
+    environ: Mapping[str, str],
+    name: str,
+    read: Callable[[str], T],
+    check: Callable[[T], WorkerSettings],
+    default: T,
+) -> T:
+    """One Worker tunable from the environment; unset or unreadable keeps ``default`` alone.
+
+    Each value is checked on its own (``check`` builds settings with it), so one bad variable
+    never resets the others (#973 F11); ``inf`` or a huge number overflows an int or a timedelta
+    and keeps the default too (#973 F1)."""
+    raw = environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = read(raw)
+        check(value)
+    except (ValueError, OverflowError):
+        logger.warning("%s=%r is unreadable; its default stays", name, raw)
+        return default
+    return value
+
 
 def worker_settings(environ: Mapping[str, str]) -> WorkerSettings:
-    """The Workers' tunables from the environment; an unreadable value keeps the default."""
-    raw = environ.get(WORKERS_COMPACT_ENV, "").strip()
-    if not raw:
-        return WorkerSettings()
-    try:
-        return WorkerSettings(compact_factor=float(raw))
-    except ValueError:
-        logger.warning(
-            "%s=%r is not a factor of at least 1; using the default", WORKERS_COMPACT_ENV, raw
-        )
-        return WorkerSettings()
+    """The Workers' tunables from the environment; an unreadable value keeps its default."""
+    return WorkerSettings(
+        compact_factor=_tunable(
+            environ,
+            WORKERS_COMPACT_ENV,
+            float,
+            lambda value: WorkerSettings(compact_factor=value),
+            COMPACT_FACTOR,
+        ),
+        idle_after=_tunable(
+            environ,
+            WORKERS_IDLE_ENV,
+            lambda raw: timedelta(days=float(raw)),
+            lambda value: WorkerSettings(idle_after=value),
+            IDLE_AFTER,
+        ),
+        cap=_tunable(
+            environ,
+            WORKERS_CAP_ENV,
+            lambda raw: int(float(raw)),
+            lambda value: WorkerSettings(cap=value),
+            CAP,
+        ),
+    )
 
 
 def wire_core(

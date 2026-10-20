@@ -51,6 +51,7 @@ FOLLOW_THROUGH = frozenset(
         "unplaced",
         "flow_cleared",
         "missed",
+        "worker_retired",
         # ADR-0042: PPMA's own intake housekeeping, never a new matter for the user.
         "noise_pattern",
         "filter_probe",

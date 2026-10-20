@@ -21,6 +21,7 @@ from ppma.core.flow.labels import Labeller
 from ppma.core.surface import Entries
 from ppma.core.workers.compact import compacted, due, reset, reset_reason
 from ppma.core.workers.keys import parse_worker, worker_delta, worker_record_key
+from ppma.core.workers.lifecycle import retire
 from ppma.core.workers.model import OwedReason, PendingInput, WorkerStatus
 from ppma.core.workers.review import Review, reviewed
 from ppma.core.workers.route import (
@@ -92,6 +93,7 @@ async def settle(
     result: DispatchResult,
     review: Review,
     *,
+    decision_id: str,
     version: int,
     entries: Entries,
     thresholds: Mapping[str, float],
@@ -100,7 +102,10 @@ async def settle(
     at: datetime,
     compact_factor: float,
 ) -> Settled | None:
-    """The Worker changes of ``dispatch_id``'s review; ``None`` if no Worker runs it."""
+    """The Worker changes of ``dispatch_id``'s review; ``None`` if no Worker runs it.
+
+    ``decision_id`` is the review's own decision: an owed retirement's pending inputs go back to
+    the Commander as its wake."""
     record = await state.get(space, worker_record_key(key))
     if record is None:
         return None
@@ -111,8 +116,14 @@ async def settle(
     worker = reviewed(worker, result, review, version=version, at=at, compact_factor=compact_factor)
     owed = due(worker.owed)
     if owed.retire:
-        # The lifecycle retires it (#917); nothing else applies to a Worker that is going.
-        return Settled(key=key, deltas=(worker_delta(worker),), applied=("retirement owed",))
+        # The retirement that fell due while the mission ran: the Worker leaves the live set in
+        # this, the review's commit, with the review on its transcript (#917). Nothing else
+        # applies to a Worker that is going, and its pending inputs go back to the Commander.
+        deltas = await retire(state, space, worker, at=at, decision_id=decision_id, entries=entries)
+        counted_delta = await counted(state, space, retired=Counter({at.date().isoformat(): 1}))
+        if counted_delta is not None:
+            deltas.append(counted_delta)
+        return Settled(key=key, deltas=tuple(deltas), applied=("retired",))
     requests: list[DispatchRequest] = []
     run: DispatchRequest | None = None
     if pending:
@@ -141,8 +152,8 @@ async def settle(
             stats = await counted(state, space, compactions=Counter(owed.compactions))
     worker = worker.model_copy(update={"owed": (), "pending": (), "status": WorkerStatus.IDLE})
     if run is None:
-        deltas = (worker_delta(worker), *((stats,) if stats is not None else ()))
-        return Settled(key=key, deltas=deltas, applied=tuple(applied))
+        done = (worker_delta(worker), *((stats,) if stats is not None else ()))
+        return Settled(key=key, deltas=done, applied=tuple(applied))
     worker, grown = await prepared(
         state,
         space,
