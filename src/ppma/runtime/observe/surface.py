@@ -43,7 +43,8 @@ def _fields(ref: Any) -> dict[str, int] | None:
     fields: dict[str, int] = {}
     for pair in ref.split():
         key, eq, value = pair.partition("=")
-        if not (eq and key and value.isdigit()) or key in fields:
+        # ASCII only: ``isdigit`` alone admits "²", which ``int`` rejects.
+        if not (eq and key and value.isascii() and value.isdigit()) or key in fields:
             return None
         fields[key] = int(value)
     return fields

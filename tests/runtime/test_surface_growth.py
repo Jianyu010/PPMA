@@ -129,6 +129,7 @@ async def test_malformed_refs_are_counted_not_raised() -> None:
         "before=1 level=x after=2 created=0 changed=0",
         "before=1 after=2",
         "garbage",
+        "before=\u00b2 level=0 after=2 created=0 changed=0",
         "before=1 before=2 level=0 after=2 created=0 changed=0",
         {"kind": "size", "ref": 7},
         growth(10, 0, 20, 1, 0),
@@ -136,7 +137,7 @@ async def test_malformed_refs_are_counted_not_raised() -> None:
     await put(state, "decisions/d2", {"kind": "noop", "basis": "not a list"})
     await put(state, SIZE_KEY, {"after": "big"})
     report = await SurfaceGrowth(state, clock=lambda: NOW, base=BASE).snapshot("me", days=1)
-    assert report["malformed"] == 5
+    assert report["malformed"] == 6
     assert report["totals"]["created"] == 1
     assert report["current"]["trigger"] == BASE
     assert report["current"]["last_trim_after"] is None
