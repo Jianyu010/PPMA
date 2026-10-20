@@ -107,6 +107,21 @@ def refusal_delta(decision_id: str, *, at: datetime, trigger: str, refusal: Refu
     )
 
 
+def refusal_prune_deltas(existing_keys: Sequence[str]) -> list[Delta]:
+    """Delete Deltas retiring the oldest ``ask_refusals/`` keys (#559).
+
+    Called from the commit that is about to add one new refusal, so that at most
+    ``RECENT_REFUSALS`` records remain afterwards. Keys are decision ULIDs and sort newest last,
+    so the oldest ``len(existing_keys) + 1 - RECENT_REFUSALS`` are dropped; a delete is
+    ``Delta(key, None)``.
+    """
+    ordered = sorted(existing_keys)
+    excess = len(ordered) + 1 - RECENT_REFUSALS
+    if excess <= 0:
+        return []
+    return [Delta(key, None) for key in ordered[:excess]]
+
+
 def command_id(decision_id: str, index: int) -> str:
     """The stable id of command ``index`` of a decision (docs/contract.md §3).
 
@@ -327,6 +342,11 @@ class Committer:
         if refusal is not None:
             changes.append(
                 _to_change(refusal_delta(decision_id, at=at, trigger=trigger, refusal=refusal))
+            )
+            existing = await self._state.list(space, prefix=ASK_REFUSALS_PREFIX)
+            changes.extend(
+                _to_change(delta)
+                for delta in refusal_prune_deltas([record.key for record in existing])
             )
         changes.extend(_to_change(delta) for delta in extra)
         if timer_key is not None:

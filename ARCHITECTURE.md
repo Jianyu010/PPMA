@@ -299,7 +299,8 @@ commands and dispatches from state, `OwedAnswers` tracks commands a listening ap
 answered, and `FlowHolds` counts the `flow_hold` refs of committed decisions (rule 13's holds,
 served with the tally's engine refusals as `/_local/status.flow`, #437). A refused ask (#559)
 also commits a durable `ask_refusals/<decision_id>` record with its engine, level, missing
-labels, task and the concerned trigger (the failed decision's basis names it too); `/_local/status`
+labels, task and the concerned trigger (the failed decision's basis names it too), pruning the
+oldest records so at most 50 remain; `/_local/status`
 reads the newest 50 per space and marks each still blocked or cleared against the current engine
 trust, so the home screen's list survives a restart while the tally keeps the process counters.
 `Runtime.settle` waits until lanes, running tasks and owed answers are quiet; a task

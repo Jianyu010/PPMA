@@ -26,7 +26,14 @@ from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.tools import MANIFESTS_PREFIX, load_manifests
 from ppma.core.commander.wakes import WAKE_PREFIX, WokeBy, woke_by_from
 from ppma.core.commander.work import WorkRecord, closed
-from ppma.core.commit import CONVERSE_TURN, PPMA_TRIGGER_FAILED, command_id, refusal_delta
+from ppma.core.commit import (
+    ASK_REFUSALS_PREFIX,
+    CONVERSE_TURN,
+    PPMA_TRIGGER_FAILED,
+    command_id,
+    refusal_delta,
+    refusal_prune_deltas,
+)
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, BasisRef, CommandDraft, DecisionKind, Delta
 from ppma.core.facade.commits import Commit, decision, decision_kind
@@ -757,6 +764,8 @@ class Wake:
                     refusal=proposal.refusal,
                 )
             )
+            existing = await self._commit.state.list(space, prefix=ASK_REFUSALS_PREFIX)
+            deltas.extend(refusal_prune_deltas([record.key for record in existing]))
 
         async def build(version: int) -> ActivationDecision:
             return decision(
