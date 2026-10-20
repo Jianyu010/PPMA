@@ -1,6 +1,7 @@
 """Starting at login: a plain LaunchAgent on the saved repositories, refused with none saved."""
 
 import plistlib
+import subprocess
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from pathlib import Path
@@ -11,12 +12,24 @@ from ppma_bridge.sdk.login import LoginAgent, LoginError
 from ppma_code import config, login, windows_login
 
 
+def test_missing_windows_startup_command_is_reported_as_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def missing(*args: object, **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        raise FileNotFoundError("schtasks.exe")
+
+    monkeypatch.setattr(windows_login.subprocess, "run", missing)
+    assert windows_login.run_command(["schtasks.exe", "/Query"]) == 127
+
+
 class Recorder:
     def __init__(self) -> None:
         self.commands: list[list[str]] = []
 
     def __call__(self, argv: Sequence[str]) -> int:
         self.commands.append(list(argv))
+        if argv[:2] == ["reg.exe", "query"]:
+            return 1
         return 113 if argv[1:2] == ["print"] else 0  # launchd: the label is gone
 
 
@@ -97,6 +110,8 @@ def test_windows_task_registers_runs_stops_and_deletes_only_its_task(
     def run(argv: Sequence[str]) -> int:
         nonlocal registered
         commands.append(list(argv))
+        if argv[:2] == ["reg.exe", "query"]:
+            return 1
         if argv[1:2] == ["/Query"]:
             return 0 if registered else 1
         if argv[1:2] == ["/Create"]:
@@ -109,11 +124,50 @@ def test_windows_task_registers_runs_stops_and_deletes_only_its_task(
         windows_login.TASK_NAME
     )
     assert commands[0] == ["schtasks.exe", "/Query", "/TN", windows_login.TASK_NAME]
-    assert commands[1][1:4] == ["/Create", "/TN", windows_login.TASK_NAME]
-    assert commands[2] == ["schtasks.exe", "/Run", "/TN", windows_login.TASK_NAME]
+    assert commands[1][:2] == ["reg.exe", "query"]
+    assert commands[2][1:4] == ["/Create", "/TN", windows_login.TASK_NAME]
+    assert commands[3] == ["schtasks.exe", "/Run", "/TN", windows_login.TASK_NAME]
 
     commands.clear()
     assert login.turn_off(run=run, platform="win32")
     assert commands[0][1:2] == ["/Query"]
     assert commands[1] == ["schtasks.exe", "/End", "/TN", windows_login.TASK_NAME]
     assert commands[2] == ["schtasks.exe", "/Delete", "/TN", windows_login.TASK_NAME, "/F"]
+
+
+def test_windows_uses_current_user_run_key_when_task_scheduler_denies_access(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = tmp_path / "code"
+    config.save_repos(data, [tmp_path / "repo"])
+    commands: list[list[str]] = []
+    run_key_registered = False
+    started: list[tuple[str, ...]] = []
+    monkeypatch.setattr(windows_login, "current_sid", lambda: "S-1-5-21-100")
+    monkeypatch.setattr(windows_login, "_start_now", lambda agent: started.append(agent.arguments))
+
+    def run(argv: Sequence[str]) -> int:
+        nonlocal run_key_registered
+        commands.append(list(argv))
+        if argv[:2] == ["schtasks.exe", "/Query"]:
+            return 1
+        if argv[:2] == ["schtasks.exe", "/Create"]:
+            return 1  # Typical locked-down user: Task Scheduler returns Access denied.
+        if argv[:2] == ["reg.exe", "query"]:
+            return 0 if run_key_registered else 1
+        if argv[:2] == ["reg.exe", "add"]:
+            run_key_registered = True
+        if argv[:2] == ["reg.exe", "delete"]:
+            run_key_registered = False
+        return 0
+
+    path = windows_login.turn_on(_agent(tmp_path), run=run, sid="S-1-5-21-100")
+    assert path == Path(windows_login.RUN_KEY) / windows_login.RUN_VALUE
+    assert run_key_registered
+    assert started == [_agent(tmp_path).arguments]
+    add = next(command for command in commands if command[:2] == ["reg.exe", "add"])
+    assert add[-2] == subprocess.list2cmdline(_agent(tmp_path).arguments)
+    assert windows_login.installed(run)
+
+    assert windows_login.turn_off(run=run)
+    assert not run_key_registered

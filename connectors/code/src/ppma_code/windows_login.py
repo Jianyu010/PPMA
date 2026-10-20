@@ -12,11 +12,18 @@ from ppma_bridge.sdk.login import LoginAgent, LoginError
 
 Runner = Callable[[Sequence[str]], int]
 TASK_NAME = f"PPMA Git and GitHub - {getpass.getuser()}"
+RUN_KEY = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_VALUE = "PPMA Git and GitHub"
 
 
 def run_command(argv: Sequence[str]) -> int:
     """Run one Task Scheduler command without forwarding its output to the connector log."""
-    return subprocess.run(list(argv), check=False, capture_output=True).returncode
+    try:
+        return subprocess.run(list(argv), check=False, capture_output=True).returncode
+    except OSError:
+        # A stripped-down Windows image may not expose schtasks.exe or reg.exe. The caller can
+        # then choose the available per-user fallback or report that neither startup path works.
+        return 127
 
 
 def current_sid() -> str:
@@ -74,8 +81,36 @@ def task_xml(loginagent: LoginAgent, sid: str) -> bytes:
 
 
 def installed(run: Runner = run_command) -> bool:
-    """Whether this user's connector task is registered."""
-    return run(["schtasks.exe", "/Query", "/TN", TASK_NAME]) == 0
+    """Whether this user's connector task or Run-key fallback is registered."""
+    if run(["schtasks.exe", "/Query", "/TN", TASK_NAME]) == 0:
+        return True
+    return run(["reg.exe", "query", RUN_KEY, "/v", RUN_VALUE]) == 0
+
+
+def _start_now(loginagent: LoginAgent) -> None:
+    """Start the current-user fallback without opening a console window."""
+    subprocess.Popen(
+        loginagent.arguments,
+        cwd=str(Path(loginagent.arguments[0]).parent),
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        close_fds=True,
+    )
+
+
+def _register_run_key(loginagent: LoginAgent, run: Runner) -> Path:
+    """Use the current user's Run key when Task Scheduler denies per-user registration."""
+    command = subprocess.list2cmdline(loginagent.arguments)
+    if run(["reg.exe", "add", RUN_KEY, "/v", RUN_VALUE, "/t", "REG_SZ", "/d", command, "/f"]) != 0:
+        raise LoginError(
+            "Task Scheduler denied startup registration, and the current-user startup fallback "
+            "could not be saved"
+        )
+    try:
+        _start_now(loginagent)
+    except OSError as exc:
+        run(["reg.exe", "delete", RUN_KEY, "/v", RUN_VALUE, "/f"])
+        raise LoginError(f"the connector could not be started ({type(exc).__name__})") from exc
+    return Path(RUN_KEY) / RUN_VALUE
 
 
 def turn_on(loginagent: LoginAgent, *, run: Runner = run_command, sid: str | None = None) -> Path:
@@ -92,17 +127,23 @@ def turn_on(loginagent: LoginAgent, *, run: Runner = run_command, sid: str | Non
         if task_file is not None:
             task_file.unlink(missing_ok=True)
     if created != 0:
-        raise LoginError("Task Scheduler could not register the Git and GitHub connector")
+        return _register_run_key(loginagent, run)
     if run(["schtasks.exe", "/Run", "/TN", TASK_NAME]) != 0:
-        raise LoginError("Task Scheduler could not start the Git and GitHub connector")
+        run(["schtasks.exe", "/Delete", "/TN", TASK_NAME, "/F"])
+        return _register_run_key(loginagent, run)
     return Path(TASK_NAME)
 
 
 def turn_off(*, run: Runner = run_command) -> bool:
     """Stop and remove only this connector's scheduled task."""
-    if not installed(run):
-        return False
-    run(["schtasks.exe", "/End", "/TN", TASK_NAME])
-    if run(["schtasks.exe", "/Delete", "/TN", TASK_NAME, "/F"]) != 0:
-        raise LoginError("Task Scheduler could not remove the Git and GitHub connector")
-    return True
+    removed = False
+    if run(["schtasks.exe", "/Query", "/TN", TASK_NAME]) == 0:
+        run(["schtasks.exe", "/End", "/TN", TASK_NAME])
+        if run(["schtasks.exe", "/Delete", "/TN", TASK_NAME, "/F"]) != 0:
+            raise LoginError("Task Scheduler could not remove the Git and GitHub connector")
+        removed = True
+    if run(["reg.exe", "query", RUN_KEY, "/v", RUN_VALUE]) == 0:
+        if run(["reg.exe", "delete", RUN_KEY, "/v", RUN_VALUE, "/f"]) != 0:
+            raise LoginError("The current-user startup fallback could not be removed")
+        removed = True
+    return removed

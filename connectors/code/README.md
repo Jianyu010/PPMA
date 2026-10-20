@@ -47,7 +47,8 @@ On macOS, `--login on` writes a LaunchAgent (`~/Library/LaunchAgents/com.ppma.co
 that runs the connector on the saved repos and restarts it whenever it stops. It hands on the
 shell's proxy variables, and its log is `~/Library/Logs/ppma-code.log`. On Windows, `--login on`
 registers a per-user Task Scheduler task, starts it immediately, and retries up to three times if
-the connector exits. On both platforms it refuses when no repository is saved. `--login off`
+the connector exits. If Windows denies task registration, it starts the connector now and registers
+the current user's Run key. On both platforms it refuses when no repository is saved. `--login off`
 stops and removes the login item; `--login refresh` restarts the connector only when it is already
 enabled. An install or update of PPMA upgrades an installed connector and refreshes it (ADR-0037).
 The data directory, token and link are never touched.
@@ -77,6 +78,12 @@ Open PPMA → *Link your apps* → **Git & GitHub** → Link. To add another rep
 `ppma-code.exe --login off` stops the connector and removes its login task; it keeps the saved
 token, repositories, connector data and link. Re-running `scripts/install.ps1` upgrades the
 connector when installed; `PPMA_CONNECTORS=code` also installs it on a fresh setup.
+
+For the complete install, GitHub sign-in, repository setup and pairing flow, run
+`.\scripts\setup-github.ps1` from a PPMA checkout. It performs the UI link automatically and
+waits for the authenticated command stream to connect. If GitHub CLI is not signed in, it opens
+the browser authorization once. To watch a different repository, pass
+`-Repository 'E:\code\project'`.
 
 Without a token the connector runs local-only (reflogs only); GitHub is `None` and the tools
 report that a token is missing. `PPMA_CODE_GITHUB_TOKEN` overrides the keyring (tests and a live
