@@ -697,7 +697,10 @@ enter prompts as untrusted text; the primitives bound what they can cause.
 - **Size is a trigger, not a budget.** Every model question carries the whole relevant surface.
   After an entry commit the Core measures the rendered surface (estimated tokens); above the trim
   threshold (64k by default) it emits `ppma.surface_oversize` and runs one trimming pass, a
-  jurisdiction ask with the same verbs, recorded with the size before and after.
+  jurisdiction ask with the same verbs, recorded with the size before and after. What that ask
+  leaves over the threshold, or cannot answer in time, the Core trims itself
+  (`core/ingestor/shrink.py`, #835): it retires the stalest situations, then extracted episodes,
+  never stated, lasting or held entries.
 - **Silence** (ADR-0011): a command whose deadline passes with no outcome gets `no_outcome` from
   its committed expiry timer, and its open work becomes `silent`; that wakes the Commander like an
   outcome, with the silent record in `WOKE_BY`. The decision that sees a finished record

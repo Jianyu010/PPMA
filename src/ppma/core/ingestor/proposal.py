@@ -99,6 +99,9 @@ class Replay:
     """The app events jurisdiction said presuppose something PPMA has no record of (rule 12,
     #262): each is marked on the entries its own event created, and no verb is applied to an
     existing entry for it. One per event of a burst (#859), at most one otherwise."""
+    trim_threshold: int | None = None
+    """A trimming pass's threshold: if the surfaces are still over it once the applications ran,
+    the Core retires the stalest entries itself (``shrink``, #835)."""
 
 
 @dataclass(frozen=True)

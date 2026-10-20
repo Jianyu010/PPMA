@@ -525,6 +525,15 @@ answers wake the Commander, which dispatches with them in `OPEN_WORK`.
   13–20k tokens.
 - One trimming pass at a time; if it does not bring the surface under the threshold, the next
   commit triggers another. Each trimming pass is recorded with the size before and after.
+- **The Core's own trim** (#835): the trimming ask carries the whole surface, so the larger the
+  surface, the more surely it runs out of time. When the ask fails, or its answer leaves the
+  surface over the threshold, the Core retires the stalest entries itself, with no model, until
+  the surface fits 90% of the threshold: situations whose `until` has passed, then other
+  situations, then profile `episode`s PPMA extracted or inferred, each least recently seen
+  first. It never retires what the user or an app stated as lasting, any other lasting entry,
+  held work (ADR-0039) or an entry with open work on it, so a surface made mostly of those stays
+  over. The pass records the ask's failure in its rationale; it is a failure (§15) only when
+  nothing could be retired.
 
 ## 11. Skeleton and retention
 

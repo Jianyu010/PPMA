@@ -5,7 +5,8 @@ and the one step every path ends with: apply the pending verb applications on th
 run rule 14 (#691: the user's newer word supersedes, one entry per thing said), the rule 2
 fallback and rule 12's marking (#262), build the proposal. The holder step (ADR-0039,
 ``holding``) runs right after the verbs, on the run's events. ``ingestor``,
-``batch`` and ``trim`` each put their stages in front of it; ``Ingestor.reapply`` runs it again
+``batch`` and ``trim`` each put their stages in front of it (a trim's leftover is the Core's own
+trim, ``shrink``); ``Ingestor.reapply`` runs it again
 on fresh entries from a proposal's replay, with no model call.
 """
 
@@ -29,6 +30,7 @@ from ppma.core.ingestor.applying import (
 )
 from ppma.core.ingestor.holding import apply_holding
 from ppma.core.ingestor.proposal import Replay, SurfaceProposal, build
+from ppma.core.ingestor.shrink import shrink
 from ppma.core.ingestor.surfaces import Surfaces, Thresholds, load, load_open_work
 from ppma.core.ingestor.user_words import merge_restatements, supersede_contradicted, user_actors
 from ppma.core.plugins.registry import PluginRegistry
@@ -125,6 +127,7 @@ class Runner:
         extra_basis: Callable[[Surfaces], tuple[BasisRef, ...]] | None = None,
         may_wake: bool = True,
         unplaced: UnplacedEvent | Sequence[UnplacedEvent] | None = None,
+        trim_threshold: int | None = None,
     ) -> SurfaceProposal:
         """Apply the pending applications and the fallback, then build the proposal.
 
@@ -146,6 +149,7 @@ class Runner:
             extra_basis=extra_basis,
             may_wake=may_wake,
             unplaced=_unplaced_of(unplaced),
+            trim_threshold=trim_threshold,
         )
         return await self.replay(replay, surfaces, registered)
 
@@ -188,6 +192,10 @@ class Runner:
             if marked:
                 held = ", ".join(entry.entry_id for entry in marked)
                 lines.append(f"rule 12: {held} responds to something PPMA has no record of")
+        if replay.trim_threshold is not None:
+            # #835: what the trim's answer left over its limit, the Core trims without a model.
+            actor = core_actor(replay.caused_by, at=now)
+            lines.extend(shrink(surfaces, actor, threshold=replay.trim_threshold, now=now))
         return await build(
             self.state,
             surfaces,
