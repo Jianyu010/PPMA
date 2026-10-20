@@ -783,7 +783,11 @@ def guard(gh: GitHub, event: dict[str, Any], required: list[str], run_url: str) 
         auto(gh, number, required, run_url)
         return False
     label = (event.get("label") or {}).get("name")
-    if label in HOLD_NAMES and action in ("labeled", "unlabeled") and LABEL not in labels:
+    if (
+        label in {*HOLD_NAMES, "pr/still-relevant"}
+        and action in ("labeled", "unlabeled")
+        and LABEL not in labels
+    ):
         auto(gh, number, required, run_url)
         return False
     if label != LABEL:
