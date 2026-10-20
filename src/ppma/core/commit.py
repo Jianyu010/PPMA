@@ -228,6 +228,11 @@ class Committer:
         self._observe = observe
         self._marked: set[str] = set()
 
+    @property
+    def workers(self) -> bool:
+        """Whether mission Workers are on (``PPMA_WORKERS``, ADR-0041)."""
+        return self._workers
+
     def _observed(self, observation: Observation) -> None:
         """Hand ``observation`` to the configured observer, if any (diagnostic; never mutates)."""
         if self._observe is not None:

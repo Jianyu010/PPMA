@@ -11,6 +11,7 @@ from ppma.core.workers import (
     Owed,
     OwedReason,
     Partition,
+    PendingInput,
     TranscriptMessage,
     WorkerRecord,
     WorkerStatus,
@@ -52,7 +53,11 @@ def test_a_record_round_trips_through_its_state_value() -> None:
     record = _record().model_copy(
         update={
             "status": WorkerStatus.PENDING,
-            "pending": ("ev1", "ev2"),
+            "pending": (
+                PendingInput(
+                    events=("ev1", "ev2"), decision_id="dec1", request={"goal": "G"}, at=T0
+                ),
+            ),
             "owed": (Owed(reason=OwedReason.SIZE, at=T0),),
         }
     )

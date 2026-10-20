@@ -35,15 +35,24 @@ from ppma.core.commit import (
     refusal_prune_deltas,
 )
 from ppma.core.core import Handled
-from ppma.core.decisions import ActivationDecision, BasisRef, CommandDraft, DecisionKind, Delta
+from ppma.core.decisions import (
+    ActivationDecision,
+    BasisRef,
+    CommandDraft,
+    DecisionKind,
+    Delta,
+    DispatchRequest,
+)
 from ppma.core.facade.commits import Commit, decision, decision_kind
 from ppma.core.flow import state as flow_state
+from ppma.core.flow.load import load_labeller
 from ppma.core.ingestor.applying import core_actor
 from ppma.core.ingestor.progress import FAST_WAKE, progress_key
 from ppma.core.ingestor.progress import parse as parse_progress
 from ppma.core.ingestor.proposal import USER_REQUEST_WAKE, until_timer_key
 from ppma.core.ingestor.surfaces import entry_key
 from ppma.core.ingestor.user_words import answered_requests
+from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.records import (
     COULD_NOT_ANSWER,
     INBOX_APP,
@@ -55,6 +64,7 @@ from ppma.core.skeleton.nodes import Node, entry_node
 from ppma.core.surface import holding
 from ppma.core.surface.entry import EventSource, Hold
 from ppma.core.surface.primitives import set_holder
+from ppma.core.workers.route import Routed, route
 from ppma.storage.ports.read import EventLedgerReader, StateRecord
 from ppma_contracts.manifest import AppManifest
 from ppma_contracts.standard import UI_ASK, USER_REQUEST
@@ -513,6 +523,23 @@ class Wake:
                 # The owner changed a clearance or a label: rule 13 must see the new answer.
                 raise ReliedOnChanged
             deltas: list[Delta] = [*extra.deltas, *consumed, *plan_result.deltas]
+            # ADR-0041 point 5: a dispatch runs on its Worker, or waits on it while it is busy.
+            run = dispatch
+            waiting = ""
+            if dispatch is not None and dispatch_id is not None and self._commit.committer.workers:
+                routed = await self._route(
+                    space,
+                    dispatch,
+                    version=version,
+                    events=events,
+                    decision_id=decision_id,
+                    dispatch_id=dispatch_id,
+                    at=now,
+                )
+                deltas.extend(routed.deltas)
+                run = routed.request if routed.run else None
+                if not routed.run:
+                    waiting = f" — the mission waits for the one running on {routed.key}"
             if (phase == FAST or already) and issued.commands:
                 deltas.extend(
                     receipts.deltas(
@@ -558,24 +585,24 @@ class Wake:
                 )
                 if draft.expires_at is not None:
                     deltas.append(self._commit.expiry_timer(issued_id, draft.expires_at))
-            if dispatch is not None and dispatch_id is not None:
+            if run is not None and dispatch_id is not None:
                 deltas.append(
                     self._commit.work_delta(
                         WorkRecord(
                             kind="dispatch",
                             id=dispatch_id,
-                            about=dispatch.sources,
-                            goal=dispatch.goal,
-                            title=dispatch.title,
+                            about=run.sources,
+                            goal=run.goal,
+                            title=run.title,
                             issued_at=now,
                             decision_id=decision_id,
-                            expires_at=dispatch.deadline,
+                            expires_at=run.deadline,
                             phase=phase,
                         )
                     )
                 )
-            kind = decision_kind(deltas, issued.commands, dispatch)
-            nodes = replace(proposal, plans=tuple(plans), dispatch=dispatch).nodes(
+            kind = decision_kind(deltas, issued.commands, run)
+            nodes = replace(proposal, plans=tuple(plans), dispatch=run).nodes(
                 decision_id,
                 kind.value,
                 caused_by=wakes[0].key.removeprefix(WAKE_PREFIX) if wakes else trigger,
@@ -605,11 +632,11 @@ class Wake:
             deltas.extend(await self._commit.nodes_deltas(space, nodes))
             return decision(
                 decision_id,
-                rationale=f"{rationale}{answered.note}",
+                rationale=f"{rationale}{waiting}{answered.note}",
                 basis=basis,
                 deltas=deltas,
                 commands=issued.commands,
-                dispatch=dispatch,
+                dispatch=run,
                 expected_version=version,
             )
 
@@ -620,6 +647,34 @@ class Wake:
             confidences=issued.confidences,
             dispatch_id=dispatch_id,
             requested_by="ppma" if dispatch_id is not None else None,
+        )
+
+    async def _route(
+        self,
+        space: str,
+        dispatch: DispatchRequest,
+        *,
+        version: int,
+        events: Sequence[str],
+        decision_id: str,
+        dispatch_id: str,
+        at: datetime,
+    ) -> Routed:
+        """The Worker a dispatch runs on, read at the decision's version (ADR-0041 point 5)."""
+        state = self._commit.state
+        return await route(
+            state,
+            space,
+            dispatch,
+            version=version,
+            entries=await self._commit.entries(space),
+            thresholds=await PluginRegistry(state).thresholds(),
+            labeller=await load_labeller(state, space),
+            woke=(),
+            events=events,
+            decision_id=decision_id,
+            dispatch_id=dispatch_id,
+            at=at,
         )
 
     async def _holds(
