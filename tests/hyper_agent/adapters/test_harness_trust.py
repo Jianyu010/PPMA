@@ -106,9 +106,7 @@ def test_harness_denies_uncleared_data_without_egress(
 
 def test_owner_pinned_clearance_allows_only_its_labels(tmp_path: Path) -> None:
     probe = CountingHarness()
-    guarded = ClearedHarness(
-        probe, EngineTrust.of(TrustLevel.CLOUD, cleared=("personal",))
-    )
+    guarded = ClearedHarness(probe, EngineTrust.of(TrustLevel.CLOUD, cleared=("personal",)))
     assert guarded.name == "a2a-probe"
     assert guarded.trust.cleared == frozenset({"personal"})
     allowed = _envelope(
