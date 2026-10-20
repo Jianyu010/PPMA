@@ -82,10 +82,24 @@ def test_the_table_stays_bounded_while_every_run_is_live() -> None:
         assert len(runs._runs) <= KEPT + 1
 
 
-def test_an_undone_report_is_reported_again() -> None:
-    """#956 review F2: a report whose event could not be appended is not lost."""
+def test_a_lost_report_is_owed_to_the_next_failure() -> None:
+    """#956 review F2/F4: a report whose append failed is made by the next failure; no recount."""
     runs = FailureRuns()
     assert runs.note(_SPACE, "a", _T0) == 1
-    runs.undo(_SPACE, "a")
-    assert runs.note(_SPACE, "a", _T0) == 1
+    run = runs.run(_SPACE, "a")
+    assert run is not None
+    assert runs.note(_SPACE, "a", _T0) is None  # a concurrent failure, noted meanwhile
+    FailureRuns.owe(run)
+    assert runs.note(_SPACE, "a", _T0) == 3
     assert runs.note(_SPACE, "a", _T0) is None
+
+
+def test_the_run_being_noted_survives_the_cut() -> None:
+    """#956 review F3: trimming the table never restarts the run of the failure being noted."""
+    from ppma.core.failure_runs import KEPT
+
+    runs = FailureRuns()
+    assert runs.note(_SPACE, "old", _T0) == 1
+    for index in range(KEPT):  # the table is now one past KEPT: the next note cuts it
+        runs.note(_SPACE, f"reason {index}", _T0 + timedelta(seconds=index + 1))
+    assert runs.note(_SPACE, "old", _T0 + timedelta(seconds=KEPT + 5)) is None

@@ -769,6 +769,7 @@ class Committer:
         failure is already its own decision. Returns the appended entry, or ``None``.
         """
         count = self._failure_runs.note(space, reason, self._clock())
+        run = self._failure_runs.run(space, reason)
         if count is None:
             return None
         payload: dict[str, Any] = {"trigger": trigger, "reason": reason, "decision_id": decision_id}
@@ -786,7 +787,8 @@ class Committer:
                 correlation_id=correlation_id,
             )
         except BaseException:
-            self._failure_runs.undo(space, reason)  # the next failure reports in its place
+            if run is not None:
+                self._failure_runs.owe(run)  # the next failure reports in its place
             raise
         return result.entry
 

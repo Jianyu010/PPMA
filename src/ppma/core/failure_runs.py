@@ -26,6 +26,8 @@ class Run:
     since: datetime
     last: datetime
     count: int
+    owed: bool = False
+    """A report whose event could not be appended: the next failure reports in its place."""
 
 
 def _reported(count: int) -> bool:
@@ -45,23 +47,35 @@ class FailureRuns:
         """Count one failure; the run's size when it is reported, else ``None``."""
         key = (space, reason)
         if len(self._runs) > KEPT:
+            current = self._runs.get(key)
             live = sorted(
                 ((k, r) for k, r in self._runs.items() if at - r.last <= IDLE),
                 key=lambda item: item[1].last,
             )
             self._runs = dict(live[-(KEPT // 2) :])
+            if current is not None:  # the run being noted is never the one cut (review F3)
+                self._runs[key] = current
         run = self._runs.get(key)
         if run is None or at - run.last > IDLE:
             run = self._runs[key] = Run(since=at, last=at, count=0)
         run.count += 1
         run.last = max(run.last, at)
-        return run.count if _reported(run.count) else None
+        if run.owed or _reported(run.count):
+            run.owed = False
+            return run.count
+        return None
 
-    def undo(self, space: str, reason: str) -> None:
-        """Take back the last ``note`` (its event could not be appended), so it reports again."""
-        run = self._runs.get((space, reason))
-        if run is not None and run.count > 0:
-            run.count -= 1
+    def run(self, space: str, reason: str) -> Run | None:
+        """The open run for ``reason``, to hand back to ``owe`` if its report is lost."""
+        return self._runs.get((space, reason))
+
+    @staticmethod
+    def owe(run: Run) -> None:
+        """``run``'s report could not be appended: its next failure reports in its place.
+
+        The count is never taken back, so a concurrent failure of the same run cannot be
+        counted twice or report a count already reported (review F4)."""
+        run.owed = True
 
     def since(self, space: str, reason: str) -> datetime | None:
         """When the open run for ``reason`` began, if one is open."""
