@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 
 from ppma.core import records
@@ -112,3 +114,23 @@ def test_dispatch_request_round_trips_the_difficulty_for_a_restart() -> None:
     unreadable = records.dispatch_request({**fields, "difficulty": "brutal"})
     assert unreadable is not None
     assert unreadable.difficulty == "medium"
+
+
+def test_dispatch_request_round_trips_the_work_key_and_old_records_have_none() -> None:
+    """#914: the exact Worker key survives a restart; a record without it, or an unreadable
+    one, reads as no work."""
+    work = "code://github/acme/app/issues/7"
+    fields = records.dispatch_request_fields(replace(_request("easy"), work=work))
+    assert fields["work"] == work
+    restored = records.dispatch_request(fields)
+    assert restored is not None
+    assert restored.work == work
+    old = {key: value for key, value in fields.items() if key != "work"}
+    restored = records.dispatch_request(old)
+    assert restored is not None
+    assert restored.work is None
+    for bad in (7, "", "not a key", "entry:"):
+        unreadable = records.dispatch_request({**fields, "work": bad})
+        assert unreadable is not None
+        assert unreadable.work is None
+    assert records.dispatch_request_fields(_request("easy"))["work"] is None

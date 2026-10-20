@@ -440,8 +440,10 @@ modules and their record shapes; its §12 lists where the code deviates from the
   track (`core/workers/track.py`, #912): while a Worker is live, `Committer.apply` adds one
   record per commit that changes the external surface, keyed to that commit's version and in
   the same transaction, with the changed entries' sources for rule 13; a reinforcement is no
-  change. The same commit prunes what every live Worker's watermark is past. Routing and the
-  lifecycle follow.
+  change. The same commit prunes what every live Worker's watermark is past. A dispatch carries
+  its exact key (`DispatchRequest.work`, derived from its bound entries by `workers/bound.py`,
+  never by a model) and a mission returns `report_for_worker`, `handoff_note` and
+  `handoff_applied` on `DispatchResult` (#914). Routing and the lifecycle follow.
 - **Agents** (`hyper_agent/adapters/agents/`) ─ `fake` (scriptable per task; every test),
   headless Claude Code (`claude -p`, the development agent), OpenAI-compatible, record/replay, a
   routing table by task and media class; missions run as one `mission.run` ask (`AskHarness`), as

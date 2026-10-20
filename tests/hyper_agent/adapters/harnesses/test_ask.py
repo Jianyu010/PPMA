@@ -10,7 +10,7 @@ import pytest
 
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
-from ppma.hyper_agent.adapters.harnesses.ask import AskHarness
+from ppma.hyper_agent.adapters.harnesses.ask import AskHarness, MissionAnswer
 from ppma.hyper_agent.ports import (
     Budget,
     ContextItem,
@@ -20,6 +20,7 @@ from ppma.hyper_agent.ports import (
     HistoryMessage,
     TrustLevel,
 )
+from ppma.hyper_agent.ports.ask import JsonShape
 from ppma.hyper_agent.ports.errors import (
     BudgetExhaustedError,
     PermanentInferenceError,
@@ -255,3 +256,104 @@ def test_a_transcript_the_engine_is_not_cleared_for_fails_unsent(tmp_path: Path)
     assert result.outcome is DispatchOutcome.FAILED
     assert "NotClearedError" in result.log
     assert engine.requests == []
+
+
+def test_the_worker_fields_reach_the_result(tmp_path: Path) -> None:
+    """ADR-0041 point 2 (#914): the framing asks for the report, the note and whether earlier
+    work applied, and the result carries them as proposals."""
+    agent = FakeAgent(
+        {
+            "mission.run": {
+                "outcome": "completed",
+                "report": "Likely benign.",
+                "report_for_worker": " Read one reading; benign. ",
+                "handoff_note": "Recheck on Friday.",
+                "handoff_applied": False,
+            }
+        },
+        clock=_clock,
+    )
+    result = asyncio.run(AskHarness(agent, clock=_clock).run(_envelope(tmp_path)))
+    assert result.report_for_worker == "Read one reading; benign."
+    assert result.handoff_note == "Recheck on Friday."
+    assert result.handoff_applied is False
+    request = agent.requests[-1]
+    assert isinstance(request.shape, JsonShape)
+    for field in ("report_for_worker", "handoff_note", "handoff_applied"):
+        assert field in request.instructions
+        assert field in json.dumps(request.shape.schema)
+
+
+def test_an_answer_without_the_worker_fields_still_fits(tmp_path: Path) -> None:
+    agent = FakeAgent(
+        {"mission.run": {"outcome": "completed", "report": "Done.", "handoff_note": "  "}},
+        clock=_clock,
+    )
+    result = asyncio.run(AskHarness(agent, clock=_clock).run(_envelope(tmp_path)))
+    assert result.outcome is DispatchOutcome.COMPLETED
+    assert result.report_for_worker is None
+    assert result.handoff_note is None
+    assert result.handoff_applied is None
+
+
+@pytest.mark.parametrize(
+    ("given", "applied"),
+    [("true", True), (" False ", False), ("null", None), ("unknown", None)],
+)
+def test_an_unreadable_worker_field_never_fails_the_answer(
+    tmp_path: Path, given: object, applied: bool | None
+) -> None:
+    """#914 F1: the Worker fields read as not given rather than failing a good mission."""
+    agent = FakeAgent(
+        {
+            "mission.run": {
+                "outcome": "completed",
+                "report": "Done.",
+                "handoff_applied": given,
+            }
+        },
+        clock=_clock,
+    )
+    result = asyncio.run(AskHarness(agent, clock=_clock).run(_envelope(tmp_path)))
+    assert result.outcome is DispatchOutcome.COMPLETED
+    assert result.report == "Done."
+    assert result.handoff_applied is applied
+
+
+def test_a_worker_field_of_the_wrong_type_reads_as_not_given() -> None:
+    parsed = MissionAnswer.model_validate(
+        {
+            "outcome": "completed",
+            "report_for_worker": 42,
+            "handoff_note": ["a", "list"],
+            "handoff_applied": 1,
+        }
+    )
+    assert parsed.report_for_worker is None
+    assert parsed.handoff_note is None
+    assert parsed.handoff_applied is None
+
+
+def test_a_long_handoff_is_cut_to_two_hundred_words(tmp_path: Path) -> None:
+    """#914 F2: a Worker replays the note into every later mission, so its bound is enforced."""
+    long = " ".join(f"w{i}" for i in range(500))
+    agent = FakeAgent(
+        {"mission.run": {"outcome": "completed", "report": "Done.", "handoff_note": long}},
+        clock=_clock,
+    )
+    result = asyncio.run(AskHarness(agent, clock=_clock).run(_envelope(tmp_path)))
+    assert result.handoff_note is not None
+    words = result.handoff_note.split()
+    assert words[:200] == long.split()[:200]
+    assert words[200:] == ["…"]
+
+
+def test_a_long_unspaced_handoff_is_cut_by_characters(tmp_path: Path) -> None:
+    """#945 F3: one whitespace-free run is one word; the character cap still bounds it."""
+    blob = "x" * 10_000
+    agent = FakeAgent(
+        {"mission.run": {"outcome": "completed", "report": "Done.", "report_for_worker": blob}},
+        clock=_clock,
+    )
+    result = asyncio.run(AskHarness(agent, clock=_clock).run(_envelope(tmp_path)))
+    assert result.report_for_worker == "x" * 2000 + " …"

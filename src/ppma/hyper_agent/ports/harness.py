@@ -104,6 +104,16 @@ class DispatchResult:
     engine: str | None = None
     """The engine a roster harness chose and ran (``"<kind>[:<model>] effort=<e>"``, #855);
     ``None`` when no choice was made. The provenance names the agent that answered."""
+    report_for_worker: str | None = None
+    """What the mission did and found, at most about 200 words, for the next mission on the same
+    work (ADR-0041 point 2): a proposal the Core reviews before it enters a Worker's transcript.
+    Never raw tool output. ``None``: not given (an older result, or no answer)."""
+    handoff_note: str | None = None
+    """The facts and next steps the next mission on this work needs (ADR-0041 point 2): only a
+    note the Core accepts replaces the Worker's. ``None``: not given."""
+    handoff_applied: bool | None = None
+    """Whether the earlier work the mission was given (a handoff note or a Worker's transcript)
+    applied to its task; ``False`` is topic drift (ADR-0041 point 8). ``None``: none was given."""
 
 
 class Harness(Protocol):

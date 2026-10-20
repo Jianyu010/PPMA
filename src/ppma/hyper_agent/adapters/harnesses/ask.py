@@ -17,9 +17,16 @@ tool-using agent per dispatch, confined to the workspace (#164).
 import json
 from collections.abc import Callable
 from datetime import datetime
-from typing import Any, ClassVar, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    WithJsonSchema,
+    field_validator,
+)
 
 from ppma.hyper_agent.ports import (
     Artifact,
@@ -54,7 +61,12 @@ FRAMING = (
     "decides. Put what the goal asks you to produce (a brief, a draft, an answer) in "
     "`report` or in the proposed command's `args`.\n\n"
     'Answer `"completed"` when you produced what the goal asks for, even if delivering it '
-    'needs a proposed command; `"failed"` only when you could not produce it. '
+    'needs a proposed command; `"failed"` only when you could not produce it.\n\n'
+    "For the next task on this same work, write `report_for_worker`: what you did and found, in "
+    "at most 200 words, never raw tool output; and `handoff_note`: the facts and next steps it "
+    "will need, in at most 200 words. Set `handoff_applied` to `true` if the earlier work you "
+    "were given (a handoff note or earlier messages on this work) applied to this task, `false` "
+    "if it did not, and `null` if you were given none. PPMA reviews all three.\n\n"
     "Answer only with JSON in the requested shape."
 )
 """The mission framing (prompts doc §8); the Core's preamble is not needed for a mission."""
@@ -89,6 +101,13 @@ class Proposed(BaseModel):
     plan: ProposedPlan | None = None
 
 
+_LOOSE_FLAG = {
+    "anyOf": [{"type": "boolean"}, {"type": "null"}, {"type": "string"}],
+    "description": "true, false or null",
+}
+"""``handoff_applied``'s advertised schema: a judged flag the model may write as text (#914 F1)."""
+
+
 class MissionAnswer(BaseModel):
     """The answer shape of ``mission.run`` (prompts doc §8)."""
 
@@ -98,6 +117,25 @@ class MissionAnswer(BaseModel):
     report: str = ""
     evidence: list[str] = Field(default_factory=list)
     proposed: Proposed = Field(default_factory=Proposed)
+    report_for_worker: str | None = None
+    handoff_note: str | None = None
+    handoff_applied: Annotated[bool | None, WithJsonSchema(_LOOSE_FLAG)] = None
+
+    # The Worker fields never fail an answer: an unreadable value reads as not given (#914 F1).
+    # The schema the agent checks against takes a string for the flag too ("null", "unknown").
+    @field_validator("report_for_worker", "handoff_note", mode="before")
+    @classmethod
+    def _text_or_none(cls, value: Any) -> str | None:
+        return value if isinstance(value, str) else None
+
+    @field_validator("handoff_applied", mode="before")
+    @classmethod
+    def _flag_or_none(cls, value: Any) -> bool | None:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            return {"true": True, "false": False}.get(value.strip().lower())
+        return None
 
 
 class MissionHarness:
@@ -152,6 +190,9 @@ class MissionHarness:
             proposed_delta=parsed.proposed.model_dump(mode="json"),
             usage=answer.usage,
             provenance=self._provenance(answer),
+            report_for_worker=_text(parsed.report_for_worker),
+            handoff_note=_text(parsed.handoff_note),
+            handoff_applied=parsed.handoff_applied,
         )
 
     def _request(self, envelope: DispatchEnvelope) -> AskRequest:
@@ -242,6 +283,29 @@ class MissionHarness:
             usage=answer.usage if answer is not None else Usage(),
             provenance=self._provenance(answer),
         )
+
+
+HANDOFF_WORDS = 200
+"""The most words a ``report_for_worker`` or ``handoff_note`` keeps (ADR-0041 point 2): a
+Worker replays them into every later mission on its work, so the bound is enforced (#914 F2)."""
+HANDOFF_CHARS = 2000
+"""The most characters either keeps: a whitespace-free run (minified JSON, a blob) is one
+"word", so words alone do not bound the size (#945 F3)."""
+
+
+def _text(value: str | None) -> str | None:
+    """A field's text cut to ``HANDOFF_WORDS`` words and ``HANDOFF_CHARS`` characters, or
+    ``None`` when the mission left it empty."""
+    words = (value or "").split()
+    text = (value or "").strip()
+    cut = False
+    if len(words) > HANDOFF_WORDS:
+        text, cut = " ".join(words[:HANDOFF_WORDS]), True
+    if len(text) > HANDOFF_CHARS:
+        text, cut = text[:HANDOFF_CHARS], True
+    if cut:
+        return f"{text} …"
+    return text or None
 
 
 class AskHarness(MissionHarness):
