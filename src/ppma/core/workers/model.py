@@ -7,7 +7,7 @@ can check the whole transcript per ask, against the engine the mission runs on t
 
 from datetime import datetime
 from enum import StrEnum
-from typing import Annotated, Self
+from typing import Annotated, Any, Self
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
@@ -112,6 +112,19 @@ class Owed(_Frozen):
     at: AwareUtc
 
 
+class PendingInput(_Frozen):
+    """An input that arrived while the Worker's mission ran: it waits for that mission's review.
+
+    ``request`` is the dispatch the Commander decided, in the shape a dispatch record keeps
+    (``records.dispatch_request_fields``), so the next mission can be started from it."""
+
+    events: tuple[str, ...] = ()
+    """The ledger events that woke the decision, in arrival order."""
+    decision_id: str
+    request: dict[str, Any]
+    at: AwareUtc
+
+
 class WorkerRecord(_Frozen):
     """A live Worker (ADR-0041 point 1)."""
 
@@ -125,8 +138,14 @@ class WorkerRecord(_Frozen):
     watermark: int = Field(ge=0)
     """The last track delta this Worker considered, appended or withheld by rule 13."""
     status: WorkerStatus = WorkerStatus.IDLE
-    pending: tuple[str, ...] = ()
-    """Ledger event ids of inputs that arrived while a mission ran, in arrival order."""
+    running: str | None = None
+    """The dispatch id of the mission running on this Worker, if any."""
+    current: TranscriptMessage | None = None
+    """The input the running mission was given; it joins the transcript with that mission's
+    report and verdict, at its review (point 2), so the mission itself saw it last, after the
+    transcript, as the newest input."""
+    pending: tuple[PendingInput, ...] = ()
+    """Inputs that arrived while a mission ran, in arrival order."""
     owed: tuple[Owed, ...] = ()
     created_at: AwareUtc
     last_input_at: AwareUtc

@@ -69,14 +69,25 @@ def _sources(deltas: Sequence[EntryDelta], entries: Mapping[str, Entry]) -> list
     return [found[key] for key in sorted(found, key=lambda k: tuple(p or "" for p in k))]
 
 
-async def live_watermarks(state: StateReader, space: str) -> list[int]:
-    """The watermark of every live Worker in ``space``."""
+async def live_watermarks(
+    state: StateReader, space: str, changes: Sequence[Change] = ()
+) -> list[int]:
+    """The watermark of every live Worker in ``space`` once ``changes`` are written.
+
+    A Worker this same commit creates, moves or retires counts as it will stand: one created
+    here with the version as its watermark must see the delta this commit makes (#915)."""
+    stored: dict[str, Mapping[str, Any] | None] = {
+        record.key: record.value for record in await state.list(space, prefix=LIVE_PREFIX)
+    }
+    stored.update((key, value) for key, value in changes if key.startswith(LIVE_PREFIX))
     watermarks: list[int] = []
-    for record in await state.list(space, prefix=LIVE_PREFIX):
+    for key, value in stored.items():
+        if value is None:
+            continue
         try:
-            watermarks.append(parse_worker(record.value).watermark)
+            watermarks.append(parse_worker(value).watermark)
         except ValidationError:
-            logger.warning("a stored Worker record does not parse: %s", record.key)
+            logger.warning("a stored Worker record does not parse: %s", key)
     return watermarks
 
 
@@ -96,7 +107,7 @@ async def track_deltas(
     replace, taken from ``stored`` when the caller already read them (``None``: not stored);
     ``thresholds`` gives the per-category surface thresholds, read only when a Worker is live
     and an entry changes. Nothing is returned when no Worker is live."""
-    watermarks = await live_watermarks(state, space)
+    watermarks = await live_watermarks(state, space, changes)
     if not watermarks:
         return []
     entry_changes = [(key, value) for key, value in changes if key.startswith(ENTRIES)]

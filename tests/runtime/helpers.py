@@ -105,16 +105,18 @@ def build_runtime(
     expiry: ExpiryPolicy | None = None,
     clock: Callable[[], datetime] = utcnow,
     fast_events: bool = False,
+    workers: bool = False,
 ) -> Built:
     """Wire the real Core + Runtime over fresh in-memory stores and the fake agent.
 
     ``agent`` is the (scripted) ``FakeAgent`` behind every model question; ``expiry`` overrides
     the Core's command-deadline policy (its ``grace`` delays the committed expiry timer, ADR-0011);
-    ``fast_events`` is the bootstrap's ``PPMA_FAST_EVENTS`` switch (#405, off).
+    ``fast_events`` is the bootstrap's ``PPMA_FAST_EVENTS`` switch (#405, off); ``workers`` its
+    ``PPMA_WORKERS`` switch (ADR-0041, off).
     """
     ledger = InMemoryEventLedger(clock=clock)
     state = InMemoryStateStore(clock=clock)
-    committer = Committer(ledger, state, clock=clock)
+    committer = Committer(ledger, state, clock=clock, workers=workers)
     fake = agent if agent is not None else fake_agent(clock=clock)
     wired = wire_core(
         committer,
