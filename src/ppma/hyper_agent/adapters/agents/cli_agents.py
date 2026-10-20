@@ -240,8 +240,31 @@ _fallback_root: Path | None = None
 
 _fallback_lock = threading.Lock()
 
-_core_locks: dict[Path, asyncio.Lock] = {}
-"""One process-local lock per Core workdir; all asks to that directory run serially (#951)."""
+_core_slots: dict[Path, set[int]] = {}
+"""In-use stable cwd slots for concurrent Core asks; remove idle entries (#951)."""
+
+
+def _acquire_core_slot(base: Path) -> tuple[Path, int]:
+    """Claim the lowest unused stable cwd slot synchronously, before any await.
+
+    Overlapping asks never see each other's cwd files, yet neither queues behind
+    a model call. Later non-overlapping asks reuse slot 0 and its stable prompt
+    prefix. The map tracks active asks only, so it cannot grow with old models.
+    """
+    slots = _core_slots.setdefault(base, set())
+    index = 0
+    while index in slots:
+        index += 1
+    slots.add(index)
+    return (base if index == 0 else base.with_name(f"{base.name}-slot-{index}")), index
+
+
+def _release_core_slot(base: Path, index: int) -> None:
+    """Release a slot only after cleanup or CLI execution has really finished."""
+    slots = _core_slots[base]
+    slots.remove(index)
+    if not slots:
+        del _core_slots[base]
 
 
 def _instance_tag(hidden: Sequence[Path]) -> str:
@@ -395,28 +418,21 @@ class CliAgent:
             return left
 
         remaining()
-        # Missions retain their own workspace. Core keeps one stable path, but each
-        # request holds its per-path lock across clearing and CLI execution: concurrently
-        # running asks cannot observe one another's scratch files (#959 F3).
+        # Missions retain their own workspace. Core asks use stable *independent*
+        # directories when concurrent, instead of serializing provider calls (F8).
+        # The synchronous slot claim occurs before any await, so one slot has one
+        # owner even with overlapping tasks. Slot 0 is reused for ordinary asks.
         if self._cwd is not None:
             workdir = self._cwd
-            lock = None
+            base = None
+            index = None
         else:
-            workdir = await asyncio.to_thread(self._core_path)
-            lock = _core_locks.setdefault(workdir, asyncio.Lock())
-        if lock is not None:
-            # Waiting for a busy directory also consumes the ask's overall budget.
-            try:
-                await asyncio.wait_for(lock.acquire(), timeout=remaining())
-            except TimeoutError as exc:
-                raise TransientInferenceError(
-                    f"{self.kind}: request time budget exhausted"
-                ) from exc
+            base = await asyncio.to_thread(self._core_path)
+            workdir, index = _acquire_core_slot(base)
         try:
-            if lock is not None:
-                # Cancelling an asyncio.to_thread await does NOT stop its worker thread.
-                # Shield the clear, and on cancellation keep the lock until the worker is
-                # actually finished; otherwise a following ask can race with deletion (F7).
+            if base is not None:
+                # Cancelling asyncio.to_thread does not stop the worker. Keep the
+                # slot claimed until the real filesystem cleanup ends (F7).
                 clearing = asyncio.create_task(asyncio.to_thread(_empty_dir, workdir))
                 try:
                     await asyncio.shield(clearing)
@@ -474,5 +490,6 @@ class CliAgent:
 
             return await answer_with_reask(request, call)
         finally:
-            if lock is not None:
-                lock.release()
+            if base is not None:
+                assert index is not None
+                _release_core_slot(base, index)
