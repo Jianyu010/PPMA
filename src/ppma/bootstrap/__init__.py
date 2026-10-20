@@ -91,6 +91,7 @@ from ppma.runtime.observe.calibration import CalibrationReport
 from ppma.runtime.observe.export import Exporter
 from ppma.runtime.observe.flow import FlowHolds
 from ppma.runtime.observe.owed import OwedAnswers
+from ppma.runtime.observe.surface import SurfaceGrowth
 from ppma.runtime.observe.tap import CursorPool, LedgerTap
 from ppma.runtime.service import Runtime
 from ppma.runtime.timers.activation import ParkingSleep, Sleeper, default_sleep
@@ -238,6 +239,7 @@ class Wired:
     exporter: Exporter
     attention: AttentionMetrics
     calibration: CalibrationReport
+    surface: SurfaceGrowth
 
 
 def _wire(
@@ -354,6 +356,7 @@ def _wire(
         exporter,
         AttentionMetrics(ledger, state, clock=clock),
         CalibrationReport(state),
+        SurfaceGrowth(state, clock=clock, base=wired.trim_threshold),
     )
 
 
@@ -417,6 +420,7 @@ def _app(
             backup=wired.runtime.backups.snapshot if wired.runtime.backups else None,
             attention=wired.attention,
             calibration=wired.calibration,
+            surface=wired.surface,
             refusals=wired.core.recent_refusals,
             engines=engines,
         ),

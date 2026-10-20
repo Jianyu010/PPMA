@@ -309,7 +309,11 @@ trust, so the home screen's list survives a restart while the tally keeps the pr
 asleep on the `ParkingSleep` until a later deadline counts as parked. The `Exporter` (#462,
 ADR-0035) writes the owner's readable copy of a space (`GET /_local/export`, `ppma export`): a
 versioned zip of JSON and files read from one state snapshot, the ledger up to the head after it
-and the files its events name (`docs/specs/export-format.md`). None of them writes state.
+and the files its events name (`docs/specs/export-format.md`). `SurfaceGrowth` (#953) reads the
+`size` refs of decision records into UTC daily cohorts (`GET /_local/surface?days=N`): the last
+and largest surface size, entries created and changed split by resistance level, the trims with
+their before and after, and the current size, level and trim trigger (`surface/size`). None of
+them writes state.
 
 **Inference timing (#688).** The Core's common `Asks` boundary logs `core ask completed`
 with task key, monotonic wall seconds, physical call count, input/output tokens, and an

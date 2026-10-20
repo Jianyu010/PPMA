@@ -387,6 +387,8 @@ class WiredCore:
     views: Views
     harness: Harness
     router: Router
+    trim_threshold: int = DEFAULT_TRIM_THRESHOLD
+    """The base surface size the Core runs with, for the surface growth report (#953)."""
 
 
 FAST_EVENTS_ENV = "PPMA_FAST_EVENTS"
@@ -496,6 +498,7 @@ def wire_core(
         views=Views(state, registry, ledger),
         harness=harness if harness is not None else AskHarness(agent, clock=clock),
         router=Router(core),
+        trim_threshold=trim_threshold,
     )
 
 
