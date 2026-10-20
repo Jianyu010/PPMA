@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -612,3 +613,73 @@ def test_a_stable_workdir_root_someone_else_could_enter_is_not_used(tmp_path: Pa
     assert not _ours(shared)
     assert not _ours(link)
     assert not _ours(tmp_path / "missing")
+
+
+def test_a_file_at_the_stable_root_falls_back_instead_of_crashing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#959 review F1/F4: a non-directory at the root name falls back, once per process."""
+    from ppma.hyper_agent.adapters.agents import cli_agents
+
+    monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(cli_agents, "_fallback_root", None)
+    (tmp_path / f"ppma-cli-{os.getuid()}").write_text("not a dir", encoding="utf-8")
+    first = cli_agents._default_workdir_root()
+    assert first.is_dir()
+    assert first.parent == tmp_path
+    assert first.name != f"ppma-cli-{os.getuid()}"
+    assert cli_agents._default_workdir_root() == first, "one fallback per process, not per agent"
+
+
+def test_a_symlink_at_the_workdir_is_never_followed(tmp_path: Path) -> None:
+    """#959 review F2: emptying a planted link must not delete the link target's contents."""
+    from ppma.hyper_agent.adapters.agents.cli_agents import _empty_dir
+
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "keep.txt").write_text("precious", encoding="utf-8")
+    workdir = tmp_path / "codex-default"
+    workdir.symlink_to(victim)
+    _empty_dir(workdir)
+    assert (victim / "keep.txt").exists()
+    assert workdir.is_dir()
+    assert not workdir.is_symlink()
+
+
+@pytest.mark.anyio
+async def test_a_concurrent_core_ask_does_not_clear_a_running_one(tmp_path: Path) -> None:
+    """#959 review F3: only the first ask into the shared dir clears it."""
+    import anyio
+
+    started = anyio.Event()
+    release = anyio.Event()
+    seen: list[bool] = []
+    events = (
+        b'{"type":"item.completed","item":{"type":"agent_message","text":"OK"}}\n'
+        b'{"type":"turn.completed"}'
+    )
+
+    async def runner(call: Invocation) -> CompletedRun:
+        marker = call.cwd / "scratch.txt"
+        if not started.is_set():
+            marker.write_text("mine", encoding="utf-8")
+            started.set()
+            await release.wait()
+            seen.append(marker.exists())
+        else:
+            release.set()
+        return _streamed(call, events)
+
+    agent = CliAgent(
+        "codex",
+        clock=lambda: datetime.now(UTC),
+        hidden=(),
+        run=runner,
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
+        workdir_root=tmp_path,
+    )
+    async with anyio.create_task_group() as group:
+        group.start_soon(agent.ask, _request())
+        await started.wait()
+        group.start_soon(agent.ask, _request())
+    assert seen == [True]
