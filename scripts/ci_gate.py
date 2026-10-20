@@ -361,6 +361,18 @@ def _epoch(stamp: str) -> float | None:
         return None
 
 
+def _only_waiting(problems: list[str]) -> bool:
+    """Whether nothing but the missing review and tier 1 still running stops the PR.
+
+    A review is re-run only when it may unblock the PR: not for a failed check, a Codex P0/P1 or
+    anything else a review cannot fix, since each run spends the shared gateway's budget (#927).
+    """
+    return all(
+        p == NO_REVIEW or p.endswith("has not run on this commit") or " is still " in p
+        for p in problems
+    )
+
+
 def rerun_review(gh: GitHub, sha: str, now: float | None = None) -> str:
     """Re-run the head's last review run when it ended with no review of ``sha``; a note if it did.
 
@@ -635,7 +647,7 @@ def _judge(gh: GitHub, number: int, required: list[str], run_url: str, wait: boo
         return False
     unknown = not wait and pull.get("mergeable") is None and pull.get("state", "open") == "open"
     problems = auto_problems(gh, {**pull, "mergeable": True} if unknown else pull, required)
-    if not wait and NO_REVIEW in problems:
+    if not wait and NO_REVIEW in problems and _only_waiting(problems):
         note = rerun_review(gh, pull["head"]["sha"])
         if note:
             problems[problems.index(NO_REVIEW)] = f"{NO_REVIEW}; {note}"

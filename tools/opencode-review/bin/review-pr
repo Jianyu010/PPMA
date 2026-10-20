@@ -148,7 +148,11 @@ def slot_count(raw: str, default: int = 6) -> int:
 SLOTS = slot_count(os.environ.get("REVIEW_SLOTS", "6"))
 SLOT_DIR = HOME / "slots"
 SLOT_POLL_SECONDS = 5
-RATE_LIMIT_WAIT = int(os.environ.get("REVIEW_RATE_LIMIT_WAIT", "900"))
+try:
+    RATE_LIMIT_WAIT = max(0, int(os.environ.get("REVIEW_RATE_LIMIT_WAIT", "900")))
+except ValueError:
+    print("::warning::REVIEW_RATE_LIMIT_WAIT is not a number of seconds; using 900", flush=True)
+    RATE_LIMIT_WAIT = 900
 RATE_LIMIT_BACKOFF = (30, 60, 120, 240)  # seconds before each retry when no near reset is given
 RATE_LIMIT_MAX_PAUSE = 300
 RATE_LIMIT_RE = re.compile(r"rate limit exceeded|max_parallel_requests|too many requests|"
@@ -525,7 +529,10 @@ def review_slot(label: str = ""):
     noted = False
     while True:
         for path in paths:
-            fd = os.open(path, os.O_RDONLY)
+            try:
+                fd = os.open(path, os.O_RDONLY)
+            except OSError:
+                continue  # unreadable or gone: try the next slot
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:

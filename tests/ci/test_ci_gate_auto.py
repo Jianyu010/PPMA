@@ -964,3 +964,14 @@ def test_a_reviewed_head_is_never_re_run() -> None:
     gh.produced = [dict(ENDED)]
     sweep(gh, REQUIRED, "run")
     assert gh.reruns == []
+
+
+def test_the_sweep_does_not_re_run_a_review_that_cannot_unblock_the_pr() -> None:
+    gh = _unreviewed()
+    gh.runs = [GREEN[0], {**GREEN[1], "conclusion": "failure"}]  # hygiene failed
+    sweep(gh, REQUIRED, "run")
+    assert gh.reruns == []
+    gh = _unreviewed()
+    gh.runs = [GREEN[0], {**GREEN[1], "status": "in_progress"}]  # tier 1 still running: may pass
+    sweep(gh, REQUIRED, "run")
+    assert gh.reruns == ["/actions/runs/42/rerun"]
