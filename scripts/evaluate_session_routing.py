@@ -89,8 +89,7 @@ def load_fixture(path: Path = FIXTURE) -> tuple[tuple[Session, ...], tuple[Case,
         for s in sessions
     ):
         raise ValueError(
-            "sessions need anchors and nonempty summary/latest and "
-            "drift_summary/drift_latest"
+            "sessions need nonempty anchors and summary/latest/drift fields"
         )
     return sessions, cases
 
@@ -186,6 +185,14 @@ def score(
             "recall": round(tp / actual, 4) if actual else 0.0,
         }
     predicted_labels = set(predictions)
+    precision_values = [
+        float(metric["precision"])
+        for label, metric in by_class.items()
+        if label in predicted_labels
+    ]
+    recall_values = [
+        float(metric["recall"]) for metric in by_class.values() if metric["support"]
+    ]
     return {
         "cases": len(cases),
         "accuracy": round(
@@ -193,18 +200,10 @@ def score(
             / len(cases),
             4,
         ),
-        "macro_precision": round(
-            sum(
-                float(by_class[label]["precision"])
-                for label in labels
-                if label in predicted_labels
-            )
-            / len(predicted_labels), 4
-        ) if predicted_labels else 0.0,
-        "macro_recall": round(
-            sum(float(by_class[label]["recall"]) for label in labels if by_class[label]["support"])
-            / sum(bool(by_class[label]["support"]) for label in labels), 4
-        ),
+        "macro_precision": round(sum(precision_values) / len(precision_values), 4)
+        if precision_values
+        else 0.0,
+        "macro_recall": round(sum(recall_values) / len(recall_values), 4),
         "classes": by_class,
     }
 
