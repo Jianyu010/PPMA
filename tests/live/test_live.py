@@ -21,6 +21,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -319,3 +320,70 @@ async def test_a_user_request_is_answered(tmp_path: Path) -> None:
         assert command.type.startswith("ui.") or command.type.startswith("diet.")
         assert "ingest.gate" not in [request.task for request in agent.requests]
     print(agent.report("user_request", time.monotonic() - started))
+
+
+@pytest.mark.anyio
+async def test_a_moved_reminder_follows_the_commitment(tmp_path: Path) -> None:
+    """#909 (core rule 16, live): "Remind me to call my mother tomorrow evening", then "Move
+    that reminder to Friday instead" — no plan step may stay pending before the coming Friday,
+    at least one must land on or after it, and every active commitment about the mother ends on
+    or after it."""
+    started = time.monotonic()
+    async with live_backend(tmp_path) as (app, agent):
+        response = await _request(app, "PUT", "/v0/apps/diet/manifest", _manifest())
+        assert response.status == 200
+        for text in (
+            "Remind me to call my mother tomorrow evening.",
+            "Move that reminder to Friday instead.",
+        ):
+            event = helpers.event(SPACE, "user.request", app="diet", payload={"text": text})
+            await _request(
+                app, "POST", f"/v0/spaces/{SPACE}/messages", MessageBatch(messages=[event])
+            )
+            await _wait_idle(app, agent, timeout=240.0)
+
+        state = app.state.views._state
+        setting = await state.get(SPACE, "settings/timezone")
+        name = None
+        if setting is not None:
+            for key in ("pinned", "detected"):
+                found = setting.value.get(key)
+                if isinstance(found, str) and found:
+                    name = found
+                    break
+        tz = ZoneInfo(name) if name is not None else datetime.now().astimezone().tzinfo
+        assert tz is not None
+        tomorrow = (datetime.now(tz) + timedelta(days=1)).date()
+        friday = tomorrow + timedelta(days=(4 - tomorrow.weekday()) % 7)
+        print(f"\n[live] moved reminder: tomorrow={tomorrow} friday={friday} zone={tz}")
+
+        pending = [
+            record.value
+            for record in await state.list(SPACE, prefix="scheduler/timers/")
+            if record.value.get("status") == "pending"
+            and isinstance(record.value.get("payload"), dict)
+            and record.value["payload"].get("kind") == "plan_step"
+        ]
+        assert pending, "the reminder should live as a plan with a pending step timer"
+        dates = [
+            datetime.fromisoformat(str(timer["due_at"])).astimezone(tz).date() for timer in pending
+        ]
+        print("[live] pending plan_step timers:", sorted(dates))
+        assert all(date >= friday for date in dates), sorted(dates)
+        assert any(date >= friday for date in dates)
+
+        commitments = [
+            record.value
+            for record in await state.list(SPACE, prefix="surface/entries/")
+            if record.value.get("lifecycle", {}).get("state") == "active"
+            and record.value.get("category") == "commitment"
+            and "mother" in str(record.value.get("claim", {}).get("text", "")).lower()
+        ]
+        assert commitments, "the moved reminder should still be a commitment"
+        for entry in commitments:
+            until = entry.get("until")
+            assert until is not None, entry["claim"]["text"]
+            ends = datetime.fromisoformat(str(until)).astimezone(tz).date()
+            print(f"[live] commitment until {ends}: {entry['claim']['text']}")
+            assert ends >= friday
+    print(agent.report("moved_reminder", time.monotonic() - started))
