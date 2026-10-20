@@ -404,8 +404,8 @@ def rerun_review(gh: GitHub, sha: str, now: float | None = None) -> str:
         return ""  # an unreadable end counts as too recent
     try:
         gh.call("POST", f"/actions/runs/{run['id']}/rerun")
-    except urllib.error.HTTPError as exc:
-        print(f"auto: re-running review run {run.get('id')} for {sha[:7]} failed: HTTP {exc.code}")
+    except (urllib.error.URLError, TimeoutError) as exc:  # HTTPError too; BudgetSpent goes on
+        print(f"auto: re-running review run {run.get('id')} for {sha[:7]} failed: {exc}")
         return ""
     print(f"auto: {sha[:7]} has no review; re-ran review run {run.get('id')} ({attempt + 1})")
     return f"review re-run ({attempt + 1}/{REVIEW_RERUNS})"

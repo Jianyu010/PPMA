@@ -976,3 +976,17 @@ def test_the_sweep_does_not_re_run_a_review_that_cannot_unblock_the_pr() -> None
     sweep(gh, REQUIRED, "run")
     assert gh.reruns == ["/actions/runs/42/rerun"]
     assert gh.posted[-1][2].endswith("review re-run (2/3)")  # shown before tier 1 still running
+
+
+def test_a_failed_re_run_call_does_not_stop_the_sweep(monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = _unreviewed()
+    original = gh.call
+
+    def call(method: str, path: str, body: Any = None) -> Any:
+        if path.endswith("/rerun"):
+            raise urllib.error.URLError("connection reset")
+        return original(method, path, body)
+
+    monkeypatch.setattr(gh, "call", call)
+    sweep(gh, REQUIRED, "run")
+    assert gh.posted[-1][2] == "automatic route: no OpenCode review of this commit yet"
