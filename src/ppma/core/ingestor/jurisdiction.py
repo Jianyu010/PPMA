@@ -162,12 +162,17 @@ async def run_trim(
     measured: int,
     surfaces: Surfaces,
     verbs: Mapping[str, Verb],
+    part: tuple[int, int] | None = None,
 ) -> tuple[JurisdictionAnswer, Cost]:
-    """One ``ingest.trim`` ask: both surfaces, the verbs and the size; no target (#953)."""
+    """One ``ingest.trim`` ask: both surfaces, the verbs and the size; no target (#953).
+
+    ``part`` is ``(part, of)`` when ``surfaces`` is one slice of a larger surface: the ask is
+    told so and gets a ``SLICE`` block; ``measured`` stays the whole surface's size.
+    """
     external, internal = surfaces.blocks()
     answer, raw = await asks.json(
         prompts.TRIM,
-        prompts.TRIM_FRAMING,
+        prompts.trim_framing(part is not None),
         prompts.TRIM_QUESTION,
         JurisdictionAnswer,
         context=[
@@ -176,6 +181,7 @@ async def run_trim(
             internal,
             prompts.verbs_block(verbs.values()),
             prompts.size_block(measured),
+            *(() if part is None else (prompts.slice_block(*part),)),
         ],
     )
     return answer, Cost().plus(raw)

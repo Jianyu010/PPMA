@@ -35,7 +35,7 @@ from ppma.core.ingestor.surfaces import Surfaces, Thresholds, load, load_open_wo
 from ppma.core.ingestor.user_words import merge_restatements, supersede_contradicted, user_actors
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.categories import Category
-from ppma.core.surface.entry import Entries
+from ppma.core.surface.entry import Entries, EventSource
 from ppma.core.surface.primitives import Actor
 from ppma.core.surface.verb_types import Verb
 from ppma.hyper_agent.ports.ask import Agent
@@ -91,12 +91,17 @@ class Runner:
         """How ``space`` labels event sources now (ADR-0033): the asks are stamped with it."""
         return await load_labeller(self.state, space)
 
+    async def work_answers(self, space: str) -> tuple[EventSource, ...]:
+        """The sources of the answers the space's open work renders (an answering app's own
+        information): read once, they count in every ask that shows the surfaces."""
+        return answer_sources((await load_work(self.state, space)).values())
+
     async def surface_labels(
         self, space: str, labeller: Labeller, surfaces: Surfaces
     ) -> frozenset[str]:
         """What both surfaces carry when an ask shows them whole: every active entry and what it
         links to, and the answers their open work renders (an answering app's own information)."""
-        answers = answer_sources((await load_work(self.state, space)).values())
+        answers = await self.work_answers(space)
         return labeller.sensitivity((*active_sources(surfaces.entries), *answers))
 
     async def surfaces(self, space: str, registered: Registered) -> Surfaces:

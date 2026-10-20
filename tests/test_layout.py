@@ -73,6 +73,7 @@ COMPONENTS = [
     "ppma.core.ingestor.runner",
     "ppma.core.ingestor.surfaces",
     "ppma.core.ingestor.trim",
+    "ppma.core.ingestor.trim_slices",
     "ppma.core.commander",
     "ppma.core.commander.answers",
     "ppma.core.commander.assemble",

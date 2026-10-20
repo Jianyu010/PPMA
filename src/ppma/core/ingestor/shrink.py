@@ -1,7 +1,7 @@
 """The Core's own trim (#835, #953): let go, without a model, of what has run its course.
 
-The ``ingest.trim`` ask carries both surfaces whole, so the larger they grow the more surely it
-runs out of time. Whether the ask failed or answered, the Core then retires every situation whose
+Whether the ``ingest.trim`` asks failed or answered (a large surface is asked in slices,
+``trim_slices``), the Core then retires every situation whose
 ``until`` has passed and that nothing still holds: it has run its course, and a trim compresses as
 much as it can. There is no size to reach (#953: no limit, not even an implied one), so the Core
 never retires a situation still in its time, nor anything lasting, to make the surface fit.
