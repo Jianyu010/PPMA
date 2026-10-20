@@ -8,6 +8,7 @@ The optional caller-injected transport runs once; ambiguous submission never ret
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
@@ -147,6 +148,7 @@ class JiuwenSwarmA2AHarness:
 
     async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
         """Send one text-only A2A request after hard preflight; never retry a POST."""
+        started = asyncio.get_running_loop().time()
         missing = self._trust.missing(envelope_labels(envelope))
         if missing:
             raise NotClearedError(
@@ -198,8 +200,15 @@ class JiuwenSwarmA2AHarness:
             raise _refuse("A2A request contains invalid UTF-8 or data") from None
         if len(request_bytes) > MAX_REQUEST_BYTES:
             raise _refuse("A2A request exceeds allowed byte size")
+        remaining = envelope.budget.max_wall_seconds - (
+            asyncio.get_running_loop().time() - started
+        )
+        if envelope.deadline is not None:
+            remaining = min(remaining, (envelope.deadline - self._clock()).total_seconds())
+        if remaining <= 0:
+            raise _budget_refuse("A2A dispatch time expired before transport")
         try:
-            response = await self._transport(payload)
+            response = await asyncio.wait_for(self._transport(payload), timeout=remaining)
         except Exception:
             # A dropped reply may mean the remote task was already accepted. Never
             # classify this as safe-to-retry or expose transport exception details.
