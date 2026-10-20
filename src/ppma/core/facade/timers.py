@@ -475,48 +475,57 @@ class Timers:
         key, value = timer.key, timer.value
         worker_key = str(trigger.payload.get("key", ""))
         settings = self._commit.committer.worker_settings
-        now = self._commit.clock()
-        record = await self._commit.state.get(space, worker_record_key(worker_key))
-        try:
-            worker = parse_worker(record.value) if record is not None else None
-        except ValidationError:
-            # A record that does not parse is no live Worker this timer can archive (#973 F5).
-            worker = None
-        if worker is None:
-            return await self._commit_deltas(
-                space,
-                self._done(key, value, "discarded"),
-                rationale=f"stale idle timer: Worker {worker_key} is no longer live",
-                trigger=f"timer:{trigger.timer_id}",
-                basis=basis,
+        decision_id = self._ids()
+        state = self._commit.state
+
+        async def build(version: int) -> ActivationDecision:
+            # Read inside the build, as every other Worker writer does: a retry after a
+            # concurrent review or retirement sees what that commit left (#973 F10).
+            now = self._commit.clock()
+            record = await state.get(space, worker_record_key(worker_key))
+            try:
+                worker = parse_worker(record.value) if record is not None else None
+            except ValidationError:
+                # A record that does not parse is no live Worker this timer can archive (#973 F5).
+                worker = None
+            if worker is None:
+                return decision(
+                    decision_id,
+                    rationale=f"stale idle timer: Worker {worker_key} is no longer live",
+                    basis=basis,
+                    deltas=self._done(key, value, "discarded"),
+                    expected_version=version,
+                )
+            idle_for = worker.last_input_at + settings.idle_after
+            on = (*basis, BasisRef("worker", worker_key))
+            if worker.status is WorkerStatus.IDLE and idle_for <= now:
+                entries = await self._commit.entries(space)
+                deltas = await archive(
+                    state, space, worker, at=now, entries=entries, timer_fired=True
+                )
+                deltas.extend(self._done(key, value, "completed"))
+                stats = await counted(state, space, archived=Counter({now.date().isoformat(): 1}))
+                if stats is not None:
+                    deltas.append(stats)
+                return decision(
+                    decision_id,
+                    rationale=(
+                        f"Worker {worker_key} saw no input for {settings.idle_after}; archived"
+                    ),
+                    basis=on,
+                    deltas=deltas,
+                    expected_version=version,
+                )
+            due = idle_for if worker.status is WorkerStatus.IDLE else now + settings.idle_after
+            return decision(
+                decision_id,
+                rationale=f"Worker {worker_key} is {worker.status.value}; its idle timer re-armed",
+                basis=on,
+                deltas=[idle_timer_delta(worker_key, due)],
+                expected_version=version,
             )
-        idle_for = worker.last_input_at + settings.idle_after
-        if worker.status is WorkerStatus.IDLE and idle_for <= now:
-            entries = await self._commit.entries(space)
-            deltas = await archive(
-                self._commit.state, space, worker, at=now, entries=entries, timer_fired=True
-            )
-            deltas.extend(self._done(key, value, "completed"))
-            stats = await counted(
-                self._commit.state, space, archived=Counter({now.date().isoformat(): 1})
-            )
-            if stats is not None:
-                deltas.append(stats)
-            return await self._commit_deltas(
-                space,
-                deltas,
-                rationale=f"Worker {worker_key} saw no input for {settings.idle_after}; archived",
-                trigger=f"timer:{trigger.timer_id}",
-                basis=(*basis, BasisRef("worker", worker_key)),
-            )
-        due = idle_for if worker.status is WorkerStatus.IDLE else now + settings.idle_after
-        return await self._commit_deltas(
-            space,
-            [idle_timer_delta(worker_key, due)],
-            rationale=(f"Worker {worker_key} is {worker.status.value}; its idle timer re-armed"),
-            trigger=f"timer:{trigger.timer_id}",
-            basis=(*basis, BasisRef("worker", worker_key)),
-        )
+
+        return await self._commit.apply(space, build, trigger=f"timer:{trigger.timer_id}")
 
     # ------------------------------------------------------------------ until
     async def until(self, trigger: TimerTrigger) -> Handled:

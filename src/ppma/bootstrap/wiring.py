@@ -428,31 +428,55 @@ WORKERS_CAP_ENV = "PPMA_WORKERS_CAP"
 """The most live Workers a space keeps (ADR-0041 point 8; 512)."""
 
 
-def worker_settings(environ: Mapping[str, str]) -> WorkerSettings:
-    """The Workers' tunables from the environment; an unreadable value keeps the default."""
-    raw = {
-        WORKERS_COMPACT_ENV: environ.get(WORKERS_COMPACT_ENV, "").strip(),
-        WORKERS_IDLE_ENV: environ.get(WORKERS_IDLE_ENV, "").strip(),
-        WORKERS_CAP_ENV: environ.get(WORKERS_CAP_ENV, "").strip(),
-    }
+def _tunable[T](
+    environ: Mapping[str, str],
+    name: str,
+    read: Callable[[str], T],
+    check: Callable[[T], WorkerSettings],
+    default: T,
+) -> T:
+    """One Worker tunable from the environment; unset or unreadable keeps ``default`` alone.
+
+    Each value is checked on its own (``check`` builds settings with it), so one bad variable
+    never resets the others (#973 F11); ``inf`` or a huge number overflows an int or a timedelta
+    and keeps the default too (#973 F1)."""
+    raw = environ.get(name, "").strip()
+    if not raw:
+        return default
     try:
-        compact = float(raw[WORKERS_COMPACT_ENV]) if raw[WORKERS_COMPACT_ENV] else None
-        idle = float(raw[WORKERS_IDLE_ENV]) if raw[WORKERS_IDLE_ENV] else None
-        cap = int(float(raw[WORKERS_CAP_ENV])) if raw[WORKERS_CAP_ENV] else None
-        return WorkerSettings(
-            compact_factor=compact if compact is not None else COMPACT_FACTOR,
-            idle_after=timedelta(days=idle) if idle is not None else IDLE_AFTER,
-            cap=cap if cap is not None else CAP,
-        )
+        value = read(raw)
+        check(value)
     except (ValueError, OverflowError):
-        # ``inf`` or a huge number overflows an int or a timedelta (#973 F1).
-        logger.warning(
-            "an unreadable %s, %s or %s keeps the Worker defaults",
+        logger.warning("%s=%r is unreadable; its default stays", name, raw)
+        return default
+    return value
+
+
+def worker_settings(environ: Mapping[str, str]) -> WorkerSettings:
+    """The Workers' tunables from the environment; an unreadable value keeps its default."""
+    return WorkerSettings(
+        compact_factor=_tunable(
+            environ,
             WORKERS_COMPACT_ENV,
+            float,
+            lambda value: WorkerSettings(compact_factor=value),
+            COMPACT_FACTOR,
+        ),
+        idle_after=_tunable(
+            environ,
             WORKERS_IDLE_ENV,
+            lambda raw: timedelta(days=float(raw)),
+            lambda value: WorkerSettings(idle_after=value),
+            IDLE_AFTER,
+        ),
+        cap=_tunable(
+            environ,
             WORKERS_CAP_ENV,
-        )
-        return WorkerSettings()
+            lambda raw: int(float(raw)),
+            lambda value: WorkerSettings(cap=value),
+            CAP,
+        ),
+    )
 
 
 def wire_core(

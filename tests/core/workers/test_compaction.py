@@ -121,3 +121,18 @@ def test_an_overflowing_lifecycle_value_keeps_the_defaults(env: dict[str, str]) 
     tuned = worker_settings(env)
     assert tuned.cap == CAP
     assert tuned.idle_after == IDLE_AFTER
+
+
+def test_one_unreadable_tunable_keeps_the_others() -> None:
+    from datetime import timedelta
+
+    from ppma.core.workers.settings import IDLE_AFTER
+
+    tuned = worker_settings(
+        {"PPMA_WORKERS_CAP": "64", "PPMA_WORKERS_IDLE_DAYS": "soon", "PPMA_WORKERS_COMPACT_AT": "3"}
+    )
+    assert tuned.cap == 64
+    assert tuned.idle_after == IDLE_AFTER
+    assert tuned.compact_factor == 3.0
+    assert worker_settings({"PPMA_WORKERS_IDLE_DAYS": "0"}).idle_after == IDLE_AFTER
+    assert worker_settings({"PPMA_WORKERS_IDLE_DAYS": "2"}).idle_after == timedelta(days=2)
