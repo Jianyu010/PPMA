@@ -25,6 +25,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from ppma.api.local import LOCAL_SPACE
 from ppma.bootstrap import LLM_LANE_RETRY, build, build_llm_client
 from ppma.bootstrap.wiring import AGENT_HIDDEN_PATHS
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
@@ -330,20 +331,27 @@ async def test_a_moved_reminder_follows_the_commitment(tmp_path: Path) -> None:
     or after it."""
     started = time.monotonic()
     async with live_backend(tmp_path) as (app, agent):
-        response = await _request(app, "PUT", "/v0/apps/diet/manifest", _manifest())
-        assert response.status == 200
+        # The way the owner asks: the PPMA inbox's request box, in space ``me`` (#653).
         for text in (
             "Remind me to call my mother tomorrow evening.",
             "Move that reminder to Friday instead.",
         ):
-            event = helpers.event(SPACE, "user.request", app="diet", payload={"text": text})
-            await _request(
-                app, "POST", f"/v0/spaces/{SPACE}/messages", MessageBatch(messages=[event])
+            response = await helpers.request(
+                app,
+                "POST",
+                "/_local/requests",
+                headers={**AUTH, **JSON},
+                body=helpers.json_body({"text": text}),
             )
-            await _wait_idle(app, agent, timeout=240.0)
+            assert response.status == 202, response.body
+            await asyncio.sleep(2.0)
+            # A plan_check wake (rule 16) may follow a decision: settle until nothing is left.
+            for _ in range(3):
+                assert await app.state.runtime.settle(600.0), "PPMA did not settle"
+                await asyncio.sleep(2.0)
 
         state = app.state.views._state
-        setting = await state.get(SPACE, "settings/timezone")
+        setting = await state.get(LOCAL_SPACE, "settings/timezone")
         name = None
         if setting is not None:
             for key in ("pinned", "detected"):
@@ -359,7 +367,7 @@ async def test_a_moved_reminder_follows_the_commitment(tmp_path: Path) -> None:
 
         pending = [
             record.value
-            for record in await state.list(SPACE, prefix="scheduler/timers/")
+            for record in await state.list(LOCAL_SPACE, prefix="scheduler/timers/")
             if record.value.get("status") == "pending"
             and isinstance(record.value.get("payload"), dict)
             and record.value["payload"].get("kind") == "plan_step"
@@ -374,7 +382,7 @@ async def test_a_moved_reminder_follows_the_commitment(tmp_path: Path) -> None:
 
         commitments = [
             record.value
-            for record in await state.list(SPACE, prefix="surface/entries/")
+            for record in await state.list(LOCAL_SPACE, prefix="surface/entries/")
             if record.value.get("lifecycle", {}).get("state") == "active"
             and record.value.get("category") == "commitment"
             and "mother" in str(record.value.get("claim", {}).get("text", "")).lower()
