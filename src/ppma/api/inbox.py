@@ -21,10 +21,12 @@ holds, so a question is answered while the request is still being taken in (ADR-
 the answer is kept with the request and its converse decision explains it. Converse stays
 answer-only: it changes nothing and acts on nothing.
 
-What the feed shows is read back from the Core's records (``Views.feed_items``). The stream is
-read from the start on every server start; a command that already has an outcome is skipped. A
-command whose handling fails is retried (``RETRY_DELAYS``) before the stream moves on, and a
-stream that fails is followed again from the last command handled.
+What the feed shows is read back from the Core's records (``Views.feed_items``). A question the
+window closes is shown closed at once, before the Core commits its ``command.outcome``: the inbox
+remembers each closing it reported (``overlay``, #954) so the feed never looks pending after an
+answer. The stream is read from the start on every server start; a command that already has an
+outcome is skipped. A command whose handling fails is retried (``RETRY_DELAYS``) before the stream
+moves on, and a stream that fails is followed again from the last command handled.
 
 ``inbox`` is a built-in app id (``records.BUILT_IN_APPS``): the API refuses its manifest and its
 tokens to every caller, and ``start`` revokes any token an earlier linked app of that name held.
@@ -82,6 +84,9 @@ REQUESTS_KEPT = 20
 FAILED_CHECK_SECONDS = 60.0
 """How often the feed looks for a request no intake took in (that read lists every decision)."""
 
+CLOSINGS_KEPT = 200
+"""How many closings the inbox remembers until the Core commits their outcomes (#954)."""
+
 
 @dataclass(slots=True)
 class _Request:
@@ -120,6 +125,7 @@ class Inbox:
         self._seen = 0  # the last ledger seq the follower handled
         self._expiries: dict[str, asyncio.Task[None]] = {}  # an open question's expiry wait
         self._requests: dict[str, _Request] = {}  # the owner's latest requests, oldest first
+        self._closings: dict[str, dict[str, Any]] = {}  # closed questions, until the Core commits
         self._failed_checked = float("-inf")
 
     async def start(self) -> None:
@@ -137,6 +143,7 @@ class Inbox:
         self._tasks.clear()
         self._open.clear()
         self._expiries.clear()
+        self._closings.clear()
 
     async def answer(self, command_id: str, answer: UiAskResult) -> None:
         """Report the user's answer to an open question; ``UnfitAnswer`` if it does not fit."""
@@ -213,6 +220,31 @@ class Inbox:
             if r.answer is not None:
                 items.append(r.answer)
         return items
+
+    def overlay(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Show a question this window closed at once, before the Core commits its outcome.
+
+        Each still-``pending`` question whose id the inbox remembers is replaced by the closing
+        the feed should show (``answered`` with its ``UiAskResult``, ``dismissed`` or ``expired``).
+        A remembered id whose listed item is no longer pending, or that is no longer listed, is
+        forgotten: the Core caught up.
+        """
+        if not self._closings:
+            return items
+        listed = {item["id"]: item for item in items if isinstance(item.get("id"), str)}
+        for command_id in list(self._closings):
+            item = listed.get(command_id)
+            if item is None or item.get("status") != "pending":
+                del self._closings[command_id]
+        overlaid: list[dict[str, Any]] = []
+        for item in items:
+            item_id = item.get("id")
+            closing = self._closings.get(item_id) if isinstance(item_id, str) else None
+            if closing is not None and item.get("kind") == "question":
+                overlaid.append(item | closing)
+            else:
+                overlaid.append(item)
+        return overlaid
 
     async def _restore(self) -> None:
         """Read the latest requests and their answers back after a start (#725 review): the
@@ -347,9 +379,16 @@ class Inbox:
             except BaseException:
                 self._open[command_id] = command  # not recorded: still open
                 raise
+            self._remember(command_id, _shown_outcome(outcome))
             waiting = self._expiries.pop(command_id, None)
             if waiting is not None and waiting is not asyncio.current_task():
                 waiting.cancel()  # closed before its deadline
+
+    def _remember(self, command_id: str, closing: dict[str, Any]) -> None:
+        """Keep a closing the feed must show until the Core commits its outcome (#954)."""
+        self._closings[command_id] = closing
+        while len(self._closings) > CLOSINGS_KEPT:
+            del self._closings[next(iter(self._closings))]
 
     async def _report(self, command: Message, outcome: CommandOutcomePayload) -> None:
         message = Message(
@@ -369,6 +408,15 @@ class Inbox:
         await self._runtime.doorbell.ingest(
             self._space, MessageBatch(messages=[message]), source_app=INBOX_APP
         )
+
+
+def _shown_outcome(outcome: CommandOutcomePayload) -> dict[str, Any]:
+    """The status/answer fields the feed shows for a closing, before its outcome is committed."""
+    if outcome.status in (OutcomeStatus.EXECUTED, OutcomeStatus.MODIFIED):
+        return {"status": "answered", "answer": outcome.result}
+    if outcome.status == OutcomeStatus.DISMISSED:
+        return {"status": "dismissed"}
+    return {"status": "expired"}
 
 
 def _check_answer(command: Message, answer: UiAskResult) -> None:

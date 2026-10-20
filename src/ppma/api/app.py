@@ -538,6 +538,7 @@ def create_app(
     app.state.runtime = runtime
     app.state.core = core
     app.state.views = views
+    app.state.inbox = inbox
     app.state.local = local
     app.state.heartbeat_interval = heartbeat_interval
     app.state.stopping = asyncio.Event()
