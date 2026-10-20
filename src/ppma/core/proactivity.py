@@ -2,8 +2,9 @@
 
 The dial is one owner setting per space, ``settings/proactivity``: a number in ``[0, 1]`` that
 the Core snaps to the nearest :data:`LEVELS` stop, so every stop changes something a user can see
-and a test can pin. It is not a confidence threshold: emitted confidence is still a fixed prior
-(``core.calibration``), and auto-execute versus ask stays the app's (ADR-0006). A level sets the
+and a test can pin. It is not a confidence threshold: command confidence still comes from the
+separate calibration layer (``core.calibration``), and auto-execute versus ask stays the app's
+(ADR-0006). A level sets the
 three things that do decide how proactive PPMA is:
 
 1. ``kinds``: which wake kinds reach the model (``None``: all). A wake left with none is

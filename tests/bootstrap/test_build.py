@@ -298,12 +298,19 @@ def test_a_handed_in_agent_records_into_and_replays_from_the_cassette(tmp_path: 
 def test_load_calibration_reads_the_learning_table(tmp_path: Path) -> None:
     path = tmp_path / "calibration.toml"
     path.write_text(
-        "default = 0.6\n[learning]\nmin_labels = 25\nstrength = 4\nenabled = false\n",
+        "default = 0.6\n"
+        "[learning]\n"
+        "min_labels = 25\n"
+        "strength = 4\n"
+        "raw_weight = 0.3\n"
+        "enabled = false\n",
         encoding="utf-8",
     )
     calibrator = load_calibration(path)
     assert calibrator.calibrate(_draft("ui.notify")) == 0.6
-    assert calibrator.learning == Learning(min_labels=25, strength=4.0, enabled=False)
+    assert calibrator.learning == Learning(
+        min_labels=25, strength=4.0, raw_weight=0.3, enabled=False
+    )
 
 
 @pytest.mark.parametrize(
@@ -313,6 +320,9 @@ def test_load_calibration_reads_the_learning_table(tmp_path: Path) -> None:
         "min_labels = 1.5",
         "strength = -1",
         "strength = inf",
+        "raw_weight = -0.1",
+        "raw_weight = 0.6",
+        "raw_weight = 1.1",
         "enabled = 1",
         "window = 3",
     ],

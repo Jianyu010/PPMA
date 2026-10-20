@@ -161,10 +161,12 @@ def _llm_timeout() -> float:
 
 def load_calibration(path: Path) -> LearnedCalibrator:
     """Load a TOML calibration: ``default = <float>``, ``fast = <float>``, a ``[per_type]`` table
-    of priors and an optional ``[learning]`` table (``min_labels``, ``strength``, ``enabled``).
+    of priors and an optional ``[learning]`` table
+    (``min_labels``, ``strength``, ``raw_weight``, ``enabled``).
 
-    Every prior must lie in [0, 1] or startup fails (``FixedCalibrator`` enforces it). The
-    priors are what a command emits until its bucket has ``min_labels`` judged labels (#821).
+    Every prior must lie in [0, 1] or startup fails (``FixedCalibrator`` enforces it).
+    ``raw_weight`` is capped at 0.5 and shrinks a normal model-origin command's raw self-rating
+    toward the configured prior; judged outcomes then move that effective prior.
     """
     try:
         with path.open("rb") as handle:
@@ -193,20 +195,28 @@ def _learning(table: object) -> Learning:
     """The ``[learning]`` table of a calibration TOML (defaults for missing keys)."""
     if not isinstance(table, dict):
         raise ValueError("calibration `learning` must be a table")
-    unknown = set(table) - {"min_labels", "strength", "enabled"}
+    unknown = set(table) - {"min_labels", "strength", "raw_weight", "enabled"}
     if unknown:
         raise ValueError(f"unknown calibration `learning` keys: {sorted(unknown)}")
     base = Learning()
     min_labels = table.get("min_labels", base.min_labels)
     strength = table.get("strength", base.strength)
+    raw_weight = table.get("raw_weight", base.raw_weight)
     enabled = table.get("enabled", base.enabled)
     if isinstance(min_labels, bool) or not isinstance(min_labels, int):
         raise ValueError("calibration `learning.min_labels` must be an integer")
     if isinstance(strength, bool) or not isinstance(strength, (int, float)):
         raise ValueError("calibration `learning.strength` must be a number")
+    if isinstance(raw_weight, bool) or not isinstance(raw_weight, (int, float)):
+        raise ValueError("calibration `learning.raw_weight` must be a number")
     if not isinstance(enabled, bool):
         raise ValueError("calibration `learning.enabled` must be true or false")
-    return Learning(min_labels=min_labels, strength=float(strength), enabled=enabled)
+    return Learning(
+        min_labels=min_labels,
+        strength=float(strength),
+        raw_weight=float(raw_weight),
+        enabled=enabled,
+    )
 
 
 def _utcnow() -> datetime:

@@ -546,7 +546,7 @@ answers wake the Commander, which dispatches with them in `OPEN_WORK`.
 | Category | name, description for the model, extraction hints, data fields, identity hint, default tier, surface threshold |
 | Verb | name, description, preconditions, effect as primitives |
 | Suite guide | playbook text, in every Commander prompt |
-| Calibration priors | per command type (suite TOML at startup; not a state record); learned from `calibration/labels/` joined with `calibration/issued/` (#821) |
+| Calibration priors | per command type (suite TOML at startup; not a state record); normal model commands form an effective prior by shrinking raw 0–1 self-rating toward it with `raw_weight ≤ 0.5`; judged outcomes then move that prior using `calibration/labels/` joined with `calibration/issued/` (#821, #865) |
 
 - **Plug-ins are state records**, like manifests: stored through `core.commit` with provenance,
   and read from state on every call. A new or changed plug-in takes effect on the next call that

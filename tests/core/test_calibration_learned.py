@@ -18,6 +18,7 @@ from ppma.core.calibration import (
     issued_key,
     judged,
     judged_pairs,
+    raw_informed_prior,
     tallied_fit,
     tally_deltas,
     tally_key,
@@ -93,44 +94,57 @@ def _learn(
     return asyncio.run(calibrator.learn(state, SPACE, [draft], [prior], ["next"], phase=phase))
 
 
-def test_cold_start_emits_the_prior_exactly_and_records_the_command() -> None:
+def test_cold_start_uses_raw_confidence_as_a_bounded_signal_and_records_it() -> None:
     state = InMemoryStateStore(clock=_clock)
     learned = _learn(LearnedCalibrator(FixedCalibrator()), state, _draft(confidence=0.9), 0.5)
-    assert learned.confidences == (0.5,)
+    assert learned.confidences == pytest.approx((0.7,))
     (record,) = learned.records
     assert record.key == issued_key("next")
     assert record.value is not None
     assert record.value["raw"] == 0.9
     assert record.value["prior"] == 0.5
-    assert record.value["confidence"] == 0.5
+    assert record.value["effective_prior"] == pytest.approx(0.7)
+    assert record.value["confidence"] == pytest.approx(0.7)
     assert record.value["band"] == "normal|model|calendar|calendar.add_block|high"
 
 
-def test_below_min_labels_the_prior_is_kept() -> None:
+def test_raw_confidence_is_shrunk_toward_the_configured_prior() -> None:
+    learning = Learning(raw_weight=0.5)
+    assert raw_informed_prior(0.6, 0.5, learning) == pytest.approx(0.55)
+    assert raw_informed_prior(0.5, 0.0, learning) == pytest.approx(0.25)
+    assert raw_informed_prior(0.5, 1.0, learning) == pytest.approx(0.75)
+    assert raw_informed_prior(0.9, 1.0, learning) == pytest.approx(0.95)
+    assert raw_informed_prior(0.1, 0.0, learning) == pytest.approx(0.05)
+
+
+def test_below_min_labels_uses_the_raw_informed_cold_start_prior() -> None:
     state = InMemoryStateStore(clock=_clock)
     calibrator = LearnedCalibrator(FixedCalibrator(), Learning(min_labels=10))
     asyncio.run(_history(state, calibrator, _draft(), [("executed", "asked")] * 9))
-    assert _learn(calibrator, state, _draft()).confidences == (0.5,)
+    assert _learn(calibrator, state, _draft()).confidences == pytest.approx((0.55,))
 
 
 def test_judged_successes_raise_the_confidence_by_tool_then_band() -> None:
     state = InMemoryStateStore(clock=_clock)
     calibrator = LearnedCalibrator(FixedCalibrator(), Learning(min_labels=10, strength=10.0))
     asyncio.run(_history(state, calibrator, _draft(), [("executed", "asked")] * 20))
-    coarse = (10 * 0.5 + 20) / 30
+    mid_prior = raw_informed_prior(0.5, 0.6, calibrator.learning)
+    mid_coarse = (10 * mid_prior + 20) / 30
     # Every label is in this band: one update, never counted twice (review F4).
     (value,) = _learn(calibrator, state, _draft()).confidences
-    assert value == pytest.approx(coarse)
-    # Another raw band of the same tool has only the tool's labels.
-    (other,) = _learn(calibrator, state, _draft(confidence=0.95)).confidences
-    assert other == pytest.approx(coarse)
-    # Once that band has labels of its own, it is centred on the other band's labels.
+    assert value == pytest.approx(mid_coarse)
+    # Another raw band of the same tool uses its own effective prior around the same tool labels.
     high = _draft(confidence=0.95)
+    high_prior = raw_informed_prior(0.5, 0.95, calibrator.learning)
+    high_coarse = (10 * high_prior + 20) / 30
+    (other,) = _learn(calibrator, state, high).confidences
+    assert other == pytest.approx(high_coarse)
+    # Once that band has labels of its own, it is centred on the other band's labels.
     asyncio.run(_history(state, calibrator, high, [("rejected", "asked")] * 10, start=100))
     (split,) = _learn(calibrator, state, high).confidences
-    assert split == pytest.approx((10 * coarse + 0) / 20)
+    assert split == pytest.approx((10 * high_coarse + 0) / 20)
     (mid,) = _learn(calibrator, state, _draft()).confidences
-    rest = (10 * 0.5 + 0) / 20  # the high band's ten failures
+    rest = (10 * mid_prior + 0) / 20  # the high band's ten failures
     assert mid == pytest.approx((10 * rest + 20) / 30)
 
 
@@ -151,7 +165,7 @@ def test_auto_outcomes_and_silence_are_not_labels(status: str, path: str) -> Non
     state = InMemoryStateStore(clock=_clock)
     calibrator = LearnedCalibrator(FixedCalibrator())
     asyncio.run(_history(state, calibrator, _draft(), [(status, path)] * 30))
-    assert _learn(calibrator, state, _draft()).confidences == (0.5,)
+    assert _learn(calibrator, state, _draft()).confidences == pytest.approx((0.55,))
 
 
 def test_judged_statuses() -> None:
@@ -225,7 +239,16 @@ def test_bands() -> None:
 
 @pytest.mark.parametrize(
     "learning",
-    [{"min_labels": 0}, {"strength": 0.0}, {"strength": float("inf")}, {"strength": float("nan")}],
+    [
+        {"min_labels": 0},
+        {"strength": 0.0},
+        {"strength": float("inf")},
+        {"strength": float("nan")},
+        {"raw_weight": -0.1},
+        {"raw_weight": 0.6},
+        {"raw_weight": 1.1},
+        {"raw_weight": float("nan")},
+    ],
 )
 def test_invalid_learning_is_rejected(learning: dict[str, Any]) -> None:
     with pytest.raises(ValueError, match="calibration"):
@@ -240,7 +263,7 @@ def test_reliability_summarises_judged_commands() -> None:
     report = reliability(asyncio.run(judged_pairs(state, SPACE)))
     assert report["judged"] == 4
     assert report["correct"] == 3
-    assert report["brier"] == pytest.approx(0.25)
+    assert report["brier"] == pytest.approx(0.2275)
     (cell,) = [cell for cell in report["bins"] if cell["count"]]
     assert cell["lower"] == 0.5
     assert cell["correct_rate"] == 0.75
@@ -249,7 +272,7 @@ def test_reliability_summarises_judged_commands() -> None:
         "bucket": "normal|model|calendar|calendar.add_block",
         "judged": 4,
         "correct_rate": 0.75,
-        "mean_confidence": 0.5,
+        "mean_confidence": 0.55,
     }
 
 

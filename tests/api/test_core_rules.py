@@ -546,7 +546,8 @@ async def test_rule_8_a_raw_model_confidence_is_never_emitted(tmp_path: Path) ->
         await v0.register(app, v0.manifest())
         await v0.post(app, v0.event("notes.page_saved", payload={"title": "Plan"}))
         command = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY))[-1]
-        assert command.confidence == 0.5  # the default FixedCalibrator
+        assert command.confidence == pytest.approx(0.745)  # raw 0.99 is shrunk toward prior 0.5
+        assert command.confidence != 0.99
         record = (await v0.records(app, "commands/"))[f"commands/{command.id}"]
         assert record["calibrated"] is False  # the raw number stays internal
 
@@ -576,10 +577,12 @@ async def test_rule_8_emitted_confidence_is_learned_from_judged_outcomes(tmp_pat
         await v0.register(app, v0.manifest())
         await v0.post(app, v0.event("notes.page_saved", payload={"title": "Plan"}))
         first = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY))[-1]
-        assert first.confidence == 0.5  # cold start: exactly the prior
+        assert first.confidence == pytest.approx(0.745)  # raw 0.99, halfway from prior 0.5
         issued = await v0.records(app, "calibration/issued/")
         record = issued[f"calibration/issued/{first.id}"]
-        assert (record["raw"], record["prior"], record["confidence"]) == (0.99, 0.5, 0.5)
+        assert (record["raw"], record["prior"]) == (0.99, 0.5)
+        assert record["effective_prior"] == pytest.approx(0.745)
+        assert record["confidence"] == pytest.approx(0.745)
 
         store = app.state.views._state
         changes = []
@@ -600,7 +603,7 @@ async def test_rule_8_emitted_confidence_is_learned_from_judged_outcomes(tmp_pat
         second = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY and m.id != first.id))[
             -1
         ]
-        assert second.confidence == pytest.approx((10 * 0.5 + 20) / 30)
+        assert second.confidence == pytest.approx((10 * 0.745 + 20) / 30)
 
 
 # ---------------------------------------------------------------- rule 9
