@@ -147,7 +147,10 @@ class AppRuntime:
         client: ContractClient,
         store_path: Path,
         clock: Clock | None = None,
+        *,
+        can_ask: bool = True,
     ) -> None:
+        self._can_ask = can_ask
         self._manifest = manifest
         self._client = client
         self._clock: Clock = clock or SystemClock()
@@ -798,7 +801,7 @@ class AppRuntime:
                 and not self._expired(command)
             )
             asks = asks and self._route(command, tool) is OutcomePath.ASKED
-        target = CommandState.ASKING if asks else CommandState.STARTED
+        target = CommandState.ASKING if asks and self._can_ask else CommandState.STARTED
         if not self._store.claim(space, command.id, CommandState.NEW, target):
             return  # another path already took this command
         if invalid is not None:
@@ -813,6 +816,16 @@ class AppRuntime:
             )
             return
         if asks:
+            if not self._can_ask:
+                await self._finish(
+                    command,
+                    _payload(
+                        OutcomeStatus.REJECTED,
+                        OutcomePath.AUTO,
+                        detail="confirmation required, but this app cannot ask the user",
+                    ),
+                )
+                return
             return  # now a pending confirmation; the app UI answers it via confirm()
         if kind in (_Kind.UNKNOWN, _Kind.UNSUPPORTED):
             await self._finish(
