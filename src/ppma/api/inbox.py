@@ -89,6 +89,10 @@ CLOSINGS_KEPT = 200
 """How many closings the inbox remembers until the Core commits their outcomes (#954). Past it
 the oldest is forgotten and its question reads as the Core holds it (pending until the commit)."""
 
+CLOSED_IDS_KEPT = 2000
+"""How many closed question ids ``wait_open`` remembers, apart from the overlay's closings, so a
+retry is refused at once even after its closing stopped being shown (#960 F5)."""
+
 CLOSING_SHOWN_SECONDS = 120.0
 """How long a closing is shown without the Core's commit. An outcome the Core never commits
 then reads as the Core holds it, pending, rather than as a closing nothing recorded (#960 F1)."""
@@ -133,6 +137,7 @@ class Inbox:
         self._requests: dict[str, _Request] = {}  # the owner's latest requests, oldest first
         self._closings: dict[str, tuple[float, dict[str, Any]]] = {}  # until the Core commits
         self._close_listeners: list[Callable[[], None]] = []
+        self._closed: dict[str, None] = {}  # ids closed here, oldest first (``CLOSED_IDS_KEPT``)
         self._failed_checked = float("-inf")
 
     async def start(self) -> None:
@@ -151,6 +156,7 @@ class Inbox:
         self._open.clear()
         self._expiries.clear()
         self._closings.clear()
+        self._closed.clear()
 
     async def answer(self, command_id: str, answer: UiAskResult) -> None:
         """Report the user's answer to an open question; ``UnfitAnswer`` if it does not fit."""
@@ -302,7 +308,7 @@ class Inbox:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
         while command_id not in self._open:
-            if command_id in self._closings or loop.time() >= deadline:  # closed here: no wait
+            if command_id in self._closed or loop.time() >= deadline:  # closed here: no wait
                 return False
             await asyncio.sleep(0.05)
         return True
@@ -402,6 +408,9 @@ class Inbox:
     def _remember(self, command_id: str, closing: dict[str, Any]) -> None:
         """Keep a closing the feed must show until the Core commits its outcome (#954)."""
         self._closings[command_id] = (time.monotonic(), closing)
+        self._closed[command_id] = None
+        while len(self._closed) > CLOSED_IDS_KEPT:
+            del self._closed[next(iter(self._closed))]
         while len(self._closings) > CLOSINGS_KEPT:
             del self._closings[next(iter(self._closings))]
 

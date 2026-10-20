@@ -253,6 +253,14 @@ async def test_a_second_answer_while_the_core_catches_up_is_refused_at_once(
         again = await helpers.request(app, "POST", path, headers=headers, body=body)
         assert again.status == 409
         assert time.monotonic() - started < 1.0
+        # Still at once after the closing stopped being shown (#960 F5).
+        monkeypatch.setattr(inbox_module, "CLOSING_SHOWN_SECONDS", 0.0)
+        await _feed(app)
+        assert question["id"] not in app.state.inbox._closings
+        started = time.monotonic()
+        late = await helpers.request(app, "POST", path, headers=headers, body=body)
+        assert late.status == 409
+        assert time.monotonic() - started < 1.0
         held.release.set()
 
 
