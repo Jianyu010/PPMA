@@ -7,6 +7,7 @@ All requests stay on a transient 127.0.0.1 listener; no provider calls occur.
 from __future__ import annotations
 
 import asyncio
+import socket
 import urllib.error
 import urllib.request
 from datetime import UTC, datetime
@@ -176,7 +177,26 @@ def test_rejected_http_requests_return_status_not_socket_reset(
         )
         with pytest.raises(urllib.error.HTTPError) as error:
             urllib.request.urlopen(request, timeout=3)
-        assert error.value.code == status
+        try:
+            assert error.value.code == status
+        finally:
+            error.value.close()
+        assert engine.calls == 0
+
+
+def test_extremely_long_content_length_returns_413() -> None:
+    """An all-digit header beyond Python's integer limit gets a bounded 413."""
+    with fake_http_engine([EngineReply()]) as engine:
+        netloc = engine.base_url.removeprefix("http://").split("/", 1)[0]
+        host, port = netloc.rsplit(":", 1)
+        with socket.create_connection((host, int(port)), timeout=2) as stream:
+            stream.sendall(
+                b"POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\n"
+                + b"Content-Length: "
+                + b"9" * 4301
+                + b"\r\nConnection: close\r\n\r\n"
+            )
+            assert b" 413 " in stream.recv(512)
         assert engine.calls == 0
 
 
