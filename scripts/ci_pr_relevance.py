@@ -119,7 +119,7 @@ def relevance_problems(gh: Reader, pull: dict[str, Any]) -> list[str]:
         issue = gh.call("GET", f"/issues/{number}") or {}
         if issue.get("pull_request") or not issue.get("created_at"):
             raise ValueError(f"linked Issue #{number} cannot be verified")
-        events = gh.pages(f"/issues/{number}/events")
+        events = gh.pages(f"/issues/{number}/timeline")
         if any(
             e.get("event") in ISSUE_CHANGES and str(e.get("created_at") or "") > since
             for e in events
