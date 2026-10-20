@@ -476,6 +476,8 @@ def build(
     calibration: Path | None = None,
     agent: str = "fake",
     agent_model: str | None = None,
+    replay_policy: str = "s2",
+    replay_engine_version: str | None = None,
     plugins: Path | None = None,
     agent_instance: Agent | None = None,
     cassette_reuse: bool = False,
@@ -637,6 +639,8 @@ def build(
             client=client,
             cassette=store,
             inference_mode=inference,
+            replay_policy=replay_policy,
+            replay_engine_version=replay_engine_version,
             files=files.resolve,
             hidden=hidden,
             trust=(
