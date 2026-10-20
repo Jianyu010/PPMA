@@ -251,6 +251,30 @@ def test_transport_disconnection_is_ambiguous_and_not_retried(tmp_path: Path) ->
     assert len(fake.calls) == 1
 
 
+def test_transport_wall_timeout_is_ambiguous_and_is_not_retried(tmp_path: Path) -> None:
+    """A hung A2A POST is canceled locally, never blindly submitted twice (#807)."""
+
+    class HangingTransport(FakeTransport):
+        cancelled = 0
+
+        async def __call__(self, payload: dict[str, Any]) -> object:
+            self.calls.append(payload)
+            try:
+                await asyncio.Event().wait()
+            finally:
+                self.cancelled += 1
+            return None
+
+    fake = HangingTransport()
+    with pytest.raises(PermanentInferenceError, match="ambiguous") as raised:
+        asyncio.run(
+            _harness(fake).run(_envelope(tmp_path, budget=Budget(max_wall_seconds=1)))
+        )
+    assert raised.value.calls == 1
+    assert len(fake.calls) == 1
+    assert fake.cancelled == 1
+
+
 def test_distinct_concurrent_dispatches_get_isolated_contexts(tmp_path: Path) -> None:
     fake = FakeTransport()
     harness = _harness(fake)
