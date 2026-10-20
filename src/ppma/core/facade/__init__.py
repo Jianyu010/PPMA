@@ -409,9 +409,13 @@ class EpistemicCore:
         """How many owner-readable app events could be attempted again."""
         return len(await self._refused_candidates(space))
 
-    async def claim_refusals(self, space: str, *, limit: int = 25) -> list[str]:
-        """Persist bounded replay intents before Runtime queues anything (restart safe)."""
-        if not 1 <= limit <= 25:
+    async def claim_refusals(self, space: str, *, limit: int | None = 25) -> list[str]:
+        """Persist replay intents before Runtime queues anything (restart safe).
+
+        ``limit`` bounds a single commit; ``None`` claims every eligible refusal at once, so the
+        owner's one *Read again* covers exactly the count the card showed (#902).
+        """
+        if limit is not None and not 1 <= limit <= 25:
             raise ValueError("re-read limit must be between 1 and 25")
         if not await self._refused_candidates(space):
             return []

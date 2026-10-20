@@ -198,6 +198,75 @@ class _SwitchAgent:
         )
 
 
+def _switch_built(root: Path) -> tuple[helpers.Built, _SwitchAgent]:
+    """A Runtime whose agent refuses uncleared labels, then can be cleared by the owner."""
+    ledger = InMemoryEventLedger()
+    state = InMemoryStateStore()
+    committer = Committer(ledger, state)
+    inner = helpers.fake_agent()
+    switched = _SwitchAgent(inner)
+    wired = wire_core(
+        committer,
+        state,
+        ledger,
+        switched,
+        calibrator=FixedCalibrator(),
+        clock=helpers.utcnow,
+        ids=new_ulid,
+    )
+    runtime = Runtime(wired.core, wired.router, ledger, wired.harness, Sandbox(root), state=state)
+    return (
+        helpers.Built(runtime, wired.core, ledger, state, wired.views, inner, wired.router),
+        switched,
+    )
+
+
+async def _refuse_many(built: helpers.Built, count: int) -> None:
+    """Ingest ``count`` app events and wait until every one is refused and eligible."""
+    messages = [
+        helpers.event("s1", "notes.page_saved", payload={"title": f"note {index}"})
+        for index in range(count)
+    ]
+    await built.runtime.doorbell.ingest("s1", MessageBatch(messages=messages))
+    with anyio.fail_after(10):
+        while await built.runtime.reread_available("s1") < count:
+            await anyio.sleep(0.01)
+
+
+@pytest.mark.anyio
+async def test_one_read_again_queues_every_refusal_so_a_second_call_queues_none(
+    tmp_path: Path,
+) -> None:
+    """#902: the card's count and the queued count agree; a pending re-read is not re-queued."""
+    built, switched = _switch_built(tmp_path)
+    await built.runtime.start()
+    try:
+        await _refuse_many(built, 30)
+        switched.approve()
+        assert await built.runtime.reread_refused("s1") == 30
+        assert await built.runtime.reread_refused("s1") == 0
+        with anyio.fail_after(10):
+            while await built.runtime.reread_available("s1") != 0:
+                await anyio.sleep(0.01)
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_missed_count_excludes_events_already_queued_for_reread(tmp_path: Path) -> None:
+    """#902: once claimed, an event is pending, not missed, until its re-read finishes."""
+    built, _ = _switch_built(tmp_path)
+    await built.runtime.start()
+    try:
+        await _refuse_many(built, 30)
+        claimed = await built.core.claim_refusals("s1", limit=None)
+        assert len(claimed) == 30
+        assert await built.runtime.reread_available("s1") == 0
+        assert await built.runtime.reread_pending("s1") == 30
+    finally:
+        await built.runtime.stop()
+
+
 @pytest.mark.anyio
 async def test_real_clearance_guard_refuses_unsent_then_allows_reread(tmp_path: Path) -> None:
     ledger = InMemoryEventLedger()

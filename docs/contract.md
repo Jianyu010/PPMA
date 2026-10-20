@@ -448,14 +448,17 @@ The space defaults to `me`, the PPMA app's space.
   for a command (a `ui.ask` is not owed; neither is an expired command); `504` if that does not
   happen within `timeout`. No clock moves: a timer due later stays asleep. `issued` counts commands
   issued per target app, so an app can check that none is still on the wire to it.
-- `GET /_local/events/refusals?space=me` → `{available: int}`: count of app events
-  refused by an engine's `NotClearedError` during the last seven days that are eligible
-  for a user-initiated re-read. The state is durable, unlike the live refusal tally.
+- `GET /_local/events/refusals?space=me` → `{available: int, pending: int}`: `available` counts
+  app events refused by an engine's `NotClearedError` during the last seven days that are still
+  missed (eligible and not yet claimed); `pending` counts the ones already claimed and owed a
+  re-read. The state is durable, unlike the live refusal tally.
 - `POST /_local/events/read-again?space=me` (no body) → `{queued: int}`: claim
-  at most 25 eligible refused events as persisted `queued` work, then send the
-  original ledger events through the ordinary Runtime intake path. A new decision
-  names the prior failure and the owner's re-read request. Repeated requests never
-  re-ingest completed events; pending claims resume after restart. Re-reading does
+  every eligible refused event as persisted `queued` work, then send the
+  original ledger events through the ordinary Runtime intake path in bounded waves (25 at a
+  time) on the background lane, so a large re-read does not starve incoming app events. A new
+  decision names the prior failure and the owner's re-read request. Repeated requests never
+  re-ingest completed events (a claimed event is pending, not missed, so `queued` matches the
+  count the owner saw); pending claims resume after restart. Re-reading does
   not bypass the engine's trust check and does not append a duplicate inbound event.
   Other permanent failures do not qualify. This is an **owner-triggered mutation**,
   not a read-only observation or a north contract extension.

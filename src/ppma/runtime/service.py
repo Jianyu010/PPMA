@@ -10,7 +10,7 @@ only — it never decides domain truth and never commits state.
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -71,6 +71,10 @@ BACKGROUND_WORKERS = 4
 """The background lane's workers (#859): a plain app event's gate and extract run before the
 space's ingest lock, so up to four intakes read their event at once (jurisdiction, commits and
 every other lane stay as they were)."""
+
+REREAD_BATCH = 25
+"""Re-reads handed to the background lane per wave (#902): a large re-read stays behind no more
+than one wave, so app events arriving during it still reach the workers promptly."""
 
 _UNKNOWN_APP_VERSION = "0.0.0"
 
@@ -308,8 +312,9 @@ class Runtime:
                 for continuation in await self._core.owed_continuations(space):
                     self._lanes[continuation_lane].submit_detached(LaneItem(trigger=continuation))
                 # A read-again claim was committed before queueing; a crash may cut the handoff.
-                for event_id in await self._core.queued_refusals(space):
-                    await self._queue_refused_event(space, event_id)
+                queued = list(await self._core.queued_refusals(space))
+                if queued:
+                    self._start_reread(space, queued)
         # A dispatch a restart cut off runs again from the envelope its record kept (#171).
         for resumed in resumed_dispatches:
             task = asyncio.create_task(self._dispatches.resume_dispatch(resumed))
@@ -322,23 +327,50 @@ class Runtime:
         """Number of refused app events the owner can ask to re-read (#560)."""
         return await self._core.available_refusals(space)
 
+    async def reread_pending(self, space: str) -> int:
+        """Refused events claimed and owed a re-read that has not finished yet (#902)."""
+        return len(await self._core.queued_refusals(space))
+
     async def reread_refused(self, space: str) -> int:
-        """Claim at most 25 events durably, then queue on the ordinary intake lane."""
-        claimed = await self._core.claim_refusals(space)
-        for event_id in claimed:
-            await self._queue_refused_event(space, event_id)
+        """Claim every eligible refusal durably, then re-read them on the background lane.
+
+        One durable claim makes the queued count match the count the owner's card showed; the
+        drain paces the lane so a large re-read cannot starve incoming app events (#560, #902).
+        """
+        claimed = list(await self._core.claim_refusals(space, limit=None))
+        if claimed:
+            self._start_reread(space, claimed)
         return len(claimed)
 
-    async def _queue_refused_event(self, space: str, event_id: str) -> None:
-        entry = await self._ledger.get(space, event_id)
-        if entry is None:
-            logger.error("clearance reread: missing ledger event %s in %s", event_id, space)
-            return
-        # Do not pass through doorbell: its dedupe is correct. This is a new Core trigger with
-        # the kept event, not a second app message or a bypass of the engine trust check.
-        self._lanes[BACKGROUND.name].submit_detached(
-            LaneItem(trigger=EventTrigger(space, entry.seq, entry.message, reread=True))
-        )
+    def _start_reread(self, space: str, event_ids: Sequence[str]) -> None:
+        """Hand a claimed re-read to a background drain task, fire-and-forget (#902)."""
+        task = asyncio.create_task(self._drain_rereads(space, event_ids))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _drain_rereads(self, space: str, event_ids: Sequence[str]) -> None:
+        """Queue the claimed events on the background lane ``REREAD_BATCH`` at a time (#902).
+
+        Each wave settles before the next is submitted, so the lane holds at most one wave of
+        re-reads and app events submitted meanwhile keep their place. Do not pass through the
+        doorbell: its dedupe is correct. This is a new Core trigger with the kept event, not a
+        second app message or a bypass of the engine trust check.
+        """
+        lane = self._lanes[BACKGROUND.name]
+        for start in range(0, len(event_ids), REREAD_BATCH):
+            futures: list[asyncio.Future[Handled]] = []
+            for event_id in event_ids[start : start + REREAD_BATCH]:
+                entry = await self._ledger.get(space, event_id)
+                if entry is None:
+                    logger.error("clearance reread: missing ledger event %s in %s", event_id, space)
+                    continue
+                futures.append(
+                    lane.submit(
+                        LaneItem(trigger=EventTrigger(space, entry.seq, entry.message, reread=True))
+                    )
+                )
+            if futures:
+                await asyncio.gather(*futures, return_exceptions=True)
 
     async def wake_due(self, space: str, *, kind: str | None = None) -> bool:
         """Queue a Commander wake for ``space``'s wake records, if it has any; ``True`` if queued.
