@@ -107,6 +107,52 @@ async def test_unknown_tool_is_rejected(
     assert backend.outcome_posts()[-1]["payload"]["status"] == "rejected"
 
 
+async def test_headless_runtime_rejects_unanswerable_ask(
+    runtime_factory: RuntimeFactory, tmp_path: Path, backend: Any, command: CommandFactory
+) -> None:
+    app = runtime_factory(tmp_path / "headless.db")
+    app._can_ask = False
+    calls: list[str] = []
+
+    @app.local_tool("demo.ask_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        calls.append(call.command_id)
+        return {"ok": True}
+
+    cmd = command("demo.ask_thing", confidence=1.0)
+    await app._handle_command(cmd)
+    await app._handle_command(cmd)  # replay cannot execute or duplicate a terminal outcome
+    await app.deliver_outbox()
+
+    assert calls == []
+    assert app.pending_confirmations() == []
+    outcomes = backend.outcome_posts()
+    assert len(outcomes) == 1
+    assert outcomes[0]["payload"]["status"] == "rejected"
+    assert outcomes[0]["payload"]["path"] == "auto"
+    assert "cannot ask" in outcomes[0]["payload"]["detail"]
+
+
+async def test_headless_runtime_still_executes_auto_commands(
+    runtime_factory: RuntimeFactory, tmp_path: Path, backend: Any, command: CommandFactory
+) -> None:
+    app = runtime_factory(tmp_path / "headless-auto.db")
+    app._can_ask = False
+    calls: list[str] = []
+
+    @app.local_tool("demo.do_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        calls.append(call.command_id)
+        return {"ok": True}
+
+    cmd = command("demo.do_thing", confidence=0.9)
+    await app._handle_command(cmd)
+    await app.deliver_outbox()
+
+    assert calls == [cmd.id]
+    assert backend.outcome_posts()[-1]["payload"]["status"] == "executed"
+
+
 async def test_ask_accept_executes_with_path_asked(
     runtime: AppRuntime, backend: Any, command: CommandFactory
 ) -> None:
