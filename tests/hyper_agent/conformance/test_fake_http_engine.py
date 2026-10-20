@@ -7,12 +7,15 @@ All requests stay on a transient 127.0.0.1 listener; no provider calls occur.
 from __future__ import annotations
 
 import asyncio
+import urllib.error
+import urllib.request
 from datetime import UTC, datetime
 from time import monotonic
+from typing import Any
 
 import pytest
 
-from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
+from ppma.hyper_agent.adapters.agents.llm_client import LLMClient, post_json
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.ports import (
@@ -26,7 +29,11 @@ from ppma.hyper_agent.ports import (
     TransientInferenceError,
     TrustLevel,
 )
-from tests.hyper_agent.conformance.fake_http_engine import EngineReply, fake_http_engine
+from tests.hyper_agent.conformance.fake_http_engine import (
+    MAX_REQUEST_BYTES,
+    EngineReply,
+    fake_http_engine,
+)
 
 SCHEMA = {
     "type": "object",
@@ -125,13 +132,52 @@ def test_socket_disconnect_is_transient_not_a_bare_exception() -> None:
 
 
 def test_slow_http_response_observes_ask_budget() -> None:
-    """A delayed response exceeds the short socket timeout without blocking indefinitely."""
-    with fake_http_engine([EngineReply(delay_seconds=0.3)]) as engine:
+    """Actual socket transport receives the ask's deadline, not a loose default."""
+    timeouts: list[float] = []
+
+    def observed_post(
+        url: str, headers: dict[str, str], body: dict[str, Any], timeout: float
+    ) -> dict[str, Any]:
+        timeouts.append(timeout)
+        return post_json(url, headers, body, timeout)
+
+    with fake_http_engine([EngineReply(delay_seconds=0.5)]) as engine:
+        agent = OpenAIAgent(
+            LLMClient(base_url=engine.base_url, model="fake-conformance-model", post=observed_post),
+            clock=lambda: datetime.now(UTC),
+        )
         start = monotonic()
         with pytest.raises(TransientInferenceError):
-            asyncio.run(_ask(engine.base_url).ask(_request(budget_seconds=0.03)))
-        assert monotonic() - start < 0.9
+            asyncio.run(agent.ask(_request(budget_seconds=0.03)))
+        assert timeouts == [0.03], "the 30 ms ask budget must reach the real socket"
+        assert monotonic() - start < 0.3, "a 500 ms reply must not overrun the ask budget"
+        assert engine.wait_for_calls(1, timeout=1.0), "the server must observe the physical POST"
         assert engine.calls == 1
+
+
+@pytest.mark.parametrize(
+    ("route", "body", "status"),
+    [
+        ("/missing", b'{"probe": true}', 404),
+        ("/chat/completions", b"{broken json", 400),
+        ("/chat/completions", b"x" * (MAX_REQUEST_BYTES + 1), 413),
+    ],
+)
+def test_rejected_http_requests_return_status_not_socket_reset(
+    route: str, body: bytes, status: int
+) -> None:
+    """Invalid/oversized local requests yield HTTP errors after consuming their bodies."""
+    with fake_http_engine([EngineReply()]) as engine:
+        request = urllib.request.Request(
+            f"{engine.base_url}{route}",
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(request, timeout=3)
+        assert error.value.code == status
+        assert engine.calls == 0
 
 
 def test_denied_trust_never_reaches_loopback_engine() -> None:
