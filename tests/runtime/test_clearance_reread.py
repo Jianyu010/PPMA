@@ -11,7 +11,7 @@ import pytest
 from ppma.bootstrap.wiring import wire_core
 from ppma.core.calibration import FixedCalibrator
 from ppma.core.commit import Committer
-from ppma.core.triggers import EventTrigger
+from ppma.core.triggers import BACKGROUND, EventTrigger
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent, default_answer
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest
@@ -198,6 +198,75 @@ class _SwitchAgent:
         )
 
 
+def _switch_built(root: Path) -> tuple[helpers.Built, _SwitchAgent]:
+    """A Runtime whose agent refuses uncleared labels, then can be cleared by the owner."""
+    ledger = InMemoryEventLedger()
+    state = InMemoryStateStore()
+    committer = Committer(ledger, state)
+    inner = helpers.fake_agent()
+    switched = _SwitchAgent(inner)
+    wired = wire_core(
+        committer,
+        state,
+        ledger,
+        switched,
+        calibrator=FixedCalibrator(),
+        clock=helpers.utcnow,
+        ids=new_ulid,
+    )
+    runtime = Runtime(wired.core, wired.router, ledger, wired.harness, Sandbox(root), state=state)
+    return (
+        helpers.Built(runtime, wired.core, ledger, state, wired.views, inner, wired.router),
+        switched,
+    )
+
+
+async def _refuse_many(built: helpers.Built, count: int) -> None:
+    """Ingest ``count`` app events and wait until every one is refused and eligible."""
+    messages = [
+        helpers.event("s1", "notes.page_saved", payload={"title": f"note {index}"})
+        for index in range(count)
+    ]
+    await built.runtime.doorbell.ingest("s1", MessageBatch(messages=messages))
+    with anyio.fail_after(10):
+        while await built.runtime.reread_available("s1") < count:
+            await anyio.sleep(0.01)
+
+
+@pytest.mark.anyio
+async def test_one_read_again_queues_every_refusal_so_a_second_call_queues_none(
+    tmp_path: Path,
+) -> None:
+    """#902: the card's count and the queued count agree; a pending re-read is not re-queued."""
+    built, switched = _switch_built(tmp_path)
+    await built.runtime.start()
+    try:
+        await _refuse_many(built, 30)
+        switched.approve()
+        assert await built.runtime.reread_refused("s1") == 30
+        assert await built.runtime.reread_refused("s1") == 0
+        with anyio.fail_after(10):
+            while await built.runtime.reread_available("s1") != 0:
+                await anyio.sleep(0.01)
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_missed_count_excludes_events_already_queued_for_reread(tmp_path: Path) -> None:
+    """#902: once claimed, an event is pending, not missed, until its re-read finishes."""
+    built, _ = _switch_built(tmp_path)
+    await built.runtime.start()
+    try:
+        await _refuse_many(built, 30)
+        claimed = await built.core.claim_refusals("s1", limit=None)
+        assert len(claimed) == 30
+        assert await built.runtime.reread_available("s1") == 0
+        assert await built.runtime.reread_pending("s1") == 30
+    finally:
+        await built.runtime.stop()
+
+
 @pytest.mark.anyio
 async def test_real_clearance_guard_refuses_unsent_then_allows_reread(tmp_path: Path) -> None:
     ledger = InMemoryEventLedger()
@@ -328,6 +397,228 @@ async def test_missing_original_event_is_retired_before_a_replay_claim(tmp_path:
         assert record is not None
         assert record.value["status"] == "gone"
         assert await built.core.queued_refusals("s1") == []
+        assert await built.runtime.reread_available("s1") == 0
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_a_claim_the_drain_cannot_find_is_released_not_left_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#902 review F1: a claim whose event the drain cannot read never stays pending forever."""
+    built = helpers.build_runtime(tmp_path, agent=_agent())
+    await built.runtime.start()
+    try:
+        message = helpers.event("s1", "notes.page_saved", payload={"title": "Planning"})
+        await built.runtime.doorbell.ingest("s1", MessageBatch(messages=[message]))
+        await _refused(built, message.id)
+        assert await built.core.claim_refusals("s1", limit=None) == [message.id]
+
+        async def vanished(space: str, event_id: str) -> None:
+            return None
+
+        monkeypatch.setattr(built.runtime._ledger, "get", vanished)
+        await built.runtime._drain_rereads("s1", [message.id])
+        assert await built.runtime.reread_pending("s1") == 0
+        marker = await built.state.get("s1", f"refusals/{message.id}")
+        assert marker is not None
+        assert marker.value["status"] == "gone"
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_a_failed_drain_hands_its_claims_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#902 review F1: an exception in the drain releases the claims it had not finished."""
+    built = helpers.build_runtime(tmp_path, agent=_agent())
+    await built.runtime.start()
+    try:
+        message = helpers.event("s1", "notes.page_saved", payload={"title": "Planning"})
+        await built.runtime.doorbell.ingest("s1", MessageBatch(messages=[message]))
+        await _refused(built, message.id)
+        assert await built.core.claim_refusals("s1", limit=None) == [message.id]
+
+        def broken(item: LaneItem) -> None:
+            raise RuntimeError("lane refused the item")
+
+        monkeypatch.setattr(built.runtime._lanes[BACKGROUND.name], "submit", broken)
+        await built.runtime._drain_rereads("s1", [message.id])
+        assert await built.runtime.reread_pending("s1") == 0
+        assert await built.runtime.reread_available("s1") == 1
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_a_failed_drain_never_hands_back_a_re_read_already_in_flight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#902 review F3: only claims the drain had not handed to the lane are released."""
+    built = helpers.build_runtime(
+        tmp_path,
+        agent=helpers.fake_agent(
+            {
+                "ingest.gate": [
+                    *[
+                        NotClearedError(
+                            "not cleared for health",
+                            engine="fake",
+                            level="cloud",
+                            missing=frozenset({"health"}),
+                        )
+                    ]
+                    * 2,
+                    default_answer,
+                ]
+            }
+        ),
+    )
+    await built.runtime.start()
+    try:
+        first = helpers.event("s1", "notes.page_saved", payload={"title": "One"})
+        second = helpers.event("s1", "notes.page_saved", payload={"title": "Two"})
+        await built.runtime.doorbell.ingest("s1", MessageBatch(messages=[first]))
+        await _refused(built, first.id)
+        await built.runtime.doorbell.ingest("s1", MessageBatch(messages=[second]))
+        await _refused(built, second.id)
+        claimed = await built.core.claim_refusals("s1", limit=None)
+        assert set(claimed) == {first.id, second.id}
+
+        lane = built.runtime._lanes[BACKGROUND.name]
+        real = lane.submit
+
+        def once(item: LaneItem) -> Any:
+            if item.trigger.message.id == claimed[1]:  # type: ignore[union-attr]  # an EventTrigger
+                raise RuntimeError("lane refused the item")
+            return real(item)
+
+        monkeypatch.setattr(lane, "submit", once)
+        await built.runtime._drain_rereads("s1", claimed)
+        # The one handed on is read (done); only the one never handed on is offered again.
+        assert (await _done(built, claimed[0]))["status"] == "done"
+        marker = await built.state.get("s1", f"refusals/{claimed[1]}")
+        assert marker is not None
+        assert marker.value["status"] == "refused"
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_a_parked_wave_hands_the_rest_back_instead_of_stalling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#902 review F4: a re-read parked on a down engine never holds later waves as pending."""
+    from ppma.runtime import service
+
+    monkeypatch.setattr(service, "REREAD_BATCH", 1)
+    monkeypatch.setattr(service, "REREAD_WAVE_TIMEOUT", 0.05)
+    built = helpers.build_runtime(
+        tmp_path,
+        agent=helpers.fake_agent(
+            {
+                "ingest.gate": [
+                    *[
+                        NotClearedError(
+                            "not cleared for health",
+                            engine="fake",
+                            level="cloud",
+                            missing=frozenset({"health"}),
+                        )
+                    ]
+                    * 2,
+                    default_answer,
+                ]
+            }
+        ),
+    )
+    await built.runtime.start()
+    try:
+        first = helpers.event("s1", "notes.page_saved", payload={"title": "One"})
+        second = helpers.event("s1", "notes.page_saved", payload={"title": "Two"})
+        await built.runtime.doorbell.ingest("s1", MessageBatch(messages=[first]))
+        await _refused(built, first.id)
+        await built.runtime.doorbell.ingest("s1", MessageBatch(messages=[second]))
+        await _refused(built, second.id)
+        claimed = await built.core.claim_refusals("s1", limit=None)
+        before = await built.state.get("s1", f"refusals/{claimed[1]}")
+        assert before is not None
+
+        lane = built.runtime._lanes[BACKGROUND.name]
+        parked: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+        monkeypatch.setattr(lane, "submit", lambda item: parked)  # the engine never comes back
+
+        with anyio.fail_after(5):
+            await built.runtime._drain_rereads("s1", claimed)
+        # The parked one stays owed (it settles itself when it runs); the rest is offered again.
+        assert await built.core.queued_refusals("s1") == [claimed[0]]
+        after = await built.state.get("s1", f"refusals/{claimed[1]}")
+        assert after is not None
+        assert after.value["status"] == "refused"
+        # F5: a release keeps the original refusal time, so the seven-day window never extends.
+        assert after.value["at"] == before.value["at"]
+        parked.cancel()
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_a_slow_wave_that_keeps_finishing_is_not_parked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#902 review F6: a wave longer than the window is waited for while items keep finishing."""
+    from ppma.runtime import service
+
+    monkeypatch.setattr(service, "REREAD_BATCH", 3)
+    monkeypatch.setattr(service, "REREAD_WAVE_TIMEOUT", 0.1)
+    built = helpers.build_runtime(
+        tmp_path,
+        agent=helpers.fake_agent(
+            {
+                "ingest.gate": [
+                    *[
+                        NotClearedError(
+                            "not cleared for health",
+                            engine="fake",
+                            level="cloud",
+                            missing=frozenset({"health"}),
+                        )
+                    ]
+                    * 4,
+                    default_answer,
+                ]
+            }
+        ),
+    )
+    await built.runtime.start()
+    try:
+        events = [
+            helpers.event("s1", "notes.page_saved", payload={"title": str(n)}) for n in range(4)
+        ]
+        for message in events:
+            await built.runtime.doorbell.ingest("s1", MessageBatch(messages=[message]))
+            await _refused(built, message.id)
+        claimed = await built.core.claim_refusals("s1", limit=None)
+        assert len(claimed) == 4
+
+        loop = asyncio.get_running_loop()
+        submitted: list[str] = []
+
+        def slow(item: LaneItem) -> asyncio.Future[Any]:
+            # Each re-read finishes 0.07 s after the previous one: a wave of three takes 0.21 s,
+            # twice the window, yet every window sees progress.
+            submitted.append(item.trigger.message.id)  # type: ignore[union-attr]  # EventTrigger
+            future: asyncio.Future[Any] = loop.create_future()
+            loop.call_later(0.07 * (len(submitted) % 3 or 3), future.set_result, None)
+            return future
+
+        monkeypatch.setattr(built.runtime._lanes[BACKGROUND.name], "submit", slow)
+        with anyio.fail_after(5):
+            await built.runtime._drain_rereads("s1", claimed)
+        # Every claim was handed on and none was given back as missed.
+        assert submitted == claimed
         assert await built.runtime.reread_available("s1") == 0
     finally:
         await built.runtime.stop()

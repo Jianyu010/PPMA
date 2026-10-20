@@ -415,9 +415,13 @@ class EpistemicCore:
         """How many owner-readable app events could be attempted again."""
         return len(await self._refused_candidates(space))
 
-    async def claim_refusals(self, space: str, *, limit: int = 25) -> list[str]:
-        """Persist bounded replay intents before Runtime queues anything (restart safe)."""
-        if not 1 <= limit <= 25:
+    async def claim_refusals(self, space: str, *, limit: int | None = 25) -> list[str]:
+        """Persist replay intents before Runtime queues anything (restart safe).
+
+        ``limit`` bounds a single commit; ``None`` claims every eligible refusal at once, so the
+        owner's one *Read again* covers exactly the count the card showed (#902).
+        """
+        if limit is not None and not 1 <= limit <= 25:
             raise ValueError("re-read limit must be between 1 and 25")
         if not await self._refused_candidates(space):
             return []
@@ -459,6 +463,38 @@ class EpistemicCore:
 
         await self._commit.apply(space, build, trigger="clearance:reread_requested")
         return claimed
+
+    async def release_refusals(self, space: str, event_ids: Sequence[str]) -> int:
+        """Retire claims a re-read could not hand on (#902): ``gone`` when the kept event left the
+        ledger, else back to ``refused`` so the owner can ask again. Only still-``queued`` claims
+        change; returns how many did."""
+        if not event_ids:
+            return 0
+        released = 0
+        decision_id = self._ids()
+
+        async def build(version: int) -> ActivationDecision:
+            nonlocal released
+            deltas: list[Delta] = []
+            for event_id in event_ids:
+                record = await self._state.get(space, f"{REFUSALS_PREFIX}{event_id}")
+                if record is None or record.value.get("status") != "queued":
+                    continue
+                kept = await self._ledger.get(space, event_id) is not None
+                # The original refusal time stays: a release never extends the seven-day window.
+                value = {**record.value, "status": "refused" if kept else "gone"}
+                deltas.append(Delta(record.key, value))
+            released = len(deltas)
+            return decision(
+                decision_id,
+                rationale=f"released {released} clearance re-read claims the drain could not queue",
+                basis=(BasisRef("clearance_reread", "runtime"),),
+                deltas=tuple(deltas),
+                expected_version=version,
+            )
+
+        await self._commit.apply(space, build, trigger="clearance:reread_released")
+        return released
 
     async def queued_refusals(self, space: str) -> list[str]:
         """Replay work persisted before a crash but not yet committed as done."""

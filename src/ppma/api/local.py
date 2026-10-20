@@ -17,10 +17,11 @@ routes read only; the explicitly requested event re-read below commits recovery 
   ``timeout`` seconds. No clock moves: a timer due later is not waited for.
 - ``GET /_local/export`` — the owner's readable copy of a space: a versioned zip of JSON and
   files (``docs/specs/export-format.md``; ADR-0035, #462), plaintext.
-- ``GET /_local/events/refusals`` — count of recent, durable engine-clearance failures
-  eligible for owner-requested app-event re-reading (seven-day lookback).
-- ``POST /_local/events/read-again`` — persist up to 25 re-read claims and queue the
-  original events on the existing intake lane. Owner-only, never a doorbell resend.
+- ``GET /_local/events/refusals`` — counts of recent, durable engine-clearance failures: how
+  many are still missed (eligible for owner-requested re-reading, seven-day lookback, queued
+  ones excluded) and how many are already owed a re-read.
+- ``POST /_local/events/read-again`` — durably claim every eligible event and queue the
+  originals on the background intake lane in bounded waves. Owner-only, never a doorbell resend.
 - ``GET /_local/flow/event-types`` — every event type the registered manifests declare, with its
   declared sensitivity label: what the app's Privacy area offers to relabel (ADR-0033, #433).
 
@@ -228,8 +229,16 @@ def local_router(dependencies: Sequence[Depends]) -> APIRouter:
 
     @router.get("/_local/events/refusals")
     async def event_refusals(request: Request, space: str = LOCAL_SPACE) -> dict[str, int]:
-        """Owner-only count of clearance-refused app events eligible for a re-read (#560)."""
-        return {"available": await _runtime(request).reread_available(space)}
+        """Owner-only counts of clearance-refused app events (#560, #902).
+
+        ``available`` are still missed (eligible, not yet claimed); ``pending`` are claimed and
+        owed a re-read but not finished, so the GUI never counts them as missed again.
+        """
+        runtime = _runtime(request)
+        return {
+            "available": await runtime.reread_available(space),
+            "pending": await runtime.reread_pending(space),
+        }
 
     @router.post("/_local/events/read-again")
     async def read_events_again(request: Request, space: str = LOCAL_SPACE) -> dict[str, int]:
