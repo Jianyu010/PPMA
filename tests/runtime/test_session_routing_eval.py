@@ -159,6 +159,16 @@ def test_invalid_session_text_fields_rejected(tmp_path: Path, field: str, invali
         load_fixture(path)
 
 
+@pytest.mark.parametrize("field", ["id", "anchors"])
+def test_missing_session_identity_fields_rejected(tmp_path: Path, field: str) -> None:
+    raw = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    del raw["sessions"][0][field]
+    path = tmp_path / "invalid-session.json"
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(ValueError, match="nonempty id and anchors"):
+        load_fixture(path)
+
+
 def test_macro_metrics_ignore_undefined_classes() -> None:
     cases = (
         Case("one", "baseline", "", (), "code"),
