@@ -451,8 +451,18 @@ modules and their record shapes; its §12 lists where the code deviates from the
   partition's labels. A running Worker takes the dispatch as a pending input and no second
   mission starts; an idle one gets the covered track deltas since its watermark and starts,
   its input kept as `current` until the review. The dispatch runner replays the transcript in
-  `DispatchEnvelope.transcript` (`core/workers/replay.py`). The review, compaction, resets
-  (#916) and the lifecycle (#917) follow; until #916 a Worker stays running after its review.
+  `DispatchEnvelope.transcript` (`core/workers/replay.py`). The review (`core/facade/workers.py`,
+  `workers/review.py`, `workers/settle.py`, #916) is its own commit right after the report's
+  intake: it appends the mission's input, report and a model-free verdict (accepted, modified,
+  rejected) to the transcript the mission ran on, takes the handoff note only from a mission it
+  did not reject, then applies what is owed in order (retire > one reset > one compaction) and
+  starts one next mission for the pending inputs, in ledger order. Compaction
+  (`workers/compact.py`) replaces the transcript with a new base and the dated note once it
+  passes `PPMA_WORKERS_COMPACT_AT` (default 2) times its base; a reset does the same into a new
+  partition (model, trust, clearance, partition; drift on `handoff_applied: false` or two
+  rejections in a row), keeping the note only where rule 13 still covers it. Operations that
+  fall due while a mission runs wait in `owed`; `workers/stats` counts each by reason. The
+  lifecycle (#917) follows.
 - **Agents** (`hyper_agent/adapters/agents/`) ─ `fake` (scriptable per task; every test),
   headless Claude Code (`claude -p`, the development agent), OpenAI-compatible, record/replay, a
   routing table by task and media class; missions run as one `mission.run` ask (`AskHarness`), as

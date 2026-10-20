@@ -657,12 +657,15 @@ class EpistemicCore:
                     message = mission_message(
                         dispatch_id, result, message_id=message_id, space=space, now=self._clock()
                     )
-                    handled = await self._events.mission_report(
+                    reported = await self._events.mission_report(
                         space, dispatch_id, result, message=message
                     )
                     handled = await self._events.after_entries(
-                        space, handled, trigger=f"dispatch:{dispatch_id}"
+                        space, reported, trigger=f"dispatch:{dispatch_id}"
                     )
+                    if handled is not reported:
+                        # A trim's commit must not drop the next mission the review queued.
+                        handled = replace(handled, queued=(*reported.queued, *handled.queued))
                 await self._committer.emit(
                     space,
                     PPMA_MISSION_REPORTED,

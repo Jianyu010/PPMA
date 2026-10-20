@@ -50,6 +50,9 @@ class MessageKind(StrEnum):
     """A mission's report: what it says it did and found, at most about 200 words."""
     VERDICT = "verdict"
     """The Core's verdict on that mission's proposals."""
+    NOTE = "note"
+    """A handoff note the Core accepted: kept as ``handoff_note``, never in the transcript until
+    a compaction folds it into the new base (point 6)."""
 
 
 class TranscriptMessage(_Frozen):
@@ -150,6 +153,8 @@ class WorkerRecord(_Frozen):
     created_at: AwareUtc
     last_input_at: AwareUtc
     missions: int = Field(default=0, ge=0)
+    rejected_in_row: int = Field(default=0, ge=0)
+    """Missions on this Worker the Core rejected in a row; two is topic drift (point 7)."""
 
     @property
     def size(self) -> int:

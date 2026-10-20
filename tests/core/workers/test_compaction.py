@@ -1,0 +1,80 @@
+"""Compaction at the size threshold (ADR-0041 point 6)."""
+
+import asyncio
+
+import pytest
+
+from ppma.bootstrap.wiring import worker_settings
+from ppma.core.workers import MessageKind, track_key
+from ppma.core.workers.settings import COMPACT_FACTOR, WorkerSettings
+from ppma.core.workers.stats import STATS_KEY
+from tests.core.workers import helpers as h
+
+LONG = " ".join(["finding"] * 600)
+
+
+def test_a_review_past_twice_the_base_compacts_onto_a_new_base_and_the_note() -> None:
+    async def scenario() -> None:
+        state = h.store()
+        await h.dispatch(state, "d1")
+        settled = await h.review(state, "d1", h.result("d1", report=LONG))
+        assert settled is not None
+        assert settled.applied == ("compacted (size)",)
+        after = await h.worker(state)
+        (base,) = after.transcript
+        assert base.kind is MessageKind.BASE
+        assert LONG not in base.text, "no message before the new base remains"
+        assert "Handoff note, as of change #" in base.text
+        assert "they win" in base.text, "the note is dated so the base wins"
+        assert after.watermark == await state.version(h.SPACE) - 1
+        assert after.base_tokens == after.size
+        stats = await state.get(h.SPACE, STATS_KEY)
+        assert stats is not None
+        assert stats.value["compactions"] == {"size": 1}
+
+    asyncio.run(scenario())
+
+
+def test_the_threshold_is_configurable() -> None:
+    async def scenario() -> None:
+        state = h.store()
+        await h.dispatch(state, "d1")
+        settled = await h.review(state, "d1", h.result("d1", report=LONG), compact_factor=100)
+        assert settled is not None
+        assert settled.applied == ()
+        assert len((await h.worker(state)).transcript) == 4
+
+    asyncio.run(scenario())
+
+
+def test_deltas_that_pass_the_threshold_compact_before_the_next_mission() -> None:
+    async def scenario() -> None:
+        state = h.store()
+        await h.dispatch(state, "d1")
+        await h.review(state, "d1")
+        idle = await h.worker(state)
+        await h.commit(
+            state,
+            {
+                track_key(idle.watermark + 1): {
+                    "text": LONG,
+                    "sources": [h.CODE.model_dump(mode="json")],
+                }
+            },
+        )
+        routed = await h.dispatch(state, "d2")
+        assert routed.run
+        after = await h.worker(state)
+        assert len(after.transcript) == 1, "the next input pays one full prefix"
+        assert after.running == "d2"
+        assert after.watermark >= idle.watermark + 1
+
+    asyncio.run(scenario())
+
+
+def test_settings_reject_a_factor_below_one_and_read_the_environment() -> None:
+    with pytest.raises(ValueError, match="compaction factor"):
+        WorkerSettings(compact_factor=0.5)
+    assert worker_settings({}).compact_factor == COMPACT_FACTOR
+    assert worker_settings({"PPMA_WORKERS_COMPACT_AT": "1.5"}).compact_factor == 1.5
+    assert worker_settings({"PPMA_WORKERS_COMPACT_AT": "x"}).compact_factor == COMPACT_FACTOR
