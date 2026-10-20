@@ -237,11 +237,8 @@ _fallback_root: Path | None = None
 
 _fallback_lock = threading.Lock()
 
-_in_flight: dict[Path, int] = {}
-"""Core asks running per stable working directory: only the first one in clears it (F3)."""
-
-_clearing: dict[Path, asyncio.Future[None]] = {}
-"""The first ask's clearing of a directory, which later asks wait for before they start."""
+_core_locks: dict[Path, asyncio.Lock] = {}
+"""One process-local lock per Core workdir; all asks to that directory run serially (#951)."""
 
 
 def _instance_tag(hidden: Sequence[Path]) -> str:
@@ -269,11 +266,6 @@ def _ours(path: Path) -> bool:
     )
 
 
-def _make_dir(path: Path) -> None:
-    """Create ``path`` if needed, leaving what it holds (another ask is running in it)."""
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
-
-
 def _empty_dir(path: Path) -> None:
     """Create ``path`` if needed and remove whatever it holds (without following symlinks).
 
@@ -284,10 +276,12 @@ def _empty_dir(path: Path) -> None:
             path.unlink()
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     for child in path.iterdir():
-        if child.is_symlink() or child.is_file():
-            child.unlink(missing_ok=True)
+        # Only real directories may be traversed. FIFOs/sockets/devices must be unlinked
+        # directly: passing them to rmtree can leave them behind or block (#959 F6).
+        if stat.S_ISDIR(child.lstat().st_mode):
+            shutil.rmtree(child)
         else:
-            shutil.rmtree(child, ignore_errors=True)
+            child.unlink(missing_ok=True)
 
 
 class CliAgent:
@@ -393,31 +387,38 @@ class CliAgent:
             return left
 
         remaining()
-        # A mission's dispatch runs in its own workspace (``cwd``), which outlives the ask and
-        # is never removed here. Every other (Core) ask shares one stable directory per agent
-        # kind and model, so the environment prefix stays identical between asks (#951).
-        core = self._cwd is None
+        # Missions retain their own workspace. Core keeps one stable path, but each
+        # request holds its per-path lock across clearing and CLI execution: concurrently
+        # running asks cannot observe one another's scratch files (#959 F3).
         if self._cwd is not None:
             workdir = self._cwd
+            lock = None
         else:
-            # Concurrent Core asks of one kind and model share the directory; only the first
-            # one in clears it, so a later ask never deletes what a running one holds (F3).
             workdir = await asyncio.to_thread(self._core_path)
-            first = not _in_flight.get(workdir)
-            _in_flight[workdir] = _in_flight.get(workdir, 0) + 1
+            lock = _core_locks.setdefault(workdir, asyncio.Lock())
+        if lock is not None:
+            await lock.acquire()
         try:
-            if core and first:
-                cleared = _clearing[workdir] = asyncio.get_running_loop().create_future()
+            if lock is not None:
+                # Cancelling an asyncio.to_thread await does NOT stop its worker thread.
+                # Shield the clear, and on cancellation keep the lock until the worker is
+                # actually finished; otherwise a following ask can race with deletion (F7).
+                clearing = asyncio.create_task(asyncio.to_thread(_empty_dir, workdir))
                 try:
-                    await asyncio.to_thread(_empty_dir, workdir)
-                finally:
-                    cleared.set_result(None)
-                    _clearing.pop(workdir, None)
-            elif core:
-                pending = _clearing.get(workdir)
-                if pending is not None:  # never start inside a directory still being cleared
-                    await asyncio.shield(pending)
-                await asyncio.to_thread(_make_dir, workdir)
+                    await asyncio.shield(clearing)
+                except asyncio.CancelledError:
+                    while not clearing.done():
+                        try:
+                            await asyncio.shield(clearing)
+                        except asyncio.CancelledError:
+                            continue
+                        except Exception:
+                            break
+                    if clearing.done() and not clearing.cancelled():
+                        with contextlib.suppress(Exception):
+                            clearing.result()
+                    raise
+            remaining()
             try:
                 argv = self._sandbox(self._argv(request), self._hidden, environ=os.environ)
             except SandboxUnavailable as exc:
@@ -459,9 +460,5 @@ class CliAgent:
 
             return await answer_with_reask(request, call)
         finally:
-            if core:
-                left = _in_flight.get(workdir, 1) - 1
-                if left:
-                    _in_flight[workdir] = left
-                else:
-                    _in_flight.pop(workdir, None)
+            if lock is not None:
+                lock.release()
