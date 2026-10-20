@@ -4,8 +4,10 @@ The surface has no size limit; growth meets resistance that rises with size. Whe
 resistance works is read here, from what the Core already records on every decision: a creating
 framing's proposal names ``BasisRef("size", "before=… level=… after=… created=… changed=…")``
 and a trim names ``BasisRef("size", "before=… after=… threshold=…")`` (``after`` is missing when
-the trim changed nothing). Days are UTC cohorts of the decision record's commit time, including
-days with no activity. The current trigger comes from ``surface/size``, the last trim's result.
+the trim changed nothing). A trim's ``before`` is a size the Core measured too, so it counts
+toward the day's largest size, and a trim that changed nothing left the surface at ``before``.
+Days are UTC cohorts of the decision record's commit time, including days with no
+activity. The current trigger comes from ``surface/size``, the last trim's result.
 
 The scan reads every decision record of the space once, O(decisions), never O(``days``): the
 latest size is reported even when it was measured before the window. A ref that does not parse
@@ -95,10 +97,16 @@ def _finish(counts: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _left(kind: str, fields: dict[str, int]) -> int:
+    """The size a decision left: its ``after``, or a trim's ``before`` when it changed nothing."""
+    return fields["after"] if "after" in fields or kind == "growth" else fields["before"]
+
+
 def _add(counts: dict[str, Any], kind: str, fields: dict[str, int], at: datetime) -> None:
     after = fields.get("after")
-    if after is not None:
-        counts["max_size"] = after if counts["max_size"] is None else max(counts["max_size"], after)
+    peak = max(fields["before"] if kind == "trim" else 0, _left(kind, fields))
+    counts["max_size"] = peak if counts["max_size"] is None else max(counts["max_size"], peak)
+    counts["last_size"] = _left(kind, fields)
     if kind == "trim":
         counts["trims"].append(
             {
@@ -170,15 +178,10 @@ class SurfaceGrowth:
                     malformed += 1
                     continue
                 kind, fields = parsed
-                after = fields.get("after")
-                if after is not None:
-                    latest = (after, record.updated_at.isoformat())
+                latest = (_left(kind, fields), record.updated_at.isoformat())
                 if record.updated_at < start:
                     continue
-                counts = daily[_day(record.updated_at)]
-                if after is not None:
-                    counts["last_size"] = after
-                _add(counts, kind, fields, record.updated_at)
+                _add(daily[_day(record.updated_at)], kind, fields, record.updated_at)
         total = _empty()
         for counts in daily.values():
             for key in ("proposals", "created", "changed"):

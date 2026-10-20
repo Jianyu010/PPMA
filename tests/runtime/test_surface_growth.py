@@ -75,6 +75,7 @@ async def test_daily_size_levels_trims_and_trigger() -> None:
         {"level": 0, "proposals": 2, "created": 3, "changed": 2, "add_share": 0.6}
     ]
     assert (today["last_size"], today["max_size"]) == (750, 1100)
+    assert report["daily"][1]["trims"] == []
     assert today["levels"] == [
         {"level": 1, "proposals": 2, "created": 1, "changed": 5, "add_share": 1 / 6}
     ]
@@ -111,10 +112,11 @@ async def test_trigger_moves_and_skipped_trim() -> None:
     assert today["trims"] == [
         {"at": NOW.isoformat(), "before": 2000, "after": None, "threshold": 1000}
     ]
-    assert today["last_size"] is None
-    assert today["max_size"] is None
+    # The skipped trim left the surface at what it measured.
+    assert (today["last_size"], today["max_size"]) == (2000, 2000)
     assert report["current"]["trigger"] == 2500
-    assert report["current"]["size"] is None
+    assert report["current"]["size"] == 2000
+    assert report["current"]["level"] == 2
 
 
 @pytest.mark.anyio
@@ -171,3 +173,16 @@ async def test_sqlite_reopen_and_utc_boundary(tmp_path: Path) -> None:
         assert report["current"]["size"] == 150
     finally:
         await state.close()
+
+
+@pytest.mark.anyio
+async def test_trim_before_is_the_peak() -> None:
+    clock = Clock()
+    state = InMemoryStateStore(clock=clock)
+    clock.at = NOW - timedelta(hours=2)
+    await decide(state, "d1", growth(100, 0, 300, 2, 0))
+    clock.at = NOW - timedelta(hours=1)  # grew through commits that record no size, then trimmed
+    await decide(state, "d2", "before=1500 after=400 threshold=1000")
+    report = await SurfaceGrowth(state, clock=lambda: NOW, base=BASE).snapshot("me", days=1)
+    (today,) = report["daily"]
+    assert (today["last_size"], today["max_size"]) == (400, 1500)

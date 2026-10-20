@@ -354,7 +354,7 @@ def _wire(
         exporter,
         AttentionMetrics(ledger, state, clock=clock),
         CalibrationReport(state),
-        SurfaceGrowth(state, clock=clock),
+        SurfaceGrowth(state, clock=clock, base=wired.trim_threshold),
     )
 
 
