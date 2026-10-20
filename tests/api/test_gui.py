@@ -169,6 +169,95 @@ def test_model_gui_live_status_refresh_does_not_redraw_inputs() -> None:
     }
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_model_gui_reloads_the_dispatch_roster_when_an_engine_changes() -> None:
+    """#934: the roster must be re-read after an engine change, so no stale row is offered.
+
+    The settings page loads the dispatch roster once. When the owner changes an engine (Save
+    dispatches ``ppma:engines-changed``), a row for the old engine can outlive it; ticking it
+    then sends an id the backend has already stopped accepting (``Unknown dispatch agent``).
+    The page must refresh the roster, never offer a checkbox for an id the backend would reject.
+    """
+    model = (ASSETS / "js" / "model.js").as_uri()
+    client = (ASSETS / "js" / "client.js").as_uri()
+    script = """
+      class TestNode {
+        constructor(tag, text = null) {
+          this.tag = tag; this.text = text; this.children = [];
+          this.events = {}; this.attrs = {}; this.isConnected = true;
+        }
+        setAttribute(k, v) { this.attrs[k] = v; }
+        addEventListener(name, cb) { this.events[name] = cb; }
+        append(child) { this.children.push(child); }
+        replaceChildren() { this.children = []; }
+        closest() { return null; }
+        contains() { return false; }
+        querySelector() { return null; }
+        flatten() { return [this, ...this.children.flatMap(n =>
+          typeof n.flatten === "function" ? n.flatten() : [])]; }
+        set textContent(value) { this.text = value; this.children = []; }
+        get textContent() { return this.text ?? this.children.map(c => c.textContent).join(""); }
+      }
+      globalThis.Node = TestNode;
+      globalThis.document = { createElement: tag => new TestNode(tag),
+        createTextNode: text => new TestNode("text", text), activeElement: null };
+      const handlers = {};
+      globalThis.window = { location: { search: "" },
+        setInterval: () => 1, clearInterval: () => {},
+        addEventListener: (name, cb) => { handlers[name] = cb; },
+        removeEventListener: name => { delete handlers[name]; } };
+      let dispatchReads = 0;
+      globalThis.fetch = async (url, options = {}) => {
+        if (url === "/_local/engines") return new Response(JSON.stringify([
+          {slot:"main",kind:"openai",base_url:"https://model.test/v1",model:"m",
+           has_api_key:true,status:"works",detail:null,trust:"cloud",cleared:[],
+           trust_source:"default"},
+          {slot:"system1",kind:null,status:"not_configured",trust:"cloud",cleared:[],
+           trust_source:"default"},
+        ]), {status:200});
+        if (url === "/_local/engines/dispatch") {
+          dispatchReads++;
+          return new Response(JSON.stringify(dispatchReads === 1
+            ? [{id:"main",kind:"openai",available:true,checked_in:false,detail:null,
+                workspace:false}]
+            : [{id:"claude-code",kind:"claude-code",available:true,checked_in:false,
+                detail:null,workspace:true}]), {status:200});
+        }
+        if (url === "/_local/engines/health") return new Response("[]", {status:200});
+        throw new Error("Unexpected request: " + url);
+      };
+      const {setSetupToken} = await import(__CLIENT__);
+      setSetupToken("test-owner-token");
+      const {renderModel} = await import(__MODEL__);
+      const root = new TestNode("root");
+      renderModel(root);
+      await new Promise(r => setImmediate(r));
+      const agents = () => root.flatten().filter(n => n.tag === "input" &&
+        "data-dispatch-agent" in n.attrs).map(n => n.attrs["data-dispatch-agent"]);
+      const before = agents();
+      // A Save on the settings page announces the engine change; the roster must be re-read.
+      handlers["ppma:engines-changed"]?.();
+      await new Promise(r => setImmediate(r));
+      await new Promise(r => setImmediate(r));
+      console.log(JSON.stringify({before, after: agents(),
+        listened: "ppma:engines-changed" in handlers, dispatchReads}));
+    """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    observed = json.loads(result.stdout)
+    assert observed["before"] == ["main"]
+    assert observed["listened"] is True
+    assert observed["after"] == ["claude-code"]
+    assert observed["dispatchReads"] == 2
+
+
 def test_model_clear_is_an_explicit_select_and_save_not_disconnect() -> None:
     model = (ASSETS / "js" / "model.js").read_text(encoding="utf-8")
     assert "Not configured (remove saved model)" in model

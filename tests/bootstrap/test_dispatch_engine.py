@@ -1,0 +1,52 @@
+"""#934: an API engine is a real, checkable dispatch agent, and never a stale roster row.
+
+#855 / ADR-0028 Amendment 2 intends every slot configured as an openai engine (the GUI's
+"API engine") to be dispatchable, run as a text-only mission. So the entry keeps its checkbox,
+and the write path accepts every id the view lists. The roster is derived from the engine
+slots, so a slot that stops being an openai engine leaves the roster; the settings page re-reads
+it after an engine change instead of offering an id the backend would reject.
+"""
+
+from pathlib import Path
+
+import pytest
+
+from ppma.hyper_agent.ports.settings import DispatchCheckIn, EngineUpdate
+from tests.hyper_agent.test_dispatch_roster import _manager, _openai, _which
+
+
+def test_the_api_engine_is_a_checkable_dispatch_agent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = _manager(tmp_path, monkeypatch)
+    _which(monkeypatch, "claude")
+    _openai(manager, "main")
+    listed = {view.id for view in manager.dispatch_agents()}
+    assert "main" in listed
+    # Every id the view lists is accepted by the write path in the same snapshot.
+    for agent_id in listed:
+        updated = manager.set_dispatch(agent_id, DispatchCheckIn(checked_in=True))
+        assert updated.id == agent_id
+
+
+def test_a_slot_that_stops_being_an_api_engine_leaves_the_roster(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = _manager(tmp_path, monkeypatch)
+    _which(monkeypatch, "claude")
+    _openai(manager, "main")
+    assert "main" in {view.id for view in manager.dispatch_agents()}
+    # The settings page re-reads the roster on `ppma:engines-changed` (#934) precisely because
+    # the id it just saw is rejected once the slot is no longer an openai engine.
+    manager.update("main", EngineUpdate(kind="claude-code"))
+    assert "main" not in {view.id for view in manager.dispatch_agents()}
+    with pytest.raises(ValueError, match="Unknown dispatch agent"):
+        manager.set_dispatch("main", DispatchCheckIn(checked_in=True))
+
+
+def test_an_unknown_id_is_still_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    manager = _manager(tmp_path, monkeypatch)
+    _which(monkeypatch)
+    assert manager.dispatch_agents() == []
+    with pytest.raises(ValueError, match="Unknown dispatch agent"):
+        manager.set_dispatch("main", DispatchCheckIn(checked_in=True))

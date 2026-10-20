@@ -68,6 +68,20 @@ export function renderModel(root) {
   let modelLookup = { kind: null, models: [], detail: null, loading: false };
   let modelRequest = 0;
 
+  // The dispatch roster (#855) is a plain read: no probe, no model call. It is re-read whenever
+  // an engine changes: the roster is derived from the configured slots, so a slot that stops
+  // being an openai engine must not keep its checkbox (#934).
+  const loadDispatch = async () => {
+    try {
+      state.dispatch = await engines.dispatch.list();
+    } catch (error) {
+      state.dispatch = [];
+      if (sources.engines.mode === "live") {
+        state.message = { slot: "dispatch", tone: "error", text: describe(error) };
+      }
+    }
+  };
+
   const load = async () => {
     if (loading) return false;
     loading = true;
@@ -88,14 +102,7 @@ export function renderModel(root) {
       state.message = { slot: "main", tone: "error", text: describe(error) };
     }
     // The dispatch roster (#855) is a plain read: no probe, no model call.
-    try {
-      state.dispatch = await engines.dispatch.list();
-    } catch (error) {
-      state.dispatch = [];
-      if (sources.engines.mode === "live") {
-        state.message = { slot: "dispatch", tone: "error", text: describe(error) };
-      }
-    }
+    await loadDispatch();
     // Re-authentication must not discard unsaved URL, model, key or kind.
     if (!kindTouched && live) {
       form.main.kind = state.main?.kind ?? "claude-code";
@@ -303,6 +310,9 @@ export function renderModel(root) {
       state.dispatch = (state.dispatch ?? []).map((item) => (item.id === updated.id ? updated : item));
     } catch (error) {
       state.message = { slot: "dispatch", tone: "error", text: describe(error, view.kind) };
+      // The row outlived its engine (a raced or missed change): re-read the roster so the GUI
+      // stops offering an id the backend has already stopped accepting (#934).
+      if (error instanceof PpmaError && error.status === 422) await loadDispatch();
     }
     state.busy = null;
     draw();
@@ -866,10 +876,21 @@ export function renderModel(root) {
     draw();
   };
 
+  // A saved engine change re-derives the roster (#934): a slot that is no longer an openai
+  // engine loses its checkbox, so the GUI never offers an id the backend would now reject.
+  // Never redraw under the user's caret.
+  const onEnginesChanged = async () => {
+    if (!root.isConnected) return;
+    await loadDispatch();
+    if (!typing()) draw();
+  };
+  window.addEventListener?.("ppma:engines-changed", onEnginesChanged);
+
   draw();
   load();
   return () => {
     if (pollTimer !== null) window.clearInterval(pollTimer);
+    window.removeEventListener?.("ppma:engines-changed", onEnginesChanged);
   };
 }
 
