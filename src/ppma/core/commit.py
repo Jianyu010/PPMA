@@ -45,7 +45,9 @@ from ppma.core.observations import (
     observed_changes,
 )
 from ppma.core.plugins import records as plugins
+from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.plugins.validate import problems as plugin_problems
+from ppma.core.workers.track import track_deltas
 from ppma.storage.ports.read import CommitProvenance, FileRef, LedgerEntry, StateRecord
 from ppma.storage.ports.write import (
     AppendResult,
@@ -214,8 +216,10 @@ class Committer:
         ppma_version: str = PPMA_VERSION,
         observe: Observer | None = None,
         files: FileStore | None = None,
+        workers: bool = False,
     ) -> None:
         self._ledger = ledger
+        self._workers = workers
         self._state = state
         self._files = files
         self._clock = clock
@@ -415,6 +419,29 @@ class Committer:
         updates = await self._dispatch_updates(space, source, result.records)
         return Applied(version=result.version, commands=(), events=(event.entry, *updates))
 
+    async def _track(
+        self,
+        space: str,
+        changes: Sequence[StateChange],
+        version: int,
+        trigger: str,
+        stored: Mapping[str, Mapping[str, Any] | None],
+    ) -> list[Delta]:
+        """The delta-track record and pruning a commit against ``version`` adds (ADR-0041 point 3).
+
+        The record is keyed to the version the commit will have, one past ``version``; a commit
+        that writes a track record always checks ``version``, so the key cannot drift."""
+        registry = PluginRegistry(self._state)
+        return await track_deltas(
+            self._state,
+            space,
+            [(change.key, change.value) for change in changes],
+            sequence=version + 1,
+            trigger=trigger,
+            thresholds=registry.thresholds,
+            stored=stored,
+        )
+
     async def _dispatch_updates(
         self, space: str, source: Source, written: Sequence[StateRecord]
     ) -> list[LedgerEntry]:
@@ -476,9 +503,11 @@ class Committer:
                     entry_id = unquote(delta.key.removeprefix(EVIDENCE).split("/", 1)[0])
                     added[entry_id] = added.get(entry_id, 0) + len(delta.value["replicas"])
             changes.append(_to_change(delta))
+        stored: dict[str, Mapping[str, Any] | None] = {}
         for index, change in enumerate(changes):
             if change.key.startswith(ENTRIES) and change.value is not None:
                 old = await self._state.get(space, change.key)
+                stored[change.key] = old.value if old is not None else None
                 # Legacy inline replicas become cold in this same transaction: they must
                 # not count twice. Hot proposals' counters are not trusted on a replay.
                 kept = 0
@@ -569,10 +598,17 @@ class Committer:
         changes.extend(
             _to_change(delta) for delta in await tally_deltas(self._state, space, decision.deltas)
         )
+        expected = decision.expected_version
+        if self._workers:
+            # Without a version, commit against the one the track was keyed to (ADR-0041 point 3).
+            version = expected if expected is not None else await self._state.version(space)
+            track = await self._track(space, changes, version, trigger, stored)
+            changes.extend(_to_change(delta) for delta in track)
+            if any(delta.value is not None for delta in track):
+                # Only a written record is keyed to the version; prunes are idempotent (#944 F2).
+                expected = version
         try:
-            result = await self._state.commit(
-                space, changes, provenance, expected_version=decision.expected_version
-            )
+            result = await self._state.commit(space, changes, provenance, expected_version=expected)
         except ConflictError as exc:
             raise StaleDecision(str(exc)) from exc
         observed = observed_changes([(change.key, change.value) for change in changes], now)
