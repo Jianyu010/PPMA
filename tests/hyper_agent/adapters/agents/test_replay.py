@@ -10,7 +10,7 @@ import pytest
 from pydantic import ValidationError
 
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
-from ppma.hyper_agent.adapters.agents.replay import ReplayAgent, ask_request_key
+from ppma.hyper_agent.adapters.agents.replay import ReplayAgent, ask_request_key, s1_request_key
 from ppma.hyper_agent.adapters.replay.cassette import (
     AskPayload,
     AskRecord,
@@ -447,3 +447,74 @@ def test_replay_with_another_source_or_clearance_misses_without_egress(tmp_path:
         asyncio.run(replay.ask(other_source))
     with pytest.raises(ReplayMiss):
         asyncio.run(replay.ask(other_clearance))
+
+
+
+def test_s1_versioned_keys_isolate_engine_and_immutable_version() -> None:
+    request = _request()
+    first = s1_request_key(request, engine="model-a", version="rev-1")
+    assert first == s1_request_key(request, engine="model-a", version="rev-1")
+    assert first != ask_request_key(request), "S1 must not reuse an S2 cassette entry"
+    assert first != s1_request_key(request, engine="model-a", version="rev-2")
+    assert first != s1_request_key(request, engine="model-b", version="rev-1")
+    assert first != s1_request_key(_request(question="changed"), engine="model-a", version="rev-1")
+    assert first != s1_request_key(
+        _request(sensitivity=frozenset({"health"})), engine="model-a", version="rev-1"
+    )
+
+
+@pytest.mark.parametrize(
+    ("engine", "version"),
+    [("", "revision"), ("model", ""), (" ", "revision"), ("model", " ")],
+)
+def test_s1_rejects_missing_engine_identity_or_version(engine: str, version: str) -> None:
+    with pytest.raises(CassetteError, match="engine identity and immutable version"):
+        s1_request_key(_request(), engine=engine, version=version)
+    with pytest.raises(CassetteError, match="engine identity and immutable version"):
+        ReplayAgent(_store(Path("unused.json"), "replay"), s1_engine=(engine, version))
+
+
+def test_s1_record_and_replay_are_isolated_by_engine_version(tmp_path: Path) -> None:
+    path = tmp_path / "s1.json"
+    live = _Counting()
+    request = _request()
+    recorder = ReplayAgent(_store(path, "record"), live, s1_engine=("model", "rev-1"))
+    recorded = asyncio.run(recorder.ask(request))
+    assert recorded.provenance.adapter == "record:fake"
+    assert live.calls == 1
+    replay = ReplayAgent(_store(path, "replay"), _Sentinel(), s1_engine=("model", "rev-1"))
+    answer = asyncio.run(replay.ask(request))
+    assert answer.json == recorded.json
+    assert answer.provenance.adapter == "replay:fake"
+    assert answer.provenance.at == FIXED_TIME
+    with pytest.raises(ReplayMiss):
+        asyncio.run(
+            ReplayAgent(
+                _store(path, "replay"), _Sentinel(), s1_engine=("model", "rev-2")
+            ).ask(request)
+        )
+    with pytest.raises(ReplayMiss):
+        asyncio.run(
+            ReplayAgent(_store(path, "replay"), _Sentinel()).ask(request)
+        )
+
+
+def test_s1_does_not_read_unversioned_s2_cassette(tmp_path: Path) -> None:
+    path = tmp_path / "s2.json"
+    request = _request()
+    asyncio.run(ReplayAgent(_store(path, "record"), _Counting()).ask(request))
+    with pytest.raises(ReplayMiss):
+        asyncio.run(
+            ReplayAgent(_store(path, "replay"), _Sentinel(), s1_engine=("model", "rev-1")).ask(
+                request
+            )
+        )
+
+
+def test_s1_key_refuses_ambiguous_custom_key(tmp_path: Path) -> None:
+    with pytest.raises(CassetteError, match="custom cassette key"):
+        ReplayAgent(
+            _store(tmp_path / "ask.json", "replay"),
+            key=ask_request_key,
+            s1_engine=("model", "rev-1"),
+        )
