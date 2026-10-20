@@ -183,6 +183,7 @@ class ReplayAgent:
             engine, version = s1_engine
             if not engine.strip() or not version.strip():
                 raise CassetteError("S1 cache requires an engine identity and immutable version")
+
             def s1_key(request: AskRequest) -> str:
                 return s1_request_key(request, engine=engine, version=version)
 
