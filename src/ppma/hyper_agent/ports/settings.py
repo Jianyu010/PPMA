@@ -25,6 +25,19 @@ class EngineUpdate(BaseModel):
     allow_insecure_http: bool = False
 
 
+class RememberedEngine(BaseModel):
+    """A backend's last saved settings in a slot, kept while the slot uses another (#904).
+
+    Switching the slot back offers them again; ``has_api_key`` says the slot's API key is
+    still in the keychain for this ``base_url``. Never a credential.
+    """
+
+    base_url: str | None = None
+    model: str | None = None
+    allow_insecure_http: bool = False
+    has_api_key: bool = False
+
+
 class EngineView(BaseModel):
     """Safe settings and connection status, with no credentials or prompts."""
 
@@ -42,6 +55,8 @@ class EngineView(BaseModel):
     """The sensitive labels this engine is cleared for; ``general`` always goes through."""
     trust_source: Literal["owner", "default"] = "default"
     """``owner``: pinned in the app for this engine; ``default``: the install's default."""
+    remembered: dict[Kind, RememberedEngine] = Field(default_factory=dict)
+    """Per backend, its last saved settings in this slot, the current one included (#904)."""
 
 
 class TrustUpdate(BaseModel):

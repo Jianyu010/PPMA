@@ -196,6 +196,16 @@ export function renderModel(root) {
 
   // Form values survive redraws: we read them back from the DOM before re-rendering.
   const form = { main: {}, system1: {} };
+  // Unsaved edits per backend: switching the Backend away and back restores them (#904).
+  const drafts = { main: {}, system1: {} };
+  // What a backend's fields start from: the saved slot when it is that backend, else the
+  // settings the slot remembers from the last time that backend was saved (#904).
+  const savedFor = (slot, kind) => {
+    const view = state[slot];
+    if (!kind) return {};
+    if (view?.kind === kind) return view;
+    return view?.remembered?.[kind] ?? {};
+  };
   let kindTouched = false;
   // A saved, untouched slot shows a read-only summary until the user presses Update.
   const editing = { main: false, system1: false };
@@ -453,6 +463,8 @@ export function renderModel(root) {
     const kind = values.kind;
     const meta = MAIN_KINDS.find((k) => k.kind === kind) ?? MAIN_KINDS[3];
     const isApi = kind === "openai";
+    // The fields start from this backend's saved or remembered settings, not another's.
+    const saved = savedFor(slot, kind);
 
     const select =
       slot === "main"
@@ -464,10 +476,13 @@ export function renderModel(root) {
               onchange: (event) => {
                 const next = event.target.value || null;
                 if (values.kind !== next) {
-                  values.model = next === state.main?.kind ? (state.main?.model ?? "") : "";
-                  values.editedModel = true;
+                  // Keep this backend's unsaved edits; the next one starts from its own (#904).
+                  if (values.kind) drafts[slot][values.kind] = { ...values };
+                  form[slot] = drafts[slot][next] ?? {
+                    kind: next, model: savedFor(slot, next).model ?? "", editedModel: true,
+                  };
                 }
-                values.kind = next;
+                form[slot].kind = next;
                 kindTouched = true;
                 state.message = null;
                 draw();
@@ -481,15 +496,15 @@ export function renderModel(root) {
 
     const fields = isApi
       ? [
-          field(slot, "base_url", "Base URL", "url", "https://api.example.com/v1", view.base_url),
-          field(slot, "api_key", "API key", "password", view.has_api_key ? "Saved in keychain (leave blank to keep)" : "sk-…", ""),
-          field(slot, "model", "Model", "text", "model name", view.model),
+          field(slot, "base_url", "Base URL", "url", "https://api.example.com/v1", saved.base_url),
+          field(slot, "api_key", "API key", "password", keyHint(slot), ""),
+          field(slot, "model", "Model", "text", "model name", saved.model),
           h("label", { class: "check" },
             h("input", {
               type: "checkbox",
-              checked: isHttpUrl(values.base_url ?? view.base_url ?? "")
-                && (values.allow_insecure_http ?? view.allow_insecure_http ?? false),
-              disabled: !isHttpUrl(values.base_url ?? view.base_url ?? ""),
+              checked: isHttpUrl(values.base_url ?? saved.base_url ?? "")
+                && (values.allow_insecure_http ?? saved.allow_insecure_http ?? false),
+              disabled: !isHttpUrl(values.base_url ?? saved.base_url ?? ""),
               "data-engine-http-toggle": slot,
               onchange: (event) => {
                 values.allow_insecure_http = event.target.checked;
@@ -501,7 +516,7 @@ export function renderModel(root) {
         ]
       : meta.cli
         ? [
-            field(slot, "model", "CLI model (optional)", "text", "Enter a model name", view.model),
+            field(slot, "model", "CLI model (optional)", "text", "Enter a model name", saved.model),
             cliModelDiscovery(slot, kind),
             h("p", { class: "hint" },
               "Choose an explicit model to control cost. Leaving this blank uses the CLI's default, which may be expensive."),
@@ -580,6 +595,7 @@ export function renderModel(root) {
             editingSaved[slot] = false;
             // The live saved state: a poll may have changed it since this card was drawn (#818 F6).
             form[slot] = { kind: state[slot]?.kind ?? null };
+            drafts[slot] = {};
             if (slot === "main") kindTouched = false;
             state.message = null;
             draw();
@@ -641,6 +657,7 @@ export function renderModel(root) {
       autocomplete: type === "password" ? "off" : null,
       spellcheck: "false",
       value: form[slot][name] ?? value ?? "",
+      "data-engine-key": name === "api_key" ? slot : null,
       oninput: (event) => {
         form[slot][name] = event.target.value;
         if (name === "model") form[slot].editedModel = true;
@@ -652,6 +669,9 @@ export function renderModel(root) {
             if (!http) toggle.checked = false;
           }
           if (!http) form[slot].allow_insecure_http = false;
+          // The key is kept only for the URL it was saved with: say so as the URL changes.
+          const key = root.querySelector(`[data-engine-key="${slot}"]`);
+          if (key) key.placeholder = keyHint(slot);
         }
         // Editing invalidates any prior probe result. Update the pill and
         // message in-place rather than redrawing (which would lose focus).
@@ -682,19 +702,30 @@ export function renderModel(root) {
   const messageFor = (slot) =>
     state.message?.slot === slot ? h("p", { class: `message ${state.message.tone}`, "data-engine-message": slot }, state.message.text) : null;
 
+  // The slot's key is kept for the URL it was saved with: a blank key field keeps it then.
+  const hasSavedKey = (slot) => {
+    const saved = savedFor(slot, "openai");
+    const url = (form[slot].base_url ?? saved.base_url ?? "").trim().replace(/\/+$/, "");
+    return Boolean(saved.has_api_key) && url === (saved.base_url ?? "");
+  };
+
+  const keyHint = (slot) =>
+    hasSavedKey(slot) ? "Saved in keychain (leave blank to keep)" : "sk-…";
+
   const changeFor = (slot) => {
     const values = form[slot];
     const kind = values.kind;
     if (kind === null) return { kind: null };
+    const saved = savedFor(slot, kind);
     if (kind !== "openai") {
-      return { kind, model: (values.model ?? state[slot]?.model ?? "").trim() || null };
+      return { kind, model: (values.model ?? saved.model ?? "").trim() || null };
     }
     const change = {
       kind,
-      base_url: (values.base_url ?? state[slot]?.base_url ?? "").trim() || null,
-      model: (values.model ?? state[slot]?.model ?? "").trim() || null,
-      allow_insecure_http: isHttpUrl(values.base_url ?? state[slot]?.base_url ?? "")
-        && (values.allow_insecure_http ?? state[slot]?.allow_insecure_http ?? false),
+      base_url: (values.base_url ?? saved.base_url ?? "").trim() || null,
+      model: (values.model ?? saved.model ?? "").trim() || null,
+      allow_insecure_http: isHttpUrl(values.base_url ?? saved.base_url ?? "")
+        && (values.allow_insecure_http ?? saved.allow_insecure_http ?? false),
     };
     const key = (values.api_key ?? "").trim();
     if (key) change.api_key = key;
@@ -777,6 +808,8 @@ export function renderModel(root) {
     return run(slot, "save", () => engines.update(slot, change), (view) => {
       editing[slot] = false;
       editingSaved[slot] = false;
+      // Saved: the slot now remembers each backend's settings itself (#904).
+      drafts[slot] = {};
       // #779: only a *saved* change of the main Backend starts a new usage session;
       // an unsaved edit and a save of the same settings leave the session alone.
       // A new key alone is a change too: both views only say a key is present (#838 review F2).

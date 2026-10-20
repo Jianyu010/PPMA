@@ -865,7 +865,7 @@ def test_failed_keychain_persist_never_swaps_agent(
     manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
     monkeypatch.setattr(manager, "_build", lambda value, secret: ReplyAgent("next"))
 
-    def failing_write(next_config: dict[str, dict[str, object]], dispatch: dict[str, bool]) -> None:
+    def failing_write(*args: object) -> None:
         raise OSError("disk full")
 
     monkeypatch.setattr(manager, "_persist", failing_write)
@@ -1459,3 +1459,87 @@ async def test_connection_test_retries_a_rate_limit_like_any_ask(
     manager.update("main", EngineUpdate(kind="claude-code"))
     assert (await manager.test("main")).status == "works"
     assert (await manager.probe("main", EngineUpdate(kind="claude-code"))).status == "works"
+
+
+def test_switching_backends_remembers_each_backends_settings_and_key(tmp_path: Path) -> None:
+    """#904: switching the backend and back offers the last saved settings again."""
+    path = tmp_path / "engines.json"
+    keychain = MemorySecrets()
+    manager = EngineManager(path=path, secrets=keychain)
+    api = EngineUpdate(
+        kind="openai", base_url="https://api.example/v1", model="m", api_key="a-test-secret"
+    )
+    manager.update("main", api)
+    manager.update("main", EngineUpdate(kind="claude-code", model="opus"))
+    view = manager.views()[0]
+    # The CLI backend leaves the API key in the keychain for its URL; the view says so.
+    assert keychain.data["main"] == "a-test-secret"
+    assert not view.has_api_key
+    assert view.remembered["openai"].base_url == "https://api.example/v1"
+    assert view.remembered["openai"].model == "m"
+    assert view.remembered["openai"].has_api_key
+    assert view.remembered["claude-code"].model == "opus"
+    assert "a-test-secret" not in path.read_text(encoding="utf-8")
+
+    # A restart keeps both, and switching back with no new key uses the kept one.
+    reopened = EngineManager(path=path, secrets=keychain)
+    assert reopened.views()[0].remembered["openai"].has_api_key
+    back = reopened.update(
+        "main", EngineUpdate(kind="openai", base_url="https://api.example/v1", model="m")
+    )
+    assert back.has_api_key
+    assert keychain.data["main"] == "a-test-secret"
+    assert back.remembered["claude-code"].model == "opus"
+
+
+def test_remembered_key_never_follows_the_slot_to_another_url(tmp_path: Path) -> None:
+    keychain = MemorySecrets()
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=keychain)
+    manager.update(
+        "main",
+        EngineUpdate(kind="openai", base_url="https://a.example/v1", model="m", api_key="k"),
+    )
+    manager.update("main", EngineUpdate(kind="codex"))
+    assert manager._saved_probe_key("main", "https://a.example/v1") == "k"
+    assert manager._saved_probe_key("main", "https://b.example/v1") is None
+    moved = manager.update(
+        "main", EngineUpdate(kind="openai", base_url="https://b.example/v1", model="m")
+    )
+    assert not moved.has_api_key
+    assert "main" not in keychain.data
+
+
+def test_removing_the_model_forgets_every_backend_and_the_key(tmp_path: Path) -> None:
+    keychain = MemorySecrets()
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=keychain)
+    manager.update(
+        "main",
+        EngineUpdate(kind="openai", base_url="https://a.example/v1", model="m", api_key="k"),
+    )
+    manager.update("main", EngineUpdate(kind="opencode", model="x/y"))
+    removed = manager.update("main", EngineUpdate(kind=None))
+    assert removed.remembered == {}
+    assert "main" not in keychain.data
+
+
+def test_malformed_remembered_entry_is_dropped_not_fatal(tmp_path: Path) -> None:
+    path = tmp_path / "engines.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "slots": {"main": {"kind": "codex", "model": "gpt"}},
+                "remembered": {
+                    "main": {
+                        "openai": {"base_url": "ftp://bad", "model": "m"},
+                        "claude-code": {"model": "opus", "api_key": "never"},
+                        "opencode": {"model": "x/y"},
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    view = EngineManager(path=path, secrets=MemorySecrets()).views()[0]
+    assert view.status == "untested"
+    assert set(view.remembered) == {"codex", "opencode"}
