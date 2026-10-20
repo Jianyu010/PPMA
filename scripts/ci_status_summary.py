@@ -137,6 +137,8 @@ def _join(blocks: list[list[str]]) -> list[str]:
     """The blocks as lines: one blank line between paragraphs, none at either end."""
     out: list[str] = []
     for block in blocks:
+        if _is_bullet(block) and out and out[-1].strip():
+            out.append("")  # a bullet after text
         for line in block:
             if not line.strip() and (not out or not out[-1].strip()):
                 continue

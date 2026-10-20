@@ -402,3 +402,9 @@ def test_a_bullet_keeps_its_second_paragraph() -> None:
     assert "Second paragraph." not in status(result.agents)
     assert two in result.log
     assert "A note." in status(result.agents)
+
+
+def test_text_and_a_following_bullet_get_a_blank_line_between() -> None:
+    text = agents(entry("2026-10-18", "A (#1)"), "A note.\n" + summary("2026-10-17"))
+    section = status(fold(text, None, None, "S.").agents)
+    assert "A note.\n\n- 2026-10-18 — **Since" in section
