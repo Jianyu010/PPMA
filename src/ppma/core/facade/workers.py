@@ -12,6 +12,8 @@ the dispatch record, and hands the next mission it starts to the Runtime as a re
 
 from collections.abc import Callable
 
+from pydantic import ValidationError
+
 from ppma.core import records
 from ppma.core.commander.work import WorkRecord
 from ppma.core.core import Handled, ResumedDispatch
@@ -51,7 +53,11 @@ async def review_worker(
         return None
     key = request.work
     stored = await state.get(space, worker_record_key(key))
-    if stored is None or parse_worker(stored.value).running != dispatch_id:
+    try:
+        current = parse_worker(stored.value) if stored is not None else None
+    except ValidationError:
+        current = None  # a record that does not parse runs nothing to review (#973 F6)
+    if current is None or current.running != dispatch_id:
         return None
     review = judge(result, skipped=proposal.skipped, changed=proposal.changed)
     return await _commit_review(commit, ids, space, key, dispatch_id, result, review)

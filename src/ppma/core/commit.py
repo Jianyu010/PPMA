@@ -627,7 +627,15 @@ class Committer:
                 settings=self._worker_settings,
                 stored=stored,
             )
-            changes.extend(_to_change(delta) for delta in lifecycle)
+            # A key the lifecycle rewrites (the decision's own wake, joined) replaces that change
+            # in place: one commit writes each key once, whatever the store does with repeats.
+            at_key = {change.key: i for i, change in enumerate(changes)}
+            for delta in lifecycle:
+                if delta.key in at_key:
+                    changes[at_key[delta.key]] = _to_change(delta)
+                else:
+                    at_key[delta.key] = len(changes)
+                    changes.append(_to_change(delta))
             track = await self._track(space, changes, version, trigger, stored)
             changes.extend(_to_change(delta) for delta in track)
             if any(delta.value is not None for delta in track):

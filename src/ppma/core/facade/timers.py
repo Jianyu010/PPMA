@@ -493,7 +493,9 @@ class Timers:
         idle_for = worker.last_input_at + settings.idle_after
         if worker.status is WorkerStatus.IDLE and idle_for <= now:
             entries = await self._commit.entries(space)
-            deltas = await archive(self._commit.state, space, worker, at=now, entries=entries)
+            deltas = await archive(
+                self._commit.state, space, worker, at=now, entries=entries, timer_fired=True
+            )
             deltas.extend(self._done(key, value, "completed"))
             stats = await counted(
                 self._commit.state, space, archived=Counter({now.date().isoformat(): 1})

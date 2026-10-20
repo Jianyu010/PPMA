@@ -216,17 +216,20 @@ async def archive(
     *,
     at: datetime,
     entries: Entries,
+    timer_fired: bool = False,
 ) -> list[Delta]:
     """Archive one Worker: the same node with the whole record, the live record deleted, its
-    idle timer discarded.
+    idle timer discarded — unless ``timer_fired``: that timer is the one being handled, and its
+    handler alone writes the fired record (#973 F8).
 
     The stats count is the caller's, committed with these deltas in the same decision."""
+    timer = [] if timer_fired else await _discard_idle_timer(state, space, worker.key, at)
     return [
         await _node_delta(
             state, space, worker_node(worker, status=ARCHIVED, at=at, entries=entries)
         ),
         Delta(key=worker_record_key(worker.key), value=None),
-        *await _discard_idle_timer(state, space, worker.key, at),
+        *timer,
     ]
 
 

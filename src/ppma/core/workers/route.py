@@ -406,14 +406,22 @@ async def route(
             compact_factor=compact_factor,
         )
     archived: list[Delta] = []
-    if (created or revived) and len(live) + 1 > cap:
-        # Over the cap the longest idle goes, ties by fewest missions — never a running or
-        # pending Worker, never the one this commit brings live (ADR-0041 point 8).
-        victim = evictable(live.values(), keep=key)
-        if victim is not None:
-            archived = await archive(state, space, victim, at=at, entries=entries)
+    if created or revived:
+        # Over the cap the longest idle go, ties by fewest missions, down to the cap (a lowered
+        # cap included, #973 F7) — never a running or pending Worker, never the one this commit
+        # brings live (ADR-0041 point 8).
+        remaining = {k: w for k, w in live.items() if k != key}
+        evicted = 0
+        while len(remaining) + 1 > cap:
+            victim = evictable(remaining.values(), keep=key)
+            if victim is None:
+                break
+            archived.extend(await archive(state, space, victim, at=at, entries=entries))
+            del remaining[victim.key]
+            evicted += 1
+        if evicted:
             merged = await counted(
-                state, space, archived=Counter({at.date().isoformat(): 1}), prior=stats
+                state, space, archived=Counter({at.date().isoformat(): evicted}), prior=stats
             )
             if merged is not None:
                 archived.append(merged)

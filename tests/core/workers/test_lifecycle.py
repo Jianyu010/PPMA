@@ -754,3 +754,79 @@ async def test_an_idle_timer_on_a_corrupt_worker_record_is_discarded(tmp_path: P
         assert timer.value["status"] == "discarded"
     finally:
         await built.runtime.stop()
+
+
+def test_a_lowered_cap_archives_down_to_it_never_a_busy_worker() -> None:
+    async def scenario() -> None:
+        state = store()
+        olds = [
+            worker_of(f"code://x/old{i}").model_copy(
+                update={"last_input_at": NOW - timedelta(days=9 - i)}
+            )
+            for i in range(3)
+        ]
+        for worker in (*olds, worker_of(ISSUE, status=WorkerStatus.RUNNING)):
+            await seed(state, worker)
+        await routed(state, request(work="code://x/new"), "d1", cap=2)
+        for old in olds:
+            assert await state.get(SPACE, worker_record_key(old.key)) is None
+        assert await state.get(SPACE, worker_record_key(ISSUE)) is not None
+        assert await state.get(SPACE, worker_record_key("code://x/new")) is not None
+        stats = await state.get(SPACE, STATS_KEY)
+        assert stats is not None
+        assert stats.value[ARCHIVED] == {NOW.date().isoformat(): 3}
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.anyio
+async def test_the_idle_archive_writes_its_fired_timer_once(tmp_path: Path) -> None:
+    built = runtime.build_runtime(tmp_path, workers=True)
+    overdue = worker_of(ISSUE).model_copy(update={"last_input_at": NOW - timedelta(days=30)})
+    await seed(built.state, overdue)
+    armed = idle_timer_delta(ISSUE, overdue.last_input_at + IDLE_AFTER)
+    await write(built.state, [armed])
+    try:
+        record = await built.state.get(SPACE, timer_key(idle_timer_id(ISSUE)))
+        assert record is not None
+        handled = await _fire_idle_timer(built, ISSUE, version=record.version)
+        keys = [delta.key for delta in handled.decision.deltas]
+        assert keys.count(record.key) == 1
+        timer = await built.state.get(SPACE, record.key)
+        assert timer is not None
+        assert timer.value["status"] == "completed"
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_a_mission_report_on_a_corrupt_worker_record_is_not_reviewed(tmp_path: Path) -> None:
+    from ppma.core import records
+    from ppma.core.triggers import DispatchResultTrigger
+
+    built = runtime.build_runtime(tmp_path, workers=True)
+    await write(
+        built.state,
+        [
+            Delta(key=worker_record_key(ISSUE), value={"key": ISSUE}),
+            Delta(
+                key=records.dispatch_key("d1"),
+                value={
+                    "status": "reviewing",
+                    "title": "Fix",
+                    **records.dispatch_request_fields(request()),
+                },
+            ),
+        ],
+    )
+    try:
+        trigger = DispatchResultTrigger(
+            space=SPACE, dispatch_id="d1", decision_id="dec", result=result("d1")
+        )
+        handled = await built.core.handle(trigger, BACKGROUND)
+        assert handled.decision.dispatch is None
+        stored = await built.state.get(SPACE, worker_record_key(ISSUE))
+        assert stored is not None
+        assert stored.value == {"key": ISSUE}
+    finally:
+        await built.runtime.stop()
