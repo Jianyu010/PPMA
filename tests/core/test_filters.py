@@ -221,3 +221,35 @@ def test_an_exception_must_be_finer_and_an_install_is_once_per_answer() -> None:
     assert any("is not a finer pattern" in note for note in notes)
     assert any("installed twice" in note for note in notes)
     assert len(unmet) == 3
+
+
+def test_a_filter_is_lifted_once_and_a_repeated_exception_counts_once() -> None:
+    """Review F13 and F14."""
+    github = f"{_BASE}|sender_domain=github.com"
+    active = _filter("old", f"{_BASE}|sender_domain=shop.example")
+    view = FilterView(
+        filters={"old": active},
+        patterns={_BASE: _tally(_BASE, 30, 2), github: _tally(github, 6, 1)},
+    )
+    answer = CommanderAnswer.model_validate(
+        {
+            "filters": [
+                {"op": "lift", "filter_id": "old", "reason": "shopping", "reread": 5},
+                {"op": "lift", "filter_id": "old", "reason": "shopping", "reread": 5},
+                # 30 - 6 = 24 noise once; subtracted twice it would fall below the root.
+                {
+                    "op": "install",
+                    "filter_id": "mail",
+                    "match": _BASE,
+                    "except": [github, github],
+                    "reason": "r",
+                },
+            ]
+        }
+    )
+    ops, unmet = validate(answer.filters, view, ids=lambda: "generated")
+    assert [(op.op, op.filter_id) for op in ops] == [("lift", "old"), ("install", "mail")]
+    assert ops[1].exceptions == (github,)
+    assert ops[1].root is not None
+    assert ops[1].root.noise == 24
+    assert [str(ref.note) for ref in unmet] == ["filter 'old' is lifted twice in this answer"]

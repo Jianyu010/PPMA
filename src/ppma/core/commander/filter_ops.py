@@ -152,6 +152,7 @@ def validate(
     }
     # The installs accepted so far in this answer, by id: one id, and one pattern, once.
     installing: dict[str, str] = {}
+    lifted: set[str] = set()
     for item in answered:
         reason = item.reason.strip()
         if not reason:
@@ -164,6 +165,16 @@ def validate(
                     BasisRef("unmet", "filter.lift", f"no active filter {item.filter_id!r}")
                 )
                 continue
+            if found.filter_id in lifted:
+                unmet.append(
+                    BasisRef(
+                        "unmet",
+                        "filter.lift",
+                        f"filter {found.filter_id!r} is lifted twice in this answer",
+                    )
+                )
+                continue
+            lifted.add(found.filter_id)
             ops.append(
                 FilterOp(
                     "lift",
@@ -179,7 +190,8 @@ def validate(
             problem = f"filter_id {filter_id!r} is installed twice in this answer"
         if problem is None and item.match in installing.values():
             problem = f"{item.match!r} is installed twice in this answer"
-        root = intake.root_of(item.match, tuple(item.except_), view.patterns)
+        exceptions = tuple(dict.fromkeys(item.except_))
+        root = intake.root_of(item.match, exceptions, view.patterns)
         if problem is None and root is None:
             problem = (
                 f"no root for {item.match!r}: PPMA has not called enough events of it noise "
@@ -195,7 +207,7 @@ def validate(
                 filter_id,
                 reason,
                 match=item.match,
-                exceptions=tuple(dict.fromkeys(item.except_)),
+                exceptions=exceptions,
                 about=tuple(dict.fromkeys(item.about)),
                 root=root,
             )
@@ -285,4 +297,6 @@ async def apply(
             f"lifted filter {op.filter_id}"
             + (f", reading {len(again)} held event(s) again" if again else "")
         )
-    return FilterResult(deltas=tuple(deltas), notes=tuple(notes), released=tuple(released))
+    return FilterResult(
+        deltas=tuple(deltas), notes=tuple(notes), released=tuple(dict.fromkeys(released))
+    )
