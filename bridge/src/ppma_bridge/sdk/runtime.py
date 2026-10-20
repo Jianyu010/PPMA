@@ -200,9 +200,10 @@ class AppRuntime:
         """Register an async handler for a manifest tool with effect ``none`` or ``external``, or
         a ``create``/``update``/``delete`` effect that happens outside the SDK store (a provider
         API, EventKit, GitHub) when a :meth:`reconcile` hook for the tool is registered first:
-        the effect cannot commit with its outcome, so recovery verifies it through that hook
-        instead of assuming nothing was applied (#551). An effect inside the SDK store must use
-        :meth:`local_tool` so it commits with its outcome.
+        the effect cannot commit with its outcome, so recovery — after a crash, or when the
+        handler raises mid-effect — verifies it through that hook instead of assuming nothing
+        was applied (#551). An effect inside the SDK store must use :meth:`local_tool` so it
+        commits with its outcome.
         """
         tool = self._manifest.tool(name)
         if tool is None:
@@ -306,10 +307,11 @@ class AppRuntime:
     def reconcile(self, name: str) -> Callable[[ReconcileHandler], ReconcileHandler]:
         """Register a recovery hook for a tool whose effect happens outside the SDK store.
 
-        Recovery never re-runs an interrupted handler: it calls the hook with the original
-        command and records the outcome the hook returns. Register it before :meth:`tool` for a
-        ``create``/``update``/``delete`` effect — :meth:`tool` accepts such an effect only with a
-        hook (#551); an ``external`` tool may register one at any time.
+        Recovery never re-runs an interrupted handler — one cut off by a crash, or one that
+        raised mid-effect: it calls the hook with the original command and records the outcome
+        the hook returns. Register it before :meth:`tool` for a ``create``/``update``/``delete``
+        effect — :meth:`tool` accepts such an effect only with a hook (#551); an ``external``
+        tool may register one at any time.
         """
 
         def decorator(handler: ReconcileHandler) -> ReconcileHandler:
@@ -985,20 +987,15 @@ class AppRuntime:
         return _Kind.UNKNOWN, None, None
 
     def _is_local(self, type_: str) -> bool:
-        """Whether ``type_`` is handled by a local (transactional) handler."""
+        """Whether ``type_`` is handled by a local (transactional) handler.
+
+        Only a registered handler can promise the store's transaction: with no handler left
+        (an app change), a create/update/delete effect may as well live outside the SDK store
+        (#551), so recovery stays conservative and asks for reconciliation instead of claiming
+        a rollback that may never have happened.
+        """
         registered = self._tools.get(type_) or self._standards.get(type_)
-        if registered is not None:
-            return registered.local
-        if type_ in self._reconciles:
-            # No handler is registered (an app change), but its reconcile hook still knows how
-            # to verify the effect; prefer it over assuming a rolled-back transaction.
-            return False
-        tool = self._manifest.tool(type_)
-        return tool is not None and tool.effect in (
-            ToolEffect.CREATE,
-            ToolEffect.UPDATE,
-            ToolEffect.DELETE,
-        )
+        return registered is not None and registered.local
 
     def _validate_args(
         self, command: Message, kind: _Kind, tool: ToolDecl | None
@@ -1112,6 +1109,18 @@ class AppRuntime:
             await self._finish(command, _refusal_payload(path, exc.reason))
             return
         except Exception as exc:
+            hook = self._reconciles.get(command.type)
+            if hook is not None:
+                # The handler stopped mid-effect, so its effect state is unknown — the write
+                # may have applied outside the SDK store before it raised. Ask the world
+                # through the hook, exactly as crash recovery would (#551).
+                try:
+                    payload = await hook(command)
+                except Exception as hook_exc:
+                    LOG.warning("reconcile after handler failure failed: %s", hook_exc)
+                else:
+                    await self._finish(command, payload)
+                    return
             await self._finish(
                 command,
                 _payload(OutcomeStatus.FAILED, path, detail=f"{type(exc).__name__}: {exc}"),

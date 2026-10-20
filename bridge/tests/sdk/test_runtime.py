@@ -785,6 +785,45 @@ async def test_recovery_prefers_reconcile_hook_when_handler_is_gone(
     assert payload["result"] == {"reconciled": True}
 
 
+async def test_recovery_without_registrations_stays_conservative_for_out_of_store_effects(
+    runtime_factory: RuntimeFactory,
+    backend: Any,
+    command: CommandFactory,
+    tmp_path: Path,
+) -> None:
+    """With neither handler nor hook left, recovery never claims a rolled-back transaction.
+
+    A create effect no longer implies the SDK store's transaction (#551): the write may live
+    upstream, so a recovering version that registers nothing must stay conservative and ask
+    for reconciliation rather than report "no effect applied" for a possibly-committed write.
+    """
+    store = tmp_path / "reconcile-none.db"
+    first = runtime_factory(store)
+    gate = asyncio.Event()
+
+    @first.reconcile("demo.do_thing")
+    async def reconcile(original: Message) -> CommandOutcomePayload:
+        raise AssertionError("nothing to recover while the handler runs")
+
+    @first.tool("demo.do_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        await gate.wait()  # never completes: simulate a crash mid-effect
+        return {}
+
+    cmd = command("demo.do_thing", args={}, confidence=0.9)
+    await _interrupt_started(first, cmd)
+    first.close()
+
+    second = runtime_factory(store)  # a later version registers neither handler nor hook
+
+    await second._recover()
+    await second.deliver_outbox()
+
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "failed"
+    assert payload["detail"] == "interrupted; needs reconciliation"
+
+
 async def test_pinned_policy_ignores_set_threshold(
     runtime: AppRuntime, backend: Any, command: CommandFactory
 ) -> None:
@@ -1234,6 +1273,63 @@ async def test_local_handler_exception_rolls_back_and_reports_failed(
     payload = backend.outcome_posts()[-1]["payload"]
     assert payload["status"] == "failed"
     assert "boom" in payload["detail"]
+
+
+async def test_a_failed_out_of_store_handler_is_resolved_by_its_reconcile_hook(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    """A live handler that stops mid-effect leaves its effect state unknown (#551).
+
+    The write may have applied upstream before the handler raised, so the runtime asks the
+    world through the reconcile hook — exactly as crash recovery would — instead of recording
+    a terminal failure for an effect that may have committed.
+    """
+    seen: list[str] = []
+
+    @runtime.reconcile("demo.do_thing")
+    async def reconcile(original: Message) -> CommandOutcomePayload:
+        seen.append(original.id)
+        return CommandOutcomePayload(
+            status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO, result={"reconciled": True}
+        )
+
+    @runtime.tool("demo.do_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        raise RuntimeError("lost the provider response after the write")
+
+    cmd = command("demo.do_thing", args={}, confidence=0.9)
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    assert seen == [cmd.id]
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "executed"
+    assert payload["result"] == {"reconciled": True}
+
+
+async def test_a_failed_handler_whose_hook_also_fails_reports_the_handler_failure(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    """When the hook cannot verify the effect either, the handler's failure is the cause."""
+    seen: list[str] = []
+
+    @runtime.reconcile("demo.do_thing")
+    async def reconcile(original: Message) -> CommandOutcomePayload:
+        seen.append(original.id)
+        raise RuntimeError("the provider is unreachable")
+
+    @runtime.tool("demo.do_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        raise ValueError("lost the provider response after the write")
+
+    cmd = command("demo.do_thing", args={}, confidence=0.9)
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    assert seen == [cmd.id]
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "failed"
+    assert "lost the provider response" in payload["detail"]
 
 
 async def test_tool_accepts_out_of_store_effect_with_reconcile_hook(
