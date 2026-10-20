@@ -180,6 +180,8 @@ class GitHub:
             "/search/repositories",
             params={"q": terms, "sort": sort, "order": "desc", "per_page": limit, "page": 1},
         )
+        if body.get("incomplete_results"):
+            raise GitHubError("GitHub returned an incomplete repository search result.")
         return [
             {
                 "full_name": str(hit.get("full_name", "")),
@@ -188,7 +190,7 @@ class GitHub:
                 "stars": int(hit.get("stargazers_count", 0)),
                 "forks": int(hit.get("forks_count", 0)),
                 "language": hit.get("language"),
-            "topics": [str(topic) for topic in (hit.get("topics") or [])[:20]],
+                "topics": [str(topic) for topic in (hit.get("topics") or [])[:20]],
                 "created_at": str(hit.get("created_at", "")),
                 "updated_at": str(hit.get("updated_at", "")),
             }
