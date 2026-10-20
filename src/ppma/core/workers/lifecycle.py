@@ -167,9 +167,11 @@ async def retire(
     at: datetime,
     decision_id: str,
     entries: Entries,
+    own_wake: Mapping[str, Any] | None = None,
 ) -> list[Delta]:
     """Retire one Worker: its node, the live record deleted, its idle timer discarded, and its
-    pending inputs handed back to the Commander as an ordinary wake.
+    pending inputs handed back to the Commander as an ordinary wake, joined onto ``own_wake``
+    (the wake record the same decision already writes, if any).
 
     The stats count is the caller's, committed with these deltas in the same decision."""
     deltas = [
@@ -185,8 +187,26 @@ async def retire(
             refs=tuple(item.decision_id for item in worker.pending),
             at=at,
         )
-        deltas.append(Delta(key=wake_key(decision_id), value=note.model_dump(mode="json")))
+        deltas.append(_joined_wake(wake_key(decision_id), note, own_wake))
     return deltas
+
+
+def _joined_wake(key: str, note: WakeNote, own: Mapping[str, Any] | None) -> Delta:
+    """``note`` joined onto the decision's own wake at ``key``, if it already writes one: one
+    commit, one wake record, nothing it said lost."""
+    if own is not None:
+        try:
+            before = WakeNote.model_validate(own)
+        except ValidationError:
+            before = None
+        if before is not None:
+            note = before.model_copy(
+                update={
+                    "kinds": tuple(dict.fromkeys((*before.kinds, *note.kinds))),
+                    "refs": tuple(dict.fromkeys((*before.refs, *note.refs))),
+                }
+            )
+    return Delta(key=key, value=note.model_dump(mode="json"))
 
 
 async def archive(
@@ -327,12 +347,18 @@ async def lifecycle_deltas(
         deltas.append(idle_timer_delta(written.key, written.last_input_at + settings.idle_after))
     closed = await _closed_keys(state, space, changes, stored)
     if closed:
-        live = []
-        for record in await state.list(space, prefix=LIVE_PREFIX):
-            found = _parse_live(record.value)
-            if found is not None:
-                live.append(found)
+        # The live Workers as this commit leaves them: one it writes is retired as written.
+        values: dict[str, Mapping[str, Any] | None] = {
+            record.key: record.value for record in await state.list(space, prefix=LIVE_PREFIX)
+        }
+        values.update((key, value) for key, value in changes if key.startswith(LIVE_PREFIX))
+        live = [
+            found
+            for value in values.values()
+            if value is not None and (found := _parse_live(value)) is not None
+        ]
         entries = await _entries(state, space, changes)
+        own_wake = next((value for key, value in changes if key == wake_key(decision_id)), None)
         retired: Counter[str] = Counter()
         for worker in live:
             if worker.key not in closed:
@@ -340,7 +366,13 @@ async def lifecycle_deltas(
             if worker.status is WorkerStatus.IDLE:
                 deltas.extend(
                     await retire(
-                        state, space, worker, at=at, decision_id=decision_id, entries=entries
+                        state,
+                        space,
+                        worker,
+                        at=at,
+                        decision_id=decision_id,
+                        entries=entries,
+                        own_wake=own_wake,
                     )
                 )
                 retired[at.date().isoformat()] += 1

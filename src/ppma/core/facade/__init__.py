@@ -223,7 +223,14 @@ class EpistemicCore:
             # A Worker still ``running`` a dispatch whose record is final: its review commit was
             # cut off after the report's; settle it once from that record (ADR-0041 point 10).
             for key, dispatch_id in await self._recovery.owed_worker_reviews(space):
-                found = await settle_interrupted(self._commit, self._ids, space, key, dispatch_id)
+                try:
+                    found = await settle_interrupted(
+                        self._commit, self._ids, space, key, dispatch_id
+                    )
+                except Exception:
+                    # One bad Worker never stops the start; it stays running until a review.
+                    logger.exception("recovery: could not settle the Worker on %s", key)
+                    continue
                 if found is not None:
                     self._resumed.append(found)
         for seed in self._plugins:

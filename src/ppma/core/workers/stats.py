@@ -52,14 +52,15 @@ async def counted(
     archived = archived or Counter()
     if not resets and not compactions and not retired and not archived and prior is None:
         return None
+    # A prior delta was built on the stored record, so it already holds the stored counts: it is
+    # the base, never added to the record a second time.
     value: dict[str, object] = {}
-    record = await state.get(space, STATS_KEY)
-    if record is not None:
-        value.update(record.value)
     if prior is not None and prior.value is not None:
-        for key, counts in prior.value.items():
-            if isinstance(counts, Mapping):
-                value[key] = _bumped(value.get(key), counts)
+        value.update(prior.value)
+    else:
+        record = await state.get(space, STATS_KEY)
+        if record is not None:
+            value.update(record.value)
     if resets:
         value[RESETS] = _bumped(value.get(RESETS), _reasons(resets))
     if compactions:

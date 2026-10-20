@@ -601,3 +601,89 @@ def test_over_the_cap_the_longest_idle_worker_goes_then_the_fewest_missions() ->
         assert await state.get(SPACE, worker_record_key("code://x/new")) is not None
 
     asyncio.run(scenario())
+
+
+# ---------------------------------------------------------------- review fixes
+
+
+def test_a_prior_stats_delta_is_folded_in_without_counting_the_stored_counts_twice() -> None:
+    from collections import Counter
+
+    from ppma.core.workers.stats import counted
+
+    async def scenario() -> None:
+        state = store()
+        stored = Delta(key=STATS_KEY, value={"resets": {"partition": 3}})
+        await write(state, [stored])
+        prior = await counted(state, SPACE, resets=Counter((OwedReason.PARTITION,)))
+        merged = await counted(state, SPACE, archived=Counter({"2026-10-21": 1}), prior=prior)
+        assert merged is not None
+        assert merged.value is not None
+        assert merged.value["resets"] == {"partition": 4}
+        assert merged.value[ARCHIVED] == {"2026-10-21": 1}
+
+    asyncio.run(scenario())
+
+
+def test_a_retirement_wake_joins_the_closing_decisions_own_wake() -> None:
+    async def scenario() -> None:
+        state = store()
+        worker = committer(state)
+        busy = worker_of(ISSUE).model_copy(
+            update={
+                "pending": (
+                    PendingInput(events=("e2",), decision_id="dec-d2", request={}, at=NOW),
+                ),
+            }
+        )
+        await seed(state, busy)
+        found = entries()
+        retire(found, core_actor(when=at(1)), "c1", "closed in code")
+        decision_id = "01JDECISION000000000000009"
+        own = Delta(
+            key=f"surface/wake/{decision_id}",
+            value={"kinds": ["surface_change"], "refs": ["c1"], "at": NOW.isoformat()},
+        )
+        decision = ActivationDecision(
+            decision_id=decision_id,
+            kind=DecisionKind.UPDATE_STATE,
+            rationale="closed",
+            basis=(BasisRef("trigger", "t9"),),
+            deltas=(Delta(key=f"{ENTRIES}c1", value=found["c1"].model_dump(mode="json")), own),
+            expected_version=await state.version(SPACE),
+        )
+        await worker.apply(SPACE, decision, trigger="t9")
+        wake = await state.get(SPACE, own.key)
+        assert wake is not None
+        assert set(wake.value["kinds"]) == {"surface_change", "worker_retired"}
+        assert set(wake.value["refs"]) == {"c1", "dec-d2"}
+
+    asyncio.run(scenario())
+
+
+def test_a_closing_commit_retires_a_worker_as_that_same_commit_leaves_it() -> None:
+    async def scenario() -> None:
+        state = store()
+        worker = committer(state)
+        await seed(state, worker_of(ISSUE))
+        found = entries()
+        retire(found, core_actor(when=at(1)), "c1", "closed in code")
+        written = worker_of(ISSUE).model_copy(update={"missions": 5, "dispatches": ("d9",)})
+        decision = ActivationDecision(
+            decision_id="01JDECISION000000000000010",
+            kind=DecisionKind.UPDATE_STATE,
+            rationale="closed",
+            basis=(BasisRef("trigger", "t10"),),
+            deltas=(
+                Delta(key=f"{ENTRIES}c1", value=found["c1"].model_dump(mode="json")),
+                worker_delta(written),
+            ),
+            expected_version=await state.version(SPACE),
+        )
+        await worker.apply(SPACE, decision, trigger="t10")
+        assert await state.get(SPACE, worker_record_key(ISSUE)) is None
+        node = await node_of(state, ISSUE)
+        assert node is not None
+        assert ("ran", "d9") in {(link.kind, link.to) for link in node.links}
+
+    asyncio.run(scenario())

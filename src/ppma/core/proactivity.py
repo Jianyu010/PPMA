@@ -51,6 +51,7 @@ FOLLOW_THROUGH = frozenset(
         "unplaced",
         "flow_cleared",
         "missed",
+        "worker_retired",
     }
 )
 """The wake kinds of work already out or asked for: what Quiet still decides on."""

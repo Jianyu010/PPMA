@@ -334,3 +334,45 @@ async def test_a_resumed_in_flight_dispatch_keeps_its_worker_running() -> None:
         assert resumed.attempt == 2
     finally:
         await runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_a_restart_archives_an_overdue_idle_worker_exactly_once(tmp_path: Path) -> None:
+    """Timer reconciliation after a restart archives an overdue Worker once (ADR-0041 point 8)."""
+    import anyio
+
+    from ppma.core.workers.lifecycle import idle_timer_delta
+    from ppma.core.workers.stats import ARCHIVED, STATS_KEY
+
+    state = InMemoryStateStore(clock=lambda: NOW)
+    idle = WorkerRecord(
+        key=WORKER_KEY,
+        partition=Partition(space=SPACE, labels=(Sensitivity.GENERAL,), engine="roster"),
+        transcript=(TranscriptMessage(kind=MessageKind.BASE, text="base"),),
+        watermark=0,
+        created_at=NOW - timedelta(days=30),
+        last_input_at=NOW - timedelta(days=30),
+    )
+    armed = idle_timer_delta(WORKER_KEY, idle.last_input_at + timedelta(days=7))
+    await state.commit(
+        SPACE,
+        (
+            StateChange(worker_record_key(WORKER_KEY), idle.model_dump(mode="json")),
+            StateChange(armed.key, armed.value),
+        ),
+        CommitProvenance(actor="test", trigger="seed", decision_id=None, basis=(), at=NOW),
+    )
+    for generation in range(2):
+        runtime, committer = _build(state, workers=True)
+        await committer.mark_space(SPACE)
+        await runtime.start()
+        try:
+            with anyio.fail_after(10.0):
+                while await state.get(SPACE, worker_record_key(WORKER_KEY)) is not None:
+                    await anyio.sleep(0.01)
+            await anyio.sleep(0.2)  # let a second, wrong fire land if there were one
+        finally:
+            await runtime.stop()
+        stats = await state.get(SPACE, STATS_KEY)
+        assert stats is not None
+        assert sum(stats.value[ARCHIVED].values()) == 1, f"generation {generation}"
