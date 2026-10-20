@@ -10,7 +10,8 @@ from __future__ import annotations
 import argparse
 import os
 import re
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from scripts.ci_autolabel import GitHub, ask_model, extract_json
 
@@ -22,7 +23,12 @@ def terms(text: str) -> set[str]:
     words = re.findall(r"[a-zA-Z0-9_]{3,}|[\u3400-\u9fff]+", text.casefold())
     out = {s for s in words if s not in STOP}
     # Chinese often has no spaces: bigrams catch related titles without remote embeddings.
-    out.update(s[i : i + 2] for s in words if "\u3400" <= s[0] <= "\u9fff" for i in range(len(s) - 1))
+    out.update(
+        s[i : i + 2]
+        for s in words
+        if "\u3400" <= s[0] <= "\u9fff"
+        for i in range(len(s) - 1)
+    )
     return out
 
 
