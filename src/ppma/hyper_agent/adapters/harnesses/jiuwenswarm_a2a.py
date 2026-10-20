@@ -68,9 +68,7 @@ def _parse_final(response: object, request_id: str, context_id: str) -> str:
     task = result.get("task", result)
     if not isinstance(task, Mapping):
         raise PermanentInferenceError("A2A result is not a task")
-    if task.get("contextId") != context_id or not (
-        isinstance(task.get("id"), str) and task["id"]
-    ):
+    if task.get("contextId") != context_id or not (isinstance(task.get("id"), str) and task["id"]):
         raise PermanentInferenceError("A2A task identity mismatch")
     status = task.get("status")
     if not isinstance(status, Mapping) or status.get("state") != "TASK_STATE_COMPLETED":
