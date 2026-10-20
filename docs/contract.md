@@ -435,7 +435,8 @@ The space defaults to `me`, the PPMA app's space.
   cache_unreported: {read, write}}`; `input_tokens` counts prompt-cache reads and writes too, the
   cache counts sum only the asks whose engine reported them, and `cache_unreported` counts the asks
   that did not (unknown, not zero; PPMA#776); a hit's calls and tokens are what the recorded call
-  used, i.e. what the cassette saved, and a cassette keeps no cache counts; no dollar cost), `misses` (replay misses) and `failures`
+  used, i.e. what the cassette saved, and a cassette keeps no cache counts; no dollar cost; a
+  live OpenAI-compatible HTTP 400 compatibility resend counts as a second physical model call), `misses` (replay misses) and `failures`
   (`transient`, `permanent`, and `not_cleared`: the permanent ones an engine refused, ADR-0033),
   since the server started. `flow` measures the flow policy's over-blocking (ADR-0033, #437):
   `holds` (`{total, ask, deny, pairs: [{label, target, ask, deny}]}`, commands core rule 13
