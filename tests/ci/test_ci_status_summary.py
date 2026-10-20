@@ -416,3 +416,16 @@ def test_text_around_a_folded_bullet_stays_two_paragraphs() -> None:
     )
     section = status(fold(text, None, None, "S.").agents)
     assert "Intro one.\n\nIntro two." in section
+
+
+def test_heading_entry_file_is_one_dated_bullet() -> None:
+    """A file that opens with `# <date> — title` folds as one bullet, not a heading in a bullet."""
+    item = file_entry("2026-10-19-x.md", "# 2026-10-19 — Re-reading (#560)\n\n- detail\n")
+    assert item[0] == "- 2026-10-19 — Re-reading (#560)"
+
+
+def test_titles_keeps_a_title_that_wraps() -> None:
+    """The fallback summary names an entry whose bold title wraps onto a second line."""
+    assert titles(["- 2026-10-19 — **First part\n  second part (#1)**: text"]) == (
+        "First part second part (#1)."
+    )
