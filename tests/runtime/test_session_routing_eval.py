@@ -145,7 +145,6 @@ def test_bad_fixture_rejected(tmp_path: Path) -> None:
         load_fixture(path)
 
 
-
 @pytest.mark.parametrize("field", ["drift_summary", "drift_latest"])
 @pytest.mark.parametrize("invalid", [None, "", "   ", 42])
 def test_invalid_drift_fields_rejected(tmp_path: Path, field: str, invalid: object) -> None:
@@ -156,7 +155,7 @@ def test_invalid_drift_fields_rejected(tmp_path: Path, field: str, invalid: obje
         raw["sessions"][0][field] = invalid
     path = tmp_path / "bad-drift.json"
     path.write_text(json.dumps(raw), encoding="utf-8")
-    with pytest.raises(ValueError, match="drift_summary/drift_latest"):
+    with pytest.raises(ValueError, match="drift fields"):
         load_fixture(path)
 
 
