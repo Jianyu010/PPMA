@@ -259,6 +259,13 @@ async def test_a_released_event_a_crash_left_unread_is_owed_on_restart(tmp_path:
     assert [event_id for event_id in owed if event_id in lifted.released] == [
         message.id for message in held
     ]
+    # Review F12: a released event whose re-read failed for good is not owed on every start.
+    await built.core.record_failure(
+        EventTrigger(space=_SPACE, seq=0, message=held[0]), "gave up", permanent=True
+    )
+    owed_now = [entry.message.id for entry in await built.core.unhandled(_SPACE)]
+    assert held[0].id not in owed_now
+    assert held[1].id in owed_now
     # Review F4: those released events lie before the cursor; marking them never moves it back.
     marker = await built.state.get(records.SYSTEM_SPACE, records.space_key(_SPACE))
     assert marker is not None

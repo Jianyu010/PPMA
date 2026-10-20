@@ -189,3 +189,35 @@ async def test_screen_hands_an_event_on_only_when_a_filter_was_lifted_under_it()
     probe = _Core(both, {"first": "probe", "second": "held"})
     assert await IntakeFilters(probe).screen("me", 1, mail, BACKGROUND.name) is False
     assert probe.asked == ["first"]
+
+
+def test_an_exception_must_be_finer_and_an_install_is_once_per_answer() -> None:
+    """Review F10 and F11."""
+    shop = f"{_BASE}|sender=a@shop.example"
+    other = f"{_BASE}|sender=b@other.example"
+    view = FilterView(
+        patterns={shop: _tally(shop, 30, 12), other: _tally(other, 0, 11), _BASE: _tally(_BASE, 40)}
+    )
+    answer = CommanderAnswer.model_validate(
+        {
+            "filters": [
+                # F10: a one-field match has no finer pattern; this would fake 30/31 noise.
+                {
+                    "op": "install",
+                    "filter_id": "a",
+                    "match": shop,
+                    "except": [other],
+                    "reason": "r",
+                },
+                {"op": "install", "filter_id": "b", "match": _BASE, "reason": "r"},
+                {"op": "install", "filter_id": "b", "match": _BASE, "reason": "again"},
+                {"op": "install", "filter_id": "c", "match": _BASE, "reason": "same match"},
+            ]
+        }
+    )
+    ops, unmet = validate(answer.filters, view, ids=lambda: "generated")
+    assert [op.filter_id for op in ops] == ["b"]
+    notes = [str(ref.note) for ref in unmet]
+    assert any("is not a finer pattern" in note for note in notes)
+    assert any("installed twice" in note for note in notes)
+    assert len(unmet) == 3

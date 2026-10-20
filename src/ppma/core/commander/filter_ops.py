@@ -150,6 +150,8 @@ def validate(
         and (found := view.filters.get(item.filter_id.strip())) is not None
         and found.active
     }
+    # The installs accepted so far in this answer, by id: one id, and one pattern, once.
+    installing: dict[str, str] = {}
     for item in answered:
         reason = item.reason.strip()
         if not reason:
@@ -173,6 +175,10 @@ def validate(
             continue
         filter_id = item.filter_id.strip() or ids()
         problem = _install_problem(item, filter_id, view, lifting)
+        if problem is None and filter_id in installing:
+            problem = f"filter_id {filter_id!r} is installed twice in this answer"
+        if problem is None and item.match in installing.values():
+            problem = f"{item.match!r} is installed twice in this answer"
         root = intake.root_of(item.match, tuple(item.except_), view.patterns)
         if problem is None and root is None:
             problem = (
@@ -182,6 +188,7 @@ def validate(
         if problem is not None:
             unmet.append(BasisRef("unmet", f"filter.install.{filter_id}", problem))
             continue
+        installing[filter_id] = item.match
         ops.append(
             FilterOp(
                 "install",
@@ -207,7 +214,9 @@ def _install_problem(
         return f"{item.match!r} is not a pattern PPMA has seen"
     prefix = f"{intake.base_of(item.match)}|"
     for exception in item.except_:
-        if not exception.startswith(prefix) or exception == item.match:
+        # A pattern carries one grouping field at most: only an ``app:type`` match has finer
+        # patterns, and an exception elsewhere would take off verdicts that were never its own.
+        if "|" in item.match or not exception.startswith(prefix):
             return f"exception {exception!r} is not a finer pattern of {item.match!r}"
     for other in view.active():
         if other.filter_id not in lifting and other.match == item.match:

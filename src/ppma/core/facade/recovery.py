@@ -22,6 +22,7 @@ never asked twice for one event.
 """
 
 import logging
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
@@ -69,13 +70,20 @@ class Recovery:
         """
         marker = await self._state.get(records.SYSTEM_SPACE, records.space_key(space))
         after = int(marker.value.get(CURSOR, 0)) if marker is not None else 0
-        decided = {
+        triggers = Counter(
             str(record.value.get("trigger"))
             for record in await self._state.list(space, prefix="decisions/")
-        }
+        )
+        decided = set(triggers)
         owed_continuations = {trigger.event_id for trigger in await self.owed_continuations(space)}
         # ADR-0042: a held event a lift released and nobody read yet is owed despite its hold.
-        released = await owed_rereads(self._state, space)
+        # Only while the hold is its one decision: a re-read that failed for good is on record
+        # with a decision of its own, and is not tried again on every start.
+        released = {
+            event_id
+            for event_id in await owed_rereads(self._state, space)
+            if triggers[event_id] <= 1
+        }
         members = _members(
             record.value for record in await self._state.list(space, prefix=IMPORTS_PREFIX)
         )
