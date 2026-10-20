@@ -6,9 +6,11 @@ this module never changes Core state or the North Contract.
 
 Each slot's engine sits behind its own ``ClearedAgent`` (ADR-0033 decision 6, #433): the owner
 pins a trust level and cleared labels per slot in the app; a slot with no pin takes the install's
-default (cloud unless ``--agent-trust`` says otherwise). A pin is dropped when the slot's kind,
-base URL or model changes (a gateway URL can front any vendor): a trust given to one engine
-never follows the slot to another. Local is never inferred from an address.
+default (cloud unless ``--agent-trust`` says otherwise). Local is never inferred from an address.
+A pin belongs to the slot's provider, its kind and base URL (#789): another model of the same
+provider keeps it, each backend the slot remembers keeps its own, so switching back restores it,
+and a switch to a provider with no pin of its own keeps the previous pin, marked for the owner to
+review (``trust_kept_from``), rather than silently dropping to the default.
 
 The dispatch roster (#855) lives here too: the CLI engines detectable on this machine plus every
 slot configured as an openai engine, each one the owner checks in or out; only those booleans
@@ -382,18 +384,62 @@ def _pinned(value: TrustUpdate) -> dict[str, Any]:
     return {"trust": trust.level.value, "cleared": sorted(trust.cleared)}
 
 
-def _same_endpoint(old: dict[str, Any], new: dict[str, Any]) -> bool:
-    """Whether a pin may stay: the slot still names the same kind, base URL and model.
+PIN_KEYS = frozenset({"trust", "cleared", "trust_kept_from"})
+"""The keys of a slot's config that are its trust pin, not its engine settings."""
 
-    A gateway URL can front any vendor, so a new model is a new engine for trust.
+
+def _same_provider(old: dict[str, Any], new: dict[str, Any]) -> bool:
+    """Whether a pin stays as it is: the slot still names the same kind and base URL (#789).
+
+    The owner's choice: another model of the same provider is the same engine for trust.
     """
-    fields = ("kind", "base_url", "model")
-    return old["kind"] is not None and all(old.get(f) == new.get(f) for f in fields)
+    return old["kind"] is not None and all(old.get(f) == new.get(f) for f in ("kind", "base_url"))
+
+
+def _provider(config: dict[str, Any]) -> str:
+    """How the app names a slot's provider: the CLI, or the API's host."""
+    if config["kind"] != "openai":
+        return str(config["kind"])
+    return urlsplit(config["base_url"]).netloc or str(config["base_url"])
+
+
+def _carried_pin(
+    old: dict[str, Any], new: dict[str, Any], remembered: dict[str, dict[str, Any]]
+) -> dict[str, Any]:
+    """The pin ``new`` starts with when the slot changes from ``old`` (#789).
+
+    The same provider keeps the pin; a provider the slot remembers a pin for gets it back; any
+    other provider keeps the old pin, marked for review. Unpinned stays unpinned.
+    """
+    if new["kind"] is None:
+        return {}
+    if "trust" in old and _same_provider(old, new):
+        return {key: old[key] for key in PIN_KEYS if key in old}
+    prior = remembered.get(new["kind"], {})
+    if "trust" in prior and prior.get("base_url") == new.get("base_url"):
+        return {"trust": prior["trust"], "cleared": prior.get("cleared", [])}
+    if "trust" in old:
+        return {
+            "trust": old["trust"],
+            "cleared": old.get("cleared", []),
+            "trust_kept_from": old.get("trust_kept_from") or _provider(old),
+        }
+    return {}
 
 
 def _remembered(config: dict[str, Any]) -> dict[str, Any]:
-    """What a slot remembers of a saved backend: its settings, never its trust pin."""
-    return {key: item for key, item in config.items() if key not in {"kind", "trust", "cleared"}}
+    """What a slot remembers of a saved backend: its settings and its own trust pin (#789).
+
+    A pin still awaiting review is not remembered: it was the other provider's.
+    """
+    if "trust_kept_from" in config:
+        config = {key: item for key, item in config.items() if key not in PIN_KEYS}
+    return {key: item for key, item in config.items() if key != "kind"}
+
+
+def _engine_settings(config: dict[str, Any]) -> dict[str, Any]:
+    """``config`` without its trust pin."""
+    return {key: item for key, item in config.items() if key not in PIN_KEYS}
 
 
 def _normalize(slot: Slot, value: EngineUpdate) -> dict[str, Any]:
@@ -527,6 +573,9 @@ class EngineManager:
                     config |= _pinned(
                         TrustUpdate(trust=raw.get("trust"), cleared=raw.get("cleared"))
                     )
+                    kept_from = raw.get("trust_kept_from")
+                    if "trust" in config and isinstance(kept_from, str) and kept_from:
+                        config["trust_kept_from"] = kept_from
                 self._config[slot] = config
                 self._remembered[slot] = self._load_remembered(
                     slot, data.get("remembered", {}), config
@@ -572,7 +621,12 @@ class EngineManager:
             if not isinstance(value, dict):
                 continue
             try:
-                normalized = _normalize(slot, EngineUpdate(kind=kind, **value))
+                normalized = _normalize(slot, EngineUpdate(kind=kind, **_engine_settings(value)))
+                if normalized["kind"] is not None:
+                    # A remembered backend keeps its own pin (#789); a malformed one is dropped.
+                    normalized |= _pinned(
+                        TrustUpdate(trust=value.get("trust"), cleared=value.get("cleared"))
+                    )
             except (ValueError, TypeError):
                 continue
             if normalized["kind"] is not None:
@@ -621,9 +675,10 @@ class EngineManager:
             trust=self._trust(current).level.value,
             cleared=sorted(self._trust(current).cleared),
             trust_source="owner" if "trust" in current else "default",
+            trust_kept_from=current.get("trust_kept_from"),
             remembered={
                 cast(Kind, kind): RememberedEngine(
-                    **value, has_api_key=kind == "openai" and self._has_key[slot]
+                    **_engine_settings(value), has_api_key=kind == "openai" and self._has_key[slot]
                 )
                 for kind, value in self._remembered[slot].items()
             },
@@ -793,8 +848,7 @@ class EngineManager:
                     raise ValueError("Specify api_key or clear_api_key, not both")
                 config = _normalize(slot, change)
                 old = dict(self._config[slot])
-                if "trust" in old and _same_endpoint(old, config):
-                    config |= {"trust": old["trust"], "cleared": old.get("cleared", [])}
+                config |= _carried_pin(old, config, self._remembered[slot])
                 next_config = dict(self._config)
                 next_config[slot] = config
                 dispatch = dict(self._dispatch)
@@ -875,19 +929,20 @@ class EngineManager:
                 current = self._config[slot]
                 if current["kind"] is None:
                     raise ValueError("Configure an engine in this slot before setting its trust")
-                pin = _pinned(change)
-                base = {
-                    key: item for key, item in current.items() if key not in {"trust", "cleared"}
-                }
-                config = base | pin
+                # The owner's answer settles a kept pin's review (#789).
+                config = _engine_settings(current) | _pinned(change)
                 next_config = dict(self._config)
                 next_config[slot] = config
+                # The backend remembers its pin too, so switching back restores it (#789).
+                remembered = dict(self._remembered)
+                remembered[slot] = self._remembered[slot] | {config["kind"]: _remembered(config)}
                 selected = self.agent.selected(slot)
                 dispatch = dict(self._dispatch)
             inner = selected.inner if isinstance(selected, ClearedAgent) else selected
-            self._persist(next_config, dispatch)
+            self._persist(next_config, dispatch, remembered)
             with self._guard:
                 self._config = next_config
+                self._remembered = remembered
                 if inner is not None and self.agent.selected(slot) is selected:
                     self.agent.replace(slot, ClearedAgent(inner, self._trust(config)))
                 return self._view(slot)

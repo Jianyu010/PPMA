@@ -55,6 +55,9 @@ class EngineView(BaseModel):
     """The sensitive labels this engine is cleared for; ``general`` always goes through."""
     trust_source: Literal["owner", "default"] = "default"
     """``owner``: pinned in the app for this engine; ``default``: the install's default."""
+    trust_kept_from: str | None = None
+    """The provider whose pin this slot kept when it switched to this one, until the owner
+    reviews it (#789): sets the trust again, keeping or changing it. ``None``: nothing to review."""
     remembered: dict[Kind, RememberedEngine] = Field(default_factory=dict)
     """Per backend, its last saved settings in this slot, the current one included (#904)."""
 

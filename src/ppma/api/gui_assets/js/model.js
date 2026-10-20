@@ -816,7 +816,11 @@ export function renderModel(root) {
       if (slot === "main" && (Boolean(change.api_key) || backendSettingsChanged(previous, view))) {
         beginUsageSession();
       }
-      return { slot, tone: "ok", text: "Saved. Test the connection to be sure it works." };
+      // #789: another provider kept the previous one's privacy choice; say so, default kept.
+      const kept = view.trust_kept_from
+        ? ` What it may see is kept from ${view.trust_kept_from}; review it under Privacy.`
+        : "";
+      return { slot, tone: "ok", text: `Saved. Test the connection to be sure it works.${kept}` };
     });
   };
 
