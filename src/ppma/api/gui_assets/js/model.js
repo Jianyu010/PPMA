@@ -68,6 +68,38 @@ export function renderModel(root) {
   let modelLookup = { kind: null, models: [], detail: null, loading: false };
   let modelRequest = 0;
 
+  // The dispatch roster (#855) is a plain read: no probe, no model call. It is re-read whenever
+  // an engine changes: the roster is derived from the configured slots, so a slot that stops
+  // being an openai engine must not keep its checkbox (#934).
+  // Reads are sequenced: a read applies only if no newer read has settled yet (applied, or failed
+  // as the newest), so an older read that settles last never restores a stale roster. A
+  // failed read keeps the last good roster (a blip is no evidence an agent left) and never
+  // replaces another slot's message (a save's confirmation); a successful one clears a dispatch
+  // error. Returns "ok", "failed", or "superseded" (a newer read owns the outcome).
+  let dispatchRequest = 0;
+  let dispatchApplied = 0;
+  const loadDispatch = async () => {
+    const id = ++dispatchRequest;
+    try {
+      const roster = await engines.dispatch.list();
+      if (id < dispatchApplied) return "superseded";
+      dispatchApplied = id;
+      state.dispatch = roster;
+      if (state.message?.slot === "dispatch") state.message = null;
+      return "ok";
+    } catch (error) {
+      if (id !== dispatchRequest || dispatchApplied > id) return "superseded";
+      // The newest read settles the outcome even when it fails: an older read that resolves
+      // later may predate an engine change, so it must not reapply its roster.
+      dispatchApplied = id;
+      state.dispatch = state.dispatch ?? [];
+      if (sources.engines.mode === "live" && (!state.message || state.message.slot === "dispatch")) {
+        state.message = { slot: "dispatch", tone: "error", text: describe(error) };
+      }
+      return "failed";
+    }
+  };
+
   const load = async () => {
     if (loading) return false;
     loading = true;
@@ -88,14 +120,7 @@ export function renderModel(root) {
       state.message = { slot: "main", tone: "error", text: describe(error) };
     }
     // The dispatch roster (#855) is a plain read: no probe, no model call.
-    try {
-      state.dispatch = await engines.dispatch.list();
-    } catch (error) {
-      state.dispatch = [];
-      if (sources.engines.mode === "live") {
-        state.message = { slot: "dispatch", tone: "error", text: describe(error) };
-      }
-    }
+    await loadDispatch();
     // Re-authentication must not discard unsaved URL, model, key or kind.
     if (!kindTouched && live) {
       form.main.kind = state.main?.kind ?? "claude-code";
@@ -303,6 +328,22 @@ export function renderModel(root) {
       state.dispatch = (state.dispatch ?? []).map((item) => (item.id === updated.id ? updated : item));
     } catch (error) {
       state.message = { slot: "dispatch", tone: "error", text: describe(error, view.kind) };
+      // The row outlived its engine (a raced or missed change): re-read the roster so the GUI
+      // stops offering an id the backend has already stopped accepting (#934).
+      if (error instanceof PpmaError && error.status === 422) {
+        // Reload first, then say what happened: the message reflects whether it worked.
+        const outcome = await loadDispatch();
+        // Only a read that truly failed leaves the rejected row to drop by hand; a superseded
+        // one hands the list to the newer read, which is refreshing it.
+        if (outcome === "failed") state.dispatch = (state.dispatch ?? []).filter((item) => item.id !== view.id);
+        state.message = {
+          slot: "dispatch",
+          tone: "error",
+          text: outcome === "failed"
+            ? "That engine can no longer run tasks."
+            : "That engine can no longer run tasks; the list was refreshed.",
+        };
+      }
     }
     state.busy = null;
     draw();
@@ -870,10 +911,23 @@ export function renderModel(root) {
     draw();
   };
 
+  // A saved engine change re-derives the roster (#934): a slot that is no longer an openai
+  // engine loses its checkbox, so the GUI never offers an id the backend would now reject.
+  // Never redraw under the user's caret.
+  const onEnginesChanged = async () => {
+    if (!root.isConnected) return;
+    await loadDispatch();
+    // Under the caret the redraw waits for the next health tick, which honours redrawWanted.
+    if (typing()) redrawWanted = true;
+    else draw();
+  };
+  window.addEventListener?.("ppma:engines-changed", onEnginesChanged);
+
   draw();
   load();
   return () => {
     if (pollTimer !== null) window.clearInterval(pollTimer);
+    window.removeEventListener?.("ppma:engines-changed", onEnginesChanged);
   };
 }
 
