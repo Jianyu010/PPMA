@@ -17,9 +17,16 @@ tool-using agent per dispatch, confined to the workspace (#164).
 import json
 from collections.abc import Callable
 from datetime import datetime
-from typing import Any, ClassVar, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    WithJsonSchema,
+    field_validator,
+)
 
 from ppma.hyper_agent.ports import (
     Artifact,
@@ -94,6 +101,13 @@ class Proposed(BaseModel):
     plan: ProposedPlan | None = None
 
 
+_LOOSE_FLAG = {
+    "anyOf": [{"type": "boolean"}, {"type": "null"}, {"type": "string"}],
+    "description": "true, false or null",
+}
+"""``handoff_applied``'s advertised schema: a judged flag the model may write as text (#914 F1)."""
+
+
 class MissionAnswer(BaseModel):
     """The answer shape of ``mission.run`` (prompts doc §8)."""
 
@@ -105,7 +119,23 @@ class MissionAnswer(BaseModel):
     proposed: Proposed = Field(default_factory=Proposed)
     report_for_worker: str | None = None
     handoff_note: str | None = None
-    handoff_applied: bool | None = None
+    handoff_applied: Annotated[bool | None, WithJsonSchema(_LOOSE_FLAG)] = None
+
+    # The Worker fields never fail an answer: an unreadable value reads as not given (#914 F1).
+    # The schema the agent checks against takes a string for the flag too ("null", "unknown").
+    @field_validator("report_for_worker", "handoff_note", mode="before")
+    @classmethod
+    def _text_or_none(cls, value: Any) -> str | None:
+        return value if isinstance(value, str) else None
+
+    @field_validator("handoff_applied", mode="before")
+    @classmethod
+    def _flag_or_none(cls, value: Any) -> bool | None:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            return {"true": True, "false": False}.get(value.strip().lower())
+        return None
 
 
 class MissionHarness:
@@ -255,8 +285,16 @@ class MissionHarness:
         )
 
 
+HANDOFF_WORDS = 200
+"""The most words a ``report_for_worker`` or ``handoff_note`` keeps (ADR-0041 point 2): a
+Worker replays them into every later mission on its work, so the bound is enforced (#914 F2)."""
+
+
 def _text(value: str | None) -> str | None:
-    """A field's text, or ``None`` when the mission left it empty."""
+    """A field's text cut to ``HANDOFF_WORDS`` words, or ``None`` when the mission left it empty."""
+    words = (value or "").split()
+    if len(words) > HANDOFF_WORDS:
+        return " ".join(words[:HANDOFF_WORDS]) + " …"
     text = (value or "").strip()
     return text or None
 
