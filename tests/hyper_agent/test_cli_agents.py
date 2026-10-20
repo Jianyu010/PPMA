@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -333,6 +334,85 @@ def test_opencode_ignores_the_effort_it_cannot_take() -> None:
     assert agent._argv(_budgeted("low")) == agent._argv(_budgeted(None))
 
 
+# ------------------------------------------------- a Core ask's stable workdir (#951)
+
+
+def _answering_runner(invocations: list[Invocation], kind: Literal["codex", "opencode"]):  # type: ignore[no-untyped-def]
+    events = (
+        [
+            {"type": "item.completed", "item": {"type": "agent_message", "text": "OK"}},
+            {"type": "turn.completed"},
+        ]
+        if kind == "codex"
+        else [{"type": "text", "part": {"type": "text", "text": "OK"}}]
+    )
+
+    async def runner(call: Invocation) -> CompletedRun:
+        invocations.append(call)
+        return _streamed(call, ("\n".join(json.dumps(e) for e in events)).encode())
+
+    return runner
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["codex", "opencode"])
+async def test_cli_core_asks_share_one_stable_workdir(
+    kind: Literal["codex", "opencode"], tmp_path: Path
+) -> None:
+    """Codex puts cwd in its environment prefix: a fresh dir per ask defeats the prompt cache."""
+    invocations: list[Invocation] = []
+    agent = CliAgent(
+        kind,
+        clock=lambda: datetime.now(UTC),
+        hidden=(),
+        run=_answering_runner(invocations, kind),
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
+        workdir_root=tmp_path,
+    )
+    await agent.ask(_request())
+    await agent.ask(_request())
+    assert len(invocations) == 2
+    assert invocations[0].cwd == invocations[1].cwd
+    assert invocations[0].cwd.exists()
+    assert invocations[0].cwd.parent == tmp_path
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["codex", "opencode"])
+async def test_cli_core_workdir_is_emptied_and_kept_between_asks(
+    kind: Literal["codex", "opencode"], tmp_path: Path
+) -> None:
+    """A leftover from an interrupted run is cleared, and the dir outlives the ask."""
+    invocations: list[Invocation] = []
+    agent = CliAgent(
+        kind,
+        clock=lambda: datetime.now(UTC),
+        hidden=(),
+        run=_answering_runner(invocations, kind),
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
+        workdir_root=tmp_path,
+    )
+    workdir = agent._core_workdir()
+    (workdir / "leftover.txt").write_text("stale", encoding="utf-8")
+    await agent.ask(_request())
+    assert not (workdir / "leftover.txt").exists()
+    assert workdir.exists(), "the stable workdir is shared, not removed per ask"
+
+
+def test_cli_core_workdir_is_distinct_per_kind_and_model(tmp_path: Path) -> None:
+    first = CliAgent("codex", clock=lambda: datetime.now(UTC), hidden=(), workdir_root=tmp_path)
+    other = CliAgent("opencode", clock=lambda: datetime.now(UTC), hidden=(), workdir_root=tmp_path)
+    model = CliAgent(
+        "codex",
+        clock=lambda: datetime.now(UTC),
+        hidden=(),
+        model="gpt-5/codex",
+        workdir_root=tmp_path,
+    )
+    assert first._core_workdir() != other._core_workdir()
+    assert first._core_workdir() != model._core_workdir()
+
+
 # ------------------------------------------------------------------ a mission's workspace (#855)
 
 
@@ -515,3 +595,373 @@ async def test_cli_usage_comes_from_completed_events_when_reported(
         usage.cache_read_tokens,
         usage.cache_write_tokens,
     ) == expected
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX owner bits only")
+def test_a_stable_workdir_root_someone_else_could_enter_is_not_used(tmp_path: Path) -> None:
+    """#951 review: a shared-temp name another user could own or enter is never trusted."""
+    from ppma.hyper_agent.adapters.agents.cli_agents import _ours
+
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    private.chmod(0o700)
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o777)
+    link = tmp_path / "link"
+    link.symlink_to(private)
+    assert _ours(private)
+    assert not _ours(shared)
+    assert not _ours(link)
+    assert not _ours(tmp_path / "missing")
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX uid path only")
+def test_a_file_at_the_stable_root_falls_back_instead_of_crashing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#959 review F1/F4: a non-directory at the root name falls back, once per process."""
+    from ppma.hyper_agent.adapters.agents import cli_agents
+
+    monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(cli_agents, "_fallback_root", None)
+    (tmp_path / f"ppma-cli-{os.getuid()}").write_text("not a dir", encoding="utf-8")
+    first = cli_agents._default_workdir_root()
+    assert first.is_dir()
+    assert first.parent == tmp_path
+    assert first.name != f"ppma-cli-{os.getuid()}"
+    assert cli_agents._default_workdir_root() == first, "one fallback per process, not per agent"
+
+
+def test_stable_workdir_works_without_posix_uid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows callers must get one private fallback, not AttributeError from os.getuid."""
+    from ppma.hyper_agent.adapters.agents import cli_agents
+
+    monkeypatch.delattr(os, "getuid", raising=False)
+    monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(cli_agents, "_fallback_root", None)
+    first = cli_agents._default_workdir_root()
+    assert first.is_dir()
+    assert cli_agents._default_workdir_root() == first
+    assert not cli_agents._ours(first), "do not infer Windows ACLs from POSIX mode bits"
+
+
+def test_a_symlink_at_the_workdir_is_never_followed(tmp_path: Path) -> None:
+    """#959 review F2: emptying a planted link must not delete the link target's contents."""
+    from ppma.hyper_agent.adapters.agents.cli_agents import _empty_dir
+
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "keep.txt").write_text("precious", encoding="utf-8")
+    workdir = tmp_path / "codex-default"
+    workdir.symlink_to(victim)
+    _empty_dir(workdir)
+    assert (victim / "keep.txt").exists()
+    assert workdir.is_dir()
+    assert not workdir.is_symlink()
+
+
+@pytest.mark.anyio
+async def test_concurrent_core_asks_get_independent_stable_slots(tmp_path: Path) -> None:
+    """F8: parallel Core asks stay parallel, without sharing cwd scratch files."""
+    import anyio
+
+    from ppma.hyper_agent.adapters.agents import cli_agents
+
+    first_entered = anyio.Event()
+    second_entered = anyio.Event()
+    paths: list[Path] = []
+    events = (
+        b'{"type":"item.completed","item":{"type":"agent_message","text":"OK"}}\n'
+        b'{"type":"turn.completed"}'
+    )
+
+    async def runner(call: Invocation) -> CompletedRun:
+        marker = call.cwd / "scratch.txt"
+        assert not marker.exists(), "Core invocation must begin with a clean cwd"
+        marker.write_text(str(len(paths)), encoding="utf-8")
+        paths.append(call.cwd)
+        if len(paths) == 1:
+            first_entered.set()
+            with anyio.fail_after(2):
+                await second_entered.wait()
+            assert marker.exists(), "concurrent call must not clear the first cwd"
+        elif len(paths) == 2:
+            assert paths[0] != paths[1], "concurrent calls must use distinct stable slots"
+            second_entered.set()
+        return _streamed(call, events)
+
+    agent = CliAgent(
+        "codex",
+        clock=lambda: datetime.now(UTC),
+        hidden=(),
+        run=runner,
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
+        workdir_root=tmp_path,
+    )
+    async with anyio.create_task_group() as group:
+        group.start_soon(agent.ask, _request())
+        with anyio.fail_after(2):
+            await first_entered.wait()
+        group.start_soon(agent.ask, _request())
+    assert len(paths) == 2
+    assert paths[0] != paths[1]
+    assert not cli_agents._core_slots, "no slot table entries after both calls finish"
+
+    # Sequential calls reuse slot zero for a stable provider environment prefix.
+    await agent.ask(_request())
+    assert paths[2] == paths[0]
+    assert not cli_agents._core_slots
+
+
+@pytest.mark.anyio
+async def test_cancel_during_threaded_clear_does_not_reuse_busy_slot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F7/F8: a cancelled clearing thread owns its slot until it has really stopped."""
+    import threading
+
+    from ppma.hyper_agent.adapters.agents import cli_agents
+
+    clearing_started = threading.Event()
+    finish_clearing = threading.Event()
+    real_clear = cli_agents._empty_dir
+
+    def blocked_clear(path: Path) -> None:
+        if "-slot-" not in path.name:
+            clearing_started.set()
+            assert finish_clearing.wait(timeout=5)
+        real_clear(path)
+
+    monkeypatch.setattr(cli_agents, "_empty_dir", blocked_clear)
+    calls: list[Invocation] = []
+    agent = CliAgent(
+        "opencode",
+        clock=lambda: datetime.now(UTC),
+        hidden=(),
+        run=_answering_runner(calls, "opencode"),
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
+        workdir_root=tmp_path,
+    )
+    first = asyncio.create_task(agent.ask(_request()))
+    try:
+        assert await asyncio.to_thread(clearing_started.wait, 2), "the clear did not start"
+        first.cancel()
+        # A second ask may proceed using slot 1 while slot 0 is still cleaning.
+        second = await asyncio.wait_for(agent.ask(_request()), timeout=2)
+        assert second.text == "OK"
+        assert not first.done(), "the cancelled clear must retain its slot"
+        assert "-slot-1" in calls[0].cwd.name
+    finally:
+        finish_clearing.set()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    await agent.ask(_request())
+    assert calls[-1].cwd == agent._core_path(), "released slot zero must be reused"
+    assert not cli_agents._core_slots
+
+
+@pytest.mark.anyio
+async def test_cancelled_stuck_cleanup_quarantines_slot_and_returns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F11: cancellation returns within a bounded grace, but cannot reuse a busy cwd."""
+    import threading
+
+    from ppma.hyper_agent.adapters.agents import cli_agents
+
+    entered = threading.Event()
+    released = threading.Event()
+    original = cli_agents._empty_dir
+
+    def slow_clear(path: Path) -> None:
+        if "-slot-" not in path.name:
+            entered.set()
+            assert released.wait(timeout=5)
+        original(path)
+
+    monkeypatch.setattr(cli_agents, "_empty_dir", slow_clear)
+    monkeypatch.setattr(cli_agents, "CANCEL_CLEANUP_GRACE_SECONDS", 0.05)
+    calls: list[Invocation] = []
+    agent = CliAgent(
+        "opencode",
+        clock=lambda: datetime.now(UTC),
+        hidden=(),
+        run=_answering_runner(calls, "opencode"),
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
+        workdir_root=tmp_path,
+    )
+    first = asyncio.create_task(agent.ask(_request()))
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(first, timeout=1)
+        assert cli_agents._core_slots.get(agent._core_path()) == {0}
+        assert (await agent.ask(_request())).text == "OK"
+        assert "-slot-1" in calls[0].cwd.name
+    finally:
+        released.set()
+
+    # The completion callback, not the cancelled caller, frees slot zero.
+    for _ in range(100):
+        if not cli_agents._core_slots:
+            break
+        await asyncio.sleep(0.01)
+    assert not cli_agents._core_slots
+    await agent.ask(_request())
+    assert calls[-1].cwd == agent._core_path()
+
+
+@pytest.mark.anyio
+async def test_cancelled_clear_failure_preserves_cancelled_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F14: a filesystem error during cancelled cleanup cannot replace cancellation."""
+    import threading
+
+    from ppma.hyper_agent.adapters.agents import cli_agents
+
+    entered = threading.Event()
+    fail_clear = threading.Event()
+
+    def failing_clear(_path: Path) -> None:
+        entered.set()
+        assert fail_clear.wait(timeout=5)
+        raise PermissionError("injected workdir cleanup error")
+
+    monkeypatch.setattr(cli_agents, "_empty_dir", failing_clear)
+    agent = CliAgent(
+        "opencode",
+        clock=lambda: datetime.now(UTC),
+        hidden=(),
+        run=_answering_runner([], "opencode"),
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
+        workdir_root=tmp_path,
+    )
+    task = asyncio.create_task(agent.ask(_request()))
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        task.cancel()
+        await asyncio.sleep(0)  # enter the cancellation handler before cleanup fails
+    finally:
+        fail_clear.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    for _ in range(100):
+        if not cli_agents._core_slots:
+            break
+        await asyncio.sleep(0.01)
+    assert not cli_agents._core_slots
+
+
+def test_concurrent_core_slot_claims_are_thread_safe(tmp_path: Path) -> None:
+    """F12: different event loops/threads cannot claim the same cwd slot."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from ppma.hyper_agent.adapters.agents import cli_agents
+
+    base = tmp_path / "stable"
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        claims = list(pool.map(lambda _: cli_agents._acquire_core_slot(base), range(64)))
+    assert len({cwd for cwd, _index in claims}) == len(claims)
+    for _cwd, index in claims:
+        cli_agents._release_core_slot(base, index)
+    assert base not in cli_agents._core_slots
+
+
+@pytest.mark.anyio
+async def test_concurrent_core_asks_do_not_queue_behind_slow_provider(tmp_path: Path) -> None:
+    """F8: one slow Core ask does not make a short-budget parallel ask fail pre-egress."""
+    from dataclasses import replace
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    calls: list[Invocation] = []
+
+    async def runner(call: Invocation) -> CompletedRun:
+        calls.append(call)
+        if len(calls) == 1:
+            entered.set()
+            await release.wait()
+        return _streamed(call, b'{"type":"text","part":{"text":"OK"}}')
+
+    agent = CliAgent(
+        "opencode",
+        clock=lambda: datetime.now(UTC),
+        hidden=(),
+        run=runner,
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
+        workdir_root=tmp_path,
+    )
+    first = asyncio.create_task(agent.ask(_request()))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        short = replace(_request(), budget=AskBudget(max_seconds=1))
+        assert (await agent.ask(short)).text == "OK"
+        assert len(calls) == 2
+        assert calls[0].cwd != calls[1].cwd
+    finally:
+        release.set()
+    assert (await first).text == "OK"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFO regression")
+def test_fifo_leftover_is_unlinked_without_blocking(tmp_path: Path) -> None:
+    """F6: cleanup must not recurse through FIFO/socket entries."""
+    from ppma.hyper_agent.adapters.agents.cli_agents import _empty_dir
+
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    fifo = workdir / "orphan.pipe"
+    os.mkfifo(fifo)
+    _empty_dir(workdir)
+    assert list(workdir.iterdir()) == []
+
+
+def test_normalized_model_names_cannot_share_a_workdir(tmp_path: Path) -> None:
+    def agent(model: str) -> CliAgent:
+        return CliAgent(
+            "codex",
+            clock=lambda: datetime.now(UTC),
+            hidden=(),
+            model=model,
+            workdir_root=tmp_path,
+        )
+
+    assert agent("model/a")._core_path() != agent("model_a")._core_path()
+
+
+def test_two_ppma_instances_never_share_a_core_workdir(tmp_path: Path) -> None:
+    """#959 review F3: instances with different data dirs (hidden paths) get their own dir."""
+
+    def agent(data_dir: str) -> CliAgent:
+        return CliAgent(
+            "codex",
+            clock=lambda: datetime.now(UTC),
+            hidden=(tmp_path / data_dir,),
+            workdir_root=tmp_path,
+        )
+
+    assert agent("a")._core_path() != agent("b")._core_path()
+    assert agent("a")._core_path() == agent("a")._core_path(), "stable across restarts"
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX uid path only")
+def test_concurrent_first_asks_share_one_fallback_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#959 review F5: threads racing into the fallback create one root, not several."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from ppma.hyper_agent.adapters.agents import cli_agents
+
+    monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(cli_agents, "_fallback_root", None)
+    (tmp_path / f"ppma-cli-{os.getuid()}").write_text("not a dir", encoding="utf-8")
+    with ThreadPoolExecutor(8) as pool:
+        roots = set(pool.map(lambda _: cli_agents._default_workdir_root(), range(32)))
+    assert len(roots) == 1
