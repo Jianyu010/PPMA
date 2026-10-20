@@ -132,10 +132,15 @@ def _used(conn: sqlite3.Connection, where: str, params: tuple[str, ...]) -> int:
     # where is a fixed SQL fragment from the internal callers, never user data.
     # SQLite SUM() raises "integer overflow" when several settled overages
     # exceed int64 even though each recorded amount is a valid SQLite INTEGER.
-    # Accumulate in Python's unbounded integers to preserve exact accounting.
+    # Invalid legacy rows cannot silently reduce liability below the original
+    # reservation. A nonzero "unsent" cost is not proof of a refund, nor is a
+    # partially populated pending/unknown/settled row trusted as finalized.
+    # Accumulate in Python: SQL SUM() can overflow across legitimate overages.
     rows = conn.execute(
-        "SELECT CASE WHEN status IN ('pending', 'unknown') OR actual IS NULL "
-        "THEN reserved ELSE actual END FROM budget_reservations WHERE " + where,
+        "SELECT CASE WHEN status = 'settled' AND actual IS NOT NULL AND actual >= 0 "
+        "THEN actual WHEN status = 'unsent' AND actual = 0 THEN 0 "
+        "ELSE MAX(reserved, COALESCE(actual, 0)) END "
+        "FROM budget_reservations WHERE " + where,
         params,
     )
     return sum(int(row[0]) for row in rows)
@@ -146,14 +151,15 @@ def _balance(
 ) -> BudgetBalance:
     rows = conn.execute(
         # Classify every charged row into a reported liability bucket.  A
-        # legacy/foreign unsent row with nonzero actual is not a verified refund;
-        # pending/unknown rows with an unexpected actual still charge reserved.
+        # Invalid legacy/foreign rows have unknown egress and must retain at
+        # least their original reservation and any larger reported actual.
         "SELECT CASE WHEN status = 'pending' AND actual IS NULL THEN 'pending' "
-        "WHEN status = 'settled' AND actual IS NOT NULL THEN 'settled' "
+        "WHEN status = 'settled' AND actual IS NOT NULL AND actual >= 0 THEN 'settled' "
         "WHEN status = 'unsent' AND actual = 0 THEN 'unsent' "
         "ELSE 'unknown' END, "
-        "CASE WHEN status IN ('pending', 'unknown') OR actual IS NULL "
-        "THEN reserved ELSE actual END "
+        "CASE WHEN status = 'settled' AND actual IS NOT NULL AND actual >= 0 "
+        "THEN actual WHEN status = 'unsent' AND actual = 0 THEN 0 "
+        "ELSE MAX(reserved, COALESCE(actual, 0)) END "
         "FROM budget_reservations WHERE " + where,
         params,
     )
