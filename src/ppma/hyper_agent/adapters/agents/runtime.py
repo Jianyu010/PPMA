@@ -144,7 +144,14 @@ def _request_fault(exc: Exception) -> bool:
     failure (a rejected model, a CLI that exits non-zero, an untyped crash) marks the slot failing.
     """
     return isinstance(
-        exc, (NotClearedError, BudgetExhaustedError, UnverifiableBudgetError, AnswerShapeError, AttachmentError)
+        exc,
+        (
+            NotClearedError,
+            BudgetExhaustedError,
+            UnverifiableBudgetError,
+            AnswerShapeError,
+            AttachmentError,
+        ),
     )
 
 
