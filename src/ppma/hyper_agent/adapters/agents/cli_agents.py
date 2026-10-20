@@ -459,7 +459,9 @@ class CliAgent:
                     clearing.add_done_callback(release_after_clear)
                     # A hung cleanup retains its slot for the done callback,
                     # but must not block cancellation forever (F11).
-                    with contextlib.suppress(TimeoutError, asyncio.CancelledError):
+                    # Cancellation must remain Cancellation even if cleanup
+                    # subsequently fails with an OSError or another exception (F14).
+                    with contextlib.suppress(Exception, asyncio.CancelledError):
                         await asyncio.wait_for(
                             asyncio.shield(clearing),
                             timeout=CANCEL_CLEANUP_GRACE_SECONDS,
