@@ -70,7 +70,8 @@ def _key_metadata(identity: dict[str, Any], sensitivity: frozenset[str] | None) 
 def _history_identity(message: HistoryMessage) -> dict[str, Any]:
     identity = _key_metadata({"role": message.role, "text": message.text}, message.sensitivity)
     if message.sources:
-        identity["sources"] = list(message.sources)
+        # Source IDs are an unordered provenance set, unlike conversation history.
+        identity["sources"] = sorted(message.sources)
     return identity
 
 
