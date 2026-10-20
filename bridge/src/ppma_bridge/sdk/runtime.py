@@ -80,6 +80,7 @@ EXPIRY_POLL = 1.0
 EXPIRED_ON_ARRIVAL = "expired before it could be shown or executed"
 INTERRUPTED_DETAIL = "interrupted; needs reconciliation"
 INTERRUPTED_LOCAL_DETAIL = "interrupted before commit; no effect applied"
+CANNOT_ASK_DETAIL = "below this tool's threshold, and this app cannot ask"
 
 
 @dataclass(frozen=True)
@@ -147,7 +148,10 @@ class AppRuntime:
         client: ContractClient,
         store_path: Path,
         clock: Clock | None = None,
+        *,
+        can_ask: bool = True,
     ) -> None:
+        self._can_ask = can_ask
         self._manifest = manifest
         self._client = client
         self._clock: Clock = clock or SystemClock()
@@ -680,6 +684,16 @@ class AppRuntime:
 
     async def _recover(self) -> None:
         """Resolve commands left ``started`` by a crash: never re-run, report or reconcile."""
+        if not self._can_ask:
+            for record in self._store.commands_in_state(CommandState.ASKING):
+                if record.type in self._questions or record.space != self._space:
+                    continue
+                command = Message.model_validate_json(record.command_json)
+                await self._finish(
+                    command,
+                    _payload(OutcomeStatus.REJECTED, OutcomePath.AUTO, detail=CANNOT_ASK_DETAIL),
+                    expected=CommandState.ASKING,
+                )
         for record in self._store.commands_in_state(CommandState.STARTED):
             command = Message.model_validate_json(record.command_json)
             path = self._route(command, self._manifest.tool(command.type))
@@ -798,7 +812,8 @@ class AppRuntime:
                 and not self._expired(command)
             )
             asks = asks and self._route(command, tool) is OutcomePath.ASKED
-        target = CommandState.ASKING if asks else CommandState.STARTED
+        cannot_ask = asks and kind is not _Kind.QUESTION and not self._can_ask
+        target = CommandState.ASKING if asks and not cannot_ask else CommandState.STARTED
         if not self._store.claim(space, command.id, CommandState.NEW, target):
             return  # another path already took this command
         if invalid is not None:
@@ -810,6 +825,12 @@ class AppRuntime:
                     OutcomePath.AUTO,
                     detail=f"invalid args: {invalid}",
                 ),
+            )
+            return
+        if cannot_ask:
+            await self._finish(
+                command,
+                _payload(OutcomeStatus.REJECTED, OutcomePath.AUTO, detail=CANNOT_ASK_DETAIL),
             )
             return
         if asks:
