@@ -67,6 +67,8 @@ class RepositorySearch(ContractModel):
         value = value.strip()
         if not value:
             raise ValueError("query must contain a search term")
+        if re.search(r"(?i)(?:^|\s)-?(?:is|visibility)\s*:", value):
+            raise ValueError("query must not set is: or visibility: qualifiers (public only)")
         return value
 
 
