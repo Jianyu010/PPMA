@@ -305,7 +305,7 @@ at once used all 10, and each spent both attempts (~5 minutes each, opencode ret
 on `Rate limit exceeded`, failing correct PRs. Now:
 
 - **Slots.** Before each `opencode run`, `review-pr` takes an exclusive `flock` on one of
-  `slots/1` … `slots/<REVIEW_SLOTS>` (default 6; at most 10, the files shipped in `slots/`).
+  `slots/1` … `slots/<REVIEW_SLOTS>` (default 6; capped at 10, the key's limit and the files shipped in `slots/`).
   The jail mounts the tool read-only, and a lock on a read-only file works across jails; the lock
   goes with the process, so a killed review never keeps a slot. When all are busy the review
   queues (`all 6 review slots are busy; queueing` in the job log).

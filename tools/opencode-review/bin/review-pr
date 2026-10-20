@@ -129,7 +129,8 @@ _deadline = time.monotonic() + REVIEW_DEADLINE
 # jails), and a 429 waits and retries without spending an attempt, for at most
 # REVIEW_RATE_LIMIT_WAIT seconds. When neither clears before the deadline the review is
 # reported as not run yet, not as failed.
-SLOTS = int(os.environ.get("REVIEW_SLOTS", "6"))
+MAX_SLOTS = 10  # the gateway key's max_parallel_requests: more slots could never help
+SLOTS = min(int(os.environ.get("REVIEW_SLOTS", "6")), MAX_SLOTS)
 SLOT_DIR = HOME / "slots"
 SLOT_POLL_SECONDS = 5
 RATE_LIMIT_WAIT = int(os.environ.get("REVIEW_RATE_LIMIT_WAIT", "900"))

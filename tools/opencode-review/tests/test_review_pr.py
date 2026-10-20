@@ -410,14 +410,12 @@ class Slots(unittest.TestCase):
             self.assertGreater(waited, 0.2)
 
     def test_missing_slot_files_fail_closed(self):
-        with tempfile.TemporaryDirectory() as tmp, Patched(SLOT_DIR=Path(tmp) / "slots", SLOTS=2):
-            os.chmod(tmp, 0o555)
-            try:
-                with self.assertRaises(rp.ReviewError) as caught, rp.review_slot():
-                    self.fail("ran without a slot")
-                self.assertNotIsInstance(caught.exception, rp.ReviewNotRun)
-            finally:
-                os.chmod(tmp, 0o755)
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "file").touch()  # slots/ under a file cannot be created, even by root
+            with Patched(SLOT_DIR=Path(tmp) / "file" / "slots", SLOTS=2), \
+                    self.assertRaises(rp.ReviewError) as caught, rp.review_slot():
+                self.fail("ran without a slot")
+            self.assertNotIsInstance(caught.exception, rp.ReviewNotRun)
         with Patched(SLOTS=0), rp.review_slot():
             pass  # REVIEW_SLOTS=0 opts out
 
