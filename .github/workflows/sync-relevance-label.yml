@@ -7,6 +7,11 @@ on:
     branches: [main]
     paths: [LABELING.md]
   workflow_dispatch:
+  # A merge performed with GITHUB_TOKEN does not start a push workflow.
+  # Gate queue completion still provides a trusted main-branch wakeup.
+  workflow_run:
+    workflows: [Gate queue]
+    types: [completed]
 
 permissions:
   issues: write
