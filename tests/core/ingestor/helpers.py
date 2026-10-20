@@ -9,6 +9,7 @@ from ppma.core.decisions import Delta
 from ppma.core.ingestor import Ingestor, SurfaceProposal
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.entry import Claim, Entry, Evidence, Origin, Tier, Times
+from ppma.core.surface.size import DEFAULT_TRIM_THRESHOLD
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.storage.adapters.memory import InMemoryStateStore
 from ppma.storage.ports.read import CommitProvenance
@@ -116,12 +117,16 @@ async def seed(state: InMemoryStateStore, *entries: Entry, timers: bool = True) 
 
 
 def build(
-    script: Mapping[str, Any] | None = None, *, state: InMemoryStateStore | None = None
+    script: Mapping[str, Any] | None = None,
+    *,
+    state: InMemoryStateStore | None = None,
+    size_base: int = DEFAULT_TRIM_THRESHOLD,
 ) -> tuple[Ingestor, FakeAgent, InMemoryStateStore]:
     """An Ingestor over a FakeAgent and an in-memory state."""
     store = state if state is not None else InMemoryStateStore(clock=clock)
     agent = FakeAgent(script, clock=clock)
-    ingestor = Ingestor(store, agent, PluginRegistry(store), clock=clock, ids=ids())
+    registry = PluginRegistry(store)
+    ingestor = Ingestor(store, agent, registry, clock=clock, ids=ids(), size_base=size_base)
     return ingestor, agent, store
 
 

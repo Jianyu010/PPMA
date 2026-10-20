@@ -24,6 +24,7 @@ from ppma.core.skeleton.links import node_key, skeleton_deltas
 from ppma.core.skeleton.nodes import Node, decision_node, entry_node, event_node
 from ppma.core.surface.entry import AwareUtc, Entry
 from ppma.core.surface.primitives import Actor
+from ppma.core.surface.size import SIZE_KEY
 from ppma.storage.ports.read import StateReader
 from ppma_contracts.base import RESERVED_NAMESPACES
 from ppma_contracts.envelope import Message
@@ -99,9 +100,13 @@ class Replay:
     """The app events jurisdiction said presuppose something PPMA has no record of (rule 12,
     #262): each is marked on the entries its own event created, and no verb is applied to an
     existing entry for it. One per event of a burst (#859), at most one otherwise."""
+    asked: tuple[int, int] | None = None
+    """The size and resistance level the run's creating framing was given (#953): set only for
+    jurisdiction, burst, batch and intake, and kept across a re-apply."""
     trim_threshold: int | None = None
-    """A trimming pass's threshold: if the surfaces are still over it once the applications ran,
-    the Core retires the stalest entries itself (``shrink``, #835)."""
+    """A trimming pass's trigger (the size it passed): once the applications ran, the Core lets
+    go of what has run its course itself (``shrink``, #835), and the proposal records the size
+    the trim left (``SIZE_KEY``), which moves the next trigger (#953)."""
 
 
 @dataclass(frozen=True)
@@ -193,6 +198,23 @@ async def _existing_nodes(state: StateReader, space: str, ids: Iterable[str]) ->
     return found
 
 
+def _growth(surfaces: Surfaces, replay: Replay, changed: Sequence[str]) -> tuple[BasisRef, ...]:
+    """``size``: the size and level a creating framing was given, what the run added and changed,
+    and the size it left (#953). The measure of resistance: the add/update ratio per level and
+    the size over time read from these. Runs with no such framing record none; a trim records
+    its own size (``extra_basis``).
+    """
+    if replay.asked is None:
+        return ()
+    before, level = replay.asked
+    created = sum(1 for entry_id in changed if entry_id not in surfaces.before)
+    value = (
+        f"before={before} level={level} after={surfaces.size()} "
+        f"created={created} changed={len(changed) - created}"
+    )
+    return (BasisRef("size", value),)
+
+
 async def build(
     state: StateReader,
     surfaces: Surfaces,
@@ -210,6 +232,9 @@ async def build(
         for entry_id in changed
     ]
     deltas.extend(await _timer_deltas(state, replay.space, surfaces, changed))
+    if replay.trim_threshold is not None:
+        # #953: what the trim left moves the next trigger, so it is not repeated every commit.
+        deltas.append(Delta(key=SIZE_KEY, value={"after": surfaces.size(), "at": now.isoformat()}))
 
     nodes: list[Node] = [
         event_node(message, summary, at=message.occurred_at)
@@ -268,6 +293,7 @@ async def build(
 
     basis = (
         *replay.basis,
+        *_growth(surfaces, replay, changed),
         *(BasisRef("memory", entry_id) for entry_id in changed),
         *(BasisRef("plugin", ref) for ref in used),
         *(replay.extra_basis(surfaces) if replay.extra_basis is not None else ()),
