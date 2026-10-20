@@ -664,13 +664,15 @@ def test_a_symlink_at_the_workdir_is_never_followed(tmp_path: Path) -> None:
 
 
 @pytest.mark.anyio
-async def test_concurrent_core_asks_are_serialized_and_clean_between_calls(tmp_path: Path) -> None:
-    """Overlapping Core asks never share scratch files, even inside a stable cwd (#951)."""
+async def test_concurrent_core_asks_get_independent_stable_slots(tmp_path: Path) -> None:
+    """F8: parallel Core asks stay parallel, without sharing cwd scratch files."""
     import anyio
 
-    started = anyio.Event()
-    release = anyio.Event()
-    arrivals: list[bool] = []
+    from ppma.hyper_agent.adapters.agents import cli_agents
+
+    first_entered = anyio.Event()
+    second_entered = anyio.Event()
+    paths: list[Path] = []
     events = (
         b'{"type":"item.completed","item":{"type":"agent_message","text":"OK"}}\n'
         b'{"type":"turn.completed"}'
@@ -678,12 +680,17 @@ async def test_concurrent_core_asks_are_serialized_and_clean_between_calls(tmp_p
 
     async def runner(call: Invocation) -> CompletedRun:
         marker = call.cwd / "scratch.txt"
-        arrivals.append(marker.exists())
-        if len(arrivals) == 1:
-            marker.write_text("private to the first ask", encoding="utf-8")
-            started.set()
-            await release.wait()
-            assert marker.read_text(encoding="utf-8") == "private to the first ask"
+        assert not marker.exists(), "Core invocation must begin with a clean cwd"
+        marker.write_text(str(len(paths)), encoding="utf-8")
+        paths.append(call.cwd)
+        if len(paths) == 1:
+            first_entered.set()
+            with anyio.fail_after(2):
+                await second_entered.wait()
+            assert marker.exists(), "concurrent call must not clear the first cwd"
+        elif len(paths) == 2:
+            assert paths[0] != paths[1], "concurrent calls must use distinct stable slots"
+            second_entered.set()
         return _streamed(call, events)
 
     agent = CliAgent(
@@ -696,19 +703,24 @@ async def test_concurrent_core_asks_are_serialized_and_clean_between_calls(tmp_p
     )
     async with anyio.create_task_group() as group:
         group.start_soon(agent.ask, _request())
-        await started.wait()
+        with anyio.fail_after(2):
+            await first_entered.wait()
         group.start_soon(agent.ask, _request())
-        await anyio.sleep(0.05)
-        assert arrivals == [False], "the second ask must wait for the first to finish"
-        release.set()
-    assert arrivals == [False, False], "the second ask starts with a freshly emptied cwd"
+    assert len(paths) == 2
+    assert paths[0] != paths[1]
+    assert not cli_agents._core_slots, "no slot table entries after both calls finish"
+
+    # Sequential calls reuse slot zero for a stable provider environment prefix.
+    await agent.ask(_request())
+    assert paths[2] == paths[0]
+    assert not cli_agents._core_slots
 
 
 @pytest.mark.anyio
-async def test_cancel_during_threaded_clear_never_unblocks_next_ask(
+async def test_cancel_during_threaded_clear_does_not_reuse_busy_slot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """F7: cancellation cannot release the path lock while to_thread is still deleting."""
+    """F7/F8: a cancelled clearing thread owns its slot until it has really stopped."""
     import threading
 
     from ppma.hyper_agent.adapters.agents import cli_agents
@@ -718,8 +730,9 @@ async def test_cancel_during_threaded_clear_never_unblocks_next_ask(
     real_clear = cli_agents._empty_dir
 
     def blocked_clear(path: Path) -> None:
-        clearing_started.set()
-        assert finish_clearing.wait(timeout=5)
+        if "-slot-" not in path.name:
+            clearing_started.set()
+            assert finish_clearing.wait(timeout=5)
         real_clear(path)
 
     monkeypatch.setattr(cli_agents, "_empty_dir", blocked_clear)
@@ -733,29 +746,27 @@ async def test_cancel_during_threaded_clear_never_unblocks_next_ask(
         workdir_root=tmp_path,
     )
     first = asyncio.create_task(agent.ask(_request()))
-    second: asyncio.Task[object] | None = None
     try:
         assert await asyncio.to_thread(clearing_started.wait, 2), "the clear did not start"
         first.cancel()
-        second = asyncio.create_task(agent.ask(_request()))
-        await asyncio.sleep(0.05)
-        assert not first.done(), "the cancelled task must hold the lock until cleanup finishes"
-        assert not calls, "no CLI should start while clearing is still in progress"
+        # A second ask may proceed using slot 1 while slot 0 is still cleaning.
+        second = await asyncio.wait_for(agent.ask(_request()), timeout=2)
+        assert second.text == "OK"
+        assert not first.done(), "the cancelled clear must retain its slot"
+        assert "-slot-1" in calls[0].cwd.name
     finally:
         finish_clearing.set()
     with pytest.raises(asyncio.CancelledError):
         await first
-    assert second is not None
-    assert (await second).text == "OK"
-    assert len(calls) == 1
+    await agent.ask(_request())
+    assert calls[-1].cwd != calls[0].cwd, "released slot zero must be reused"
+    assert not cli_agents._core_slots
 
 
 @pytest.mark.anyio
-async def test_serialized_core_queue_respects_remaining_time_budget(tmp_path: Path) -> None:
-    """A queued ask times out rather than waiting indefinitely for the same cwd."""
+async def test_concurrent_core_asks_do_not_queue_behind_slow_provider(tmp_path: Path) -> None:
+    """F8: one slow Core ask does not make a short-budget parallel ask fail pre-egress."""
     from dataclasses import replace
-
-    from ppma.hyper_agent.ports import TransientInferenceError
 
     entered = asyncio.Event()
     release = asyncio.Event()
@@ -763,8 +774,9 @@ async def test_serialized_core_queue_respects_remaining_time_budget(tmp_path: Pa
 
     async def runner(call: Invocation) -> CompletedRun:
         calls.append(call)
-        entered.set()
-        await release.wait()
+        if len(calls) == 1:
+            entered.set()
+            await release.wait()
         return _streamed(call, b'{"type":"text","part":{"text":"OK"}}')
 
     agent = CliAgent(
@@ -778,10 +790,10 @@ async def test_serialized_core_queue_respects_remaining_time_budget(tmp_path: Pa
     first = asyncio.create_task(agent.ask(_request()))
     try:
         await asyncio.wait_for(entered.wait(), timeout=2)
-        short = replace(_request(), budget=AskBudget(max_seconds=0.05))
-        with pytest.raises(TransientInferenceError, match="time budget exhausted"):
-            await agent.ask(short)
-        assert len(calls) == 1, "timed-out waiter must not run the CLI"
+        short = replace(_request(), budget=AskBudget(max_seconds=1))
+        assert (await agent.ask(short)).text == "OK"
+        assert len(calls) == 2
+        assert calls[0].cwd != calls[1].cwd
     finally:
         release.set()
     assert (await first).text == "OK"
@@ -828,6 +840,7 @@ def test_two_ppma_instances_never_share_a_core_workdir(tmp_path: Path) -> None:
     assert agent("a")._core_path() == agent("a")._core_path(), "stable across restarts"
 
 
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX uid path only")
 def test_concurrent_first_asks_share_one_fallback_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
