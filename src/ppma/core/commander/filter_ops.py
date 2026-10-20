@@ -6,10 +6,10 @@ calling noise that no filter holds yet). It answers ``filters[]`` beside ``plans
 
 - ``install``: hold back events of ``match`` (a pattern from ``NOISE_PATTERNS``), minus the finer
   ``except`` patterns, for a ``reason`` bound to the entries in ``about``. The Core installs it
-  only on a root: :data:`ppma.core.filters.ROOT_NOISE` noise verdicts at :data:`ppma.core.filters.ROOT_SHARE` or more
-  (``core.filters.root_of``). No root, no filter: PPMA never holds back what it has not seen.
+  only on a root: ``ROOT_NOISE`` noise verdicts at ``ROOT_SHARE`` or more (``core.filters``,
+  ``root_of``). No root, no filter: PPMA never holds back what it has not seen.
 - ``lift``: stop holding, with the reason (the knowledge that changed), and optionally read the
-  newest ``reread`` held events again (at most :data:`ppma.core.filters.MAX_REREAD`).
+  newest ``reread`` held events again (at most ``core.filters.MAX_REREAD``).
 
 Narrowing is a lift and an install in one answer. Validation reads only the view; ``apply`` turns
 the valid ops into deltas, read at the commit's version.
