@@ -251,3 +251,19 @@ def test_a_partition_change_rebuilds_an_idle_worker() -> None:
         assert rebuilt.created_at == first.created_at
 
     asyncio.run(scenario())
+
+
+def test_an_entry_with_no_known_source_stays_out_of_a_general_base() -> None:
+    async def scenario() -> None:
+        state = InMemoryStateStore(clock=lambda: NOW)
+        entries = _entries()
+        entries["f1"] = entries["f1"].model_copy(update={"shaped_by": ()})
+        await _route(state, _request(), entries)
+        record = await state.get(SPACE, worker_record_key(ISSUE))
+        assert record is not None
+        worker = parse_worker(record.value)
+        assert '"id": "f1"' not in worker.transcript[0].text
+        assert worker.current is not None
+        assert [label.value for label in worker.current.labels] == ["general"]
+
+    asyncio.run(scenario())

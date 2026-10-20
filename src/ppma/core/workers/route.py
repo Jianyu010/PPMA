@@ -82,14 +82,9 @@ class Routed:
 
 def partition_for(space: str, request: DispatchRequest) -> Partition:
     """The partition a dispatch runs in: its space, labels and tool scope."""
-    labels = (
-        tuple(Sensitivity(label) for label in request.sensitivity)
-        if request.sensitivity is not None
-        else ALL_LABELS
-    )
     return Partition(
         space=space,
-        labels=labels,
+        labels=_request_labels(request),
         engine=ENGINE,
         tool_scope=tuple(sorted(request.tool_scope)),
     )
@@ -150,7 +145,8 @@ def render_base(
     kept: list[Entry] = []
     sources: set[EventSource] = set()
     for entry_id in sorted(chosen):
-        found = entry_sources(entries, (entry_id,))
+        # Nothing traceable counts as every sensitive label (ADR-0033), never as none (#949 F1).
+        found = entry_sources(entries, (entry_id,)) or frozenset({EventSource()})
         if _covered(_labels(labeller, found), partition):
             kept.append(on_surface[entry_id])
             sources |= found
@@ -171,7 +167,7 @@ def _source_order(source: EventSource) -> tuple[str, str, str]:
     return (source.app or "", source.type or "", label)
 
 
-def render_input(request: DispatchRequest, labeller: Labeller) -> TranscriptMessage:
+def render_input(request: DispatchRequest) -> TranscriptMessage:
     """The dispatch as a transcript input: what the mission was asked, without ``NOW``."""
     lines = [f"Mission: {request.goal}"]
     lines.extend(f"- done when: {item}" for item in request.completion_criteria)
@@ -182,8 +178,15 @@ def render_input(request: DispatchRequest, labeller: Labeller) -> TranscriptMess
         kind=MessageKind.INPUT,
         text="\n".join(lines),
         sources=tuple(sorted(request.flow_sources, key=_source_order)),
-        labels=_labels(labeller, request.flow_sources),
+        labels=_request_labels(request),
     )
+
+
+def _request_labels(request: DispatchRequest) -> tuple[Sensitivity, ...]:
+    """What the dispatch was cleared for; unstamped counts as every sensitive label (#949 F1)."""
+    if request.sensitivity is None:
+        return ALL_LABELS
+    return tuple(Sensitivity(label) for label in request.sensitivity)
 
 
 async def _live(state: StateReader, space: str) -> dict[str, WorkerRecord]:
@@ -315,7 +318,7 @@ async def route(
             "watermark": max(worker.watermark, version),
             "status": WorkerStatus.RUNNING,
             "running": dispatch_id,
-            "current": render_input(request, labeller),
+            "current": render_input(request),
             "missions": worker.missions + 1,
         }
     )
