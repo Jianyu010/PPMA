@@ -47,6 +47,7 @@ from ppma.core.observations import (
 from ppma.core.plugins import records as plugins
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.plugins.validate import problems as plugin_problems
+from ppma.core.workers.settings import WorkerSettings
 from ppma.core.workers.track import track_deltas
 from ppma.storage.ports.read import CommitProvenance, FileRef, LedgerEntry, StateRecord
 from ppma.storage.ports.write import (
@@ -217,9 +218,11 @@ class Committer:
         observe: Observer | None = None,
         files: FileStore | None = None,
         workers: bool = False,
+        worker_settings: WorkerSettings | None = None,
     ) -> None:
         self._ledger = ledger
         self._workers = workers
+        self._worker_settings = worker_settings or WorkerSettings()
         self._state = state
         self._files = files
         self._clock = clock
@@ -232,6 +235,11 @@ class Committer:
     def workers(self) -> bool:
         """Whether mission Workers are on (``PPMA_WORKERS``, ADR-0041)."""
         return self._workers
+
+    @property
+    def worker_settings(self) -> WorkerSettings:
+        """The Workers' tunables (ADR-0041 points 6 and 8)."""
+        return self._worker_settings
 
     def _observed(self, observation: Observation) -> None:
         """Hand ``observation`` to the configured observer, if any (diagnostic; never mutates)."""

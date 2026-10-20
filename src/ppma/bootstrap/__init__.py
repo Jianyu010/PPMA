@@ -64,6 +64,7 @@ from ppma.bootstrap.wiring import (
     mission_agent_for,
     mission_harness,
     wire_core,
+    worker_settings,
     workers_enabled,
 )
 from ppma.core.calibration import Calibrator, FixedCalibrator, LearnedCalibrator, Learning
@@ -302,6 +303,7 @@ def _wire(
         ids=new_ulid,
         files=file_store,
         workers=workers_enabled(os.environ),
+        worker_settings=worker_settings(os.environ),
     )
     wired = wire_core(
         committer,

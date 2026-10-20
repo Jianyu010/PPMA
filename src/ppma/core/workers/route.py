@@ -5,21 +5,23 @@ DISPATCH, :func:`route` reads the space at the decision's version and returns th
 changes to commit with it:
 
 1. **Exact work ID.** The dispatch's ``work`` key names a live Worker in the same partition: it
-   is used. One in another partition is rebuilt for the dispatch's partition (a reset; the
-   handoff note and owed operations arrive with the review step, #916).
+   is used. One in another partition is reset into the dispatch's partition (point 7), its note
+   kept only where the reset's reason and the new labels allow it.
 2. **A unique link.** Otherwise, if the dispatch's bound and waking entries, one link out, reach
    exactly one live Worker in the dispatch's partition, it is used. Two or more, or one in
    another partition, is a conflict: fresh. A link never creates or rebuilds a Worker.
 3. **Fresh.** Otherwise a dispatch with a work key creates a Worker; one without stays one-shot.
 
 A Worker runs one mission at a time: a dispatch routed to a running Worker is committed as a
-pending input instead of a second mission. An idle Worker gets every track delta since its
-watermark that its partition's labels cover, each its own message; one they do not cover is
-withheld, and the watermark moves past both. The dispatch's own input is kept on the record
-(``current``) and joins the transcript at the mission's review, after the transcript the
-mission replays.
+pending input instead of a second mission, and a reset its partition asks for is owed until the
+running mission's review (point 8). An idle Worker gets every track delta since its watermark
+that its partition's labels cover, each its own message; one they do not cover is withheld, and
+the watermark moves past both. A transcript that passes the size threshold is compacted before
+the mission starts (point 6). The dispatch's own input is kept on the record (``current``) and
+joins the transcript at the mission's review, after the transcript the mission replays.
 """
 
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -34,6 +36,7 @@ from ppma.core.surface import Entries
 from ppma.core.surface.entry import Entry, EventSource
 from ppma.core.surface.identity import WORK_FIELD
 from ppma.core.surface.render import estimate_tokens, render_surface, split
+from ppma.core.workers.compact import compacted, covered, over_threshold, reset, reset_reason
 from ppma.core.workers.keys import (
     LIVE_PREFIX,
     TRACK_PREFIX,
@@ -44,12 +47,16 @@ from ppma.core.workers.keys import (
 )
 from ppma.core.workers.model import (
     MessageKind,
+    Owed,
+    OwedReason,
     Partition,
     PendingInput,
     TranscriptMessage,
     WorkerRecord,
     WorkerStatus,
 )
+from ppma.core.workers.settings import COMPACT_FACTOR
+from ppma.core.workers.stats import counted
 from ppma.storage.ports.read import StateReader
 from ppma_contracts.flow import Sensitivity
 
@@ -94,11 +101,6 @@ def _labels(labeller: Labeller, sources: Iterable[EventSource]) -> tuple[Sensiti
     return tuple(Sensitivity(label) for label in labeller.sensitivity(sources))
 
 
-def _covered(labels: Iterable[Sensitivity], partition: Partition) -> bool:
-    allowed = {*partition.labels, Sensitivity.GENERAL}
-    return all(label in allowed for label in labels)
-
-
 def _neighbours(entries: Entries, ids: Iterable[str]) -> set[str]:
     """``ids`` plus every entry one link away, in either direction."""
     start = {entry_id for entry_id in ids if entry_id in entries}
@@ -125,6 +127,11 @@ def _keys_of(entries: Entries, ids: Iterable[str]) -> set[str]:
     return keys
 
 
+def bound_of(entries: Entries, key: str) -> list[str]:
+    """The entries a Worker's key names, to scope its base when no dispatch names them."""
+    return sorted(entry_id for entry_id in entries if key in _keys_of(entries, (entry_id,)))
+
+
 def render_base(
     entries: Entries,
     thresholds: Mapping[str, float],
@@ -147,7 +154,7 @@ def render_base(
     for entry_id in sorted(chosen):
         # Nothing traceable counts as every sensitive label (ADR-0033), never as none (#949 F1).
         found = entry_sources(entries, (entry_id,)) or frozenset({EventSource()})
-        if _covered(_labels(labeller, found), partition):
+        if covered(_labels(labeller, found), partition):
             kept.append(on_surface[entry_id])
             sources |= found
     text = (
@@ -200,7 +207,7 @@ async def _live(state: StateReader, space: str) -> dict[str, WorkerRecord]:
     return live
 
 
-async def _deltas_since(
+async def deltas_since(
     state: StateReader, space: str, after: int, upto: int, labeller: Labeller, partition: Partition
 ) -> list[TranscriptMessage]:
     """Track deltas in ``(after, upto]`` the partition covers, in sequence order."""
@@ -211,7 +218,7 @@ async def _deltas_since(
             continue
         sources = [EventSource.model_validate(item) for item in record.value.get("sources", [])]
         labels = _labels(labeller, sources or (EventSource(),))
-        if not _covered(labels, partition):
+        if not covered(labels, partition):
             continue
         found.append(
             (
@@ -235,8 +242,6 @@ def _create(
     *,
     version: int,
     at: datetime,
-    created_at: datetime | None = None,
-    missions: int = 0,
 ) -> WorkerRecord:
     return WorkerRecord(
         key=key,
@@ -244,10 +249,62 @@ def _create(
         transcript=(base,),
         base_tokens=estimate_tokens(base.text),
         watermark=version,
-        created_at=created_at or at,
+        created_at=at,
         last_input_at=at,
-        missions=missions,
     )
+
+
+def begin(
+    worker: WorkerRecord,
+    request: DispatchRequest,
+    *,
+    inputs: Sequence[TranscriptMessage] = (),
+    dispatch_id: str,
+    version: int,
+    at: datetime,
+) -> WorkerRecord:
+    """``worker`` running ``request``'s mission: ``inputs`` (earlier pending inputs) appended,
+    the request's own input kept as ``current`` until the review."""
+    return worker.appended(*inputs, at=at).model_copy(
+        update={
+            "watermark": max(worker.watermark, version),
+            "status": WorkerStatus.RUNNING,
+            "running": dispatch_id,
+            "current": render_input(request),
+            "missions": worker.missions + 1,
+        }
+    )
+
+
+async def prepared(
+    state: StateReader,
+    space: str,
+    worker: WorkerRecord,
+    partition: Partition,
+    *,
+    version: int,
+    entries: Entries,
+    thresholds: Mapping[str, float],
+    labeller: Labeller,
+    bound: Iterable[str],
+    compact_factor: float,
+) -> tuple[WorkerRecord, Delta | None]:
+    """An idle ``worker`` ready for an input in ``partition``: reset into it if it differs, else
+    every covered delta since its watermark appended, then compacted if that passes the size
+    threshold. With it, the stats record counting a reset or compaction, if one was applied."""
+    bound = tuple(bound)
+    if worker.partition != partition:
+        base = render_base(entries, thresholds, labeller, partition, bound, version=version)
+        reason = reset_reason(worker.partition, partition)
+        stats = await counted(state, space, resets=Counter((reason,)))
+        return reset(worker, partition, base, (reason,), version=version), stats
+    added = await deltas_since(state, space, worker.watermark, version, labeller, partition)
+    grown = worker.appended(*added).model_copy(update={"watermark": max(worker.watermark, version)})
+    if over_threshold(grown, compact_factor):
+        base = render_base(entries, thresholds, labeller, partition, bound, version=version)
+        stats = await counted(state, space, compactions=Counter((OwedReason.SIZE,)))
+        return compacted(grown, base, version=version), stats
+    return grown, None
 
 
 async def route(
@@ -264,6 +321,7 @@ async def route(
     decision_id: str,
     dispatch_id: str,
     at: datetime,
+    compact_factor: float = COMPACT_FACTOR,
 ) -> Routed:
     """Route one dispatch at the decision's ``version`` (module docstring)."""
     partition = partition_for(space, request)
@@ -284,6 +342,10 @@ async def route(
             return Routed(rule="conflict" if reached else "fresh", key=None, request=request)
     running = replace(request, work=key)
     if worker is not None and worker.status is not WorkerStatus.IDLE:
+        owed = worker.owed
+        if worker.partition != partition:
+            # Nothing changes a running Worker's transcript: the reset waits for its review.
+            owed = (*owed, Owed(reason=reset_reason(worker.partition, partition), at=at))
         waiting = worker.model_copy(
             update={
                 "status": WorkerStatus.PENDING,
@@ -296,30 +358,27 @@ async def route(
                         at=at,
                     ),
                 ),
+                "owed": owed,
             }
         )
         return Routed(rule=rule, key=key, deltas=(worker_delta(waiting),), run=False)
-    if worker is None or worker.partition != partition:
+    stats: Delta | None = None
+    if worker is None:
         base = render_base(entries, thresholds, labeller, partition, bound, version=version)
-        worker = _create(
-            key,
-            partition,
-            base,
-            version=version,
-            at=at,
-            created_at=worker.created_at if worker is not None else None,
-            missions=worker.missions if worker is not None else 0,
-        )
-        added: list[TranscriptMessage] = []
+        worker = _create(key, partition, base, version=version, at=at)
     else:
-        added = await _deltas_since(state, space, worker.watermark, version, labeller, partition)
-    started = worker.appended(*added, at=at).model_copy(
-        update={
-            "watermark": max(worker.watermark, version),
-            "status": WorkerStatus.RUNNING,
-            "running": dispatch_id,
-            "current": render_input(request),
-            "missions": worker.missions + 1,
-        }
-    )
-    return Routed(rule=rule, key=key, deltas=(worker_delta(started),), request=running)
+        worker, stats = await prepared(
+            state,
+            space,
+            worker,
+            partition,
+            version=version,
+            entries=entries,
+            thresholds=thresholds,
+            labeller=labeller,
+            bound=bound,
+            compact_factor=compact_factor,
+        )
+    started = begin(worker, request, dispatch_id=dispatch_id, version=version, at=at)
+    deltas = (worker_delta(started), *((stats,) if stats is not None else ()))
+    return Routed(rule=rule, key=key, deltas=deltas, request=running)
