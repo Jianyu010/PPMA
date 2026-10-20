@@ -1,1 +1,0 @@
-- 2026-10-20 — **Plain shown notices no longer trigger an empty decision (#721)**: An auto-executed `ui.notify` or `ui.deliver_brief` without result or detail keeps its work answer, outcome label and skeleton evidence but creates no `answer` wake; the next substantive wake settles the answered work. All other outcomes retain their previous wake behavior.
