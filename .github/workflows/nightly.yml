@@ -200,6 +200,7 @@ jobs:
           cp "$log" "$artifact/"
 
       - name: Upload the soak artifact
+        id: soak_upload
         if: ${{ always() && env.SOAK_ON == 'true' }}
         continue-on-error: true
         uses: actions/upload-artifact@v4
@@ -217,6 +218,7 @@ jobs:
         env:
           JOB_STATUS: ${{ job.status }}
           SOAK_SUMMARY: ${{ steps.soak.outputs.summary }}
+          ARTIFACT_URL: ${{ steps.soak_upload.outputs.artifact-url }}
         run: |
           if [ "$SOAK_ON" != "true" ]; then
             echo "The nightly soak was off: set \`SOAK_NIGHTLY=true\` to run it (#442)." \
@@ -231,7 +233,12 @@ jobs:
             if [ -n "$SOAK_SUMMARY" ]; then
               printf '%s\n\n' "$SOAK_SUMMARY"
             fi
-            echo "Artifact: \`soak-${{ github.run_id }}-${{ github.run_attempt }}\` (report, cassette (synthetic only) and log; 30 days)."
+            # Only an artifact that was uploaded is named (none for a non-synthetic or log-less night).
+            if [ -n "$ARTIFACT_URL" ]; then
+              echo "Artifact: [\`soak-${{ github.run_id }}-${{ github.run_attempt }}\`]($ARTIFACT_URL) (report, cassette and log; 30 days)."
+            else
+              echo "No artifact: nothing of this night was published (see the job's warnings)."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
   live:
@@ -318,6 +325,7 @@ jobs:
       # Publish the live run's log (#900, ADR-0035 Amendment 1), then summarize every run; both
       # `continue-on-error`: a failure here never turns a green night red.
       - name: Upload the live log
+        id: live_upload
         if: ${{ always() && env.LIVE_ON == 'true' }}
         continue-on-error: true
         uses: actions/upload-artifact@v4
@@ -334,6 +342,7 @@ jobs:
         env:
           JOB_STATUS: ${{ job.status }}
           LIVE_SUMMARY: ${{ steps.live.outputs.summary }}
+          ARTIFACT_URL: ${{ steps.live_upload.outputs.artifact-url }}
         run: |
           if [ "$LIVE_ON" != "true" ]; then
             echo "The nightly live tests were off: set \`SOAK_NIGHTLY=true\` to run them (#527)." \
@@ -348,7 +357,11 @@ jobs:
             if [ -n "$LIVE_SUMMARY" ]; then
               printf '%s\n\n' "$LIVE_SUMMARY"
             fi
-            echo "Artifact: \`live-${{ github.run_id }}-${{ github.run_attempt }}\` (log; 30 days)."
+            if [ -n "$ARTIFACT_URL" ]; then
+              echo "Artifact: [\`live-${{ github.run_id }}-${{ github.run_attempt }}\`]($ARTIFACT_URL) (log; 30 days)."
+            else
+              echo "No artifact: the live log was not published (see the job's warnings)."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
   status-summary:

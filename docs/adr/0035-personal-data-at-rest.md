@@ -193,7 +193,10 @@ night's results makes a green night reviewable from the run page.
    header and, when it is not synthetic, uploads nothing of that night: not the cassette, the
    report or the log, which may carry the same content (a `::warning::` says so). No real space's
    data leaves the machine.
-3. **Everything else in the copy rules stands.** `--synthetic` is still required to record into a
+3. **The live tests' log is published.** `live.log` (`make live`, tests/live) goes up too: the
+   live tests post only fixed, made-up events into a temporary data directory, so the log holds no
+   real data. A live test that reads anything from a real space must not run in the nightly.
+4. **Everything else in the copy rules stands.** `--synthetic` is still required to record into a
    git work tree (decision 3.2); the cassette still lands under the data directory or `SOAK_DIR`;
    the data directory's `0700`/`0600` protections are unchanged. This only lets a synthetic
    recording travel as a private CI artifact; it narrows nothing.
