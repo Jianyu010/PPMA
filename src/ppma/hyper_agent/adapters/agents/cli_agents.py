@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import os
 import re
 import shutil
+import stat
 import tempfile
 import time
 from collections.abc import Callable, Sequence
@@ -215,11 +215,25 @@ def _default_workdir_root() -> Path:
     outside every hidden path — the config dir (the owner token) and the data dir are mounted
     empty over the child — because the agent has to read its own ``cwd``.
     """
-    root = Path(tempfile.gettempdir()) / "ppma-cli"
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with contextlib.suppress(OSError):  # best effort: a pre-existing dir may not be ours
-        root.chmod(0o700)
-    return root
+    root = Path(tempfile.gettempdir()) / f"ppma-cli-{os.getuid()}"
+    root.mkdir(mode=0o700, exist_ok=True)
+    return root if _ours(root) else Path(tempfile.mkdtemp(prefix="ppma-cli-"))
+
+
+def _ours(path: Path) -> bool:
+    """Whether ``path`` is a real directory this user owns that no one else may enter.
+
+    A shared temp dir lets another user create the name first; such a directory (or a
+    symlink) is never used, and the caller falls back to a private ``mkdtemp``."""
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return (
+        stat.S_ISDIR(info.st_mode)
+        and info.st_uid == os.getuid()
+        and not info.st_mode & (stat.S_IRWXG | stat.S_IRWXO)
+    )
 
 
 def _empty_dir(path: Path) -> None:
@@ -309,7 +323,9 @@ class CliAgent:
         first. Isolation is unchanged: the sandbox still hides the owner token and the data
         dir, and this path lies outside both so the read-only child can start in it.
         """
-        root = self._workdir_root if self._workdir_root is not None else _default_workdir_root()
+        if self._workdir_root is None:  # chosen once, so a fallback is not a new dir per ask
+            self._workdir_root = _default_workdir_root()
+        root = self._workdir_root
         workdir = root / f"{self.kind}-{_workdir_slug(self._model or '')}"
         _empty_dir(workdir)
         return workdir

@@ -594,3 +594,21 @@ async def test_cli_usage_comes_from_completed_events_when_reported(
         usage.cache_read_tokens,
         usage.cache_write_tokens,
     ) == expected
+
+
+def test_a_stable_workdir_root_someone_else_could_enter_is_not_used(tmp_path: Path) -> None:
+    """#951 review: a shared-temp name another user could own or enter is never trusted."""
+    from ppma.hyper_agent.adapters.agents.cli_agents import _ours
+
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    private.chmod(0o700)
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o777)
+    link = tmp_path / "link"
+    link.symlink_to(private)
+    assert _ours(private)
+    assert not _ours(shared)
+    assert not _ours(link)
+    assert not _ours(tmp_path / "missing")
