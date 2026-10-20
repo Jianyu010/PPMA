@@ -159,9 +159,7 @@ def fake_http_engine(replies: Sequence[EngineReply]) -> Iterator[FakeEngine]:
     engine = FakeEngine(replies)
     server = _Server(engine)
     engine.base_url = f"http://127.0.0.1:{server.server_port}/v1"
-    thread = threading.Thread(
-        target=lambda: server.serve_forever(poll_interval=0.02), daemon=True
-    )
+    thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=0.02), daemon=True)
     thread.start()
     try:
         yield engine
