@@ -255,3 +255,17 @@ def test_a_prune_alone_does_not_pin_a_versionless_commit() -> None:
         assert await _track(state) == {}, "the prune still ran"
 
     asyncio.run(scenario())
+
+
+def test_an_entry_created_and_retired_in_one_commit_is_no_delta(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        ledger, state = _stores(tmp_path, False)
+        committer = Committer(ledger, state, clock=lambda: NOW, workers=True)
+        await _seed_worker(state, watermark=0)
+        entries: Entries = {}
+        add(entries, core_actor(), entry_id="brief", confidence=0.9)
+        retire(entries, core_actor(when=at(1)), "brief", "superseded")
+        await _apply(committer, state, 1, [entries["brief"]])
+        assert await _track(state) == {}
+
+    asyncio.run(scenario())
