@@ -30,8 +30,7 @@ def terms(text: str) -> set[str]:
 
 
 def candidates(
-    issue: dict[str, Any],
-    history: list[dict[str, Any]], limit: int = 8
+    issue: dict[str, Any], history: list[dict[str, Any]], limit: int = 8
 ) -> list[dict[str, Any]]:
     want = terms(str(issue.get("title") or ""))
     ranked: list[tuple[int, dict[str, Any]]] = []
@@ -61,7 +60,8 @@ def choose(answer: dict[str, Any], options: list[dict[str, Any]]) -> list[int]:
 
 
 def recommend(
-    issue: dict[str, Any], history: list[dict[str, Any]],
+    issue: dict[str, Any],
+    history: list[dict[str, Any]],
     ask: Callable[[list[dict[str, str]]], str],
 ) -> list[int]:
     options = candidates(issue, history)
