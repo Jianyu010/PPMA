@@ -138,7 +138,8 @@ the event with each read resource re-pointed to its stored file, and deletes the
 
 ### 6.1 Gate
 
-- **In:** the event (with attachments, §13.3) and both surfaces.
+- **In:** the event (with attachments, §13.3) and both surfaces — as a relevant slice under
+  `GATE_SLICE_TOKENS` (#950, prompts doc §1), not the whole surfaces.
 - **Asks:** is this noise, or worth digesting? If worth digesting, which categories does it touch?
 - **Answer shape:** `{"verdict": "noise" | "digest", "categories": [...], "reason": "..."}`.
 - **Fixed rules:** `user.*` events, answers to PPMA's asks, outcomes of PPMA's commands and

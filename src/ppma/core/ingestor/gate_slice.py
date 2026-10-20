@@ -1,0 +1,166 @@
+"""The gate's surface slice (#950): the entries closest to the event, under a token budget.
+
+The gate only decides noise versus digest and which categories, yet it used to read both whole
+surfaces. On a busy space that is most of its input tokens, and the cost grows with events times
+surface size. This module picks, with no model, the entries most likely to matter to the event and
+renders them with the same ``surface_blocks`` the whole-surface path uses, so the external/internal
+split and the sensitivity labels of the blocks are exactly as before.
+
+Closeness is deterministic and cheap: shared words and ids between the event and an entry's claim,
+the same source app, links and held or open work naming the event's own ids. The ranked entries are
+added while the rendered slice stays under ``GATE_SLICE_TOKENS``; a surface small enough to fit is
+returned whole, so replay cassettes and small spaces see no change. The same event and entries
+always give the same slice.
+"""
+
+import json
+import re
+import unicodedata
+from collections.abc import Iterable, Mapping, Sequence
+
+from ppma.core.ingestor.prompts import surface_blocks
+from ppma.core.ingestor.surfaces import Surfaces
+from ppma.core.surface.entry import Entry
+from ppma.core.surface.render import OpenWorkItem, estimate_tokens, render_entry, render_surface
+from ppma.core.surface.size import measure
+from ppma.hyper_agent.ports.ask import ContextBlock
+from ppma_contracts.envelope import Message
+
+GATE_SLICE_TOKENS = 4000
+"""How many estimated tokens of entries the gate's slice may carry, both blocks together.
+
+Counted like the surface-size check (``surface.size.measure``/``render.estimate_tokens``:
+``ceil(chars / 4)``), a small, named starting budget (#950). The gate reads just these entries
+instead of both whole surfaces, so its input cost stops growing with the whole surface.
+"""
+
+_FRAME_TOKENS = 4
+"""Reserve for the ``[]`` wrappers and the joins, so the additive budget never overshoots."""
+
+_MIN_WORD = 3
+"""Shorter words carry too little to be a closeness signal (the, a, id, …)."""
+
+_FILLER_WORDS = (
+    "a an and as at be by for from i in is it me my of on or our please ppma said says so that "
+    "the their they this to told user was we with you your"
+)
+_FILLER = frozenset(_FILLER_WORDS.split())
+
+_WORD = re.compile(r"[\w']+", re.UNICODE)
+
+Work = Mapping[str, Sequence[OpenWorkItem]]
+
+
+def _strings(value: object) -> Iterable[str]:
+    """Every string in a JSON value, mapping keys included: field names carry meaning."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for key, child in value.items():
+            if isinstance(key, str):
+                yield key
+            yield from _strings(child)
+    elif isinstance(value, (list, tuple)):
+        for child in value:
+            yield from _strings(child)
+
+
+def _tokens(texts: Iterable[str]) -> frozenset[str]:
+    """Content words and ids of ``texts``: case/width folded, filler and short words dropped."""
+    found: set[str] = set()
+    for text in texts:
+        for word in _WORD.findall(unicodedata.normalize("NFKC", text).casefold()):
+            if len(word) >= _MIN_WORD and word not in _FILLER:
+                found.add(word)
+    return frozenset(found)
+
+
+def _event_tokens(message: Message) -> frozenset[str]:
+    """What the event talks about: its type, app and payload text (keys and values)."""
+    return _tokens((message.type, message.source.app, *_strings(message.payload)))
+
+
+def _event_ids(message: Message) -> frozenset[str]:
+    """The ids the event names: its own id and every payload string (links, threads, work)."""
+    return frozenset((message.id, *_strings(message.payload)))
+
+
+def _entry_tokens(entry: Entry) -> frozenset[str]:
+    """What an entry talks about: its category, claim text and claim data."""
+    return _tokens((entry.category, entry.claim.text, *_strings(entry.claim.data)))
+
+
+def _score(
+    entry: Entry,
+    event_tokens: frozenset[str],
+    event_ids: frozenset[str],
+    event_app: str,
+    open_work: Work,
+) -> int:
+    """A deterministic closeness score: shared words and ids, app, links, held and open work."""
+    score = 2 * len(_entry_tokens(entry) & event_tokens)
+    if entry.source_app is not None and entry.source_app == event_app:
+        score += 3
+    if entry.entry_id in event_ids:
+        score += 4
+    if any(link.to in event_ids for link in entry.links):
+        score += 3
+    if entry.hold is not None and entry.hold.work in event_ids:
+        score += 3
+    for item in open_work.get(entry.entry_id, ()):
+        if item.id in event_ids:
+            score += 3
+        if _tokens((item.title,)) & event_tokens:
+            score += 2
+    return score
+
+
+def _cost(entry: Entry, open_work: Work) -> int:
+    """An entry's rendered token cost (+1 for its separator), the counter the size check uses."""
+    line = json.dumps(render_entry(entry, open_work.get(entry.entry_id, ())), ensure_ascii=False)
+    return estimate_tokens(line) + 1
+
+
+def _split(surfaces: Surfaces, selected: Sequence[Entry]) -> tuple[list[Entry], list[Entry]]:
+    """The selected entries by surface, trimmed until the exact measure fits the budget."""
+    while True:
+        external = [entry for entry in selected if surfaces.is_external(entry)]
+        internal = [entry for entry in selected if not surfaces.is_external(entry)]
+        measured = measure(
+            render_surface(external, surfaces.open_work),
+            render_surface(internal, surfaces.open_work),
+        )
+        if measured <= GATE_SLICE_TOKENS or not selected:
+            return external, internal
+        selected = selected[:-1]  # the last selected is the lowest-ranked: drop it first
+
+
+def select(surfaces: Surfaces, message: Message) -> tuple[list[Entry], list[Entry]]:
+    """The entries closest to the event, under the budget, split ``(external, internal)``."""
+    event_tokens = _event_tokens(message)
+    event_ids = _event_ids(message)
+    event_app = message.source.app
+    ranked = sorted(
+        (entry for entry in surfaces.entries.values() if entry.active),
+        key=lambda entry: (
+            -_score(entry, event_tokens, event_ids, event_app, surfaces.open_work),
+            entry.times.first_seen,
+            entry.entry_id,
+        ),
+    )
+    budget = GATE_SLICE_TOKENS - _FRAME_TOKENS
+    selected: list[Entry] = []
+    used = 0
+    for entry in ranked:
+        cost = _cost(entry, surfaces.open_work)
+        if used + cost > budget:
+            continue
+        selected.append(entry)
+        used += cost
+    return _split(surfaces, selected)
+
+
+def blocks(surfaces: Surfaces, message: Message) -> tuple[ContextBlock, ContextBlock]:
+    """``SURFACE_EXTERNAL`` and ``SURFACE_INTERNAL`` for the gate: the slice, same rendering."""
+    external, internal = select(surfaces, message)
+    return surface_blocks(external, internal, surfaces.open_work)
