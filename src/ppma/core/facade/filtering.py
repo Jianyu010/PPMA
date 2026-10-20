@@ -139,11 +139,15 @@ class Filtering:
         found = await filters.load_filters(self._commit.state, space)
         return tuple(item for item in found.values() if item.active)
 
-    async def hold(self, space: str, seq: int, message: Message, filter_id: str) -> bool:
-        """Hold ``message`` back under ``filter_id``; ``False`` when it is not held (the filter is
-        gone or lifted, or this match is the filter's probe). Whether it is the probe is read
-        before the commit (the trigger depends on it: a probe's event must stay owed), so holds
-        on one filter run one at a time and two matches never both take the probe."""
+    async def hold(
+        self, space: str, seq: int, message: Message, filter_id: str
+    ) -> filters.HoldResult:
+        """Hold ``message`` back under ``filter_id``: ``held``, ``probe`` (it goes to the gate) or
+        ``gone`` (the filter is lifted or gone, so another filter may still hold it).
+
+        Whether it is the probe is read before the commit (the trigger depends on it: a probe's
+        event must stay owed), so holds on one filter run one at a time and two matches never
+        both take the probe."""
         key = (space, filter_id)
         lock, users = self._holding.get(key, (asyncio.Lock(), 0))
         self._holding[key] = (lock, users + 1)
@@ -157,12 +161,14 @@ class Filtering:
             else:
                 self._holding[key] = (lock, users - 1)
 
-    async def _hold(self, space: str, seq: int, message: Message, filter_id: str) -> bool:
+    async def _hold(
+        self, space: str, seq: int, message: Message, filter_id: str
+    ) -> filters.HoldResult:
         state = self._commit.state
         record = await state.get(space, filters.active_key(filter_id))
         item = filters.parse_filter(record.value) if record is not None else None
         if item is None or not item.active:
-            return False
+            return "gone"
         stored = await state.get(space, filters.held_key(filter_id))
         probe = filters.is_probe(filters.parse_held(stored.value) if stored is not None else None)
         decision_id = self._ids()
@@ -205,8 +211,8 @@ class Filtering:
                 correlation_id=message.correlation_id,
             )
         except _FilterGone:
-            return False
-        return not probe
+            return "gone"
+        return "probe" if probe else "held"
 
     async def report(self, space: str) -> list[dict[str, Any]]:
         """Every filter of ``space``, active first, with what it held: the owner's answer to

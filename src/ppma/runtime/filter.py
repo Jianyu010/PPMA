@@ -14,7 +14,7 @@ knows and the gate has said, never from a preset. The Runtime only reads and app
 from collections.abc import Sequence
 from typing import Protocol
 
-from ppma.core.filters import IntakeFilter, filterable, patterns_of
+from ppma.core.filters import HoldResult, IntakeFilter, filterable, patterns_of
 from ppma.core.triggers import BACKGROUND
 from ppma_contracts.envelope import Message
 
@@ -24,7 +24,7 @@ class FilterCore(Protocol):
 
     async def intake_filters(self, space: str) -> Sequence[IntakeFilter]: ...
 
-    async def hold(self, space: str, seq: int, message: Message, filter_id: str) -> bool: ...
+    async def hold(self, space: str, seq: int, message: Message, filter_id: str) -> HoldResult: ...
 
 
 class IntakeFilters:
@@ -43,6 +43,11 @@ class IntakeFilters:
             return False
         patterns = patterns_of(message)
         for item in active:
-            if item.matches(patterns):
-                return await self._core.hold(space, seq, message, item.filter_id)
+            if not item.matches(patterns):
+                continue
+            result = await self._core.hold(space, seq, message, item.filter_id)
+            if result != "gone":
+                # A probe goes to the gate: holding it under another filter would leave this
+                # filter untested. Only a filter lifted under us hands the event on.
+                return result == "held"
         return False

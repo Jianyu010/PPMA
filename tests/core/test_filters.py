@@ -3,9 +3,13 @@
 from datetime import UTC, datetime
 from typing import Any
 
+import pytest
+
 from ppma.core import filters
 from ppma.core.commander.answers import CommanderAnswer
 from ppma.core.commander.filter_ops import FilterView, validate
+from ppma.core.triggers import BACKGROUND
+from ppma.runtime.filter import IntakeFilters
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
 
@@ -126,3 +130,62 @@ def test_candidates_skip_patterns_an_active_filter_covers() -> None:
     )
     assert [tally.pattern for tally in filters.candidates(patterns, ())] == [_BASE, shop]
     assert filters.candidates(patterns, (item,)) == []
+
+
+def _filter(filter_id: str, match: str) -> filters.IntakeFilter:
+    return filters.IntakeFilter(
+        filter_id=filter_id,
+        match=match,
+        reason="r",
+        installed_at=_NOW,
+        installed_by="d",
+        root=filters.Root(noise=25, digest=0),
+    )
+
+
+def test_a_rejected_lift_does_not_free_its_pattern_for_an_install() -> None:
+    """Review F8: a lift with no reason is dropped, so its filter still holds the pattern."""
+    shop = f"{_BASE}|sender_domain=shop.example"
+    view = FilterView(filters={"old": _filter("old", shop)}, patterns={shop: _tally(shop, 25)})
+    answer = CommanderAnswer.model_validate(
+        {
+            "filters": [
+                {"op": "lift", "filter_id": "old", "reason": ""},
+                {"op": "install", "filter_id": "new", "match": shop, "reason": "promos"},
+            ]
+        }
+    )
+    ops, unmet = validate(answer.filters, view, ids=lambda: "generated")
+    assert ops == ()
+    assert any("already holds" in str(ref.note) for ref in unmet)
+
+
+class _Core:
+    def __init__(self, active: list[filters.IntakeFilter], results: dict[str, str]) -> None:
+        self.active = active
+        self.results = results
+        self.asked: list[str] = []
+
+    async def intake_filters(self, space: str) -> list[filters.IntakeFilter]:
+        return self.active
+
+    async def hold(
+        self, space: str, seq: int, message: Message, filter_id: str
+    ) -> filters.HoldResult:
+        self.asked.append(filter_id)
+        result = self.results[filter_id]
+        assert result in ("held", "probe", "gone")
+        return result  # type: ignore[return-value]  # one of the three, checked above
+
+
+@pytest.mark.anyio
+async def test_screen_hands_an_event_on_only_when_a_filter_was_lifted_under_it() -> None:
+    """Review F9: a lifted first match lets the next filter hold; a probe still goes through."""
+    mail = _message("gmail", "gmail.message_received", {"headers": {"from": "a@shop.example"}})
+    both = [_filter("first", _BASE), _filter("second", f"{_BASE}|sender_domain=shop.example")]
+    gone = _Core(both, {"first": "gone", "second": "held"})
+    assert await IntakeFilters(gone).screen("me", 1, mail, BACKGROUND.name) is True
+    assert gone.asked == ["first", "second"]
+    probe = _Core(both, {"first": "probe", "second": "held"})
+    assert await IntakeFilters(probe).screen("me", 1, mail, BACKGROUND.name) is False
+    assert probe.asked == ["first"]

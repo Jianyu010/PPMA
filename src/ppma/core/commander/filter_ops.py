@@ -141,7 +141,15 @@ def validate(
     """The valid ops, in order, and an unmet ref naming each one dropped and why."""
     ops: list[FilterOp] = []
     unmet: list[BasisRef] = []
-    lifting = {item.filter_id.strip() for item in answered if item.op == "lift"}
+    # Only lifts that will be accepted free their pattern for an install in the same answer.
+    lifting = {
+        item.filter_id.strip()
+        for item in answered
+        if item.op == "lift"
+        and item.reason.strip()
+        and (found := view.filters.get(item.filter_id.strip())) is not None
+        and found.active
+    }
     for item in answered:
         reason = item.reason.strip()
         if not reason:

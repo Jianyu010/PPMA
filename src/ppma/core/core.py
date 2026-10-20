@@ -12,7 +12,7 @@ from typing import Any, Protocol
 from ppma.core.commit import Applied
 from ppma.core.credentials import Issued, Revoked
 from ppma.core.decisions import ActivationDecision, DispatchRequest, Refusal
-from ppma.core.filters import IntakeFilter
+from ppma.core.filters import HoldResult, IntakeFilter
 from ppma.core.triggers import ContinuationTrigger, EventTrigger, Profile, Trigger
 from ppma.core.user_zone import UserZone
 from ppma.storage.ports.read import FileRef, LedgerEntry, StateRecord
@@ -163,9 +163,8 @@ class Core(Protocol):
         """The intake filters holding events back in ``space`` now (ADR-0042)."""
         ...
 
-    async def hold(self, space: str, seq: int, message: Message, filter_id: str) -> bool:
-        """Record ``message`` held back by ``filter_id``; ``False`` when it goes on (a probe, or
-        the filter is gone)."""
+    async def hold(self, space: str, seq: int, message: Message, filter_id: str) -> HoldResult:
+        """Hold ``message`` back under ``filter_id``: ``held``, ``probe`` or ``gone``."""
         ...
 
     async def filter_report(self, space: str) -> Sequence[Mapping[str, Any]]:

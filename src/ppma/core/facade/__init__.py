@@ -47,7 +47,7 @@ from ppma.core.facade.streams import backfill as backfill_streams
 from ppma.core.facade.timers import Timers
 from ppma.core.facade.wake import Wake
 from ppma.core.facade.zones import Zones
-from ppma.core.filters import IntakeFilter
+from ppma.core.filters import HoldResult, IntakeFilter
 from ppma.core.history import legacy_deltas
 from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.plugins.records import PluginKind, plugin_key
@@ -523,7 +523,7 @@ class EpistemicCore:
     async def intake_filters(self, space: str) -> tuple[IntakeFilter, ...]:
         return await self._filtering.active(space)
 
-    async def hold(self, space: str, seq: int, message: Message, filter_id: str) -> bool:
+    async def hold(self, space: str, seq: int, message: Message, filter_id: str) -> HoldResult:
         return await self._filtering.hold(space, seq, message, filter_id)
 
     async def filter_report(self, space: str) -> list[dict[str, Any]]:

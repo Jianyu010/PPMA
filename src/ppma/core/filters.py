@@ -53,6 +53,10 @@ CANDIDATES = 5
 LIFTED_SHOWN_DAYS = 7
 """How long a lifted filter stays in the gate's ``FILTERS`` block."""
 
+type HoldResult = Literal["held", "probe", "gone"]
+"""What a hold did: held the event back, let it through as the filter's probe, or found the filter
+lifted or gone (the event may still match another filter)."""
+
 NOISE_PATTERN = "noise_pattern"
 """The wake kind of a pattern that has just earned a filter's root."""
 FILTER_PROBE = "filter_probe"

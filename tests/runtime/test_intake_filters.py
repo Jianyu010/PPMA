@@ -302,7 +302,8 @@ async def test_concurrent_holds_take_exactly_one_probe_in_probe_every(tmp_path: 
                 for n, mail in enumerate(mails)
             )
         )
-        assert held.count(False) == 1
+        assert held.count("probe") == 1
+        assert held.count("held") == filters.PROBE_EVERY - 1
         record = await built.state.get(_SPACE, filters.held_key("shop-promos"))
         assert record is not None
         tally = filters.parse_held(record.value)
@@ -368,7 +369,7 @@ async def test_a_hold_after_a_lift_records_nothing_and_leaves_no_lock(tmp_path: 
                 actor="test", trigger="lift", decision_id=None, basis=(), at=helpers.utcnow()
             ),
         )
-        assert await built.core.hold(_SPACE, 9999, mail, "shop-promos") is False
+        assert await built.core.hold(_SPACE, 9999, mail, "shop-promos") == "gone"
         decisions = await built.state.list(_SPACE, prefix="decisions/")
         assert all(row.value.get("trigger") != mail.id for row in decisions)
         assert filtering._holding == {}
