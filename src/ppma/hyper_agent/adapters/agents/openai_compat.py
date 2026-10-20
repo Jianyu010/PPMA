@@ -161,7 +161,6 @@ class OpenAIAgent:
                     max_tokens=request.budget.max_tokens,
                     reasoning_effort=request.budget.effort,
                     timeout=timeout,
-                    max_cost_usd=request.budget.max_cost_usd,
                 )
             except LLMTransientError:
                 raise

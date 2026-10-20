@@ -9,7 +9,7 @@ pre-egress admission are integrated, money-capped live calls must send nothing.
 This is deliberately a refusal, not an estimated price-based admission.
 """
 
-from ppma.hyper_agent.ports import BudgetExhaustedError
+from ppma.hyper_agent.ports import UnverifiableBudgetError
 
 
 def refuse_unverified_hard_cost(max_cost_usd: float | None) -> None:
@@ -20,8 +20,6 @@ def refuse_unverified_hard_cost(max_cost_usd: float | None) -> None:
     and Dispatch ceilings before admitting production S2 egress.
     """
     if max_cost_usd is not None:
-        error = BudgetExhaustedError(
+        raise UnverifiableBudgetError(
             "S2 hard monetary cap cannot be verified before provider egress; nothing was sent"
         )
-        error.calls = 0
-        raise error

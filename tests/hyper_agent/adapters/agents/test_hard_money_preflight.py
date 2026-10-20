@@ -10,7 +10,7 @@ import email.message
 import urllib.error
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import pytest
 
@@ -18,14 +18,15 @@ from ppma.hyper_agent.adapters.agents._subprocess import CompletedRun, Invocatio
 from ppma.hyper_agent.adapters.agents.call_policy import CallPolicy, CallPolicyAgent
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 from ppma.hyper_agent.adapters.agents.cli_agents import CliAgent
-from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
+from ppma.hyper_agent.adapters.agents.llm_client import Completion, LLMClient
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
 from ppma.hyper_agent.ports import (
     Agent,
     AskBudget,
     AskRequest,
-    BudgetExhaustedError,
     TextShape,
+    UnverifiableBudgetError,
+    Usage,
     is_transient,
 )
 
@@ -76,7 +77,7 @@ def test_openai_agent_refuses_every_unverified_dollar_limit_with_zero_posts(cap:
 
     client = LLMClient(base_url="https://untrusted.example", model="unverified", post=post)
     agent = OpenAIAgent(client, clock=_clock)
-    with pytest.raises(BudgetExhaustedError, match="nothing was sent") as info:
+    with pytest.raises(UnverifiableBudgetError, match="nothing was sent") as info:
         asyncio.run(agent.ask(_request(cap=cap)))
     assert info.value.calls == 0
     assert not is_transient(info.value)
@@ -88,7 +89,7 @@ def test_llm_client_direct_completion_cannot_bypass_the_egress_guard() -> None:
     client = LLMClient(
         base_url="https://untrusted.example", model="unverified", post=_unexpected_post
     )
-    with pytest.raises(BudgetExhaustedError) as info:
+    with pytest.raises(UnverifiableBudgetError) as info:
         asyncio.run(
             client.complete(
                 "mission.run",
@@ -116,7 +117,7 @@ def test_cli_hard_money_limit_never_enters_sandbox_or_starts_process(
         agent = CliAgent(
             kind, clock=_clock, hidden=(), run=_unexpected_cli, sandbox=_unexpected_sandbox
         )
-    with pytest.raises(BudgetExhaustedError, match="nothing was sent") as info:
+    with pytest.raises(UnverifiableBudgetError, match="nothing was sent") as info:
         asyncio.run(agent.ask(_request(cap=cap)))
     assert info.value.calls == 0
     assert not is_transient(info.value)
@@ -128,7 +129,7 @@ def test_call_policy_must_not_retry_unverified_money_preflight() -> None:
     )
     inner = OpenAIAgent(client, clock=_clock)
     agent = CallPolicyAgent(inner, clock=_clock, policy=CallPolicy(max_attempts=5, base_delay=0))
-    with pytest.raises(BudgetExhaustedError) as info:
+    with pytest.raises(UnverifiableBudgetError) as info:
         asyncio.run(agent.ask(replace(_request(), task="ingest.gate")))
     assert info.value.calls == 0
 
@@ -150,3 +151,30 @@ def test_openai_uncapped_request_remains_unchanged() -> None:
     result = asyncio.run(OpenAIAgent(client, clock=_clock).ask(_request(cap=None)))
     assert result.text == "ok"
     assert len(calls) == 1
+
+
+def test_uncapped_ask_preserves_legacy_injected_client_signature() -> None:
+    """F1: no unused money-cap kwarg reaches a duck-typed legacy complete()."""
+
+    class LegacyClient:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def complete(
+            self,
+            task: str,
+            messages: list[dict[str, Any]],
+            *,
+            json_mode: bool,
+            max_tokens: int | None = None,
+            reasoning_effort: str | None = None,
+            temperature: float = 0.0,
+            timeout: float | None = None,
+        ) -> Completion:
+            self.calls += 1
+            return Completion("ok", "legacy", None, Usage(input_tokens=1, output_tokens=1))
+
+    client = LegacyClient()
+    answer = asyncio.run(OpenAIAgent(cast(LLMClient, client), clock=_clock).ask(_request(cap=None)))
+    assert answer.text == "ok"
+    assert client.calls == 1

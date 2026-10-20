@@ -61,6 +61,16 @@ class BudgetExhaustedError(PermanentInferenceError):
     """
 
 
+class UnverifiableBudgetError(PermanentInferenceError):
+    """A hard monetary ceiling cannot be verified before egress (#157).
+
+    No paid request was sent. This is a capability/configuration refusal,
+    not exhausted funds, and must not be shown as a top-up prompt.
+    """
+
+    calls: int = 0
+
+
 class NotClearedError(PermanentInferenceError):
     """The engine is not cleared for a label the request carries (ADR-0033, #159); nothing was
     sent. Permanent: the same request to the same engine is refused again.
