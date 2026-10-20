@@ -458,6 +458,41 @@ class EpistemicCore:
         await self._commit.apply(space, build, trigger="clearance:reread_requested")
         return claimed
 
+    async def release_refusals(self, space: str, event_ids: Sequence[str]) -> int:
+        """Retire claims a re-read could not hand on (#902): ``gone`` when the kept event left the
+        ledger, else back to ``refused`` so the owner can ask again. Only still-``queued`` claims
+        change; returns how many did."""
+        if not event_ids:
+            return 0
+        released = 0
+        decision_id = self._ids()
+
+        async def build(version: int) -> ActivationDecision:
+            nonlocal released
+            deltas: list[Delta] = []
+            for event_id in event_ids:
+                record = await self._state.get(space, f"{REFUSALS_PREFIX}{event_id}")
+                if record is None or record.value.get("status") != "queued":
+                    continue
+                kept = await self._ledger.get(space, event_id) is not None
+                value = (
+                    {**record.value, "status": "refused", "at": self._clock().isoformat()}
+                    if kept
+                    else {**record.value, "status": "gone"}
+                )
+                deltas.append(Delta(record.key, value))
+            released = len(deltas)
+            return decision(
+                decision_id,
+                rationale=f"released {released} clearance re-read claims the drain could not queue",
+                basis=(BasisRef("clearance_reread", "runtime"),),
+                deltas=tuple(deltas),
+                expected_version=version,
+            )
+
+        await self._commit.apply(space, build, trigger="clearance:reread_released")
+        return released
+
     async def queued_refusals(self, space: str) -> list[str]:
         """Replay work persisted before a crash but not yet committed as done."""
         return [

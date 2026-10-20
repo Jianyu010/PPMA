@@ -357,20 +357,40 @@ class Runtime:
         second app message or a bypass of the engine trust check.
         """
         lane = self._lanes[BACKGROUND.name]
-        for start in range(0, len(event_ids), REREAD_BATCH):
-            futures: list[asyncio.Future[Handled]] = []
-            for event_id in event_ids[start : start + REREAD_BATCH]:
-                entry = await self._ledger.get(space, event_id)
-                if entry is None:
-                    logger.error("clearance reread: missing ledger event %s in %s", event_id, space)
-                    continue
-                futures.append(
-                    lane.submit(
-                        LaneItem(trigger=EventTrigger(space, entry.seq, entry.message, reread=True))
+        start = 0
+        try:
+            for start in range(0, len(event_ids), REREAD_BATCH):
+                futures: list[asyncio.Future[Handled]] = []
+                missing: list[str] = []
+                for event_id in event_ids[start : start + REREAD_BATCH]:
+                    entry = await self._ledger.get(space, event_id)
+                    if entry is None:
+                        logger.error(
+                            "clearance reread: missing ledger event %s in %s", event_id, space
+                        )
+                        missing.append(event_id)
+                        continue
+                    futures.append(
+                        lane.submit(
+                            LaneItem(
+                                trigger=EventTrigger(space, entry.seq, entry.message, reread=True)
+                            )
+                        )
                     )
-                )
-            if futures:
-                await asyncio.gather(*futures, return_exceptions=True)
+                # A claim whose event left the ledger is retired, never left pending forever.
+                if missing:
+                    await self._core.release_refusals(space, missing)
+                if futures:
+                    await asyncio.gather(*futures, return_exceptions=True)
+        except asyncio.CancelledError:
+            raise  # shutdown: the claims stay queued and resume on restart
+        except Exception:
+            # A failed drain must not strand the rest as pending: hand them back to the owner.
+            logger.exception("clearance reread: drain failed in %s", space)
+            try:
+                await self._core.release_refusals(space, list(event_ids[start:]))
+            except Exception:
+                logger.exception("clearance reread: could not release claims in %s", space)
 
     async def wake_due(self, space: str, *, kind: str | None = None) -> bool:
         """Queue a Commander wake for ``space``'s wake records, if it has any; ``True`` if queued.

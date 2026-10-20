@@ -71,7 +71,8 @@ export function renderBlocks(root, { openPrivacy }) {
   const draw = () => {
     const blocked = stillBlocked();
     const again = jobs.filter((job) => job.can_read_again && !sent.has(job.import_id));
-    const missed = eventCount > 0 && pendingCount === 0;
+    // Claimed events are pending, not missed (#902): the card shows only events still unclaimed.
+    const missed = eventCount > 0;
     const status = message && h("p", { class: `message ${message.tone}`, "data-blocks": "status" }, message.text);
     if (blocked.length) fill(root, blockedCard(blocked));
     else if (again.length || missed) fill(root, againCard(again, missed, status));
@@ -124,7 +125,11 @@ export function renderBlocks(root, { openPrivacy }) {
       ),
       missed && h(
         "div", { class: "again-row" },
-        h("span", { class: "again-name" }, `${eventCount} app event(s) from the last 7 days`),
+        h(
+          "span",
+          { class: "again-name" },
+          `${eventCount} app event(s) from the last 7 days` + (pendingCount ? ` (${pendingCount} more still being re-read)` : ""),
+        ),
         h("button", { class: "btn", type: "button", onclick: readEventsAgain }, "Read again"),
       ),
       again.map((job) =>

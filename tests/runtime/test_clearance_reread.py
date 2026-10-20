@@ -11,7 +11,7 @@ import pytest
 from ppma.bootstrap.wiring import wire_core
 from ppma.core.calibration import FixedCalibrator
 from ppma.core.commit import Committer
-from ppma.core.triggers import EventTrigger
+from ppma.core.triggers import BACKGROUND, EventTrigger
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent, default_answer
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.ports.ask import AskAnswer, AskRequest
@@ -398,5 +398,55 @@ async def test_missing_original_event_is_retired_before_a_replay_claim(tmp_path:
         assert record.value["status"] == "gone"
         assert await built.core.queued_refusals("s1") == []
         assert await built.runtime.reread_available("s1") == 0
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_a_claim_the_drain_cannot_find_is_released_not_left_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#902 review F1: a claim whose event the drain cannot read never stays pending forever."""
+    built = helpers.build_runtime(tmp_path, agent=_agent())
+    await built.runtime.start()
+    try:
+        message = helpers.event("s1", "notes.page_saved", payload={"title": "Planning"})
+        await built.runtime.doorbell.ingest("s1", MessageBatch(messages=[message]))
+        await _refused(built, message.id)
+        assert await built.core.claim_refusals("s1", limit=None) == [message.id]
+
+        async def vanished(space: str, event_id: str) -> None:
+            return None
+
+        monkeypatch.setattr(built.runtime._ledger, "get", vanished)
+        await built.runtime._drain_rereads("s1", [message.id])
+        assert await built.runtime.reread_pending("s1") == 0
+        marker = await built.state.get("s1", f"refusals/{message.id}")
+        assert marker is not None
+        assert marker.value["status"] == "gone"
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_a_failed_drain_hands_its_claims_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#902 review F1: an exception in the drain releases the claims it had not finished."""
+    built = helpers.build_runtime(tmp_path, agent=_agent())
+    await built.runtime.start()
+    try:
+        message = helpers.event("s1", "notes.page_saved", payload={"title": "Planning"})
+        await built.runtime.doorbell.ingest("s1", MessageBatch(messages=[message]))
+        await _refused(built, message.id)
+        assert await built.core.claim_refusals("s1", limit=None) == [message.id]
+
+        def broken(item: LaneItem) -> None:
+            raise RuntimeError("lane refused the item")
+
+        monkeypatch.setattr(built.runtime._lanes[BACKGROUND.name], "submit", broken)
+        await built.runtime._drain_rereads("s1", [message.id])
+        assert await built.runtime.reread_pending("s1") == 0
+        assert await built.runtime.reread_available("s1") == 1
     finally:
         await built.runtime.stop()
