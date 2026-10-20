@@ -157,9 +157,11 @@ class OpenAIAgent:
             if request.deadline is not None:
                 remaining = (request.deadline - self._clock()).total_seconds()
                 if remaining <= 0:
-                    raise PermanentInferenceError(
+                    error = PermanentInferenceError(
                         f"openai task={request.task}: deadline already passed"
                     )
+                    error.calls = 0  # Known-unsent preflight, including a shape re-ask.
+                    raise error
                 timeout = min(timeout, remaining) if timeout is not None else remaining
             try:
                 completion = await self._client.complete(
