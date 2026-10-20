@@ -230,14 +230,14 @@ async def runtime(
 @pytest.fixture
 async def runtime_factory(
     backend: Backend, clock: ManualClock
-) -> AsyncIterator[Callable[[Path], AppRuntime]]:
+) -> AsyncIterator[Callable[..., AppRuntime]]:
     """Build runtimes over an explicit store path (for restart tests); clean them all up."""
     apps: list[AppRuntime] = []
     clients: list[ContractClient] = []
 
-    def build(store_path: Path) -> AppRuntime:
+    def build(store_path: Path, *, can_ask: bool = True) -> AppRuntime:
         client = _make_client(backend)
-        app = AppRuntime(DEMO_MANIFEST, client, store_path, clock=clock)
+        app = AppRuntime(DEMO_MANIFEST, client, store_path, clock=clock, can_ask=can_ask)
         apps.append(app)
         clients.append(client)
         return app
