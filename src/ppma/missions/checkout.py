@@ -36,8 +36,17 @@ def stage_checkout(
         archive = Path(temporary) / "checkout.tar"
         with archive.open("wb") as output:
             subprocess.run(
-                ["git", "-c", "protocol.file.allow=never", "-C", str(source),
-                 "archive", "--format=tar", "--", revision],
+                [
+                    "git",
+                    "-c",
+                    "protocol.file.allow=never",
+                    "-C",
+                    str(source),
+                    "archive",
+                    "--format=tar",
+                    "--",
+                    revision,
+                ],
                 stdout=output,
                 stderr=subprocess.PIPE,
                 check=True,
