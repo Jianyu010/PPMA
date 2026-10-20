@@ -29,7 +29,12 @@ class ToolCall:
 
 
 class Refused(Exception):
-    """Domain-level refusal: report ``rejected`` rather than a handler failure."""
+    """Domain-level refusal: report ``rejected`` rather than a handler failure.
+
+    A refusal is the handler's word that it applied no effect: raise it before starting any
+    part of the effect, never after a write that may have landed — ``rejected`` asserts
+    nothing was applied, and no reconcile hook runs to question it after the fact.
+    """
 
     def __init__(self, reason: str) -> None:
         if not reason or not reason.strip():
@@ -39,7 +44,10 @@ class Refused(Exception):
 
 
 type Handler = Callable[[ToolCall], Awaitable[Any]]
-"""An async handler for a manifest tool (``none``/``external``) or a standard command."""
+"""An async handler for a manifest tool (any effect) or a standard command.
+
+A ``create``/``update``/``delete`` effect is admitted only with a registered ``reconcile`` hook,
+because the effect happens outside the SDK store and cannot commit with its outcome."""
 
 type LocalHandler = Callable[[ToolCall, sqlite3.Connection], Any]
 """A sync handler for a local (``create``/``update``/``delete``) effect; runs in one transaction."""

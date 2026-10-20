@@ -89,7 +89,11 @@ class CalendarEvent(BaseModel):
 
 
 def manifest() -> AppManifest:
-    """The connector is an ordinary specialist App with one external actuator."""
+    """The connector is an ordinary specialist App with one actuator whose create is upstream.
+
+    ``gcal.add_block`` creates a Calendar event outside the SDK store, so it registers through
+    ``tool()`` with a ``reconcile`` hook that verifies an interrupted write (#551).
+    """
     return AppManifest(
         app="gcal",
         version="0.1.0",
@@ -118,7 +122,7 @@ def manifest() -> AppManifest:
             ToolDecl(
                 name="gcal.add_block",
                 description="Add one timed block to the connected test calendar.",
-                effect=ToolEffect.EXTERNAL,
+                effect=ToolEffect.CREATE,
                 reversible=True,
                 default_threshold=0.5,
                 input_schema=Block.model_json_schema(),

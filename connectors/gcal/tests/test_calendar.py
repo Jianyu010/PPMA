@@ -20,6 +20,7 @@ from ppma_gcal.models import CalendarEvent, manifest
 from ppma_conformance.fake_calendar import FAKE_TOKEN, FakeCalendar
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
+from ppma_contracts.manifest import ToolEffect
 
 NOW = datetime(2026, 10, 17, 12, tzinfo=UTC)
 
@@ -94,6 +95,17 @@ def test_minimal_calendar_tombstone_with_empty_etag_stays_readable() -> None:
     event = CalendarEvent(id="a", status="cancelled", etag="")
     assert event.revision
     assert event.fact()["status"] == "cancelled"
+
+
+def test_add_block_declares_its_upstream_create() -> None:
+    """The Calendar write is a create that happens upstream, not an untethered external effect.
+
+    Declaring ``external`` used to be the only way past the SDK's ``tool()`` guard; it told PPMA
+    something untrue about the effect (#551). The truthful ``create`` keeps the reconcile hook
+    that recovery verifies the write with.
+    """
+    tool = next(decl for decl in manifest().tools if decl.name == "gcal.add_block")
+    assert tool.effect is ToolEffect.CREATE
 
 
 @pytest.mark.anyio
