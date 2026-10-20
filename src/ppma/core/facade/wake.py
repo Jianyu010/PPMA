@@ -29,7 +29,6 @@ from ppma.core.commander.work import WorkRecord, closed
 from ppma.core.commit import (
     ASK_REFUSALS_PREFIX,
     CONVERSE_TURN,
-    PPMA_TRIGGER_FAILED,
     command_id,
     refusal_delta,
     refusal_prune_deltas,
@@ -836,10 +835,8 @@ class Wake:
             )
 
         handled = await self._commit.apply(space, build, trigger=trigger)
-        await self._commit.committer.emit(
-            space,
-            PPMA_TRIGGER_FAILED,
-            {"trigger": trigger, "reason": reason, "decision_id": decision_id},
+        await self._commit.committer.failure_event(
+            space, trigger=trigger, reason=reason, decision_id=decision_id
         )
         return handled
 

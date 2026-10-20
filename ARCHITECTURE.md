@@ -238,7 +238,10 @@ The persistent, doorbell-triggered daemon.
   are exhausted the Runtime records the failure through the Core (never a silent drop): a
   `ppma.trigger_failed` ledger event — rendered
   by the ledger tap as kind `failure` with the trigger, reason and time — and a NOOP decision whose
-  rationale reads ``could not decide on X because Y`` (readable through `explain`). A committed
+  rationale reads ``could not decide on X because Y`` (readable through `explain`). Every trigger
+  keeps its decision, but identical failures (same space and reason, no 30-minute gap) form a run
+  whose ledger event appears only at the 1st, 10th, 100th, … failure, with `repeats` and `since`
+  (`core/failure_runs.py`, #955), so a refused backlog is not thousands of events. A committed
   timer is re-armed on a transient failure (at most 3 times per timer version; then the failure
   counts as permanent, so a persistent outage cannot re-fire it without end) and
   marked `failed` on a permanent one, so it is never stuck `pending`; only the version that fired
