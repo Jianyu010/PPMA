@@ -240,3 +240,40 @@ def test_zero_wall_budget_is_zero_post_even_with_compat_fields() -> None:
         asyncio.run(agent.ask(request))
     assert caught.value.calls == 0
     assert post.sent == []
+
+
+def test_expired_deadline_does_not_charge_a_phantom_physical_call() -> None:
+    from datetime import timedelta
+
+    post = ScriptedPost()
+    cap = CallCap(2)
+    request = replace(_request(), deadline=NOW - timedelta(seconds=1))
+    with pytest.raises(PermanentInferenceError, match="deadline already passed") as caught:
+        asyncio.run(CappedAgent(_agent(post), cap).ask(request))
+    assert caught.value.calls == 0
+    assert cap.render()["sent"] == 0
+    assert post.sent == []
+
+
+def test_expired_shape_reask_counts_only_the_first_sent_post() -> None:
+    from datetime import timedelta
+
+    current = [NOW]
+    sent: list[dict[str, Any]] = []
+
+    def post(
+        _url: str, _headers: dict[str, str], body: dict[str, Any], _timeout: float
+    ) -> dict[str, Any]:
+        sent.append(body)
+        current[0] = NOW + timedelta(seconds=2)
+        return _reply('{"ok": "wrong"}')
+
+    client = LLMClient(base_url="https://example.invalid/v1", model="fake", post=post)
+    cap = CallCap(3)
+    agent = CappedAgent(OpenAIAgent(client, clock=lambda: current[0]), cap)
+    request = replace(_request(json_shape=True), deadline=NOW + timedelta(seconds=1))
+    with pytest.raises(PermanentInferenceError, match="deadline already passed") as caught:
+        asyncio.run(agent.ask(request))
+    assert caught.value.calls == 1
+    assert cap.render()["sent"] == 1
+    assert len(sent) == 1
