@@ -333,6 +333,85 @@ def test_opencode_ignores_the_effort_it_cannot_take() -> None:
     assert agent._argv(_budgeted("low")) == agent._argv(_budgeted(None))
 
 
+# ------------------------------------------------- a Core ask's stable workdir (#951)
+
+
+def _answering_runner(invocations: list[Invocation], kind: Literal["codex", "opencode"]):  # type: ignore[no-untyped-def]
+    events = (
+        [
+            {"type": "item.completed", "item": {"type": "agent_message", "text": "OK"}},
+            {"type": "turn.completed"},
+        ]
+        if kind == "codex"
+        else [{"type": "text", "part": {"type": "text", "text": "OK"}}]
+    )
+
+    async def runner(call: Invocation) -> CompletedRun:
+        invocations.append(call)
+        return _streamed(call, ("\n".join(json.dumps(e) for e in events)).encode())
+
+    return runner
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["codex", "opencode"])
+async def test_cli_core_asks_share_one_stable_workdir(
+    kind: Literal["codex", "opencode"], tmp_path: Path
+) -> None:
+    """Codex puts cwd in its environment prefix: a fresh dir per ask defeats the prompt cache."""
+    invocations: list[Invocation] = []
+    agent = CliAgent(
+        kind,
+        clock=lambda: datetime.now(UTC),
+        hidden=(),
+        run=_answering_runner(invocations, kind),
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
+        workdir_root=tmp_path,
+    )
+    await agent.ask(_request())
+    await agent.ask(_request())
+    assert len(invocations) == 2
+    assert invocations[0].cwd == invocations[1].cwd
+    assert invocations[0].cwd.exists()
+    assert invocations[0].cwd.parent == tmp_path
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["codex", "opencode"])
+async def test_cli_core_workdir_is_emptied_and_kept_between_asks(
+    kind: Literal["codex", "opencode"], tmp_path: Path
+) -> None:
+    """A leftover from an interrupted run is cleared, and the dir outlives the ask."""
+    invocations: list[Invocation] = []
+    agent = CliAgent(
+        kind,
+        clock=lambda: datetime.now(UTC),
+        hidden=(),
+        run=_answering_runner(invocations, kind),
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
+        workdir_root=tmp_path,
+    )
+    workdir = agent._core_workdir()
+    (workdir / "leftover.txt").write_text("stale", encoding="utf-8")
+    await agent.ask(_request())
+    assert not (workdir / "leftover.txt").exists()
+    assert workdir.exists(), "the stable workdir is shared, not removed per ask"
+
+
+def test_cli_core_workdir_is_distinct_per_kind_and_model(tmp_path: Path) -> None:
+    first = CliAgent("codex", clock=lambda: datetime.now(UTC), hidden=(), workdir_root=tmp_path)
+    other = CliAgent("opencode", clock=lambda: datetime.now(UTC), hidden=(), workdir_root=tmp_path)
+    model = CliAgent(
+        "codex",
+        clock=lambda: datetime.now(UTC),
+        hidden=(),
+        model="gpt-5/codex",
+        workdir_root=tmp_path,
+    )
+    assert first._core_workdir() != other._core_workdir()
+    assert first._core_workdir() != model._core_workdir()
+
+
 # ------------------------------------------------------------------ a mission's workspace (#855)
 
 

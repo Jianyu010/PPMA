@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -199,6 +201,37 @@ def parse_events(kind: CliKind, stdout: bytes) -> tuple[str, str | None]:
     return events.result()
 
 
+def _workdir_slug(text: str) -> str:
+    """A filesystem-safe name for a model id; an empty one reads as ``default``."""
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", text).strip("._-")
+    return safe or "default"
+
+
+def _default_workdir_root() -> Path:
+    """The base of the Core asks' stable working directories (#951).
+
+    Codex puts its environment context (``cwd`` among it) before PPMA's prompt, so a random
+    directory per ask starts the provider's prompt cache at zero. The directory must lie
+    outside every hidden path — the config dir (the owner token) and the data dir are mounted
+    empty over the child — because the agent has to read its own ``cwd``.
+    """
+    root = Path(tempfile.gettempdir()) / "ppma-cli"
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):  # best effort: a pre-existing dir may not be ours
+        root.chmod(0o700)
+    return root
+
+
+def _empty_dir(path: Path) -> None:
+    """Create ``path`` if needed and remove whatever it holds (without following symlinks)."""
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for child in path.iterdir():
+        if child.is_symlink() or child.is_file():
+            child.unlink(missing_ok=True)
+        else:
+            shutil.rmtree(child, ignore_errors=True)
+
+
 class CliAgent:
     """A sandboxed, one-shot non-interactive CLI model provider."""
 
@@ -215,6 +248,7 @@ class CliAgent:
         sandbox: Sandboxer = sandboxed,
         cwd: Path | None = None,
         workspace: bool = False,
+        workdir_root: Path | None = None,
     ) -> None:
         self.kind = kind
         self._clock = clock
@@ -226,6 +260,7 @@ class CliAgent:
         self._sandbox = sandbox
         self._cwd = cwd
         self._workspace = workspace
+        self._workdir_root = workdir_root
 
     @property
     def name(self) -> str:
@@ -265,6 +300,20 @@ class CliAgent:
             args.append("-")
         return tuple(args)
 
+    def _core_workdir(self) -> Path:
+        """The one stable, empty working directory of every Core ask for this kind and model.
+
+        A fresh ``mkdtemp`` per ask made codex's environment prefix (which carries ``cwd``)
+        differ every time, so the provider's prompt cache could never reach #804's ordering
+        (#951). The directory is never removed; a leftover from an interrupted run is cleared
+        first. Isolation is unchanged: the sandbox still hides the owner token and the data
+        dir, and this path lies outside both so the read-only child can start in it.
+        """
+        root = self._workdir_root if self._workdir_root is not None else _default_workdir_root()
+        workdir = root / f"{self.kind}-{_workdir_slug(self._model or '')}"
+        _empty_dir(workdir)
+        return workdir
+
     async def ask(self, request: AskRequest) -> AskAnswer:
         started = time.monotonic()
         request = _within_text_budget(
@@ -280,51 +329,50 @@ class CliAgent:
             return left
 
         remaining()
-        # A mission's dispatch runs in its own workspace (``cwd``), which outlives the ask and is
-        # never removed here; every other ask gets a fresh private directory.
-        own = self._cwd is None
-        workdir = self._cwd if self._cwd is not None else Path(tempfile.mkdtemp(prefix="ppma-cli-"))
+        # A mission's dispatch runs in its own workspace (``cwd``), which outlives the ask and
+        # is never removed here. Every other (Core) ask shares one stable directory per agent
+        # kind and model, so the environment prefix stays identical between asks (#951).
+        if self._cwd is not None:
+            workdir = self._cwd
+        else:
+            workdir = await asyncio.to_thread(self._core_workdir)
         try:
+            argv = self._sandbox(self._argv(request), self._hidden, environ=os.environ)
+        except SandboxUnavailable as exc:
+            raise PermanentInferenceError(f"{self.kind}: {exc}") from exc
+        prompt = render_prompt(request)
+
+        async def call(reask: ReAsk | None) -> RawAnswer:
+            text = prompt
+            if reask is not None:
+                text += f"\n\n### PREVIOUS ANSWER\n{reask.previous}\n\n{reask.text}"
+            events = _EventCollector(self.kind)
+            invocation = Invocation(
+                argv=argv,
+                stdin=text.encode(),
+                timeout=remaining(),
+                env=child_env(os.environ),
+                cwd=workdir,
+                stdout_line=events.feed,
+            )
             try:
-                argv = self._sandbox(self._argv(request), self._hidden, environ=os.environ)
-            except SandboxUnavailable as exc:
-                raise PermanentInferenceError(f"{self.kind}: {exc}") from exc
-            prompt = render_prompt(request)
+                result: CompletedRun = await self._run(invocation)
+            except TimeoutError as exc:
+                raise TransientInferenceError(f"{self.kind}: timeout") from exc
+            except OSError as exc:
+                raise ProviderUnavailableError(f"{self.kind}: CLI unavailable") from exc
+            if result.returncode:
+                raise ProviderUnavailableError(f"{self.kind}: CLI exited {result.returncode}")
+            answer, request_id = events.result(dropped_events=result.dropped_events)
+            return RawAnswer(
+                text=answer,
+                usage=events.usage(),
+                provenance=ModelProvenance(
+                    adapter=self.kind,
+                    model=self._model,
+                    at=self._clock(),
+                    request_id=request_id,
+                ),
+            )
 
-            async def call(reask: ReAsk | None) -> RawAnswer:
-                text = prompt
-                if reask is not None:
-                    text += f"\n\n### PREVIOUS ANSWER\n{reask.previous}\n\n{reask.text}"
-                events = _EventCollector(self.kind)
-                invocation = Invocation(
-                    argv=argv,
-                    stdin=text.encode(),
-                    timeout=remaining(),
-                    env=child_env(os.environ),
-                    cwd=workdir,
-                    stdout_line=events.feed,
-                )
-                try:
-                    result: CompletedRun = await self._run(invocation)
-                except TimeoutError as exc:
-                    raise TransientInferenceError(f"{self.kind}: timeout") from exc
-                except OSError as exc:
-                    raise ProviderUnavailableError(f"{self.kind}: CLI unavailable") from exc
-                if result.returncode:
-                    raise ProviderUnavailableError(f"{self.kind}: CLI exited {result.returncode}")
-                answer, request_id = events.result(dropped_events=result.dropped_events)
-                return RawAnswer(
-                    text=answer,
-                    usage=events.usage(),
-                    provenance=ModelProvenance(
-                        adapter=self.kind,
-                        model=self._model,
-                        at=self._clock(),
-                        request_id=request_id,
-                    ),
-                )
-
-            return await answer_with_reask(request, call)
-        finally:
-            if own:
-                await asyncio.to_thread(shutil.rmtree, workdir, ignore_errors=True)
+        return await answer_with_reask(request, call)
