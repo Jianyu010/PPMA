@@ -43,6 +43,7 @@ $env:PPMA_SOURCE = $source
 $env:PPMA_CONNECTORS = 'code'
 $powershell = (Get-Process -Id $PID).Path
 Invoke-Native $powershell @('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $source 'scripts\install.ps1'))
+if (-not (Test-Path -LiteralPath $desktopConfig)) { throw 'PPMA desktop config was not created by the installer.' }
 $config = Get-Content -LiteralPath $desktopConfig -Raw | ConvertFrom-Json
 $port = if ($null -ne $config.port -and [int]$config.port -gt 0) { [int]$config.port } else { 8765 }
 
@@ -77,7 +78,6 @@ for ($i = 0; $i -lt 30; $i++) {
     catch { Start-Sleep -Seconds 1 }
 }
 if (-not $ready) {
-    if (-not (Test-Path -LiteralPath $desktopConfig)) { throw 'PPMA desktop config was not created by the installer.' }
     Start-Process -FilePath $config.ppma
     for ($i = 0; $i -lt 60; $i++) {
         try { Invoke-WebRequest -Uri "http://127.0.0.1:$port/app/" -TimeoutSec 2 -UseBasicParsing | Out-Null; $ready = $true; break }
