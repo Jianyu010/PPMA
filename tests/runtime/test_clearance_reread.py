@@ -562,3 +562,63 @@ async def test_a_parked_wave_hands_the_rest_back_instead_of_stalling(
         parked.cancel()
     finally:
         await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_a_slow_wave_that_keeps_finishing_is_not_parked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#902 review F6: a wave longer than the window is waited for while items keep finishing."""
+    from ppma.runtime import service
+
+    monkeypatch.setattr(service, "REREAD_BATCH", 3)
+    monkeypatch.setattr(service, "REREAD_WAVE_TIMEOUT", 0.1)
+    built = helpers.build_runtime(
+        tmp_path,
+        agent=helpers.fake_agent(
+            {
+                "ingest.gate": [
+                    *[
+                        NotClearedError(
+                            "not cleared for health",
+                            engine="fake",
+                            level="cloud",
+                            missing=frozenset({"health"}),
+                        )
+                    ]
+                    * 4,
+                    default_answer,
+                ]
+            }
+        ),
+    )
+    await built.runtime.start()
+    try:
+        events = [
+            helpers.event("s1", "notes.page_saved", payload={"title": str(n)}) for n in range(4)
+        ]
+        for message in events:
+            await built.runtime.doorbell.ingest("s1", MessageBatch(messages=[message]))
+            await _refused(built, message.id)
+        claimed = await built.core.claim_refusals("s1", limit=None)
+        assert len(claimed) == 4
+
+        loop = asyncio.get_running_loop()
+        submitted: list[str] = []
+
+        def slow(item: LaneItem) -> asyncio.Future[Any]:
+            # Each re-read finishes 0.07 s after the previous one: a wave of three takes 0.21 s,
+            # twice the window, yet every window sees progress.
+            submitted.append(item.trigger.message.id)  # type: ignore[union-attr]  # EventTrigger
+            future: asyncio.Future[Any] = loop.create_future()
+            loop.call_later(0.07 * (len(submitted) % 3 or 3), future.set_result, None)
+            return future
+
+        monkeypatch.setattr(built.runtime._lanes[BACKGROUND.name], "submit", slow)
+        with anyio.fail_after(5):
+            await built.runtime._drain_rereads("s1", claimed)
+        # Every claim was handed on and none was given back as missed.
+        assert submitted == claimed
+        assert await built.runtime.reread_available("s1") == 0
+    finally:
+        await built.runtime.stop()

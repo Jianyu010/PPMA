@@ -77,8 +77,9 @@ REREAD_BATCH = 25
 than one wave, so app events arriving during it still reach the workers promptly."""
 
 REREAD_WAVE_TIMEOUT = 600.0
-"""Seconds a re-read wave may take before the drain stops pacing (#902): a re-read parked on a
-disconnected engine must not hold the rest of the backlog as pending for the whole outage."""
+"""Seconds a re-read wave may go with no re-read finishing before the drain stops pacing (#902):
+a re-read parked on a disconnected engine must not hold the rest of the backlog as pending for
+the whole outage, while a slow wave that keeps finishing items is waited for."""
 
 _UNKNOWN_APP_VERSION = "0.0.0"
 
@@ -388,21 +389,28 @@ class Runtime:
                 if missing:
                     await self._core.release_refusals(space, missing)
                     settled.update(missing)
-                if futures:
-                    _, waiting = await asyncio.wait(futures, timeout=REREAD_WAVE_TIMEOUT)
-                    if waiting:
-                        # A parked re-read (engine down) settles its own claim when it runs; the
-                        # claims never handed on go back to the owner instead of waiting on it.
-                        logger.warning(
-                            "clearance reread: %d re-read(s) still waiting in %s; "
-                            "handing the rest back",
-                            len(waiting),
-                            space,
-                        )
-                        await self._core.release_refusals(
-                            space, [event_id for event_id in event_ids if event_id not in settled]
-                        )
-                        return
+                waiting: set[asyncio.Future[Handled]] = set(futures)
+                stalled = False
+                while waiting:
+                    # Slow is not parked: keep waiting while any re-read of the wave finishes
+                    # within a window; only a whole window with no progress counts as parked.
+                    done, waiting = await asyncio.wait(waiting, timeout=REREAD_WAVE_TIMEOUT)
+                    if not done:
+                        stalled = True
+                        break
+                if stalled:
+                    # A parked re-read (engine down) settles its own claim when it runs; the
+                    # claims never handed on go back to the owner instead of waiting on it.
+                    logger.warning(
+                        "clearance reread: %d re-read(s) still waiting in %s; "
+                        "handing the rest back",
+                        len(waiting),
+                        space,
+                    )
+                    await self._core.release_refusals(
+                        space, [event_id for event_id in event_ids if event_id not in settled]
+                    )
+                    return
         except asyncio.CancelledError:
             raise  # shutdown: the claims stay queued and resume on restart
         except Exception:
