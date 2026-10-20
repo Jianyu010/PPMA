@@ -699,6 +699,8 @@ class AppRuntime:
                 )
                 await self._finish(command, payload, expected=CommandState.ASKING)
         for record in self._store.commands_in_state(CommandState.STARTED):
+            if record.space != self._space:
+                continue
             command = Message.model_validate_json(record.command_json)
             path = self._route(command, self._manifest.tool(command.type))
             if self._is_local(command.type):
@@ -777,6 +779,8 @@ class AppRuntime:
         """Turn unanswered asks whose deadline passed into ``expired`` (``path: asked``)."""
         now = self._clock.now()
         for record in self._store.commands_in_state(CommandState.ASKING):
+            if record.space != self._space:
+                continue
             command = Message.model_validate_json(record.command_json)
             if command.expires_at is not None and now >= command.expires_at:
                 await self._finish(
