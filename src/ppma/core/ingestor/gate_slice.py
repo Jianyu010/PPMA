@@ -122,7 +122,9 @@ def _cost(entry: Entry, open_work: Work) -> int:
 
 
 def _split(surfaces: Surfaces, selected: Sequence[Entry]) -> tuple[list[Entry], list[Entry]]:
-    """The selected entries by surface, trimmed until the exact measure fits the budget."""
+    """The selected entries by surface, trimmed until the exact measure fits the budget.
+
+    The closest entry always stays, even alone over the budget: the gate never reads nothing."""
     while True:
         external = [entry for entry in selected if surfaces.is_external(entry)]
         internal = [entry for entry in selected if not surfaces.is_external(entry)]
@@ -130,7 +132,7 @@ def _split(surfaces: Surfaces, selected: Sequence[Entry]) -> tuple[list[Entry], 
             render_surface(external, surfaces.open_work),
             render_surface(internal, surfaces.open_work),
         )
-        if measured <= GATE_SLICE_TOKENS or not selected:
+        if measured <= GATE_SLICE_TOKENS or len(selected) <= 1:
             return external, internal
         selected = selected[:-1]  # the last selected is the lowest-ranked: drop it first
 
@@ -159,6 +161,8 @@ def select(surfaces: Surfaces, message: Message) -> tuple[list[Entry], list[Entr
             continue
         selected.append(entry)
         used += cost
+    if not selected and ranked:  # every entry is over the budget: keep the closest (review F3)
+        selected = [ranked[0]]
     return _split(surfaces, selected)
 
 

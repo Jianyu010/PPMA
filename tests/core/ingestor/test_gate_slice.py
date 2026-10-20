@@ -123,3 +123,15 @@ def test_a_surface_that_measures_under_the_budget_is_whole_even_near_it(pad: int
         count += 1
     external, internal = select(padded(count), message())
     assert len(external) + len(internal) == count
+
+
+def test_the_closest_entry_stays_even_when_every_entry_is_over_the_budget() -> None:
+    """Review F3: a surface of oversize entries still gives the gate its closest entry."""
+    from ppma.core.ingestor.gate_slice import select
+
+    big = [
+        entry(f"b{index}", text=f"long note {index} " + "word " * 5000, confidence=0.9)
+        for index in range(3)
+    ]
+    external, internal = select(_surface(*big), message())
+    assert len(external) + len(internal) == 1
