@@ -146,8 +146,8 @@ def test_bad_fixture_rejected(tmp_path: Path) -> None:
 
 
 
-@pytest.mark.parametrize("field", ("drift_summary", "drift_latest"))
-@pytest.mark.parametrize("invalid", (None, "", "   ", 42))
+@pytest.mark.parametrize("field", ["drift_summary", "drift_latest"])
+@pytest.mark.parametrize("invalid", [None, "", "   ", 42])
 def test_invalid_drift_fields_rejected(tmp_path: Path, field: str, invalid: object) -> None:
     raw = json.loads(FIXTURE.read_text(encoding="utf-8"))
     if invalid is None:
