@@ -125,6 +125,14 @@ _PROVIDER_SETTINGS_ENV = frozenset(
 )
 """Provider settings safe to copy without enabling Claude Code hooks, tools or MCP servers."""
 
+_PROVIDER_MODEL_ENV = (
+    "ANTHROPIC_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+)
+"""Provider variables that can select the CLI's effective model without ``--model``."""
+
 
 def _provider_environ(environ: Mapping[str, str]) -> dict[str, str]:
     """Add provider variables from the user's Claude settings to the process environment.
@@ -158,7 +166,7 @@ def _provider_environ(environ: Mapping[str, str]) -> dict[str, str]:
     return merged
 
 
-def _native_json_schema(model: str | None) -> bool:
+def _native_json_schema(model: str | None, environment_models: Sequence[str] = ()) -> bool:
     """Use Claude Code's native schema flag only for Anthropic model families.
 
     Compatible gateways can accept Claude's text protocol while rejecting the CLI's native
@@ -166,6 +174,11 @@ def _native_json_schema(model: str | None) -> bool:
     the returned JSON, including its one bounded re-ask, so other model families use that portable
     path instead.
     """
+    if model is None and environment_models:
+        # The CLI chooses among these aliases according to its own default/model tier.  PPMA does
+        # not need to reproduce that choice: native structured output is safe only when every
+        # possible effective model is an Anthropic family.
+        return all(_native_json_schema(candidate) for candidate in environment_models)
     if model is None:
         return True
     folded = model.casefold()
@@ -231,7 +244,9 @@ class ClaudeCodeAgent:
                         request,
                         workdir,
                         with_files=bool(files),
-                        environment_model=environ.get("ANTHROPIC_MODEL"),
+                        environment_models=tuple(
+                            environ[key] for key in _PROVIDER_MODEL_ENV if key in environ
+                        ),
                     ),
                     self._hidden,
                     environ=environ,
@@ -282,7 +297,7 @@ class ClaudeCodeAgent:
         workdir: Path,
         *,
         with_files: bool,
-        environment_model: str | None = None,
+        environment_models: Sequence[str] = (),
     ) -> tuple[str, ...]:
         tools = ",".join(self._tools) if self._tools else ("Read" if with_files else "")
         argv = [
@@ -303,8 +318,9 @@ class ClaudeCodeAgent:
             argv += ["--allowedTools", tools, "--add-dir", str(workdir)]
         elif with_files:
             argv += ["--add-dir", str(workdir)]
-        effective_model = self._model or environment_model
-        if isinstance(request.shape, JsonShape) and _native_json_schema(effective_model):
+        if isinstance(request.shape, JsonShape) and _native_json_schema(
+            self._model, environment_models
+        ):
             argv += ["--json-schema", json.dumps(dict(request.shape.schema), sort_keys=True)]
         if self._model is not None:
             argv += ["--model", self._model]

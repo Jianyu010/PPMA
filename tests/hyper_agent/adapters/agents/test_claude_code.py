@@ -186,12 +186,23 @@ def test_non_claude_model_uses_the_prompt_schema_instead_of_the_cli_flag() -> No
     )
 
 
-def test_non_claude_model_from_environment_uses_the_prompt_schema() -> None:
+@pytest.mark.parametrize(
+    "model_variable",
+    [
+        "ANTHROPIC_MODEL",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL",
+        "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    ],
+)
+def test_non_claude_model_from_environment_uses_the_prompt_schema(
+    model_variable: str,
+) -> None:
     """The effective model can come from the provider environment, not the PPMA form."""
     runner = StubRunner([_ok(_result(structured=None, text='{"verdict": "digest"}'))])
 
     answer = asyncio.run(
-        _agent(runner, environ={**ENV, "ANTHROPIC_MODEL": "DeepSeek-V4.1-Flash"}).ask(_request())
+        _agent(runner, environ={**ENV, model_variable: "DeepSeek-V4.1-Flash"}).ask(_request())
     )
 
     assert answer.json == {"verdict": "digest"}
