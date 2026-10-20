@@ -207,7 +207,7 @@ def decide_blocks(
 
 
 def decide_labels(
-    space_view: SpaceView, woke_by: WokeBy, *, now: datetime | None = None
+    space_view: SpaceView, woke_by: WokeBy, *, now: datetime | None = None, fast: bool = False
 ) -> frozenset[str]:
     """What a ``command.decide`` ask carries (ADR-0033): the external surface, the entries the
     wake names, the entries the open work and the recent asks (``now`` given) hang on, and the
@@ -223,6 +223,7 @@ def decide_labels(
         *answer_sources(space_view.work.values(), about=woke_by.plain_refs),
         *space_view.event_sources,
         # The filter blocks name senders, lists and labels of those apps' events (ADR-0042).
-        *(space_view.filters.sources() if space_view.filters.shown else ()),
+        # Only when the blocks are shown: an early (fast) ask never shows them.
+        *(space_view.filters.sources() if space_view.filters.shown and not fast else ()),
     )
     return space_view.labeller.sensitivity(sources)

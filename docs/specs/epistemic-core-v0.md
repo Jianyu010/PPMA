@@ -116,6 +116,8 @@ evidence        replicas: event id, when, a one-line summary   ← never rendere
   No ordering is required: the surface is the full context every decision is based on.
 - **No budget.** The surface is kept small by design (no replicas, entries leave when they stop
   mattering), never by a hard cap on what a call may see. Size has a trigger instead (§10).
+  The one exception is the gate, which reads only the slice of the surface closest to the event
+  under a token budget (§6.1, #950); extract, jurisdiction and the Commander are uncapped.
 - **Memory views.** `about_me` becomes a rendering of the external surface. The wire statement
   shape is unchanged (§16).
 
@@ -138,7 +140,8 @@ the event with each read resource re-pointed to its stored file, and deletes the
 
 ### 6.1 Gate
 
-- **In:** the event (with attachments, §13.3) and both surfaces.
+- **In:** the event (with attachments, §13.3) and both surfaces — as a relevant slice under
+  `GATE_SLICE_TOKENS` (#950, prompts doc §1), not the whole surfaces.
 - **Asks:** is this noise, or worth digesting? If worth digesting, which categories does it touch?
 - **Answer shape:** `{"verdict": "noise" | "digest", "categories": [...], "reason": "..."}`.
 - **Fixed rules:** `user.*` events, answers to PPMA's asks, outcomes of PPMA's commands and
@@ -512,28 +515,40 @@ answers wake the Commander, which dispatches with them in `OPEN_WORK`.
 
 ## 10. Surface size
 
+**No limit, ever (owner, #953).** The surface may grow as far as the model judges it needs.
+Growth meets two soft forces, never a wall: trims that compress, and resistance to new entries.
+
 - After each commit, the Core measures the rendered surface. When it exceeds the **trim
-  threshold**, it records an internal event, `ppma.surface_oversize`.
-- That event runs a **trimming pass**: a jurisdiction call whose question is "the surface is too
-  large: merge, retire or summarise entries, and bring `until` forward where it fits". The
-  trimming pass uses the same verbs and primitives, so it is recorded like any memory change.
-  It runs in the Ingestor, not the Commander: only the Ingestor changes entries (ADR-0019 keeps
-  action from changing memory).
-- **Threshold:** configurable, default **64k tokens** (owner decision). Every gate, jurisdiction
-  and Commander call carries the whole surface, so a higher threshold raises the cost and latency
-  of every call. The rehearsal surfaces measured 52–80k characters *with* replicas, roughly
-  13–20k tokens.
-- One trimming pass at a time; if it does not bring the surface under the threshold, the next
-  commit triggers another. Each trimming pass is recorded with the size before and after.
-- **The Core's own trim** (#835): the trimming ask carries the whole surface, so the larger the
-  surface, the more surely it runs out of time. When the ask fails, or its answer leaves the
-  surface over the threshold, the Core retires the stalest entries itself, with no model, until
-  the surface fits 90% of the threshold: situations whose `until` has passed, then other
-  situations, then profile `episode`s PPMA extracted or inferred, each least recently seen
-  first. It never retires what the user or an app stated as lasting, any other lasting entry,
-  held work (ADR-0039) or an entry with open work on it, so a surface made mostly of those stays
-  over. The pass records the ask's failure in its rationale; it is a failure (§15) only when
-  nothing could be retired.
+  trigger**, it records an internal event, `ppma.surface_oversize` (its `threshold` is the
+  trigger it passed).
+- That event runs a **trimming pass**: a jurisdiction call whose question is "compress the
+  surface as much as you can without losing what matters: merge, retire or summarise entries,
+  and bring `until` forward where it fits". It names no size to reach. The trimming pass uses the
+  same verbs and primitives, so it is recorded like any memory change. It runs in the Ingestor,
+  not the Commander: only the Ingestor changes entries (ADR-0019 keeps action from changing
+  memory).
+- **Base threshold:** configurable, default **64k tokens** (owner decision): the first trigger,
+  and the unit of the resistance levels. Every jurisdiction and Commander call carries the whole
+  surface (the gate reads a budgeted slice, §6.1, #950), so the base sets where the soft forces
+  start.
+- **The trigger moves** (#953): each trimming pass records the size it left (`surface/size`,
+  `{"after": tokens}`), also when it changed nothing. The next trigger is the base or that size
+  plus 25% (`TRIM_HEADROOM`), whichever is larger. A surface made mostly of lasting entries is
+  then trimmed again only after it has grown by the headroom, not on every commit. One trimming
+  pass at a time; each is recorded with the size before and after.
+- **The Core's own trim** (#835, #953): the trimming ask carries the whole surface, so the larger
+  the surface, the more surely it runs out of time. Whether the ask failed or answered, the Core
+  then retires, with no model, every situation whose `until` has passed and that nothing holds:
+  it has run its course. It retires nothing still in its time and nothing lasting to make the
+  surface fit, never held work (ADR-0039) and never an entry with open work on it. The pass
+  records the ask's failure in its rationale; it is a failure (§15) only when nothing changed.
+- **Resistance** (#953): as the surface passes 50% and then 100% of the base, the framings that
+  may create entries (jurisdiction, burst, batch, intake) say more firmly to reinforce, update,
+  merge or supersede an existing entry, and, at the last level, to give a reason starting "new:"
+  for an entry no existing one fits. Above the last level the wording stays the same however
+  large the surface grows; adding is never refused. Each proposal records its size, level and
+  how many entries it created and changed (basis `size`), so the add/update ratio can be read
+  over time (prompts doc §3).
 
 ## 11. Skeleton and retention
 

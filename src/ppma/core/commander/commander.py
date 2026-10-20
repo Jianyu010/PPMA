@@ -112,7 +112,7 @@ class Commander:
             blocks = (*blocks, text_block("RESPONSE_RECEIPTS", receipt_text))
         try:
             # A label failure is a contained skipped decision, as before #861.
-            labels = call.decide_labels(space_view, woke_by, now=now)
+            labels = call.decide_labels(space_view, woke_by, now=now, fast=fast)
             # Early wakes cannot dispatch (#405). Roster inspection must not prevent deciding.
             capabilities = ""
             if self._dispatch_capabilities is not None and not fast:

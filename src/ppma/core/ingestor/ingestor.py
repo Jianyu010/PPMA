@@ -40,6 +40,7 @@ from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.categories import Category
 from ppma.core.surface.entry import Entries, EventSource, JsonValue
 from ppma.core.surface.render import DEFAULT_THRESHOLD
+from ppma.core.surface.size import DEFAULT_TRIM_THRESHOLD
 from ppma.core.surface.verb_types import ExtractRecord, VerbApplication
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.errors import PermanentInferenceError
@@ -132,8 +133,11 @@ class Ingestor:
         clock: Callable[[], datetime],
         ids: Callable[[], str],
         threshold: float = DEFAULT_THRESHOLD,
+        size_base: int = DEFAULT_TRIM_THRESHOLD,
     ) -> None:
-        self._runner = Runner(state, agent, registry, clock=clock, ids=ids, threshold=threshold)
+        self._runner = Runner(
+            state, agent, registry, clock=clock, ids=ids, threshold=threshold, size_base=size_base
+        )
 
     async def ingest(
         self,
@@ -312,7 +316,11 @@ class Ingestor:
                 cost = cost.add(spent)
         except PermanentInferenceError as exc:
             if message.type != USER_REQUEST:
-                return skipped(f"{stage}: {exc}", basis=basis, cost=cost, refusal=_refusal_of(exc))
+                failed = skipped(
+                    f"{stage}: {exc}", basis=basis, cost=cost, refusal=_refusal_of(exc)
+                )
+                # A digest verdict still counts against the event's patterns (ADR-0042).
+                return replace(failed, gate=seen_gate) if seen_gate is not None else failed
             # Rule 2 (spec §14): a user request surfaces even when the model stage failed for
             # good; the deterministic fallback runs alone and the failure stays on record.
             failure = f"{stage}: {exc}"
@@ -436,7 +444,8 @@ class Ingestor:
             cost = cost.add(spent)
             notes.extend(extracted.notes)
         except PermanentInferenceError as exc:
-            return skipped(f"{stage}: {exc}", basis=basis, cost=cost, refusal=_refusal_of(exc))
+            failed = skipped(f"{stage}: {exc}", basis=basis, cost=cost, refusal=_refusal_of(exc))
+            return replace(failed, gate=gate) if gate is not None else failed
         return Prepared(
             message=message,
             summary=summary,

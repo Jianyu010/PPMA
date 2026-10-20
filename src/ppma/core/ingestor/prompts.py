@@ -289,13 +289,38 @@ def jurisdiction_framing(message: Message) -> str:
 
 
 TRIM_FRAMING = """\
-The surface has grown past its size limit. Make it smaller without losing what matters:
-retire situations that no longer matter, merge entries that say the same thing, replace many
-narrow entries with one broader one that keeps their meaning, and bring `until` forward where
-the content allows. Do not retire what the user or an app stated and still holds. Use only the
-verbs offered."""
+The surface has grown large, and every call PPMA makes carries it whole. Compress it as much as
+you can without losing what matters: retire situations that no longer matter, merge entries that
+say the same thing, replace many narrow entries with one broader one that keeps their meaning,
+and bring `until` forward where the content allows. There is no size to reach: stop where
+compressing further would lose something that matters. Do not retire what the user or an app
+stated and still holds. Use only the verbs offered."""
 
-TRIM_QUESTION = "Which verb applications bring the surface under its size limit?"
+TRIM_QUESTION = "Which verb applications compress the surface without losing what matters?"
+
+# ------------------------------------------------------------------ resistance (#953)
+RESISTANCE_ADDITIONS = (
+    "",
+    """\
+The surface is getting large, and every call PPMA makes carries it whole. Before you create an
+entry, look for one that already holds the thing, and prefer reinforcing, updating, merging into
+or superseding it. Create an entry only for something no existing entry covers.""",
+    """\
+The surface is large, and every call PPMA makes carries it whole. Creating an entry is the last
+resort: first look for an entry that holds the thing or something close to it, and reinforce,
+update, merge into or supersede that one instead; fold a detail into the entry it belongs to.
+When nothing on either surface fits, create the entry, and begin its reason with "new:" and why
+no existing entry fits. Adding is never refused.""",
+)
+"""What jurisdiction is told at each resistance level (``size.resistance_level``): nothing while
+the surface is small, then more firmly to update rather than add. The wording is fixed per level,
+never the size itself, so a framing stays the same across calls (prompt caching, #677)."""
+
+
+def resisted(framing: str, level: int) -> str:
+    """``framing`` with the resistance addition for ``level`` (#953); the last level holds above."""
+    addition = RESISTANCE_ADDITIONS[min(level, len(RESISTANCE_ADDITIONS) - 1)]
+    return f"{framing}\n\n{addition}" if addition else framing
 
 
 # ------------------------------------------------------------------ block builders
@@ -363,9 +388,9 @@ def surface_blocks(
     )
 
 
-def size_block(measured: int, threshold: int) -> ContextBlock:
-    """``SIZE``: the surface's measured size and the threshold it passed (trim)."""
-    return json_block("SIZE", {"tokens": measured, "threshold": threshold})
+def size_block(measured: int) -> ContextBlock:
+    """``SIZE``: the surface's measured size (trim). No threshold: a trim has no size to reach."""
+    return json_block("SIZE", {"tokens": measured})
 
 
 DEFAULT_MIME_TYPE = "application/octet-stream"

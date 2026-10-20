@@ -189,12 +189,18 @@ class Recovery:
         )
 
     async def mark(self, space: str, owed: Sequence[LedgerEntry]) -> None:
-        """Move the cursor to just before the first event still owed (or to the head)."""
+        """Move the cursor to just before the first event still owed (or to the head).
+
+        An owed event at or before the cursor (one a lift released, ADR-0042) never moves it
+        back: ``owed_rereads`` owes it again on every start until it is read.
+        """
         marker = await self._state.get(records.SYSTEM_SPACE, records.space_key(space))
         if marker is None:
             return
-        through = owed[0].seq - 1 if owed else await self._ledger.head(space)
-        if int(marker.value.get(CURSOR, 0)) == through:
+        cursor = int(marker.value.get(CURSOR, 0))
+        scanned = [entry for entry in owed if entry.seq > cursor]
+        through = scanned[0].seq - 1 if scanned else await self._ledger.head(space)
+        if cursor == through:
             return
         await self._committer.commit_system(
             (Delta(key=marker.key, value={**marker.value, CURSOR: through}),),

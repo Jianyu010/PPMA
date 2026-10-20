@@ -7,15 +7,18 @@ gate call (one in ``PROBE_EVERY`` still goes through). A user request about shop
 the Commander lift the filter and read the newest held mail again.
 """
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from ppma.core import filters
+from ppma.core import filters, records
+from ppma.core.facade.recovery import CURSOR
 from ppma.core.triggers import BACKGROUND, EventTrigger, SurfaceChangedTrigger
 from ppma.hyper_agent.adapters.agents.fake import block_value
 from ppma.hyper_agent.ports.ask import AskRequest
+from ppma.hyper_agent.ports.errors import AnswerShapeError
 from ppma.hyper_agent.ports.tasks import Task
 from ppma_contracts.ingest import MessageBatch
 from ppma_contracts.manifest import AppManifest
@@ -254,3 +257,54 @@ async def test_a_released_event_a_crash_left_unread_is_owed_on_restart(tmp_path:
     assert [event_id for event_id in owed if event_id in lifted.released] == [
         message.id for message in held
     ]
+    # Review F4: those released events lie before the cursor; marking them never moves it back.
+    marker = await built.state.get(records.SYSTEM_SPACE, records.space_key(_SPACE))
+    assert marker is not None
+    cursor = int(marker.value.get(CURSOR, 0))
+    await built.core.mark_recovered(_SPACE, await built.core.unhandled(_SPACE))
+    after = await built.state.get(records.SYSTEM_SPACE, records.space_key(_SPACE))
+    assert after is not None
+    assert int(after.value.get(CURSOR, 0)) >= cursor
+
+
+@pytest.mark.anyio
+async def test_a_digest_verdict_counts_when_a_later_stage_fails_for_good(tmp_path: Path) -> None:
+    """Review F1: a pattern's digest count is not lost to an extract that fails for good."""
+    agent = helpers.fake_agent(
+        {"ingest.gate": _gate, "ingest.extract": AnswerShapeError("no records")}
+    )
+    built = helpers.build_runtime(tmp_path, agent=agent)
+    await built.runtime.start()
+    try:
+        await _send(built, _mail("friend@mail.example", "dinner?"))
+        record = await built.state.get(
+            _SPACE, filters.pattern_key("gmail:gmail.message_received|sender=friend@mail.example")
+        )
+        assert record is not None
+        tally = filters.parse_pattern(record.value)
+        assert tally is not None
+        assert (tally.noise, tally.digest) == (0, 1)
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_concurrent_holds_take_exactly_one_probe_in_probe_every(tmp_path: Path) -> None:
+    """Review F2: matches screened at once never both take the same probe."""
+    built, _ = await _installed(tmp_path, _gate)
+    try:
+        mails = [_mail("deals@shop.example", f"burst {n}") for n in range(filters.PROBE_EVERY)]
+        held = await asyncio.gather(
+            *(
+                built.core.hold(_SPACE, n + 1000, mail, "shop-promos")
+                for n, mail in enumerate(mails)
+            )
+        )
+        assert held.count(False) == 1
+        record = await built.state.get(_SPACE, filters.held_key("shop-promos"))
+        assert record is not None
+        tally = filters.parse_held(record.value)
+        assert tally is not None
+        assert (tally.seen, tally.probes) == (filters.PROBE_EVERY, 1)
+    finally:
+        await built.runtime.stop()

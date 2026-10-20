@@ -1,8 +1,9 @@
 """The gate stage (spec §6.1, prompts doc §1): noise, or worth digesting into which categories.
 
-Context: ``NOW``, both surfaces, the ``EVENT`` (with its attachments) and the categories' names
-and one-line descriptions. The Core never sends ``user.*`` events, outcomes or mission reports
-here (spec §14 rule 1): the facade decides ``skip_gate`` and those go straight to extract.
+Context: ``NOW``, a relevant slice of both surfaces (#950, ``gate_slice``), the ``EVENT`` (with its
+attachments) and the categories' names and one-line descriptions. The Core never sends ``user.*``
+events, outcomes or mission reports here (spec §14 rule 1): the facade decides ``skip_gate`` and
+those go straight to extract.
 """
 
 from collections.abc import Mapping, Sequence
@@ -10,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from ppma.core.asking import Asks, Cost, json_block, now_block
-from ppma.core.ingestor import prompts
+from ppma.core.ingestor import gate_slice, prompts
 from ppma.core.ingestor.answers import GateAnswer
 from ppma.core.ingestor.surfaces import Surfaces
 from ppma.core.surface.categories import Category
@@ -47,7 +48,7 @@ async def run_gate(
     ``filters`` are the space's intake filter rows (ADR-0042): one small ``FILTERS`` block, and a
     line of framing about it, only when there are any.
     """
-    external, internal = surfaces.blocks()
+    external, internal = gate_slice.blocks(surfaces, message)
     context = [
         now_block(now),
         external,

@@ -11,6 +11,7 @@ handled) and the filter's held tally. Every :data:`filters.PROBE_EVERY`-th match
 instead, its count committed under a trigger that is not the event, so recovery still owes it.
 """
 
+import asyncio
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
 from typing import Any
@@ -126,6 +127,8 @@ class Filtering:
         self._commit = commit
         self._ledger = ledger
         self._ids = ids
+        self._holding: dict[tuple[str, str], asyncio.Lock] = {}
+        """One hold at a time per filter: the probe choice and the tally commit are one step."""
 
     async def active(self, space: str) -> tuple[filters.IntakeFilter, ...]:
         """The filters holding events back in ``space`` now."""
@@ -135,7 +138,13 @@ class Filtering:
     async def hold(self, space: str, seq: int, message: Message, filter_id: str) -> bool:
         """Hold ``message`` back under ``filter_id``; ``False`` when it is not held (the filter is
         gone or lifted, or this match is the filter's probe). Whether it is the probe is read
-        before the commit: the trigger depends on it (a probe's event must stay owed)."""
+        before the commit (the trigger depends on it: a probe's event must stay owed), so holds
+        on one filter run one at a time and two matches never both take the probe."""
+        lock = self._holding.setdefault((space, filter_id), asyncio.Lock())
+        async with lock:
+            return await self._hold(space, seq, message, filter_id)
+
+    async def _hold(self, space: str, seq: int, message: Message, filter_id: str) -> bool:
         state = self._commit.state
         record = await state.get(space, filters.active_key(filter_id))
         item = filters.parse_filter(record.value) if record is not None else None

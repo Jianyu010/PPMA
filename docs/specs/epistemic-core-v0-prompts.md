@@ -14,7 +14,8 @@ Every request is: the **shared preamble**, the **task framing**, then labelled c
 then the answer shape. Context blocks are JSON unless noted.
 
 **Prefix-cache order (#783):** Core asks reorder their existing blocks: `CATEGORIES`,
-`VERBS`, `TOOLS`, `GUIDE` first; external and internal surfaces next; event, command,
+`VERBS`, `TOOLS`, `GUIDE` first; external and internal surfaces next (for the gate, a
+relevance-picked slice under `GATE_SLICE_TOKENS`, #950); event, command,
 chunk, records, open work and other volatile blocks next; `NOW` last. Missing blocks stay
 missing (extract never receives a surface); privacy labels and content remain unchanged.
 Surface entries sort by `(first_seen, entry_id)` so adding a later entry leaves the earlier
@@ -67,7 +68,13 @@ has not reported one): re-record it.
 ## 1. Gate (`ingest.gate`)
 
 Context: `CATEGORIES` (names and one-line descriptions only), `SURFACE_EXTERNAL`,
-`SURFACE_INTERNAL`, `EVENT`, `NOW`.
+`SURFACE_INTERNAL`, `EVENT`, `NOW`. The two surfaces are a **relevant slice** of the space's
+entries, not the whole surfaces (#950): the entries closest to the event by shared words and ids,
+source app and linked or held/open work, rendered under the `GATE_SLICE_TOKENS` budget (about 4k
+tokens, both blocks together, counted as the surface-size check counts). Each entry renders exactly
+as the surface renders it, keeping its external/internal side and its sensitivity labels, so a
+small space (one that fits the budget) sees the whole surface, unchanged. Digestion is unaffected:
+extract and jurisdiction still read the whole surface.
 
 > A new event arrived. Decide whether it is worth digesting into memory or is noise.
 >
@@ -277,6 +284,30 @@ reasoning model's hidden reasoning too, and bounds a runaway, not a normal answe
 re-asking a normal answer costs more than it saves. The tail measured on #688 (3,847 and 7,097
 output tokens, nearly all reasoning: weekday arithmetic, verbs weighed back and forth) is
 shortened by the "decide without deliberating" paragraph and the weekday in `NOW`.
+
+**Resistance (#953).** Every framing that may create entries (jurisdiction, burst, batch and
+intake) ends with the addition for the surface's resistance level (`size.resistance_level`: the
+sticks `RESISTANCE_STICKS` are 0.5 and 1.0 of the base trim threshold). Level 0 adds nothing.
+The wording is fixed per level, never the size, so the framing stays cacheable; above the last
+stick it stays the same however large the surface grows. Adding is never refused.
+
+Level 1:
+
+> The surface is getting large, and every call PPMA makes carries it whole. Before you create an
+> entry, look for one that already holds the thing, and prefer reinforcing, updating, merging into
+> or superseding it. Create an entry only for something no existing entry covers.
+
+Level 2:
+
+> The surface is large, and every call PPMA makes carries it whole. Creating an entry is the last
+> resort: first look for an entry that holds the thing or something close to it, and reinforce,
+> update, merge into or supersede that one instead; fold a detail into the entry it belongs to.
+> When nothing on either surface fits, create the entry, and begin its reason with "new:" and why
+> no existing entry fits. Adding is never refused.
+
+Each such proposal records `size` in its basis: `before=<tokens> level=<n> after=<tokens>
+created=<n> changed=<n>`, where `before` and `level` are what the framing was given (measured on
+the blocks the ask carries) and survive a re-apply; runs with no such framing record none.
 
 ```json
 {"apply": [{"verb": "...", "args": {}, "reason": "..."}],
@@ -531,14 +562,15 @@ then `NOW`.
 
 ## 7. Trimming (`ingest.trim`)
 
-Context: `VERBS`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, the size and the threshold,
-then `NOW`.
+Context: `VERBS`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, the size (no threshold: a trim has
+no size to reach, #953), then `NOW`.
 
-> The surface has grown past its size limit. Make it smaller without losing what matters:
-> retire situations that no longer matter, merge entries that say the same thing, replace many
-> narrow entries with one broader one that keeps their meaning, and bring `until` forward where
-> the content allows. Do not retire what the user or an app stated and still holds. Use only the
-> verbs offered.
+> The surface has grown large, and every call PPMA makes carries it whole. Compress it as much as
+> you can without losing what matters: retire situations that no longer matter, merge entries that
+> say the same thing, replace many narrow entries with one broader one that keeps their meaning,
+> and bring `until` forward where the content allows. There is no size to reach: stop where
+> compressing further would lose something that matters. Do not retire what the user or an app
+> stated and still holds. Use only the verbs offered.
 
 Same answer shape as 3.
 
