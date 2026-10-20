@@ -288,6 +288,9 @@ jobs:
           done
 
       - name: Open, update or close the nightly issue
+        # Bounded too (2 + 2 of the job's 5 minutes): a stalled API call fails this step, and the
+        # last step still runs (#895 review).
+        timeout-minutes: 2
         env:
           GITHUB_TOKEN: ${{ github.token }}
           NEEDS: ${{ toJSON(needs) }}
