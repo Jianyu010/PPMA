@@ -50,7 +50,6 @@ async def trim(
             runner.asks.labelled(await runner.surface_labels(space, labeller, surfaces)),
             now=now,
             measured=measured,
-            threshold=threshold,
             surfaces=surfaces,
             verbs=registered.verbs,
         )

@@ -34,7 +34,7 @@ async def run_jurisdiction(
     external, internal = surfaces.blocks()
     answer, raw = await asks.json(
         prompts.JURISDICTION,
-        prompts.jurisdiction_framing(message),
+        prompts.resisted(prompts.jurisdiction_framing(message), surfaces.resistance()),
         prompts.JURISDICTION_QUESTION,
         JurisdictionAnswer,
         context=[
@@ -105,7 +105,7 @@ async def run_burst_jurisdiction(
     external, internal = surfaces.blocks()
     answer, raw = await asks.json(
         prompts.BURST_JURISDICTION,
-        prompts.BURST_JURISDICTION_FRAMING,
+        prompts.resisted(prompts.BURST_JURISDICTION_FRAMING, surfaces.resistance()),
         prompts.JURISDICTION_QUESTION,
         BurstJurisdictionAnswer,
         context=[
@@ -136,7 +136,7 @@ async def run_batch_jurisdiction(
     external, internal = surfaces.blocks()
     answer, raw = await asks.json(
         prompts.BATCH_JURISDICTION,
-        prompts.BATCH_JURISDICTION_FRAMING,
+        prompts.resisted(prompts.BATCH_JURISDICTION_FRAMING, surfaces.resistance()),
         prompts.JURISDICTION_QUESTION,
         JurisdictionAnswer,
         context=[
@@ -157,11 +157,10 @@ async def run_trim(
     *,
     now: datetime,
     measured: int,
-    threshold: int,
     surfaces: Surfaces,
     verbs: Mapping[str, Verb],
 ) -> tuple[JurisdictionAnswer, Cost]:
-    """One ``ingest.trim`` ask: both surfaces, the verbs, the size and the threshold."""
+    """One ``ingest.trim`` ask: both surfaces, the verbs and the size; no target (#953)."""
     external, internal = surfaces.blocks()
     answer, raw = await asks.json(
         prompts.TRIM,
@@ -173,7 +172,7 @@ async def run_trim(
             external,
             internal,
             prompts.verbs_block(verbs.values()),
-            prompts.size_block(measured, threshold),
+            prompts.size_block(measured),
         ],
     )
     return answer, Cost().plus(raw)

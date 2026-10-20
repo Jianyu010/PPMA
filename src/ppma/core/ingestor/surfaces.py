@@ -17,7 +17,7 @@ from pydantic import ValidationError
 from ppma.core.ingestor.prompts import surface_blocks
 from ppma.core.surface.entry import Entries, Entry, ensure_utc
 from ppma.core.surface.render import OpenWorkItem, render_surface, split
-from ppma.core.surface.size import measure
+from ppma.core.surface.size import DEFAULT_TRIM_THRESHOLD, measure, resistance_level
 from ppma.hyper_agent.ports.ask import ContextBlock
 from ppma.storage.ports.read import StateReader
 
@@ -120,6 +120,8 @@ class Surfaces:
     entries: Entries
     open_work: Mapping[str, Sequence[OpenWorkItem]]
     thresholds: Thresholds
+    size_base: int = DEFAULT_TRIM_THRESHOLD
+    """The base trim threshold: the unit of the resistance levels (#953)."""
     before: Entries = field(init=False)
 
     def __post_init__(self) -> None:
@@ -141,6 +143,10 @@ class Surfaces:
             render_surface(external, self.open_work), render_surface(internal, self.open_work)
         )
 
+    def resistance(self) -> int:
+        """How firmly jurisdiction is told to update rather than add, at this size (#953)."""
+        return resistance_level(self.size(), self.size_base)
+
     def is_external(self, entry: Entry) -> bool:
         """Whether ``entry`` is (or was) on the external surface."""
         return entry.active and entry.confidence >= self.thresholds[entry.category]
@@ -155,9 +161,14 @@ class Surfaces:
 
 
 async def load(
-    state: StateReader, space: str, *, thresholds: Mapping[str, float], default: float
+    state: StateReader,
+    space: str,
+    *,
+    thresholds: Mapping[str, float],
+    default: float,
+    size_base: int = DEFAULT_TRIM_THRESHOLD,
 ) -> Surfaces:
     """The space's surfaces: its entries and open work, with the thresholds in force."""
     entries = await load_entries(state, space)
     open_work = await load_open_work(state, space)
-    return Surfaces(entries, open_work, Thresholds(thresholds, default))
+    return Surfaces(entries, open_work, Thresholds(thresholds, default), size_base)

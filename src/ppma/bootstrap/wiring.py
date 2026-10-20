@@ -434,7 +434,8 @@ def wire_core(
 ) -> WiredCore:
     """Build the object graph over the shared stores (plan §9.2).
 
-    ``trim_threshold`` is the facade's surface size limit (tests lower it to exercise the trim);
+    ``trim_threshold`` is the base surface size: the first trim trigger and the unit of the
+    resistance levels, never a limit (#953; tests lower it to exercise the trim);
     ``plugins`` are the seeds the Core registers at every start (``--plugins``, the suite guide);
     ``harness`` runs missions (default: ``AskHarness`` over ``agent``); ``fast_events`` turns on
     the early Commander wake :func:`fast_events_enabled` reads from the environment (#405, off).
@@ -444,7 +445,7 @@ def wire_core(
     """
     registry = PluginRegistry(state)
     policy = expiry or ExpiryPolicy()
-    ingestor = Ingestor(state, agent, registry, clock=clock, ids=ids)
+    ingestor = Ingestor(state, agent, registry, clock=clock, ids=ids, size_base=trim_threshold)
     commander = Commander(
         state,
         agent,

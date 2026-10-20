@@ -45,6 +45,7 @@ from ppma.core.records import (
 )
 from ppma.core.surface.entry import UNKNOWN_SOURCE, JsonValue
 from ppma.core.surface.render import render_surface, split
+from ppma.core.surface.size import SIZE_KEY, next_trigger
 from ppma.core.triggers import ContinuationTrigger, TimerTrigger
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.errors import (
@@ -1039,7 +1040,7 @@ class Events:
             return previous
         try:
             measured = await self._commit.size(space)
-            if measured <= self._trim_threshold:
+            if measured <= await self._trim_trigger(space):
                 return previous
             self._trimming.add(space)
             try:
@@ -1050,17 +1051,27 @@ class Events:
             logger.exception("core: the trimming pass failed; the next commit re-checks the size")
             return previous
 
+    async def _trim_trigger(self, space: str) -> int:
+        """The size above which a trim runs (#953): the base threshold, or what the last trim
+        left plus the headroom, so a trim that could not go lower is not repeated every commit."""
+        record = await self._commit.state.get(space, SIZE_KEY)
+        after = record.value.get("after") if record is not None else None
+        if not isinstance(after, int):
+            return self._trim_threshold
+        return next_trigger(after, self._trim_threshold)
+
     async def _trim(self, space: str, previous: Handled | None, measured: int) -> Handled | None:
         decision_id = self._ids()
+        trigger = await self._trim_trigger(space)
         oversize = await self._commit.committer.emit(
             space,
             PPMA_SURFACE_OVERSIZE,
-            {"tokens": measured, "threshold": self._trim_threshold, "decision_id": decision_id},
+            {"tokens": measured, "threshold": trigger, "decision_id": decision_id},
         )
         proposal = await self._ingestor.trim(
             space,
             measured=measured,
-            threshold=self._trim_threshold,
+            threshold=trigger,
             decision_id=decision_id,
             caused_by=oversize.message.id,
         )
@@ -1072,8 +1083,16 @@ class Events:
             if delta.key.startswith("surface/wake/") and delta.value is not None
         ]
         proposal = replace(proposal, deltas=(*proposal.deltas, *pending))
+        # A trim that changed nothing left the surface as it measured: that still moves the next
+        # trigger (#953), or every commit would ask for the same failing trim again.
+        unchanged = (Delta(SIZE_KEY, {"after": measured}),) if proposal.skipped is not None else ()
         handled = await self._commit_proposal(
-            space, oversize.message, proposal, decision_id=decision_id, trigger=oversize.message.id
+            space,
+            oversize.message,
+            proposal,
+            decision_id=decision_id,
+            trigger=oversize.message.id,
+            extra=unchanged,
         )
         if proposal.skipped is not None:
             # The failure is on record; the previous decision still names the wake records it
