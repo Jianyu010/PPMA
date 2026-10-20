@@ -233,6 +233,53 @@ async def test_an_answer_in_its_window_shows_in_the_feed_at_once(
 
 
 @pytest.mark.anyio
+async def test_a_second_answer_while_the_core_catches_up_is_refused_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#960 F3: the feed shows the question closed, so a retry gets 409 without waiting."""
+    agent = _agent(_ask)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await _saved(app)
+        question = await v0.wait_for(lambda: _question(app))
+        held = _HeldCommit(app.state.views._state)
+        monkeypatch.setattr(app.state.views._state, "commit", held)
+        path = f"/_local/feed/{question['id']}/answer"
+        headers = {**helpers.AUTH, **helpers.JSON_HEADERS}
+        body = b'{"answer": "Sat 31 Oct", "option_index": 1}'
+        first = await helpers.request(app, "POST", path, headers=headers, body=body)
+        assert first.status == 202, first.body
+
+        started = time.monotonic()
+        again = await helpers.request(app, "POST", path, headers=headers, body=body)
+        assert again.status == 409
+        assert time.monotonic() - started < 1.0
+        held.release.set()
+
+
+@pytest.mark.anyio
+async def test_a_closing_the_core_never_commits_is_shown_only_for_a_while(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#960 F1: an outcome the Core never commits stops reading as closed."""
+    agent = _agent(_ask)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await _saved(app)
+        question = await v0.wait_for(lambda: _question(app))
+        held = _HeldCommit(app.state.views._state)
+        monkeypatch.setattr(app.state.views._state, "commit", held)
+        response = await helpers.request(
+            app, "POST", f"/_local/feed/{question['id']}/dismiss", headers=helpers.AUTH
+        )
+        assert response.status == 202, response.body
+        monkeypatch.setattr(inbox_module, "CLOSING_SHOWN_SECONDS", 0.0)
+
+        shown = next(i for i in await _feed(app) if i["id"] == question["id"])
+        assert shown["status"] == "pending"
+        assert question["id"] not in app.state.inbox._closings
+        held.release.set()
+
+
+@pytest.mark.anyio
 async def test_a_dismissal_in_the_window_shows_in_the_feed_at_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

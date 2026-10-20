@@ -118,6 +118,8 @@ def feed_router(
     """Use the same loopback and owner guards as the other local GUI routes."""
     router = APIRouter(tags=["local"], dependencies=list(dependencies))
     snapshot = _Snapshot()
+    if inbox is not None:
+        inbox.on_close(snapshot.invalidate)  # answers, dismissals and expiries wake the streams
 
     async def listing() -> list[dict[str, Any]]:
         listed = await views.feed_items(LOCAL_SPACE)
@@ -176,7 +178,9 @@ def feed_router(
         item = await _item(item_id)
         if inbox is None or item["kind"] != "question" or item["status"] != "pending":
             raise HTTPException(status_code=409, detail="This item takes no answer.")
-        await inbox.wait_open(item_id)  # listed before the follower reached it (a restart)
+        # Listed before the follower reached it (a restart); one closed here returns at once and
+        # ``_close`` answers 409, as the overlaid feed already shows it closed (#960 F3).
+        await inbox.wait_open(item_id)
         return inbox, item
 
     # The outcome is recorded asynchronously, so a fresh read would still say ``pending``: the
@@ -191,7 +195,6 @@ def feed_router(
             raise HTTPException(status_code=409, detail="This question is closed.") from exc
         except UnfitAnswer as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        snapshot.invalidate()
         return item | {"status": "answered", "answer": body.model_dump(mode="json")}
 
     @router.post("/_local/feed/{item_id}/dismiss", status_code=202)
@@ -201,7 +204,6 @@ def feed_router(
             await closing.dismiss(item_id)
         except NotOpen as exc:
             raise HTTPException(status_code=409, detail="This question is closed.") from exc
-        snapshot.invalidate()
         return item | {"status": "dismissed"}
 
     @router.post("/_local/requests", status_code=202)
