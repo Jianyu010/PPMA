@@ -39,7 +39,10 @@ class Refused(Exception):
 
 
 type Handler = Callable[[ToolCall], Awaitable[Any]]
-"""An async handler for a manifest tool (``none``/``external``) or a standard command."""
+"""An async handler for a manifest tool (any effect) or a standard command.
+
+A ``create``/``update``/``delete`` effect is admitted only with a registered ``reconcile`` hook,
+because the effect happens outside the SDK store and cannot commit with its outcome."""
 
 type LocalHandler = Callable[[ToolCall, sqlite3.Connection], Any]
 """A sync handler for a local (``create``/``update``/``delete``) effect; runs in one transaction."""

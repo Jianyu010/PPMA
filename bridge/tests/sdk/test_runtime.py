@@ -618,6 +618,23 @@ async def test_restart_delivers_undelivered_outbox(
     assert second._store.pending_messages() == []
 
 
+async def _interrupt_started(runtime: AppRuntime, cmd: Message) -> None:
+    """Leave ``cmd`` ``started`` in ``runtime``'s store, as a crash mid-handler would."""
+    task = asyncio.create_task(runtime._handle_command(cmd))
+    try:
+        for _ in range(200):
+            await asyncio.sleep(0)
+            record = runtime._store.get_command(cmd.space, cmd.id)
+            if record is not None and record.state is CommandState.STARTED:
+                break
+        else:
+            pytest.fail("command never reached 'started'")
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
 async def test_restart_with_started_external_reports_failed(
     runtime_factory: RuntimeFactory,
     backend: Any,
@@ -634,17 +651,7 @@ async def test_restart_with_started_external_reports_failed(
         return {}
 
     cmd = command("demo.sync_thing", args={}, confidence=0.9)
-    task = asyncio.create_task(first._handle_command(cmd))
-    for _ in range(200):
-        await asyncio.sleep(0)
-        record = first._store.get_command(cmd.space, cmd.id)
-        if record is not None and record.state is CommandState.STARTED:
-            break
-    else:
-        pytest.fail("command never reached 'started'")
-    task.cancel()
-    with suppress(asyncio.CancelledError):
-        await task
+    await _interrupt_started(first, cmd)
     first.close()
 
     second = runtime_factory(store)
@@ -672,23 +679,100 @@ async def test_reconcile_hook_resolves_started_external(
         return {}
 
     cmd = command("demo.sync_thing", args={}, confidence=0.9)
-    task = asyncio.create_task(first._handle_command(cmd))
-    for _ in range(200):
-        await asyncio.sleep(0)
-        record = first._store.get_command(cmd.space, cmd.id)
-        if record is not None and record.state is CommandState.STARTED:
-            break
-    else:
-        pytest.fail("command never reached 'started'")
-    task.cancel()
-    with suppress(asyncio.CancelledError):
-        await task
+    await _interrupt_started(first, cmd)
     first.close()
 
     second = runtime_factory(store)
 
     @second.reconcile("demo.sync_thing")
     async def reconcile(original: Message) -> CommandOutcomePayload:
+        return CommandOutcomePayload(
+            status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO, result={"reconciled": True}
+        )
+
+    await second._recover()
+    await second.deliver_outbox()
+
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "executed"
+    assert payload["result"] == {"reconciled": True}
+
+
+async def test_reconcile_hook_resolves_started_create(
+    runtime_factory: RuntimeFactory,
+    backend: Any,
+    command: CommandFactory,
+    tmp_path: Path,
+) -> None:
+    """Recovery verifies an interrupted create outside the SDK store through its hook (#551)."""
+    store = tmp_path / "reconcile-create.db"
+    first = runtime_factory(store)
+    gate = asyncio.Event()
+
+    @first.reconcile("demo.do_thing")
+    async def reconcile(original: Message) -> CommandOutcomePayload:
+        raise AssertionError("nothing to recover while the handler runs")
+
+    @first.tool("demo.do_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        await gate.wait()  # never completes: simulate a crash mid-effect
+        return {}
+
+    cmd = command("demo.do_thing", args={}, confidence=0.9)
+    await _interrupt_started(first, cmd)
+    first.close()
+
+    second = runtime_factory(store)
+    rerun: list[str] = []
+
+    @second.reconcile("demo.do_thing")
+    async def reconcile_started(original: Message) -> CommandOutcomePayload:
+        return CommandOutcomePayload(
+            status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO, result={"reconciled": True}
+        )
+
+    @second.tool("demo.do_thing")
+    async def handler_started(call: ToolCall) -> dict[str, Any]:
+        rerun.append(call.command_id)
+        return {}
+
+    await second._recover()
+    await second.deliver_outbox()
+
+    assert rerun == []
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "executed"
+    assert payload["result"] == {"reconciled": True}
+
+
+async def test_recovery_prefers_reconcile_hook_when_handler_is_gone(
+    runtime_factory: RuntimeFactory,
+    backend: Any,
+    command: CommandFactory,
+    tmp_path: Path,
+) -> None:
+    """A hook that outlives its handler is consulted, not a presumed rolled-back transaction."""
+    store = tmp_path / "reconcile-legacy.db"
+    first = runtime_factory(store)
+    gate = asyncio.Event()
+
+    @first.reconcile("demo.do_thing")
+    async def reconcile(original: Message) -> CommandOutcomePayload:
+        raise AssertionError("nothing to recover while the handler runs")
+
+    @first.tool("demo.do_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        await gate.wait()  # never completes: simulate a crash mid-effect
+        return {}
+
+    cmd = command("demo.do_thing", args={}, confidence=0.9)
+    await _interrupt_started(first, cmd)
+    first.close()
+
+    second = runtime_factory(store)  # a later version no longer registers the handler
+
+    @second.reconcile("demo.do_thing")
+    async def reconcile_started(original: Message) -> CommandOutcomePayload:
         return CommandOutcomePayload(
             status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO, result={"reconciled": True}
         )
@@ -1152,11 +1236,36 @@ async def test_local_handler_exception_rolls_back_and_reports_failed(
     assert "boom" in payload["detail"]
 
 
-async def test_tool_rejects_local_effect(runtime: AppRuntime) -> None:
-    """Finding 1: tool() is only for none/external effects; local effects use local_tool()."""
-    with pytest.raises(ValueError, match="local_tool"):
+async def test_tool_accepts_out_of_store_effect_with_reconcile_hook(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    """A create/update/delete effect outside the SDK store runs through tool() (#551)."""
+    calls: list[str] = []
+
+    @runtime.reconcile("demo.do_thing")
+    async def reconcile(original: Message) -> CommandOutcomePayload:
+        raise AssertionError("nothing to recover while the handler runs")
+
+    @runtime.tool("demo.do_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        calls.append(call.command_id)
+        return {"ok": True}
+
+    cmd = command("demo.do_thing", args={}, confidence=0.9)
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    assert calls == [cmd.id]
+    assert backend.outcome_posts()[-1]["payload"]["status"] == "executed"
+
+
+async def test_tool_rejects_out_of_store_effect_without_reconcile_hook(
+    runtime: AppRuntime,
+) -> None:
+    """tool() on a create/update/delete effect needs a reconcile() hook registered first (#551)."""
+    with pytest.raises(ValueError, match="reconcile"):
         runtime.tool("demo.do_thing")
-    with pytest.raises(ValueError, match="local_tool"):
+    with pytest.raises(ValueError, match="reconcile"):
         runtime.tool("demo.ask_thing")
 
 

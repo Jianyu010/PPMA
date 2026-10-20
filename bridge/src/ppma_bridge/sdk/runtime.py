@@ -66,7 +66,7 @@ type ResourceReader = Callable[[str], Awaitable[Any]]
 """A ``resources.read`` reader: takes the URI, returns inline content (see :meth:`resource`)."""
 
 type ReconcileHandler = Callable[[Message], Awaitable[CommandOutcomePayload]]
-"""Recovery hook for an interrupted external effect: reconciles with the outside world."""
+"""Recovery hook for an interrupted effect outside the SDK store: reconciles with the world."""
 
 type NewInstallHandler = Callable[[sqlite3.Connection], None]
 """Reset app-owned sensing state inside the SDK store's install-switch transaction (#554)."""
@@ -197,18 +197,24 @@ class AppRuntime:
     # ---------------------------------------------------------------- registration
 
     def tool(self, name: str) -> Callable[[Handler], Handler]:
-        """Register an async handler for a manifest tool with effect ``none`` or ``external``.
-
-        Local effects (``create``/``update``/``delete``) must use :meth:`local_tool` so their effect
-        commits in the same transaction as its outcome.
+        """Register an async handler for a manifest tool with effect ``none`` or ``external``, or
+        a ``create``/``update``/``delete`` effect that happens outside the SDK store (a provider
+        API, EventKit, GitHub) when a :meth:`reconcile` hook for the tool is registered first:
+        the effect cannot commit with its outcome, so recovery verifies it through that hook
+        instead of assuming nothing was applied (#551). An effect inside the SDK store must use
+        :meth:`local_tool` so it commits with its outcome.
         """
         tool = self._manifest.tool(name)
         if tool is None:
             raise ValueError(f"tool {name!r} is not declared in the {self._manifest.app} manifest")
-        if tool.effect not in (ToolEffect.NONE, ToolEffect.EXTERNAL):
+        if (
+            tool.effect not in (ToolEffect.NONE, ToolEffect.EXTERNAL)
+            and name not in self._reconciles
+        ):
             raise ValueError(
-                f"tool {name!r} has effect {tool.effect.value!r}; use local_tool() for "
-                "create/update/delete effects"
+                f"tool {name!r} has effect {tool.effect.value!r}; use local_tool() to commit the "
+                f"effect with its outcome in the SDK store, or register reconcile({name!r}) "
+                "before tool() when the effect lives outside it"
             )
 
         def decorator(handler: Handler) -> Handler:
@@ -298,7 +304,13 @@ class AppRuntime:
         return decorator
 
     def reconcile(self, name: str) -> Callable[[ReconcileHandler], ReconcileHandler]:
-        """Register a recovery hook for an interrupted ``effect: external`` tool."""
+        """Register a recovery hook for a tool whose effect happens outside the SDK store.
+
+        Recovery never re-runs an interrupted handler: it calls the hook with the original
+        command and records the outcome the hook returns. Register it before :meth:`tool` for a
+        ``create``/``update``/``delete`` effect — :meth:`tool` accepts such an effect only with a
+        hook (#551); an ``external`` tool may register one at any time.
+        """
 
         def decorator(handler: ReconcileHandler) -> ReconcileHandler:
             self._reconciles[name] = handler
@@ -977,6 +989,10 @@ class AppRuntime:
         registered = self._tools.get(type_) or self._standards.get(type_)
         if registered is not None:
             return registered.local
+        if type_ in self._reconciles:
+            # No handler is registered (an app change), but its reconcile hook still knows how
+            # to verify the effect; prefer it over assuming a rolled-back transaction.
+            return False
         tool = self._manifest.tool(type_)
         return tool is not None and tool.effect in (
             ToolEffect.CREATE,
