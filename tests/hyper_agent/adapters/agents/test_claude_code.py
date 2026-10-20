@@ -226,6 +226,19 @@ def test_gateway_without_a_model_name_uses_the_prompt_schema() -> None:
     assert "--json-schema" not in invocation.argv
 
 
+@pytest.mark.parametrize("base_url", ["https://api.anthropic.com", "https://api.anthropic.com/v1/"])
+def test_official_anthropic_endpoint_keeps_native_schema(base_url: str) -> None:
+    runner = StubRunner([_ok(_result(structured={"verdict": "digest"}))])
+
+    answer = asyncio.run(
+        _agent(runner, environ={**ENV, "ANTHROPIC_BASE_URL": base_url}).ask(_request())
+    )
+
+    assert answer.json == {"verdict": "digest"}
+    (invocation,) = runner.invocations
+    assert "--json-schema" in invocation.argv
+
+
 def test_a_result_without_cache_counts_reports_them_unknown_not_zero() -> None:
     # #776: a missing cache key is unreported; input_tokens is still the uncached count.
     document = json.loads(_result(structured={"verdict": "digest"}))

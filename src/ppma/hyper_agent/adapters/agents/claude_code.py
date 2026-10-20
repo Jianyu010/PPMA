@@ -133,6 +133,9 @@ _PROVIDER_MODEL_ENV = (
 )
 """Provider variables that can select the CLI's effective model without ``--model``."""
 
+_ANTHROPIC_ENDPOINTS = frozenset({"https://api.anthropic.com", "https://api.anthropic.com/v1"})
+"""Official API roots where Claude Code's native structured output remains available."""
+
 
 def _provider_environ(environ: Mapping[str, str]) -> dict[str, str]:
     """Add provider variables from the user's Claude settings to the process environment.
@@ -164,6 +167,14 @@ def _provider_environ(environ: Mapping[str, str]) -> dict[str, str]:
         if key not in merged and isinstance(value, str):
             merged[key] = value
     return merged
+
+
+def _custom_provider_endpoint(environ: Mapping[str, str]) -> bool:
+    """Whether the configured endpoint is not Anthropic's own API root."""
+    value = environ.get("ANTHROPIC_BASE_URL")
+    if value is None:
+        return False
+    return value.strip().rstrip("/").casefold() not in _ANTHROPIC_ENDPOINTS
 
 
 def _native_json_schema(
@@ -254,7 +265,7 @@ class ClaudeCodeAgent:
                         environment_models=tuple(
                             environ[key] for key in _PROVIDER_MODEL_ENV if key in environ
                         ),
-                        gateway_configured="ANTHROPIC_BASE_URL" in environ,
+                        gateway_configured=_custom_provider_endpoint(environ),
                     ),
                     self._hidden,
                     environ=environ,
