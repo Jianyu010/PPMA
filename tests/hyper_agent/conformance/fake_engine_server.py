@@ -121,7 +121,11 @@ class FakeEngineServer:
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self._server.daemon_threads = True
-        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+
+        def _serve() -> None:
+            self._server.serve_forever(poll_interval=0.02)
+
+        self._thread = threading.Thread(target=_serve, daemon=True)
         self._thread.start()
 
     @property
