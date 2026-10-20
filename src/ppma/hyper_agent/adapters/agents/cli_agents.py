@@ -243,6 +243,12 @@ _fallback_lock = threading.Lock()
 _core_slots: dict[Path, set[int]] = {}
 """In-use stable cwd slots for concurrent Core asks; remove idle entries (#951)."""
 
+_core_slots_lock = threading.Lock()
+"""Protects the slot table across event loops/threads (F12), never across awaits."""
+
+CANCEL_CLEANUP_GRACE_SECONDS = 5.0
+"""Maximum cancellation delay before an unfinished cleanup owns its slot asynchronously."""
+
 
 def _acquire_core_slot(base: Path) -> tuple[Path, int]:
     """Claim the lowest unused stable cwd slot synchronously, before any await.
@@ -251,20 +257,22 @@ def _acquire_core_slot(base: Path) -> tuple[Path, int]:
     a model call. Later non-overlapping asks reuse slot 0 and its stable prompt
     prefix. The map tracks active asks only, so it cannot grow with old models.
     """
-    slots = _core_slots.setdefault(base, set())
-    index = 0
-    while index in slots:
-        index += 1
-    slots.add(index)
+    with _core_slots_lock:
+        slots = _core_slots.setdefault(base, set())
+        index = 0
+        while index in slots:
+            index += 1
+        slots.add(index)
     return (base if index == 0 else base.with_name(f"{base.name}-slot-{index}")), index
 
 
 def _release_core_slot(base: Path, index: int) -> None:
     """Release a slot only after cleanup or CLI execution has really finished."""
-    slots = _core_slots[base]
-    slots.remove(index)
-    if not slots:
-        del _core_slots[base]
+    with _core_slots_lock:
+        slots = _core_slots[base]
+        slots.remove(index)
+        if not slots:
+            del _core_slots[base]
 
 
 def _instance_tag(hidden: Sequence[Path]) -> str:
@@ -420,8 +428,8 @@ class CliAgent:
         remaining()
         # Missions retain their own workspace. Core asks use stable *independent*
         # directories when concurrent, instead of serializing provider calls (F8).
-        # The synchronous slot claim occurs before any await, so one slot has one
-        # owner even with overlapping tasks. Slot 0 is reused for ordinary asks.
+        # The slot claim is protected by a short threading lock, so even
+        # different event loops never claim the same cwd. Slot zero stays stable.
         if self._cwd is not None:
             workdir = self._cwd
             base = None
@@ -429,24 +437,35 @@ class CliAgent:
         else:
             base = await asyncio.to_thread(self._core_path)
             workdir, index = _acquire_core_slot(base)
+        deferred_release = False
         try:
             if base is not None:
-                # Cancelling asyncio.to_thread does not stop the worker. Keep the
-                # slot claimed until the real filesystem cleanup ends (F7).
+                # A cancelled asyncio.to_thread await cannot stop its worker.
+                # Keep the directory slot claimed until cleanup actually ends,
+                # even when the cancellation grace period expires (F7/F11).
                 clearing = asyncio.create_task(asyncio.to_thread(_empty_dir, workdir))
                 try:
                     await asyncio.shield(clearing)
                 except asyncio.CancelledError:
-                    while not clearing.done():
-                        try:
-                            await asyncio.shield(clearing)
-                        except asyncio.CancelledError:
-                            continue
-                        except Exception:
-                            break
-                    if clearing.done() and not clearing.cancelled():
-                        with contextlib.suppress(Exception):
-                            clearing.result()
+                    assert index is not None
+                    slot_base, slot_index = base, index
+                    deferred_release = True
+
+                    def release_after_clear(task: asyncio.Task[None]) -> None:
+                        with contextlib.suppress(Exception, asyncio.CancelledError):
+                            task.result()
+                        _release_core_slot(slot_base, slot_index)
+
+                    clearing.add_done_callback(release_after_clear)
+                    try:
+                        await asyncio.wait_for(
+                            asyncio.shield(clearing),
+                            timeout=CANCEL_CLEANUP_GRACE_SECONDS,
+                        )
+                    except (TimeoutError, asyncio.CancelledError):
+                        # Leave the slot quarantined for the callback on a hung
+                        # cleanup; the cancelled caller may now finish promptly.
+                        pass
                     raise
             remaining()
             try:
@@ -490,6 +509,6 @@ class CliAgent:
 
             return await answer_with_reask(request, call)
         finally:
-            if base is not None:
+            if base is not None and not deferred_release:
                 assert index is not None
                 _release_core_slot(base, index)
