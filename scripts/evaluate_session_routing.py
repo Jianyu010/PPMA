@@ -52,6 +52,15 @@ class Case:
 def load_fixture(path: Path = FIXTURE) -> tuple[tuple[Session, ...], tuple[Case, ...]]:
     """Reject malformed fixtures and accidental label leakage or duplicate cases."""
     raw: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    for item in raw["sessions"]:
+        if (
+            not isinstance(item.get("id"), str)
+            or not item["id"].strip()
+            or not isinstance(item.get("anchors"), list)
+            or not item["anchors"]
+            or any(not isinstance(anchor, str) or not anchor.strip() for anchor in item["anchors"])
+        ):
+            raise ValueError("sessions need a nonempty id and anchors")
     sessions = tuple(
         Session(
             id=item["id"],
