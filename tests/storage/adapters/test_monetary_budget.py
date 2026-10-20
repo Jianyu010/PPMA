@@ -197,12 +197,21 @@ def test_legacy_null_terminal_cost_keeps_reservation_liability(
 
 @pytest.mark.parametrize(
     ("legacy_status", "legacy_actual", "charged"),
-    [("unsent", 25, 25), ("pending", 5, 60), ("unknown", 5, 60)],
+    [
+        ("unsent", 25, 60),
+        ("pending", 5, 60),
+        ("unknown", 5, 60),
+        ("unsent", 125, 125),
+        ("pending", 125, 125),
+        ("unknown", 125, 125),
+        ("settled", None, 60),
+        ("settled", -5, 60),
+    ],
 )
 def test_legacy_inconsistent_rows_report_same_liability_as_admission(
-    tmp_path: Path, legacy_status: str, legacy_actual: int, charged: int
+    tmp_path: Path, legacy_status: str, legacy_actual: int | None, charged: int
 ) -> None:
-    """Corrupt/old rows must not make read-only headroom exceed actual admission."""
+    """Corrupt rows never undercount the reserved or already-reported liability."""
     import sqlite3
 
     path = tmp_path / "ppma.sqlite"
@@ -220,16 +229,18 @@ def test_legacy_inconsistent_rows_report_same_liability_as_admission(
                 connection.commit()
             finally:
                 connection.close()
-            # _used() charges actual for a legacy nonzero unsent row, but
-            # reserved for pending/unknown even when actual was filled in.
-            await _reserve(ledger, "next", amount=100 - charged)
+            # Neither a corrupt refund nor an unfinalized overage can lower
+            # charge below max(original reservation, recorded actual).
+            pending = max(0, 100 - charged)
+            if pending:
+                await _reserve(ledger, "next", amount=pending)
             with pytest.raises(MonetaryBudgetExhausted):
                 await _reserve(ledger, "over", amount=1)
             for balance in (await ledger.daily("s1", at=NOW), await ledger.dispatch("d1")):
                 assert balance is not None
                 assert (balance.unknown, balance.pending, balance.settled, balance.available) == (
                     charged,
-                    100 - charged,
+                    pending,
                     0,
                     0,
                 )
