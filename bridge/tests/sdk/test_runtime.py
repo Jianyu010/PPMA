@@ -229,6 +229,46 @@ async def test_headless_recovery_leaves_other_space_asking_untouched(
     assert backend.outcome_posts() == []
 
 
+async def test_recovery_and_expiry_ignore_foreign_space(
+    runtime_factory: RuntimeFactory,
+    tmp_path: Path,
+    backend: Any,
+    command: CommandFactory,
+    clock: ManualClock,
+) -> None:
+    app = runtime_factory(tmp_path / "foreign-sweep.db")
+    foreign_started = command("demo.do_thing").model_copy(update={"space": "other-space"})
+    foreign_asking = command("demo.ask_thing", expires_in=10).model_copy(
+        update={"space": "other-space"}
+    )
+    for cmd, state in (
+        (foreign_started, CommandState.STARTED),
+        (foreign_asking, CommandState.ASKING),
+    ):
+        app._store.insert_command_if_absent(
+            cmd.space,
+            cmd.id,
+            cmd.type,
+            state,
+            cmd.model_dump_json(),
+            cmd.expires_at.isoformat() if cmd.expires_at else None,
+        )
+
+    clock.advance(timedelta(seconds=11))
+    await app._recover()
+    await app._sweep_expired()
+    await app.deliver_outbox()
+
+    for cmd, state in (
+        (foreign_started, CommandState.STARTED),
+        (foreign_asking, CommandState.ASKING),
+    ):
+        record = app._store.get_command(cmd.space, cmd.id)
+        assert record is not None
+        assert record.state is state
+    assert backend.outcome_posts() == []
+
+
 async def test_ask_accept_executes_with_path_asked(
     runtime: AppRuntime, backend: Any, command: CommandFactory
 ) -> None:
