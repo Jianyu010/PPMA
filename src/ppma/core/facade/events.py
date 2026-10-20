@@ -1210,7 +1210,8 @@ class Events:
                 failed_id,
                 rationale=f"could not decide on {trigger_ref} because {proposal.skipped}",
                 basis=proposal.basis,
-                deltas=(*kept, progress, *refusal_deltas),
+                # The tally too: a wake it left must reach the Runtime, which queues from here.
+                deltas=(*kept, progress, *refusal_deltas, *tally),
             )
             return Handled(decision=noop, applied=applied, owed=owed)
 

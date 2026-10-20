@@ -118,6 +118,10 @@ async def owed_rereads(state: StateReader, space: str) -> set[str]:
     return owed
 
 
+class _FilterGone(Exception):
+    """The filter was lifted before the hold could commit: the event goes on to the gate."""
+
+
 class Filtering:
     """Reads the active filters and records holds (no model call anywhere)."""
 
@@ -127,7 +131,7 @@ class Filtering:
         self._commit = commit
         self._ledger = ledger
         self._ids = ids
-        self._holding: dict[tuple[str, str], asyncio.Lock] = {}
+        self._holding: dict[tuple[str, str], tuple[asyncio.Lock, int]] = {}
         """One hold at a time per filter: the probe choice and the tally commit are one step."""
 
     async def active(self, space: str) -> tuple[filters.IntakeFilter, ...]:
@@ -140,9 +144,18 @@ class Filtering:
         gone or lifted, or this match is the filter's probe). Whether it is the probe is read
         before the commit (the trigger depends on it: a probe's event must stay owed), so holds
         on one filter run one at a time and two matches never both take the probe."""
-        lock = self._holding.setdefault((space, filter_id), asyncio.Lock())
-        async with lock:
-            return await self._hold(space, seq, message, filter_id)
+        key = (space, filter_id)
+        lock, users = self._holding.get(key, (asyncio.Lock(), 0))
+        self._holding[key] = (lock, users + 1)
+        try:
+            async with lock:
+                return await self._hold(space, seq, message, filter_id)
+        finally:
+            lock, users = self._holding[key]
+            if users <= 1:
+                del self._holding[key]  # no one else waits: a lifted filter leaves no lock
+            else:
+                self._holding[key] = (lock, users - 1)
 
     async def _hold(self, space: str, seq: int, message: Message, filter_id: str) -> bool:
         state = self._commit.state
@@ -160,6 +173,12 @@ class Filtering:
         )
 
         async def build(version: int) -> ActivationDecision:
+            # At the commit's version: a lift committed first means no hold (the event is queued),
+            # and a lift committed after this one is stale and rebuilt, releasing this event.
+            live = await state.get(space, filters.active_key(filter_id))
+            now_filter = filters.parse_filter(live.value) if live is not None else None
+            if now_filter is None or not now_filter.active:
+                raise _FilterGone
             current = await state.get(space, filters.held_key(filter_id))
             tally = filters.held_update(
                 filters.parse_held(current.value) if current is not None else None,
@@ -177,13 +196,16 @@ class Filtering:
                 expected_version=version,
             )
 
-        await self._commit.apply(
-            space,
-            build,
-            trigger=f"filter-probe:{message.id}" if probe else message.id,
-            causation_id=message.id,
-            correlation_id=message.correlation_id,
-        )
+        try:
+            await self._commit.apply(
+                space,
+                build,
+                trigger=f"filter-probe:{message.id}" if probe else message.id,
+                causation_id=message.id,
+                correlation_id=message.correlation_id,
+            )
+        except _FilterGone:
+            return False
         return not probe
 
     async def report(self, space: str) -> list[dict[str, Any]]:

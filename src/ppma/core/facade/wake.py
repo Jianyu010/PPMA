@@ -20,7 +20,7 @@ from ppma.core import proactivity
 from ppma.core.calibration import FAST, NORMAL
 from ppma.core.commander import allowlist, receipts
 from ppma.core.commander.commander import Commander
-from ppma.core.commander.filter_ops import FilterOp
+from ppma.core.commander.filter_ops import FilterOp, FilterResult
 from ppma.core.commander.filter_ops import apply as apply_filters
 from ppma.core.commander.plan_ops import apply_ops
 from ppma.core.commander.plans import PlanOp
@@ -503,9 +503,9 @@ class Wake:
         plan_result = await apply_ops(
             self._commit.state, space, plans, decision_id=decision_id, now=now
         )
-        filter_result = await apply_filters(
-            self._commit.state, space, filter_ops, decision_id=decision_id, now=now
-        )
+        # Read again in every build (ADR-0042): a hold committed meanwhile makes this commit
+        # stale, and the rebuilt lift must release the event that hold just added.
+        filter_result = FilterResult()
         rationale = proposal.rationale
         if blocked:
             rationale = f"{rationale} — not issued on an early wake: {'; '.join(blocked)}"
@@ -515,8 +515,6 @@ class Wake:
             rationale = f"{rationale} — not issued: {'; '.join(issued.withheld)}"
         if plan_result.notes:
             rationale = f"{rationale} — plans: {'; '.join(plan_result.notes)}"
-        if filter_result.notes:
-            rationale = f"{rationale} — filters: {'; '.join(filter_result.notes)}"
         basis = (*proposal.basis, *plan_result.unmet)
         if phase == FAST:
             # Provenance (§4): how this decision was reached is part of the decision, and the
@@ -524,6 +522,7 @@ class Wake:
             basis = (*basis, BasisRef("phase", FAST))
 
         async def build(version: int) -> ActivationDecision:
+            nonlocal filter_result
             if await self._relied_on_changed(space, snapshot, proposal.work):
                 raise ReliedOnChanged
             if (issued.commands or plans) and await self._manifest_versions() != manifests:
@@ -534,6 +533,13 @@ class Wake:
             ) and await flow_state.versions(self._commit.state, space) != flows:
                 # The owner changed a clearance or a label: rule 13 must see the new answer.
                 raise ReliedOnChanged
+            if filter_ops:
+                filter_result = await apply_filters(
+                    self._commit.state, space, filter_ops, decision_id=decision_id, now=now
+                )
+            filtered = (
+                f" — filters: {'; '.join(filter_result.notes)}" if filter_result.notes else ""
+            )
             deltas: list[Delta] = [
                 *extra.deltas,
                 *consumed,
@@ -649,7 +655,7 @@ class Wake:
             deltas.extend(await self._commit.nodes_deltas(space, nodes))
             return decision(
                 decision_id,
-                rationale=f"{rationale}{waiting}{answered.note}",
+                rationale=f"{rationale}{filtered}{waiting}{answered.note}",
                 basis=basis,
                 deltas=deltas,
                 commands=issued.commands,

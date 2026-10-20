@@ -20,6 +20,8 @@ from ppma.hyper_agent.adapters.agents.fake import block_value
 from ppma.hyper_agent.ports.ask import AskRequest
 from ppma.hyper_agent.ports.errors import AnswerShapeError
 from ppma.hyper_agent.ports.tasks import Task
+from ppma.storage.ports.read import CommitProvenance
+from ppma.storage.ports.write import StateChange
 from ppma_contracts.ingest import MessageBatch
 from ppma_contracts.manifest import AppManifest
 from tests.runtime import helpers
@@ -306,5 +308,69 @@ async def test_concurrent_holds_take_exactly_one_probe_in_probe_every(tmp_path: 
         tally = filters.parse_held(record.value)
         assert tally is not None
         assert (tally.seen, tally.probes) == (filters.PROBE_EVERY, 1)
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_a_digested_probe_wakes_the_commander_even_when_extract_fails(
+    tmp_path: Path,
+) -> None:
+    """Review F5: the probe's wake rides on the failure's decision, so the Runtime queues it."""
+
+    def gate(request: AskRequest) -> dict[str, Any]:
+        if block_value(request, "FILTERS"):
+            return {"verdict": "digest", "categories": ["fact"], "reason": "a discount"}
+        return _gate(request)
+
+    decide = _Decide()
+    built = helpers.build_runtime(
+        tmp_path,
+        agent=helpers.fake_agent(
+            {
+                "ingest.gate": gate,
+                "ingest.extract": lambda request: AnswerShapeError("no records"),
+                "command.decide": decide,
+            }
+        ),
+    )
+    await built.runtime.start()
+    try:
+        await _send(
+            built, *(_mail("deals@shop.example", f"sale {n}") for n in range(filters.ROOT_NOISE))
+        )
+        assert await built.state.get(_SPACE, filters.active_key("shop-promos")) is not None
+        await _send(
+            built,
+            *(_mail("deals@shop.example", f"more {n}") for n in range(filters.PROBE_EVERY)),
+        )
+        woken = [item["woke"] for item in decide.seen]
+        assert any(filters.FILTER_PROBE in woke.get("kinds", []) for woke in woken)
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_a_hold_after_a_lift_records_nothing_and_leaves_no_lock(tmp_path: Path) -> None:
+    """Review F6 and F7: a filter lifted first holds nothing; finished holds keep no lock."""
+    built, _ = await _installed(tmp_path, _gate)
+    try:
+        await built.runtime.stop()
+        filtering = built.core._filtering
+        mail = _mail("deals@shop.example", "late")
+        record = await built.state.get(_SPACE, filters.active_key("shop-promos"))
+        assert record is not None
+        lifted = dict(record.value, status="lifted")
+        await built.state.commit(
+            _SPACE,
+            (StateChange(filters.active_key("shop-promos"), lifted),),
+            CommitProvenance(
+                actor="test", trigger="lift", decision_id=None, basis=(), at=helpers.utcnow()
+            ),
+        )
+        assert await built.core.hold(_SPACE, 9999, mail, "shop-promos") is False
+        decisions = await built.state.list(_SPACE, prefix="decisions/")
+        assert all(row.value.get("trigger") != mail.id for row in decisions)
+        assert filtering._holding == {}
     finally:
         await built.runtime.stop()
