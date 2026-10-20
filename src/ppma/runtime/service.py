@@ -357,7 +357,9 @@ class Runtime:
         second app message or a bypass of the engine trust check.
         """
         lane = self._lanes[BACKGROUND.name]
-        start = 0
+        # Claims handed to the lane or already retired: a failure never hands these back, since
+        # their re-read is in flight (its own decision settles the claim) or they are gone.
+        settled: set[str] = set()
         try:
             for start in range(0, len(event_ids), REREAD_BATCH):
                 futures: list[asyncio.Future[Handled]] = []
@@ -377,9 +379,11 @@ class Runtime:
                             )
                         )
                     )
+                    settled.add(event_id)
                 # A claim whose event left the ledger is retired, never left pending forever.
                 if missing:
                     await self._core.release_refusals(space, missing)
+                    settled.update(missing)
                 if futures:
                     await asyncio.gather(*futures, return_exceptions=True)
         except asyncio.CancelledError:
@@ -388,7 +392,9 @@ class Runtime:
             # A failed drain must not strand the rest as pending: hand them back to the owner.
             logger.exception("clearance reread: drain failed in %s", space)
             try:
-                await self._core.release_refusals(space, list(event_ids[start:]))
+                await self._core.release_refusals(
+                    space, [event_id for event_id in event_ids if event_id not in settled]
+                )
             except Exception:
                 logger.exception("clearance reread: could not release claims in %s", space)
 

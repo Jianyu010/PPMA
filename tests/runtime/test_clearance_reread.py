@@ -450,3 +450,57 @@ async def test_a_failed_drain_hands_its_claims_back(
         assert await built.runtime.reread_available("s1") == 1
     finally:
         await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_a_failed_drain_never_hands_back_a_re_read_already_in_flight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#902 review F3: only claims the drain had not handed to the lane are released."""
+    built = helpers.build_runtime(
+        tmp_path,
+        agent=helpers.fake_agent(
+            {
+                "ingest.gate": [
+                    *[
+                        NotClearedError(
+                            "not cleared for health",
+                            engine="fake",
+                            level="cloud",
+                            missing=frozenset({"health"}),
+                        )
+                    ]
+                    * 2,
+                    default_answer,
+                ]
+            }
+        ),
+    )
+    await built.runtime.start()
+    try:
+        first = helpers.event("s1", "notes.page_saved", payload={"title": "One"})
+        second = helpers.event("s1", "notes.page_saved", payload={"title": "Two"})
+        await built.runtime.doorbell.ingest("s1", MessageBatch(messages=[first]))
+        await _refused(built, first.id)
+        await built.runtime.doorbell.ingest("s1", MessageBatch(messages=[second]))
+        await _refused(built, second.id)
+        claimed = await built.core.claim_refusals("s1", limit=None)
+        assert set(claimed) == {first.id, second.id}
+
+        lane = built.runtime._lanes[BACKGROUND.name]
+        real = lane.submit
+
+        def once(item: LaneItem) -> Any:
+            if item.trigger.message.id == claimed[1]:  # type: ignore[union-attr]  # an EventTrigger
+                raise RuntimeError("lane refused the item")
+            return real(item)
+
+        monkeypatch.setattr(lane, "submit", once)
+        await built.runtime._drain_rereads("s1", claimed)
+        # The one handed on is read (done); only the one never handed on is offered again.
+        assert (await _done(built, claimed[0]))["status"] == "done"
+        marker = await built.state.get("s1", f"refusals/{claimed[1]}")
+        assert marker is not None
+        assert marker.value["status"] == "refused"
+    finally:
+        await built.runtime.stop()
