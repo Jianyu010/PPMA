@@ -21,9 +21,11 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 
+from ppma.api.local import LOCAL_SPACE
 from ppma.bootstrap import LLM_LANE_RETRY, build, build_llm_client
 from ppma.bootstrap.wiring import AGENT_HIDDEN_PATHS
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
@@ -319,3 +321,70 @@ async def test_a_user_request_is_answered(tmp_path: Path) -> None:
         assert command.type.startswith("ui.") or command.type.startswith("diet.")
         assert "ingest.gate" not in [request.task for request in agent.requests]
     print(agent.report("user_request", time.monotonic() - started))
+
+
+@pytest.mark.anyio
+async def test_a_moved_reminder_follows_the_commitment(tmp_path: Path) -> None:
+    """#909 (core rule 16, live): "Remind me to call my mother tomorrow evening", then "Move
+    that reminder to Friday instead" — no plan step may stay pending before the coming Friday,
+    at least one must land on or after it, and every active commitment about the mother ends on
+    or after it."""
+    started = time.monotonic()
+    async with live_backend(tmp_path) as (app, agent):
+        # The way the owner asks: the PPMA inbox's request box, in space ``me`` (#653).
+        for text in (
+            "Remind me to call my mother tomorrow evening.",
+            "Move that reminder to Friday instead.",
+        ):
+            response = await helpers.request(
+                app,
+                "POST",
+                "/_local/requests",
+                headers={**AUTH, **JSON},
+                body=helpers.json_body({"text": text}),
+            )
+            assert response.status == 202, response.body
+            await asyncio.sleep(2.0)
+            # A plan_check wake (rule 16) may follow a decision: settle until nothing is left.
+            for _ in range(3):
+                assert await app.state.runtime.settle(600.0), "PPMA did not settle"
+                await asyncio.sleep(2.0)
+
+        state = app.state.views._state
+        # The zone PPMA itself writes the user's times in (#668): pinned, detected or the host's.
+        response = await helpers.request(app, "GET", "/_local/timezone", headers=AUTH)
+        assert response.status == 200, response.body
+        tz = ZoneInfo(str(response.json()["zone"]))
+        tomorrow = (datetime.now(tz) + timedelta(days=1)).date()
+        friday = tomorrow + timedelta(days=(4 - tomorrow.weekday()) % 7)
+        print(f"\n[live] moved reminder: tomorrow={tomorrow} friday={friday} zone={tz}")
+
+        pending = [
+            record.value
+            for record in await state.list(LOCAL_SPACE, prefix="scheduler/timers/")
+            if record.value.get("status") == "pending"
+            and isinstance(record.value.get("payload"), dict)
+            and record.value["payload"].get("kind") == "plan_step"
+        ]
+        assert pending, "the reminder should live as a plan with a pending step timer"
+        dates = [
+            datetime.fromisoformat(str(timer["due_at"])).astimezone(tz).date() for timer in pending
+        ]
+        print("[live] pending plan_step timers:", sorted(dates))
+        assert min(dates) == friday, sorted(dates)
+
+        commitments = [
+            record.value
+            for record in await state.list(LOCAL_SPACE, prefix="surface/entries/")
+            if record.value.get("lifecycle", {}).get("state") == "active"
+            and record.value.get("category") == "commitment"
+            and "mother" in str(record.value.get("claim", {}).get("text", "")).lower()
+        ]
+        assert commitments, "the moved reminder should still be a commitment"
+        for entry in commitments:
+            until = entry.get("until")
+            assert until is not None, entry["claim"]["text"]
+            ends = datetime.fromisoformat(str(until)).astimezone(tz).date()
+            print(f"[live] commitment until {ends}: {entry['claim']['text']}")
+            assert ends >= friday
+    print(agent.report("moved_reminder", time.monotonic() - started))

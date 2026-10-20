@@ -33,7 +33,7 @@ not guaranteed. Verify savings with #782's real usage report, not FakeAgent coun
 | `CATEGORIES` | the descriptions of the categories offered (built-in and plug-in) |
 | `RECORDS` | extract's output |
 | `VERBS` | the descriptions and arguments of the registered verbs |
-| `WOKE_BY` | what woke the Commander: `came_in`, the apps the waking events came in; the changed entries (an unplaced one with its `unplaced` phrase and its own `came_in`), the outcome or answer, the due plan step, the entry whose `until` passed; after a restart, kind `missed` names the plans and entries whose timers fell due while PPMA was down (ADR-0031); kind `flow_cleared` with a `text` naming the pair (and what was held) when the owner cleared a flow PPMA had withheld commands for (rule 13, #437); `answered_in_feed`, the reply the PPMA inbox already gave the waking request from memory (ADR-0040, #810) |
+| `WOKE_BY` | what woke the Commander: `came_in`, the apps the waking events came in; the changed entries (an unplaced one with its `unplaced` phrase and its own `came_in`), the outcome or answer, the due plan step, the entry whose `until` passed; after a restart, kind `missed` names the plans and entries whose timers fell due while PPMA was down (ADR-0031); kind `flow_cleared` with a `text` naming the pair (and what was held) when the owner cleared a flow PPMA had withheld commands for (rule 13, #437); `answered_in_feed`, the reply the PPMA inbox already gave the waking request from memory (ADR-0040, #810); `must_answer`, one line per plan the Core found out of step with what it is about, or per user commitment with nothing keeping it (rule 16, #909) |
 | `TOOLS` | per app: its tools with their argument schemas and the app's usage instructions, `no_user` for an app no user sees, `connected: false` for one with no `ok` stream record in the space (#609), `ui_commands` for an app that takes only those `ui.*` (#738); plus the standard `ui.*` commands |
 | `GUIDE` | the suite guide (plain text) |
 | `OPEN_WORK` | commands and dispatches not yet settled (`open`, `answered` or `silent`, with answers so far) and active plans |
@@ -452,6 +452,10 @@ Context: `TOOLS`, `GUIDE` (when provided), `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_
 >   well-defined change, `hard` is open-ended, multi-step or needs judgment.
 > - Use a plan for work that runs over time: effect steps run on schedule without asking you
 >   again; review steps wake you with a question.
+> - `WOKE_BY.must_answer` lists what the Core found out of step between plans and what they are
+>   about. Answer each one: amend, stop or install a plan, or say why not in review. A question
+>   still open with the user never blocks a default: install the reminder at a sensible default
+>   time, say so, and amend it when the answer comes.
 > - Bind everything to the entries it serves with `about`. In `premises`, name the entries or open
 >   work that must be true for a command to be right (the invitation it answers, the ask it
 >   follows up); PPMA withholds a command whose premise it cannot find.
