@@ -24,6 +24,7 @@ from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from ppma.hyper_agent.adapters.agents._hard_money import refuse_unverified_hard_cost
 from ppma.hyper_agent.adapters.agents._media import FileResolver, resolve_attachments
 from ppma.hyper_agent.adapters.agents._render import (
     RawAnswer,
@@ -125,6 +126,8 @@ class OpenAIAgent:
 
     async def ask(self, request: AskRequest) -> AskAnswer:
         """One chat completion; re-ask once on a shape failure."""
+        # B3: reject before resolving attachments, building prompts, or any HTTP POST.
+        refuse_unverified_hard_cost(request.budget.max_cost_usd)
         request = _within_text_budget(
             await asyncio.to_thread(resolve_attachments, request, self._files)
         )
@@ -158,6 +161,7 @@ class OpenAIAgent:
                     max_tokens=request.budget.max_tokens,
                     reasoning_effort=request.budget.effort,
                     timeout=timeout,
+                    max_cost_usd=request.budget.max_cost_usd,
                 )
             except LLMTransientError:
                 raise
