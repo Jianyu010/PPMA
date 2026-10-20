@@ -2072,7 +2072,10 @@ def test_model_backend_switch_restores_remembered_settings_and_drafts() -> None:
         append(child) { this.children.push(child); }
         replaceChildren() { this.children = []; }
         closest() { return null; }
-        querySelector() { return null; }
+        querySelector(query) {
+          const key = query.match(/data-engine-key="(\\w+)"/)?.[1];
+          return key ? this.flatten().find(n => n.attrs["data-engine-key"] === key) : null;
+        }
         flatten() { return [this, ...this.children.flatMap(n =>
           typeof n.flatten === "function" ? n.flatten() : [])]; }
         get textContent() { return this.text ?? this.children.map(c => c.textContent).join(""); }
@@ -2104,13 +2107,19 @@ def test_model_backend_switch_restores_remembered_settings_and_drafts() -> None:
       pick("openai");
       const api = {url: input("base_url").attrs.value, model: input("model").attrs.value,
         key: input("api_key").attrs.placeholder};
+      // Another URL does not keep the key: the hint says so at once, without a redraw.
+      input("base_url").events.input({target: {value: "https://other.example/v1"}});
+      const otherUrl = input("api_key").placeholder;
+      input("base_url").events.input({target: {value: "https://api.example/v1"}});
+      const sameUrl = input("api_key").placeholder;
       input("model").events.input({target: {value: "edited"}});
       pick("codex");
       const codex = input("model").attrs.value;
       pick("openai");
       const draft = input("model").attrs.value;
       pick("claude-code");
-      console.log(JSON.stringify({api, codex, draft, cli: input("model").attrs.value}));
+      console.log(JSON.stringify({api, otherUrl, sameUrl, codex, draft,
+        cli: input("model").attrs.value}));
     """.replace("__CLIENT__", json.dumps(client)).replace("__MODEL__", json.dumps(model))
     result = subprocess.run(
         ["node", "--input-type=module"],
@@ -2127,6 +2136,8 @@ def test_model_backend_switch_restores_remembered_settings_and_drafts() -> None:
             "model": "m",
             "key": "Saved in keychain (leave blank to keep)",
         },
+        "otherUrl": "sk-…",
+        "sameUrl": "Saved in keychain (leave blank to keep)",
         "codex": "",
         "draft": "edited",
         "cli": "opus",

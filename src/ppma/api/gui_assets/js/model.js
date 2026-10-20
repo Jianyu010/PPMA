@@ -497,8 +497,7 @@ export function renderModel(root) {
     const fields = isApi
       ? [
           field(slot, "base_url", "Base URL", "url", "https://api.example.com/v1", saved.base_url),
-          field(slot, "api_key", "API key", "password",
-            hasSavedKey(slot) ? "Saved in keychain (leave blank to keep)" : "sk-…", ""),
+          field(slot, "api_key", "API key", "password", keyHint(slot), ""),
           field(slot, "model", "Model", "text", "model name", saved.model),
           h("label", { class: "check" },
             h("input", {
@@ -658,6 +657,7 @@ export function renderModel(root) {
       autocomplete: type === "password" ? "off" : null,
       spellcheck: "false",
       value: form[slot][name] ?? value ?? "",
+      "data-engine-key": name === "api_key" ? slot : null,
       oninput: (event) => {
         form[slot][name] = event.target.value;
         if (name === "model") form[slot].editedModel = true;
@@ -669,6 +669,9 @@ export function renderModel(root) {
             if (!http) toggle.checked = false;
           }
           if (!http) form[slot].allow_insecure_http = false;
+          // The key is kept only for the URL it was saved with: say so as the URL changes.
+          const key = root.querySelector(`[data-engine-key="${slot}"]`);
+          if (key) key.placeholder = keyHint(slot);
         }
         // Editing invalidates any prior probe result. Update the pill and
         // message in-place rather than redrawing (which would lose focus).
@@ -705,6 +708,9 @@ export function renderModel(root) {
     const url = (form[slot].base_url ?? saved.base_url ?? "").trim().replace(/\/+$/, "");
     return Boolean(saved.has_api_key) && url === (saved.base_url ?? "");
   };
+
+  const keyHint = (slot) =>
+    hasSavedKey(slot) ? "Saved in keychain (leave blank to keep)" : "sk-…";
 
   const changeFor = (slot) => {
     const values = form[slot];
