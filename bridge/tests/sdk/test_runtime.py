@@ -147,6 +147,38 @@ async def test_local_handler_refusal_rolls_back_changes(
     assert payload["detail"] == "pending review belongs to someone else"
 
 
+@pytest.mark.parametrize("local", [False, True])
+async def test_approved_handler_refusal_is_not_user_rejection(
+    runtime: AppRuntime, backend: Any, command: CommandFactory, local: bool
+) -> None:
+    if local:
+        @runtime.local_tool("demo.ask_thing")
+        def local_handler(call: ToolCall, db: sqlite3.Connection) -> None:
+            raise Refused("item already reviewed")
+    else:
+        @runtime.tool("demo.query_thing")
+        async def async_handler(call: ToolCall) -> None:
+            raise Refused("item already reviewed")
+
+    name = "demo.ask_thing" if local else "demo.query_thing"
+    if not local:
+        # None-effect tools always auto-execute; exercise the asked path directly.
+        cmd = command(name, args={})
+        await runtime._execute_async(
+            cmd, async_handler, call=ToolCall(cmd.id, name, {}),
+            status=OutcomeStatus.EXECUTED, path=OutcomePath.ASKED,
+        )
+    else:
+        cmd = command(name, args={}, confidence=1.0)
+        await runtime._handle_command(cmd)
+        await runtime.confirm(cmd.id, accept)
+    await runtime.deliver_outbox()
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "failed"
+    assert payload["path"] == "asked"
+    assert payload["detail"] == "handler refused: item already reviewed"
+
+
 def test_refusal_requires_reason() -> None:
     with pytest.raises(ValueError, match="non-empty reason"):
         Refused("  ")
