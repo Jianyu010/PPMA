@@ -457,15 +457,13 @@ class CliAgent:
                         _release_core_slot(slot_base, slot_index)
 
                     clearing.add_done_callback(release_after_clear)
-                    try:
+                    # A hung cleanup retains its slot for the done callback,
+                    # but must not block cancellation forever (F11).
+                    with contextlib.suppress(TimeoutError, asyncio.CancelledError):
                         await asyncio.wait_for(
                             asyncio.shield(clearing),
                             timeout=CANCEL_CLEANUP_GRACE_SECONDS,
                         )
-                    except (TimeoutError, asyncio.CancelledError):
-                        # Leave the slot quarantined for the callback on a hung
-                        # cleanup; the cancelled caller may now finish promptly.
-                        pass
                     raise
             remaining()
             try:
