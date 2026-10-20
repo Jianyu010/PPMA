@@ -32,7 +32,7 @@ from ppma_contracts.standard import (
 pytestmark = pytest.mark.anyio
 
 CommandFactory = Callable[..., Message]
-RuntimeFactory = Callable[[Path], AppRuntime]
+RuntimeFactory = Callable[..., AppRuntime]
 
 
 def _app_rows(runtime: AppRuntime) -> list[str]:
@@ -110,8 +110,7 @@ async def test_unknown_tool_is_rejected(
 async def test_headless_runtime_rejects_unanswerable_ask(
     runtime_factory: RuntimeFactory, tmp_path: Path, backend: Any, command: CommandFactory
 ) -> None:
-    app = runtime_factory(tmp_path / "headless.db")
-    app._can_ask = False
+    app = runtime_factory(tmp_path / "headless.db", can_ask=False)
     calls: list[str] = []
 
     @app.local_tool("demo.ask_thing")
@@ -136,8 +135,7 @@ async def test_headless_runtime_rejects_unanswerable_ask(
 async def test_headless_runtime_still_executes_auto_commands(
     runtime_factory: RuntimeFactory, tmp_path: Path, backend: Any, command: CommandFactory
 ) -> None:
-    app = runtime_factory(tmp_path / "headless-auto.db")
-    app._can_ask = False
+    app = runtime_factory(tmp_path / "headless-auto.db", can_ask=False)
     calls: list[str] = []
 
     @app.local_tool("demo.do_thing")
