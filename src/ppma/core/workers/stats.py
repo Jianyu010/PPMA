@@ -1,4 +1,5 @@
-"""The space's Worker counters: resets and compactions by reason (ADR-0041 point 10).
+"""The space's Worker counters (ADR-0041 point 10): resets and compactions by reason, and the
+lifecycle's retirements and archives by UTC date (#917).
 
 One record, ``workers/stats``, written by the commit that applies the operation, so a count and
 the change it counts never disagree. ``/_local/status`` reads it (#918).
@@ -15,13 +16,20 @@ from ppma.storage.ports.read import StateReader
 STATS_KEY = f"{WORKERS_PREFIX}stats"
 RESETS = "resets"
 COMPACTIONS = "compactions"
+RETIRED = "retired"
+ARCHIVED = "archived"
+"""``retired`` and ``archived`` count by UTC date (``YYYY-MM-DD``): the day's exit tally."""
 
 
-def _bumped(stored: object, counts: Mapping[OwedReason, int]) -> dict[str, int]:
+def _bumped(stored: object, counts: Mapping[str, int]) -> dict[str, int]:
     out = {str(k): int(v) for k, v in stored.items()} if isinstance(stored, Mapping) else {}
-    for reason, n in counts.items():
-        out[reason.value] = out.get(reason.value, 0) + n
+    for key, n in counts.items():
+        out[key] = out.get(key, 0) + n
     return out
+
+
+def _reasons(counts: Counter[OwedReason]) -> dict[str, int]:
+    return {reason.value: n for reason, n in counts.items()}
 
 
 async def counted(
@@ -30,14 +38,34 @@ async def counted(
     *,
     resets: Counter[OwedReason] | None = None,
     compactions: Counter[OwedReason] | None = None,
+    retired: Counter[str] | None = None,
+    archived: Counter[str] | None = None,
+    prior: Delta | None = None,
 ) -> Delta | None:
-    """The stats record with these counts added; ``None`` when there is nothing to count."""
+    """The stats record with these counts added; ``None`` when there is nothing to count.
+
+    ``prior`` is a stats delta the same commit already built (a reset beside a cap eviction):
+    its counts are folded in, so one commit still writes one record and loses no count."""
     resets = resets or Counter()
     compactions = compactions or Counter()
-    if not resets and not compactions:
+    retired = retired or Counter()
+    archived = archived or Counter()
+    if not resets and not compactions and not retired and not archived and prior is None:
         return None
+    value: dict[str, object] = {}
     record = await state.get(space, STATS_KEY)
-    value = dict(record.value) if record is not None else {}
-    value[RESETS] = _bumped(value.get(RESETS), resets)
-    value[COMPACTIONS] = _bumped(value.get(COMPACTIONS), compactions)
+    if record is not None:
+        value.update(record.value)
+    if prior is not None and prior.value is not None:
+        for key, counts in prior.value.items():
+            if isinstance(counts, Mapping):
+                value[key] = _bumped(value.get(key), counts)
+    if resets:
+        value[RESETS] = _bumped(value.get(RESETS), _reasons(resets))
+    if compactions:
+        value[COMPACTIONS] = _bumped(value.get(COMPACTIONS), _reasons(compactions))
+    if retired:
+        value[RETIRED] = _bumped(value.get(RETIRED), retired)
+    if archived:
+        value[ARCHIVED] = _bumped(value.get(ARCHIVED), archived)
     return Delta(key=STATS_KEY, value=value)

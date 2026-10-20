@@ -85,3 +85,22 @@ def test_a_factor_that_is_not_finite_keeps_the_default(value: str) -> None:
     with pytest.raises(ValueError, match="compaction factor"):
         WorkerSettings(compact_factor=float(value))
     assert worker_settings({"PPMA_WORKERS_COMPACT_AT": value}).compact_factor == COMPACT_FACTOR
+
+
+def test_settings_read_the_lifecycle_tunables_from_the_environment() -> None:
+    from datetime import timedelta
+
+    from ppma.core.workers.settings import CAP, IDLE_AFTER
+
+    with pytest.raises(ValueError, match="idle timeout"):
+        WorkerSettings(idle_after=timedelta(0))
+    with pytest.raises(ValueError, match="cap below 1"):
+        WorkerSettings(cap=0)
+    assert worker_settings({}).idle_after == IDLE_AFTER
+    assert worker_settings({}).cap == CAP
+    tuned = worker_settings({"PPMA_WORKERS_IDLE_DAYS": "14", "PPMA_WORKERS_CAP": "64"})
+    assert tuned.idle_after == timedelta(days=14)
+    assert tuned.cap == 64
+    unreadable = worker_settings({"PPMA_WORKERS_IDLE_DAYS": "soon", "PPMA_WORKERS_CAP": "many"})
+    assert unreadable.idle_after == IDLE_AFTER
+    assert unreadable.cap == CAP

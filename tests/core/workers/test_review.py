@@ -1,6 +1,7 @@
 """A mission's review on its Worker, and the inputs that waited for it (ADR-0041 points 2, 8)."""
 
 import asyncio
+from datetime import timedelta
 
 from ppma.core.workers import MessageKind, OwedReason, WorkerStatus, worker_record_key
 from ppma.core.workers.compact import due
@@ -152,8 +153,17 @@ def test_a_retirement_wins_then_a_reset_then_a_compaction() -> None:
         settled = await h.review(state, "d1")
         assert settled is not None
         assert settled.request is None, "a retiring Worker starts no next mission"
-        after = await h.worker(state)
-        assert due(after.owed).retire
+        assert settled.applied == ("retired",)
+        # The retirement the mission ran with is applied at its review (#917): the live record
+        # is gone, the node carries the review's verdict, and the day is counted.
+        assert await state.get(h.SPACE, worker_record_key(h.ISSUE)) is None
+        node = await state.get(h.SPACE, f"skeleton/nodes/worker:{h.ISSUE}")
+        assert node is not None
+        assert node.value["refs"]["status"] == "retired"
+        assert "accepted" in node.value["refs"]["verdicts"]
+        stats = await state.get(h.SPACE, STATS_KEY)
+        assert stats is not None
+        assert stats.value["retired"] == {(h.NOW + timedelta(minutes=30)).date().isoformat(): 1}
 
     asyncio.run(scenario())
 

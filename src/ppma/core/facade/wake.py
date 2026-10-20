@@ -676,6 +676,7 @@ class Wake:
             dispatch_id=dispatch_id,
             at=at,
             compact_factor=self._commit.committer.worker_settings.compact_factor,
+            cap=self._commit.committer.worker_settings.cap,
         )
 
     async def _holds(

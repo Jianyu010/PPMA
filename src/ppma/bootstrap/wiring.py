@@ -16,7 +16,7 @@ import shutil
 import subprocess
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import cast
 
@@ -31,7 +31,7 @@ from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.size import DEFAULT_TRIM_THRESHOLD
 from ppma.core.views import Views
-from ppma.core.workers.settings import WorkerSettings
+from ppma.core.workers.settings import CAP, COMPACT_FACTOR, IDLE_AFTER, WorkerSettings
 from ppma.hyper_agent.adapters.agents._media import FileResolver
 from ppma.hyper_agent.adapters.agents._sandbox import (
     SANDBOX_ENV,
@@ -421,17 +421,35 @@ def workers_enabled(environ: Mapping[str, str]) -> bool:
 WORKERS_COMPACT_ENV = "PPMA_WORKERS_COMPACT_AT"
 """A Worker's transcript is compacted past this many times its base (ADR-0041 point 6; 2)."""
 
+WORKERS_IDLE_ENV = "PPMA_WORKERS_IDLE_DAYS"
+"""Days without an input before a Worker is archived (ADR-0041 point 8; 7)."""
+
+WORKERS_CAP_ENV = "PPMA_WORKERS_CAP"
+"""The most live Workers a space keeps (ADR-0041 point 8; 512)."""
+
 
 def worker_settings(environ: Mapping[str, str]) -> WorkerSettings:
     """The Workers' tunables from the environment; an unreadable value keeps the default."""
-    raw = environ.get(WORKERS_COMPACT_ENV, "").strip()
-    if not raw:
-        return WorkerSettings()
+    raw = {
+        WORKERS_COMPACT_ENV: environ.get(WORKERS_COMPACT_ENV, "").strip(),
+        WORKERS_IDLE_ENV: environ.get(WORKERS_IDLE_ENV, "").strip(),
+        WORKERS_CAP_ENV: environ.get(WORKERS_CAP_ENV, "").strip(),
+    }
     try:
-        return WorkerSettings(compact_factor=float(raw))
+        compact = float(raw[WORKERS_COMPACT_ENV]) if raw[WORKERS_COMPACT_ENV] else None
+        idle = float(raw[WORKERS_IDLE_ENV]) if raw[WORKERS_IDLE_ENV] else None
+        cap = int(float(raw[WORKERS_CAP_ENV])) if raw[WORKERS_CAP_ENV] else None
+        return WorkerSettings(
+            compact_factor=compact if compact is not None else COMPACT_FACTOR,
+            idle_after=timedelta(days=idle) if idle is not None else IDLE_AFTER,
+            cap=cap if cap is not None else CAP,
+        )
     except ValueError:
         logger.warning(
-            "%s=%r is not a factor of at least 1; using the default", WORKERS_COMPACT_ENV, raw
+            "an unreadable %s, %s or %s keeps the Worker defaults",
+            WORKERS_COMPACT_ENV,
+            WORKERS_IDLE_ENV,
+            WORKERS_CAP_ENV,
         )
         return WorkerSettings()
 

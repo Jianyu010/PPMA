@@ -8,6 +8,7 @@ call; a review step and an ``until`` that needs action leave a wake record for t
 """
 
 import logging
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -35,6 +36,10 @@ from ppma.core.ingestor.proposal import WakeNote
 from ppma.core.ingestor.surfaces import Thresholds
 from ppma.core.surface.render import split
 from ppma.core.triggers import TimerTrigger
+from ppma.core.workers.keys import parse_worker, worker_record_key
+from ppma.core.workers.lifecycle import archive, idle_timer_delta
+from ppma.core.workers.model import WorkerStatus
+from ppma.core.workers.stats import counted
 
 logger = logging.getLogger(__name__)
 
@@ -451,6 +456,58 @@ class Timers:
             rationale=f"plan {plan_id} ended",
             trigger=f"timer:{trigger.timer_id}",
             basis=(BasisRef("timer", trigger.timer_id), BasisRef("plan", plan_id)),
+        )
+
+    # ------------------------------------------------------------------ worker idle
+    async def worker_idle(self, trigger: TimerTrigger) -> Handled:
+        """The idle timeout: archive a Worker with no input for it (ADR-0041 point 8, #917).
+
+        A running or pending Worker is never archived; its timer is re-armed for one idle
+        interval later, and an idle one not yet due re-arms at its due moment. The fired record
+        is rewritten in the same commit either way, so the scheduler never re-arms the fire."""
+        space = trigger.space
+        timer = await self._fired(trigger)
+        basis = (BasisRef("timer", trigger.timer_id),)
+        if timer.stale:
+            return await self._stale(trigger, basis)
+        key, value = timer.key, timer.value
+        worker_key = str(trigger.payload.get("key", ""))
+        settings = self._commit.committer.worker_settings
+        now = self._commit.clock()
+        record = await self._commit.state.get(space, worker_record_key(worker_key))
+        worker = parse_worker(record.value) if record is not None else None
+        if worker is None:
+            return await self._commit_deltas(
+                space,
+                self._done(key, value, "discarded"),
+                rationale=f"stale idle timer: Worker {worker_key} is no longer live",
+                trigger=f"timer:{trigger.timer_id}",
+                basis=basis,
+            )
+        idle_for = worker.last_input_at + settings.idle_after
+        if worker.status is WorkerStatus.IDLE and idle_for <= now:
+            entries = await self._commit.entries(space)
+            deltas = await archive(self._commit.state, space, worker, at=now, entries=entries)
+            deltas.extend(self._done(key, value, "completed"))
+            stats = await counted(
+                self._commit.state, space, archived=Counter({now.date().isoformat(): 1})
+            )
+            if stats is not None:
+                deltas.append(stats)
+            return await self._commit_deltas(
+                space,
+                deltas,
+                rationale=f"Worker {worker_key} saw no input for {settings.idle_after}; archived",
+                trigger=f"timer:{trigger.timer_id}",
+                basis=(*basis, BasisRef("worker", worker_key)),
+            )
+        due = idle_for if worker.status is WorkerStatus.IDLE else now + settings.idle_after
+        return await self._commit_deltas(
+            space,
+            [idle_timer_delta(worker_key, due)],
+            rationale=(f"Worker {worker_key} is {worker.status.value}; its idle timer re-armed"),
+            trigger=f"timer:{trigger.timer_id}",
+            basis=(*basis, BasisRef("worker", worker_key)),
         )
 
     # ------------------------------------------------------------------ until

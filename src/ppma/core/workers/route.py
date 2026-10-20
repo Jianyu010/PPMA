@@ -6,7 +6,9 @@ changes to commit with it:
 
 1. **Exact work ID.** The dispatch's ``work`` key names a live Worker in the same partition: it
    is used. One in another partition is reset into the dispatch's partition (point 7), its note
-   kept only where the reset's reason and the new labels allow it.
+   kept only where the reset's reason and the new labels allow it. An archived Worker with the
+   key is revived: compacted (point 6), or reset into this partition when its stored one
+   differs (point 7); a retired one never revives.
 2. **A unique link.** Otherwise, if the dispatch's bound and waking entries, one link out, reach
    exactly one live Worker in the dispatch's partition, it is used. Two or more, or one in
    another partition, is a conflict: fresh. A link never creates or rebuilds a Worker.
@@ -18,7 +20,9 @@ running mission's review (point 8). An idle Worker gets every track delta since 
 that its partition's labels cover, each its own message; one they do not cover is withheld, and
 the watermark moves past both. A transcript that passes the size threshold is compacted before
 the mission starts (point 6). The dispatch's own input is kept on the record (``current``) and
-joins the transcript at the mission's review, after the transcript the mission replays.
+joins the transcript at the mission's review, after the transcript the mission replays. A
+commit that brings a Worker live past the space's cap archives the longest idle one, ties by
+fewest missions, in the same commit (point 8, #917).
 """
 
 from collections import Counter
@@ -45,6 +49,7 @@ from ppma.core.workers.keys import (
     track_sequence,
     worker_delta,
 )
+from ppma.core.workers.lifecycle import archive, evictable, revive
 from ppma.core.workers.model import (
     MessageKind,
     Owed,
@@ -55,7 +60,7 @@ from ppma.core.workers.model import (
     WorkerRecord,
     WorkerStatus,
 )
-from ppma.core.workers.settings import COMPACT_FACTOR
+from ppma.core.workers.settings import CAP, COMPACT_FACTOR
 from ppma.core.workers.stats import counted
 from ppma.storage.ports.read import StateReader
 from ppma_contracts.flow import Sensitivity
@@ -272,6 +277,7 @@ def begin(
             "running": dispatch_id,
             "current": render_input(request),
             "missions": worker.missions + 1,
+            "dispatches": (*worker.dispatches, dispatch_id),
         }
     )
 
@@ -322,6 +328,7 @@ async def route(
     dispatch_id: str,
     at: datetime,
     compact_factor: float = COMPACT_FACTOR,
+    cap: int = CAP,
 ) -> Routed:
     """Route one dispatch at the decision's ``version`` (module docstring)."""
     partition = partition_for(space, request)
@@ -341,6 +348,12 @@ async def route(
         else:
             return Routed(rule="conflict" if reached else "fresh", key=None, request=request)
     running = replace(request, work=key)
+    revived = False
+    if worker is None:
+        # An archived Worker with the exact key revives (ADR-0041 point 8): compacted into this
+        # partition, or reset into it; a retired one never revives. The node stays as history.
+        worker = await revive(state, space, key)
+        revived = worker is not None
     if worker is not None and worker.status is not WorkerStatus.IDLE:
         owed = worker.owed
         if worker.partition != partition:
@@ -363,9 +376,22 @@ async def route(
         )
         return Routed(rule=rule, key=key, deltas=(worker_delta(waiting),), run=False)
     stats: Delta | None = None
+    created = False
     if worker is None:
         base = render_base(entries, thresholds, labeller, partition, bound, version=version)
         worker = _create(key, partition, base, version=version, at=at)
+        created = True
+    elif revived:
+        # A revival is compacted before its next input (ADR-0041 point 6), or reset into this
+        # partition when it differs (point 7): its old deltas may already be pruned.
+        base = render_base(entries, thresholds, labeller, partition, bound, version=version)
+        if worker.partition != partition:
+            reason = reset_reason(worker.partition, partition)
+            worker = reset(worker, partition, base, (reason,), version=version)
+            stats = await counted(state, space, resets=Counter((reason,)))
+        else:
+            worker = compacted(worker, base, version=version)
+            stats = await counted(state, space, compactions=Counter((OwedReason.REVIVAL,)))
     else:
         worker, stats = await prepared(
             state,
@@ -379,6 +405,19 @@ async def route(
             bound=bound,
             compact_factor=compact_factor,
         )
+    archived: list[Delta] = []
+    if (created or revived) and len(live) + 1 > cap:
+        # Over the cap the longest idle goes, ties by fewest missions — never a running or
+        # pending Worker, never the one this commit brings live (ADR-0041 point 8).
+        victim = evictable(live.values(), keep=key)
+        if victim is not None:
+            archived = await archive(state, space, victim, at=at, entries=entries)
+            merged = await counted(
+                state, space, archived=Counter({at.date().isoformat(): 1}), prior=stats
+            )
+            if merged is not None:
+                archived.append(merged)
+                stats = None  # its counts are folded into the archive's one stats record
     started = begin(worker, request, dispatch_id=dispatch_id, version=version, at=at)
-    deltas = (worker_delta(started), *((stats,) if stats is not None else ()))
+    deltas = (worker_delta(started), *archived, *((stats,) if stats is not None else ()))
     return Routed(rule=rule, key=key, deltas=deltas, request=running)

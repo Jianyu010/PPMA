@@ -47,6 +47,7 @@ from ppma.core.observations import (
 from ppma.core.plugins import records as plugins
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.plugins.validate import problems as plugin_problems
+from ppma.core.workers.lifecycle import lifecycle_deltas
 from ppma.core.workers.settings import WorkerSettings
 from ppma.core.workers.track import track_deltas
 from ppma.storage.ports.read import CommitProvenance, FileRef, LedgerEntry, StateRecord
@@ -615,6 +616,18 @@ class Committer:
         if self._workers:
             # Without a version, commit against the one the track was keyed to (ADR-0041 point 3).
             version = expected if expected is not None else await self._state.version(space)
+            # The lifecycle (#917) first: a Worker this commit retires stops holding the track
+            # back in this same commit, and one it gives an input re-arms its idle timer.
+            lifecycle = await lifecycle_deltas(
+                self._state,
+                space,
+                [(change.key, change.value) for change in changes],
+                at=now,
+                decision_id=decision.decision_id,
+                settings=self._worker_settings,
+                stored=stored,
+            )
+            changes.extend(_to_change(delta) for delta in lifecycle)
             track = await self._track(space, changes, version, trigger, stored)
             changes.extend(_to_change(delta) for delta in track)
             if any(delta.value is not None for delta in track):

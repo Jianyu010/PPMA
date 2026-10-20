@@ -468,7 +468,22 @@ modules and their record shapes; its §12 lists where the code deviates from the
   cannot fire yet: a partition records no engine, model or trust generation until the roster's
   `preferred_engine` (ADR-0041 point 7) lands. Operations that
   fall due while a mission runs wait in `owed`; `workers/stats` counts each by reason. The
-  lifecycle (#917) follows.
+  lifecycle (`workers/lifecycle.py`, #917): the commit that closes a Worker's work — a goal or
+  commitment entry retired or reached, an `app.holder` report closing the commitment its `work`
+  URI names (ADR-0039) — retires it, writing a `worker` skeleton node (its key and status, the
+  handoff note, the verdict texts, the partition, links to the work's entry and to each mission
+  it ran) and deleting the live record, so it holds no delta back; a retirement that falls due
+  while a mission runs is owed to its review, which retires it and hands its pending inputs
+  back to the Commander as a wake. A Worker with no input for `PPMA_WORKERS_IDLE_DAYS` (default
+  7) is archived the same way, with its whole record on the node, by a committed `worker_idle`
+  timer re-armed on every commit that gives it a new input and reconciled after a restart; a
+  running or pending Worker is never archived. An archived Worker revives by its exact key:
+  compacted in the same partition, reset into another; the node stays as history. At most
+  `PPMA_WORKERS_CAP` (default 512) live Workers per space — over the cap the commit that brings
+  one live archives the longest idle, ties by fewest missions. A Worker still `running` a
+  dispatch whose record is final (its review commit cut off by a restart) is settled once on
+  start, from that record, and its next mission resumed (`facade/recovery.py`,
+  `facade/workers.py`). `workers/stats` also counts retirements and archives by UTC date.
 - **Agents** (`hyper_agent/adapters/agents/`) ─ `fake` (scriptable per task; every test),
   headless Claude Code (`claude -p`, the development agent), OpenAI-compatible, record/replay, a
   routing table by task and media class; missions run as one `mission.run` ask (`AskHarness`), as
