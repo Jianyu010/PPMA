@@ -16,7 +16,16 @@ from typing import Any
 
 import jsonschema
 import pytest
-from ppma_bridge.sdk import AppRuntime, ManualClock, ToolCall, accept, dismiss, modify, reject
+from ppma_bridge.sdk import (
+    AppRuntime,
+    ManualClock,
+    Refused,
+    ToolCall,
+    accept,
+    dismiss,
+    modify,
+    reject,
+)
 from ppma_bridge.sdk.store import CommandState
 from pydantic import ValidationError
 
@@ -95,6 +104,70 @@ async def test_handler_failure_reports_failed(
     payload = backend.outcome_posts()[-1]["payload"]
     assert payload["status"] == "failed"
     assert "boom" in payload["detail"]
+
+
+async def test_async_handler_can_refuse_with_reason(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    @runtime.tool("demo.query_thing")
+    async def handler(call: ToolCall) -> None:
+        raise Refused("not a PPMA item")
+
+    cmd = command("demo.query_thing", args={}, confidence=0.0)
+    await runtime._handle_command(cmd)
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    posts = backend.outcome_posts()
+    assert len(posts) == 1
+    assert posts[0]["payload"]["status"] == "rejected"
+    assert posts[0]["payload"]["path"] == "auto"
+    assert posts[0]["payload"]["detail"] == "not a PPMA item"
+
+
+async def test_local_handler_refusal_rolls_back_changes(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    with runtime.transaction() as conn:
+        conn.execute("CREATE TABLE demo_rows (id TEXT PRIMARY KEY)")
+
+    @runtime.local_tool("demo.do_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> None:
+        db.execute("INSERT INTO demo_rows (id) VALUES (?)", (call.command_id,))
+        raise Refused("pending review belongs to someone else")
+
+    cmd = command("demo.do_thing", args={}, confidence=0.9)
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    assert _app_rows(runtime) == []
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "rejected"
+    assert payload["path"] == "auto"
+    assert payload["detail"] == "pending review belongs to someone else"
+
+
+async def test_approved_handler_refusal_is_not_user_rejection(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    @runtime.local_tool("demo.ask_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> None:
+        raise Refused("item already reviewed")
+
+    cmd = command("demo.ask_thing", args={}, confidence=1.0)
+    await runtime._handle_command(cmd)
+    await runtime.confirm(cmd.id, accept)
+    await runtime.deliver_outbox()
+
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "failed"
+    assert payload["path"] == "asked"
+    assert payload["detail"] == "handler refused: item already reviewed"
+
+
+def test_refusal_requires_reason() -> None:
+    with pytest.raises(ValueError, match="non-empty reason"):
+        Refused("  ")
 
 
 async def test_unknown_tool_is_rejected(

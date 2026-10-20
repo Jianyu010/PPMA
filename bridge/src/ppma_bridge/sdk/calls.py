@@ -28,6 +28,16 @@ class ToolCall:
     """The ``decision_id`` of the issuing command, for a UI's "Why?" (``explain``)."""
 
 
+class Refused(Exception):
+    """Domain-level refusal: report ``rejected`` rather than a handler failure."""
+
+    def __init__(self, reason: str) -> None:
+        if not reason or not reason.strip():
+            raise ValueError("a refusal requires a non-empty reason")
+        self.reason = reason
+        super().__init__(reason)
+
+
 type Handler = Callable[[ToolCall], Awaitable[Any]]
 """An async handler for a manifest tool (``none``/``external``) or a standard command."""
 

@@ -6,7 +6,7 @@ confirmations to the app UI, executes each command at most once, and reports one
 ``command.outcome`` per command. It names no app.
 """
 
-from ppma_bridge.sdk.calls import Handler, LocalHandler, ToolCall
+from ppma_bridge.sdk.calls import Handler, LocalHandler, Refused, ToolCall
 from ppma_bridge.sdk.clock import Clock, ManualClock, SystemClock
 from ppma_bridge.sdk.decisions import Decision, DecisionAction, accept, dismiss, modify, reject
 from ppma_bridge.sdk.ids import IdSource
@@ -30,6 +30,7 @@ __all__ = [
     "LocalHandler",
     "ManualClock",
     "Question",
+    "Refused",
     "ResourceReader",
     "Store",
     "SystemClock",
