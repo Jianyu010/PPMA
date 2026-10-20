@@ -7,7 +7,6 @@ from typing import Any, cast
 import pytest
 
 from scripts.ci_gate import GitHub
-
 from scripts.ci_merge import still_mergeable
 from scripts.ci_pr_relevance import ATTEST, linked_issues, relevance_problems
 
