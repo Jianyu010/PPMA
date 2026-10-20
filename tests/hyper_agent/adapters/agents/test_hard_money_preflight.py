@@ -21,6 +21,7 @@ from ppma.hyper_agent.adapters.agents.cli_agents import CliAgent
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
 from ppma.hyper_agent.ports import (
+    Agent,
     AskBudget,
     AskRequest,
     BudgetExhaustedError,
@@ -66,8 +67,11 @@ def test_openai_agent_refuses_every_unverified_dollar_limit_with_zero_posts(cap:
     ) -> dict[str, Any]:
         calls.append(body)
         raise urllib.error.HTTPError(
-            "https://untrusted.example", 400, "unsupported max_tokens",
-            email.message.Message(), None,
+            "https://untrusted.example",
+            400,
+            "unsupported max_tokens",
+            email.message.Message(),
+            None,
         )
 
     client = LLMClient(base_url="https://untrusted.example", model="unverified", post=post)
@@ -103,6 +107,7 @@ def test_llm_client_direct_completion_cannot_bypass_the_egress_guard() -> None:
 def test_cli_hard_money_limit_never_enters_sandbox_or_starts_process(
     kind: Literal["claude-code", "codex", "opencode"], cap: float
 ) -> None:
+    agent: Agent
     if kind == "claude-code":
         agent = ClaudeCodeAgent(
             clock=_clock, hidden=(), run=_unexpected_cli, sandbox=_unexpected_sandbox
@@ -122,9 +127,7 @@ def test_call_policy_must_not_retry_unverified_money_preflight() -> None:
         base_url="https://untrusted.example", model="unverified", post=_unexpected_post
     )
     inner = OpenAIAgent(client, clock=_clock)
-    agent = CallPolicyAgent(
-        inner, clock=_clock, policy=CallPolicy(max_attempts=5, base_delay=0),
-    )
+    agent = CallPolicyAgent(inner, clock=_clock, policy=CallPolicy(max_attempts=5, base_delay=0))
     with pytest.raises(BudgetExhaustedError) as info:
         asyncio.run(agent.ask(replace(_request(), task="ingest.gate")))
     assert info.value.calls == 0
