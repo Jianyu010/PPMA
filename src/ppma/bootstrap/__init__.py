@@ -64,6 +64,7 @@ from ppma.bootstrap.wiring import (
     mission_agent_for,
     mission_harness,
     wire_core,
+    workers_enabled,
 )
 from ppma.core.calibration import Calibrator, FixedCalibrator, LearnedCalibrator, Learning
 from ppma.core.commit import Committer
@@ -294,7 +295,13 @@ def _wire(
 
     file_store = files if files is not None else InMemoryFileStore(clock=clock)
     committer = Committer(
-        ledger, state, clock=clock, observe=observe, ids=new_ulid, files=file_store
+        ledger,
+        state,
+        clock=clock,
+        observe=observe,
+        ids=new_ulid,
+        files=file_store,
+        workers=workers_enabled(os.environ),
     )
     wired = wire_core(
         committer,
