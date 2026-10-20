@@ -420,6 +420,14 @@ def test_replay_key_separates_trust_and_source_contexts() -> None:
     source_a = _request(history=(HistoryMessage("user", "a", sources=("source-a",)),))
     source_b = _request(history=(HistoryMessage("user", "a", sources=("source-b",)),))
     assert ask_request_key(source_a) != ask_request_key(source_b)
+    sources_one = _request(
+        history=(HistoryMessage("user", "a", sources=("source-a", "source-b")),)
+    )
+    sources_two = _request(
+        history=(HistoryMessage("user", "a", sources=("source-b", "source-a")),)
+    )
+    assert ask_request_key(sources_one) == ask_request_key(sources_two)
+    assert ask_request_key(sources_one) != ask_request_key(source_a)
 
 
 def test_replay_with_another_source_or_clearance_misses_without_egress(tmp_path: Path) -> None:
