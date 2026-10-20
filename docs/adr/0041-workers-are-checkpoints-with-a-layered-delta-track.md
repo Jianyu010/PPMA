@@ -1,11 +1,11 @@
 # ADR-0041: Workers are checkpoints with a layered delta track, not live sessions
 
 - Status: Proposed
-- Date: 2026-10-19
+- Date: 2026-10-19; defaults measured 2026-10-20 (#786)
 - Issues: #786 (this ADR), #677 (history vs fresh sessions, phase 1 E), #784 (session vs fresh vs
   handoff note), #785 (routing), PR #871 (the #784 harness, with the layered-delta and cache
   runs), #782 and #783 (the Core's asks), #170 and #171 (long-lived missions, mission state
-  across restarts)
+  across restarts), #855 (the dispatch roster)
 - Related: ADR-0026 (one `handle`, every model question through `ask`), ADR-0029 (Missions),
   ADR-0033 (flow policy, rule 13), ADR-0039 (work URIs and holders)
 
@@ -41,8 +41,12 @@ keyed by content, not by session: `user` and `prompt_cache_key` change nothing (
 tokens cached on a new request). It matches whole messages from the start of the request and
 stops at the first message that differs: text appended inside a message gets 0 hits, while
 editing the second of two messages keeps the first one's hit (12,800 cached). A cached prefix
-lasts **at least 10 minutes** after its last use (hits after 120, 300 and 600 s idle); the upper
-limit is not measured.
+lasts **more than 10 and at most 15 minutes** after its last use: hits after 120, 300 and 600 s
+idle; all 16 probes idle 15 to 180 minutes missed in full (2026-10-20). **Use keeps it alive**: a
+prefix re-used every 9 minutes hit 20 of 20 times over 3 hours while ~270k tokens of other content
+passed through the gateway, and a 15-minute probe with only 2 calls in between still missed, so
+this is expiry by time, not eviction. No cache crosses models: the same content sent to another
+model got 0 of 12 hits (GLM-5.3, 5.3-Flash, 5.2).
 
 **Layered deltas** (PR #871, `scripts/session_experiment/delta_layers.py`: a ~7.6k-token
 surface, 14 committed deltas, 3 Workers, 108 calls; each input asks for 6 facts, some
@@ -66,6 +70,13 @@ So a live session is not needed to get a live session's cache hits. A checkpoint
 append-only message list, replayed in a fresh call, gets the same hits and stays data: committed,
 inspectable, flow-checked, surviving a restart. A live session would also carry the whole
 isolation burden #786 listed over engine state PPMA cannot inspect.
+
+**The defaults, measured** (2026-10-20, GLM-5.3 on the csi gateway; six jobs plus a
+timestamp-only analysis of the owner's ledger; the summary is on #786, scripts and raw rows on
+the `exp/786-*` branches under `scripts/session_experiment/out786/`). They set the cache lifetime
+above, the compaction threshold (point 6), the base's scope (points 2, 6), the treatment of
+tool-using missions (point 2), the idle timeout and cap (point 8), retirement for mail (point 8)
+and the roster preference (point 7). Samples are small: directions, not rates.
 
 Alternatives considered: live sessions per work item (#784's numbers and the isolation cost); one
 rolling session per space or per domain (the "same domain" and "unrelated" rows); a shared delta
@@ -113,8 +124,14 @@ are on no surface: no model reads another Worker's transcript.
 A Worker's checkpoint is its **transcript**: an append-only list of messages, each stored
 verbatim with its sources and sensitivity labels. It holds, in order:
 
-1. a **base**: the partition's external surface rendered when the Worker was created or last
-   compacted, and the handoff note in force then (none for a new Worker);
+1. a **base**: the partition's external surface entries **linked to the Worker's work, plus one
+   hop**, rendered when the Worker was created or last compacted, and the handoff note in force
+   then (none for a new Worker). The whole external surface is used instead only when it is small
+   (within about 2× the scoped set). On a 300-fact surface the scoped base cost 31% of the full
+   one and answered every linked and one-hop question right; linked entries alone lost every
+   one-hop question. Outside its base the model never invented a value (0 of 99, all answered
+   UNKNOWN), so a missing fact is visible and the mission covers it with `resources.read` or an
+   ask;
 2. then, as they happen, one message each: every **delta** since the previous append (point 3),
    each **input** the Worker was given, each mission's **report**, and the Core's **verdict** on
    that mission's proposals (accepted, modified, rejected, and why).
@@ -122,7 +139,11 @@ verbatim with its sources and sensitivity labels. It holds, in order:
 **No message is ever edited, re-rendered or removed** except by compaction (point 6): one changed
 byte ends the cache hit at that message. The report is what the mission says it did and found,
 at most about 200 words (#784's note size); **raw tool output is never stored**, since replaying
-it pays for every tool step again (#784).
+it pays for every tool step again (#784). Measured on tool-using missions (the five #784 lanes,
+n = 10 per cell, all runs succeeded): the stripped transcript cost 0.48× fresh on a follow-up to
+the same work, because the mission explored less (6.1 steps against 10.2), but 1.37× on other
+work in the same project. So a transcript is replayed only for its own work ID, which is what
+exact-ID routing gives (point 5).
 
 **A report is a proposal.** The mission writes it as part of its result (`DispatchResult` gains
 `report_for_worker`, `handoff_note` and `handoff_applied`, under ADR-0028 decision 2; the
@@ -194,12 +215,27 @@ at a Worker's start is never used.
 
 ### 6. Compaction, in batches
 
-A transcript that passes a **size threshold** (tokens; default 4× the base, configurable) is
+A transcript that passes a **size threshold** (tokens; default **2× the base**, configurable) is
 **compacted once**: the Worker's `handoff_note` (the last note the Core accepted) and a new base
 rendered now replace the whole transcript, and the watermark becomes the current sequence number.
 Compaction is the one point where a Worker's prefix changes, so it happens in one batch, never a
 delta at a time (#871: re-basing on every pruned delta lost most of the hits). The next call
 after a compaction pays one full miss, about what fresh costs.
+
+**The threshold.** An input costs about `d + (1 − 0.9p)·S` for a transcript of S tokens, d new
+tokens and a chance p that the input arrives while the cache holds the transcript. The optimum is
+1.5–3× the base for p ≥ 0.5; 2× was within 16% of it in every case tested, 4× cost 12–66% more.
+The owner's ledger gives p ≈ 0.6–0.7 (58–71% of follow-ups on one work ID within 10 minutes). For
+a Worker whose inputs mostly arrive after the cache expired (p ≲ 0.3) the threshold is 1.5×, or
+its missions go fresh: at p ≤ 0.2 a fresh call beats every threshold. Size did not hurt correctness (72 of 72 right
+from 2× to 16×), but output did: on a transcript 8–16× its base GLM-5.3 reasoned 5k–15k tokens
+per input at full price, and at 124k prompt tokens one call spent its whole 8,192-token output
+on reasoning and answered nothing.
+
+**The handoff note at compaction carries no value the new base supersedes**, or is dated so the
+base wins ("as of delta #N; the base supersedes it"). A new base plus a note holding older values
+took the note's values in 2 of 3 runs at 4× (0 of 6 right), while the grown transcript, which saw
+every delta state its change, never did.
 
 A Worker revived from the archive, or one whose missing deltas were already pruned, is compacted
 the same way before its next input.
@@ -219,6 +255,17 @@ clears it; a trust generation change and topic drift always drop it. It is trigg
   re-partitioned, and its note survives only if rule 13 clears it for the new partition;
 - **topic drift:** the mission reports its transcript did not apply (`handoff_applied: false` in
   its result), or the Core rejects two missions in a row on the Worker.
+
+**The roster prefers the Worker's engine and model** (#855), since a switch always costs a full
+miss of the base (no cache crosses models). #855 maps difficulty to a model, so preferring only
+the engine kind would still reset a Worker between an easy and a medium follow-up. The roster
+keeps the Worker's engine and model when it is checked in and available, its trust clears the
+dispatch's labels, its trust generation is unchanged, and it is at or above the difficulty's tier:
+a hard dispatch is never downgraded to keep a Worker. The effort level still follows the new
+dispatch. Otherwise the roster picks as it does today and the Worker resets with reason `model`.
+The preference travels as an opaque `DispatchEnvelope.preferred_engine`, copied from the
+Worker's partition, read by `choose(..., preferred_engine)` in
+`hyper_agent/adapters/harnesses/roster.py`; no engine name enters `ppma.core`.
 
 **Staleness is not a reset.** A commit that supersedes what an earlier message said reaches the
 Worker as a delta that states the change (point 3), which #871 found the model reads correctly; a
@@ -250,24 +297,31 @@ engine, trust generation and clearances in force then. The in-flight mission is 
 cancelled by any of these; stopping it stays the Core's ordinary decision.
 
 **Retirement is event-driven**, the commit of the event that closes the work: the app reports it
-closed (`app.holder` with `closed: true`, ADR-0039; an issue closed or a PR merged); the
-commitment or goal entry the Worker is keyed by is retired or reached; a mail thread the app
-reports as resolved or archived. The Worker becomes `retired`, its handoff note, verdicts and
-partition are written into the skeleton as a `worker` node linked to the work's entry and to its
-missions (explain and export read it; no model does), and the live record with its transcript is
-deleted.
+closed (`app.holder` with `closed: true`, ADR-0039; an issue closed or a PR merged), which already
+retires the commitment with no model involved; or the commitment or goal entry the Worker is
+keyed by is retired or reached. Mail follows the same contract once its connector reports
+holders, as `connectors/code` does (a connector follow-up, no contract change): work URI
+`gmail://thread/<threadId>`, one `app.holder` per thread when it changes, `closed: true` on
+archive or trash; a reply or a read is a delta, and silence is never a close.
+The Worker becomes `retired`, its handoff note, verdicts and partition are written into the
+skeleton as a `worker` node linked to the work's entry and to its missions (explain and export
+read it; no model does), and the live record with its transcript is deleted.
 A pending input on a retiring Worker goes back to the Commander as an ordinary wake.
 
 **Idle timeout.** A Worker with no input for the idle timeout (default 7 days, configurable) is
-archived: the same skeleton node, live record deleted, so it stops holding deltas back. The
-timeout is a committed timer intent, reconciled after a restart like any other timer. A new input
-with an archived Worker's key revives it from the skeleton node, which keeps its partition: it is
-compacted (point 6) if the dispatch's partition is the same, and reset into the dispatch's
+archived (on the owner's ledger, 3 → 7 days halves revivals, 5.2% → 2.8% of follow-ups; 14 days
+gains about a point and keeps ~30% more Workers live): the same skeleton node, live record
+deleted, so it stops holding deltas back.
+The timeout is a committed timer intent, reconciled after a restart like any other timer. A new
+input with an archived Worker's key revives it from the skeleton node, which keeps its partition:
+it is compacted (point 6) if the dispatch's partition is the same, and reset into the dispatch's
 partition (point 7) if not.
 
-**Capacity cap.** At most 256 live Workers per space (configurable). Over the cap, Workers are
-archived longest idle first (by `last_input_at`), then fewest missions. A `running` or `pending`
-Worker is never evicted.
+**Capacity cap.** At most 512 live Workers per space (configurable). Over the cap, Workers are
+archived longest idle first (by `last_input_at`), then fewest missions, rather than a new one
+refused. A `running` or `pending` Worker is never evicted. On the owner's ledger, work IDs with
+follow-ups peaked at 430 live under a 7-day timeout (p95 385), mostly from the first code
+backfill; these are upper bounds, since they count events on a work ID, not missions.
 
 ### 9. Prompt layout and when it pays
 
@@ -279,9 +333,11 @@ A mission's request is the transcript replayed in order, stable and shared parts
 4. the newest input, with `NOW`, last.
 
 Nothing is appended inside an earlier message. The cache saving needs the next input to arrive
-within the cache's lifetime (at least 10 minutes measured): bursty work (a mission's follow-ups, a
-thread with fast replies) gets #871's ~7× saving; work touched once a day misses in full, about
-fresh's cost, and keeps the correctness gain of explicit deltas.
+within the cache's lifetime: budget a full miss for any input more than about 10 minutes after
+the Worker's last call (the lifetime is 10–15 minutes, renewed by use). PPMA sends no keep-alive
+calls: over 3 hours they cost about 2× the one miss they avoid. Bursty
+work (a mission's follow-ups, a thread with fast replies) gets #871's ~7× saving; work touched
+once a day misses in full, about fresh's cost, and keeps the correctness gain of explicit deltas.
 
 ### 10. Restart and observability
 
@@ -323,9 +379,10 @@ read and write tokens of mission calls (#776).
   `/_local/status`. Each step is its own issue under #677 phase 2.
 - `ARCHITECTURE.md` (§2.3, §3 Missions) is updated when the first step lands, not by this
   proposal.
-- Open, to settle with data: the cache lifetime beyond 10 minutes, and so how much daily work
-  saves; the compaction threshold, idle timeout and cap defaults (one user, three days of data,
-  one synthetic delta run); how #871's no-tool result carries over to tool-using missions with
-  tool output stripped; whether a base should cover only the work's linked entries rather than
-  the whole external surface; how mail reports a resolved thread; whether the dispatch roster
-  (#855) should prefer a Worker's engine to avoid model resets.
+- Follow-ups outside this ADR: the Gmail connector's holder reports (point 8; its history sync
+  asks only for new messages today, so it never sees an archive); `preferred_engine` in the
+  roster (point 7).
+- Open, to settle with data: the exact cache lifetime between 10 and 15 minutes; whether other
+  models and gateways (Claude, OpenAI, DeepSeek) keep the same prefix rules and lifetime; the
+  correctness rates at larger n (every measurement above is one model, small samples, and one
+  user's ledger with 2.3 days recorded live).
