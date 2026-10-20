@@ -5,6 +5,7 @@
 
 import { backup, PpmaError, sources } from "./client.js";
 import { ago, fill, h, inZone } from "./dom.js";
+import { busyLabel } from "./pending.js";
 
 export function renderBackup(root) {
   const shell = window.ppmaShell;
@@ -69,7 +70,7 @@ export function renderBackup(root) {
         h(
           "button",
           { class: "btn btn-primary", type: "button", disabled: state.busy !== null || sources.backup.mode !== "live", onclick: runExport },
-          state.busy === "export" ? "Exporting…" : "Export as zip",
+          busyLabel(state.busy === "export", "Export as zip", "Exporting…"),
         ),
       ),
       messageFor("export"),
@@ -136,7 +137,7 @@ export function renderBackup(root) {
       ? h(
           "div",
           { class: "row" },
-          h("button", { class: "btn", type: "button", disabled: state.busy !== null, onclick: runMove }, state.busy === "move" ? "Moving… PPMA restarts" : "Move to another disk…"),
+          h("button", { class: "btn", type: "button", disabled: state.busy !== null, onclick: runMove }, busyLabel(state.busy === "move", "Move to another disk…", "Moving… PPMA restarts")),
         )
       : disk?.reason && h("p", { class: "hint", "data-unmovable": "" }, disk.reason);
     if (disk?.same_disk === true) {

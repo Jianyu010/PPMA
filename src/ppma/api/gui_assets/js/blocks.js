@@ -9,6 +9,7 @@
 
 import { appEvents, engines, imports, refusals } from "./client.js";
 import { ago, fill, h } from "./dom.js";
+import { busyLabel } from "./pending.js";
 
 const POLL_MS = 15_000;
 const STATUS_MS = 8_000;
@@ -23,6 +24,7 @@ export function renderBlocks(root, { openPrivacy }) {
   let eventCount = 0;
   let pendingCount = 0;
   let message = null;
+  let readingEvents = false; // the app events' Read again is on its way (#739)
   let shown = null;
   // Imports read again from here → the new import (null until posted): hidden until the server
   // stops offering them, or the new import ends and the server still offers the old one (#611).
@@ -130,7 +132,8 @@ export function renderBlocks(root, { openPrivacy }) {
           { class: "again-name" },
           `${eventCount} app event(s) from the last 7 days` + (pendingCount ? ` (${pendingCount} more still being re-read)` : ""),
         ),
-        h("button", { class: "btn", type: "button", onclick: readEventsAgain }, "Read again"),
+        h("button", { class: "btn", type: "button", disabled: readingEvents, onclick: readEventsAgain },
+          busyLabel(readingEvents, "Read again", "Reading again…")),
       ),
       again.map((job) =>
         h(
@@ -161,12 +164,16 @@ export function renderBlocks(root, { openPrivacy }) {
   };
 
   const readEventsAgain = async () => {
+    if (readingEvents) return;
+    readingEvents = true;
+    draw();
     try {
       const result = await appEvents.again();
       say("ok", `Queued ${result.queued} app event(s) for re-reading.`);
     } catch (error) {
       say("error", `Couldn't read app events again: ${String(error?.message ?? error)}`);
     }
+    readingEvents = false;
     shown = null;
     await refresh();
   };

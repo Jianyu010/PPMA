@@ -3,6 +3,7 @@
 
 import { PpmaError, sources, timezone } from "./client.js";
 import { browserZone, fill, h, setDisplayZone } from "./dom.js";
+import { busyLabel } from "./pending.js";
 
 /** Every IANA zone this browser knows, or just the given ones when it can't list them. */
 function allZones(...known) {
@@ -127,7 +128,7 @@ export function renderTimezone(root) {
           h(
             "div",
             { class: "row" },
-            h("button", { class: "btn btn-primary", type: "button", disabled: state.busy || sources.timezone.mode !== "live", onclick: save }, state.busy ? "Saving…" : "Save"),
+            h("button", { class: "btn btn-primary", type: "button", disabled: state.busy || sources.timezone.mode !== "live", onclick: save }, busyLabel(state.busy, "Save", "Saving…")),
           ),
         ),
       state.message && h("p", { class: `message ${state.message.tone}`, "data-zone-message": "" }, state.message.text),

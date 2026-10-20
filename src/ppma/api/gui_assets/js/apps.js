@@ -4,6 +4,7 @@
 
 import { apps, connectors, holding, PpmaError, sources } from "./client.js";
 import { ago, fill, h, icon } from "./dom.js";
+import { activity, busyLabel, clearActivity, setActivity, spinner, track } from "./pending.js";
 
 const STATUS = {
   connected: { label: "Connected", tone: "green" },
@@ -45,6 +46,79 @@ const TAKE_OPEN = [
 
 const SOURCE_LABEL = { this_machine: "On this computer", network: "On your network", bridge: "Bridge connector" };
 
+// The home screen's way back to this panel: main.js opens the sheet named by the URL fragment.
+const OPEN_APPS = { label: "Open", run: () => { window.location.hash = "apps"; } };
+let pickNext = false; // the next Link your apps opens on the app picker
+const openPickerFrom = (key) => ({
+  label: "Link it",
+  run: () => {
+    clearActivity(key);
+    pickNext = true;
+    window.location.hash = "apps";
+  },
+});
+
+const SIGN_IN_POLL_MS = 1500;
+const STARTING_WAIT_MS = 60000;
+const following = new Set(); // connectors whose sign-in is followed (one follower each)
+
+/**
+ * Follow a Google sign-in until it ends, whether or not the panel that started it is open
+ * (#739): the home screen spins "Signing in to Gmail…" until the account is connected and the
+ * connector shows up to link, then offers to open Link your apps; a failure stays until closed.
+ */
+export function followSignIn(app, status) {
+  if (following.has(app) || !signingIn(status)) return;
+  following.add(app);
+  const key = `signin:${app}`;
+  const name = CONNECTOR_NAMES[app] ?? app;
+  let watch = { status, missingSince: null };
+  let connectedAt = null;
+  const stop = (entry) => {
+    following.delete(app);
+    clearInterval(timer);
+    if (entry) setActivity(key, entry);
+    else clearActivity(key);
+  };
+  const waiting = () =>
+    setActivity(key, { state: "working", text: `Signing in to ${name}…`, detail: "Finish in your browser. PPMA keeps waiting.", action: OPEN_APPS });
+  waiting();
+  let busy = false;
+  const timer = setInterval(async () => {
+    if (busy) return;
+    // Closed from the strip, or cancelled in the panel: stop following.
+    if (activity(key) === null) return stop(null);
+    busy = true;
+    try {
+      if (connectedAt === null) {
+        const started = Date.now();
+        const read = await connectors.account(app).catch(() => null);
+        watch = afterRead(watch, read, started, Date.now());
+        const state = watch.status?.state;
+        if (state === "connected") {
+          connectedAt = Date.now();
+          setActivity(key, { state: "working", text: `${name} signed in. Starting it…`, detail: watch.status.account ? `As ${watch.status.account}.` : null });
+        } else if (state === "failed") {
+          stop({ state: "failed", text: `Couldn't sign in to ${name}`, detail: watch.status.detail ?? "Signing in failed; try again.", action: OPEN_APPS });
+        } else if (state === "unreachable") {
+          stop({ state: "failed", text: `PPMA can't tell how the ${name} sign-in is going`, detail: "It may still finish. Open Link your apps to check again.", action: OPEN_APPS });
+        } else if (state !== "waiting") {
+          stop(null); // cancelled
+        }
+      } else {
+        const listed = await apps.available().catch(() => null);
+        if (listed?.some((c) => c.candidate_id.split(":").pop() === app)) {
+          stop({ state: "done", text: `${name} is ready to link.`, action: openPickerFrom(key) });
+        } else if (Date.now() - connectedAt > STARTING_WAIT_MS) {
+          stop({ state: "failed", text: `${name} signed in but hasn't started yet`, detail: "Open Link your apps to see it.", action: OPEN_APPS });
+        }
+      }
+    } finally {
+      busy = false;
+    }
+  }, SIGN_IN_POLL_MS);
+}
+
 const stableLinks = (links) =>
   JSON.stringify(
     links.map(({ app_id, name, kind, shares, status, status_detail, contract_version, linked_at }) => ({
@@ -72,6 +146,8 @@ export function renderApps(root) {
     selected: null,
     message: null,
     busy: false,
+    // Which control's work is on its way (#739): it spins; the others are only disabled.
+    working: null,
     // The selected app's watched folders (#663): { label, folders } or null when it has none.
     folders: null,
     folderDraft: "",
@@ -215,6 +291,7 @@ export function renderApps(root) {
     for (const app of Object.keys(state.accounts)) if (!kept.has(app)) delete state.accounts[app];
     for (const app of Object.keys(missingSince)) if (!kept.has(app)) delete missingSince[app];
     added.forEach((o, i) => applyRead(o.app, read[i], started, now));
+    for (const o of added) followSignIn(o.app, state.accounts[o.app]);
     watchAccounts();
   };
 
@@ -306,7 +383,8 @@ export function renderApps(root) {
                 class: `pick${candidate.compatible ? "" : " incompatible"}`,
                 type: "button",
                 disabled: state.busy || !candidate.compatible,
-                onclick: () => link({ candidate_id: candidate.candidate_id }),
+                "aria-busy": state.working === candidate.candidate_id ? "true" : null,
+                onclick: () => link({ candidate_id: candidate.candidate_id }, candidate.candidate_id, candidate.name),
               },
               h("span", { class: "tile-mark small", "aria-hidden": "true" }, initials(candidate.name)),
               h(
@@ -315,7 +393,9 @@ export function renderApps(root) {
                 h("span", { class: "pick-name" }, candidate.name),
                 h("span", { class: "pick-desc" }, candidate.compatible ? plainDescription(candidate.description) : candidate.reason),
               ),
-              candidate.compatible ? icon("plus", 18) : h("span", { class: "status-chip red" }, "Not supported"),
+              state.working === candidate.candidate_id
+                ? h("span", { class: "busy-line muted" }, spinner(), "Linking…")
+                : candidate.compatible ? icon("plus", 18) : h("span", { class: "status-chip red" }, "Not supported"),
             ),
           ),
         ),
@@ -332,11 +412,11 @@ export function renderApps(root) {
             onsubmit: (event) => {
               event.preventDefault();
               const value = address.value.trim();
-              if (value) link({ address: value });
+              if (value) link({ address: value }, "address", value);
             },
           },
           h("p", { class: "hint" }, "Only PPMA-compatible apps registered in Bridge mode can link here. Start the app with PPMA_LINK_MODE=bridge and enter the local address it prints."),
-          h("div", { class: "row tight" }, address, h("button", { class: "btn", type: "submit", disabled: state.busy }, "Link")),
+          h("div", { class: "row tight" }, address, h("button", { class: "btn", type: "submit", disabled: state.busy }, busyLabel(state.working === "address", "Link", "Linking…"))),
         ),
       ),
       state.message && h("p", { class: "message error" }, state.message),
@@ -365,7 +445,14 @@ export function renderApps(root) {
             class: `pick${offer.compatible ? "" : " incompatible"}`,
             type: "button",
             disabled: state.busy || !offer.compatible,
-            onclick: () => changeOffer(() => connectors.add(offer.app)),
+            "aria-busy": state.working === `add:${offer.app}` ? "true" : null,
+            onclick: () => changeOffer(`add:${offer.app}`, () => track(`add:${offer.app}`, {
+              text: `Adding ${offerName(offer)}…`,
+              done: `${offerName(offer)} added. Connect its account in Link your apps.`,
+              failed: `Couldn't add ${offerName(offer)}`,
+              action: OPEN_APPS,
+              visible: () => !disposed,
+            }, () => connectors.add(offer.app))),
           },
           h("span", { class: "tile-mark small", "aria-hidden": "true" }, initials(offerName(offer))),
           h(
@@ -377,7 +464,9 @@ export function renderApps(root) {
               ? h("span", { class: "pick-desc" }, `Downloaded from ${state.downloads?.release ?? "this version's release"} and checked against its signature.`)
               : null,
           ),
-          offer.compatible ? icon(offer.source === "download" ? "import" : "plus", 18) : h("span", { class: "status-chip red" }, "Not supported"),
+          state.working === `add:${offer.app}`
+            ? h("span", { class: "busy-line muted" }, spinner(), offer.source === "download" ? "Downloading…" : "Adding…")
+            : offer.compatible ? icon(offer.source === "download" ? "import" : "plus", 18) : h("span", { class: "status-chip red" }, "Not supported"),
         ),
       ),
       waiting.map((offer) => addedRow(offer)),
@@ -398,9 +487,9 @@ export function renderApps(root) {
         type: "button",
         disabled: state.busy,
         title: signingIn(account) ? "Cancels the sign-in, then removes the connector" : null,
-        onclick: () => changeOffer(() => removeConnector(connectors, offer.app, account)),
+        onclick: () => changeOffer(`remove:${offer.app}`, () => removeConnector(connectors, offer.app, account)),
       },
-      "Remove",
+      busyLabel(state.working === `remove:${offer.app}`, "Remove", "Removing…"),
     );
     const head = (desc, action) =>
       h(
@@ -418,10 +507,12 @@ export function renderApps(root) {
         { class: "connect-step", "data-account-state": "waiting" },
         head(
           [
-            `Signing in… finish in your browser with the Google address you added as a test user. `,
+            h("span", { class: "busy-line" }, spinner(), "Signing in…"),
+            ` Finish in your browser with the Google address you added as a test user. You can close this panel: PPMA keeps waiting. `,
             account.url && h("a", { href: account.url, target: "_blank", rel: "noopener noreferrer" }, "Open the sign-in page"),
           ],
-          h("button", { class: "btn", type: "button", disabled: state.busy, onclick: () => cancelSignIn(offer.app) }, "Cancel sign-in"),
+          h("button", { class: "btn", type: "button", disabled: state.busy, onclick: () => cancelSignIn(offer.app) },
+            busyLabel(state.working === `cancel:${offer.app}`, "Cancel sign-in", "Cancelling…")),
         ),
         h("p", { class: "test-user" }, TEST_USER_NOTE),
       );
@@ -459,7 +550,7 @@ export function renderApps(root) {
       return h(
         "div",
         { class: "connect-step", "data-account-state": "connected" },
-        head(`Signed in as ${account.account}. Starting ${name}; it shows up above to link in a moment.`, null),
+        head([h("span", { class: "busy-line" }, spinner(), `Signed in as ${account.account}.`), ` Starting ${name}; it shows up above to link in a moment.`], null),
       );
     }
     const failed = account.state === "failed" && h("p", { class: "message error" }, account.detail ?? "Signing in failed; try again.");
@@ -587,7 +678,8 @@ export function renderApps(root) {
         h(
           "div",
           { class: "row" },
-          h("button", { class: "btn btn-primary", type: "submit", disabled: state.busy || !ready }, "Connect"),
+          h("button", { class: "btn btn-primary", type: "submit", disabled: state.busy || !ready },
+            busyLabel(state.working === `connect:${offer.app}`, "Connect", "Connecting…")),
           h(
             "button",
             {
@@ -605,16 +697,28 @@ export function renderApps(root) {
     );
   };
 
+  // Connect spins until the sign-in comes through (#739). The sign-in is followed outside this
+  // panel (followSignIn), so closing the panel or clicking elsewhere never stops it.
   const connect = async (app, draft, withFile) => {
     state.busy = true;
+    state.working = `connect:${app}`;
     state.message = null;
     draw();
+    const name = CONNECTOR_NAMES[app] ?? app;
     try {
-      state.accounts[app] = await connectors.connect(app, {
+      state.accounts[app] = await track(`signin:${app}`, {
+        text: `Connecting ${name}…`,
+        detail: "Opening Google's sign-in.",
+        done: `${name} connected.`,
+        failed: `Couldn't connect ${name}`,
+        action: OPEN_APPS,
+        visible: () => !disposed,
+      }, () => connectors.connect(app, {
         account: draft.account,
         test_account: true,
         client: withFile ? draft.client : null,
-      });
+      }));
+      followSignIn(app, state.accounts[app]);
       // A new sign-in starts with no failed reads behind it.
       delete missingSince[app];
       draft.open = false;
@@ -625,26 +729,31 @@ export function renderApps(root) {
       state.message = describe(error);
     }
     state.busy = false;
+    state.working = null;
     draw();
     watchAccounts();
   };
 
   const cancelSignIn = async (app) => {
     state.busy = true;
+    state.working = `cancel:${app}`;
     state.message = null;
     draw();
     try {
       state.accounts[app] = await connectors.cancel(app);
       delete missingSince[app];
+      clearActivity(`signin:${app}`);
     } catch (error) {
       state.message = describe(error);
     }
     state.busy = false;
+    state.working = null;
     draw();
   };
 
-  const changeOffer = async (change) => {
+  const changeOffer = async (key, change) => {
     state.busy = true;
+    state.working = key;
     state.message = null;
     draw();
     try {
@@ -659,16 +768,24 @@ export function renderApps(root) {
       // The picker keeps the candidates it had.
     }
     state.busy = false;
+    state.working = null;
     draw();
   };
 
-  const link = async (request) => {
+  const link = async (request, key, name) => {
     mutationRevision += 1;
     state.busy = true;
+    state.working = key;
     state.message = null;
     draw();
     try {
-      const linked = await apps.link(request);
+      const linked = await track(`link:${key}`, {
+        text: `Linking ${name}…`,
+        done: (result) => `${result?.name ?? name} linked.`,
+        failed: `Couldn't link ${name}`,
+        action: OPEN_APPS,
+        visible: () => !disposed,
+      }, () => apps.link(request));
       state.links = await apps.list();
       state.view = "grid";
       if (linked?.status === "not_supported") state.message = `${linked.name} isn't supported: ${linked.status_detail ?? "incompatible contract"}.`;
@@ -676,6 +793,7 @@ export function renderApps(root) {
       state.message = describe(error);
     } finally {
       state.busy = false;
+      state.working = null;
       draw();
     }
   };
@@ -720,6 +838,7 @@ export function renderApps(root) {
             onclick: async () => {
               mutationRevision += 1;
               state.busy = true;
+              state.working = "unlink";
               state.message = null;
               draw();
               try {
@@ -731,11 +850,12 @@ export function renderApps(root) {
                 state.message = describe(error);
               } finally {
                 state.busy = false;
+                state.working = null;
                 draw();
               }
             },
           },
-          "Unlink",
+          busyLabel(state.working === "unlink", "Unlink", "Unlinking…"),
         ),
       ),
     );
@@ -961,6 +1081,10 @@ export function renderApps(root) {
 
   draw();
   load();
+  if (pickNext) {
+    pickNext = false;
+    openPicker();
+  }
   const timer = setInterval(async () => {
     if (disposed || state.busy || pollBusy || state.view === "pick") return;
     const startRevision = mutationRevision;

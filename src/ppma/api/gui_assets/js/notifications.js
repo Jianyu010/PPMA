@@ -7,6 +7,7 @@
 
 import { feed } from "./client.js";
 import { fill, h } from "./dom.js";
+import { busyLabel } from "./pending.js";
 
 const POLL_MS = 60_000;
 
@@ -87,7 +88,7 @@ function checkFlow(shell, { onChange = () => {}, redraw }) {
         h(
           "button",
           { class: fix ? "btn" : "btn btn-primary", type: "button", disabled: state.busy, onclick: test },
-          state.busy ? "Sending…" : "Send a test notification",
+          busyLabel(state.busy, "Send a test notification", "Sending…"),
         ),
         fix && settingsButton(),
       ),

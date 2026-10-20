@@ -418,6 +418,34 @@ body[data-model-state]:not([data-model-state="ready"]) .listening .ring { animat
 .btn-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .btn-primary:hover { background: color-mix(in srgb, var(--accent) 88%, var(--ink)); }
 .btn.danger { color: var(--red); }
+/* Click feedback (#739): a busy control spins and stays readable until its step is done. */
+.spinner {
+  display: inline-block;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  opacity: 0.8;
+  animation: spin 0.7s linear infinite;
+  vertical-align: -2px;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
+.btn[aria-busy="true"]:disabled, .link-btn[aria-busy="true"]:disabled, .pick[aria-busy="true"]:disabled,
+.btn:disabled:has(.spinner), .drop:disabled:has(.spinner) { opacity: 0.85; cursor: progress; }
+.busy-line { display: inline-flex; align-items: center; gap: 8px; }
+.activities:empty { display: none; }
+.activities { display: grid; gap: 8px; margin: 0 0 20px; }
+.activity { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); font-size: 14px; animation: rise 0.25s ease-out; }
+.activity.is-done .activity-icon { color: var(--green); }
+.activity.is-failed { border-color: color-mix(in srgb, var(--red) 35%, var(--line)); }
+.activity.is-failed .activity-icon { color: var(--red); }
+.activity-icon { display: grid; place-items: center; }
+.activity-text { flex: 1; display: grid; }
+.activity-detail { color: var(--muted); font-size: 13px; }
+.activity .btn { height: 30px; font-size: 13px; }
 .link-btn { display: inline-flex; align-items: center; gap: 4px; padding: 2px 0; border: 0; background: none; color: var(--muted); font-size: 13px; cursor: pointer; }
 .link-btn:hover { color: var(--ink); }
 .link-btn.danger { color: var(--red); margin-left: auto; }

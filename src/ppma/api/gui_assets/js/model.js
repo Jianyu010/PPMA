@@ -6,6 +6,7 @@
 
 import { engines, PpmaError, sources } from "./client.js";
 import { fill, h } from "./dom.js";
+import { busyLabel, spinner, track } from "./pending.js";
 import {
   usageThreshold, setUsageThreshold, normalizeThreshold, WARNING_LEVELS,
   beginUsageSession, backendSettingsChanged,
@@ -217,6 +218,7 @@ export function renderModel(root) {
   };
 
   let pollTimer = null;
+  let disposed = false; // the panel closed: a test or save still running reports on the home screen
   let polling = false;
 
   // Form values survive redraws: we read them back from the DOM before re-rendering.
@@ -431,7 +433,7 @@ export function renderModel(root) {
         type: "button", class: "btn", "data-model-discovery": "",
         disabled: state.busy !== null || Boolean(current?.loading) || sources.engines.mode !== "live",
         onclick: () => discoverCliModels(kind),
-      }, current?.loading ? "Finding models…" : "Find available models"),
+      }, busyLabel(Boolean(current?.loading), "Find available models", "Finding models…")),
       current?.models.length
         ? h("label", { class: "field" },
           h("span", { class: "field-label" }, "Select a CLI-reported model"),
@@ -602,7 +604,7 @@ export function renderModel(root) {
             disabled: state.busy !== null || !isTestable(slot),
             "data-engine-test": slot,
             onclick: () => test(slot),
-          }, state.busy === `test-${slot}` ? "Testing…" : "Test connection"),
+          }, busyLabel(state.busy === `test-${slot}`, "Test connection", "Testing…")),
         ),
       );
     }
@@ -624,7 +626,7 @@ export function renderModel(root) {
       h(
         "div",
         { class: "row" },
-        h("button", { class: "btn btn-primary", type: "button", disabled: state.busy !== null, onclick: () => save(slot) }, state.busy === `save-${slot}` ? "Saving…" : "Save"),
+        h("button", { class: "btn btn-primary", type: "button", disabled: state.busy !== null, onclick: () => save(slot) }, busyLabel(state.busy === `save-${slot}`, "Save", "Saving…")),
         // Update opened this editor over a saved slot: Cancel drops the edits and goes back to
         // the read-only summary without saving (#818 F1).
         editing[slot] && editingSaved[slot] && h("button", {
@@ -647,7 +649,7 @@ export function renderModel(root) {
           disabled: state.busy !== null || !isTestable(slot),
           "data-engine-test": slot,
           onclick: () => test(slot),
-        }, state.busy === `test-${slot}` ? "Testing…" : "Test connection"),
+        }, busyLabel(state.busy === `test-${slot}`, "Test connection", "Testing…")),
       ),
       isDirty(slot) && isTestable(slot)
         ? h("p", { class: "hint" }, "You can test these settings before saving them.")
@@ -667,6 +669,7 @@ export function renderModel(root) {
         h("input", {
           type: "checkbox",
           checked: state.s1Enabled,
+          disabled: state.busy !== null,
           onchange: (event) => {
             state.s1Enabled = event.target.checked;
             state.message = null;
@@ -686,6 +689,11 @@ export function renderModel(root) {
         ),
       ),
       state.s1Enabled && slotCard("system1", null, null, view),
+      // Turning it off hides the card: say here that it is on its way, then how it went.
+      !state.s1Enabled && state.busy === "save-system1" &&
+        h("p", { class: "message busy-line", "aria-busy": "true" }, spinner(), "Turning System-1 off…"),
+      !state.s1Enabled && state.busy === null && state.message?.slot === "system1" &&
+        h("p", { class: `message ${state.message.tone}` }, state.message.text),
     );
   };
 
@@ -821,12 +829,28 @@ export function renderModel(root) {
     }
   };
 
+  // A test or save outlives the panel (#739): closed mid-way, its outcome shows on the home screen.
+  const SLOT_NAME = { main: "main agent", system1: "System-1 model" };
+  const OPEN_MODEL = { label: "Open", run: () => { window.location.hash = "model"; } };
+  const outlive = (key, text, done, failed, action) =>
+    track(key, { text, done, failed, action: OPEN_MODEL, visible: () => !disposed }, action);
+
   const run = async (slot, busy, action, success) => {
     state.busy = `${busy}-${slot}`;
     state.message = null;
     draw();
     try {
-      const view = await action();
+      const view = await outlive(
+        `engine-${busy}:${slot}`,
+        busy === "test" ? `Testing your ${SLOT_NAME[slot]}…` : `Saving your ${SLOT_NAME[slot]}…`,
+        (result) => busy !== "test"
+          ? `Your ${SLOT_NAME[slot]} is saved.`
+          : result?.status === "works"
+            ? `Your ${SLOT_NAME[slot]} works.`
+            : { state: "failed", text: `Your ${SLOT_NAME[slot]} test failed`, detail: result?.detail ?? null },
+        busy === "test" ? `Couldn't test your ${SLOT_NAME[slot]}` : `Couldn't save your ${SLOT_NAME[slot]}`,
+        action,
+      );
       state[slot] = view;
       form[slot].api_key = "";
       form[slot].editedModel = false;
@@ -875,7 +899,15 @@ export function renderModel(root) {
       state.message = null;
       draw();
       try {
-        const result = await engines.probe(slot, change);
+        const result = await outlive(
+          `engine-test:${slot}`,
+          `Testing your ${SLOT_NAME[slot]}…`,
+          (probe) => probe?.status === "works"
+            ? `The new ${SLOT_NAME[slot]} settings work. Open Configure your model to save them.`
+            : { state: "failed", text: `The new ${SLOT_NAME[slot]} settings failed`, detail: probe?.detail ?? null },
+          `Couldn't test your ${SLOT_NAME[slot]}`,
+          () => engines.probe(slot, change),
+        );
         state.message = {
           slot, probe: true, tone: result.status === "works" ? "ok" : "error",
           text: result.status === "works"
@@ -926,6 +958,7 @@ export function renderModel(root) {
   draw();
   load();
   return () => {
+    disposed = true;
     if (pollTimer !== null) window.clearInterval(pollTimer);
     window.removeEventListener?.("ppma:engines-changed", onEnginesChanged);
   };

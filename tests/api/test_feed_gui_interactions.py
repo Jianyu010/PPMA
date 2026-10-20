@@ -286,7 +286,7 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
 
       postResolve(Response.json({...question,status:"answered",answer:sentBody}, {status:202}));
       await flush(); await flush();
-      assert.ok(root.textContent.includes("Reply submitted"),
+      assert.ok(root.textContent.includes("Received. PPMA is acting on your reply"),
         "a stale pending read cannot restore the input");
       assert.equal(timerDelays.at(-1), 90000,
         "F9: accepted outcome gets a separate 90 s window");
@@ -296,7 +296,7 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
       assert.ok(streamController);
       streamController.enqueue(new TextEncoder().encode("data: []\\n\\n"));
       await flush(); await flush();
-      assert.ok(root.textContent.includes("Reply submitted"));
+      assert.ok(root.textContent.includes("Received. PPMA is acting on your reply"));
       assert.equal(find("textarea"), undefined);
       // A fresh server snapshot that still lists it as pending shows the bounded warning.
       streamController.enqueue(new TextEncoder().encode(
@@ -356,7 +356,7 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
       assert.ok(root.textContent.includes("Dismissing this question"));
       dismissResolve(Response.json({...ask3,status:"dismissed"}, {status:202}));
       await flush(); await flush();
-      assert.ok(root.textContent.includes("Dismissal submitted"));
+      assert.ok(root.textContent.includes("Dismissed. Waiting for PPMA"));
       streamController.enqueue(new TextEncoder().encode(
         "data: " + JSON.stringify([{...ask3,status:"dismissed"}]) + "\\n\\n"));
       await flush(); await flush();
@@ -380,10 +380,10 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
       await flush(); await flush();
       streamController.enqueue(new TextEncoder().encode("data: []\\n\\n"));
       await flush(); await flush();
-      assert.ok(root.textContent.includes("Dismissal submitted"));
+      assert.ok(root.textContent.includes("Dismissed. Waiting for PPMA"));
       assert.equal(timers.size, 1);
       [...timers.values()][0]();
-      assert.ok(!root.textContent.includes("Dismissal submitted"),
+      assert.ok(!root.textContent.includes("Dismissed. Waiting for PPMA"),
         "timed-out reinjected ghost card disappears");
       assert.equal(find("textarea"), undefined);
       assert.ok(root.textContent.includes("Could not confirm dismissal"),
@@ -583,6 +583,99 @@ def test_feed_multiline_reply_has_immediate_feedback_and_no_duplicate_submission
         text=True,
         check=False,
         timeout=20,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_request_box_spins_shows_the_request_at_once_and_keeps_text_on_failure() -> None:
+    """#739: Ask spins while PPMA takes the request in; once it has, the request's card shows
+    at once (before the feed is read again) with "Received", and a failed send keeps the text."""
+    feed = (ASSETS / "js" / "feed.js").as_uri()
+    client = (ASSETS / "js" / "client.js").as_uri()
+    script = """
+      import assert from "node:assert/strict";
+      class TestNode {
+        constructor(tag, text = null) {
+          this.tag = tag; this.text = text; this.children = []; this.attrs = {};
+          this.events = {}; this.dataset = {}; this.style = {}; this.className = "";
+        }
+        append(child) { this.children.push(child); }
+        replaceChildren() { this.children = []; }
+        setAttribute(k, v) { this.attrs[k] = v; }
+        addEventListener(k, fn) { this.events[k] = fn; }
+        flatten() { return [this, ...this.children.flatMap(c => c.flatten())]; }
+        get textContent() { return this.text ?? this.children.map(c => c.textContent).join(""); }
+        querySelectorAll(q) { if (q === ".free-text textarea") return []; throw Error(q); }
+        querySelector() { return null; }
+        scrollIntoView() {}
+      }
+      globalThis.Node = TestNode;
+      globalThis.document = {activeElement:null, createElement:t=>new TestNode(t),
+        createElementNS:(_,t)=>new TestNode(t), createTextNode:t=>new TestNode("text",t)};
+      globalThis.CSS = {escape:v=>v};
+      globalThis.window = {location:{search:""}, setTimeout, clearTimeout};
+      let post = null, feedReads = 0, holdFeed = null;
+      globalThis.fetch = async (url, init = {}) => {
+        if (url === "/_local/requests") return new Promise((resolve) => { post = resolve; });
+        if (url === "/_local/feed") {
+          feedReads += 1;
+          if (holdFeed) await holdFeed;
+          return Response.json([]);
+        }
+        if (url === "/_local/feed/events") return new Response(new ReadableStream({start() {}}),
+          {status:200,headers:{"Content-Type":"text/event-stream"}});
+        throw Error("Unexpected " + url);
+      };
+      const {setSetupToken} = await import(__CLIENT__); setSetupToken("owner");
+      const {renderFeed} = await import(__FEED__);
+      const root = new TestNode("root");
+      const app = renderFeed(root,{openApps:()=>{},linked:()=>1});
+      const flush = async () => {
+        for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r));
+      };
+      await flush();
+      const box = () => root.flatten().find(n => n.tag === "form" && n.className === "request-box");
+      const input = () => box().flatten().find(n => n.tag === "input");
+      const ask = () => box().flatten().find(n => n.tag === "button");
+      const type = (text) => input().events.input({target:{value:text}});
+      const submit = () => box().events.submit({preventDefault(){}});
+
+      type("Plan my week"); submit();
+      assert.ok(ask().textContent.includes("Sending"), "Ask says Sending at once");
+      assert.ok(ask().flatten().some(n => n.className === "spinner"), "and spins");
+      assert.equal(ask().attrs["aria-busy"], "true");
+      assert.equal(input().attrs.value, "Plan my week", "the text stays while sending");
+
+      let release; holdFeed = new Promise(r => { release = r; });
+      post(Response.json({id:"01REQ", text:"Plan my week"}, {status:202}));
+      await flush();
+      const card = root.flatten().find(n => n.tag === "article" && n.dataset.item === "01REQ");
+      assert.ok(card, "the request shows before the feed read answers");
+      assert.ok(card.textContent.includes("Received"));
+      assert.ok(card.textContent.includes("PPMA is thinking about it"));
+      assert.equal(input().attrs.value, "", "the box is empty only once PPMA has the request");
+      assert.equal(ask().textContent, "Ask");
+      release(); await flush();
+      assert.ok(root.flatten().some(n => n.tag === "article" && n.dataset.item === "01REQ"),
+        "kept while the feed has not listed it yet");
+
+      type("Book the dentist"); submit();
+      post(new Response(JSON.stringify({detail:"PPMA is restarting"}),
+        {status:503, headers:{"Content-Type":"application/json"}}));
+      await flush();
+      assert.equal(input().attrs.value, "Book the dentist", "a failed send keeps the text");
+      assert.ok(box().textContent.includes("Not sent: PPMA is restarting"));
+      app.dispose(); console.log("ok");
+    """.replace("__FEED__", json.dumps(feed)).replace("__CLIENT__", json.dumps(client))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "ok"
