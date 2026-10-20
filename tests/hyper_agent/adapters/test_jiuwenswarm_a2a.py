@@ -260,6 +260,7 @@ def test_distinct_concurrent_dispatches_get_isolated_contexts(tmp_path: Path) ->
             harness.run(_envelope(tmp_path, dispatch_id="a")),
             harness.run(_envelope(tmp_path, dispatch_id="b")),
         )
+
     a, b = asyncio.run(run_both())
     assert {a.dispatch_id, b.dispatch_id} == {"a", "b"}
     ids = [req["params"]["message"]["contextId"] for req in fake.calls]
@@ -329,9 +330,7 @@ def test_unknown_sensitivity_label_is_not_echoed_in_a2a_refusal(tmp_path: Path) 
     secret_label = "PRIVATE_UNKNOWN_LABEL"
     fake = FakeTransport()
     with pytest.raises(NotClearedError) as raised:
-        asyncio.run(
-            _harness(fake).run(_envelope(tmp_path, sensitivity=frozenset({secret_label})))
-        )
+        asyncio.run(_harness(fake).run(_envelope(tmp_path, sensitivity=frozenset({secret_label}))))
     assert raised.value.missing == frozenset({secret_label})
     assert raised.value.calls == 0
     assert secret_label not in str(raised.value)
