@@ -1,7 +1,8 @@
 """``OpenAIAgent``: the ``ask`` port over the existing OpenAI-compatible ``LLMClient``.
 
-One chat completion per ask: the instructions as the system message and the rendered body
-(context sections, attachments, tools, question, shape) as the user message; JSON mode for a
+One chat completion per ask: the instructions as the system message, each history message as its
+own message in order, and the rendered body (context sections, attachments, tools, question,
+shape) as the last user message; JSON mode for a
 ``JsonShape``. A shape failure is re-asked once with the previous answer and the prompts doc §9
 text appended to the conversation (spec §15). ``LLMTransientError`` passes through (it is a
 ``TransientInferenceError``); every other ``LLMError`` is permanent. Attachments are resolved
@@ -127,8 +128,11 @@ class OpenAIAgent:
         request = _within_text_budget(
             await asyncio.to_thread(resolve_attachments, request, self._files)
         )
+        # Each history message is its own chat message, before the request's own, so a
+        # gateway prefix cache that matches whole messages hits on them (ADR-0041 point 9).
         base: list[dict[str, Any]] = [
             {"role": "system", "content": request.instructions},
+            *({"role": item.role, "content": item.text} for item in request.history),
             {"role": "user", "content": _user_content(request)},
         ]
         json_mode = isinstance(request.shape, JsonShape)

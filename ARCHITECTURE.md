@@ -506,8 +506,8 @@ calls two ports:
 
 | Port | Shape | Adapters |
 |---|---|---|
-| `Agent.ask` | `AskRequest` (task, instructions, question, labelled context blocks, attachments, tools, budget, an answer shape: text, JSON schema or closed options) → `AskAnswer` (text, JSON or option probabilities; `calibrated`; provenance; usage; calls) | `fake` (scriptable per task; every test), headless Claude Code (`claude -p`), OpenAI-compatible (`llm_client`), record/replay (cassette), a routing table by task and media class |
-| `Harness.run` | DispatchEnvelope → DispatchResult | `AskHarness`: one `mission.run` ask of the configured agent; `WorkspaceHarness`: the same ask of a tool-using agent made for the mission's workspace (#164); `RosterHarness`: the same ask of the checked-in engine `choose` picks by the dispatch's difficulty (#855) |
+| `Agent.ask` | `AskRequest` (task, instructions, question, labelled context blocks, attachments, tools, budget, an answer shape: text, JSON schema or closed options, and an optional ordered `history` of labelled messages, each its own chat message where the engine takes messages, ADR-0041 point 9) → `AskAnswer` (text, JSON or option probabilities; `calibrated`; provenance; usage; calls) | `fake` (scriptable per task; every test), headless Claude Code (`claude -p`), OpenAI-compatible (`llm_client`), record/replay (cassette), a routing table by task and media class |
+| `Harness.run` | DispatchEnvelope (with an optional Worker `transcript`, replayed as the ask's history after the framing and effects, the newest input with `NOW` last; ADR-0041) → DispatchResult | `AskHarness`: one `mission.run` ask of the configured agent; `WorkspaceHarness`: the same ask of a tool-using agent made for the mission's workspace (#164); `RosterHarness`: the same ask of the checked-in engine `choose` picks by the dispatch's difficulty (#855) |
 
 Claude Code stdout is consumed as JSON events arrive (#388): only the final answer and Read
 metadata survive parsing. The runner drains stdout and stderr concurrently, retains at most

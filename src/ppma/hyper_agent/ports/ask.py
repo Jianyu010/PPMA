@@ -34,6 +34,32 @@ class ContextBlock:
     """The sensitivity labels of what the block holds (ADR-0033); ``None``: not stamped."""
 
 
+Role = Literal["user", "assistant"]
+"""Who a ``HistoryMessage`` is from: the asker (``user``) or the agent (``assistant``)."""
+
+
+@dataclass(frozen=True, slots=True)
+class HistoryMessage:
+    """One earlier message of a conversation the request replays (ADR-0041 point 9).
+
+    An adapter that speaks in messages sends each one as its own message, in order, before the
+    request's own (rendered) message, so a prefix cache that matches whole messages hits on them;
+    one that takes a single prompt joins them into it. A message is replayed verbatim: one changed
+    byte ends the cache hit at that message. ``sources`` names what the text was made from
+    (copied-content provenance, #448); ``sensitivity`` its labels (ADR-0033), ``None``: not
+    stamped, which counts as every sensitive label.
+    """
+
+    role: Role
+    text: str
+    sensitivity: frozenset[str] | None = None
+    sources: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.role not in ("user", "assistant"):
+            raise ValueError(f"HistoryMessage.role must be user or assistant, not {self.role!r}")
+
+
 @dataclass(frozen=True, slots=True)
 class Attachment:
     """A file travelling with the request (an image, a PDF, a text document; spec §13.3).
@@ -119,7 +145,9 @@ class AskRequest:
 
     ``task`` is the routing key (``ingest.gate``, ``command.decide``, ``mission.run``, ...);
     ``instructions`` the shared preamble plus the task framing; ``question`` the specific ask;
-    ``context`` the labelled blocks; ``shape`` what the answer must look like.
+    ``context`` the labelled blocks; ``shape`` what the answer must look like. ``history`` is an
+    ordered conversation sent before the request's own message (ADR-0041 point 9); empty, the
+    request is exactly what it was without it.
     """
 
     task: str
@@ -136,6 +164,7 @@ class AskRequest:
     question included (ADR-0028 decision 8, ADR-0033): the engine must be cleared for all of
     them. ``None``: not stamped, which counts as every sensitive label (``trust.request_labels``).
     """
+    history: tuple[HistoryMessage, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
