@@ -178,6 +178,57 @@ async def test_headless_recovery_finishes_existing_asking_confirmation(
     assert "confirmation required" in posts[0]["payload"]["detail"]
 
 
+async def test_headless_recovery_preserves_expired_asked_outcome(
+    runtime_factory: RuntimeFactory,
+    tmp_path: Path,
+    backend: Any,
+    command: CommandFactory,
+    clock: ManualClock,
+) -> None:
+    store = tmp_path / "headless-expired.db"
+    first = runtime_factory(store)
+
+    @first.local_tool("demo.ask_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        raise AssertionError("must not execute")
+
+    cmd = command("demo.ask_thing", confidence=1.0, expires_in=10)
+    await first._handle_command(cmd)
+    clock.advance(timedelta(seconds=11))
+
+    second = runtime_factory(store, can_ask=False)
+    await second._recover()
+    await second.deliver_outbox()
+
+    assert second.pending_confirmations() == []
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "expired"
+    assert payload["path"] == "asked"
+
+
+async def test_headless_recovery_leaves_other_space_asking_untouched(
+    runtime_factory: RuntimeFactory, tmp_path: Path, backend: Any, command: CommandFactory
+) -> None:
+    app = runtime_factory(tmp_path / "multi-space.db", can_ask=False)
+    foreign = command("demo.ask_thing", confidence=1.0).model_copy(
+        update={"space": "old-space"}
+    )
+    app._store.insert_command_if_absent(
+        "old-space",
+        foreign.id,
+        foreign.type,
+        CommandState.ASKING,
+        foreign.model_dump_json(),
+        foreign.expires_at.isoformat() if foreign.expires_at else None,
+    )
+
+    await app._recover()
+    await app.deliver_outbox()
+
+    assert app._store.get_command("old-space", foreign.id).state is CommandState.ASKING
+    assert backend.outcome_posts() == []
+
+
 async def test_ask_accept_executes_with_path_asked(
     runtime: AppRuntime, backend: Any, command: CommandFactory
 ) -> None:
