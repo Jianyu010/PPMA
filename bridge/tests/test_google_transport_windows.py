@@ -1,5 +1,6 @@
 """Windows WinINET Google proxy regression; all tests are offline (#709)."""
 
+import sys
 import urllib.request
 
 import httpx
@@ -16,7 +17,7 @@ def isolated_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
 def _registry(
     monkeypatch: pytest.MonkeyPatch, proxies: dict[str, str], *, bypass: bool = False
 ) -> None:
-    monkeypatch.setattr(module.sys, "platform", "win32")
+    monkeypatch.setattr(sys, "platform", "win32")
     # CPython exports these only on Windows; provide stubs on a Linux CI runner.
     monkeypatch.setattr(urllib.request, "getproxies_registry", lambda: proxies, raising=False)
     monkeypatch.setattr(urllib.request, "proxy_bypass_registry", lambda host: bypass, raising=False)
