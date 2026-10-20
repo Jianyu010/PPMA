@@ -160,7 +160,8 @@ class Recovery:
                 worker = parse_worker(record.value)
             except ValidationError:
                 continue
-            if worker.status is not WorkerStatus.RUNNING or worker.running is None:
+            # ``pending`` still runs its mission, with inputs waiting behind it (#973 F4).
+            if worker.status is WorkerStatus.IDLE or worker.running is None:
                 continue
             dispatch = await self._state.get(space, records.dispatch_key(worker.running))
             if dispatch is not None and dispatch.value.get("status") in FINAL:

@@ -13,6 +13,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from pydantic import ValidationError
+
 from ppma.core import proactivity
 from ppma.core.commander.call import load_take_open
 from ppma.core.commander.commander import Commander
@@ -475,7 +477,11 @@ class Timers:
         settings = self._commit.committer.worker_settings
         now = self._commit.clock()
         record = await self._commit.state.get(space, worker_record_key(worker_key))
-        worker = parse_worker(record.value) if record is not None else None
+        try:
+            worker = parse_worker(record.value) if record is not None else None
+        except ValidationError:
+            # A record that does not parse is no live Worker this timer can archive (#973 F5).
+            worker = None
         if worker is None:
             return await self._commit_deltas(
                 space,

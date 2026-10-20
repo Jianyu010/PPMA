@@ -177,7 +177,7 @@ async def _seed_worker(
         transcript=(TranscriptMessage(kind=MessageKind.BASE, text="base"),),
         base_tokens=500,
         watermark=0,
-        status=WorkerStatus.RUNNING,
+        status=WorkerStatus.PENDING if pending else WorkerStatus.RUNNING,  # as route leaves it
         running=RUNNING_DISPATCH,
         dispatches=(RUNNING_DISPATCH,),
         current=TranscriptMessage(kind=MessageKind.INPUT, text="Mission: Plan the next step"),

@@ -730,3 +730,27 @@ def test_a_corrupt_stored_worker_does_not_abort_a_commit_that_writes_it() -> Non
         assert await state.get(SPACE, timer_key(idle_timer_id(ISSUE))) is not None
 
     asyncio.run(scenario())
+
+
+@pytest.mark.anyio
+async def test_an_idle_timer_on_a_corrupt_worker_record_is_discarded(tmp_path: Path) -> None:
+    built = runtime.build_runtime(tmp_path, workers=True)
+    armed = idle_timer_delta(ISSUE, NOW - timedelta(days=1))
+    await built.state.commit(
+        SPACE,
+        (
+            StateChange(worker_record_key(ISSUE), {"key": ISSUE}),
+            StateChange(armed.key, armed.value),
+        ),
+        CommitProvenance(actor="test", trigger="seed", decision_id=None, basis=(), at=NOW),
+    )
+    try:
+        record = await built.state.get(SPACE, timer_key(idle_timer_id(ISSUE)))
+        assert record is not None
+        handled = await _fire_idle_timer(built, ISSUE, version=record.version)
+        assert "no longer live" in handled.decision.rationale
+        timer = await built.state.get(SPACE, timer_key(idle_timer_id(ISSUE)))
+        assert timer is not None
+        assert timer.value["status"] == "discarded"
+    finally:
+        await built.runtime.stop()
