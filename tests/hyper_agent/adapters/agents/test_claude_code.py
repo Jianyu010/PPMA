@@ -18,6 +18,7 @@ from ppma.hyper_agent.adapters.agents.claude_code import (
     ClaudeCodeAgent,
     CompletedRun,
     Invocation,
+    _provider_environ,
     scrub_env,
 )
 from ppma.hyper_agent.ports import (
@@ -203,6 +204,21 @@ def test_non_claude_model_from_environment_uses_the_prompt_schema(
 
     answer = asyncio.run(
         _agent(runner, environ={**ENV, model_variable: "DeepSeek-V4.1-Flash"}).ask(_request())
+    )
+
+    assert answer.json == {"verdict": "digest"}
+    (invocation,) = runner.invocations
+    assert "--json-schema" not in invocation.argv
+
+
+def test_gateway_without_a_model_name_uses_the_prompt_schema() -> None:
+    """A custom endpoint can select a non-Claude model without exposing its name to PPMA."""
+    runner = StubRunner([_ok(_result(structured=None, text='{"verdict": "digest"}'))])
+
+    answer = asyncio.run(
+        _agent(runner, environ={**ENV, "ANTHROPIC_BASE_URL": "https://gateway.example"}).ask(
+            _request()
+        )
     )
 
     assert answer.json == {"verdict": "digest"}
@@ -881,6 +897,15 @@ def test_provider_env_is_loaded_without_enabling_other_claude_settings(
     assert "CLAUDE_CODE_MESSAGING_TOKEN" not in invocation.env
     assert invocation.argv[invocation.argv.index("--setting-sources") + 1] == ""
     assert "--json-schema" not in invocation.argv
+
+
+def test_deeply_nested_provider_settings_fail_closed(tmp_path: Path) -> None:
+    config = tmp_path / ".claude"
+    config.mkdir()
+    (config / "settings.json").write_text("[" * 1100 + "0" + "]" * 1100, encoding="utf-8")
+    environ = {"HOME": str(tmp_path), "PATH": "safe"}
+
+    assert _provider_environ(environ) == environ
 
 
 @pytest.mark.parametrize(

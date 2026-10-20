@@ -143,18 +143,18 @@ def _provider_environ(environ: Mapping[str, str]) -> dict[str, str]:
     process environment values win, and malformed or oversized settings fail closed.
     """
     merged = dict(environ)
-    configured = environ.get("CLAUDE_CONFIG_DIR")
-    if configured:
-        config_dir = Path(configured)
-    else:
-        home = environ.get("HOME") or environ.get("USERPROFILE")
-        config_dir = (Path(home) if home else Path.home()) / ".claude"
-    settings = config_dir / "settings.json"
     try:
+        configured = environ.get("CLAUDE_CONFIG_DIR")
+        if configured:
+            config_dir = Path(configured)
+        else:
+            home = environ.get("HOME") or environ.get("USERPROFILE")
+            config_dir = (Path(home) if home else Path.home()) / ".claude"
+        settings = config_dir / "settings.json"
         if settings.stat().st_size > 1024 * 1024:
             return merged
         document = json.loads(settings.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError):
+    except (OSError, UnicodeError, ValueError, RecursionError, RuntimeError):
         return merged
     values = document.get("env") if isinstance(document, dict) else None
     if not isinstance(values, dict):
@@ -166,7 +166,12 @@ def _provider_environ(environ: Mapping[str, str]) -> dict[str, str]:
     return merged
 
 
-def _native_json_schema(model: str | None, environment_models: Sequence[str] = ()) -> bool:
+def _native_json_schema(
+    model: str | None,
+    environment_models: Sequence[str] = (),
+    *,
+    gateway_configured: bool = False,
+) -> bool:
     """Use Claude Code's native schema flag only for Anthropic model families.
 
     Compatible gateways can accept Claude's text protocol while rejecting the CLI's native
@@ -180,7 +185,9 @@ def _native_json_schema(model: str | None, environment_models: Sequence[str] = (
         # possible effective model is an Anthropic family.
         return all(_native_json_schema(candidate) for candidate in environment_models)
     if model is None:
-        return True
+        # With a custom endpoint and no model name, the gateway chooses the family. Prefer the
+        # portable prompt-schema path because native structured output cannot be established.
+        return not gateway_configured
     folded = model.casefold()
     return any(family in folded for family in ("claude", "haiku", "sonnet", "opus"))
 
@@ -247,6 +254,7 @@ class ClaudeCodeAgent:
                         environment_models=tuple(
                             environ[key] for key in _PROVIDER_MODEL_ENV if key in environ
                         ),
+                        gateway_configured="ANTHROPIC_BASE_URL" in environ,
                     ),
                     self._hidden,
                     environ=environ,
@@ -298,6 +306,7 @@ class ClaudeCodeAgent:
         *,
         with_files: bool,
         environment_models: Sequence[str] = (),
+        gateway_configured: bool = False,
     ) -> tuple[str, ...]:
         tools = ",".join(self._tools) if self._tools else ("Read" if with_files else "")
         argv = [
@@ -319,7 +328,7 @@ class ClaudeCodeAgent:
         elif with_files:
             argv += ["--add-dir", str(workdir)]
         if isinstance(request.shape, JsonShape) and _native_json_schema(
-            self._model, environment_models
+            self._model, environment_models, gateway_configured=gateway_configured
         ):
             argv += ["--json-schema", json.dumps(dict(request.shape.schema), sort_keys=True)]
         if self._model is not None:
