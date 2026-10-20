@@ -83,11 +83,14 @@ def _read_system_proxy(host: str) -> str | None:
     except (AttributeError, OSError, ValueError, TypeError):
         return None
     proxy = found.get("https") or found.get("http")
-    if sys.platform == "win32" and proxy and proxy.lower().startswith("https://"):
-        # WinINET's "https" entry means the proxy serving HTTPS destinations,
-        # not TLS *to* the proxy. urllib prefixes that entry with "https://".
-        # HTTP CONNECT is needed for ordinary local Windows proxy listeners.
-        return "http://" + proxy[len("https://") :]
+    if sys.platform == "win32" and proxy:
+        # WinINET's "https" entry marks the HTTPS *destination*, not TLS
+        # to the proxy. A single proxy may be "https://host:port"; per-protocol
+        # settings may instead return bare "host:port". Both are HTTP CONNECT.
+        if proxy.lower().startswith("https://"):
+            return "http://" + proxy[len("https://") :]
+        if "://" not in proxy:
+            return "http://" + proxy
     return proxy
 
 
