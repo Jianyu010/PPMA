@@ -156,6 +156,8 @@ def test_windows_task_runs_for_the_interactive_user_and_restarts_are_bounded(
 def test_windows_task_registers_runs_stops_and_deletes_only_its_task(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # turn_on stops whatever the machine's real default data dir records; keep that in tmp_path.
+    monkeypatch.setenv("PPMA_SUITE_DATA", str(tmp_path))
     data = tmp_path / "code"
     config.save_repos(data, [tmp_path / "repo"])
     commands: list[list[str]] = []
