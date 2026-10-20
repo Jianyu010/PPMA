@@ -1,0 +1,35 @@
+# Provision only the canonical label from LABELING.md when the gate ships to main.
+# Does not award an attestation or change labels on existing PRs.
+name: Sync relevance label
+
+on:
+  push:
+    branches: [main]
+    paths: [LABELING.md]
+  workflow_dispatch:
+
+permissions:
+  issues: write
+  contents: read
+
+jobs:
+  label:
+    runs-on: [self-hosted, ppma-gate]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const {owner, repo} = context.repo;
+            const name = 'pr/still-relevant';
+            try {
+              await github.rest.issues.getLabel({owner, repo, name});
+              core.info(`${name} already exists`);
+            } catch (err) {
+              if (err.status !== 404) throw err;
+              await github.rest.issues.createLabel({
+                owner, repo, name, color: '5319E7',
+                description: 'Maintainer confirmed a stale PR is still relevant after reviewing current main and Issues'
+              });
+              core.info(`Created ${name} from the LABELING.md manifest`);
+            }
