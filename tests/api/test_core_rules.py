@@ -18,6 +18,7 @@ import pytest
 
 from ppma.core.calibration import FixedCalibrator
 from ppma.core.commander.plan_timers import PLAN_STEP
+from ppma.core.surface.size import next_trigger
 from ppma.core.triggers import BACKGROUND, COMMAND_EXPIRY, SurfaceChangedTrigger, TimerTrigger
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent, default_answer
 from ppma.hyper_agent.ports.ask import AskRequest
@@ -938,11 +939,10 @@ async def _trim_decision(app: Any) -> dict[str, Any]:
 
 
 @pytest.mark.anyio
-async def test_rule_11_an_oversize_surface_whose_trim_fails_is_trimmed_by_the_core(
-    tmp_path: Path,
-) -> None:
-    """The trim ask fails (#835): the failure is on the trim's record, and the Core lets go of
-    the stalest situation itself, so the surface does not keep growing."""
+async def test_rule_11_a_trim_that_cannot_compress_moves_the_trigger(tmp_path: Path) -> None:
+    """The trim ask fails and nothing has run its course (#835, #953): the Core retires nothing
+    to fit a size, the failure and the size the trim left are on record, and the next commit is
+    not trimmed again until the surface has grown past that size plus the headroom."""
     agent = FakeAgent(
         {
             "ingest.extract": v0.extract_title,
@@ -956,12 +956,19 @@ async def test_rule_11_an_oversize_surface_whose_trim_fails_is_trimmed_by_the_co
         await v0.post(app, v0.event("notes.page_saved", payload={"title": "A long page title"}))
         decision = await _trim_decision(app)
         assert "no trim" in decision["rationale"]
-        assert "core trim: retired 1 entries" in decision["rationale"]
-        assert not await v0.failures(app)
-        assert "A long page title" not in await v0.about_me_texts(app)
+        assert "core trim" not in decision["rationale"]
+        assert "A long page title" in await v0.about_me_texts(app)
+        oversize = (await v0.ledger_of_type(app, "ppma.surface_oversize"))[0]
+        size = (await v0.records(app, "surface/size"))["surface/size"]
+        assert size["after"] == oversize.payload["tokens"]
 
+        # The Commander's own commits since did not trim again; the next event's entry grew the
+        # surface past the moved trigger, so its trim names that trigger, not the base.
         await _next_command_issues(app, agent, "Fine")
-        assert len(v0.requests_for(agent, "ingest.trim")) == 2
+        await v0.wait_for(lambda: len(v0.requests_for(agent, "ingest.trim")) == 2)
+        second = (await v0.ledger_of_type(app, "ppma.surface_oversize"))[1]
+        assert second.payload["threshold"] == next_trigger(size["after"], 40) > 40
+        assert second.payload["tokens"] > second.payload["threshold"]
 
 
 # ---------------------------------------------------------------- rules 10 and 11 (plan §9.1)

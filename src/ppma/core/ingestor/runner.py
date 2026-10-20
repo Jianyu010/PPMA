@@ -68,6 +68,7 @@ class Runner:
         clock: Callable[[], datetime],
         ids: Callable[[], str],
         threshold: float,
+        size_base: int,
     ) -> None:
         self.state = state
         self.asks = Asks(agent, clock=clock)
@@ -75,6 +76,7 @@ class Runner:
         self.clock = clock
         self.ids = ids
         self.threshold = threshold
+        self.size_base = size_base
 
     async def snapshot(self) -> Registered:
         """The registry as it stands now (plug-ins are read fresh on every run)."""
@@ -100,13 +102,18 @@ class Runner:
     async def surfaces(self, space: str, registered: Registered) -> Surfaces:
         """The space's entries and open work as a working copy."""
         return await load(
-            self.state, space, thresholds=registered.thresholds, default=self.threshold
+            self.state,
+            space,
+            thresholds=registered.thresholds,
+            default=self.threshold,
+            size_base=self.size_base,
         )
 
     async def fresh_surfaces(self, space: str, registered: Registered, fresh: Entries) -> Surfaces:
         """A working copy over entries the facade re-read (``reapply``)."""
         open_work = await load_open_work(self.state, space)
-        return Surfaces(dict(fresh), open_work, Thresholds(registered.thresholds, self.threshold))
+        thresholds = Thresholds(registered.thresholds, self.threshold)
+        return Surfaces(dict(fresh), open_work, thresholds, self.size_base)
 
     async def finish(
         self,
@@ -149,6 +156,7 @@ class Runner:
             extra_basis=extra_basis,
             may_wake=may_wake,
             unplaced=_unplaced_of(unplaced),
+            asked=surfaces.asked,
             trim_threshold=trim_threshold,
         )
         return await self.replay(replay, surfaces, registered)
@@ -193,9 +201,9 @@ class Runner:
                 held = ", ".join(entry.entry_id for entry in marked)
                 lines.append(f"rule 12: {held} responds to something PPMA has no record of")
         if replay.trim_threshold is not None:
-            # #835: what the trim's answer left over its limit, the Core trims without a model.
+            # #835, #953: what has run its course, the Core lets go of without a model.
             actor = core_actor(replay.caused_by, at=now)
-            lines.extend(shrink(surfaces, actor, threshold=replay.trim_threshold, now=now))
+            lines.extend(shrink(surfaces, actor, now=now))
         return await build(
             self.state,
             surfaces,
