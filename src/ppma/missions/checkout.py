@@ -4,6 +4,7 @@ This is a preparation primitive, not an authorization policy: the Core must choo
 and approve the source repository before calling it. No credentials are copied.
 """
 
+import os
 import shutil
 import subprocess
 import tarfile
@@ -11,7 +12,9 @@ import tempfile
 from pathlib import Path, PurePosixPath
 
 
-def stage_checkout(source: Path, workspace: Path, *, revision: str = "HEAD") -> Path:
+def stage_checkout(
+    source: Path, workspace: Path, *, revision: str = "HEAD", timeout: float = 300
+) -> Path:
     """Export tracked files at ``revision`` into a fresh ``workspace / 'repo'``.
 
     Reject links, special archive entries and unsafe paths instead of unpacking
@@ -20,6 +23,8 @@ def stage_checkout(source: Path, workspace: Path, *, revision: str = "HEAD") -> 
     """
     if not source.is_dir() or not workspace.is_dir() or workspace.is_symlink():
         raise ValueError("source and workspace must be existing directories")
+    if timeout <= 0:
+        raise ValueError("timeout must be positive")
     if not revision or revision.startswith("-"):
         raise ValueError("invalid revision")
     destination = workspace / "repo"
@@ -27,7 +32,7 @@ def stage_checkout(source: Path, workspace: Path, *, revision: str = "HEAD") -> 
         raise FileExistsError(destination)
 
     # No credential material is copied into the exported working tree.
-    with tempfile.TemporaryDirectory(prefix="mission-checkout-") as temporary:
+    with tempfile.TemporaryDirectory(prefix=".mission-checkout-", dir=workspace) as temporary:
         archive = Path(temporary) / "checkout.tar"
         with archive.open("wb") as output:
             subprocess.run(
@@ -36,7 +41,7 @@ def stage_checkout(source: Path, workspace: Path, *, revision: str = "HEAD") -> 
                 stdout=output,
                 stderr=subprocess.PIPE,
                 check=True,
-                timeout=60,
+                timeout=timeout,
             )
         with tarfile.open(archive, "r:") as tar:
             members = tar.getmembers()
@@ -56,12 +61,14 @@ def stage_checkout(source: Path, workspace: Path, *, revision: str = "HEAD") -> 
                     if member.isdir():
                         target.mkdir(parents=True, exist_ok=True)
                     else:
+                        data = tar.extractfile(member)
+                        if data is None:
+                            raise ValueError("missing archive payload")
                         target.parent.mkdir(parents=True, exist_ok=True)
-                        with tar.extractfile(member) as data, target.open("xb") as output:
-                            if data is None:
-                                raise ValueError("missing archive payload")
+                        with data, target.open("xb") as output:
                             shutil.copyfileobj(data, output)
-            except Exception:
+                    os.chmod(target, member.mode & 0o777)
+            except BaseException:
                 shutil.rmtree(destination)
                 raise
     return destination
