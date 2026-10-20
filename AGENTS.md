@@ -585,5 +585,7 @@ is the source of truth (`scripts/sync-labels.sh` syncs it to GitHub). Rules for 
 3. For unattended pickup, require the current issue to pass `scripts/ci_issue_autonomy.py` (LABELING.md, #689), not merely `agent/ok`. Only small/medium `type/bug` or `type/perf` issues with evidence, a maintainer opt-in, and a safe area qualify. Never auto-pick up `blocker`, `priority/critical`, features, or sensitive core/contract/bridge/storage work. Recheck immediately before claiming. Supervised human delegation is a separate path.
 4. Before you start work on an issue, refetch it: if it is assigned to someone else, do not start; comment and leave it to them. Otherwise assign it to the developer you work for (the person whose account or session you act for) and add `status/claimed`, then refetch and confirm you are the only assignee. Remove both if you abandon the work. This keeps two developers from building the same issue and clashing at PRs (#712).
 5. Never add or remove `pr/hold`, `agent/human-only`, or `blocker` on your own judgment. File `priority/critical` only with concrete evidence and flag a human.
-6. Never set `pr/*` or `gate/*` labels by hand; they belong to automation.
+6. Never set `pr/*` or `gate/*` labels by hand, **except** a maintainer may add or renew
+   `pr/still-relevant` after reviewing the PR against current main and linked Issues. All other
+   PR gate labels belong to automation; agents must never issue their own relevance attestation.
 7. Do not create labels outside this standard. If a new `area/*` or `gate/*` value is needed, add it to the manifest below in the same PR.
