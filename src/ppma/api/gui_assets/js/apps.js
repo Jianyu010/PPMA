@@ -96,6 +96,7 @@ export function followSignIn(app, status) {
       if (connectedAt === null) {
         const started = Date.now();
         const read = await connectors.account(app).catch(() => null);
+        if (activity(key) === null) return stop(null); // closed while the read ran (#965 F5)
         watch = afterRead(watch, read, started, Date.now());
         const state = watch.status?.state;
         if (state === "connected") {
@@ -112,6 +113,7 @@ export function followSignIn(app, status) {
         }
       } else {
         const listed = await apps.available().catch(() => null);
+        if (activity(key) === null) return stop(null);
         if (listed?.some((c) => c.candidate_id.split(":").pop() === app)) {
           stop({ state: "done", text: `${name} is ready to link.`, action: openPickerFrom(key) });
         } else if (Date.now() - connectedAt > STARTING_WAIT_MS) {
@@ -492,7 +494,10 @@ export function renderApps(root) {
         type: "button",
         disabled: state.busy,
         title: signingIn(account) ? "Cancels the sign-in, then removes the connector" : null,
-        onclick: () => changeOffer(`remove:${offer.app}`, () => removeConnector(connectors, offer.app, account)),
+        onclick: () => changeOffer(`remove:${offer.app}`, async () => {
+          await removeConnector(connectors, offer.app, account);
+          clearActivity(`signin:${offer.app}`); // the sign-in went with it: stop following (#965 F4)
+        }),
       },
       busyLabel(state.working === `remove:${offer.app}`, "Remove", "Removing…"),
     );
