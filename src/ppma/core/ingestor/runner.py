@@ -17,7 +17,7 @@ from datetime import datetime
 from ppma.core.asking import Asks, Cost
 from ppma.core.commander.work import answer_sources, load_work
 from ppma.core.decisions import BasisRef
-from ppma.core.flow.labels import Labeller, active_sources
+from ppma.core.flow.labels import Labeller, active_sources, entry_sources
 from ppma.core.flow.load import load_labeller
 from ppma.core.ingestor.applying import (
     Pending,
@@ -92,12 +92,23 @@ class Runner:
         return await load_labeller(self.state, space)
 
     async def surface_labels(
-        self, space: str, labeller: Labeller, surfaces: Surfaces
+        self,
+        space: str,
+        labeller: Labeller,
+        surfaces: Surfaces,
+        *,
+        ids: Sequence[str] | None = None,
     ) -> frozenset[str]:
         """What both surfaces carry when an ask shows them whole: every active entry and what it
-        links to, and the answers their open work renders (an answering app's own information)."""
+        links to, and the answers their open work renders (an answering app's own information).
+        ``ids`` narrows the entries to the ones a sliced trim's ask shows (#953)."""
         answers = answer_sources((await load_work(self.state, space)).values())
-        return labeller.sensitivity((*active_sources(surfaces.entries), *answers))
+        shown = (
+            active_sources(surfaces.entries)
+            if ids is None
+            else entry_sources(surfaces.entries, ids)
+        )
+        return labeller.sensitivity((*shown, *answers))
 
     async def surfaces(self, space: str, registered: Registered) -> Surfaces:
         """The space's entries and open work as a working copy."""

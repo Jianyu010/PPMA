@@ -153,6 +153,11 @@ class Surfaces:
         self.asked = (size, level)
         return level
 
+    def only(self, ids: Sequence[str]) -> "Surfaces":
+        """A view of just the entries ``ids`` name, for a sliced trim's ask (#953)."""
+        entries = {entry_id: self.entries[entry_id] for entry_id in ids}
+        return Surfaces(entries, self.open_work, self.thresholds, self.size_base)
+
     def is_external(self, entry: Entry) -> bool:
         """Whether ``entry`` is (or was) on the external surface."""
         return entry.active and entry.confidence >= self.thresholds[entry.category]

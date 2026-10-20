@@ -524,6 +524,16 @@ Growth meets two soft forces, never a wall: trims that compress, and resistance 
   same verbs and primitives, so it is recorded like any memory change. It runs in the Ingestor,
   not the Commander: only the Ingestor changes entries (ADR-0019 keeps action from changing
   memory).
+- **One ask carries at most a slice** (#953): the surface has no limit, but one trimming ask
+  does. A surface within `TRIM_SLICE_TOKENS` (32k) is shown whole in one `ingest.trim` ask. A
+  larger one is cut into slices that each fit: the active entries grouped by category (so merges
+  within a category stay possible), whole categories packed into slices in name order, a category
+  too large for one slice split by `last_seen`, least recently seen first. Each slice gets its own
+  ask (at most `TRIM_CONCURRENCY`, 4, at a time) showing only its entries as the surfaces, told
+  which part it is (`SLICE`) and stamped with the labels of what it shows (ADR-0033); the changes
+  each answer makes carry the sources of that slice. Every answer is applied to the one working
+  copy, in slice order. A slice whose ask fails is noted in the rationale and the others still
+  apply; the pass is skipped only when every ask failed and nothing changed.
 - **Base threshold:** configurable, default **64k tokens** (owner decision): the first trigger,
   and the unit of the resistance levels. Every gate, jurisdiction and Commander call carries the
   whole surface, so the base sets where the soft forces start.
@@ -532,12 +542,11 @@ Growth meets two soft forces, never a wall: trims that compress, and resistance 
   plus 25% (`TRIM_HEADROOM`), whichever is larger. A surface made mostly of lasting entries is
   then trimmed again only after it has grown by the headroom, not on every commit. One trimming
   pass at a time; each is recorded with the size before and after.
-- **The Core's own trim** (#835, #953): the trimming ask carries the whole surface, so the larger
-  the surface, the more surely it runs out of time. Whether the ask failed or answered, the Core
+- **The Core's own trim** (#835, #953): whether the asks failed or answered, the Core
   then retires, with no model, every situation whose `until` has passed and that nothing holds:
   it has run its course. It retires nothing still in its time and nothing lasting to make the
   surface fit, never held work (ADR-0039) and never an entry with open work on it. The pass
-  records the ask's failure in its rationale; it is a failure (§15) only when nothing changed.
+  records each failed ask in its rationale; it is a failure (§15) only when nothing changed.
 - **Resistance** (#953): as the surface passes 50% and then 100% of the base, the framings that
   may create entries (jurisdiction, burst, batch, intake) say more firmly to reinforce, update,
   merge or supersede an existing entry, and, at the last level, to give a reason starting "new:"

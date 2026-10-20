@@ -526,6 +526,14 @@ then `NOW`.
 Context: `VERBS`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, the size (no threshold: a trim has
 no size to reach, #953), then `NOW`.
 
+A surface larger than `TRIM_SLICE_TOKENS` is trimmed in slices (spec §10): each ask's two
+surface blocks hold only its slice's entries, `SIZE` stays the whole surface's size, a `SLICE`
+block (`{"part": n, "of": m}`) follows it, and the framing gains:
+
+> The surface is too large for one call, so you see one part of it (`SLICE`): whole categories, or
+> one category's entries from the least recently seen. Other calls trim the other parts. Compress
+> what you see; an entry may link to one you do not see, so leave such links as they are.
+
 > The surface has grown large, and every call PPMA makes carries it whole. Compress it as much as
 > you can without losing what matters: retire situations that no longer matter, merge entries that
 > say the same thing, replace many narrow entries with one broader one that keeps their meaning,

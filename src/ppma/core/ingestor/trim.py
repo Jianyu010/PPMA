@@ -1,26 +1,45 @@
 """The trimming pass (spec §10, plan §7 M10): bring an oversize surface down with the verbs.
 
-One ``ingest.trim`` ask over both surfaces, the verbs, the size and the threshold; the answered
-verb applications are applied as the Core actor (it may retire any situation and move its
-``until``, never change what the user or an app stated: plan §12 deviation 2). The proposal's
-basis records the size before and after (``BasisRef("size", ...)``).
+``ingest.trim`` asks over the surfaces, the verbs and the size; the answered verb applications
+are applied as the Core actor (it may retire any situation and move its ``until``, never change
+what the user or an app stated: plan §12 deviation 2). The proposal's basis records the size
+before and after (``BasisRef("size", ...)``).
 
-When the ask fails (it carries both surfaces whole, so a large surface makes it run out of time)
-or its answer leaves the surfaces over the threshold, the Core trims the rest itself (``shrink``,
-#835). The pass is skipped only when neither changed anything.
+A surface within ``TRIM_SLICE_TOKENS`` is shown whole in one ask. A larger one is cut into slices
+(``trim_slices``, #953: the surface has no size limit, one ask does) and each slice gets its own
+ask, at most ``TRIM_CONCURRENCY`` at a time; every answer is applied to the one working copy. A
+slice whose ask fails is noted and the others still apply. Whatever the asks did, the Core then
+lets go of the overdue situations itself (``shrink``, #835). The pass is skipped only when every
+ask failed and nothing changed.
 """
+
+import asyncio
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
 
 from ppma.core.asking import Cost
 from ppma.core.decisions import BasisRef
-from ppma.core.flow.labels import sorted_sources
+from ppma.core.flow.labels import Labeller, sorted_sources
 from ppma.core.ingestor import prompts
 from ppma.core.ingestor.answers import JurisdictionAnswer
 from ppma.core.ingestor.applying import Pending, core_actor
 from ppma.core.ingestor.jurisdiction import run_trim
 from ppma.core.ingestor.proposal import SurfaceProposal, skipped
-from ppma.core.ingestor.runner import Runner
+from ppma.core.ingestor.runner import Registered, Runner
 from ppma.core.ingestor.surfaces import Surfaces
+from ppma.core.ingestor.trim_slices import TRIM_CONCURRENCY, TRIM_SLICE_TOKENS, slice_ids
 from ppma.hyper_agent.ports.errors import InferenceError
+
+
+@dataclass(frozen=True)
+class _Asked:
+    """One trim ask's outcome: what it saw, its answer (empty when it failed) and its cost."""
+
+    ids: tuple[str, ...]
+    answer: JurisdictionAnswer
+    cost: Cost
+    failed: str | None
 
 
 def trim_trigger(decision_id: str) -> str:
@@ -42,26 +61,22 @@ async def trim(
     surfaces = await runner.surfaces(space, registered)
     now = runner.clock()
     trigger = caused_by or trim_trigger(decision_id)
-    cost = Cost()
     labeller = await runner.labeller(space)
-    failed: str | None = None
-    try:
-        answer, spent = await run_trim(
-            runner.asks.labelled(await runner.surface_labels(space, labeller, surfaces)),
-            now=now,
-            measured=measured,
-            surfaces=surfaces,
-            verbs=registered.verbs,
+    asker = _Asker(runner, space, labeller, surfaces, registered, now, measured)
+    asked = await asker.all()
+    cost = Cost()
+    for item in asked:
+        cost = cost.add(item.cost)
+    failures = [item.failed for item in asked if item.failed is not None]
+    # Each ask's changes carry the sources of what that ask saw (ADR-0033).
+    pending = [
+        Pending(
+            core_actor(trigger, at=now, sources=sorted_sources(surfaces.entries, item.ids)), a, ()
         )
-        cost = cost.add(spent)
-    except InferenceError as exc:
-        # The Core still trims without the model; the failure goes on record either way.
-        failed = f"{prompts.TRIM}: {exc}"
-        answer = JurisdictionAnswer()
-    # The pass saw both surfaces whole, so whatever it changes may carry any of them (ADR-0033).
-    seen = [entry.entry_id for entry in surfaces.entries.values() if entry.active]
-    actor = core_actor(trigger, at=now, sources=sorted_sources(surfaces.entries, seen))
-    pending = [Pending(actor, application, ()) for application in answer.apply]
+        for item in asked
+        for a in item.answer.apply
+    ]
+    deviations = [line for item in asked for line in item.answer.deviations]
 
     def size_basis(after: Surfaces) -> tuple[BasisRef, ...]:
         return (BasisRef("size", f"before={measured} after={after.size()} threshold={threshold}"),)
@@ -76,16 +91,71 @@ async def trim(
         cost=cost,
         notes=[
             f"trim: {measured} tokens over the {threshold} threshold",
-            *([failed] if failed is not None else ()),
-            *(f"deviation: {line}" for line in answer.deviations),
+            *failures,
+            *(f"deviation: {line}" for line in deviations),
         ],
         extra_basis=size_basis,
         trim_threshold=threshold,
     )
-    if failed is not None and not proposal.changed:
+    if len(failures) == len(asked) and not proposal.changed:
         return skipped(
-            failed,
+            "; ".join(failures),
             basis=(BasisRef("size", f"before={measured} threshold={threshold}"),),
             cost=cost,
         )
     return proposal
+
+
+@dataclass(frozen=True)
+class _Asker:
+    """What every ask of one trim shares: the run, the space's labels, the whole working copy."""
+
+    runner: Runner
+    space: str
+    labeller: Labeller
+    surfaces: Surfaces
+    registered: Registered
+    now: datetime
+    measured: int
+
+    async def all(self) -> list[_Asked]:
+        """One ask over the whole surface when it fits ``TRIM_SLICE_TOKENS``, else one per
+        slice, at most ``TRIM_CONCURRENCY`` at a time."""
+        surfaces = self.surfaces
+        slices = (
+            slice_ids(surfaces.entries, surfaces.open_work, budget=TRIM_SLICE_TOKENS)
+            if surfaces.size() > TRIM_SLICE_TOKENS
+            else []
+        )
+        if len(slices) <= 1:
+            ids = tuple(entry.entry_id for entry in surfaces.entries.values() if entry.active)
+            return [await self.ask(ids, None)]
+        bound = asyncio.Semaphore(TRIM_CONCURRENCY)
+
+        async def one(part: int, ids: Sequence[str]) -> _Asked:
+            async with bound:
+                return await self.ask(tuple(ids), (part, len(slices)))
+
+        return list(await asyncio.gather(*(one(n, ids) for n, ids in enumerate(slices, 1))))
+
+    async def ask(self, ids: tuple[str, ...], part: tuple[int, int] | None) -> _Asked:
+        """One ``ingest.trim`` ask over ``ids`` (the whole surface when ``part`` is None),
+        stamped with the labels of what it shows (ADR-0033); a failure is noted, never raised."""
+        sliced = part is not None
+        labels = await self.runner.surface_labels(
+            self.space, self.labeller, self.surfaces, ids=ids if sliced else None
+        )
+        try:
+            answer, cost = await run_trim(
+                self.runner.asks.labelled(labels),
+                now=self.now,
+                measured=self.measured,
+                surfaces=self.surfaces.only(ids) if sliced else self.surfaces,
+                verbs=self.registered.verbs,
+                part=part,
+            )
+        except InferenceError as exc:
+            # The Core still trims without the model; the failure goes on record either way.
+            where = f" slice {part[0]}/{part[1]}" if part is not None else ""
+            return _Asked(ids, JurisdictionAnswer(), Cost(), f"{prompts.TRIM}{where}: {exc}")
+        return _Asked(ids, answer, cost, None)
