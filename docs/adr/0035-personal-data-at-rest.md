@@ -176,3 +176,26 @@ carry `export_version`/schema so an encrypted or redacted store can still produc
 3. #463: the cassette default under `<data dir>/cassettes/` and the git-checkout refusal with
    `--synthetic` (`make soak` passes it; the suite's `demo-up` follows).
 4. #464: the PPMA app's buttons: export, restore, backup status and location (after #461, #462).
+
+## Amendment 1 (2026-10-20, owner; #900)
+
+**Why.** The nightly soak runs on one machine (hp-laptop, ADR-0021 Amendment 3 point 3), and its
+report, log and cassette stay in `SOAK_DIR` there (decision 3; the inventory above). A developer
+without access to that box cannot read what the model was asked and answered. Publishing the
+night's results makes a green night reviewable from the run page.
+
+1. **A synthetic cassette may be uploaded.** A cassette whose header marks it synthetic
+   (`synthetic: true`, made-up data, `--synthetic`, #463) may be uploaded as a CI artifact of the
+   private repository, kept 30 days, so developers without access to the CI machine can read the
+   model's questions and answers. The workflow checks the header and uploads the cassette only
+   when it is marked synthetic.
+2. **A cassette not marked synthetic is never uploaded.** The workflow reads the header and, when
+   it is not synthetic, withholds the cassette (a `::warning::` says so); the report and the log
+   still go. No real space's cassette leaves the machine.
+3. **Everything else in the copy rules stands.** `--synthetic` is still required to record into a
+   git work tree (decision 3.2); the cassette still lands under the data directory or `SOAK_DIR`;
+   the data directory's `0700`/`0600` protections are unchanged. This only lets a synthetic
+   recording travel as a private CI artifact; it narrows nothing.
+
+The upload never fails the night: the workflow's artifact step is `continue-on-error`, and the
+same run ends with a summary of its result and artifact in `$GITHUB_STEP_SUMMARY`.
