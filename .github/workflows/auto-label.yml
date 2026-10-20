@@ -41,7 +41,7 @@ jobs:
           REF: ${{ github.sha }}
         run: |
           mkdir -p "$RUNNER_TEMP/autolabel/scripts"
-          for f in scripts/ci_autolabel.py LABELING.md; do
+          for f in scripts/ci_autolabel.py scripts/ci_issue_links.py LABELING.md; do
             curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
               -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
               -o "$RUNNER_TEMP/autolabel/$f" \
@@ -58,3 +58,15 @@ jobs:
         run: |
           python3 -I "$RUNNER_TEMP/autolabel/scripts/ci_autolabel.py" \
             --issue "$ISSUE" --manifest "$RUNNER_TEMP/autolabel/LABELING.md"
+
+      - name: Suggest prior related Issues (AI, no automatic links or closures)
+        # Suggestions are optional; a slow model must not roll back issue labeling.
+        continue-on-error: true
+        working-directory: ${{ runner.temp }}/autolabel
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number || inputs.issue }}
+          AUTOLABEL_BASE_URL: ${{ vars.AUTOLABEL_BASE_URL || 'http://127.0.0.1:18081/v1' }}
+          AUTOLABEL_MODEL: ${{ vars.AUTOLABEL_MODEL || 'DeepSeek-V4.1-Flash' }}
+        run: python3 -m scripts.ci_issue_links --issue "$ISSUE"
