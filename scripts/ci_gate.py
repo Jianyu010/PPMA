@@ -524,6 +524,12 @@ def auto_problems(gh: GitHub, pull: dict[str, Any], required: list[str]) -> list
         return ["the PR is a draft"]
     if HOLD_NAMES & set(labels):
         return [f"the PR is on `{HOLD}`"]
+    # Re-evaluate applicability after later merges or changes to linked Issues.
+    from scripts.ci_pr_relevance import relevance_problems
+
+    stale = relevance_problems(gh, pull)
+    if stale:
+        return stale
     if pull.get("mergeable") is False:
         return ["the PR conflicts with its base"]
     if pull.get("mergeable") is None:
@@ -788,7 +794,11 @@ def guard(gh: GitHub, event: dict[str, Any], required: list[str], run_url: str) 
     if action != "labeled":
         return False
     sender = event["sender"]["login"]
-    problems = ready_problems(gh.role(sender), gh.pull(number), gh.check_runs(sha), required)
+    current = gh.pull(number)
+    problems = ready_problems(gh.role(sender), current, gh.check_runs(sha), required)
+    from scripts.ci_pr_relevance import relevance_problems
+
+    problems += relevance_problems(gh, current)
     if problems:
         gh.remove_label(number)
         gh.comment(
@@ -824,7 +834,13 @@ def finish(
     elif tier1:
         gh.status(sha, "failure", f"tier 1 is no longer green: {tier1[0]}", run_url)
     elif still_ready:
-        gh.status(sha, "success", "reviewed, tier 1 and scenario gate passed", run_url)
+        from scripts.ci_pr_relevance import relevance_problems
+
+        stale = relevance_problems(gh, pr)
+        if stale:
+            gh.status(sha, "pending", stale[0][:140], run_url)
+        else:
+            gh.status(sha, "success", "reviewed, tier 1 and scenario gate passed", run_url)
     else:
         auto(gh, number, required, run_url)  # `ready` was removed: back to the automatic route
 
