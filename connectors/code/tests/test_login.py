@@ -4,6 +4,7 @@ import json
 import os
 import plistlib
 import subprocess
+import sys
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from pathlib import Path
@@ -53,6 +54,38 @@ def test_run_key_process_record_never_stops_a_reused_pid(
     assert windows_login._stop_tracked(record_path) is stopped
     assert inspected == [(420, record)]
     assert not record_path.exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the guard needs a real Windows process")
+def test_an_exited_connector_process_is_reported_without_stopping_it() -> None:
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        identity = windows_login._process_identity(child.pid)
+        assert identity is not None
+        child.kill()
+        child.wait(timeout=10)
+        record = {"pid": child.pid, "created": identity[0], "image": identity[1]}
+        # The recorded process has exited; the guard must notice instead of failing to stop it.
+        assert windows_login._process_identity(child.pid, terminate_if_matches=record) == identity
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=10)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the guard needs a real Windows process")
+def test_a_matching_live_process_is_stopped_before_the_identity_is_returned() -> None:
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        identity = windows_login._process_identity(child.pid)
+        assert identity is not None
+        record = {"pid": child.pid, "created": identity[0], "image": identity[1]}
+        assert windows_login._process_identity(child.pid, terminate_if_matches=record) == identity
+        assert child.wait(timeout=10) != 0
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=10)
 
 
 class Recorder:
@@ -134,6 +167,8 @@ def test_windows_task_runs_for_the_interactive_user_and_restarts_are_bounded(
 def test_windows_task_registers_runs_stops_and_deletes_only_its_task(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # turn_on stops whatever the machine's real default data dir records; keep that in tmp_path.
+    monkeypatch.setenv("PPMA_SUITE_DATA", str(tmp_path))
     data = tmp_path / "code"
     config.save_repos(data, [tmp_path / "repo"])
     commands: list[list[str]] = []
