@@ -504,3 +504,61 @@ async def test_a_failed_drain_never_hands_back_a_re_read_already_in_flight(
         assert marker.value["status"] == "refused"
     finally:
         await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_a_parked_wave_hands_the_rest_back_instead_of_stalling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#902 review F4: a re-read parked on a down engine never holds later waves as pending."""
+    from ppma.runtime import service
+
+    monkeypatch.setattr(service, "REREAD_BATCH", 1)
+    monkeypatch.setattr(service, "REREAD_WAVE_TIMEOUT", 0.05)
+    built = helpers.build_runtime(
+        tmp_path,
+        agent=helpers.fake_agent(
+            {
+                "ingest.gate": [
+                    *[
+                        NotClearedError(
+                            "not cleared for health",
+                            engine="fake",
+                            level="cloud",
+                            missing=frozenset({"health"}),
+                        )
+                    ]
+                    * 2,
+                    default_answer,
+                ]
+            }
+        ),
+    )
+    await built.runtime.start()
+    try:
+        first = helpers.event("s1", "notes.page_saved", payload={"title": "One"})
+        second = helpers.event("s1", "notes.page_saved", payload={"title": "Two"})
+        await built.runtime.doorbell.ingest("s1", MessageBatch(messages=[first]))
+        await _refused(built, first.id)
+        await built.runtime.doorbell.ingest("s1", MessageBatch(messages=[second]))
+        await _refused(built, second.id)
+        claimed = await built.core.claim_refusals("s1", limit=None)
+        before = await built.state.get("s1", f"refusals/{claimed[1]}")
+        assert before is not None
+
+        lane = built.runtime._lanes[BACKGROUND.name]
+        parked: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+        monkeypatch.setattr(lane, "submit", lambda item: parked)  # the engine never comes back
+
+        with anyio.fail_after(5):
+            await built.runtime._drain_rereads("s1", claimed)
+        # The parked one stays owed (it settles itself when it runs); the rest is offered again.
+        assert await built.core.queued_refusals("s1") == [claimed[0]]
+        after = await built.state.get("s1", f"refusals/{claimed[1]}")
+        assert after is not None
+        assert after.value["status"] == "refused"
+        # F5: a release keeps the original refusal time, so the seven-day window never extends.
+        assert after.value["at"] == before.value["at"]
+        parked.cancel()
+    finally:
+        await built.runtime.stop()

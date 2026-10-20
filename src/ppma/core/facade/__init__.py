@@ -475,11 +475,8 @@ class EpistemicCore:
                 if record is None or record.value.get("status") != "queued":
                     continue
                 kept = await self._ledger.get(space, event_id) is not None
-                value = (
-                    {**record.value, "status": "refused", "at": self._clock().isoformat()}
-                    if kept
-                    else {**record.value, "status": "gone"}
-                )
+                # The original refusal time stays: a release never extends the seven-day window.
+                value = {**record.value, "status": "refused" if kept else "gone"}
                 deltas.append(Delta(record.key, value))
             released = len(deltas)
             return decision(
