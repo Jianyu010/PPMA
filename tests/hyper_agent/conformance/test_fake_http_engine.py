@@ -62,7 +62,8 @@ def test_valid_wire_answer_stamps_provenance_usage_and_one_call() -> None:
         assert len(engine.requests) == 1
         assert engine.requests[0]["model"] == "fake-conformance-model"
     assert result.json == {"verdict": "digest"}
-    assert result.text is None and result.options is None
+    assert result.text is None
+    assert result.options is None
     assert result.provenance.adapter == "openai"
     assert result.provenance.model == "fake-conformance-model"
     assert result.provenance.request_id == "fake-http-engine-1"
