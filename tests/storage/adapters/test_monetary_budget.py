@@ -248,6 +248,46 @@ def test_legacy_inconsistent_rows_report_same_liability_as_admission(
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    ("reserved", "actual", "status"),
+    [
+        (-5, -5, "settled"),
+        (-5, 0, "unsent"),
+        (0, None, "pending"),
+        (-5, 125, "unknown"),
+    ],
+)
+def test_corrupt_nonpositive_reservation_fails_closed(
+    tmp_path: Path, reserved: int, actual: int | None, status: str
+) -> None:
+    """Malformed legacy reservation never becomes a refund or negative charge."""
+    import sqlite3
+
+    async def scenario() -> None:
+        path = tmp_path / "ppma.sqlite"
+        async with SqliteMonetaryBudget(path) as ledger:
+            await _reserve(ledger, "old", amount=60)
+            connection = sqlite3.connect(path)
+            try:
+                connection.execute("PRAGMA ignore_check_constraints = ON")
+                connection.execute(
+                    "UPDATE budget_reservations SET reserved=?, actual=?, status=? "
+                    "WHERE attempt_id='old'",
+                    (reserved, actual, status),
+                )
+                connection.commit()
+            finally:
+                connection.close()
+            with pytest.raises(MonetaryBudgetExhausted):
+                await _reserve(ledger, "new", dispatch="d2", amount=1)
+            for balance in (await ledger.daily("s1", at=NOW), await ledger.dispatch("d1")):
+                assert balance is not None
+                assert balance.unknown == MAX_MICRO_USD
+                assert balance.available == 0
+
+    asyncio.run(scenario())
+
+
 def test_known_zero_cost_egress_settles_without_claiming_unsent(tmp_path: Path) -> None:
     """A free provider response was sent; it must not be mislabeled as never sent."""
     path = tmp_path / "ppma.sqlite"
