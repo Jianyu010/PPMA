@@ -65,7 +65,7 @@ def test_windows_registry_secure_label_uses_plain_http_connect(
         observed.append((proxy, trust_env))
         return actual_transport(proxy=proxy, trust_env=trust_env)
 
-    monkeypatch.setattr(module.httpx, "AsyncHTTPTransport", capture)
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", capture)
     transport = module.google_transport("https://oauth2.googleapis.com/token")
     assert isinstance(transport, actual_transport)
     assert observed == [("http://127.0.0.1:7890", False)]
@@ -82,7 +82,7 @@ def test_explicit_https_proxy_keeps_its_scheme(monkeypatch: pytest.MonkeyPatch) 
         observed.append(proxy)
         return actual_transport(proxy=proxy, trust_env=trust_env)
 
-    monkeypatch.setattr(module.httpx, "AsyncHTTPTransport", capture)
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", capture)
     transport = module.google_transport("https://oauth2.googleapis.com/token")
     assert isinstance(transport, actual_transport)
     assert observed == ["https://127.0.0.1:7891"]
