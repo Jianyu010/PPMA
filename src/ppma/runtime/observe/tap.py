@@ -149,17 +149,19 @@ class LedgerTap:
 
     def _observe_failure(self, message: Message, at: str) -> None:
         payload = dict(message.payload)
-        self._append(
-            message.space,
-            {
-                "at": at,
-                "kind": "failure",
-                "message_id": message.id,
-                "trigger": payload.get("trigger"),
-                "reason": payload.get("reason"),
-                "decision_id": payload.get("decision_id"),
-            },
-        )
+        entry: Entry = {
+            "at": at,
+            "kind": "failure",
+            "message_id": message.id,
+            "trigger": payload.get("trigger"),
+            "reason": payload.get("reason"),
+            "decision_id": payload.get("decision_id"),
+        }
+        # A repeat of a run of identical failures (#955) says how large the run has grown.
+        if "repeats" in payload:
+            entry["repeats"] = payload["repeats"]
+            entry["since"] = payload.get("since")
+        self._append(message.space, entry)
 
     def _observe_outcome(self, message: Message, at: str) -> None:
         self._outcome_ids[message.id] = None

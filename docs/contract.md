@@ -485,7 +485,8 @@ Ledger kinds and fields (common: `cursor`, `at`, `kind`):
   value), expires_at`.
 - `memory`: `view, statement_id, op(added|updated|retired), text, confidence, origin, category?, tier?, decision_id?` (a surface entry renders with `view: about_me`).
 - `dispatch`: `dispatch_id, decision_id, title, status, summary?, diagnostics?`.
-- `failure`: `message_id, trigger, reason, decision_id` (a `ppma.trigger_failed`).
+- `failure`: `message_id, trigger, reason, decision_id, repeats?, since?` (a `ppma.trigger_failed`;
+  a run of identical failures appends its 1st, 10th, 100th, … with `repeats` and `since`, #955).
 - `plan`: `plan_id, version, status, steps, ends, decision_id`.
 
 - `timer`: `timer_id, name, due_at, status, decision_id?`, from committed scheduler records.
