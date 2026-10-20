@@ -40,26 +40,28 @@ async def test_real_backup_restore_keeps_unknown_pending_and_settled_costs(
     restored = tmp_path / "restored"
 
     app = build("default", data_dir=data)
-    async with app.router.lifespan_context(app):
-        # Use the actual PPMA database rather than a separate budget-only fixture.
-        async with SqliteMonetaryBudget(data / "ppma.sqlite") as ledger:
-            await _reserve(ledger, "sent-unknown", 60)
-            await ledger.mark_unknown("sent-unknown")
-            await _reserve(ledger, "crash-pending", 20)
-            await _reserve(ledger, "verified-cost", 10)
-            await ledger.settle("verified-cost", actual=10)
-            await _reserve(ledger, "never-sent", 10)
-            await ledger.release_unsent("never-sent")
-            balance = await ledger.daily("owner-space", at=AT)
-            assert balance is not None
-            assert (balance.unknown, balance.pending, balance.settled, balance.available) == (
-                60,
-                20,
-                10,
-                10,
-            )
-            # Online backup while a budget connection and PPMA runtime exist.
-            assert backup_once(backups, data).outcome == "ok"
+    # Use the actual PPMA database rather than a separate budget-only fixture.
+    async with (
+        app.router.lifespan_context(app),
+        SqliteMonetaryBudget(data / "ppma.sqlite") as ledger,
+    ):
+        await _reserve(ledger, "sent-unknown", 60)
+        await ledger.mark_unknown("sent-unknown")
+        await _reserve(ledger, "crash-pending", 20)
+        await _reserve(ledger, "verified-cost", 10)
+        await ledger.settle("verified-cost", actual=10)
+        await _reserve(ledger, "never-sent", 10)
+        await ledger.release_unsent("never-sent")
+        balance = await ledger.daily("owner-space", at=AT)
+        assert balance is not None
+        assert (balance.unknown, balance.pending, balance.settled, balance.available) == (
+            60,
+            20,
+            10,
+            10,
+        )
+        # Online backup while a budget connection and PPMA runtime exist.
+        assert backup_once(backups, data).outcome == "ok"
 
     assert restore_into(backups, restored).outcome == "ok"
     async with SqliteMonetaryBudget(restored / "ppma.sqlite") as ledger:
