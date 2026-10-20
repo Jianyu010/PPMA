@@ -4,9 +4,11 @@ In ``record`` mode a request whose key is already recorded is answered from the 
 *hit*), otherwise the inner agent answers live and the answer is appended; in ``replay`` mode the
 inner agent is never called and a request with no recorded answer raises ``ReplayMiss``
 (permanent) after an ERROR log. The key is the sha256 of the canonical request: task,
-instructions, question, shape, context blocks, tools, attachment digests and the history when
-there is one (budget and deadline are not part of it, so a replayed take may use a different
-clock).
+instructions, question, shape, context blocks, tools, attachment digests, optional history,
+and source/sensitivity metadata. The latter prevents otherwise identical content from being
+reused across distinct trust contexts (#158). Budget and deadline are excluded so replay
+can use a different clock. Legacy recordings made with different labels/source metadata
+need re-recording; there is deliberately no unsafe fallback to the old key.
 
 Every answer says where it came from (invariant 9, PPMA#324): a live answer in record mode keeps
 the inner agent's provenance with its adapter marked ``record:`` (``record:claude-code``), and a
@@ -49,6 +51,7 @@ from ppma.hyper_agent.ports import (
     AskAnswer,
     AskRequest,
     Attachment,
+    HistoryMessage,
     JsonShape,
     OptionsShape,
     TransientInferenceError,
@@ -57,8 +60,25 @@ from ppma.hyper_agent.ports import (
 _logger = logging.getLogger(__name__)
 
 
+def _key_metadata(identity: dict[str, Any], sensitivity: frozenset[str] | None) -> dict[str, Any]:
+    """Isolate policy contexts, including the unstamped-vs-public distinction."""
+    if sensitivity is not None:
+        identity["sensitivity"] = sorted(sensitivity)
+    return identity
+
+
+def _history_identity(message: HistoryMessage) -> dict[str, Any]:
+    identity = _key_metadata({"role": message.role, "text": message.text}, message.sensitivity)
+    if message.sources:
+        # Source IDs are an unordered provenance set, unlike conversation history.
+        identity["sources"] = sorted(message.sources)
+    return identity
+
+
 def _attachment_identity(attachment: Attachment) -> dict[str, Any]:
-    identity: dict[str, Any] = {"name": attachment.name, "mime_type": attachment.mime_type}
+    identity = _key_metadata(
+        {"name": attachment.name, "mime_type": attachment.mime_type}, attachment.sensitivity
+    )
     if attachment.data is not None:
         identity["sha256"] = hashlib.sha256(attachment.data).hexdigest()
     else:
@@ -76,10 +96,10 @@ def _shape_identity(request: AskRequest) -> dict[str, Any]:
 
 
 def ask_request_key(request: AskRequest) -> str:
-    """Semantic key for ``ask``: everything the model sees, nothing a take regenerates.
+    """Key the request's prompt and its stable source/trust context, not its clock.
 
-    ``history`` enters the key only when there is one, so a request without it keeps the key it
-    had before history existed (recorded cassettes still replay).
+    This distinguishes equal text from differently labelled or sourced contexts (#158).
+    Unstamped requests without history retain their prior key for cassette compatibility.
     """
     payload: dict[str, Any] = {
         "port": "ask",
@@ -88,7 +108,10 @@ def ask_request_key(request: AskRequest) -> str:
         "question": request.question,
         "shape": _shape_identity(request),
         "context": [
-            {"label": block.label, "content": block.content, "media_type": block.media_type}
+            _key_metadata(
+                {"label": block.label, "content": block.content, "media_type": block.media_type},
+                block.sensitivity,
+            )
             for block in request.context
         ],
         "tools": [
@@ -97,10 +120,9 @@ def ask_request_key(request: AskRequest) -> str:
         ],
         "attachments": [_attachment_identity(item) for item in request.attachments],
     }
+    _key_metadata(payload, request.sensitivity)
     if request.history:
-        payload["history"] = [
-            {"role": message.role, "text": message.text} for message in request.history
-        ]
+        payload["history"] = [_history_identity(message) for message in request.history]
     return request_key(payload)
 
 
