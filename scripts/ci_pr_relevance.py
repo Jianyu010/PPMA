@@ -14,9 +14,19 @@ ATTEST = "pr/still-relevant"
 MERGE_THRESHOLD = 5
 ISSUE_CHANGES = frozenset(
     {
-        "edited", "renamed", "closed", "reopened", "labeled", "unlabeled",
-        "assigned", "unassigned", "milestoned", "demilestoned", "locked",
-        "unlocked", "transferred",
+        "edited",
+        "renamed",
+        "closed",
+        "reopened",
+        "labeled",
+        "unlabeled",
+        "assigned",
+        "unassigned",
+        "milestoned",
+        "demilestoned",
+        "locked",
+        "unlocked",
+        "transferred",
     }
 )
 ISSUE_LINK = re.compile(
@@ -73,8 +83,8 @@ def merged_after(gh: Reader, after: str) -> int:
     count = 0
     for page in range(1, 21):
         rows = gh.call(
-            "GET", "/pulls?state=closed&base=main&sort=updated&direction=desc"
-            f"&per_page=100&page={page}"
+            "GET",
+            f"/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page={page}",
         )
         if not isinstance(rows, list):
             raise ValueError("closed PR listing unavailable")
@@ -114,12 +124,16 @@ def relevance_problems(gh: Reader, pull: dict[str, Any]) -> list[str]:
             e.get("event") in ISSUE_CHANGES and str(e.get("created_at") or "") > since
             for e in events
         ):
-            return [f"linked Issue #{number} changed since the last relevance review;"
-                    f" a maintainer must renew `{ATTEST}`"]
+            return [
+                f"linked Issue #{number} changed since the last relevance review;"
+                f" a maintainer must renew `{ATTEST}`"
+            ]
     count = merged_after(gh, since)
     if count >= MERGE_THRESHOLD:
-        return [f"{count}+ PRs merged since the last relevance review;"
-                f" a maintainer must renew `{ATTEST}`"]
+        return [
+            f"{count}+ PRs merged since the last relevance review;"
+            f" a maintainer must renew `{ATTEST}`"
+        ]
     if ATTEST in {x.get("name") for x in pull.get("labels", [])} and not review_at:
         return [f"`{ATTEST}` has no maintainer attestation event"]
     return []
