@@ -647,6 +647,7 @@ ipcMain.handle("ppma:open-notify-settings", async (event) => {
 /** Open the window at the notification check (the tray's item). */
 function openNotifyCheck() {
   showWindow();
+  if (!win || win.isDestroyed()) return; // PPMA failed to start: there is no window to open
   const send = () => win?.webContents.send("ppma:open-notify-check");
   if (win.webContents.isLoading()) win.webContents.once("did-finish-load", send);
   else send();
