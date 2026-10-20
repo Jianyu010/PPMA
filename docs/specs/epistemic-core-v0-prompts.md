@@ -83,6 +83,17 @@ Context: `CATEGORIES` (names and one-line descriptions only), `SURFACE_EXTERNAL`
 {"verdict": "digest | noise", "categories": ["..."], "reason": "one sentence"}
 ```
 
+When the space has intake filters (ADR-0042), the context also carries `FILTERS`: one row per
+active filter and per filter lifted in the last 7 days (`filter`, `holds`, `except`, `reason`,
+`held`, `status`, `lifted_because`), and the framing gains:
+
+> `FILTERS` lists the kinds of events PPMA holds back as noise before they reach you, and the
+> filters lifted lately with why. An event of a lifted filter that comes to you now is judged in
+> light of `lifted_because`.
+
+Every verdict is counted against the event's filter patterns in the commit that records it; an
+event an active filter holds never reaches this ask (one in 25 does, as the filter's probe).
+
 The Core never sends `user.*` events, answers to asks, outcomes of PPMA's commands or mission
 reports to the gate (spec §14 rule 1); they go straight to extract with all categories (a
 `user.*` event to §2a's one ask instead, #858).
@@ -451,9 +462,29 @@ Context: `TOOLS`, `GUIDE` (when provided), `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_
                        "at": "time", "every": "ISO duration", "from": "time", "until": "time",
                        "command": {"target": "...", "type": "...", "args": {}},
                        "question": "..."}]}],
+ "filters": [{"op": "install | lift", "filter_id": "...", "match": "pattern",
+              "except": ["finer pattern"], "reason": "...", "about": ["entry id"],
+              "reread": 0}],
  "unmet": ["what you wanted to do that no tool allows"],
  "silence": "reason, if nothing is done"}
 ```
+
+Intake filters (ADR-0042): only when the space has an active filter or a rooted noise pattern, the
+context adds `FILTERS` (each active filter: `filter_id`, `holds`, `except`, `reason`, `about`,
+`installed_at`, `held`, `probes`, `since_install` noise/digest) and, when there are any,
+`NOISE_PATTERNS` (at most five rooted patterns no filter covers: `pattern`, `noise`, `digest`,
+`digested_within`), and the framing gains one bullet before the proactivity line:
+
+> - Intake filters keep events PPMA keeps calling noise from being read at all. Install one
+>   (`filters[]`, op `install`) only on a pattern in `NOISE_PATTERNS`, and only when nothing on
+>   the surface makes those events matter; use `except` for finer patterns that should still
+>   come in. Lift a filter in `FILTERS` (op `lift`) as soon as the surface shows those events
+>   may matter now (a new plan, interest or task), and set `reread` to read the newest held
+>   ones again. A filter whose probes the gate digests should be lifted or narrowed.
+
+The Core installs a filter only on a root (20 noise verdicts at 90% or more, exceptions taken
+off) and records any other install as unmet; `reread` is capped at 50. Two wake kinds bring this
+ask: `noise_pattern` and `filter_probe`.
 
 `dispatch` may be `null`; empty lists are fine. Its `difficulty` (default `medium`) is how hard
 the work is for an agent — `easy`: one small well-defined change; `hard`: open-ended, multi-step
@@ -480,7 +511,8 @@ by level; Balanced (the default) adds none, so the framing above is unchanged th
 | Eager | Proactivity is eager: for every open matter on the surface with no work out, take or propose a next step now; prefer acting to waiting, and ask when the choice is the user's. |
 
 The level also sets which wake kinds reach this ask at all (Off: `user_request`; Quiet: also
-`answer`, `outcome`, `mission_report`, `plan_step`, `unplaced`, `flow_cleared`, `missed`; the
+`answer`, `outcome`, `mission_report`, `plan_step`, `unplaced`, `flow_cleared`, `missed`,
+`noise_pattern`, `filter_probe`; the
 others: all) and the most asks in a row (Off 1, Quiet 2, Balanced 3, Active 4, Eager 5).
 
 ## 6. Exit check (`command.exit_check`)

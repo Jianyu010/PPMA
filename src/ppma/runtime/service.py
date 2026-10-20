@@ -10,7 +10,7 @@ only — it never decides domain truth and never commits state.
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -38,6 +38,7 @@ from ppma.hyper_agent.ports.harness import Harness
 from ppma.missions.sandbox import Sandbox
 from ppma.runtime.delivery import Delivery
 from ppma.runtime.dispatches import DispatchRunner
+from ppma.runtime.filter import IntakeFilters
 from ppma.runtime.ingress.doorbell import Doorbell
 from ppma.runtime.ingress.router import Routing
 from ppma.runtime.lanes import (
@@ -215,7 +216,7 @@ class Runtime:
         self._dispatches = DispatchRunner(
             core, harness, sandbox, lanes, clock=clock, sleep=sleep, state=state
         )
-        self.doorbell = Doorbell(core, router, lanes)
+        self.doorbell = Doorbell(core, router, lanes, filters=IntakeFilters(core))
         self.delivery = Delivery(ledger)
         self.liveness = Liveness(ledger, self.delivery, self.doorbell, clock)
         self._owed = owed
@@ -285,8 +286,14 @@ class Runtime:
                 await self._scheduler.refresh(space)
                 # An event accepted (202) but not handled when PPMA stopped is routed again.
                 owed = await self._core.unhandled(space)
+                screen = self.doorbell.filters
                 for entry in owed:
                     lane_name = await self._router.route(entry.message)
+                    # ADR-0042: an owed event an active filter matches is held, not re-read.
+                    if screen is not None and await screen.screen(
+                        space, entry.seq, entry.message, lane_name
+                    ):
+                        continue
                     if lane_name is not None:
                         self._lanes[lane_name].submit_detached(
                             LaneItem(
@@ -328,6 +335,10 @@ class Runtime:
             task.add_done_callback(self._tasks.discard)
         if self.backups is not None:
             self.backups.start()
+
+    async def intake_filters(self, space: str) -> Sequence[Mapping[str, Any]]:
+        """Every intake filter of ``space``, active and lifted, with what each held (ADR-0042)."""
+        return await self._core.filter_report(space)
 
     async def reread_available(self, space: str) -> int:
         """Number of refused app events the owner can ask to re-read (#560)."""
@@ -628,6 +639,9 @@ class Runtime:
         # use the reserved, single-worker responses lane, so the early wake finishes before
         # extraction starts; otherwise the continuation uses the event's normal lane. Its own
         # commit wakes the Commander again for content the early wake could not read.
+        # ADR-0042: a lifted filter's held events are read again as ordinary background events.
+        for released in handled.rereads():
+            self._lanes[BACKGROUND.name].submit_detached(LaneItem(trigger=released))
         for continuation in handled.continuations():
             lane_name = (
                 RESPONSES.name

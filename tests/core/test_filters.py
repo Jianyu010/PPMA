@@ -1,0 +1,128 @@
+"""Intake filter records and checks (ADR-0042): patterns, roots, probes, and filter ops."""
+
+from datetime import UTC, datetime
+from typing import Any
+
+from ppma.core import filters
+from ppma.core.commander.answers import CommanderAnswer
+from ppma.core.commander.filter_ops import FilterView, validate
+from ppma_contracts.envelope import Kind, Message, Source
+from ppma_contracts.ids import new_ulid
+
+_NOW = datetime(2026, 10, 21, 9, tzinfo=UTC)
+_BASE = "gmail:gmail.message_received"
+
+
+def _message(app: str, type_: str, payload: dict[str, Any]) -> Message:
+    return Message(
+        id=new_ulid(),
+        kind=Kind.EVENT,
+        type=type_,
+        space="me",
+        source=Source(app=app, app_version="1"),
+        occurred_at=_NOW,
+        payload=payload,
+    )
+
+
+def _tally(pattern: str, noise: int, digest: int = 0) -> filters.PatternTally:
+    return filters.PatternTally(pattern=pattern, noise=noise, digest=digest)
+
+
+def test_patterns_group_by_sender_list_labels_and_repo() -> None:
+    mail = _message(
+        "gmail",
+        "gmail.message_received",
+        {
+            "headers": {"from": "Deals <Deals@Shop.Example>", "list-id": "<news.shop.example>"},
+            "labels": ["CATEGORY_PROMOTIONS"],
+        },
+    )
+    assert filters.patterns_of(mail) == (
+        _BASE,
+        f"{_BASE}|sender=deals@shop.example",
+        f"{_BASE}|sender_domain=shop.example",
+        f"{_BASE}|list=<news.shop.example>",
+        f"{_BASE}|label=CATEGORY_PROMOTIONS",
+    )
+    check = _message("code", "code.check_finished", {"repo": "Jianyu010/PPMA"})
+    assert "code:code.check_finished|repo=Jianyu010/PPMA" in filters.patterns_of(check)
+
+
+def test_the_users_words_outcomes_and_ppma_are_never_filtered() -> None:
+    assert filters.patterns_of(_message("notes", "user.request", {"text": "hi"})) == ()
+    assert filters.patterns_of(_message("notes", "command.outcome", {})) == ()
+    assert filters.patterns_of(_message("inbox", "inbox.read", {})) == ()
+    assert filters.patterns_of(_message("ppma", "ppma.stream_status", {})) == ()
+
+
+def test_a_filter_matches_its_pattern_but_not_its_exceptions() -> None:
+    item = filters.IntakeFilter(
+        filter_id="mail",
+        match=_BASE,
+        exceptions=(f"{_BASE}|sender_domain=github.com",),
+        reason="r",
+        installed_at=_NOW,
+        installed_by="d",
+        root=filters.Root(noise=20, digest=0),
+    )
+    assert item.matches((_BASE, f"{_BASE}|sender_domain=shop.example"))
+    assert not item.matches((_BASE, f"{_BASE}|sender_domain=github.com"))
+
+
+def test_a_root_needs_enough_noise_at_a_high_share_after_exceptions() -> None:
+    github = f"{_BASE}|sender_domain=github.com"
+    patterns = {_BASE: _tally(_BASE, 30, 12), github: _tally(github, 2, 11)}
+    assert filters.root_of(_BASE, (), patterns) is None  # 30 of 42 is not 90%
+    root = filters.root_of(_BASE, (github,), patterns)
+    assert root is not None
+    assert (root.noise, root.digest) == (28, 1)
+    assert filters.root_of(_BASE, (), {_BASE: _tally(_BASE, filters.ROOT_NOISE - 1)}) is None
+
+
+def test_one_match_in_probe_every_is_let_through() -> None:
+    tally: filters.HeldTally | None = None
+    held = 0
+    for seq in range(1, 2 * filters.PROBE_EVERY + 1):
+        probe = filters.is_probe(tally)
+        tally = filters.held_update(tally, "f", event_id=f"e{seq}", seq=seq, at=_NOW, probe=probe)
+        held += 0 if probe else 1
+    assert tally is not None
+    assert tally.probes == 2
+    assert tally.held == held == 2 * filters.PROBE_EVERY - 2
+
+
+def test_validate_installs_only_on_a_root_and_lifts_only_active_filters() -> None:
+    shop = f"{_BASE}|sender_domain=shop.example"
+    view = FilterView(patterns={shop: _tally(shop, 25), _BASE: _tally(_BASE, 25, 25)})
+    answer = CommanderAnswer.model_validate(
+        {
+            "filters": [
+                {"op": "install", "filter_id": "shop", "match": shop, "reason": "no shopping"},
+                {"op": "install", "filter_id": "all", "match": _BASE, "reason": "all mail"},
+                {"op": "install", "match": "never:seen", "reason": "made up"},
+                {"op": "lift", "filter_id": "gone", "reason": "x"},
+            ]
+        }
+    )
+    ops, unmet = validate(answer.filters, view, ids=lambda: "generated")
+    assert [(op.op, op.filter_id) for op in ops] == [("install", "shop")]
+    notes = " | ".join(str(ref.note) for ref in unmet)
+    assert "no root" in notes
+    assert "not a pattern PPMA has seen" in notes
+    assert "no active filter" in notes
+
+
+def test_candidates_skip_patterns_an_active_filter_covers() -> None:
+    shop = f"{_BASE}|sender_domain=shop.example"
+    patterns = {shop: _tally(shop, 25), _BASE: _tally(_BASE, 40)}
+    item = filters.IntakeFilter(
+        filter_id="all",
+        match=_BASE,
+        reason="r",
+        installed_at=_NOW,
+        installed_by="d",
+        root=filters.Root(noise=40, digest=0),
+    )
+    assert [tally.pattern for tally in filters.candidates(patterns, ())] == [_BASE, shop]
+    assert filters.candidates(patterns, (item,)) == []

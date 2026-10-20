@@ -13,7 +13,9 @@ on fresh entries from a proposal's replay, with no model call.
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
+from ppma.core import filters as intake
 from ppma.core.asking import Asks, Cost
 from ppma.core.commander.work import answer_sources, load_work
 from ppma.core.decisions import BasisRef
@@ -35,7 +37,7 @@ from ppma.core.ingestor.surfaces import Surfaces, Thresholds, load, load_open_wo
 from ppma.core.ingestor.user_words import merge_restatements, supersede_contradicted, user_actors
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.categories import Category
-from ppma.core.surface.entry import Entries
+from ppma.core.surface.entry import Entries, EventSource
 from ppma.core.surface.primitives import Actor
 from ppma.core.surface.verb_types import Verb
 from ppma.hyper_agent.ports.ask import Agent
@@ -96,6 +98,17 @@ class Runner:
         links to, and the answers their open work renders (an answering app's own information)."""
         answers = answer_sources((await load_work(self.state, space)).values())
         return labeller.sensitivity((*active_sources(surfaces.entries), *answers))
+
+    async def filter_rows(self, space: str) -> tuple[list[dict[str, Any]], tuple[EventSource, ...]]:
+        """The gate's ``FILTERS`` rows (ADR-0042) and the event sources they name."""
+        found = await intake.load_filters(self.state, space)
+        if not found:
+            return [], ()
+        rows = intake.gate_block_rows(
+            found.values(), await intake.load_held(self.state, space), self.clock()
+        )
+        sources = tuple(dict.fromkeys(intake.source_of(str(row["holds"])) for row in rows))
+        return rows, sources
 
     async def surfaces(self, space: str, registered: Registered) -> Surfaces:
         """The space's entries and open work as a working copy."""

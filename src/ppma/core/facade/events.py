@@ -27,6 +27,7 @@ from ppma.core.decisions import ActivationDecision, BasisRef, DecisionKind, Delt
 from ppma.core.dispatch_diagnostics import failure_fields
 from ppma.core.facade.bursts import TAKEN, Bursts, Member
 from ppma.core.facade.commits import Commit, decision, decision_kind, label_delta
+from ppma.core.facade.filtering import gate_tally
 from ppma.core.facade.locks import UrgentFirstLock
 from ppma.core.facade.reads import IntakeReads, complete, held_key, repointed
 from ppma.core.facade.streams import stream_delta, stream_status
@@ -604,6 +605,7 @@ class Events:
                     ingest_progress.IngestProgress(
                         event_id=message.id,
                         at=self._commit.clock(),
+                        gate=_prepared_of(member).gate,
                         ingestion=ingest_progress.Ingestion(status=ingest_progress.COMMITTED),
                     )
                 )
@@ -1228,11 +1230,20 @@ class Events:
                         for delta in current.deltas
                     ),
                 )
+            # ADR-0042: every gate verdict this commit records is counted against its patterns
+            # here, read at this build's version, so a rebuild never counts one twice.
+            tally = await gate_tally(
+                self._commit.state,
+                space,
+                current.deltas,
+                now=self._commit.clock(),
+                ids=self._ids,
+            )
             return decision(
                 chosen,
                 rationale=current.rationale,
                 basis=current.basis,
-                deltas=current.deltas,
+                deltas=(*current.deltas, *tally),
                 expected_version=version,
             )
 

@@ -29,6 +29,7 @@ from ppma.core import records
 from ppma.core.commit import CONVERSE_TURN, Committer
 from ppma.core.core import ResumedDispatch
 from ppma.core.decisions import Delta, DispatchRequest
+from ppma.core.facade.filtering import owed_rereads
 from ppma.core.facade.imports import IMPORTS_PREFIX
 from ppma.core.ingestor.progress import INGEST_PREFIX, parse
 from ppma.core.ingestor.progress import resumable as progress_resumable
@@ -73,10 +74,18 @@ class Recovery:
             for record in await self._state.list(space, prefix="decisions/")
         }
         owed_continuations = {trigger.event_id for trigger in await self.owed_continuations(space)}
+        # ADR-0042: a held event a lift released and nobody read yet is owed despite its hold.
+        released = await owed_rereads(self._state, space)
         members = _members(
             record.value for record in await self._state.list(space, prefix=IMPORTS_PREFIX)
         )
         owed: list[LedgerEntry] = []
+        # Released events may lie before the cursor, which moved past them when they were held.
+        for event_id in sorted(released):
+            entry = await self._ledger.get(space, event_id)
+            if entry is not None and entry.seq <= after:
+                owed.append(entry)
+        owed.sort(key=lambda entry: entry.seq)
         while True:
             page = await self._ledger.read(space, after=after, limit=PAGE)
             if not page:
@@ -87,7 +96,7 @@ class Recovery:
                     message.id in owed_continuations
                     or (message.source.app == "ppma" and message.type != STREAM_STATUS)
                     or message.type == CONVERSE_TURN
-                    or message.id in decided
+                    or (message.id in decided and message.id not in released)
                     or message.id in members
                 ):
                     continue

@@ -123,6 +123,33 @@ class PlanOpAnswer(_Tolerant):
     steps: list[StepModel] = Field(default_factory=list)
 
 
+def _count(value: Any) -> Any:
+    """A count as the model wrote it; anything unreadable is 0."""
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return 0
+
+
+class FilterOpAnswer(_Tolerant):
+    """One intake filter operation (ADR-0042, §5 ``filters[]``)."""
+
+    op: Literal["install", "lift"]
+    filter_id: str = ""
+    match: str = ""
+    except_: list[str] = Field(default_factory=list, alias="except")
+    reason: str = ""
+    about: list[str] = Field(default_factory=list)
+    reread: Annotated[
+        int,
+        BeforeValidator(_count),
+        WithJsonSchema({"anyOf": [{"type": "integer"}, {"type": "string"}]}),
+    ] = 0
+
+
 class CommanderAnswer(_Tolerant):
     """The whole ``command.decide`` answer (prompts doc §5)."""
 
@@ -130,6 +157,7 @@ class CommanderAnswer(_Tolerant):
     commands: list[CommandAnswer] = Field(default_factory=list)
     dispatch: DispatchAnswer | None = None
     plans: list[PlanOpAnswer] = Field(default_factory=list)
+    filters: list[FilterOpAnswer] = Field(default_factory=list)
     unmet: list[str] = Field(default_factory=list)
     silence: str | None = None
 

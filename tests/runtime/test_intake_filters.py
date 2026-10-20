@@ -1,0 +1,256 @@
+"""Intake filters end to end (ADR-0042, #952): earned from noise, held before the gate, lifted.
+
+The real Runtime and Core on the fake agent. The gate calls promotional mail from one shop noise;
+once it has done so ``ROOT_NOISE`` times, the commit leaves a ``noise_pattern`` wake, the
+Commander installs a filter on that pattern, and later mail from the shop is held back with no
+gate call (one in ``PROBE_EVERY`` still goes through). A user request about shopping then makes
+the Commander lift the filter and read the newest held mail again.
+"""
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from ppma.core import filters
+from ppma.core.triggers import BACKGROUND, EventTrigger, SurfaceChangedTrigger
+from ppma.hyper_agent.adapters.agents.fake import block_value
+from ppma.hyper_agent.ports.ask import AskRequest
+from ppma.hyper_agent.ports.tasks import Task
+from ppma_contracts.ingest import MessageBatch
+from ppma_contracts.manifest import AppManifest
+from tests.runtime import helpers
+
+_SPACE = "filters"
+_SHOP = "gmail:gmail.message_received|sender_domain=shop.example"
+
+
+def _mail(sender: str, subject: str) -> Any:
+    return helpers.event(
+        _SPACE,
+        "gmail.message_received",
+        app="gmail",
+        payload={"headers": {"from": f"Shop <{sender}>", "subject": subject}},
+    )
+
+
+def _gate(request: AskRequest) -> dict[str, Any]:
+    event = block_value(request, "EVENT") or {}
+    sender = str(event.get("payload", {}).get("headers", {}).get("from", ""))
+    lifted = any(row.get("status") == "lifted" for row in block_value(request, "FILTERS") or [])
+    if "shop.example" in sender and not lifted:
+        return {"verdict": "noise", "categories": [], "reason": "a promotion"}
+    return {"verdict": "digest", "categories": ["fact"], "reason": "worth reading"}
+
+
+class _Decide:
+    """Installs a filter on the shop's mail when woken over it; lifts it on the user's request."""
+
+    def __init__(self) -> None:
+        self.seen: list[dict[str, Any]] = []
+
+    def __call__(self, request: AskRequest) -> dict[str, Any]:
+        woke = block_value(request, "WOKE_BY") or {}
+        patterns = block_value(request, "NOISE_PATTERNS") or []
+        active = block_value(request, "FILTERS") or []
+        self.seen.append({"woke": woke, "patterns": patterns, "filters": active})
+        ops: list[dict[str, Any]] = []
+        if any(row["pattern"] == _SHOP for row in patterns):
+            ops.append(
+                {
+                    "op": "install",
+                    "filter_id": "shop-promos",
+                    "match": _SHOP,
+                    "reason": "no shopping on the surface",
+                }
+            )
+        if "user_request" in woke.get("kinds", []) and active:
+            ops.append(
+                {
+                    "op": "lift",
+                    "filter_id": "shop-promos",
+                    "reason": "the user plans to shop on Saturday",
+                    "reread": 2,
+                }
+            )
+        return {"review": "filters", "filters": ops, "silence": None if ops else "nothing"}
+
+
+def _gate_calls(built: helpers.Built) -> int:
+    return sum(1 for request in built.agent.requests if request.task == Task.INGEST_GATE)
+
+
+async def _send(built: helpers.Built, *messages: Any) -> None:
+    for message in messages:
+        await built.runtime.doorbell.ingest(_SPACE, MessageBatch(messages=[message]))
+        assert await built.runtime.settle(10.0)
+
+
+@pytest.mark.anyio
+async def test_a_filter_is_earned_from_noise_holds_mail_and_lifts_with_a_reread(
+    tmp_path: Path,
+) -> None:
+    decide = _Decide()
+    agent = helpers.fake_agent({"ingest.gate": _gate, "command.decide": decide})
+    built = helpers.build_runtime(tmp_path, agent=agent)
+    await built.core.register_manifest(
+        AppManifest(app="gmail", version="1.0.0", display_name="Gmail")
+    )
+    await built.runtime.start()
+    try:
+        await _send(
+            built,
+            *(_mail("deals@shop.example", f"sale {n}") for n in range(filters.ROOT_NOISE)),
+        )
+        tally = filters.parse_pattern(
+            (await built.state.get(_SPACE, filters.pattern_key(_SHOP))).value  # type: ignore[union-attr]
+        )
+        assert tally is not None
+        assert tally.noise == filters.ROOT_NOISE
+        assert tally.rooted()
+        installed = filters.parse_filter(
+            (await built.state.get(_SPACE, filters.active_key("shop-promos"))).value  # type: ignore[union-attr]
+        )
+        assert installed is not None
+        assert installed.active
+        assert installed.root.noise == filters.ROOT_NOISE
+        assert any(filters.NOISE_PATTERN in item["woke"].get("kinds", []) for item in decide.seen)
+
+        before = _gate_calls(built)
+        held = [_mail("deals@shop.example", f"later sale {n}") for n in range(3)]
+        await _send(built, *held)
+        assert _gate_calls(built) == before, "a held event never reaches the gate"
+        record = await built.state.get(_SPACE, filters.held_key("shop-promos"))
+        assert record is not None
+        tally_held = filters.parse_held(record.value)
+        assert tally_held is not None
+        assert tally_held.held == 3
+        decisions = [dict(row.value) for row in await built.state.list(_SPACE, prefix="decisions/")]
+        held_ids = {message.id for message in held}
+        reasons = [row["rationale"] for row in decisions if row.get("trigger") in held_ids]
+        assert len(reasons) == 3
+        assert all("shop-promos" in reason for reason in reasons)
+
+        # Other mail still reaches the gate.
+        await _send(built, _mail("friend@mail.example", "dinner?"))
+        assert _gate_calls(built) == before + 1
+
+        before = _gate_calls(built)
+        await _send(
+            built, helpers.event(_SPACE, "user.request", payload={"text": "shopping on Saturday"})
+        )
+        lifted = filters.parse_filter(
+            (await built.state.get(_SPACE, filters.active_key("shop-promos"))).value  # type: ignore[union-attr]
+        )
+        assert lifted is not None
+        assert lifted.status == "lifted"
+        assert lifted.lifted_reason == "the user plans to shop on Saturday"
+        reread = [
+            request
+            for request in built.agent.requests[-40:]
+            if request.task == Task.INGEST_GATE
+            and (block_value(request, "EVENT") or {}).get("id") in {held[1].id, held[2].id}
+        ]
+        assert len(reread) == 2, "the lift reads the two newest held events again"
+        assert _gate_calls(built) >= before + 2
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_no_filter_without_a_root(tmp_path: Path) -> None:
+    """A Commander that installs a filter on a pattern the gate has barely seen gets nothing."""
+
+    def eager(request: AskRequest) -> dict[str, Any]:
+        return {
+            "review": "hold promos",
+            "filters": [{"op": "install", "filter_id": "early", "match": _SHOP, "reason": "noise"}],
+        }
+
+    agent = helpers.fake_agent({"ingest.gate": _gate, "command.decide": eager})
+    built = helpers.build_runtime(tmp_path, agent=agent)
+    await built.runtime.start()
+    try:
+        await _send(
+            built,
+            _mail("deals@shop.example", "sale"),
+            helpers.event(_SPACE, "user.request", payload={"text": "hello"}),
+        )
+        assert await built.state.get(_SPACE, filters.active_key("early")) is None
+        decisions = [dict(row.value) for row in await built.state.list(_SPACE, prefix="decisions/")]
+        assert any("no root" in str(row.get("basis")) for row in decisions)
+    finally:
+        await built.runtime.stop()
+
+
+async def _installed(tmp_path: Path, gate: Any) -> tuple[helpers.Built, _Decide]:
+    """A running Runtime whose ``shop-promos`` filter the Commander has installed."""
+    decide = _Decide()
+    built = helpers.build_runtime(
+        tmp_path, agent=helpers.fake_agent({"ingest.gate": gate, "command.decide": decide})
+    )
+    await built.core.register_manifest(
+        AppManifest(app="gmail", version="1.0.0", display_name="Gmail")
+    )
+    await built.runtime.start()
+    await _send(
+        built, *(_mail("deals@shop.example", f"sale {n}") for n in range(filters.ROOT_NOISE))
+    )
+    assert await built.state.get(_SPACE, filters.active_key("shop-promos")) is not None
+    return built, decide
+
+
+@pytest.mark.anyio
+async def test_a_probe_the_gate_digests_wakes_the_commander_over_its_filter(
+    tmp_path: Path,
+) -> None:
+    def gate(request: AskRequest) -> dict[str, Any]:
+        # Once the filter is in, the shop's mail matters (the gate digests the probe).
+        if block_value(request, "FILTERS"):
+            return {"verdict": "digest", "categories": ["fact"], "reason": "a discount"}
+        return _gate(request)
+
+    built, decide = await _installed(tmp_path, gate)
+    try:
+        await _send(
+            built,
+            *(_mail("deals@shop.example", f"more {n}") for n in range(filters.PROBE_EVERY)),
+        )
+        tally = filters.parse_held(
+            (await built.state.get(_SPACE, filters.held_key("shop-promos"))).value  # type: ignore[union-attr]
+        )
+        assert tally is not None
+        assert (tally.held, tally.probes) == (filters.PROBE_EVERY - 1, 1)
+        woken = [item["woke"] for item in decide.seen]
+        assert any(filters.FILTER_PROBE in woke.get("kinds", []) for woke in woken)
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_a_released_event_a_crash_left_unread_is_owed_on_restart(tmp_path: Path) -> None:
+    built, _ = await _installed(tmp_path, _gate)
+    held = [_mail("deals@shop.example", f"later {n}") for n in range(2)]
+    try:
+        await _send(built, *held)
+    finally:
+        await built.runtime.stop()
+    # The Runtime is down: the lift commits, but nothing queues the re-reads it owes.
+    request = helpers.event(_SPACE, "user.request", payload={"text": "shopping on Saturday"})
+    recorded = await built.core.ingest(request)
+    await built.core.handle(
+        EventTrigger(space=_SPACE, seq=recorded.entry.seq, message=request), BACKGROUND
+    )
+    await built.core.handle(
+        SurfaceChangedTrigger(space=_SPACE, diff=(), at=helpers.utcnow(), version=0), BACKGROUND
+    )
+    lifted = filters.parse_filter(
+        (await built.state.get(_SPACE, filters.active_key("shop-promos"))).value  # type: ignore[union-attr]
+    )
+    assert lifted is not None
+    assert lifted.status == "lifted"
+    assert set(lifted.released) == {message.id for message in held}
+    owed = [entry.message.id for entry in await built.core.unhandled(_SPACE)]
+    assert [event_id for event_id in owed if event_id in lifted.released] == [
+        message.id for message in held
+    ]

@@ -4,8 +4,9 @@ Every inbound message enters here. The whole batch is validated first so a rejec
 nothing (docs/contract.md §8): a message whose ``source.app`` is not the caller's app (403
 ``forbidden``, ADR-0030), a ``kind: command`` message, a space disagreement, or any message
 failing the contract's ingress rules raises ``IngestRejected`` with the matching error code.
-Accepted messages are recorded through the Core (dedupe on id); non-duplicates are then routed and
-submitted to a lane fire-and-forget, so the doorbell never awaits a decision.
+Accepted messages are recorded through the Core (dedupe on id); non-duplicates are then routed,
+screened by the intake filters (an event one holds back is recorded and never queued, ADR-0042),
+and submitted to a lane fire-and-forget, so the doorbell never awaits a decision.
 
 Dedupe is kept even when a message's handling later fails: a resend is still dropped. What makes a
 lost event visible is not a resend path but the failure recorded through the Core (PPMA#109) — a
@@ -16,6 +17,7 @@ from collections.abc import Callable
 
 from ppma.core.core import Core
 from ppma.core.triggers import EventTrigger
+from ppma.runtime.filter import IntakeFilters
 from ppma.runtime.ingress.router import Routing
 from ppma.runtime.lanes import LaneItem, Lanes
 from ppma_contracts.envelope import Message
@@ -38,10 +40,19 @@ class IngestRejected(Exception):
 class Doorbell:
     """Validates, records and routes inbound messages (docs/contract.md §8)."""
 
-    def __init__(self, core: Core, router: Routing, lanes: Lanes) -> None:
+    def __init__(
+        self,
+        core: Core,
+        router: Routing,
+        lanes: Lanes,
+        *,
+        filters: IntakeFilters | None = None,
+    ) -> None:
         self._core = core
         self._router = router
         self._lanes = lanes
+        self.filters = filters
+        """Holds back app events an intake filter matches, before the gate (ADR-0042)."""
         self.on_outcome: Callable[[str | None], None] | None = None
         """Told the causation id of every accepted ``command.outcome`` (the owed answers)."""
 
@@ -104,6 +115,10 @@ class Doorbell:
         if result.duplicate:
             return False
         lane_name = await self._router.route(message)
+        if self.filters is not None and await self.filters.screen(
+            space, result.entry.seq, message, lane_name
+        ):
+            return True
         if lane_name is not None:
             self._lanes[lane_name].submit_detached(
                 LaneItem(trigger=EventTrigger(space=space, seq=result.entry.seq, message=message))

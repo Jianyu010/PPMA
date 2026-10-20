@@ -13,6 +13,8 @@ from tests.api import system_helpers as v0
 class _Round:
     """A wake round's result as the facade reads it: here, one that queued no dispatch."""
 
+    released: tuple[()] = ()
+
     def dispatches(self) -> tuple[()]:
         return ()
 

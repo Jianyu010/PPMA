@@ -54,6 +54,8 @@ KINDS = frozenset(
         "missed",
         "unplaced",
         FLOW_CLEARED,
+        "noise_pattern",
+        "filter_probe",
     }
 )
 """The wake kinds (plan §8); an unknown kind in a record is kept as text."""

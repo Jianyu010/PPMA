@@ -111,6 +111,13 @@ async def test_status_ledger_and_settle_follow_a_request(tmp_path: Path, profile
 
 
 @pytest.mark.anyio
+async def test_filters_lists_the_intake_filters_and_starts_empty(tmp_path: Path) -> None:
+    async with running(tmp_path) as app:
+        body = await _get(app, "/_local/filters")
+    assert body == {"space": "me", "filters": []}
+
+
+@pytest.mark.anyio
 async def test_settle_reports_504_when_work_never_settles(tmp_path: Path) -> None:
     async with running(tmp_path, "fake") as app:
         runtime = app.state.runtime

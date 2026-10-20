@@ -15,7 +15,7 @@ from datetime import datetime
 from pydantic import ValidationError
 
 from ppma.core.asking import now_block
-from ppma.core.commander import prompts
+from ppma.core.commander import filter_ops, prompts
 from ppma.core.commander.asked import PastAsk, past_asks, recent
 from ppma.core.commander.holding import TAKE_OPEN_PREFIX
 from ppma.core.commander.plan_ops import load_plans
@@ -98,6 +98,8 @@ class SpaceView:
     """The owner's proactivity dial (#820): the decide framing's level line and the ask cap."""
 
     event_sources: tuple[EventSource, ...] = ()
+    filters: filter_ops.FilterView = field(default_factory=filter_ops.FilterView)
+    """The space's intake filters and noise patterns (ADR-0042)."""
 
     @property
     def labeller(self) -> Labeller:
@@ -154,6 +156,7 @@ async def view(state: StateReader, registry: PluginRegistry, space: str) -> Spac
         asked=past_asks(every.values()),
         take_open=await load_take_open(state, space),
         proactivity=await load_proactivity(state, space),
+        filters=await filter_ops.load(state, space),
     )
 
 
@@ -194,6 +197,12 @@ def decide_blocks(
     ]
     if space_view.guide:
         blocks.append(prompts.guide_block(space_view.guide))
+    if space_view.filters.shown and not fast:
+        # ADR-0042: only a space with filters or noise patterns reads these (and the framing's
+        # filter line), so every other ask is unchanged.
+        blocks.append(prompts.filters_block(filter_ops.render_filters(space_view.filters)))
+        if space_view.filters.candidates():
+            blocks.append(prompts.noise_block(filter_ops.render_patterns(space_view.filters)))
     return tuple(blocks)
 
 
@@ -213,5 +222,7 @@ def decide_labels(
         *entry_sources(space_view.entries, shown),
         *answer_sources(space_view.work.values(), about=woke_by.plain_refs),
         *space_view.event_sources,
+        # The filter blocks name senders, lists and labels of those apps' events (ADR-0042).
+        *(space_view.filters.sources() if space_view.filters.shown else ()),
     )
     return space_view.labeller.sensitivity(sources)
