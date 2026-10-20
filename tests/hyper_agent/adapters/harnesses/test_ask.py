@@ -25,6 +25,7 @@ from ppma.hyper_agent.ports.errors import (
     BudgetExhaustedError,
     PermanentInferenceError,
     TransientInferenceError,
+    UnverifiableBudgetError,
 )
 from ppma.missions.worker import run_dispatch
 
@@ -137,6 +138,24 @@ def test_explicit_budget_refusal_is_not_a_generic_failure(tmp_path: Path, calls:
     assert result.evidence == ()
     assert result.artifacts == ()
     assert agent.requests[-1].task == "mission.run"
+
+
+def test_unverifiable_hard_cap_is_failed_not_budget_exceeded(tmp_path: Path) -> None:
+    """F3: unsupported hard-money capability never masquerades as exhausted spend."""
+    error = UnverifiableBudgetError("cannot verify provider cap; nothing was sent")
+    agent = FakeAgent({"mission.run": error}, clock=_clock)
+    envelope = replace(
+        _envelope(tmp_path),
+        deadline=None,  # Run the refusal path, not the fixed-date timeout path.
+        budget=Budget(max_wall_seconds=60, max_cost_usd=0.01),
+    )
+    result = asyncio.run(run_dispatch(AskHarness(agent, clock=_clock), envelope))
+    assert error.calls == 0
+    assert result.outcome is DispatchOutcome.FAILED
+    assert "UnverifiableBudgetError" in result.log
+    assert "nothing was sent" in result.log
+    assert result.proposed_delta is None
+    assert result.artifacts == ()
 
 
 def test_budget_refusal_survives_the_dispatch_worker(tmp_path: Path) -> None:
