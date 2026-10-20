@@ -5,6 +5,7 @@ import json
 import logging
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import cast
 
 import pytest
 from pydantic import ValidationError
@@ -454,6 +455,7 @@ def test_s1_versioned_keys_isolate_engine_and_immutable_version() -> None:
     first = s1_request_key(request, engine="model-a", version="rev-1")
     assert first == s1_request_key(request, engine="model-a", version="rev-1")
     assert first != ask_request_key(request), "S1 must not reuse an S2 cassette entry"
+    assert first == s1_request_key(request, engine=" model-a ", version=" rev-1 ")
     assert first != s1_request_key(request, engine="model-a", version="rev-2")
     assert first != s1_request_key(request, engine="model-b", version="rev-1")
     assert first != s1_request_key(_request(question="changed"), engine="model-a", version="rev-1")
@@ -514,4 +516,23 @@ def test_s1_key_refuses_ambiguous_custom_key(tmp_path: Path) -> None:
             _store(tmp_path / "ask.json", "replay"),
             key=ask_request_key,
             s1_engine=("model", "rev-1"),
+        )
+
+
+def test_s1_rejects_nonstring_identity_before_keying() -> None:
+    with pytest.raises(CassetteError, match="engine identity and immutable version"):
+        s1_request_key(_request(), engine=cast(str, None), version="rev-1")
+    with pytest.raises(CassetteError, match="engine identity and immutable version"):
+        s1_request_key(_request(), engine="model", version=cast(str, None))
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [None, "model", ("model",), ("model", "version", "extra"), (None, "version"), ("model", None)],
+)
+def test_s1_replay_rejects_malformed_engine_versions(invalid: object, tmp_path: Path) -> None:
+    with pytest.raises(CassetteError, match="S1 cache requires"):
+        ReplayAgent(
+            _store(tmp_path / "unused.json", "replay"),
+            s1_engine=cast(tuple[str, str], invalid),
         )
