@@ -1126,3 +1126,74 @@ async def test_malformed_stream_frame_advances_cursor_and_preserves_following_co
 
     assert received == [1, 2]
     assert "id='2'" in caplog.text
+
+
+async def test_headless_rejects_confirmation_immediately(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    runtime._can_ask = False
+    calls: list[str] = []
+
+    @runtime.local_tool("demo.ask_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        calls.append(call.command_id)
+        return {}
+
+    cmd = command("demo.ask_thing", args={}, confidence=1.0)
+    await runtime._handle_command(cmd)
+    await runtime._handle_command(cmd)  # replay must not mint a second outcome
+    await runtime.deliver_outbox()
+
+    assert calls == []
+    assert runtime.pending_confirmations() == []
+    outcomes = [item for item in backend.outcome_posts() if item["causation_id"] == cmd.id]
+    assert len(outcomes) == 1
+    assert outcomes[0]["payload"]["status"] == "rejected"
+    assert outcomes[0]["payload"]["path"] == "auto"
+    assert "cannot ask" in outcomes[0]["payload"]["detail"]
+
+
+async def test_headless_still_executes_auto_commands(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    runtime._can_ask = False
+    calls: list[str] = []
+
+    @runtime.local_tool("demo.do_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        calls.append(call.command_id)
+        return {}
+
+    cmd = command("demo.do_thing", confidence=0.95)
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    assert calls == [cmd.id]
+    assert backend.outcome_posts()[-1]["payload"]["status"] == "executed"
+
+
+async def test_headless_recovery_rejects_pending_confirmation(
+    runtime_factory: RuntimeFactory, tmp_path: Path, backend: Any, command: CommandFactory
+) -> None:
+    store_path = tmp_path / "recover-headless.db"
+    interactive = runtime_factory(store_path)
+
+    @interactive.local_tool("demo.ask_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        raise AssertionError("confirmation handler should never run")
+
+    cmd = command("demo.ask_thing", confidence=1.0)
+    await interactive._handle_command(cmd)
+    assert [c.command_id for c in interactive.pending_confirmations()] == [cmd.id]
+
+    headless = runtime_factory(store_path)
+    headless._can_ask = False
+    await headless._recover()
+    await headless.deliver_outbox()
+
+    assert headless.pending_confirmations() == []
+    outcome = headless.recorded_outcome(cmd.id)
+    assert outcome is not None
+    assert outcome.payload["status"] == "rejected"
+    assert "cannot ask" in outcome.payload["detail"]
+    assert len([item for item in backend.outcome_posts() if item["causation_id"] == cmd.id]) == 1
