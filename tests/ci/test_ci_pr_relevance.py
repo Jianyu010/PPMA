@@ -33,9 +33,7 @@ class FakeGitHub:
             return self.issues[int(path.split("/")[2])]
         raise AssertionError(path)
 
-    def pages(
-        self, path: str, key: str | None = None, limit: int = 30
-    ) -> list[dict[str, Any]]:
+    def pages(self, path: str, key: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
         assert key is None
         return self.events.get(int(path.split("/")[2]), [])
 
@@ -43,9 +41,7 @@ class FakeGitHub:
         return self.permission
 
 
-def pr(
-    *, linked: str = "Part of #17", attested: bool = False
-) -> dict[str, Any]:
+def pr(*, linked: str = "Part of #17", attested: bool = False) -> dict[str, Any]:
     return {
         "number": 23,
         "created_at": OPENED,
@@ -86,8 +82,17 @@ def test_five_merges_stale_regardless_of_pr_age() -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["edited", "reopened", "closed", "labeled", "unlabeled", "assigned",
-             "milestoned", "demilestoned"],
+    "name",
+    [
+        "edited",
+        "reopened",
+        "closed",
+        "labeled",
+        "unlabeled",
+        "assigned",
+        "milestoned",
+        "demilestoned",
+    ],
 )
 def test_any_linked_issue_state_change_requires_renewal(name: str) -> None:
     gh = FakeGitHub()
@@ -99,8 +104,10 @@ def test_any_linked_issue_state_change_requires_renewal(name: str) -> None:
 def test_issue_comment_and_cross_reference_are_not_state_changes() -> None:
     gh = FakeGitHub()
     gh.issues[17] = {"created_at": "2026-10-01T00:00:00Z"}
-    gh.events[17] = [issue_event("commented", "2026-10-16T00:00:00Z"),
-                     issue_event("cross-referenced", "2026-10-17T00:00:00Z")]
+    gh.events[17] = [
+        issue_event("commented", "2026-10-16T00:00:00Z"),
+        issue_event("cross-referenced", "2026-10-17T00:00:00Z"),
+    ]
     assert relevance_problems(gh, pr()) == []
 
 
@@ -109,8 +116,12 @@ def test_maintainer_approval_after_changes_resets_merge_budget() -> None:
     gh.issues[17] = {"created_at": "2026-10-01T00:00:00Z"}
     gh.events[17] = [issue_event("labeled", "2026-10-16T00:00:00Z")]
     gh.events[23] = [
-        {"event": "labeled", "created_at": REVIEWED,
-         "label": {"name": ATTEST}, "actor": {"login": "maintainer"}}
+        {
+            "event": "labeled",
+            "created_at": REVIEWED,
+            "label": {"name": ATTEST},
+            "actor": {"login": "maintainer"},
+        }
     ]
     gh.merges = [merge("2026-10-16T01:00:00Z")] * 8
     assert relevance_problems(gh, pr(attested=True)) == []
@@ -123,8 +134,12 @@ def test_old_label_without_new_human_approval_cannot_clear_issue_update() -> Non
     gh.issues[17] = {"created_at": "2026-10-01T00:00:00Z"}
     gh.events[17] = [issue_event("reopened", "2026-10-19T00:00:00Z")]
     gh.events[23] = [
-        {"event": "labeled", "created_at": REVIEWED,
-         "label": {"name": ATTEST}, "actor": {"login": "maintainer"}}
+        {
+            "event": "labeled",
+            "created_at": REVIEWED,
+            "label": {"name": ATTEST},
+            "actor": {"login": "maintainer"},
+        }
     ]
     assert relevance_problems(gh, pr(attested=True))
 
@@ -133,8 +148,12 @@ def test_bot_or_nonmaintainer_label_is_not_attestation() -> None:
     gh = FakeGitHub()
     gh.issues[17] = {"created_at": "2026-10-01T00:00:00Z"}
     gh.events[23] = [
-        {"event": "labeled", "created_at": REVIEWED,
-         "label": {"name": ATTEST}, "actor": {"login": "github-actions[bot]"}}
+        {
+            "event": "labeled",
+            "created_at": REVIEWED,
+            "label": {"name": ATTEST},
+            "actor": {"login": "github-actions[bot]"},
+        }
     ]
     assert "no maintainer" in relevance_problems(gh, pr(attested=True))[0]
     gh.events[23][0]["actor"]["login"] = "user"
@@ -161,8 +180,12 @@ def test_merge_preflight_rechecks_even_a_green_gate(monkeypatch: pytest.MonkeyPa
             assert method == "GET"
             assert path == "/pulls/23"
             return {
-                "state": "open", "draft": False, "base": {"ref": "main"},
-                "head": {"sha": "a" * 40}, "labels": [], "created_at": OPENED,
+                "state": "open",
+                "draft": False,
+                "base": {"ref": "main"},
+                "head": {"sha": "a" * 40},
+                "labels": [],
+                "created_at": OPENED,
             }
 
     monkeypatch.setattr(
