@@ -815,6 +815,49 @@ async def test_cancelled_stuck_cleanup_quarantines_slot_and_returns(
     assert calls[-1].cwd == agent._core_path()
 
 
+@pytest.mark.anyio
+async def test_cancelled_clear_failure_preserves_cancelled_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F14: a filesystem error during cancelled cleanup cannot replace cancellation."""
+    import threading
+
+    from ppma.hyper_agent.adapters.agents import cli_agents
+
+    entered = threading.Event()
+    fail_clear = threading.Event()
+
+    def failing_clear(_path: Path) -> None:
+        entered.set()
+        assert fail_clear.wait(timeout=5)
+        raise PermissionError("injected workdir cleanup error")
+
+    monkeypatch.setattr(cli_agents, "_empty_dir", failing_clear)
+    agent = CliAgent(
+        "opencode",
+        clock=lambda: datetime.now(UTC),
+        hidden=(),
+        run=_answering_runner([], "opencode"),
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
+        workdir_root=tmp_path,
+    )
+    task = asyncio.create_task(agent.ask(_request()))
+    try:
+        assert await asyncio.to_thread(entered.wait, 2)
+        task.cancel()
+        await asyncio.sleep(0)  # enter the cancellation handler before cleanup fails
+    finally:
+        fail_clear.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    for _ in range(100):
+        if not cli_agents._core_slots:
+            break
+        await asyncio.sleep(0.01)
+    assert not cli_agents._core_slots
+
+
 def test_concurrent_core_slot_claims_are_thread_safe(tmp_path: Path) -> None:
     """F12: different event loops/threads cannot claim the same cwd slot."""
     from concurrent.futures import ThreadPoolExecutor
