@@ -32,7 +32,7 @@ from ppma_contracts.standard import (
 pytestmark = pytest.mark.anyio
 
 CommandFactory = Callable[..., Message]
-RuntimeFactory = Callable[[Path], AppRuntime]
+RuntimeFactory = Callable[..., AppRuntime]
 
 
 def _app_rows(runtime: AppRuntime) -> list[str]:
@@ -105,6 +105,168 @@ async def test_unknown_tool_is_rejected(
     await runtime.deliver_outbox()
 
     assert backend.outcome_posts()[-1]["payload"]["status"] == "rejected"
+
+
+async def test_headless_runtime_rejects_unanswerable_ask(
+    runtime_factory: RuntimeFactory, tmp_path: Path, backend: Any, command: CommandFactory
+) -> None:
+    app = runtime_factory(tmp_path / "headless.db", can_ask=False)
+    calls: list[str] = []
+
+    @app.local_tool("demo.ask_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        calls.append(call.command_id)
+        return {"ok": True}
+
+    cmd = command("demo.ask_thing", confidence=1.0)
+    await app._handle_command(cmd)
+    await app._handle_command(cmd)  # replay cannot execute or duplicate a terminal outcome
+    await app.deliver_outbox()
+
+    assert calls == []
+    assert app.pending_confirmations() == []
+    outcomes = backend.outcome_posts()
+    assert len(outcomes) == 1
+    assert outcomes[0]["payload"]["status"] == "rejected"
+    assert outcomes[0]["payload"]["path"] == "auto"
+    assert "cannot ask" in outcomes[0]["payload"]["detail"]
+
+
+async def test_headless_runtime_still_executes_auto_commands(
+    runtime_factory: RuntimeFactory, tmp_path: Path, backend: Any, command: CommandFactory
+) -> None:
+    app = runtime_factory(tmp_path / "headless-auto.db", can_ask=False)
+    calls: list[str] = []
+
+    @app.local_tool("demo.do_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        calls.append(call.command_id)
+        return {"ok": True}
+
+    cmd = command("demo.do_thing", confidence=0.9)
+    await app._handle_command(cmd)
+    await app.deliver_outbox()
+
+    assert calls == [cmd.id]
+    assert backend.outcome_posts()[-1]["payload"]["status"] == "executed"
+
+
+async def test_headless_recovery_finishes_existing_asking_confirmation(
+    runtime_factory: RuntimeFactory, tmp_path: Path, backend: Any, command: CommandFactory
+) -> None:
+    store = tmp_path / "headless-recovery.db"
+    first = runtime_factory(store)
+
+    @first.local_tool("demo.ask_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        raise AssertionError("must not execute")
+
+    cmd = command("demo.ask_thing", confidence=1.0)
+    await first._handle_command(cmd)
+    assert len(first.pending_confirmations()) == 1
+
+    second = runtime_factory(store, can_ask=False)
+    await second._recover()
+    await second._recover()
+    await second.deliver_outbox()
+
+    assert second.pending_confirmations() == []
+    posts = backend.outcome_posts()
+    assert len(posts) == 1
+    assert posts[0]["payload"]["status"] == "rejected"
+    assert posts[0]["payload"]["path"] == "auto"
+    assert "confirmation required" in posts[0]["payload"]["detail"]
+
+
+async def test_headless_recovery_preserves_expired_asked_outcome(
+    runtime_factory: RuntimeFactory,
+    tmp_path: Path,
+    backend: Any,
+    command: CommandFactory,
+    clock: ManualClock,
+) -> None:
+    store = tmp_path / "headless-expired.db"
+    first = runtime_factory(store)
+
+    @first.local_tool("demo.ask_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        raise AssertionError("must not execute")
+
+    cmd = command("demo.ask_thing", confidence=1.0, expires_in=10)
+    await first._handle_command(cmd)
+    clock.advance(timedelta(seconds=11))
+
+    second = runtime_factory(store, can_ask=False)
+    await second._recover()
+    await second.deliver_outbox()
+
+    assert second.pending_confirmations() == []
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "expired"
+    assert payload["path"] == "asked"
+
+
+async def test_headless_recovery_leaves_other_space_asking_untouched(
+    runtime_factory: RuntimeFactory, tmp_path: Path, backend: Any, command: CommandFactory
+) -> None:
+    app = runtime_factory(tmp_path / "multi-space.db", can_ask=False)
+    foreign = command("demo.ask_thing", confidence=1.0).model_copy(update={"space": "old-space"})
+    app._store.insert_command_if_absent(
+        "old-space",
+        foreign.id,
+        foreign.type,
+        CommandState.ASKING,
+        foreign.model_dump_json(),
+        foreign.expires_at.isoformat() if foreign.expires_at else None,
+    )
+
+    await app._recover()
+    await app.deliver_outbox()
+
+    record = app._store.get_command("old-space", foreign.id)
+    assert record is not None
+    assert record.state is CommandState.ASKING
+    assert backend.outcome_posts() == []
+
+
+async def test_recovery_and_expiry_ignore_foreign_space(
+    runtime_factory: RuntimeFactory,
+    tmp_path: Path,
+    backend: Any,
+    command: CommandFactory,
+    clock: ManualClock,
+) -> None:
+    app = runtime_factory(tmp_path / "foreign-sweep.db")
+    foreign_started = command("demo.do_thing").model_copy(update={"space": "other-space"})
+    foreign_asking = command("demo.ask_thing", expires_in=10).model_copy(
+        update={"space": "other-space"}
+    )
+    for cmd, state in (
+        (foreign_started, CommandState.STARTED),
+        (foreign_asking, CommandState.ASKING),
+    ):
+        app._store.insert_command_if_absent(
+            cmd.space,
+            cmd.id,
+            cmd.type,
+            state,
+            cmd.model_dump_json(),
+            cmd.expires_at.isoformat() if cmd.expires_at else None,
+        )
+
+    clock.advance(timedelta(seconds=11))
+    await app._recover()
+    await app._sweep_expired()
+    await app.deliver_outbox()
+
+    for cmd, state in (
+        (foreign_started, CommandState.STARTED),
+        (foreign_asking, CommandState.ASKING),
+    ):
+        record = app._store.get_command(cmd.space, cmd.id)
+        assert record is not None
+        assert record.state is state
+    assert backend.outcome_posts() == []
 
 
 async def test_ask_accept_executes_with_path_asked(

@@ -147,7 +147,10 @@ class AppRuntime:
         client: ContractClient,
         store_path: Path,
         clock: Clock | None = None,
+        *,
+        can_ask: bool = True,
     ) -> None:
+        self._can_ask = can_ask
         self._manifest = manifest
         self._client = client
         self._clock: Clock = clock or SystemClock()
@@ -680,7 +683,24 @@ class AppRuntime:
 
     async def _recover(self) -> None:
         """Resolve commands left ``started`` by a crash: never re-run, report or reconcile."""
+        if not self._can_ask:
+            for record in self._store.commands_in_state(CommandState.ASKING):
+                if record.space != self._space:
+                    continue
+                command = Message.model_validate_json(record.command_json)
+                payload = (
+                    _payload(OutcomeStatus.EXPIRED, OutcomePath.ASKED)
+                    if self._expired(command)
+                    else _payload(
+                        OutcomeStatus.REJECTED,
+                        OutcomePath.AUTO,
+                        detail=self._unanswerable_detail(command.type),
+                    )
+                )
+                await self._finish(command, payload, expected=CommandState.ASKING)
         for record in self._store.commands_in_state(CommandState.STARTED):
+            if record.space != self._space:
+                continue
             command = Message.model_validate_json(record.command_json)
             path = self._route(command, self._manifest.tool(command.type))
             if self._is_local(command.type):
@@ -759,6 +779,8 @@ class AppRuntime:
         """Turn unanswered asks whose deadline passed into ``expired`` (``path: asked``)."""
         now = self._clock.now()
         for record in self._store.commands_in_state(CommandState.ASKING):
+            if record.space != self._space:
+                continue
             command = Message.model_validate_json(record.command_json)
             if command.expires_at is not None and now >= command.expires_at:
                 await self._finish(
@@ -798,7 +820,7 @@ class AppRuntime:
                 and not self._expired(command)
             )
             asks = asks and self._route(command, tool) is OutcomePath.ASKED
-        target = CommandState.ASKING if asks else CommandState.STARTED
+        target = CommandState.ASKING if asks and self._can_ask else CommandState.STARTED
         if not self._store.claim(space, command.id, CommandState.NEW, target):
             return  # another path already took this command
         if invalid is not None:
@@ -813,6 +835,16 @@ class AppRuntime:
             )
             return
         if asks:
+            if not self._can_ask:
+                await self._finish(
+                    command,
+                    _payload(
+                        OutcomeStatus.REJECTED,
+                        OutcomePath.AUTO,
+                        detail=self._unanswerable_detail(command.type),
+                    ),
+                )
+                return
             return  # now a pending confirmation; the app UI answers it via confirm()
         if kind in (_Kind.UNKNOWN, _Kind.UNSUPPORTED):
             await self._finish(
@@ -996,6 +1028,12 @@ class AppRuntime:
 
     def _expired(self, command: Message) -> bool:
         return command.expires_at is not None and self._clock.now() >= command.expires_at
+
+    def _unanswerable_detail(self, command_type: str) -> str:
+        """Explain why a headless runtime cannot route an interactive request."""
+        if command_type in self._questions:
+            return "question requires the user, but this app cannot ask"
+        return "confirmation required, but this app cannot ask the user"
 
     def _route(self, command: Message, tool: ToolDecl | None) -> OutcomePath:
         """The path this command is routed down: ``auto`` iff the policy auto-executes it."""
