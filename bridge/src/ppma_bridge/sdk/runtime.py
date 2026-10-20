@@ -1093,7 +1093,7 @@ class AppRuntime:
         try:
             result = await handler(call)
         except Refused as exc:
-            await self._finish(command, _payload(OutcomeStatus.REJECTED, path, detail=exc.reason))
+            await self._finish(command, _refusal_payload(path, exc.reason))
             return
         except Exception as exc:
             await self._finish(
@@ -1138,7 +1138,7 @@ class AppRuntime:
             return
         except Refused as exc:
             # Roll back the local effect before writing a rejected terminal outcome.
-            await self._finish(command, _payload(OutcomeStatus.REJECTED, path, detail=exc.reason))
+            await self._finish(command, _refusal_payload(path, exc.reason))
             return
         except Exception as exc:
             # The transaction rolled back; record the failure in a fresh transaction.
@@ -1299,6 +1299,13 @@ class AppRuntime:
         while True:
             await asyncio.sleep(EXPIRY_POLL)
             await self._sweep_expired()
+
+
+def _refusal_payload(path: OutcomePath, reason: str) -> CommandOutcomePayload:
+    """Keep a handler refusal distinct from a user declining an asked confirmation."""
+    if path is OutcomePath.ASKED:
+        return _payload(OutcomeStatus.FAILED, path, detail=f"handler refused: {reason}")
+    return _payload(OutcomeStatus.REJECTED, path, detail=reason)
 
 
 def _payload(
