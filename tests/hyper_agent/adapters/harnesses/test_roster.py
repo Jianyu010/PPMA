@@ -471,6 +471,7 @@ async def test_decide_capabilities_follow_check_in_and_are_vendor_free() -> None
     assert "medium: can read and edit files and run commands" in shell
     assert "no repository checkout" in shell
     assert "proposal for Core review" in shell
+    assert not shell.startswith("Mission capabilities")
     for statement in (no_workspace, files_only, shell):
         for vendor in ("claude-code", "codex", "opencode", "openai"):
             assert vendor not in statement
@@ -527,6 +528,7 @@ async def test_decide_capabilities_qualify_the_engine_when_clearances_change_ran
     assert "can read and edit files; no command execution" in hint
     assert "can read and edit files and run commands" in hint
     assert "the selected tool capability is not guaranteed until dispatch" in hint
+    assert ") OR (" in hint
     assert "medium: can read and edit files and run commands" not in hint
 
 
