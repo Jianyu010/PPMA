@@ -76,7 +76,8 @@ export function renderModel(root) {
       state.dispatch = await engines.dispatch.list();
     } catch (error) {
       state.dispatch = [];
-      if (sources.engines.mode === "live") {
+      // A failed re-read never replaces another slot's message (a save's confirmation).
+      if (sources.engines.mode === "live" && (!state.message || state.message.slot === "dispatch")) {
         state.message = { slot: "dispatch", tone: "error", text: describe(error) };
       }
     }
@@ -312,7 +313,14 @@ export function renderModel(root) {
       state.message = { slot: "dispatch", tone: "error", text: describe(error, view.kind) };
       // The row outlived its engine (a raced or missed change): re-read the roster so the GUI
       // stops offering an id the backend has already stopped accepting (#934).
-      if (error instanceof PpmaError && error.status === 422) await loadDispatch();
+      if (error instanceof PpmaError && error.status === 422) {
+        state.message = {
+          slot: "dispatch",
+          tone: "error",
+          text: "That engine can no longer run tasks; the list was refreshed.",
+        };
+        await loadDispatch();
+      }
     }
     state.busy = null;
     draw();
@@ -882,7 +890,9 @@ export function renderModel(root) {
   const onEnginesChanged = async () => {
     if (!root.isConnected) return;
     await loadDispatch();
-    if (!typing()) draw();
+    // Under the caret the redraw waits for the next health tick, which honours redrawWanted.
+    if (typing()) redrawWanted = true;
+    else draw();
   };
   window.addEventListener?.("ppma:engines-changed", onEnginesChanged);
 
