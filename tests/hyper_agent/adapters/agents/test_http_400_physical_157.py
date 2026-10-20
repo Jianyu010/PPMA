@@ -25,6 +25,7 @@ from ppma.hyper_agent.ports import (
     JsonShape,
     PermanentInferenceError,
     TextShape,
+    UnverifiableBudgetError,
 )
 
 NOW = datetime(2026, 10, 21, tzinfo=UTC)
@@ -226,7 +227,7 @@ def test_explicit_money_cap_without_pre_egress_provider_bound_is_zero_post(
         task="mission.run",
         budget=replace(_request().budget, max_cost_usd=limit),
     )
-    with pytest.raises(BudgetExhaustedError, match="before egress") as caught:
+    with pytest.raises(UnverifiableBudgetError, match="cannot be verified") as caught:
         asyncio.run(_agent(post).ask(request))
     assert caught.value.calls == 0
     assert post.sent == []

@@ -153,6 +153,8 @@ class WorkerRecord(_Frozen):
     created_at: AwareUtc
     last_input_at: AwareUtc
     missions: int = Field(default=0, ge=0)
+    dispatches: tuple[str, ...] = ()
+    """The dispatch ids of the missions this Worker ran, in order; its node links them (#917)."""
     rejected_in_row: int = Field(default=0, ge=0)
     """Missions on this Worker the Core rejected in a row; two is topic drift (point 7)."""
 

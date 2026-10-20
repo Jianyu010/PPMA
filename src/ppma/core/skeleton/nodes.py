@@ -41,6 +41,8 @@ REPLACED = "replaced"
 CONTRADICTS = "contradicts"
 DERIVED_FROM = "derived_from"
 PART_OF = "part_of"
+RAN = "ran"
+"""worker -> the missions (dispatch nodes) it ran (ADR-0041 point 8)."""
 
 PLUGIN_REF_PREFIX = "plugin:"
 """Prefix of a plug-in version ref (``plugin:<kind>/<name>@<version>``); its node lives in
@@ -67,6 +69,8 @@ class NodeKind(StrEnum):
     MISSION = "mission"
     PLAN = "plan"
     PLUGIN_VERSION = "plugin_version"
+    WORKER = "worker"
+    """A mission Worker that left the live set: retired or archived (ADR-0041 point 8)."""
 
 
 class _Frozen(BaseModel):

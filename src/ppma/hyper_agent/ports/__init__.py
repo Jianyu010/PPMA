@@ -34,6 +34,7 @@ from ppma.hyper_agent.ports.errors import (
     NotClearedError,
     PermanentInferenceError,
     TransientInferenceError,
+    UnverifiableBudgetError,
     is_transient,
 )
 from ppma.hyper_agent.ports.harness import (
@@ -89,6 +90,7 @@ __all__ = [
     "ToolSpec",
     "TransientInferenceError",
     "TrustLevel",
+    "UnverifiableBudgetError",
     "Usage",
     "check_route_key",
     "is_transient",

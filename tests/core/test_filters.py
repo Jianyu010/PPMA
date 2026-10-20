@@ -1,0 +1,255 @@
+"""Intake filter records and checks (ADR-0042): patterns, roots, probes, and filter ops."""
+
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+
+from ppma.core import filters
+from ppma.core.commander.answers import CommanderAnswer
+from ppma.core.commander.filter_ops import FilterView, validate
+from ppma.core.triggers import BACKGROUND
+from ppma.runtime.filter import IntakeFilters
+from ppma_contracts.envelope import Kind, Message, Source
+from ppma_contracts.ids import new_ulid
+
+_NOW = datetime(2026, 10, 21, 9, tzinfo=UTC)
+_BASE = "gmail:gmail.message_received"
+
+
+def _message(app: str, type_: str, payload: dict[str, Any]) -> Message:
+    return Message(
+        id=new_ulid(),
+        kind=Kind.EVENT,
+        type=type_,
+        space="me",
+        source=Source(app=app, app_version="1"),
+        occurred_at=_NOW,
+        payload=payload,
+    )
+
+
+def _tally(pattern: str, noise: int, digest: int = 0) -> filters.PatternTally:
+    return filters.PatternTally(pattern=pattern, noise=noise, digest=digest)
+
+
+def test_patterns_group_by_sender_list_labels_and_repo() -> None:
+    mail = _message(
+        "gmail",
+        "gmail.message_received",
+        {
+            "headers": {"from": "Deals <Deals@Shop.Example>", "list-id": "<news.shop.example>"},
+            "labels": ["CATEGORY_PROMOTIONS"],
+        },
+    )
+    assert filters.patterns_of(mail) == (
+        _BASE,
+        f"{_BASE}|sender=deals@shop.example",
+        f"{_BASE}|sender_domain=shop.example",
+        f"{_BASE}|list=<news.shop.example>",
+        f"{_BASE}|label=CATEGORY_PROMOTIONS",
+    )
+    check = _message("code", "code.check_finished", {"repo": "Jianyu010/PPMA"})
+    assert "code:code.check_finished|repo=Jianyu010/PPMA" in filters.patterns_of(check)
+
+
+def test_the_users_words_outcomes_and_ppma_are_never_filtered() -> None:
+    assert filters.patterns_of(_message("notes", "user.request", {"text": "hi"})) == ()
+    assert filters.patterns_of(_message("notes", "command.outcome", {})) == ()
+    assert filters.patterns_of(_message("inbox", "inbox.read", {})) == ()
+    assert filters.patterns_of(_message("ppma", "ppma.stream_status", {})) == ()
+
+
+def test_a_filter_matches_its_pattern_but_not_its_exceptions() -> None:
+    item = filters.IntakeFilter(
+        filter_id="mail",
+        match=_BASE,
+        exceptions=(f"{_BASE}|sender_domain=github.com",),
+        reason="r",
+        installed_at=_NOW,
+        installed_by="d",
+        root=filters.Root(noise=20, digest=0),
+    )
+    assert item.matches((_BASE, f"{_BASE}|sender_domain=shop.example"))
+    assert not item.matches((_BASE, f"{_BASE}|sender_domain=github.com"))
+
+
+def test_a_root_needs_enough_noise_at_a_high_share_after_exceptions() -> None:
+    github = f"{_BASE}|sender_domain=github.com"
+    patterns = {_BASE: _tally(_BASE, 30, 12), github: _tally(github, 2, 11)}
+    assert filters.root_of(_BASE, (), patterns) is None  # 30 of 42 is not 90%
+    root = filters.root_of(_BASE, (github,), patterns)
+    assert root is not None
+    assert (root.noise, root.digest) == (28, 1)
+    assert filters.root_of(_BASE, (), {_BASE: _tally(_BASE, filters.ROOT_NOISE - 1)}) is None
+
+
+def test_one_match_in_probe_every_is_let_through() -> None:
+    tally: filters.HeldTally | None = None
+    held = 0
+    for seq in range(1, 2 * filters.PROBE_EVERY + 1):
+        probe = filters.is_probe(tally)
+        tally = filters.held_update(tally, "f", event_id=f"e{seq}", seq=seq, at=_NOW, probe=probe)
+        held += 0 if probe else 1
+    assert tally is not None
+    assert tally.probes == 2
+    assert tally.held == held == 2 * filters.PROBE_EVERY - 2
+
+
+def test_validate_installs_only_on_a_root_and_lifts_only_active_filters() -> None:
+    shop = f"{_BASE}|sender_domain=shop.example"
+    view = FilterView(patterns={shop: _tally(shop, 25), _BASE: _tally(_BASE, 25, 25)})
+    answer = CommanderAnswer.model_validate(
+        {
+            "filters": [
+                {"op": "install", "filter_id": "shop", "match": shop, "reason": "no shopping"},
+                {"op": "install", "filter_id": "all", "match": _BASE, "reason": "all mail"},
+                {"op": "install", "match": "never:seen", "reason": "made up"},
+                {"op": "lift", "filter_id": "gone", "reason": "x"},
+            ]
+        }
+    )
+    ops, unmet = validate(answer.filters, view, ids=lambda: "generated")
+    assert [(op.op, op.filter_id) for op in ops] == [("install", "shop")]
+    notes = " | ".join(str(ref.note) for ref in unmet)
+    assert "no root" in notes
+    assert "not a pattern PPMA has seen" in notes
+    assert "no active filter" in notes
+
+
+def test_candidates_skip_patterns_an_active_filter_covers() -> None:
+    shop = f"{_BASE}|sender_domain=shop.example"
+    patterns = {shop: _tally(shop, 25), _BASE: _tally(_BASE, 40)}
+    item = filters.IntakeFilter(
+        filter_id="all",
+        match=_BASE,
+        reason="r",
+        installed_at=_NOW,
+        installed_by="d",
+        root=filters.Root(noise=40, digest=0),
+    )
+    assert [tally.pattern for tally in filters.candidates(patterns, ())] == [_BASE, shop]
+    assert filters.candidates(patterns, (item,)) == []
+
+
+def _filter(filter_id: str, match: str) -> filters.IntakeFilter:
+    return filters.IntakeFilter(
+        filter_id=filter_id,
+        match=match,
+        reason="r",
+        installed_at=_NOW,
+        installed_by="d",
+        root=filters.Root(noise=25, digest=0),
+    )
+
+
+def test_a_rejected_lift_does_not_free_its_pattern_for_an_install() -> None:
+    """Review F8: a lift with no reason is dropped, so its filter still holds the pattern."""
+    shop = f"{_BASE}|sender_domain=shop.example"
+    view = FilterView(filters={"old": _filter("old", shop)}, patterns={shop: _tally(shop, 25)})
+    answer = CommanderAnswer.model_validate(
+        {
+            "filters": [
+                {"op": "lift", "filter_id": "old", "reason": ""},
+                {"op": "install", "filter_id": "new", "match": shop, "reason": "promos"},
+            ]
+        }
+    )
+    ops, unmet = validate(answer.filters, view, ids=lambda: "generated")
+    assert ops == ()
+    assert any("already holds" in str(ref.note) for ref in unmet)
+
+
+class _Core:
+    def __init__(self, active: list[filters.IntakeFilter], results: dict[str, str]) -> None:
+        self.active = active
+        self.results = results
+        self.asked: list[str] = []
+
+    async def intake_filters(self, space: str) -> list[filters.IntakeFilter]:
+        return self.active
+
+    async def hold(
+        self, space: str, seq: int, message: Message, filter_id: str
+    ) -> filters.HoldResult:
+        self.asked.append(filter_id)
+        result = self.results[filter_id]
+        assert result in ("held", "probe", "gone")
+        return result  # type: ignore[return-value]  # one of the three, checked above
+
+
+@pytest.mark.anyio
+async def test_screen_hands_an_event_on_only_when_a_filter_was_lifted_under_it() -> None:
+    """Review F9: a lifted first match lets the next filter hold; a probe still goes through."""
+    mail = _message("gmail", "gmail.message_received", {"headers": {"from": "a@shop.example"}})
+    both = [_filter("first", _BASE), _filter("second", f"{_BASE}|sender_domain=shop.example")]
+    gone = _Core(both, {"first": "gone", "second": "held"})
+    assert await IntakeFilters(gone).screen("me", 1, mail, BACKGROUND.name) is True
+    assert gone.asked == ["first", "second"]
+    probe = _Core(both, {"first": "probe", "second": "held"})
+    assert await IntakeFilters(probe).screen("me", 1, mail, BACKGROUND.name) is False
+    assert probe.asked == ["first"]
+
+
+def test_an_exception_must_be_finer_and_an_install_is_once_per_answer() -> None:
+    """Review F10 and F11."""
+    shop = f"{_BASE}|sender=a@shop.example"
+    other = f"{_BASE}|sender=b@other.example"
+    view = FilterView(
+        patterns={shop: _tally(shop, 30, 12), other: _tally(other, 0, 11), _BASE: _tally(_BASE, 40)}
+    )
+    answer = CommanderAnswer.model_validate(
+        {
+            "filters": [
+                # F10: a one-field match has no finer pattern; this would fake 30/31 noise.
+                {
+                    "op": "install",
+                    "filter_id": "a",
+                    "match": shop,
+                    "except": [other],
+                    "reason": "r",
+                },
+                {"op": "install", "filter_id": "b", "match": _BASE, "reason": "r"},
+                {"op": "install", "filter_id": "b", "match": _BASE, "reason": "again"},
+                {"op": "install", "filter_id": "c", "match": _BASE, "reason": "same match"},
+            ]
+        }
+    )
+    ops, unmet = validate(answer.filters, view, ids=lambda: "generated")
+    assert [op.filter_id for op in ops] == ["b"]
+    notes = [str(ref.note) for ref in unmet]
+    assert any("is not a finer pattern" in note for note in notes)
+    assert any("installed twice" in note for note in notes)
+    assert len(unmet) == 3
+
+
+def test_a_filter_is_lifted_once_and_a_repeated_exception_counts_once() -> None:
+    """Review F13 and F14."""
+    github = f"{_BASE}|sender_domain=github.com"
+    active = _filter("old", f"{_BASE}|sender_domain=shop.example")
+    view = FilterView(
+        filters={"old": active},
+        patterns={_BASE: _tally(_BASE, 30, 2), github: _tally(github, 6, 1)},
+    )
+    answer = CommanderAnswer.model_validate(
+        {
+            "filters": [
+                {"op": "lift", "filter_id": "old", "reason": "shopping", "reread": 5},
+                {"op": "lift", "filter_id": "old", "reason": "shopping", "reread": 5},
+                # 30 - 6 = 24 noise once; subtracted twice it would fall below the root.
+                {
+                    "op": "install",
+                    "filter_id": "mail",
+                    "match": _BASE,
+                    "except": [github, github],
+                    "reason": "r",
+                },
+            ]
+        }
+    )
+    ops, unmet = validate(answer.filters, view, ids=lambda: "generated")
+    assert [(op.op, op.filter_id) for op in ops] == [("lift", "old"), ("install", "mail")]
+    assert ops[1].exceptions == (github,)
+    assert ops[1].root is not None
+    assert ops[1].root.noise == 24
+    assert [str(ref.note) for ref in unmet] == ["filter 'old' is lifted twice in this answer"]

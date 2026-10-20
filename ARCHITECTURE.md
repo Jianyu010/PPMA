@@ -22,7 +22,7 @@ Goal-seeking agents remain, but as **bounded missions PPMA launches**, sandboxed
 proposals until PPMA's Epistemic Core accepts them.
 
 ```
-apps → /messages → doorbell/router → Ingestor [gate → extract → jurisdiction] → commit
+apps → /messages → doorbell/router → intake filter → Ingestor [gate → extract → jurisdiction] → commit
       → wake (surface change, answer, plan step, until, batch) → Commander → commit → delivery → apps
       ↺ outcomes and answers return as events; mission reports return through the Ingestor
 ```
@@ -194,6 +194,14 @@ The persistent, doorbell-triggered daemon.
   and enforces ingress rules (`check_inbound`) before anything is recorded (ADR-0011), then routes
   new events to lanes. Internal timers and dispatch results enter lanes as typed triggers; they do not
   pass the app-message doorbell.
+- **Intake filter** (`runtime/filter.py`, ADR-0042) — screens every app event routed to the
+  background lane against the space's active intake filters (model-free patterns: app, type,
+  sender, list, labels, repo, kind). A match is held: the Core records a decision naming the filter
+  and counts it, and the event is never queued, so no model sees it; one match in 25 goes through
+  as the filter's probe. The filters are Core state the Commander installs and lifts (`filters[]`
+  beside `plans[]`, `core/commander/filter_ops.py`), each resting on the gate's own noise
+  verdicts on its pattern (`core/filters.py`, counted by `core/facade/filtering.py`); a lift reads
+  the newest held events again.
 - **Router** — sorts recorded messages into lanes by kind; no model call (whether an event matters
   is the Ingestor's gate, ADR-0026). `user.*` events are never triaged away: a user is waiting, so
   they go to the `interactive` lane. The built-in inbox's human `ui.ask` answers and dismissals
@@ -471,7 +479,22 @@ modules and their record shapes; its §12 lists where the code deviates from the
   cannot fire yet: a partition records no engine, model or trust generation until the roster's
   `preferred_engine` (ADR-0041 point 7) lands. Operations that
   fall due while a mission runs wait in `owed`; `workers/stats` counts each by reason. The
-  lifecycle (#917) follows.
+  lifecycle (`workers/lifecycle.py`, #917): the commit that closes a Worker's work — a goal or
+  commitment entry retired or reached, an `app.holder` report closing the commitment its `work`
+  URI names (ADR-0039) — retires it, writing a `worker` skeleton node (its key and status, the
+  handoff note, the verdict texts, the partition, links to the work's entry and to each mission
+  it ran) and deleting the live record, so it holds no delta back; a retirement that falls due
+  while a mission runs is owed to its review, which retires it and hands its pending inputs
+  back to the Commander as a wake. A Worker with no input for `PPMA_WORKERS_IDLE_DAYS` (default
+  7) is archived the same way, with its whole record on the node, by a committed `worker_idle`
+  timer re-armed on every commit that gives it a new input and reconciled after a restart; a
+  running or pending Worker is never archived. An archived Worker revives by its exact key:
+  compacted in the same partition, reset into another; the node stays as history. At most
+  `PPMA_WORKERS_CAP` (default 512) live Workers per space — over the cap the commit that brings
+  one live archives the longest idle, ties by fewest missions. A Worker still `running` a
+  dispatch whose record is final (its review commit cut off by a restart) is settled once on
+  start, from that record, and its next mission resumed (`facade/recovery.py`,
+  `facade/workers.py`). `workers/stats` also counts retirements and archives by UTC date.
 - **Agents** (`hyper_agent/adapters/agents/`) ─ `fake` (scriptable per task; every test),
   headless Claude Code (`claude -p`, the development agent), OpenAI-compatible, record/replay, a
   routing table by task and media class; missions run as one `mission.run` ask (`AskHarness`), as
@@ -619,14 +642,16 @@ that outlasts the retries, or a refused key or provider, becomes `EngineUnavaila
 marks the slot failing.
 `LLMClient` normally makes one POST per call; a 400 rejecting optional budget fields may trigger
 one compatibility POST without them. Both physical POSTs count toward `AskAnswer.calls` or
-`InferenceError.calls`, including failures, shape re-asks and policy retries (#157). An explicit
-OpenAI-compatible `AskBudget.max_cost_usd` currently fails closed before HTTP egress: this adapter
-has no verified provider-enforced monetary ceiling. This does **not** implement S2 Space/day or
-Dispatch monetary reservations; strict admission before each physical send remains open in #157.
-The conformance kit checks that an adapter raises the first
+`InferenceError.calls`, including failures, shape re-asks and policy retries (#157). This does
+**not** provide S2 Space/day or Dispatch monetary reservations; admission before each physical
+send remains open in #157. The conformance kit checks that an adapter raises the first
 transient failure instead of calling again (R7) and that a reached cap is `BudgetExhaustedError`
 (R6). Still to come under #157: per-space and per-dispatch money budgets, and cost accounting per
 space. PPMA imposes no rate limits on engine calls (ADR-0028 Amendment 1).
+An explicit, unverifiable live `max_cost_usd` hard ceiling is refused before
+HTTP or CLI egress with `UnverifiableBudgetError(calls=0)` (#157 B3):
+this is an unsupported ceiling, not spent funds (`BudgetExhaustedError`).
+It does not implement #157 B2's authoritative Space/day or Dispatch reservation.
 
 **Output budgets** (#688). A model call's time follows its output length, and a reasoning model's
 hidden reasoning is most of that output (DeepSeek-V4.1-Flash on #688: two thirds or more, and a

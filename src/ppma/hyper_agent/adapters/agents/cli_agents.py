@@ -19,6 +19,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
+from ppma.hyper_agent.adapters.agents._hard_money import refuse_unverified_hard_cost
 from ppma.hyper_agent.adapters.agents._media import FileResolver, resolve_attachments
 from ppma.hyper_agent.adapters.agents._render import (
     RawAnswer,
@@ -412,6 +413,9 @@ class CliAgent:
         return self._workdir_root / name
 
     async def ask(self, request: AskRequest) -> AskAnswer:
+        # Codex/OpenCode can issue an unbounded number of internal paid calls.
+        # No verified hard ceiling exists; refuse before cwd claims or spawning.
+        refuse_unverified_hard_cost(request.budget.max_cost_usd)
         started = time.monotonic()
         request = _within_text_budget(
             await asyncio.to_thread(resolve_attachments, request, self._files)

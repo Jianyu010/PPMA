@@ -94,19 +94,21 @@ user, hand a larger piece of work to a mission, install or change a plan, or do 
 """The ``command.decide`` framing (prompts doc §5)."""
 
 
-def decide_framing(level_line: str, *, dispatch_capabilities: str = "") -> str:
+def decide_framing(
+    level_line: str, *, dispatch_capabilities: str = "", filters_line: str = ""
+) -> str:
     """The stable framing with optional proactivity and vendor-free dispatch capabilities.
 
     The capability line (#861) is supplied by the live roster, not guessed by the Core.
     Without a roster the original framing is unchanged (fake, record and replay).
     """
-    if not level_line and not dispatch_capabilities:
+    if not level_line and not dispatch_capabilities and not filters_line:
         return DECIDE_FRAMING
     level = f"- {level_line}\n" if level_line else ""
     capabilities = (
         f"- Mission capabilities: {dispatch_capabilities}\n" if dispatch_capabilities else ""
     )
-    return f"{DECIDE_FRAMING}{level}{capabilities}"
+    return f"{DECIDE_FRAMING}{filters_line}{level}{capabilities}"
 
 
 DECIDE_QUESTION = (
@@ -123,6 +125,16 @@ This situation was expected to stop mattering by now. Decide:
 """The ``command.exit_check`` framing (prompts doc §6)."""
 
 EXIT_QUESTION = "Does the entry in `ENTRY` still matter? Answer with the verdict."
+
+
+def filters_block(rows: Sequence[Mapping[str, object]]) -> ContextBlock:
+    """``FILTERS``: the intake filters holding events back now (ADR-0042)."""
+    return json_block("FILTERS", list(rows))
+
+
+def noise_block(rows: Sequence[Mapping[str, object]]) -> ContextBlock:
+    """``NOISE_PATTERNS``: patterns the gate keeps calling noise that no filter holds yet."""
+    return json_block("NOISE_PATTERNS", list(rows))
 
 
 def surface_block(

@@ -24,6 +24,7 @@ from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from ppma.hyper_agent.adapters.agents._hard_money import refuse_unverified_hard_cost
 from ppma.hyper_agent.adapters.agents._media import FileResolver, resolve_attachments
 from ppma.hyper_agent.adapters.agents._render import (
     RawAnswer,
@@ -38,7 +39,6 @@ from ppma.hyper_agent.ports import (
     AskAnswer,
     AskRequest,
     Attachment,
-    BudgetExhaustedError,
     JsonShape,
     ModelProvenance,
     PermanentInferenceError,
@@ -126,16 +126,8 @@ class OpenAIAgent:
 
     async def ask(self, request: AskRequest) -> AskAnswer:
         """One chat completion; re-ask once on a shape failure."""
-        if request.budget.max_cost_usd is not None:
-            # This adapter has no provider-enforced maximum cost or authoritative
-            # Space/day + Dispatch reservation. Do not spend against a fictional
-            # hard monetary cap (#157 B3); even a compatibility retry may remove
-            # max_tokens. A typed preflight refusal makes zero HTTP requests.
-            error = BudgetExhaustedError(
-                "openai provider cannot enforce this ask's monetary budget before egress"
-            )
-            error.calls = 0
-            raise error
+        # B3: reject before resolving attachments, building prompts, or any HTTP POST.
+        refuse_unverified_hard_cost(request.budget.max_cost_usd)
         request = _within_text_budget(
             await asyncio.to_thread(resolve_attachments, request, self._files)
         )
@@ -160,7 +152,7 @@ class OpenAIAgent:
                     error = PermanentInferenceError(
                         f"openai task={request.task}: deadline already passed"
                     )
-                    error.calls = 0  # Known-unsent preflight, including a shape re-ask.
+                    error.calls = 0  # Preflight, including a shape re-ask, sent no POST.
                     raise error
                 timeout = min(timeout, remaining) if timeout is not None else remaining
             try:

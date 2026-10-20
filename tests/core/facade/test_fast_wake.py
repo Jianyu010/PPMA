@@ -546,7 +546,10 @@ async def test_the_setting_off_leaves_the_same_verdict_a_digest_verdict() -> Non
     assert _tasks(built) == ["ingest.gate", "ingest.extract", "ingest.jurisdiction"]
     assert handled.owed == ()
     progress = await _progress(built, message.id)
-    assert progress.gate is None, "the checkpoint is only kept when it is going to be resumed"
+    # ADR-0042: the verdict is on record (the filter tally counts it), but nothing resumes it.
+    assert progress.gate is not None
+    assert progress.gate.verdict == "digest"
+    assert not ingest_progress.resumable(progress)
     assert progress.early is None
     assert progress.ingestion is not None
     assert progress.ingestion.status == ingest_progress.COMMITTED

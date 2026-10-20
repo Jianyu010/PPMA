@@ -152,6 +152,7 @@ async def review(
         dispatch_id,
         done,
         verdict or judge(done, skipped=None, changed=("c1",)),
+        decision_id=f"rev-{dispatch_id}",
         version=await state.version(SPACE),
         entries=entries(),
         thresholds={},

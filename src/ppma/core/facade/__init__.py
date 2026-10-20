@@ -34,6 +34,7 @@ from ppma.core.facade.bursts import Bursts
 from ppma.core.facade.catch_up import CatchUp
 from ppma.core.facade.commits import Commit, decision
 from ppma.core.facade.events import PPMA_MISSION_REPORTED, REFUSALS_PREFIX, Events, mission_message
+from ppma.core.facade.filtering import Filtering
 from ppma.core.facade.flow import Flows
 from ppma.core.facade.holding_policy import HoldingPolicies
 from ppma.core.facade.imports import IMPORT_IDLE, LATE_OPEN, Imports
@@ -45,7 +46,9 @@ from ppma.core.facade.streams import MIGRATION as STREAMS_MIGRATION
 from ppma.core.facade.streams import backfill as backfill_streams
 from ppma.core.facade.timers import Timers
 from ppma.core.facade.wake import Wake
+from ppma.core.facade.workers import settle_interrupted
 from ppma.core.facade.zones import Zones
+from ppma.core.filters import HoldResult, IntakeFilter
 from ppma.core.history import legacy_deltas
 from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.plugins.records import PluginKind, plugin_key
@@ -64,6 +67,7 @@ from ppma.core.triggers import (
     UserMessageTrigger,
 )
 from ppma.core.user_zone import USER_ZONE, UserZone
+from ppma.core.workers.lifecycle import WORKER_IDLE
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.storage.ports.read import (
     EventLedgerReader,
@@ -187,6 +191,7 @@ class EpistemicCore:
         self._ingest_locks: dict[str, UrgentFirstLock] = {}
         self._command_locks: dict[str, asyncio.Lock] = {}
         self._recovery = Recovery(committer, state, ledger)
+        self._filtering = Filtering(commit, ledger, ids=ids)
         self._ledger = ledger
         self._rewake: set[str] = set()
         self._resumed: list[ResumedDispatch] = []
@@ -200,9 +205,12 @@ class EpistemicCore:
         exist in the store. A seed whose stored record already carries the same body is left
         alone, so a restart does not grow a plug-in version; a rejected seed is logged and
         skipped. Then each space catches up on what fell due while PPMA was down (ADR-0031 point
-        4, ``catch_up``) and an import whose close a restart interrupted is set to resume at once.
-        A dispatch a restart cut off is re-queued as its next run attempt; the Runtime collects
-        it with ``resumed_dispatches`` and runs it again (#171). No model is asked.
+        4, ``catch_up``) and an import whose close a restart interrupted is set to resume at
+        once. A dispatch a restart cut off is re-queued as its next run attempt; the Runtime
+        collects it with ``resumed_dispatches`` and runs it again (#171). A Worker still
+        ``running`` a dispatch whose record is final (its review commit was cut off after the
+        report's) is settled once from that record, its next mission handed over the same way
+        (ADR-0041 point 10, #917). No model is asked.
         """
         # A start that raised before the Runtime took its hand-over must not hand it out twice.
         self._resumed = []
@@ -215,6 +223,19 @@ class EpistemicCore:
             await self._backfill_streams(space)
             await self._imports.restore(space)
             self._resumed.extend(await self._recovery.resume_dispatches(space))
+            # A Worker still ``running`` a dispatch whose record is final: its review commit was
+            # cut off after the report's; settle it once from that record (ADR-0041 point 10).
+            for key, dispatch_id in await self._recovery.owed_worker_reviews(space):
+                try:
+                    found = await settle_interrupted(
+                        self._commit, self._ids, space, key, dispatch_id
+                    )
+                except Exception:
+                    # One bad Worker never stops the start; it stays running until a review.
+                    logger.exception("recovery: could not settle the Worker on %s", key)
+                    continue
+                if found is not None:
+                    self._resumed.append(found)
         for seed in self._plugins:
             try:
                 await self._seed(seed)
@@ -517,6 +538,15 @@ class EpistemicCore:
         newest = sorted(records, key=lambda record: record.key)[-limit:] if limit > 0 else []
         return [dict(record.value) for record in newest]
 
+    async def intake_filters(self, space: str) -> tuple[IntakeFilter, ...]:
+        return await self._filtering.active(space)
+
+    async def hold(self, space: str, seq: int, message: Message, filter_id: str) -> HoldResult:
+        return await self._filtering.hold(space, seq, message, filter_id)
+
+    async def filter_report(self, space: str) -> list[dict[str, Any]]:
+        return await self._filtering.report(space)
+
     async def unhandled(self, space: str) -> list[LedgerEntry]:
         """Accepted events a restart must still handle (``recovery``); no model call. Their
         import markers are noted as when they were recorded, so a replayed finish handled before
@@ -710,6 +740,9 @@ class EpistemicCore:
         if kind == PLAN_END:
             async with self._command_lock(space):
                 return await self._timers.plan_end(trigger)
+        if kind == WORKER_IDLE:
+            async with self._command_lock(space):
+                return await self._timers.worker_idle(trigger)
         if kind == UNTIL:
             async with self._ingest_lock(space).hold():
                 return await self._timers.until(trigger)
@@ -739,6 +772,7 @@ class EpistemicCore:
         async with lock:
             handled: Handled | None = None
             queued: list[Handled] = []
+            released: list[EventTrigger] = []
             rounds = 0
             # A trigger that joined counts as owed work: the holder may run past ``WAKE_ROUNDS``
             # for it, up to twice that, so a record flagged during the last round still runs.
@@ -750,6 +784,7 @@ class EpistemicCore:
                     break
                 if result is not None:
                     queued.extend(result.dispatches())
+                    released.extend(result.released)
                 handled = result or handled
         # The lock is released before the NOOP commit: a trigger that arrives meanwhile takes the
         # lock and runs its own wake instead of joining one that has already ended.
@@ -757,7 +792,11 @@ class EpistemicCore:
             return await self._noop(space, NO_WAKE_DUE, trigger=trigger_ref)
         # Only the last round is returned; a dispatch an earlier round queued must still start.
         earlier = tuple(item for item in queued if item is not handled)
-        return replace(handled, queued=earlier) if earlier else handled
+        if earlier:
+            # An earlier round's lift is read again from here, not from its queued copy.
+            earlier = tuple(replace(item, released=()) for item in earlier)
+            handled = replace(handled, queued=earlier)
+        return replace(handled, released=tuple(released)) if released else handled
 
     # ------------------------------------------------------------------ helpers
     async def _noop(
