@@ -256,12 +256,13 @@ class RosterHarness:
             else:
                 description = (
                     "depends on mission sensitivity ("
-                    + "; ".join(sorted(outcomes))
+
+                    + ") OR (".join(sorted(outcomes))
                     + "); the selected tool capability is not guaranteed until dispatch"
                 )
             levels.append(f"{difficulty}: {description}")
         return (
-            f"Mission capabilities by difficulty: {'; '.join(levels)}. "
+            f"{'; '.join(levels)}. "
             "Mission selection rechecks sensitivity and availability at dispatch. "
             "Mission workspaces start empty: no repository checkout, GitHub credentials "
             "or access to the owner's files is implied. "
