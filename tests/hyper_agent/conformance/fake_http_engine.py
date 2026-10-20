@@ -83,6 +83,10 @@ class _Handler(BaseHTTPRequestHandler):
         if not declared.isdecimal():
             self.send_error(411, "Content-Length required")
             return
+        # Bound decimal conversion: Python rejects digit strings above its int limit.
+        if len(declared) > len(str(MAX_REQUEST_BYTES)):
+            self.send_error(413, "Content-Length too large")
+            return
         size = int(declared)
         if size > MAX_REQUEST_BYTES:
             # Discard the full body in fixed-size chunks before replying. Leaving bytes
