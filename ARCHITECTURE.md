@@ -640,8 +640,11 @@ enforces. Permanent failures, `AnswerShapeError` and `BudgetExhaustedError` (the
 The engines configured in the app retry per slot, inside the runtime agent (#852): only a failure
 that outlasts the retries, or a refused key or provider, becomes `EngineUnavailableError` and
 marks the slot failing.
-`LLMClient` makes one POST per call (two, once, when an endpoint rejects the budget fields
-below). The conformance kit checks that an adapter raises the first
+`LLMClient` normally makes one POST per call; a 400 rejecting optional budget fields may trigger
+one compatibility POST without them. Both physical POSTs count toward `AskAnswer.calls` or
+`InferenceError.calls`, including failures, shape re-asks and policy retries (#157). This does
+**not** provide S2 Space/day or Dispatch monetary reservations; admission before each physical
+send remains open in #157. The conformance kit checks that an adapter raises the first
 transient failure instead of calling again (R7) and that a reached cap is `BudgetExhaustedError`
 (R6). Still to come under #157: per-space and per-dispatch money budgets, and cost accounting per
 space. PPMA imposes no rate limits on engine calls (ADR-0028 Amendment 1).

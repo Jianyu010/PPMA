@@ -21,7 +21,7 @@ import json
 import urllib.error
 import urllib.request
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from ppma.hyper_agent.adapters.agents._hard_money import refuse_unverified_hard_cost
@@ -40,6 +40,8 @@ MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 
 class LLMError(Exception):
     """A chat-completions call failed; the message carries the task and status, never the key."""
+
+    calls: int = 1  # One physical POST unless the HTTP 400 compatibility path sent more.
 
 
 class LLMTransientError(LLMError, TransientInferenceError):
@@ -60,6 +62,9 @@ class Completion:
     usage: Usage
     truncated: bool = False
     """The endpoint stopped at the output limit (``finish_reason: length``): the text is cut."""
+
+    calls: int = 1
+    """Number of physical HTTP requests, including an HTTP 400 compatibility retry."""
 
 
 def post_json(
@@ -161,9 +166,15 @@ class LLMClient:
                 cause = exc.__cause__
                 if not isinstance(cause, urllib.error.HTTPError) or cause.code != 400:
                     raise
-            completion = await self._send(task, body, timeout)
+                first_calls = exc.calls
+            # The compatibility resend is another physical POST, not a policy retry.
+            try:
+                completion = await self._send(task, body, timeout)
+            except LLMError as exc:
+                exc.calls += first_calls
+                raise
             self._budget_fields = False
-            return completion
+            return replace(completion, calls=completion.calls + first_calls)
         return await self._send(task, body, timeout)
 
     async def _send(self, task: str, body: dict[str, Any], timeout: float | None) -> Completion:
