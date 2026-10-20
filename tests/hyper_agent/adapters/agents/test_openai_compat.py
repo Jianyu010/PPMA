@@ -20,6 +20,7 @@ from ppma.hyper_agent.ports import (
     AskBudget,
     AskRequest,
     Attachment,
+    AttachmentError,
     ContextBlock,
     HistoryMessage,
     JsonShape,
@@ -104,7 +105,6 @@ def test_data_uri_attachments_are_resolved_before_the_body_is_rendered() -> None
         attachments=(
             Attachment("note.txt", "", uri="data:text/plain,hi%20there"),
             Attachment("scan.png", "image/png", uri="data:image/png;base64,iVBORw0KGgo="),
-            Attachment("doc.pdf", "application/pdf", uri="file:///tmp/doc.pdf"),
         ),
     )
     assert asyncio.run(agent.ask(request)).text == "ok"
@@ -113,12 +113,45 @@ def test_data_uri_attachments_are_resolved_before_the_body_is_rendered() -> None
     content = text_part["text"]
     assert "- note.txt (text/plain):\n```\nhi there\n```" in content
     assert "- scan.png (image/png), 8 bytes: shown with this message" in content
-    assert "- doc.pdf (application/pdf): file:///tmp/doc.pdf" in content
     assert "data:" not in content
     assert image_part == {
         "type": "image_url",
         "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="},
     }
+
+
+@pytest.mark.parametrize(
+    "attachments",
+    [
+        (Attachment("receipt.pdf", "application/pdf", data=b"%PDF-1.4"),),
+        (Attachment("receipt.pdf", "application/pdf", uri="file:///tmp/receipt.pdf"),),
+        (
+            Attachment("meal.jpg", "image/jpeg", data=b"\xff\xd8"),
+            Attachment("receipt.pdf", "application/pdf", data=b"%PDF-1.4"),
+        ),
+        (Attachment("receipt.pdf", "", uri="data:application/pdf;base64,JVBERi0xLjQ="),),
+        (Attachment("RECEIPT.PDF", "", uri="file:///tmp/receipt"),),
+        (Attachment("scan", "application/octet-stream", data=b"%PDF-1.7\ncontents"),),
+        (Attachment("scan", "", uri="data:;base64,JVBERi0xLjQ="),),
+    ],
+    ids=[
+        "inline-pdf",
+        "referenced-pdf",
+        "image-plus-pdf",
+        "pdf-data-uri",
+        "upper-case-filename",
+        "octet-stream-pdf-magic",
+        "typeless-data-uri-pdf-magic",
+    ],
+)
+def test_pdf_requires_pdf_capable_engine_and_never_sends_partial_request(
+    attachments: tuple[Attachment, ...],
+) -> None:
+    transport = FakeTransport([_response("should-not-be-used")])
+    with pytest.raises(AttachmentError, match="PDF") as info:
+        asyncio.run(_agent(transport).ask(_request(TextShape(), attachments=attachments)))
+    assert info.value.calls == 0, "preflight refusal spends no physical model requests"
+    assert transport.calls == [], "never send an image while silently dropping its PDF"
 
 
 def test_pictures_are_sent_as_image_parts_with_the_picture_instruction() -> None:

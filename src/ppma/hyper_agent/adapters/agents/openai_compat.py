@@ -9,8 +9,9 @@ text appended to the conversation (spec §15). ``LLMTransientError`` passes thro
 first (``_media.resolve_attachments``: a ``data:`` URI becomes inline bytes, so a text one is
 shown inline). An inline picture of a type endpoints accept (``IMAGE_TYPES``), within
 ``IMAGE_BUDGET`` bytes per ask, is sent as an ``image_url`` part (a base64 ``data:`` URL) after
-the text, which then carries the generic picture instruction (#370); any other binary attachment
-is described, never sent.
+the text, which then carries the generic picture instruction (#370). PDF attachments are not
+supported by this adapter and fail before network egress, including when mixed with an image;
+other unsupported binaries are described, never sent.
 ``ModelProvenance.opened`` stays ``None``: a chat model sees what it is sent, and nothing reports
 what it looked at. Stdlib only (invariant 5).
 """
@@ -39,6 +40,7 @@ from ppma.hyper_agent.ports import (
     AskAnswer,
     AskRequest,
     Attachment,
+    AttachmentError,
     JsonShape,
     ModelProvenance,
     PermanentInferenceError,
@@ -85,6 +87,15 @@ def _mime(attachment: Attachment) -> str:
     return attachment.mime_type.split(";", 1)[0].strip().lower()
 
 
+def _is_pdf(attachment: Attachment) -> bool:
+    """Detect PDFs even when an importer used a generic or missing MIME type."""
+    return (
+        _mime(attachment) == "application/pdf"
+        or attachment.name.lower().endswith(".pdf")
+        or (attachment.data or b"").startswith(b"%PDF-")
+    )
+
+
 def _user_content(request: AskRequest) -> str | list[dict[str, Any]]:
     """The user message: the rendered body, plus one ``image_url`` part per inline picture."""
     pictures: dict[int, Attachment] = {}
@@ -128,9 +139,16 @@ class OpenAIAgent:
         """One chat completion; re-ask once on a shape failure."""
         # B3: reject before resolving attachments, building prompts, or any HTTP POST.
         refuse_unverified_hard_cost(request.budget.max_cost_usd)
-        request = _within_text_budget(
-            await asyncio.to_thread(resolve_attachments, request, self._files)
-        )
+        request = await asyncio.to_thread(resolve_attachments, request, self._files)
+        # Do not claim to have read a PDF: this adapter has no PDF transport.
+        # A mixed image+PDF request must not silently send only the image.
+        if any(_is_pdf(attachment) for attachment in request.attachments):
+            error = AttachmentError(
+                "openai: PDF attachments are unsupported; configure a PDF-capable engine"
+            )
+            error.calls = 0
+            raise error
+        request = _within_text_budget(request)
         # Each history message is its own chat message, before the request's own, so a
         # gateway prefix cache that matches whole messages hits on them (ADR-0041 point 9).
         base: list[dict[str, Any]] = [
