@@ -256,7 +256,6 @@ class RosterHarness:
             else:
                 description = (
                     "depends on mission sensitivity ("
-
                     + ") OR (".join(sorted(outcomes))
                     + "); the selected tool capability is not guaranteed until dispatch"
                 )
