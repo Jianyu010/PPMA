@@ -1,0 +1,103 @@
+"""Offline replay acceptance: every configured HA engine uses one cassette wrapper (#158).
+
+Replay must not construct an engine, probe a CLI sandbox or contact a provider.
+A real cassette record is written first; this is not a stubbed ReplayAgent lookup.
+"""
+
+import asyncio
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from ppma.bootstrap import wiring
+from ppma.hyper_agent.adapters.agents.replay import ReplayAgent, ask_request_key
+from ppma.hyper_agent.adapters.replay.cassette import (
+    AskPayload,
+    AskRecord,
+    CassetteStore,
+    ProvenancePayload,
+    ReplayMiss,
+    UsagePayload,
+)
+from ppma.hyper_agent.ports import AskRequest, TextShape
+
+RECORDED_AT = datetime(2026, 10, 20, 8, 0, tzinfo=UTC)
+
+
+def _request() -> AskRequest:
+    return AskRequest(
+        task="ingest.gate",
+        instructions="Assess a fixture",
+        question="What is the outcome?",
+        shape=TextShape(),
+        sensitivity=frozenset({"health"}),
+    )
+
+
+def _record_fixture(path: Path, request: AskRequest) -> None:
+    store = CassetteStore.open(path, mode="record")
+    record = AskRecord(
+        key=ask_request_key(request),
+        task=request.task,
+        response=AskPayload(
+            text="recorded fixture",
+            calibrated=False,
+            usage=UsagePayload(input_tokens=3, output_tokens=2),
+            provenance=ProvenancePayload(
+                adapter="recorded-engine", model="engine-v1", at=RECORDED_AT
+            ),
+            calls=1,
+        ),
+    )
+    asyncio.run(store.put(record))
+
+
+def _forbid_engine(*args: object, **kwargs: object) -> object:
+    raise AssertionError("replay attempted to construct or probe a live engine")
+
+
+@pytest.mark.parametrize("kind", wiring.AGENTS)
+def test_all_agent_kinds_replay_without_engine_egress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Even an unconfigured OpenAI client or unavailable CLI must not run in replay mode."""
+    path = tmp_path / "recorded.json"
+    request = _request()
+    _record_fixture(path, request)
+
+    # Patching at the composition root detects accidentally entering any live branch.
+    for name in (
+        "FakeAgent",
+        "ClaudeCodeAgent",
+        "CliAgent",
+        "OpenAIAgent",
+        "ClearedAgent",
+        "check_agent_sandbox",
+        "engine_trust",
+    ):
+        monkeypatch.setattr(wiring, name, _forbid_engine)
+
+    agent = wiring.build_agent(
+        kind,
+        clock=lambda: RECORDED_AT,
+        cassette=CassetteStore.open(path, mode="replay"),
+        inference_mode="replay",
+        client=None,
+    )
+    assert isinstance(agent, ReplayAgent)
+    assert agent._inner is None, "replay must never retain a live provider or CLI adapter"
+
+    answer = asyncio.run(agent.ask(request))
+    assert answer.text == "recorded fixture"
+    assert answer.provenance.adapter == "replay:recorded-engine"
+    assert answer.provenance.model == "engine-v1"
+    assert answer.provenance.at == RECORDED_AT
+    assert (answer.usage.input_tokens, answer.usage.output_tokens, answer.calls) == (3, 2, 1)
+
+    # A different question or policy clearance is a hard miss, never a live fallback.
+    with pytest.raises(ReplayMiss):
+        asyncio.run(agent.ask(replace(request, question="changed")))
+    with pytest.raises(ReplayMiss):
+        asyncio.run(agent.ask(replace(request, sensitivity=frozenset({"work"}))))

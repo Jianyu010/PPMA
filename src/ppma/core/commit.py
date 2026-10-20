@@ -35,6 +35,7 @@ from ppma.core.decisions import (
     Refusal,
     StaleDecision,
 )
+from ppma.core.failure_runs import FailureRuns
 from ppma.core.history import ENTRIES, EVIDENCE, LINKS, externalise
 from ppma.core.liveness import STREAM_STATUS, StreamStatus
 from ppma.core.observations import (
@@ -230,6 +231,7 @@ class Committer:
         self._ppma_version = ppma_version
         self._observe = observe
         self._marked: set[str] = set()
+        self._failure_runs = FailureRuns()
 
     @property
     def workers(self) -> bool:
@@ -327,14 +329,14 @@ class Committer:
         """Record a trigger that could not be handled, so it is never a silent drop (PPMA#109).
 
         Commits a NOOP decision whose rationale reads ``could not decide on <trigger> because
-        <reason>`` (readable through ``explain``) and appends a ``ppma.trigger_failed`` event
-        (rendered by the ledger tap as ``failure``). When ``timer_key`` names a still-pending
-        committed timer, that timer is marked ``failed`` in the same commit so it is never stuck
-        ``pending``. ``extra`` is what the caller knows without the failed step (an outcome's
-        label, its answered work and its wake, #385): committed with the failure, the decision is
-        then ``update_state``. ``refusal`` is an engine-clearance refusal (#559): its details go
-        into the decision's basis and a durable ``ask_refusals/`` record, so the home screen's
-        list survives a restart without changing the decision kind.
+        <reason>`` (readable through ``explain``) and, when its run of identical failures reports it
+        (``failure_event``, #955), a ``ppma.trigger_failed`` event (the ledger tap's ``failure``).
+        When ``timer_key`` names a still-pending committed timer, that timer is marked ``failed`` in
+        the same commit so it is never stuck ``pending``. ``extra`` is what the caller knows without
+        the failed step (an outcome's label, its answered work and its wake, #385): committed with
+        the failure, the decision is then ``update_state``. ``refusal`` is an engine-clearance
+        refusal (#559): its details go into the decision's basis and a durable ``ask_refusals/``
+        record, so the home screen's list survives a restart without changing the decision kind.
         """
         at = self._clock()
         rationale = f"could not decide on {trigger} because {reason}"
@@ -419,18 +421,19 @@ class Committer:
             )
         )
         source = Source(app="ppma", app_version=self._ppma_version)
-        event = await self._append_event(
+        event = await self.failure_event(
             space,
-            source,
-            PPMA_TRIGGER_FAILED,
-            {"trigger": trigger, "reason": reason, "decision_id": decision_id},
+            trigger=trigger,
+            reason=reason,
+            decision_id=decision_id,
             causation_id=causation_id,
             correlation_id=correlation_id,
         )
         # ``extra`` may close a dispatch (a mission report whose intake failed, #385): say so as
         # ``apply`` does. It never touches a memory view, so no ``ppma.memory_updated`` is owed.
         updates = await self._dispatch_updates(space, source, result.records)
-        return Applied(version=result.version, commands=(), events=(event.entry, *updates))
+        failed = () if event is None else (event,)
+        return Applied(version=result.version, commands=(), events=(*failed, *updates))
 
     async def _track(
         self,
@@ -757,6 +760,46 @@ class Committer:
         return result
 
     # ------------------------------------------------------------------ v0 seams (plan §9.2)
+    async def failure_event(
+        self,
+        space: str,
+        *,
+        trigger: str,
+        reason: str,
+        decision_id: str,
+        causation_id: str | None = None,
+        correlation_id: str | None = None,
+    ) -> LedgerEntry | None:
+        """The ``ppma.trigger_failed`` for one failed trigger, when its run reports it (#955).
+
+        Identical failures form a run (``failure_runs``): its 1st, 10th, 100th, … failure appends
+        the event, a repeat with ``repeats`` and ``since``; the rest append nothing, since each
+        failure is already its own decision. Returns the appended entry, or ``None``.
+        """
+        count = self._failure_runs.note(space, reason, self._clock())
+        run = self._failure_runs.run(space, reason)
+        if count is None:
+            return None
+        payload: dict[str, Any] = {"trigger": trigger, "reason": reason, "decision_id": decision_id}
+        since = self._failure_runs.since(space, reason)
+        if count > 1 and since is not None:
+            payload.update(repeats=count, since=since.isoformat())
+        source = Source(app="ppma", app_version=self._ppma_version)
+        try:
+            result = await self._append_event(
+                space,
+                source,
+                PPMA_TRIGGER_FAILED,
+                payload,
+                causation_id=causation_id,
+                correlation_id=correlation_id,
+            )
+        except BaseException:
+            if run is not None:
+                self._failure_runs.owe(run)  # the next failure reports in its place
+            raise
+        return result.entry
+
     async def emit(
         self,
         space: str,
