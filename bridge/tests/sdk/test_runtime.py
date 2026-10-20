@@ -223,7 +223,9 @@ async def test_headless_recovery_leaves_other_space_asking_untouched(
     await app._recover()
     await app.deliver_outbox()
 
-    assert app._store.get_command("old-space", foreign.id).state is CommandState.ASKING
+    record = app._store.get_command("old-space", foreign.id)
+    assert record is not None
+    assert record.state is CommandState.ASKING
     assert backend.outcome_posts() == []
 
 
