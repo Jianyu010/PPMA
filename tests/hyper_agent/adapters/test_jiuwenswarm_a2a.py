@@ -267,9 +267,7 @@ def test_transport_wall_timeout_is_ambiguous_and_is_not_retried(tmp_path: Path) 
 
     fake = HangingTransport()
     with pytest.raises(PermanentInferenceError, match="ambiguous") as raised:
-        asyncio.run(
-            _harness(fake).run(_envelope(tmp_path, budget=Budget(max_wall_seconds=1)))
-        )
+        asyncio.run(_harness(fake).run(_envelope(tmp_path, budget=Budget(max_wall_seconds=1))))
     assert raised.value.calls == 1
     assert len(fake.calls) == 1
     assert fake.cancelled == 1
