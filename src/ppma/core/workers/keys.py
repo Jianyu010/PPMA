@@ -20,16 +20,19 @@ _TRACK_DIGITS = 12
 
 
 def work_key(uri: str) -> str:
-    """The key for an app's work URI: an absolute URI (``scheme://…``) with no whitespace."""
+    """The key for an app's work URI: an absolute URI (``scheme://…``).
+
+    Printable characters only and no space: no whitespace, control or zero-width character can
+    make one piece of work two keys (#921 F6)."""
     scheme, sep, rest = uri.partition("://")
-    if not sep or not scheme or not rest or any(char.isspace() for char in uri):
+    if not sep or not scheme or not rest or not uri.isprintable() or " " in uri:
         raise ValueError(f"not a work URI: {uri!r}")
     return uri
 
 
 def entry_key(entry_id: str) -> str:
     """The key for a goal or commitment entry a dispatch is bound to."""
-    if not entry_id or any(char.isspace() for char in entry_id):
+    if not entry_id or not entry_id.isprintable() or " " in entry_id:
         raise ValueError(f"not an entry id: {entry_id!r}")
     return f"{ENTRY_SCHEME}{entry_id}"
 

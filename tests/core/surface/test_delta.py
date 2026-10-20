@@ -112,3 +112,17 @@ def test_a_bool_that_becomes_a_number_or_a_dropped_null_is_a_change() -> None:
         ("data.note", None, None),
     ]
     assert "data.note is now absent (was null)" in render_delta(1, [delta])
+
+
+def test_the_same_number_as_int_or_float_is_not_a_change() -> None:
+    entries: Entries = {}
+    add(entries, core_actor(), entry_id="n1", text="Count", data={"count": 3, "items": [1, True]})
+    before = entries["n1"]
+    later = {"count": 3.0, "items": [1.0, True]}
+    set_claim(entries, core_actor(when=at(1)), "n1", Claim(text="Count", data=later))
+    assert entry_delta(before, entries["n1"]) is None
+    flipped = {"count": 3.0, "items": [1, 1]}
+    set_claim(entries, core_actor(when=at(2)), "n1", Claim(text="Count", data=flipped))
+    delta = entry_delta(before, entries["n1"])
+    assert delta is not None
+    assert [c.field for c in delta.changes] == ["data.items"]

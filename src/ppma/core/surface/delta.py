@@ -101,13 +101,27 @@ def _changes(before: Entry, after: Entry) -> tuple[FieldChange, ...]:
 
 
 def _differs(field: str, now: dict[str, JsonValue], was: dict[str, JsonValue]) -> bool:
-    """A field changed if it appeared, disappeared, or its JSON differs.
+    """A field changed if it appeared, disappeared, or its value differs as JSON means it.
 
-    JSON, not ``==``: ``False == 0`` and ``True == 1`` in Python, but they are different values
-    to a model reading the delta (#921 F1)."""
+    Not plain ``==``: ``False == 0`` in Python, but a bool and a number are different values to a
+    model reading the delta (#921 F1). Not the JSON text either: ``3`` and ``3.0`` are the same
+    number (#921 F5)."""
     if (field in now) != (field in was):
         return True
-    return _value(now.get(field)) != _value(was.get(field))
+    return _comparable(now.get(field)) != _comparable(was.get(field))
+
+
+def _comparable(value: JsonValue) -> object:
+    """``value`` with bools tagged apart from numbers; numbers compare by value."""
+    if isinstance(value, bool):
+        return ("bool", value)
+    if isinstance(value, int | float):
+        return ("number", value)
+    if isinstance(value, list):
+        return ("list", tuple(_comparable(item) for item in value))
+    if isinstance(value, dict):
+        return ("object", tuple(sorted((key, _comparable(item)) for key, item in value.items())))
+    return value
 
 
 def entry_delta(before: Entry | None, after: Entry | None) -> EntryDelta | None:

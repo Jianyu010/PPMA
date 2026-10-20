@@ -103,7 +103,7 @@ def test_keys_are_exact_work_ids() -> None:
     assert is_work_key("entry:g1")
     assert is_work_key(ISSUE)
     bad_keys: tuple[str, ...] = ("entry:", "entry: ", "entry: g1 ", "issue 911")
-    bad_keys += ("code://", " code://x/1", "code://a b")
+    bad_keys += ("code://", " code://x/1", "code://a b", "code://a\u200bb", "entry:g\x001")
     for bad in bad_keys:
         assert not is_work_key(bad)
     with pytest.raises(ValueError, match="not a work URI"):
