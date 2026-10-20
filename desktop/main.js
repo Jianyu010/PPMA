@@ -50,6 +50,7 @@ const { askPage, explainText } = require("./askpage");
 const { rotatingLog } = require("./logfile");
 const { startNotices } = require("./notices");
 const { watchInbox } = require("./inbox");
+const { notifyCheck, settingsUrl } = require("./notifycheck");
 const { installInfo, updateEnv, updateLabel, versionLabel } = require("./update");
 const {
   authMode,
@@ -86,6 +87,7 @@ let ppmaReady = false;
 let startupFailed = false;
 let tray = null;
 let refreshTray = () => {}; // rebuilds the tray menu once it exists
+const notifyState = notifyCheck(); // the owner's answer to "Did you see the test notification?" (#908)
 let sidecar = null; // the PPMA process we started, if any
 let quitting = false;
 let stopping = null; // the sidecar's stop, once quitting started it
@@ -384,6 +386,8 @@ function createTray() {
     tray.setContextMenu(
       Menu.buildFromTemplate([
         { label: "Open PPMA", click: showWindow },
+        // Until the owner saw a test notification (#908): the OS may be hiding PPMA's notifications.
+        notifyState.status() !== "ok" && { label: "Check that PPMA can notify you…", click: openNotifyCheck },
         { type: "separator" },
         { label: `Running on 127.0.0.1:${PORT}${sidecar ? ` (${AUTH} auth)` : " (attached)"}`, enabled: false },
         { label: versionLabel(INSTALL), enabled: false },
@@ -608,6 +612,46 @@ ipcMain.handle("ppma:setup-token", async (event) => {
 
 /** Only PPMA's own page (the main window on PPMA's origin) may ask the shell about the backup. */
 const fromPage = (event) => Boolean(event.senderFrame && event.senderFrame.url.startsWith(ORIGIN + "/"));
+
+// ------------------------------------------------------------------ can PPMA notify you? (#908)
+
+const checkView = () => ({
+  status: notifyState.status(),
+  platform: process.platform,
+  can_open_settings: settingsUrl(process.platform) !== null,
+});
+
+ipcMain.handle("ppma:notify-check", (event) => (fromPage(event) ? checkView() : null));
+
+ipcMain.handle("ppma:notify-test", (event) => {
+  if (!fromPage(event)) return null;
+  const shown = showNotice({ title: "PPMA test notification", body: "If you can see this, PPMA can reach you.", kind: "update" });
+  if (shown) notifyState.recordTest();
+  return { shown };
+});
+
+ipcMain.handle("ppma:notify-answer", (event, seen) => {
+  if (!fromPage(event)) return null;
+  notifyState.recordAnswer(seen === true);
+  refreshTray();
+  return checkView();
+});
+
+ipcMain.handle("ppma:open-notify-settings", async (event) => {
+  const url = settingsUrl(process.platform);
+  if (!fromPage(event) || !url) return false;
+  await shell.openExternal(url);
+  return true;
+});
+
+/** Open the window at the notification check (the tray's item). */
+function openNotifyCheck() {
+  showWindow();
+  if (!win || win.isDestroyed()) return; // PPMA failed to start: there is no window to open
+  const send = () => win?.webContents.send("ppma:open-notify-check");
+  if (win.webContents.isLoading()) win.webContents.once("did-finish-load", send);
+  else send();
+}
 
 /** Only one operation may stop/spawn the sidecar at a time, including recovery paths. */
 let restartingSidecar = false;

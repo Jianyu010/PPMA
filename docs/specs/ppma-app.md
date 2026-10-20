@@ -213,6 +213,12 @@ FeedItem { id, app, kind: notification | question | brief | request | answer, ti
   expired in the feed closes its window. *Ask me later* keeps the item open and opens the window
   again in 10 minutes; closing the window is silence.
   This replaces the `notify` connector (#548), which #650 removes.
+- The OS can hide PPMA's notifications while Electron still reports them shown (#891), and
+  Electron cannot read that setting. So the owner checks (#908; `desktop/notifycheck.js`):
+  Settings › Notifications (desktop app only) sends a test notification and asks "Did you see
+  it?". On No, it offers the system's notification settings. A home card, "Can PPMA reach you?",
+  shows while the answer is No, or not given yet once the feed has an item; the tray offers the
+  check until the answer is yes. Detecting the setting itself needs native code (#908).
 
 ### 3.4 Imports — built into PPMA (#345, #354)
 
