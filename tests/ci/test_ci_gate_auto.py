@@ -935,6 +935,7 @@ def test_the_sweep_re_runs_a_review_run_that_ended_without_a_review() -> None:
         {"conclusion": "cancelled"},  # a newer push replaced it
         {"run_attempt": ci_gate.REVIEW_RERUNS},  # attempts used up
         {"updated_at": "2999-01-01T00:00:00Z"},  # ended too recently
+        {"updated_at": None},  # unreadable end: too recent
     ],
 )
 def test_the_sweep_leaves_a_review_run_it_should_not_re_run(run: dict[str, Any]) -> None:

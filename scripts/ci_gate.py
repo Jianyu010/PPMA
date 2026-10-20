@@ -353,12 +353,12 @@ REVIEW_RERUNS = 3
 REVIEW_RERUN_AFTER_S = 600
 
 
-def _epoch(stamp: str) -> float:
-    """Seconds since the epoch of a GitHub timestamp (``2026-10-20T04:09:46Z``); 0 if unreadable."""
+def _epoch(stamp: str) -> float | None:
+    """Epoch seconds of a GitHub timestamp (``2026-10-20T04:09:46Z``), None if unreadable."""
     try:
         return float(calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")))
     except (TypeError, ValueError):
-        return 0.0
+        return None
 
 
 def rerun_review(gh: GitHub, sha: str, now: float | None = None) -> str:
@@ -388,8 +388,8 @@ def rerun_review(gh: GitHub, sha: str, now: float | None = None) -> str:
     ):
         return ""
     ended = _epoch(str(run.get("updated_at") or ""))
-    if (time.time() if now is None else now) - ended < REVIEW_RERUN_AFTER_S:
-        return ""
+    if ended is None or (time.time() if now is None else now) - ended < REVIEW_RERUN_AFTER_S:
+        return ""  # an unreadable end counts as too recent
     try:
         gh.call("POST", f"/actions/runs/{run['id']}/rerun")
     except urllib.error.HTTPError as exc:

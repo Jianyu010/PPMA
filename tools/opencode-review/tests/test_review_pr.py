@@ -331,6 +331,10 @@ class RateLimit(unittest.TestCase):
             with self.assertRaises(rp.RateLimited) as caught:
                 rp.run_opencode("bundle", home, "csi/m", timeout=30)
             self.assertNotIn("hashedkeyplaceholder", str(caught.exception))
+            oc.write_text("#!/bin/sh\ncat >/dev/null\necho 'Rate limit exceeded for api_key: k.e/y-1' >&2\nexit 1\n")
+            with self.assertRaises(rp.RateLimited) as caught:
+                rp.run_opencode("bundle", home, "csi/m", timeout=30)
+            self.assertNotIn("k.e/y", str(caught.exception))  # stderr is redacted too
             oc.write_text("#!/bin/sh\ncat >/dev/null\necho '{\"type\": \"error\", \"error\": \"boom\"}'\n")
             with self.assertRaises(rp.ReviewError) as caught:
                 rp.run_opencode("bundle", home, "csi/m", timeout=30)
@@ -404,6 +408,18 @@ class Slots(unittest.TestCase):
                 waited = time.monotonic() - started
             thread.join()
             self.assertGreater(waited, 0.2)
+
+    def test_missing_slot_files_fail_closed(self):
+        with tempfile.TemporaryDirectory() as tmp, Patched(SLOT_DIR=Path(tmp) / "slots", SLOTS=2):
+            os.chmod(tmp, 0o555)
+            try:
+                with self.assertRaises(rp.ReviewError) as caught, rp.review_slot():
+                    self.fail("ran without a slot")
+                self.assertNotIsInstance(caught.exception, rp.ReviewNotRun)
+            finally:
+                os.chmod(tmp, 0o755)
+        with Patched(SLOTS=0), rp.review_slot():
+            pass  # REVIEW_SLOTS=0 opts out
 
     def test_read_only_slot_files_still_lock(self):
         with tempfile.TemporaryDirectory() as tmp, Patched(SLOT_DIR=Path(tmp), SLOTS=1):

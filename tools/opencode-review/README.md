@@ -319,6 +319,8 @@ on `Rate limit exceeded`, failing correct PRs. Now:
   cause. `merge-gate` then reads "no OpenCode review of this commit yet", and its 15-minute sweep
   (`scripts/ci_gate.py` `rerun_review`) re-runs that review run once it has been over 10 minutes,
   up to attempt 3; the status then ends "review re-run (2/3)".
+  A push review has no sweep, so one that cannot run fails its job instead; re-run it by hand.
+  Without slot files (and `REVIEW_SLOTS` > 0) a review fails closed with an `::error::`.
 
 ## Runners
 

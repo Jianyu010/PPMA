@@ -138,7 +138,7 @@ RATE_LIMIT_MAX_PAUSE = 300
 RATE_LIMIT_RE = re.compile(r"rate limit exceeded|max_parallel_requests|too many requests|"
                            r"[\"']?statusCode[\"']?\s*:\s*429|HTTP 429", re.I)
 RESET_RE = re.compile(r"Limit resets at:?\s*(\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d)")
-API_KEY_RE = re.compile(r"(api_key:?\s*)[0-9A-Za-z_-]{8,}")
+API_KEY_RE = re.compile(r"(api_key:?\s*)[^\s'\",]+")
 
 
 # ---------------------------------------------------------------- logging
@@ -436,9 +436,10 @@ def run_opencode(bundle: str, home: Path, model: str, timeout: float = OPENCODE_
         elif event.get("type") == "error" or event.get("error"):
             errors.append(API_KEY_RE.sub(r"\1…", json.dumps(event.get("error", event))))
     if proc.returncode != 0 or errors or not "".join(texts).strip():
-        stderr_tail = re.sub(r"\x1b\[[0-9;]*m", "", proc.stderr)[-800:]
+        stderr = API_KEY_RE.sub(r"\1…", proc.stderr)
+        stderr_tail = re.sub(r"\x1b\[[0-9;]*m", "", stderr)[-800:]
         msg = f"opencode rc={proc.returncode} errors={[e[:400] for e in errors[:2]]} stderr={stderr_tail!r}"
-        failure = " ".join(errors) + proc.stderr
+        failure = " ".join(errors) + stderr
         if RATE_LIMIT_RE.search(failure):
             raise RateLimited(msg, reset_in(failure, datetime.now(timezone.utc)))
         raise ReviewError(msg)
@@ -501,9 +502,9 @@ def review_slot(label: str = ""):
         return
     paths = _slot_files()
     if not paths:
-        log(f"{label}::warning::no review slot files in {SLOT_DIR}; calling the gateway unbounded")
-        yield
-        return
+        # Fail closed: without slots the host-wide bound is gone and #927 comes back.
+        raise ReviewError(f"no review slot files in {SLOT_DIR}: deploy the tool with its slots/ "
+                          "(README, step 2), or set REVIEW_SLOTS=0 to run unbounded")
     queued = time.monotonic()
     noted = False
     while True:
@@ -1417,9 +1418,8 @@ def review_push(gh: GitHub, sha: str, before: str, branch: str, home: Path, mode
     try:
         data = review_batches(pseudo, batches, skipped, home, model)
     except ReviewNotRun as exc:
-        print(f"::warning title=OpenCode review not run::{_esc_data(str(exc))}", flush=True)
-        step_summary(f"OpenCode push review of `{sha[:12]}` not run: {exc}")
-        return 0
+        # Nothing re-runs a push review (no merge-gate sweep), so it fails visibly: re-run the job.
+        raise ReviewError(f"OpenCode push review of {sha[:12]} could not run: {exc}") from None
     except ReviewTimeout as exc:
         print(f"::warning title=OpenCode review timed out::{_esc_data(str(exc))}", flush=True)
         step_summary(f"OpenCode push review of `{sha[:12]}` timed out: {exc}")
