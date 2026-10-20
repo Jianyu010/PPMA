@@ -59,6 +59,8 @@ KINDS = frozenset(
         "missed",
         "unplaced",
         FLOW_CLEARED,
+        "noise_pattern",
+        "filter_probe",
         PLAN_CHECK,
     }
 )

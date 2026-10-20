@@ -55,6 +55,9 @@ class GateCheckpoint(BaseModel):
     categories: tuple[str, ...] = ()
     unknown: tuple[str, ...] = ()
     reason: str = ""
+    patterns: tuple[str, ...] = ()
+    """The event's intake-filter patterns (``core.filters.patterns_of``), counted once against
+    this verdict in the commit that records it (ADR-0042). Empty for an event never filtered."""
 
 
 class EarlyWake(BaseModel):

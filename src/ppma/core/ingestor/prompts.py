@@ -90,6 +90,13 @@ happened to them or that they just did, and that plainly deserves a short notice
 its own — not for an event that is only worth remembering, however useful it is later. `fast` is
 a judgement about timing alone; it never changes whether the event is worth digesting."""
 
+GATE_FILTERS_NOTE = """
+
+`FILTERS` lists the kinds of events PPMA holds back as noise before they reach you, and the
+filters lifted lately with why. An event of a lifted filter that comes to you now is judged in
+light of `lifted_because`."""
+"""Appended to the gate framing only when ``FILTERS`` is in the context (ADR-0042)."""
+
 GATE_QUESTION = (
     "Is this event noise, or worth digesting? If worth digesting, which categories? Is the user "
     "waiting on a response to it right now?"

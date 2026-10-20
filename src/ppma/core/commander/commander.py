@@ -13,7 +13,7 @@ from dataclasses import replace
 from datetime import datetime
 
 from ppma.core.asking import Asks, Cost
-from ppma.core.commander import assemble, call, exit_check, prompts
+from ppma.core.commander import assemble, call, exit_check, filter_ops, prompts
 from ppma.core.commander.answers import CommanderAnswer
 from ppma.core.commander.plans import Plan, Step
 from ppma.core.commander.proposal import CommandProposal
@@ -112,7 +112,7 @@ class Commander:
             blocks = (*blocks, text_block("RESPONSE_RECEIPTS", receipt_text))
         try:
             # A label failure is a contained skipped decision, as before #861.
-            labels = call.decide_labels(space_view, woke_by, now=now)
+            labels = call.decide_labels(space_view, woke_by, now=now, fast=fast)
             # Early wakes cannot dispatch (#405). Roster inspection must not prevent deciding.
             capabilities = ""
             if self._dispatch_capabilities is not None and not fast:
@@ -128,7 +128,11 @@ class Commander:
             answer, raw = await asks.json(
                 prompts.DECIDE_TASK,
                 prompts.decide_framing(
-                    space_view.proactivity.framing, dispatch_capabilities=capabilities
+                    space_view.proactivity.framing,
+                    dispatch_capabilities=capabilities,
+                    filters_line=(
+                        filter_ops.FRAMING_LINE if space_view.filters.shown and not fast else ""
+                    ),
                 ),
                 prompts.DECIDE_QUESTION,
                 CommanderAnswer,

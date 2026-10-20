@@ -22,7 +22,7 @@ Goal-seeking agents remain, but as **bounded missions PPMA launches**, sandboxed
 proposals until PPMA's Epistemic Core accepts them.
 
 ```
-apps → /messages → doorbell/router → Ingestor [gate → extract → jurisdiction] → commit
+apps → /messages → doorbell/router → intake filter → Ingestor [gate → extract → jurisdiction] → commit
       → wake (surface change, answer, plan step, until, batch) → Commander → commit → delivery → apps
       ↺ outcomes and answers return as events; mission reports return through the Ingestor
 ```
@@ -194,6 +194,14 @@ The persistent, doorbell-triggered daemon.
   and enforces ingress rules (`check_inbound`) before anything is recorded (ADR-0011), then routes
   new events to lanes. Internal timers and dispatch results enter lanes as typed triggers; they do not
   pass the app-message doorbell.
+- **Intake filter** (`runtime/filter.py`, ADR-0042) — screens every app event routed to the
+  background lane against the space's active intake filters (model-free patterns: app, type,
+  sender, list, labels, repo, kind). A match is held: the Core records a decision naming the filter
+  and counts it, and the event is never queued, so no model sees it; one match in 25 goes through
+  as the filter's probe. The filters are Core state the Commander installs and lifts (`filters[]`
+  beside `plans[]`, `core/commander/filter_ops.py`), each resting on the gate's own noise
+  verdicts on its pattern (`core/filters.py`, counted by `core/facade/filtering.py`); a lift reads
+  the newest held events again.
 - **Router** — sorts recorded messages into lanes by kind; no model call (whether an event matters
   is the Ingestor's gate, ADR-0026). `user.*` events are never triaged away: a user is waiting, so
   they go to the `interactive` lane. The built-in inbox's human `ui.ask` answers and dismissals

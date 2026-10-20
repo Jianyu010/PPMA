@@ -22,6 +22,8 @@ routes read only; the explicitly requested event re-read below commits recovery 
   ones excluded) and how many are already owed a re-read.
 - ``POST /_local/events/read-again`` — durably claim every eligible event and queue the
   originals on the background intake lane in bounded waves. Owner-only, never a doorbell resend.
+- ``GET /_local/filters`` — the intake filters PPMA set and lifted (ADR-0042): each one's
+  pattern, reason, root, and what it held back (counts and the newest held event ids).
 - ``GET /_local/flow/event-types`` — every event type the registered manifests declare, with its
   declared sensitivity label: what the app's Privacy area offers to relabel (ADR-0033, #433).
 
@@ -244,6 +246,11 @@ def local_router(dependencies: Sequence[Depends]) -> APIRouter:
                 await local.calibration.snapshot(space) if local.calibration is not None else None
             ),
         }
+
+    @router.get("/_local/filters")
+    async def intake_filters(request: Request, space: str = LOCAL_SPACE) -> dict[str, Any]:
+        """The intake filters PPMA set in ``space`` and what each held back (ADR-0042)."""
+        return {"space": space, "filters": list(await _runtime(request).intake_filters(space))}
 
     @router.get("/_local/events/refusals")
     async def event_refusals(request: Request, space: str = LOCAL_SPACE) -> dict[str, int]:

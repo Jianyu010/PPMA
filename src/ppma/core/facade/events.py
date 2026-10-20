@@ -27,6 +27,7 @@ from ppma.core.decisions import ActivationDecision, BasisRef, DecisionKind, Delt
 from ppma.core.dispatch_diagnostics import failure_fields
 from ppma.core.facade.bursts import TAKEN, Bursts, Member
 from ppma.core.facade.commits import Commit, decision, decision_kind, label_delta
+from ppma.core.facade.filtering import gate_tally
 from ppma.core.facade.locks import UrgentFirstLock
 from ppma.core.facade.reads import IntakeReads, complete, held_key, repointed
 from ppma.core.facade.streams import stream_delta, stream_status
@@ -606,6 +607,7 @@ class Events:
                     ingest_progress.IngestProgress(
                         event_id=message.id,
                         at=self._commit.clock(),
+                        gate=_prepared_of(member).gate,
                         ingestion=ingest_progress.Ingestion(status=ingest_progress.COMMITTED),
                     )
                 )
@@ -1187,6 +1189,10 @@ class Events:
                         refusal_key, {**refused.value, "status": "done", "decision_id": failed_id}
                     ),
                 )
+            # ADR-0042: a digest verdict whose later stage failed still counts for the tally.
+            tally = await gate_tally(
+                self._commit.state, space, (progress,), now=self._commit.clock(), ids=self._ids
+            )
             applied = await self._commit.committer.record_failure(
                 space,
                 decision_id=failed_id,
@@ -1194,7 +1200,7 @@ class Events:
                 reason=proposal.skipped,
                 causation_id=message.id,
                 correlation_id=message.correlation_id,
-                extra=(*kept, progress, *refusal_deltas),
+                extra=(*kept, progress, *refusal_deltas, *tally),
                 explain_basis=tuple(
                     item for item in proposal.basis if item.kind in ("reread", "reread_request")
                 ),
@@ -1204,7 +1210,8 @@ class Events:
                 failed_id,
                 rationale=f"could not decide on {trigger_ref} because {proposal.skipped}",
                 basis=proposal.basis,
-                deltas=(*kept, progress, *refusal_deltas),
+                # The tally too: a wake it left must reach the Runtime, which queues from here.
+                deltas=(*kept, progress, *refusal_deltas, *tally),
             )
             return Handled(decision=noop, applied=applied, owed=owed)
 
@@ -1255,11 +1262,20 @@ class Events:
                         for delta in current.deltas
                     ),
                 )
+            # ADR-0042: every gate verdict this commit records is counted against its patterns
+            # here, read at this build's version, so a rebuild never counts one twice.
+            tally = await gate_tally(
+                self._commit.state,
+                space,
+                current.deltas,
+                now=self._commit.clock(),
+                ids=self._ids,
+            )
             return decision(
                 chosen,
                 rationale=current.rationale,
                 basis=current.basis,
-                deltas=current.deltas,
+                deltas=(*current.deltas, *tally),
                 expected_version=version,
             )
 

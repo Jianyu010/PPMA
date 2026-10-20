@@ -22,6 +22,8 @@ from ppma.core import proactivity
 from ppma.core.calibration import FAST, NORMAL
 from ppma.core.commander import allowlist, receipts
 from ppma.core.commander.commander import Commander
+from ppma.core.commander.filter_ops import FilterOp, FilterResult
+from ppma.core.commander.filter_ops import apply as apply_filters
 from ppma.core.commander.plan_check import (
     PLAN_CHECK_PREFIX,
     Gap,
@@ -74,6 +76,7 @@ from ppma.core.skeleton.nodes import Node, entry_node
 from ppma.core.surface import holding
 from ppma.core.surface.entry import EventSource, Hold
 from ppma.core.surface.primitives import set_holder
+from ppma.core.triggers import EventTrigger
 from ppma.core.workers.route import Routed, route
 from ppma.storage.ports.read import EventLedgerReader, StateRecord
 from ppma_contracts.manifest import AppManifest
@@ -598,6 +601,10 @@ class Wake:
             if dispatch is not None:
                 blocked = (*blocked, "a mission cannot be dispatched before the event is read")
                 dispatch = None
+        filter_ops: Sequence[FilterOp] = proposal.filters
+        if phase == FAST and filter_ops:
+            blocked = (*blocked, "an intake filter cannot change before the event is read")
+            filter_ops = ()
         # §3: an effect this event already caused is not issued again, however settled its work
         # record is by now (the early wake's answer is long in by the time ingestion finishes).
         drafts, duplicates = receipts.withheld(drafts, already, fast=phase == FAST)
@@ -613,6 +620,9 @@ class Wake:
         plan_result = await apply_ops(
             self._commit.state, space, plans, decision_id=decision_id, now=now
         )
+        # Read again in every build (ADR-0042): a hold committed meanwhile makes this commit
+        # stale, and the rebuilt lift must release the event that hold just added.
+        filter_result = FilterResult()
         # Rule 16 (#909): the markers for the due gaps the decision was shown, and one
         # ``plan_check`` wake for those it did not answer (plus any gap of the ``next_at >
         # until`` kind it created itself, case (c)). A failed ask never reaches here, so the
@@ -640,6 +650,7 @@ class Wake:
             basis = (*basis, BasisRef("phase", FAST))
 
         async def build(version: int) -> ActivationDecision:
+            nonlocal filter_result
             if await self._relied_on_changed(space, snapshot, proposal.work):
                 raise ReliedOnChanged
             if (issued.commands or plans) and await self._manifest_versions() != manifests:
@@ -650,7 +661,20 @@ class Wake:
             ) and await flow_state.versions(self._commit.state, space) != flows:
                 # The owner changed a clearance or a label: rule 13 must see the new answer.
                 raise ReliedOnChanged
-            deltas: list[Delta] = [*extra.deltas, *consumed, *plan_result.deltas, *gap_deltas]
+            if filter_ops:
+                filter_result = await apply_filters(
+                    self._commit.state, space, filter_ops, decision_id=decision_id, now=now
+                )
+            filtered = (
+                f" — filters: {'; '.join(filter_result.notes)}" if filter_result.notes else ""
+            )
+            deltas: list[Delta] = [
+                *extra.deltas,
+                *consumed,
+                *plan_result.deltas,
+                *filter_result.deltas,
+                *gap_deltas,
+            ]
             # ADR-0041 point 5: a dispatch runs on its Worker, or waits on it while it is busy.
             run = dispatch
             waiting = ""
@@ -760,7 +784,7 @@ class Wake:
             deltas.extend(await self._commit.nodes_deltas(space, nodes))
             return decision(
                 decision_id,
-                rationale=f"{rationale}{waiting}{answered.note}",
+                rationale=f"{rationale}{filtered}{waiting}{answered.note}",
                 basis=basis,
                 deltas=deltas,
                 commands=issued.commands,
@@ -768,7 +792,7 @@ class Wake:
                 expected_version=version,
             )
 
-        return await self._commit.apply(
+        handled = await self._commit.apply(
             space,
             build,
             trigger=trigger,
@@ -776,6 +800,16 @@ class Wake:
             dispatch_id=dispatch_id,
             requested_by="ppma" if dispatch_id is not None else None,
         )
+        if not filter_result.released or self._ledger is None:
+            return handled
+        # ADR-0042: a lift reads its newest held events again, as ordinary events; the Runtime
+        # queues them once this commit (the lift) is in.
+        released: list[EventTrigger] = []
+        for event_id in filter_result.released:
+            entry = await self._ledger.get(space, event_id)
+            if entry is not None:
+                released.append(EventTrigger(space=space, seq=entry.seq, message=entry.message))
+        return replace(handled, released=tuple(sorted(released, key=lambda item: item.seq)))
 
     async def _plan_check_deltas(
         self,

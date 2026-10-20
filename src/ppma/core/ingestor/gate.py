@@ -10,7 +10,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
-from ppma.core.asking import Asks, Cost, now_block
+from ppma.core.asking import Asks, Cost, json_block, now_block
 from ppma.core.ingestor import gate_slice, prompts
 from ppma.core.ingestor.answers import GateAnswer
 from ppma.core.ingestor.surfaces import Surfaces
@@ -41,21 +41,29 @@ async def run_gate(
     attachments: Sequence[Attachment],
     surfaces: Surfaces,
     categories: Mapping[str, Category],
+    filters: Sequence[Mapping[str, object]] = (),
 ) -> tuple[Gated, Cost]:
-    """One ``ingest.gate`` ask; raises what the ask raises (the caller contains it)."""
+    """One ``ingest.gate`` ask; raises what the ask raises (the caller contains it).
+
+    ``filters`` are the space's intake filter rows (ADR-0042): one small ``FILTERS`` block, and a
+    line of framing about it, only when there are any.
+    """
     external, internal = gate_slice.blocks(surfaces, message)
+    context = [
+        now_block(now),
+        external,
+        internal,
+        prompts.event_block(message),
+        prompts.categories_block(categories.values(), full=False),
+    ]
+    if filters:
+        context.append(json_block("FILTERS", list(filters)))
     answer, raw = await asks.json(
         prompts.GATE,
-        prompts.GATE_FRAMING,
+        prompts.GATE_FRAMING + (prompts.GATE_FILTERS_NOTE if filters else ""),
         prompts.GATE_QUESTION,
         GateAnswer,
-        context=[
-            now_block(now),
-            external,
-            internal,
-            prompts.event_block(message),
-            prompts.categories_block(categories.values(), full=False),
-        ],
+        context=context,
         attachments=attachments,
     )
     picked: list[Category] = []

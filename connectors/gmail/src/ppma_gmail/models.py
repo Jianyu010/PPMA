@@ -33,7 +33,7 @@ class Mail(BaseModel):
             name, value = header.get("name"), header.get("value")
             if (
                 isinstance(name, str)
-                and name.lower() in {"subject", "from", "to", "date"}
+                and name.lower() in {"subject", "from", "to", "date", "list-id"}
                 and isinstance(value, str)
             ):
                 selected[name.lower()] = value[:10000]
@@ -43,6 +43,9 @@ class Mail(BaseModel):
             "received_at": self.occurred_at.isoformat(),
             "snippet": self.snippet,
             "headers": selected,
+            # Gmail's own labels (``CATEGORY_PROMOTIONS``, ``INBOX``, …): facts the mailbox
+            # reports, which PPMA's intake filters may group by (ADR-0042).
+            "labels": [label for label in self.labelIds if isinstance(label, str)][:20],
         }
 
     def text(self) -> str:
