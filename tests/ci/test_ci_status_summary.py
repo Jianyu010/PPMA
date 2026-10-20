@@ -69,9 +69,8 @@ def test_fold_puts_one_summary_on_top_and_moves_the_entries_verbatim() -> None:
     result = fold(text, None, DAY, "Two things happened.")
     section = status(result.agents)
     assert result.folded == 2
-    assert section.index(f"- 2026-10-19 — **{SUMMARY_LABEL}** (2 changes") < section.index(
-        "Undated"
-    )
+    new = section.index(f"- 2026-10-19 — **{SUMMARY_LABEL}** (2 changes")
+    assert section.index("Undated") < new < section.index("- 2026-10-16 — **Since")
     assert "A (#1)" not in section
     assert "B (#2)" not in section
     assert "- 2026-10-16 — **Since" in section
@@ -82,7 +81,7 @@ def test_fold_puts_one_summary_on_top_and_moves_the_entries_verbatim() -> None:
 
 
 def test_fold_keeps_the_newest_summaries() -> None:
-    old = [summary(f"2026-10-{d:02d}", f"summary {d}.") for d in range(1, 13)]
+    old = [summary(f"2026-10-{d:02d}", f"summary {d}.") for d in range(12, 0, -1)]
     text = agents(entry("2026-10-18", "New (#9)"), *old)
     section = status(fold(text, None, DAY, "New.", keep=10).agents)
     assert section.count(f"**{SUMMARY_LABEL}**") == 10
@@ -355,3 +354,30 @@ def test_a_section_entry_with_no_real_date_stays_in_place() -> None:
     assert result.folded == 1
     assert "Bad (#8)" in status(result.agents)
     assert "Bad (#8)" not in result.log
+
+
+def test_text_below_an_entry_stays_in_the_section() -> None:
+    """An entry placed above the intro takes only its indented lines along (#880)."""
+    text = agents(
+        "- 2026-10-19 — **Above the intro (#812)**: one long line.\n\n\n",
+        "Every change worth knowing gets a status entry:\nsee docs/status/README.md.",
+        entry("2026-10-19", "Below (#792)"),
+        summary("2026-10-18"),
+    )
+    result = fold(text, None, None, "S.")
+    section = status(result.agents)
+    assert "Every change worth knowing gets a status entry:\nsee docs/status/README.md." in section
+    assert "Every change" not in result.log
+    assert "Above the intro (#812)" in result.log
+    assert section.index("Every change") < section.index(f"**{SUMMARY_LABEL}** (2 changes")
+    assert "\n\n\n" not in result.agents
+
+
+def test_a_back_dated_entry_never_dates_the_summary_before_the_newest() -> None:
+    old = [summary(f"2026-10-{d:02d}", f"summary {d}.") for d in range(18, 8, -1)]
+    text = agents(entry("2026-10-02", "Late (#7)"), *old)
+    section = status(fold(text, None, None, "Late one.").agents)
+    assert section.count(f"**{SUMMARY_LABEL}**") == 10
+    assert f"- 2026-10-18 — **{SUMMARY_LABEL}** (1 change" in section
+    assert section.index("Late one.") < section.index("summary 18.")
+    assert "summary 9." not in section

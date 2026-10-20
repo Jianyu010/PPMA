@@ -100,6 +100,42 @@ def _items(lines: list[str]) -> tuple[list[str], list[list[str]]]:
     return head, items
 
 
+def _blocks(lines: list[str]) -> list[list[str]]:
+    """§2's lines as blocks: a bullet with its indented lines, or one line of anything else.
+
+    Text that is not indented under a bullet (the section's intro, a note) is its own block, so
+    it stays in §2 wherever it sits, also below an entry someone placed above it.
+    """
+    blocks: list[list[str]] = []
+    for line in lines:
+        if BULLET.match(line) or not blocks or not BULLET.match(blocks[-1][0]):
+            blocks.append([line])
+        elif line[:1].isspace() and line.strip():
+            blocks[-1].append(line)
+        else:
+            blocks.append([line])
+    return blocks
+
+
+def _is_bullet(block: list[str]) -> bool:
+    return bool(BULLET.match(block[0]))
+
+
+def _join(blocks: list[list[str]]) -> list[str]:
+    """The blocks as lines: one blank line between paragraphs, none at either end."""
+    out: list[str] = []
+    for block in blocks:
+        for line in block:
+            if not line.strip() and (not out or not out[-1].strip()):
+                continue
+            out.append(line)
+        if _is_bullet(block) and out and out[-1].strip():
+            out.append("")
+    while out and not out[-1].strip():
+        out.pop()
+    return out
+
+
 def _date(item: list[str]) -> str | None:
     found = DATED.match(item[0])
     return found.group(1) if found else None
@@ -187,8 +223,8 @@ def pending(agents: str, on: str | None = None, files: Files | None = None) -> l
     The dated entries still in §2 come first, then the entry files in date order.
     """
     lines, start, end = _section(agents)
-    _, items = _items(lines[start + 1 : end])
-    listed = ["\n".join(_strip(item)) for item in items if _due(item, on)]
+    blocks = _blocks(lines[start + 1 : end])
+    listed = ["\n".join(b) for b in blocks if _is_bullet(b) and _due(b, on)]
     return listed + ["\n".join(item) for _, item in _file_items(files, on)]
 
 
@@ -237,28 +273,32 @@ def fold(
 ) -> Folded:
     """Fold the pending entries (dated ``on``, if given) into one summary for ``day``.
 
-    With no ``day`` the summary takes the newest folded entry's date: the nightly runs after
-    midnight, so its own date would be the next day's. §2 then holds at most ``keep`` summaries:
-    the oldest beyond that are dropped. ``removed`` names the entry files folded, to delete.
+    With no ``day`` the summary takes the newest folded entry's date (the nightly runs after
+    midnight, so its own date would be the next day's), never older than the newest summary.
+    The summary goes above the others; text that is no entry stays where it is. §2 then holds
+    at most ``keep`` summaries: the lowest in the list beyond that are dropped. ``removed`` names
+    the entry files folded, to delete.
     """
     lines, start, end = _section(agents)
-    head, items = _items(lines[start + 1 : end])
-    moving = [i for i, item in enumerate(items) if _due(item, on)]
+    blocks = _blocks(lines[start + 1 : end])
+    moving = [i for i, b in enumerate(blocks) if _is_bullet(b) and _due(b, on)]
     from_files = _file_items(files, on)
     if not moving and not from_files:
         return Folded(agents, log if log is not None else LOG_HEADER, 0)
-    moved = [_strip(items[i]) for i in moving] + [item for _, item in from_files]
+    moved = [blocks[i] for i in moving] + [item for _, item in from_files]
+    # A summary goes above the others, so their order in the list is their age: the lowest go
+    # first, and a back-dated entry never dates the new one below the newest held.
+    summaries = [i for i, b in enumerate(blocks) if _is_bullet(b) and SUMMARY.match(b[0])]
     if day is None:
-        day = date.fromisoformat(max(str(_date(item)) for item in moved))
+        dates = [str(_date(item)) for item in moved] + [str(_date(blocks[i])) for i in summaries]
+        day = date.fromisoformat(max(dates))
     summary = summary_entry(day, text, ["\n".join(item) for item in moved])
-    summaries = [(str(_date(item)), i) for i, item in enumerate(items) if SUMMARY.match(item[0])]
-    dropped = {i for _, i in sorted(summaries, reverse=True)[max(keep - 1, 0) :]}
-    gone = set(moving) | dropped
-    stay = [_strip(item) for i, item in enumerate(items) if i not in gone]
-    body: list[str] = []
-    for item in [summary, *stay]:
-        body += [*item, ""]
-    new_agents = "\n".join([*lines[: start + 1], *head, *body, *lines[end:]])
+    gone = set(moving) | set(summaries[max(keep - 1, 0) :])
+    at = summaries[0] if summaries else len(blocks)
+    kept = [b for i, b in enumerate(blocks[:at]) if i not in gone]
+    kept += [summary, *(b for i, b in enumerate(blocks) if i >= at and i not in gone)]
+    body = _join(kept)
+    new_agents = "\n".join([*lines[: start + 1], "", *body, "", *lines[end:]])
 
     log_head, log_items = _items((log if log is not None else LOG_HEADER).split("\n"))
     while log_head and not log_head[-1].strip():
