@@ -71,26 +71,29 @@ export function renderModel(root) {
   // The dispatch roster (#855) is a plain read: no probe, no model call. It is re-read whenever
   // an engine changes: the roster is derived from the configured slots, so a slot that stops
   // being an openai engine must not keep its checkbox (#934).
-  // Reads are sequenced: an older read that settles last never restores a stale roster. A failed
-  // read keeps the last good roster (a blip is no evidence an agent left) and never replaces
-  // another slot's message (a save's confirmation); a successful one clears a dispatch error.
-  // ``true`` when this read's roster is the one on screen.
+  // Reads are sequenced: a read applies only if no newer read has applied yet, so an older read
+  // that settles last never restores a stale roster, yet a fresher one is never thrown away. A
+  // failed read keeps the last good roster (a blip is no evidence an agent left) and never
+  // replaces another slot's message (a save's confirmation); a successful one clears a dispatch
+  // error. Returns "ok", "failed", or "superseded" (a newer read owns the outcome).
   let dispatchRequest = 0;
+  let dispatchApplied = 0;
   const loadDispatch = async () => {
     const id = ++dispatchRequest;
     try {
       const roster = await engines.dispatch.list();
-      if (id !== dispatchRequest) return false;
+      if (id < dispatchApplied) return "superseded";
+      dispatchApplied = id;
       state.dispatch = roster;
       if (state.message?.slot === "dispatch") state.message = null;
-      return true;
+      return "ok";
     } catch (error) {
-      if (id !== dispatchRequest) return false;
+      if (id !== dispatchRequest || dispatchApplied > id) return "superseded";
       state.dispatch = state.dispatch ?? [];
       if (sources.engines.mode === "live" && (!state.message || state.message.slot === "dispatch")) {
         state.message = { slot: "dispatch", tone: "error", text: describe(error) };
       }
-      return false;
+      return "failed";
     }
   };
 
@@ -326,14 +329,16 @@ export function renderModel(root) {
       // stops offering an id the backend has already stopped accepting (#934).
       if (error instanceof PpmaError && error.status === 422) {
         // Reload first, then say what happened: the message reflects whether it worked.
-        const refreshed = await loadDispatch();
-        if (!refreshed) state.dispatch = (state.dispatch ?? []).filter((item) => item.id !== view.id);
+        const outcome = await loadDispatch();
+        // Only a read that truly failed leaves the rejected row to drop by hand; a superseded
+        // one hands the list to the newer read, which is refreshing it.
+        if (outcome === "failed") state.dispatch = (state.dispatch ?? []).filter((item) => item.id !== view.id);
         state.message = {
           slot: "dispatch",
           tone: "error",
-          text: refreshed
-            ? "That engine can no longer run tasks; the list was refreshed."
-            : "That engine can no longer run tasks.",
+          text: outcome === "failed"
+            ? "That engine can no longer run tasks."
+            : "That engine can no longer run tasks; the list was refreshed.",
         };
       }
     }
