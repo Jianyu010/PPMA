@@ -189,9 +189,10 @@ night's results makes a green night reviewable from the run page.
    private repository, kept 30 days, so developers without access to the CI machine can read the
    model's questions and answers. The workflow checks the header and uploads the cassette only
    when it is marked synthetic.
-2. **A cassette not marked synthetic is never uploaded.** The workflow reads the header and, when
-   it is not synthetic, withholds the cassette (a `::warning::` says so); the report and the log
-   still go. No real space's cassette leaves the machine.
+2. **A night whose cassette is not marked synthetic is never uploaded.** The workflow reads the
+   header and, when it is not synthetic, uploads nothing of that night: not the cassette, the
+   report or the log, which may carry the same content (a `::warning::` says so). No real space's
+   data leaves the machine.
 3. **Everything else in the copy rules stands.** `--synthetic` is still required to record into a
    git work tree (decision 3.2); the cassette still lands under the data directory or `SOAK_DIR`;
    the data directory's `0700`/`0600` protections are unchanged. This only lets a synthetic

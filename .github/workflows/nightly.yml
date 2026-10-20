@@ -165,23 +165,38 @@ jobs:
           set -euo pipefail
           artifact="$RUNNER_TEMP/soak-artifact"
           rm -rf "$artifact" && mkdir -p "$artifact"
+          log="$RUNNER_TEMP/soak.log"
+          # No log: the job failed before `make soak` ran (fetch, install); nothing to publish.
+          if [ ! -f "$log" ]; then
+            echo "::warning::the soak never ran this night (no soak.log); nothing to publish"
+            exit 0
+          fi
           # `python -m tests.soak` prints `report: <path>` as its last line; the cassette is next to
           # it, `<report stem>.cassette.json`.
-          report=$(sed -n 's/^report: //p' "$RUNNER_TEMP/soak.log" | tail -n 1)
+          report=$(sed -n 's/^report: //p' "$log" | tail -n 1)
+          cassette=""
+          if [ -n "$report" ] && [ -f "$report" ]; then
+            cassette="${report%.json}.cassette.json"
+          fi
+          # A cassette not marked synthetic means the night may hold real data: then nothing of it
+          # leaves the machine, not the report or the log either (ADR-0035 Amendment 1).
+          if [ -n "$cassette" ] && [ -f "$cassette" ] && ! python3 -c \
+            'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("synthetic") is True else 3)' \
+            "$cassette"; then
+            echo "::warning::the soak cassette is not marked synthetic; nothing of this night is published (#900)"
+            exit 0
+          fi
           if [ -z "$report" ] || [ ! -f "$report" ]; then
             echo "::warning::the soak wrote no report this run; publishing only the log"
           else
             cp "$report" "$artifact/"
-            cassette="${report%.json}.cassette.json"
-            if [ ! -f "$cassette" ]; then
-              echo "::warning::the soak's cassette $cassette is missing; publishing the report only"
-            elif python3 -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("synthetic") is True else 3)' "$cassette"; then
+            if [ -f "$cassette" ]; then
               cp "$cassette" "$artifact/"
             else
-              echo "::warning::the soak cassette is not marked synthetic; withheld from the artifact (#900)"
+              echo "::warning::the soak's cassette $cassette is missing; publishing the report and log"
             fi
           fi
-          cp "$RUNNER_TEMP/soak.log" "$artifact/"
+          cp "$log" "$artifact/"
 
       - name: Upload the soak artifact
         if: ${{ always() && env.SOAK_ON == 'true' }}
