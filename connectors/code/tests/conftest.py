@@ -65,6 +65,10 @@ class FakeGitHub:
 
     def __init__(self) -> None:
         self.hits: list[dict[str, Any]] = []
+        self.repository_hits: list[dict[str, Any]] = []
+        self.repository_search: dict[str, str] = {}
+        self.fail_repository_search = False
+        self.incomplete_repository_search = False
         self.pulls: dict[int, dict[str, Any]] = {}
         self.reviews: dict[int, list[dict[str, Any]]] = {}
         self.checks: dict[str, list[dict[str, Any]]] = {}
@@ -249,6 +253,17 @@ class FakeGitHub:
                 if h["updated_at"] >= since and ("is:open" not in query or h["state"] == "open")
             ]
             return httpx.Response(200, json={"items": hits})
+        if path == "/search/repositories":
+            self.repository_search = dict(request.url.params)
+            if self.fail_repository_search:
+                return httpx.Response(502)
+            return httpx.Response(
+                200,
+                json={
+                    "items": self.repository_hits,
+                    "incomplete_results": self.incomplete_repository_search,
+                },
+            )
         if method == "GET" and len(parts) == 6 and parts[5] == "comments":
             if self.fail_comments:
                 return httpx.Response(502)

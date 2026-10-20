@@ -101,6 +101,7 @@ class CodeApp:
         runtime.tool(f"{APP}.draft_review_comment")(self.draft_review_comment)
         runtime.tool(f"{APP}.discard_draft_review")(self.discard_draft_review)
         runtime.tool(f"{APP}.pr_status")(self.pr_status)
+        runtime.tool(f"{APP}.search_repositories")(self.search_repositories)
         runtime.tool(f"{APP}.claim_issue")(self.claim_issue)
         runtime.tool(f"{APP}.release_claim")(self.release_claim)
         if tools is not None:
@@ -150,6 +151,9 @@ class CodeApp:
         return await self._run_tool(call)
 
     async def pr_status(self, call: ToolCall) -> Any:
+        return await self._run_tool(call)
+
+    async def search_repositories(self, call: ToolCall) -> Any:
         return await self._run_tool(call)
 
     async def claim_issue(self, call: ToolCall) -> Any:

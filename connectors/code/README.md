@@ -112,6 +112,11 @@ Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma
   (#717). Comments that cannot be read hold the item back for up to five polls, then it goes out
   as `commented` with `unread` and the conversation's count. The user's own open pull requests also get their checks refreshed each poll,
   since CI results do not move `updated_at`.
+- **Searches public repositories on request:** `code.search_repositories` accepts a GitHub search
+  query, optional minimum stars, and a sort order, and returns at most 30 repository candidates
+  with metadata. Existing PPMA plans can call it on a cadence; the connector does not schedule
+  scans by itself or judge technical merit or novelty. This is GitHub repository search, not
+  general web search.
 - **Reports who holds each piece of work** (ADR-0039): after every poll, an `app.holder` event
   for each open issue or pull request it watches (those involving the user), `none` included,
   whenever its holder changes; one with `closed: true` when a reported item closes or merges.
@@ -163,6 +168,9 @@ Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma
   Which pending reviews are its own is saved state (`Tools.dump`/`load`), since GitHub shows them as
   the user's. Apart from a claim, nothing is ever submitted, sent, merged, labelled, assigned,
   commented or closed.
+- **Public repository search** — `search_repositories` is read-only. It accepts `query` (up to 200
+  characters), optional `min_stars`, `sort` (`stars` or `updated`) and `limit` (1–30). GitHub API
+  failures fail the command; they are not reported as zero matches.
 - **Asked commands:** below a tool's threshold the App SDK holds the command and the connector
   asks you in PPMA's question window when the PPMA app is running (ADR-0038: the whole request, *Why?*, what each button does), else a macOS dialog ("PPMA wants to: …", *Allow* / *Don't allow* / *Ask me later*).
   Allow executes it, Don't allow rejects it, *Ask me later* shows it again in ten minutes, and a
