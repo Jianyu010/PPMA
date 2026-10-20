@@ -28,6 +28,11 @@
 name: Gate queue
 
 on:
+  # Trusted main-branch events; no PR head code is checked out or executed.
+  issues:
+    types: [edited, closed, reopened, labeled, unlabeled, assigned, unassigned, milestoned, demilestoned]
+  pull_request_target:
+    types: [closed]
   workflow_run:
     workflows: [CI, PR hygiene, OpenCode Review, Gate]
     types: [completed] # not in_progress: see revoke
@@ -85,6 +90,8 @@ jobs:
   auto:
     if: >-
       ${{ github.event_name == 'schedule'
+      || github.event_name == 'issues'
+      || (github.event_name == 'pull_request_target' && github.event.pull_request.merged)
       || (github.event_name == 'workflow_dispatch'
           && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
       || (github.event_name == 'workflow_run'
@@ -132,7 +139,7 @@ jobs:
           REQUIRED_CHECKS: check,hygiene
           PR: ${{ inputs.pr }}
           SHA: ${{ github.event.workflow_run.head_sha }}
-          SWEEP: ${{ github.event_name == 'schedule' }}
+          SWEEP: ${{ github.event_name == 'schedule' || github.event_name == 'issues' || github.event_name == 'pull_request_target' }}
         run: |
           if [ "$SWEEP" = "true" ]; then
             python3 "$RUNNER_TEMP"/gate/scripts/ci_gate.py auto --all
@@ -146,6 +153,8 @@ jobs:
     needs: [revoke, auto]
     if: >-
       ${{ !cancelled() && (github.event_name == 'schedule'
+      || github.event_name == 'issues'
+      || (github.event_name == 'pull_request_target' && github.event.pull_request.merged)
       || (github.event_name == 'workflow_dispatch'
           && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
       || (github.event_name == 'workflow_run' && github.event.action == 'completed'
