@@ -20,6 +20,7 @@ from ppma.hyper_agent.ports import (
     HistoryMessage,
     TrustLevel,
 )
+from ppma.hyper_agent.ports.ask import JsonShape
 from ppma.hyper_agent.ports.errors import (
     BudgetExhaustedError,
     PermanentInferenceError,
@@ -255,3 +256,41 @@ def test_a_transcript_the_engine_is_not_cleared_for_fails_unsent(tmp_path: Path)
     assert result.outcome is DispatchOutcome.FAILED
     assert "NotClearedError" in result.log
     assert engine.requests == []
+
+
+def test_the_worker_fields_reach_the_result(tmp_path: Path) -> None:
+    """ADR-0041 point 2 (#914): the framing asks for the report, the note and whether earlier
+    work applied, and the result carries them as proposals."""
+    agent = FakeAgent(
+        {
+            "mission.run": {
+                "outcome": "completed",
+                "report": "Likely benign.",
+                "report_for_worker": " Read one reading; benign. ",
+                "handoff_note": "Recheck on Friday.",
+                "handoff_applied": False,
+            }
+        },
+        clock=_clock,
+    )
+    result = asyncio.run(AskHarness(agent, clock=_clock).run(_envelope(tmp_path)))
+    assert result.report_for_worker == "Read one reading; benign."
+    assert result.handoff_note == "Recheck on Friday."
+    assert result.handoff_applied is False
+    request = agent.requests[-1]
+    assert isinstance(request.shape, JsonShape)
+    for field in ("report_for_worker", "handoff_note", "handoff_applied"):
+        assert field in request.instructions
+        assert field in json.dumps(request.shape.schema)
+
+
+def test_an_answer_without_the_worker_fields_still_fits(tmp_path: Path) -> None:
+    agent = FakeAgent(
+        {"mission.run": {"outcome": "completed", "report": "Done.", "handoff_note": "  "}},
+        clock=_clock,
+    )
+    result = asyncio.run(AskHarness(agent, clock=_clock).run(_envelope(tmp_path)))
+    assert result.outcome is DispatchOutcome.COMPLETED
+    assert result.report_for_worker is None
+    assert result.handoff_note is None
+    assert result.handoff_applied is None

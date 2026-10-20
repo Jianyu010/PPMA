@@ -149,6 +149,9 @@ class DispatchRequest:
     difficulty: str = "medium"
     """How hard the work is for an agent (``easy`` / ``medium`` / ``hard``, #855): the Core's
     judgement, carried to the envelope; HyperAgent picks the engine, model and effort by it."""
+    work: str | None = None
+    """The exact Worker key the dispatch serves (ADR-0041 point 1): derived by the Core from its
+    bound entries (``core.workers.bound``), never by a model. ``None``: no single work."""
 
 
 @dataclass(frozen=True, slots=True)

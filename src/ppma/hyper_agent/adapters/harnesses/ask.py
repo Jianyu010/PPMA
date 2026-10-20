@@ -54,7 +54,12 @@ FRAMING = (
     "decides. Put what the goal asks you to produce (a brief, a draft, an answer) in "
     "`report` or in the proposed command's `args`.\n\n"
     'Answer `"completed"` when you produced what the goal asks for, even if delivering it '
-    'needs a proposed command; `"failed"` only when you could not produce it. '
+    'needs a proposed command; `"failed"` only when you could not produce it.\n\n'
+    "For the next task on this same work, write `report_for_worker`: what you did and found, in "
+    "at most 200 words, never raw tool output; and `handoff_note`: the facts and next steps it "
+    "will need, in at most 200 words. Set `handoff_applied` to `true` if the earlier work you "
+    "were given (a handoff note or earlier messages on this work) applied to this task, `false` "
+    "if it did not, and `null` if you were given none. PPMA reviews all three.\n\n"
     "Answer only with JSON in the requested shape."
 )
 """The mission framing (prompts doc §8); the Core's preamble is not needed for a mission."""
@@ -98,6 +103,9 @@ class MissionAnswer(BaseModel):
     report: str = ""
     evidence: list[str] = Field(default_factory=list)
     proposed: Proposed = Field(default_factory=Proposed)
+    report_for_worker: str | None = None
+    handoff_note: str | None = None
+    handoff_applied: bool | None = None
 
 
 class MissionHarness:
@@ -152,6 +160,9 @@ class MissionHarness:
             proposed_delta=parsed.proposed.model_dump(mode="json"),
             usage=answer.usage,
             provenance=self._provenance(answer),
+            report_for_worker=_text(parsed.report_for_worker),
+            handoff_note=_text(parsed.handoff_note),
+            handoff_applied=parsed.handoff_applied,
         )
 
     def _request(self, envelope: DispatchEnvelope) -> AskRequest:
@@ -242,6 +253,12 @@ class MissionHarness:
             usage=answer.usage if answer is not None else Usage(),
             provenance=self._provenance(answer),
         )
+
+
+def _text(value: str | None) -> str | None:
+    """A field's text, or ``None`` when the mission left it empty."""
+    text = (value or "").strip()
+    return text or None
 
 
 class AskHarness(MissionHarness):

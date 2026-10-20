@@ -529,14 +529,26 @@ it had tools it could not call reported a finished brief as failed (#693).
 >
 > Answer `"completed"` when you produced what the goal asks for, even if delivering it needs a
 > proposed command; `"failed"` only when you could not produce it.
+>
+> For the next task on this same work, write `report_for_worker`: what you did and found, in at
+> most 200 words, never raw tool output; and `handoff_note`: the facts and next steps it will
+> need, in at most 200 words. Set `handoff_applied` to `true` if the earlier work you were given
+> (a handoff note or earlier messages on this work) applied to this task, `false` if it did not,
+> and `null` if you were given none. PPMA reviews all three.
 
 ```json
 {"outcome": "completed | failed | stopped",
  "report": "what you found, a few sentences",
  "evidence": ["one line each"],
  "proposed": {"commands": [{"target": "...", "type": "...", "args": {}, "reason": "..."}],
-              "plan": {"ends": "time", "steps": []}}}
+              "plan": {"ends": "time", "steps": []}},
+ "report_for_worker": "≤ 200 words, or null",
+ "handoff_note": "≤ 200 words, or null",
+ "handoff_applied": "true | false | null"}
 ```
+
+The last three are optional and land on `DispatchResult` (ADR-0041 point 2); a Worker uses them
+once the Core reviews them (#910).
 
 The report returns to PPMA as an event and goes through the Ingestor; proposed commands and plans
 reach the Commander through it.

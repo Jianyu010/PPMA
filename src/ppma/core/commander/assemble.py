@@ -103,6 +103,7 @@ from ppma.core.flow.labels import Pair, entry_sources, flow_of
 from ppma.core.records import INBOX_APP
 from ppma.core.surface.entry import EventSource, Unplaced
 from ppma.core.surface.holding import INTERNAL_PREFIX
+from ppma.core.workers.bound import dispatch_work
 from ppma.hyper_agent.ports.harness import Budget, ContextItem
 from ppma_contracts.standard import UI_ASK, UI_DELIVER_BRIEF, UI_NOTIFY, USER_REQUEST
 
@@ -526,6 +527,7 @@ class _Assembly:
             flow_sources=sorted_sources(sources),
             sensitivity=self._view.labeller.sensitivity(sources),
             difficulty=answered.difficulty,
+            work=dispatch_work(self._view.entries, self._entry_ids((*answered.about, *holds))),
         )
 
     def plans(self, answered: CommanderAnswer) -> tuple[PlanOp, ...]:

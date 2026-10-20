@@ -437,7 +437,10 @@ modules and their record shapes; its §12 lists where the code deviates from the
   handoff note and a watermark into the space's delta track. Records live at `workers/live/<key>`
   and the track at `workers/track/<n>`, written only by `core.commit`, on no surface. A delta is
   rendered once by `core/surface/delta.py` and says what changed ("is now Y (was Z)"). So far
-  only the types, keys and the renderer exist; routing, the track and the lifecycle follow.
+  only the types, keys and the renderer exist, plus a dispatch's exact key
+  (`DispatchRequest.work`, derived from its bound entries by `workers/bound.py`, never by a model)
+  and the mission's `report_for_worker`, `handoff_note` and `handoff_applied` on `DispatchResult`
+  (#914); routing, the track and the lifecycle follow.
 - **Agents** (`hyper_agent/adapters/agents/`) ─ `fake` (scriptable per task; every test),
   headless Claude Code (`claude -p`, the development agent), OpenAI-compatible, record/replay, a
   routing table by task and media class; missions run as one `mission.run` ask (`AskHarness`), as
