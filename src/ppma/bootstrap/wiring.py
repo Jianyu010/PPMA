@@ -402,6 +402,19 @@ def fast_events_enabled(environ: Mapping[str, str]) -> bool:
     return environ.get(FAST_EVENTS_ENV, "").strip().lower() == "on"
 
 
+WORKERS_ENV = "PPMA_WORKERS"
+"""Set to ``on`` to keep mission Workers (ADR-0041, #910).
+
+Off by default while the Workers are built step by step; nothing reads it until the routing step
+(#915), and the last step (#918) turns it on.
+"""
+
+
+def workers_enabled(environ: Mapping[str, str]) -> bool:
+    """Whether the environment opted into mission Workers (default: off, ADR-0041)."""
+    return environ.get(WORKERS_ENV, "").strip().lower() == "on"
+
+
 def wire_core(
     committer: Committer,
     state: StateReader,

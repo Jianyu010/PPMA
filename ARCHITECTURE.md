@@ -431,6 +431,13 @@ modules and their record shapes; its §12 lists where the code deviates from the
   is held too), one line of the decide framing, and the most asks in a row. A user request is
   answered at every level; the exit check runs at every level. Owner routes:
   `/_local/proactivity` (`api/proactivity.py`), with the last week's counts.
+- **Workers** (`core/workers/`, ADR-0041, being built under #910; off unless `PPMA_WORKERS=on`)
+  ─ a checkpoint of mission work per exact work ID (an app's work URI, or `entry:<id>`): a
+  partition it never crosses, an append-only transcript the next mission replays, the accepted
+  handoff note and a watermark into the space's delta track. Records live at `workers/live/<key>`
+  and the track at `workers/track/<n>`, written only by `core.commit`, on no surface. A delta is
+  rendered once by `core/surface/delta.py` and says what changed ("is now Y (was Z)"). So far
+  only the types, keys and the renderer exist; routing, the track and the lifecycle follow.
 - **Agents** (`hyper_agent/adapters/agents/`) ─ `fake` (scriptable per task; every test),
   headless Claude Code (`claude -p`, the development agent), OpenAI-compatible, record/replay, a
   routing table by task and media class; missions run as one `mission.run` ask (`AskHarness`), as
