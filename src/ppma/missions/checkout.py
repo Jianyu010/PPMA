@@ -76,7 +76,10 @@ def stage_checkout(
                         target.parent.mkdir(parents=True, exist_ok=True)
                         with data, target.open("xb") as output:
                             shutil.copyfileobj(data, output)
-                    os.chmod(target, member.mode & 0o777)
+                    # Git tracks only the executable bit, not arbitrary POSIX mode bits.
+                    # git archive may encode group-write permissions (0o775).
+                    mode = 0o755 if member.isdir() or member.mode & 0o111 else 0o644
+                    os.chmod(target, mode)
             except BaseException:
                 shutil.rmtree(destination)
                 raise
