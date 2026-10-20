@@ -16,7 +16,16 @@ from typing import Any
 
 import jsonschema
 import pytest
-from ppma_bridge.sdk import AppRuntime, ManualClock, Refused, ToolCall, accept, dismiss, modify, reject
+from ppma_bridge.sdk import (
+    AppRuntime,
+    ManualClock,
+    Refused,
+    ToolCall,
+    accept,
+    dismiss,
+    modify,
+    reject,
+)
 from ppma_bridge.sdk.store import CommandState
 from pydantic import ValidationError
 
@@ -119,6 +128,9 @@ async def test_async_handler_can_refuse_with_reason(
 async def test_local_handler_refusal_rolls_back_changes(
     runtime: AppRuntime, backend: Any, command: CommandFactory
 ) -> None:
+    with runtime.transaction() as conn:
+        conn.execute("CREATE TABLE demo_rows (id TEXT PRIMARY KEY)")
+
     @runtime.local_tool("demo.do_thing")
     def handler(call: ToolCall, db: sqlite3.Connection) -> None:
         db.execute("INSERT INTO demo_rows (id) VALUES (?)", (call.command_id,))
