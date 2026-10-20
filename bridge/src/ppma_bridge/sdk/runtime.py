@@ -685,16 +685,19 @@ class AppRuntime:
         """Resolve commands left ``started`` by a crash: never re-run, report or reconcile."""
         if not self._can_ask:
             for record in self._store.commands_in_state(CommandState.ASKING):
+                if record.space != self._space:
+                    continue
                 command = Message.model_validate_json(record.command_json)
-                await self._finish(
-                    command,
-                    _payload(
+                payload = (
+                    _payload(OutcomeStatus.EXPIRED, OutcomePath.ASKED)
+                    if self._expired(command)
+                    else _payload(
                         OutcomeStatus.REJECTED,
                         OutcomePath.AUTO,
                         detail=self._unanswerable_detail(command.type),
-                    ),
-                    expected=CommandState.ASKING,
+                    )
                 )
+                await self._finish(command, payload, expected=CommandState.ASKING)
         for record in self._store.commands_in_state(CommandState.STARTED):
             command = Message.model_validate_json(record.command_json)
             path = self._route(command, self._manifest.tool(command.type))
