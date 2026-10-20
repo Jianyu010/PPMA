@@ -136,9 +136,39 @@ def test_switching_backends_and_back_restores_each_ones_pin(
         ["financial", "health", "personal"],
         None,
     )
-    saved = json.loads(path.read_text())["remembered"]["main"]
-    assert saved["openai"]["cleared"] == ["health"]
+    saved = json.loads(path.read_text())["pins"]["main"]
+    assert saved[f"openai {LOCAL_URL.base_url}"]["cleared"] == ["health"]
     assert "trust" not in again.remembered["openai"].model_dump()
+
+
+def test_two_api_endpoints_in_one_slot_keep_their_own_pins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#939 review F2: pins are kept per provider, so two URLs of one kind never share one."""
+    path = tmp_path / "engines.json"
+    vendor = EngineUpdate(kind="openai", base_url="https://vendor.example/v1", model="m")
+    manager = _manager(path, monkeypatch)
+    manager.update("main", LOCAL_URL)
+    manager.set_trust("main", TrustUpdate(trust="local"))
+    manager.update("main", vendor)
+    manager.set_trust("main", TrustUpdate(trust="approved-cloud", cleared=["health"]))
+
+    back = _manager(path, monkeypatch).update("main", LOCAL_URL)
+    assert (back.trust, back.cleared, back.trust_kept_from) == (
+        "local",
+        ["financial", "health", "personal"],
+        None,
+    )
+    again = manager.update("main", vendor)
+    assert (again.trust, again.cleared, again.trust_kept_from) == (
+        "approved-cloud",
+        ["health"],
+        None,
+    )
+
+    # Unpinning a provider forgets its pin; the other provider's stays.
+    manager.set_trust("main", TrustUpdate(trust=None))
+    assert list(json.loads(path.read_text())["pins"]["main"]) == [f"openai {LOCAL_URL.base_url}"]
 
 
 def test_a_new_provider_keeps_the_previous_pin_for_review(

@@ -8,9 +8,10 @@ Each slot's engine sits behind its own ``ClearedAgent`` (ADR-0033 decision 6, #4
 pins a trust level and cleared labels per slot in the app; a slot with no pin takes the install's
 default (cloud unless ``--agent-trust`` says otherwise). Local is never inferred from an address.
 A pin belongs to the slot's provider, its kind and base URL (#789): another model of the same
-provider keeps it, each backend the slot remembers keeps its own, so switching back restores it,
-and a switch to a provider with no pin of its own keeps the previous pin, marked for the owner to
-review (``trust_kept_from``), rather than silently dropping to the default.
+provider keeps it; every provider the slot has had keeps its own pin, under ``"pins"`` keyed by
+provider, so switching back restores it; and a switch to a provider with no pin of its own keeps
+the previous pin, marked for the owner to review (``trust_kept_from``), rather than silently
+dropping to the default.
 
 The dispatch roster (#855) lives here too: the CLI engines detectable on this machine plus every
 slot configured as an openai engine, each one the owner checks in or out; only those booleans
@@ -403,20 +404,41 @@ def _provider(config: dict[str, Any]) -> str:
     return urlsplit(config["base_url"]).netloc or str(config["base_url"])
 
 
+def _provider_key(config: dict[str, Any]) -> str:
+    """The key of a slot's provider in its pins: the CLI kind, or ``openai`` and the URL."""
+    if config["kind"] != "openai":
+        return str(config["kind"])
+    return f"openai {config['base_url']}"
+
+
+def _with_pin(pins: dict[str, dict[str, Any]], config: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """``pins`` with ``config``'s own pin recorded for its provider (#789).
+
+    A pin still awaiting review is the other provider's, so it is not recorded; an unpinned
+    provider has no entry.
+    """
+    if config["kind"] is None or "trust_kept_from" in config:
+        return pins
+    key = _provider_key(config)
+    if "trust" not in config:
+        return {name: pin for name, pin in pins.items() if name != key}
+    return pins | {key: {"trust": config["trust"], "cleared": config.get("cleared", [])}}
+
+
 def _carried_pin(
-    old: dict[str, Any], new: dict[str, Any], remembered: dict[str, dict[str, Any]]
+    old: dict[str, Any], new: dict[str, Any], pins: dict[str, dict[str, Any]]
 ) -> dict[str, Any]:
     """The pin ``new`` starts with when the slot changes from ``old`` (#789).
 
-    The same provider keeps the pin; a provider the slot remembers a pin for gets it back; any
+    The same provider keeps the pin; a provider the slot has a pin for gets it back; any
     other provider keeps the old pin, marked for review. Unpinned stays unpinned.
     """
     if new["kind"] is None:
         return {}
     if "trust" in old and _same_provider(old, new):
         return {key: old[key] for key in PIN_KEYS if key in old}
-    prior = remembered.get(new["kind"], {})
-    if "trust" in prior and prior.get("base_url") == new.get("base_url"):
+    prior = pins.get(_provider_key(new))
+    if prior is not None:
         return {"trust": prior["trust"], "cleared": prior.get("cleared", [])}
     if "trust" in old:
         return {
@@ -428,13 +450,8 @@ def _carried_pin(
 
 
 def _remembered(config: dict[str, Any]) -> dict[str, Any]:
-    """What a slot remembers of a saved backend: its settings and its own trust pin (#789).
-
-    A pin still awaiting review is not remembered: it was the other provider's.
-    """
-    if "trust_kept_from" in config:
-        config = {key: item for key, item in config.items() if key not in PIN_KEYS}
-    return {key: item for key, item in config.items() if key != "kind"}
+    """What a slot remembers of a saved backend: its settings; its pin is in the pins (#789)."""
+    return {key: item for key, item in config.items() if key not in PIN_KEYS | {"kind"}}
 
 
 def _engine_settings(config: dict[str, Any]) -> dict[str, Any]:
@@ -507,6 +524,8 @@ class EngineManager:
         self._config: dict[str, dict[str, Any]] = {slot: {"kind": None} for slot in SLOTS}
         # Per slot, per backend kind: its last saved settings, the current one included (#904).
         self._remembered: dict[str, dict[str, dict[str, Any]]] = {slot: {} for slot in SLOTS}
+        # Per slot, per provider (``_provider_key``): the owner's own pin for it (#789).
+        self._pins: dict[str, dict[str, dict[str, Any]]] = {slot: {} for slot in SLOTS}
         # The slot's API key is in the keychain, for its current or remembered openai URL.
         self._has_key: dict[str, bool] = {slot: False for slot in SLOTS}
         self._status: dict[str, Literal["not_configured", "untested", "works", "failing"]] = {
@@ -580,6 +599,7 @@ class EngineManager:
                 self._remembered[slot] = self._load_remembered(
                     slot, data.get("remembered", {}), config
                 )
+                self._pins[slot] = _with_pin(self._load_pins(slot, data.get("pins", {})), config)
                 if config["kind"] is not None:
                     try:
                         secret = self._secrets.get(slot) if config["kind"] == "openai" else None
@@ -622,11 +642,6 @@ class EngineManager:
                 continue
             try:
                 normalized = _normalize(slot, EngineUpdate(kind=kind, **_engine_settings(value)))
-                if normalized["kind"] is not None:
-                    # A remembered backend keeps its own pin (#789); a malformed one is dropped.
-                    normalized |= _pinned(
-                        TrustUpdate(trust=value.get("trust"), cleared=value.get("cleared"))
-                    )
             except (ValueError, TypeError):
                 continue
             if normalized["kind"] is not None:
@@ -635,11 +650,28 @@ class EngineManager:
             remembered[config["kind"]] = _remembered(config)
         return remembered
 
+    @staticmethod
+    def _load_pins(slot: Slot, raw: object) -> dict[str, dict[str, Any]]:
+        """One slot's pins per provider; a malformed entry is dropped, never fatal (#789)."""
+        entries = raw.get(slot, {}) if isinstance(raw, dict) else {}
+        pins: dict[str, dict[str, Any]] = {}
+        for key, value in entries.items() if isinstance(entries, dict) else ():
+            if not isinstance(key, str) or not isinstance(value, dict):
+                continue
+            try:
+                pin = _pinned(TrustUpdate(trust=value.get("trust"), cleared=value.get("cleared")))
+            except (ValueError, TypeError):
+                continue
+            if pin:
+                pins[key] = pin
+        return pins
+
     def _persist(
         self,
         next_config: dict[str, dict[str, Any]],
         dispatch: dict[str, bool],
         remembered: dict[str, dict[str, dict[str, Any]]] | None = None,
+        pins: dict[str, dict[str, dict[str, Any]]] | None = None,
     ) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         payload = {
@@ -647,6 +679,7 @@ class EngineManager:
             "slots": next_config,
             "dispatch": dispatch,
             "remembered": self._remembered if remembered is None else remembered,
+            "pins": self._pins if pins is None else pins,
         }
         fd, temporary = tempfile.mkstemp(prefix=".engines-", dir=self.path.parent)
         try:
@@ -848,7 +881,7 @@ class EngineManager:
                     raise ValueError("Specify api_key or clear_api_key, not both")
                 config = _normalize(slot, change)
                 old = dict(self._config[slot])
-                config |= _carried_pin(old, config, self._remembered[slot])
+                config |= _carried_pin(old, config, self._pins[slot])
                 next_config = dict(self._config)
                 next_config[slot] = config
                 dispatch = dict(self._dispatch)
@@ -858,12 +891,15 @@ class EngineManager:
                 # Every backend keeps its last saved settings in the slot; removing the slot's
                 # model forgets them all, with the key (#904).
                 remembered = dict(self._remembered)
+                pins = dict(self._pins)
                 if config["kind"] is None:
                     remembered[slot] = {}
+                    pins[slot] = {}
                 else:
                     remembered[slot] = self._remembered[slot] | {
                         config["kind"]: _remembered(config)
                     }
+                    pins[slot] = _with_pin(self._pins[slot], config)
                 # The openai settings the slot's key was saved with, current or remembered.
                 keyed = old if old["kind"] == "openai" else self._remembered[slot].get("openai")
             cli = config["kind"] is not None and config["kind"] != "openai"
@@ -893,7 +929,7 @@ class EngineManager:
                         self._secrets.set(slot, new_secret)
                     else:
                         self._secrets.delete(slot)
-                self._persist(next_config, dispatch, remembered)
+                self._persist(next_config, dispatch, remembered, pins)
             except Exception:
                 if changed_key:
                     try:
@@ -908,6 +944,7 @@ class EngineManager:
                 self._config = next_config
                 self._dispatch = dispatch
                 self._remembered = remembered
+                self._pins = pins
                 if not cli or change.clear_api_key:
                     self._has_key[slot] = bool(new_secret)
                 self._status[slot] = "untested" if replacement is not None else "not_configured"
@@ -933,16 +970,16 @@ class EngineManager:
                 config = _engine_settings(current) | _pinned(change)
                 next_config = dict(self._config)
                 next_config[slot] = config
-                # The backend remembers its pin too, so switching back restores it (#789).
-                remembered = dict(self._remembered)
-                remembered[slot] = self._remembered[slot] | {config["kind"]: _remembered(config)}
+                # The provider keeps its pin too, so switching back restores it (#789).
+                pins = dict(self._pins)
+                pins[slot] = _with_pin(self._pins[slot], config)
                 selected = self.agent.selected(slot)
                 dispatch = dict(self._dispatch)
             inner = selected.inner if isinstance(selected, ClearedAgent) else selected
-            self._persist(next_config, dispatch, remembered)
+            self._persist(next_config, dispatch, pins=pins)
             with self._guard:
                 self._config = next_config
-                self._remembered = remembered
+                self._pins = pins
                 if inner is not None and self.agent.selected(slot) is selected:
                     self.agent.replace(slot, ClearedAgent(inner, self._trust(config)))
                 return self._view(slot)

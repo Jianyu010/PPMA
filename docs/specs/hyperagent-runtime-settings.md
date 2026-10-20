@@ -64,8 +64,9 @@ in `engines.json` next to the slot (`trust`, `cleared`) and applies to the next 
 rebuilding the engine. `trust: null` drops it. A slot with no pin takes the install default: cloud
 (general only), or `--agent-trust`/`--agent-clear` when the server was started with them. Local
 is never inferred from an address. A pin belongs to the slot's provider, its kind and base URL
-(#789): another model of the same provider keeps it; each backend the slot remembers (#904) keeps
-its own pin in `engines.json`, so switching back restores it; a switch to a provider with no pin of
+(#789): another model of the same provider keeps it; every provider the slot has had keeps its
+own pin in `engines.json` (`pins`, keyed by CLI kind or by `openai` and the base URL), so switching
+back restores it; a switch to a provider with no pin of
 its own keeps the previous pin and marks it `trust_kept_from` (the previous provider: its CLI kind
 or API host) until the owner sets the trust again, keeping or changing it. A slot with no pin stays
 on the default; removing the slot's model forgets every pin. `EngineView` reports `trust`,
