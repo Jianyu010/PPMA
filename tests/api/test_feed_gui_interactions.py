@@ -660,6 +660,12 @@ def test_request_box_spins_shows_the_request_at_once_and_keeps_text_on_failure()
       release(); await flush();
       assert.ok(root.flatten().some(n => n.tag === "article" && n.dataset.item === "01REQ"),
         "kept while the feed has not listed it yet");
+      // #965 review F1: past its minute the card goes, though the feed never listed it.
+      const realNow = Date.now; Date.now = () => realNow() + 61000;
+      app.focus("nothing"); await flush(); // another read of the same (empty) feed
+      Date.now = realNow;
+      assert.ok(!root.flatten().some(n => n.tag === "article" && n.dataset.item === "01REQ"),
+        "a sent request is shown for a minute at most");
 
       type("Book the dentist"); submit();
       post(new Response(JSON.stringify({detail:"PPMA is restarting"}),

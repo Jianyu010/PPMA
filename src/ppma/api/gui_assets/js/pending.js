@@ -92,8 +92,8 @@ export function renderActivity(root) {
           entry.state === "working" ? spinner() : h("span", { class: "activity-icon" }, icon(entry.state === "done" ? "check" : "close", 14)),
           h("span", { class: "activity-text" }, h("span", {}, entry.text), entry.detail && h("span", { class: "activity-detail" }, entry.detail)),
           entry.action && h("button", { class: "btn", type: "button", onclick: () => entry.action.run() }, entry.action.label),
-          entry.state !== "working" &&
-            h("button", { class: "icon-btn", type: "button", "aria-label": "Close", onclick: () => clearActivity(entry.key) }, icon("close", 14)),
+          // Closing a working entry only hides it here: the work itself goes on (#965 review F2).
+          h("button", { class: "icon-btn", type: "button", "aria-label": "Close", onclick: () => clearActivity(entry.key) }, icon("close", 14)),
         ),
       ),
     );
@@ -109,15 +109,20 @@ export function renderActivity(root) {
  */
 export async function track(key, { text, detail = null, done, failed, action = null, visible = () => false }, run) {
   setActivity(key, { state: "working", text, detail });
+  const working = activity(key);
+  // Closed from the strip while it ran, or taken over by another entry: say nothing more.
+  const mine = () => activity(key) === working;
   try {
     const result = await run();
     const outcome = typeof done === "function" ? done(result) : done;
+    if (!mine()) return result;
     if (visible()) clearActivity(key);
     // `done` may name a state of its own ({ state, text, detail }): a test that ran but failed.
     else if (outcome && typeof outcome === "object") setActivity(key, { action, ...outcome });
     else setActivity(key, { state: "done", text: outcome, action });
     return result;
   } catch (error) {
+    if (!mine()) throw error;
     if (visible()) clearActivity(key);
     else setActivity(key, { state: "failed", text: failed, detail: String(error?.message ?? error), action });
     throw error;

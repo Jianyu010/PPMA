@@ -38,6 +38,15 @@ try {
   out.rethrown = error.message;
 }
 out.closedError = [activity("d").state, activity("d").text, activity("d").detail];
+// Closed from the strip while it ran: the outcome does not bring it back (#965 review F2).
+const { clearActivity } = await import(__PENDING__);
+const dismissed = track("e", { text: "Testing…", done: "Works.", failed: "No" }, async () => {
+  clearActivity("e");
+  await later();
+  return 3;
+});
+out.dismissedResult = await dismissed;
+out.dismissedLeft = activity("e");
 console.log(JSON.stringify(out));
 process.exit(0); // the done activities' clear timers would keep node waiting
 """
@@ -63,3 +72,5 @@ def test_tracked_work_reports_on_the_home_screen_only_when_the_panel_is_gone() -
     assert out["closedDone"] == ["done", "Saved 2."]
     assert out["rethrown"] == "offline"
     assert out["closedError"] == ["failed", "Couldn't add", "offline"]
+    assert out["dismissedResult"] == 3
+    assert out["dismissedLeft"] is None

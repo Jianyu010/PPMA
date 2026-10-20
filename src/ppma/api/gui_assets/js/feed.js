@@ -492,7 +492,18 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
   const refresh = () => feed.list().then(update, () => draw());
   const update = (next, force = true) => {
     const json = JSON.stringify(next);
-    if (!force && json === shown) return; // a poll with no news: leave the page alone
+    // A sent request shows until the feed lists it, for a minute at most: enforced on every
+    // read, including one with no news (#965 review F1).
+    const now = Date.now();
+    let expired = false;
+    for (const [id, kept] of posted) {
+      if (next.some((item) => item.id === id) || kept.until < now) {
+        posted.delete(id);
+        items = items.filter((item) => item !== kept.item);
+        expired = true;
+      }
+    }
+    if (!force && !expired && json === shown) return; // a poll with no news: leave the page alone
     shown = json;
     // Any terminal question outranks an older pending frame, including a dismissed or expired one.
     // A temporarily missing item is not evidence that the submission failed.
@@ -510,12 +521,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
     }
     const displayed = next.map((item) =>
       item.status === "pending" && confirmed.has(item.id) ? confirmed.get(item.id) : item);
-    // A request sent from this page shows until the feed lists it, for a minute at most.
-    const now = Date.now();
-    for (const [id, kept] of posted) {
-      if (next.some((item) => item.id === id) || kept.until < now) posted.delete(id);
-      else displayed.push(kept.item);
-    }
+    for (const kept of posted.values()) displayed.push(kept.item);
     for (const item of next) {
       reinserted.delete(item.id);
       // A still-visible card displays its own error; keep detached metadata until a

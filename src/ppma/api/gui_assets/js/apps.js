@@ -60,6 +60,8 @@ const openPickerFrom = (key) => ({
 
 const SIGN_IN_POLL_MS = 1500;
 const STARTING_WAIT_MS = 60000;
+// A sign-in left unfinished in the browser stops spinning after this long (#965 review F2).
+const SIGN_IN_WAIT_MS = 10 * 60 * 1000;
 const following = new Set(); // connectors whose sign-in is followed (one follower each)
 
 /**
@@ -74,6 +76,7 @@ export function followSignIn(app, status) {
   const name = CONNECTOR_NAMES[app] ?? app;
   let watch = { status, missingSince: null };
   let connectedAt = null;
+  const startedAt = Date.now();
   const stop = (entry) => {
     following.delete(app);
     clearInterval(timer);
@@ -104,6 +107,8 @@ export function followSignIn(app, status) {
           stop({ state: "failed", text: `PPMA can't tell how the ${name} sign-in is going`, detail: "It may still finish. Open Link your apps to check again.", action: OPEN_APPS });
         } else if (state !== "waiting") {
           stop(null); // cancelled
+        } else if (Date.now() - startedAt > SIGN_IN_WAIT_MS) {
+          stop({ state: "failed", text: `The ${name} sign-in hasn't finished`, detail: "Finish it in your browser, or cancel it in Link your apps.", action: OPEN_APPS });
         }
       } else {
         const listed = await apps.available().catch(() => null);
@@ -706,7 +711,8 @@ export function renderApps(root) {
     draw();
     const name = CONNECTOR_NAMES[app] ?? app;
     try {
-      state.accounts[app] = await track(`signin:${app}`, {
+      // Its own key: the sign-in's follower owns `signin:{app}` (#965 review F3).
+      state.accounts[app] = await track(`connect:${app}`, {
         text: `Connecting ${name}…`,
         detail: "Opening Google's sign-in.",
         done: `${name} connected.`,
