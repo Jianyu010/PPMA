@@ -2,10 +2,16 @@
 
 import { feed, sources } from "./client.js";
 import { ago, fill, h, icon, inZone } from "./dom.js";
+import { busyLabel, busyProps, spinner } from "./pending.js";
 import { modelCopy, onModelChange } from "./readiness.js";
 
 const KIND_ICON = { notification: "bell", question: "ask", brief: "brief", request: "check", answer: "brief" };
 const BODY_PREVIEW_LIMIT = 240;
+// The request box waits this long for PPMA to take a request in (a local write, normally a few
+// milliseconds) before it says it could not confirm the send (#739).
+const SEND_WAIT_MS = 15000;
+// A sent request shows at once; it stays shown this long while the feed has not listed it yet.
+const POSTED_KEPT_MS = 60000;
 
 export function renderFeed(root, { openApps, linked = () => 0, notice = null }) {
   // linked() is null until the app list first answers: the feed then shows no empty state yet,
@@ -24,6 +30,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
   let shown = null; // the item list last drawn, as JSON
   let wanted = null; // the item a desktop notification's click asked to see (#629)
   const asking = { draft: "", sending: false, note: null, failed: false }; // the request box (#653)
+  const posted = new Map(); // request id -> its card, shown before the feed lists it (#739)
 
   const draw = () => {
     // Keep the caret in a free-text answer across a redraw.
@@ -97,7 +104,8 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
           if (text && !asking.sending) sendRequest(text);
         },
       },
-      h("div", { class: "request-row" }, input, h("button", { class: "btn btn-primary", type: "submit", disabled: asking.sending }, asking.sending ? "Sending…" : "Ask")),
+      h("div", { class: "request-row" }, input,
+        h("button", { class: "btn btn-primary", type: "submit", ...busyProps(asking.sending) }, busyLabel(asking.sending, "Ask", "Sending…"))),
       asking.note && h("p", { class: asking.failed ? "message error" : "fineprint" }, asking.note),
     );
   };
@@ -106,8 +114,10 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
     asking.sending = true;
     asking.note = null;
     draw();
+    const wait = new AbortController();
+    const timer = window.setTimeout(() => wait.abort(), SEND_WAIT_MS);
     try {
-      const sent = await feed.ask(text);
+      const sent = await feed.ask(text, { signal: wait.signal });
       if (sent?.preview) {
         asking.failed = true; // nothing left: keep the text, like a failed send
         asking.note = "Preview: not sent. Open PPMA from its desktop app to ask it.";
@@ -115,13 +125,29 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
         asking.draft = "";
         asking.failed = false;
         asking.note = null; // the request's own card says it arrived
+        if (sent?.id) showPosted(sent.id, sent.text ?? text);
       }
     } catch (error) {
       asking.failed = true;
-      asking.note = `Not sent: ${error?.message ?? error}`;
+      asking.note = error?.name === "AbortError"
+        ? "PPMA did not confirm this request in time. Your text is kept: check the feed before asking again."
+        : `Not sent: ${error?.message ?? error}`;
     }
+    window.clearTimeout(timer);
     asking.sending = false;
+    draw(); // the request's card shows now, not after the next feed read
     await refresh();
+  };
+
+  // The request as PPMA took it in, shown until the feed lists it (or for a minute at most).
+  const showPosted = (id, text) => {
+    const item = {
+      id, kind: "request", app: "inbox", decision_id: null, created_at: new Date().toISOString(),
+      title: "Received", body: text, status: "working", severity: "info", options: null,
+      allow_free_text: false, link: null, answer: null,
+    };
+    posted.set(id, { item, until: Date.now() + POSTED_KEPT_MS });
+    if (!items.some((i) => i.id === id)) items = [...items, item];
   };
 
   const body = () => {
@@ -204,26 +230,19 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
               "p",
               { class: "card-answer muted", "aria-live": "polite",
                 "aria-busy": ["sending", "dismissing"].includes(submitting.get(item.id).state) ? "true" : "false" },
+              spinner(),
+              " ",
               submitting.get(item.id).state === "dismissing"
                 ? "Dismissing this question…"
                 : submitting.get(item.id).state === "dismissed"
-                  ? "Dismissal submitted. Awaiting confirmation…"
+                  ? "Dismissed. Waiting for PPMA to close it…"
                   : submitting.get(item.id).state === "sending"
                     ? "Sending your reply… "
-                    : "Reply submitted. Awaiting confirmation… ",
+                    : "Received. PPMA is acting on your reply: ",
               submitting.get(item.id).answer?.answer ?? "",
             )
           : questionActions(item)),
-      item.kind === "request" &&
-        h(
-          "p",
-          { class: "card-answer muted", "aria-busy": item.status === "working" ? "true" : "false" },
-          item.status === "working"
-            ? "PPMA is working on it…"
-            : item.status === "failed"
-              ? "PPMA could not take this in. Try again in a moment."
-              : "PPMA has looked at this.",
-        ),
+      item.kind === "request" && requestStatus(item),
       errors.has(item.id) && h("p", { class: "message error" }, errors.get(item.id)),
       answered && item.answer && h("p", { class: "card-answer" }, icon("check", 14), "You answered: ", item.answer.answer),
       expired && h("p", { class: "card-answer muted" }, "This question expired."),
@@ -263,6 +282,25 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
       longBody && h("span", { id: detailsId, class: "sr-only" },
         openDetails.has(item.id) ? "Full message is shown above." : "Opens the full message."),
       openWhy.has(item.id) && whyPanel(item),
+    );
+  };
+
+  // How far PPMA is with an owner's request (#739): received at once, then answered, then decided.
+  const requestStatus = (item) => {
+    const working = item.status === "working";
+    const answered = items.some((other) => other.kind === "answer" && other.request_id === item.id);
+    return h(
+      "p",
+      { class: `card-answer${item.status === "failed" ? " error" : " muted"}`, "aria-live": "polite", "aria-busy": working ? "true" : "false" },
+      working && spinner(),
+      working && " ",
+      working
+        ? answered
+          ? "Answered above. PPMA is still deciding whether to act on it…"
+          : "Received. PPMA is thinking about it; its answer shows up here."
+        : item.status === "failed"
+          ? "PPMA could not take this in. Try again in a moment."
+          : "PPMA has looked at this.",
     );
   };
 
@@ -412,7 +450,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
   };
 
   const whyPanel = (item) => {
-    const panel = h("div", { class: "why" }, h("p", { class: "muted" }, "Loading the reasons…"));
+    const panel = h("div", { class: "why" }, h("p", { class: "muted busy-line", "aria-busy": "true" }, spinner(), "Loading the reasons…"));
     if (!reasons.has(item.id)) {
       reasons.set(item.id, feed.why(item.id));
       // A long-lived desktop session may inspect thousands of items: bound the cache (F18).
@@ -454,7 +492,18 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
   const refresh = () => feed.list().then(update, () => draw());
   const update = (next, force = true) => {
     const json = JSON.stringify(next);
-    if (!force && json === shown) return; // a poll with no news: leave the page alone
+    // A sent request shows until the feed lists it, for a minute at most: enforced on every
+    // read, including one with no news (#965 review F1).
+    const now = Date.now();
+    let expired = false;
+    for (const [id, kept] of posted) {
+      if (next.some((item) => item.id === id) || kept.until < now) {
+        posted.delete(id);
+        items = items.filter((item) => item !== kept.item);
+        expired = true;
+      }
+    }
+    if (!force && !expired && json === shown) return; // a poll with no news: leave the page alone
     shown = json;
     // Any terminal question outranks an older pending frame, including a dismissed or expired one.
     // A temporarily missing item is not evidence that the submission failed.
@@ -472,6 +521,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
     }
     const displayed = next.map((item) =>
       item.status === "pending" && confirmed.has(item.id) ? confirmed.get(item.id) : item);
+    for (const kept of posted.values()) displayed.push(kept.item);
     for (const item of next) {
       reinserted.delete(item.id);
       // A still-visible card displays its own error; keep detached metadata until a

@@ -852,10 +852,16 @@ async function answerFeed(space, id, body) {
   }
 }
 
-const asking = new Map(); // webContents id -> { question, settle }
+const asking = new Map(); // webContents id -> { question, submit }
+const RECEIVED_SHOWN_MS = 1200; // how long a window says "Received" before it closes (#739)
 
-/** Open a question window; resolves to {status, answer?} once the person acts or it closes. */
-function showAsk(question, signal) {
+/**
+ * Open a question window; resolves to {status, answer?, delivered?} once the person acts or it
+ * closes. With `deliver(result)` (resolving true when PPMA took the answer), the window stays
+ * open while the answer is delivered: it says "Received" and closes when it was taken, and says
+ * why not, keeping its buttons, when it was not (#739). Without it, an answer closes the window.
+ */
+function showAsk(question, signal, deliver = null) {
   return new Promise((resolve) => {
     const window = new BrowserWindow({
       width: 560,
@@ -881,7 +887,26 @@ function showAsk(question, signal) {
       resolve(result);
       if (!window.isDestroyed()) window.close();
     };
-    asking.set(id, { question, settle });
+    let delivering = false;
+    const submit = async (result) => {
+      if (settled || delivering) return { ok: false, error: "Already sent." };
+      if (!deliver || result.status !== "answered") {
+        settle(result);
+        return { ok: true };
+      }
+      delivering = true;
+      let taken = false;
+      try {
+        taken = await deliver(result);
+      } catch {
+        taken = false;
+      }
+      delivering = false;
+      if (!taken) return { ok: false, error: "PPMA did not take your answer: it may be restarting, or the question was answered in PPMA. Try again, or open PPMA." };
+      setTimeout(() => settle({ ...result, delivered: true }), RECEIVED_SHOWN_MS);
+      return { ok: true };
+    };
+    asking.set(id, { question, submit });
     signal.addEventListener("abort", () => settle({ status: "closed" }), { once: true });
     window.on("closed", () => settle({ status: "closed" }));
     window.webContents.on("will-navigate", (event) => event.preventDefault());
@@ -895,17 +920,18 @@ function showAsk(question, signal) {
   });
 }
 
-ipcMain.on("ppma-ask:answer", (event, answer) => {
+ipcMain.handle("ppma-ask:answer", async (event, answer) => {
   const open = asking.get(event.sender.id);
-  if (!open || !answer || typeof answer !== "object") return;
-  const { question, settle } = open;
-  if (answer.later === true) return settle({ status: "later" });
+  if (!open || !answer || typeof answer !== "object") return { ok: false, error: "This question is closed." };
+  const { question, submit } = open;
+  if (answer.later === true) return submit({ status: "later" });
   if (Number.isInteger(answer.choice) && question.choices[answer.choice]) {
-    return settle({ status: "answered", answer: question.choices[answer.choice].label });
+    return submit({ status: "answered", answer: question.choices[answer.choice].label });
   }
   if (question.freeText && typeof answer.text === "string" && answer.text.trim()) {
-    return settle({ status: "answered", answer: answer.text.trim().slice(0, 4000) });
+    return submit({ status: "answered", answer: answer.text.trim().slice(0, 4000) });
   }
+  return { ok: false, error: "That is not an answer this question takes." };
 });
 
 /** Why the question was asked: PPMA's explanation of the decision, read as the owner. */

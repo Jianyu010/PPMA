@@ -16,6 +16,7 @@ import { renderPrivacy } from "./privacy.js";
 import { renderProactivity } from "./proactivity.js";
 import { renderTimezone, reportZone } from "./timezone.js";
 import { renderUsage } from "./usage.js";
+import { renderActivity } from "./pending.js";
 import { modelState, onModelChange, watchModel } from "./readiness.js";
 
 const FIRST_LIST_WAIT_MS = 3000;
@@ -57,6 +58,7 @@ async function boot() {
   const orbitRoot = h("aside", { class: "orbit-side" });
   const blocksRoot = h("div", { class: "blocks", role: "status" });
   const notifyRoot = h("div", { class: "blocks", role: "status" }); // can PPMA reach you? (#908)
+  const activityRoot = h("div", { class: "activities", role: "status" }); // work a click started (#739)
   const home = h("div", { class: "home" }, feedRoot, orbitRoot);
   // #870: keep the dismissible warning with the session/total counts in the bottom-right dock.
   const usageDisplay = h("div", { class: "usage-display", "data-usage-display": "", role: "status" });
@@ -197,9 +199,10 @@ async function boot() {
   // With an app linked, the home screen splits: the feed left, the orbit of linked apps right.
   let linked = null; // unknown until the orbit's first app list
   const feedView = renderFeed(feedRoot, {
-    openApps: () => openSheet("apps"), linked: () => linked, notice: h("div", {}, notifyRoot, blocksRoot),
+    openApps: () => openSheet("apps"), linked: () => linked, notice: h("div", {}, activityRoot, notifyRoot, blocksRoot),
   });
   const notifyCard = renderNotifyCard(notifyRoot);
+  renderActivity(activityRoot);
   // What PPMA set aside (#530): its button opens Privacy and scrolls to the engines.
   renderBlocks(blocksRoot, {
     openPrivacy: () => {
