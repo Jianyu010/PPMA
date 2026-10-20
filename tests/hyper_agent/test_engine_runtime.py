@@ -1131,6 +1131,7 @@ def test_unsaved_probe_api_is_owner_only_and_never_leaks_credentials(
         (b"\x1b[31mred\nmalformed\n", []),
         (b"x" * 65_537, []),
     ],
+    ids=["valid-models", "duplicate-and-diagnostic", "ansi-malformed", "oversized-output"],
 )
 def test_cli_model_discovery_only_parses_bounded_opencode_model_ids(
     tmp_path: Path,
