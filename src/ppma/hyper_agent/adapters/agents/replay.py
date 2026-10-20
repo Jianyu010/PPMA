@@ -132,7 +132,10 @@ def s1_request_key(request: AskRequest, *, engine: str, version: str) -> str:
     Opt-in only; the legacy S2 cassette key and file format are unchanged.
     Missing identities never fall back to a potentially cross-version cache hit.
     """
-    if not engine.strip() or not version.strip():
+    if not isinstance(engine, str) or not isinstance(version, str):
+        raise CassetteError("S1 cache requires an engine identity and immutable version")
+    engine, version = engine.strip(), version.strip()
+    if not engine or not version:
         raise CassetteError("S1 cache requires an engine identity and immutable version")
     return request_key(
         {
@@ -180,8 +183,13 @@ class ReplayAgent:
         if s1_engine is not None:
             if key is not None:
                 raise CassetteError("S1 key cannot be combined with a custom cassette key")
+            if not isinstance(s1_engine, tuple) or len(s1_engine) != 2:
+                raise CassetteError("S1 cache requires an (engine, version) pair")
             engine, version = s1_engine
-            if not engine.strip() or not version.strip():
+            if not isinstance(engine, str) or not isinstance(version, str):
+                raise CassetteError("S1 cache requires an engine identity and immutable version")
+            engine, version = engine.strip(), version.strip()
+            if not engine or not version:
                 raise CassetteError("S1 cache requires an engine identity and immutable version")
 
             def s1_key(request: AskRequest) -> str:
