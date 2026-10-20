@@ -14,7 +14,8 @@ Every request is: the **shared preamble**, the **task framing**, then labelled c
 then the answer shape. Context blocks are JSON unless noted.
 
 **Prefix-cache order (#783):** Core asks reorder their existing blocks: `CATEGORIES`,
-`VERBS`, `TOOLS`, `GUIDE` first; external and internal surfaces next; event, command,
+`VERBS`, `TOOLS`, `GUIDE` first; external and internal surfaces next (for the gate, a
+relevance-picked slice under `GATE_SLICE_TOKENS`, #950); event, command,
 chunk, records, open work and other volatile blocks next; `NOW` last. Missing blocks stay
 missing (extract never receives a surface); privacy labels and content remain unchanged.
 Surface entries sort by `(first_seen, entry_id)` so adding a later entry leaves the earlier
@@ -67,7 +68,13 @@ has not reported one): re-record it.
 ## 1. Gate (`ingest.gate`)
 
 Context: `CATEGORIES` (names and one-line descriptions only), `SURFACE_EXTERNAL`,
-`SURFACE_INTERNAL`, `EVENT`, `NOW`.
+`SURFACE_INTERNAL`, `EVENT`, `NOW`. The two surfaces are a **relevant slice** of the space's
+entries, not the whole surfaces (#950): the entries closest to the event by shared words and ids,
+source app and linked or held/open work, rendered under the `GATE_SLICE_TOKENS` budget (about 4k
+tokens, both blocks together, counted as the surface-size check counts). Each entry renders exactly
+as the surface renders it, keeping its external/internal side and its sensitivity labels, so a
+small space (one that fits the budget) sees the whole surface, unchanged. Digestion is unaffected:
+extract and jurisdiction still read the whole surface.
 
 > A new event arrived. Decide whether it is worth digesting into memory or is noise.
 >

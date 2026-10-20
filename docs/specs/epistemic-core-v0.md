@@ -116,6 +116,8 @@ evidence        replicas: event id, when, a one-line summary   ← never rendere
   No ordering is required: the surface is the full context every decision is based on.
 - **No budget.** The surface is kept small by design (no replicas, entries leave when they stop
   mattering), never by a hard cap on what a call may see. Size has a trigger instead (§10).
+  The one exception is the gate, which reads only the slice of the surface closest to the event
+  under a token budget (§6.1, #950); extract, jurisdiction and the Commander are uncapped.
 - **Memory views.** `about_me` becomes a rendering of the external surface. The wire statement
   shape is unchanged (§16).
 
@@ -138,7 +140,8 @@ the event with each read resource re-pointed to its stored file, and deletes the
 
 ### 6.1 Gate
 
-- **In:** the event (with attachments, §13.3) and both surfaces.
+- **In:** the event (with attachments, §13.3) and both surfaces — as a relevant slice under
+  `GATE_SLICE_TOKENS` (#950, prompts doc §1), not the whole surfaces.
 - **Asks:** is this noise, or worth digesting? If worth digesting, which categories does it touch?
 - **Answer shape:** `{"verdict": "noise" | "digest", "categories": [...], "reason": "..."}`.
 - **Fixed rules:** `user.*` events, answers to PPMA's asks, outcomes of PPMA's commands and
@@ -525,8 +528,9 @@ Growth meets two soft forces, never a wall: trims that compress, and resistance 
   not the Commander: only the Ingestor changes entries (ADR-0019 keeps action from changing
   memory).
 - **Base threshold:** configurable, default **64k tokens** (owner decision): the first trigger,
-  and the unit of the resistance levels. Every gate, jurisdiction and Commander call carries the
-  whole surface, so the base sets where the soft forces start.
+  and the unit of the resistance levels. Every jurisdiction and Commander call carries the whole
+  surface (the gate reads a budgeted slice, §6.1, #950), so the base sets where the soft forces
+  start.
 - **The trigger moves** (#953): each trimming pass records the size it left (`surface/size`,
   `{"after": tokens}`), also when it changed nothing. The next trigger is the base or that size
   plus 25% (`TRIM_HEADROOM`), whichever is larger. A surface made mostly of lasting entries is
