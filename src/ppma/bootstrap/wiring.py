@@ -249,6 +249,8 @@ def build_agent(
     client: LLMClient | None = None,
     cassette: CassetteStore | None = None,
     inference_mode: str = "live",
+    replay_policy: str = "s2",
+    replay_engine_version: str | None = None,
     files: FileResolver | None = None,
     trust: EngineTrust | None = None,
     hidden: Sequence[Path] = AGENT_HIDDEN_PATHS,
@@ -262,9 +264,14 @@ def build_agent(
     """
     if kind not in AGENTS:
         raise ValueError(f"unknown agent {kind!r}; known: {', '.join(AGENTS)}")
+    if replay_policy not in {"s1", "s2"}:
+        raise ValueError("replay_policy must be s1 or s2")
+    if replay_policy == "s1" and cassette is not None and not replay_engine_version:
+        raise ValueError("S1 replay requires a pinned replay_engine_version")
+    s1_engine = (kind, replay_engine_version) if replay_policy == "s1" and cassette else None
     if cassette is not None and inference_mode == "replay":
         # Replay never calls the agent, so none is built (no endpoint or CLI needed).
-        return ReplayAgent(cassette, clock=clock)
+        return ReplayAgent(cassette, clock=clock, s1_engine=s1_engine)
     inner: Agent
     if kind == "fake":
         inner = FakeAgent(clock=clock)
@@ -291,7 +298,7 @@ def build_agent(
         trust = engine_trust(kind)
     inner = ClearedAgent(inner, trust)
     if cassette is not None:
-        return ReplayAgent(cassette, inner=inner, clock=clock)
+        return ReplayAgent(cassette, inner=inner, clock=clock, s1_engine=s1_engine)
     # One routing table (spec §13.2): every task on the same agent until a second one is configured.
     return RoutingAgent({}, inner)
 
