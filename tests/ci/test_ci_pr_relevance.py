@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
+
+from scripts.ci_gate import GitHub
 
 import pytest
 
@@ -168,4 +170,4 @@ def test_merge_preflight_rechecks_even_a_green_gate(monkeypatch: pytest.MonkeyPa
         "scripts.ci_pr_relevance.relevance_problems",
         lambda gh, pull: ["5+ PRs merged; renew attestation"],
     )
-    assert "renew attestation" in str(still_mergeable(GH(), 23, "a" * 40))
+    assert "renew attestation" in str(still_mergeable(cast(GitHub, GH()), 23, "a" * 40))
