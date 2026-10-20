@@ -33,7 +33,7 @@ def candidates(
     ranked: list[tuple[int, dict[str, Any]]] = []
     for old in history:
         number = old.get("number")
-        if not isinstance(number, int) or number == issue.get("number") or old.get("pull_request"):
+        if not isinstance(number, int) or number == issue.get("number") or "pull_request" in old:
             continue
         common = want & terms(str(old.get("title") or ""))
         # Require specific overlap, not generic issue words.
@@ -51,7 +51,7 @@ def choose(answer: dict[str, Any], options: list[dict[str, Any]]) -> list[int]:
         return []
     picked: list[int] = []
     for n in raw:
-        if type(n) is int and n in allowed and n not in picked:
+        if isinstance(n, int) and not isinstance(n, bool) and n in allowed and n not in picked:
             picked.append(n)
     return picked[:3]
 
