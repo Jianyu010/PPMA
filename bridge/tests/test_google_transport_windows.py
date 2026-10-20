@@ -45,7 +45,7 @@ def test_windows_prefers_https_and_falls_back_to_http(
         {"https": "https://127.0.0.1:7891", "http": "http://127.0.0.1:7892"},
     )
     assert module._read_system_proxy("oauth2.googleapis.com") == "http://127.0.0.1:7891"
-    _registry(monkeypatch, {"http": "http://127.0.0.1:7892"})
+    _registry(monkeypatch, {"http": "127.0.0.1:7892"})
     assert module._read_system_proxy("oauth2.googleapis.com") == "http://127.0.0.1:7892"
 
 
@@ -54,10 +54,11 @@ def test_windows_registry_bypass_is_respected(monkeypatch: pytest.MonkeyPatch) -
     assert module.system_proxy("oauth2.googleapis.com") is None
 
 
+@pytest.mark.parametrize("registry_proxy", ["https://127.0.0.1:7890", "127.0.0.1:7890"])
 def test_windows_registry_secure_label_uses_plain_http_connect(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, registry_proxy: str
 ) -> None:
-    _registry(monkeypatch, {"https": "https://127.0.0.1:7890"})
+    _registry(monkeypatch, {"https": registry_proxy})
     actual_transport = httpx.AsyncHTTPTransport
     observed: list[tuple[str, bool]] = []
 
