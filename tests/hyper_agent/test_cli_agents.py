@@ -647,27 +647,26 @@ def test_a_symlink_at_the_workdir_is_never_followed(tmp_path: Path) -> None:
 
 
 @pytest.mark.anyio
-async def test_a_concurrent_core_ask_does_not_clear_a_running_one(tmp_path: Path) -> None:
-    """#959 review F3: only the first ask into the shared dir clears it."""
+async def test_concurrent_core_asks_are_serialized_and_clean_between_calls(tmp_path: Path) -> None:
+    """Overlapping Core asks never share scratch files, even inside a stable cwd (#951)."""
     import anyio
 
     started = anyio.Event()
     release = anyio.Event()
-    seen: list[bool] = []
+    arrivals: list[bool] = []
     events = (
-        b'{"type":"item.completed","item":{"type":"agent_message","text":"OK"}}\n'
+        b'{"type":"item.completed","item":{"type":"agent_message","text":"OK"}}\\n'
         b'{"type":"turn.completed"}'
     )
 
     async def runner(call: Invocation) -> CompletedRun:
         marker = call.cwd / "scratch.txt"
-        if not started.is_set():
-            marker.write_text("mine", encoding="utf-8")
+        arrivals.append(marker.exists())
+        if len(arrivals) == 1:
+            marker.write_text("private to the first ask", encoding="utf-8")
             started.set()
             await release.wait()
-            seen.append(marker.exists())
-        else:
-            release.set()
+            assert marker.read_text(encoding="utf-8") == "private to the first ask"
         return _streamed(call, events)
 
     agent = CliAgent(
@@ -682,7 +681,79 @@ async def test_a_concurrent_core_ask_does_not_clear_a_running_one(tmp_path: Path
         group.start_soon(agent.ask, _request())
         await started.wait()
         group.start_soon(agent.ask, _request())
-    assert seen == [True]
+        await anyio.sleep(0.05)
+        assert arrivals == [False], "the second ask must wait for the first to finish"
+        release.set()
+    assert arrivals == [False, False], "the second ask starts with a freshly emptied cwd"
+
+
+@pytest.mark.anyio
+async def test_cancel_during_threaded_clear_never_unblocks_next_ask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F7: cancellation cannot release the path lock while to_thread is still deleting."""
+    import threading
+
+    from ppma.hyper_agent.adapters.agents import cli_agents
+
+    clearing_started = threading.Event()
+    finish_clearing = threading.Event()
+    real_clear = cli_agents._empty_dir
+
+    def blocked_clear(path: Path) -> None:
+        clearing_started.set()
+        assert finish_clearing.wait(timeout=5)
+        real_clear(path)
+
+    monkeypatch.setattr(cli_agents, "_empty_dir", blocked_clear)
+    calls: list[Invocation] = []
+    agent = CliAgent(
+        "opencode",
+        clock=lambda: datetime.now(UTC),
+        hidden=(),
+        run=_answering_runner(calls, "opencode"),
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
+        workdir_root=tmp_path,
+    )
+    first = asyncio.create_task(agent.ask(_request()))
+    second: asyncio.Task[object] | None = None
+    try:
+        assert await asyncio.to_thread(clearing_started.wait, 2), "the clear did not start"
+        first.cancel()
+        second = asyncio.create_task(agent.ask(_request()))
+        await asyncio.sleep(0.05)
+        assert not first.done(), "the cancelled task must hold the lock until cleanup finishes"
+        assert not calls, "no CLI should start while clearing is still in progress"
+    finally:
+        finish_clearing.set()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    assert second is not None
+    assert (await second).text == "OK"
+    assert len(calls) == 1
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFO regression")
+def test_fifo_leftover_is_unlinked_without_blocking(tmp_path: Path) -> None:
+    """F6: cleanup must not recurse through FIFO/socket entries."""
+    from ppma.hyper_agent.adapters.agents.cli_agents import _empty_dir
+
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    fifo = workdir / "orphan.pipe"
+    os.mkfifo(fifo)
+    _empty_dir(workdir)
+    assert list(workdir.iterdir()) == []
+
+
+def test_normalized_model_names_cannot_share_a_workdir(tmp_path: Path) -> None:
+    def agent(model: str) -> CliAgent:
+        return CliAgent(
+            "codex", clock=lambda: datetime.now(UTC), hidden=(), model=model,
+            workdir_root=tmp_path,
+        )
+    assert agent("model/a")._core_path() != agent("model_a")._core_path()
+
 
 
 def test_two_ppma_instances_never_share_a_core_workdir(tmp_path: Path) -> None:
