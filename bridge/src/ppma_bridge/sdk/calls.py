@@ -29,7 +29,12 @@ class ToolCall:
 
 
 class Refused(Exception):
-    """Domain-level refusal: report ``rejected`` rather than a handler failure."""
+    """Domain-level refusal: report ``rejected`` rather than a handler failure.
+
+    A refusal is the handler's word that it applied no effect: raise it before starting any
+    part of the effect, never after a write that may have landed — ``rejected`` asserts
+    nothing was applied, and no reconcile hook runs to question it after the fact.
+    """
 
     def __init__(self, reason: str) -> None:
         if not reason or not reason.strip():

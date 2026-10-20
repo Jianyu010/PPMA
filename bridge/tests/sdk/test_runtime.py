@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from contextlib import suppress
 from datetime import timedelta
 from pathlib import Path
@@ -618,9 +618,17 @@ async def test_restart_delivers_undelivered_outbox(
     assert second._store.pending_messages() == []
 
 
-async def _interrupt_started(runtime: AppRuntime, cmd: Message) -> None:
-    """Leave ``cmd`` ``started`` in ``runtime``'s store, as a crash mid-handler would."""
-    task = asyncio.create_task(runtime._handle_command(cmd))
+async def _interrupt_started(
+    runtime: AppRuntime,
+    cmd: Message,
+    drive: Coroutine[Any, Any, None] | None = None,
+) -> None:
+    """Leave ``cmd`` ``started`` in ``runtime``'s store, as a crash mid-handler would.
+
+    ``drive`` is the step that starts execution: handling the command by default, or
+    confirming an asked command that had been waiting for the user.
+    """
+    task = asyncio.create_task(drive if drive is not None else runtime._handle_command(cmd))
     try:
         for _ in range(200):
             await asyncio.sleep(0)
@@ -743,6 +751,52 @@ async def test_reconcile_hook_resolves_started_create(
     payload = backend.outcome_posts()[-1]["payload"]
     assert payload["status"] == "executed"
     assert payload["result"] == {"reconciled": True}
+
+
+async def test_reconciled_recovery_keeps_the_path_the_command_took(
+    runtime_factory: RuntimeFactory,
+    backend: Any,
+    command: CommandFactory,
+    tmp_path: Path,
+) -> None:
+    """A hook reports the effect's state, not how the command was routed (#551).
+
+    A hook cannot know whether the interrupted command was auto-executed or confirmed by
+    the user, so recovery records the hook's verdict on the path the command took.
+    """
+    store = tmp_path / "reconcile-asked.db"
+    first = runtime_factory(store)
+    gate = asyncio.Event()
+
+    @first.reconcile("demo.ask_thing")
+    async def reconcile(original: Message) -> CommandOutcomePayload:
+        raise AssertionError("nothing to recover while the handler runs")
+
+    @first.tool("demo.ask_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        await gate.wait()  # never completes: simulate a crash mid-effect
+        return {}
+
+    cmd = command("demo.ask_thing", args={}, confidence=1.0)
+    await first._handle_command(cmd)  # requires_confirmation: the command waits for the user
+    await _interrupt_started(first, cmd, first.confirm(cmd.id, accept))
+    first.close()
+
+    second = runtime_factory(store)
+
+    @second.reconcile("demo.ask_thing")
+    async def reconcile_started(original: Message) -> CommandOutcomePayload:
+        return CommandOutcomePayload(
+            status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO, result={"reconciled": True}
+        )
+
+    await second._recover()
+    await second.deliver_outbox()
+
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "executed"
+    assert payload["result"] == {"reconciled": True}
+    assert payload["path"] == "asked"
 
 
 async def test_recovery_prefers_reconcile_hook_when_handler_is_gone(
@@ -1330,6 +1384,78 @@ async def test_a_failed_handler_whose_hook_also_fails_reports_the_handler_failur
     payload = backend.outcome_posts()[-1]["payload"]
     assert payload["status"] == "failed"
     assert "lost the provider response" in payload["detail"]
+
+
+async def test_a_failed_modified_handler_is_reconciled_with_the_executed_args(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    """The hook verifies the write as it was made: with the args the user edited, not the
+    command's originals, and the outcome keeps the asked path and the edit (#551).
+
+    A hook like gcal's matches ``command.payload`` against the upstream record; handing it
+    the original args after a modified write reports a failure for a write that landed
+    exactly as the user edited it.
+    """
+    upstream: list[dict[str, Any]] = []
+    seen: list[dict[str, Any]] = []
+
+    @runtime.reconcile("demo.ask_thing")
+    async def reconcile(executed: Message) -> CommandOutcomePayload:
+        seen.append(dict(executed.payload))
+        if seen[-1] == upstream[-1]:
+            return CommandOutcomePayload(
+                status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO, result={"reconciled": True}
+            )
+        return CommandOutcomePayload(
+            status=OutcomeStatus.FAILED, path=OutcomePath.AUTO, detail="differs upstream"
+        )
+
+    @runtime.tool("demo.ask_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        upstream.append(dict(call.args))  # the provider write lands with the edited args
+        raise RuntimeError("lost the provider response after the write")
+
+    cmd = command("demo.ask_thing", args={"x": 1}, confidence=1.0)
+    await runtime._handle_command(cmd)  # requires_confirmation: the command waits for the user
+    await runtime.confirm(cmd.id, modify({"x": 2}))
+    await runtime.deliver_outbox()
+
+    assert seen == [{"x": 2}]
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "modified"
+    assert payload["path"] == "asked"
+    assert payload["result"] == {"reconciled": True}
+    assert payload["modified_args"] == {"x": 2}
+
+
+async def test_a_refusal_never_consults_the_reconcile_hook(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    """A refusal asserts no effect was applied, so it is reported without reconciliation.
+
+    Routing refusals through the hook would tax every pre-effect validation refusal with
+    an upstream check; the contract instead puts the burden on the handler to refuse
+    before starting any part of the effect (calls.Refused).
+    """
+    seen: list[str] = []
+
+    @runtime.reconcile("demo.do_thing")
+    async def reconcile(original: Message) -> CommandOutcomePayload:
+        seen.append(original.id)
+        return CommandOutcomePayload(status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO)
+
+    @runtime.tool("demo.do_thing")
+    async def handler(call: ToolCall) -> None:
+        raise Refused("outside business hours")
+
+    cmd = command("demo.do_thing", args={}, confidence=0.9)
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    assert seen == []
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "rejected"
+    assert payload["detail"] == "outside business hours"
 
 
 async def test_tool_accepts_out_of_store_effect_with_reconcile_hook(
