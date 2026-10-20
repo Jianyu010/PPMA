@@ -62,13 +62,21 @@ export function renderOrbit(root, { onCount, openApps }) {
     const pulse = document.createElementNS(SVG, "circle");
     pulse.setAttribute("class", "orbit-pulse");
     pulse.setAttribute("r", "3.5");
+    pulse.setAttribute("cx", String(SIZE / 2));
+    pulse.setAttribute("cy", String(SIZE / 2));
+    pulse.style.opacity = "0";
     svg.append(line, cross, pulse);
     const logo = h("span", { class: `orbit-logo hue-${hue(link.app_id)}` }, monogram(link.name));
     const name = h("span", { class: "orbit-name" }, link.name);
     const el = h("button", { class: "orbit-app", type: "button", onclick: openApps }, logo, name);
     field.append(el);
     const seed = hue(link.app_id) + link.app_id.length;
-    return { el, name, line, cross, pulse, angle: slot, target: slot, presence: 0, leaving: false, phase: seed * 1.7, speed: 0.00011 + (seed % 3) * 0.00003 };
+    // Hash the full id for a stable per-app offset rather than its six-bucket hue.
+    let pulseHash = 2166136261;
+    for (const ch of String(link.app_id)) {
+      pulseHash = Math.imul(pulseHash ^ ch.charCodeAt(0), 16777619) >>> 0;
+    }
+    return { el, name, line, cross, pulse, pulseOffset: pulseHash % 2400, angle: slot, target: slot, presence: 0, leaving: false, phase: seed * 1.7, speed: 0.00011 + (seed % 3) * 0.00003 };
   };
 
   const update = (links) => {
@@ -188,7 +196,7 @@ export function renderOrbit(root, { onCount, openApps }) {
       if (node.ok && !still) {
         // Travel from the app towards PPMA; keep the marker on the trimmed, drifting line.
         // Each app has a stable offset so multiple connections do not pulse in lockstep.
-        const progress = ((t + node.phase * 500) % 2400) / 2400;
+        const progress = ((t + node.pulseOffset) % 2400) / 2400;
         const along = endAt + (startAt - endAt) * progress;
         node.pulse.setAttribute("cx", String(SIZE / 2 + dx * along));
         node.pulse.setAttribute("cy", String(SIZE / 2 + dy * along));
