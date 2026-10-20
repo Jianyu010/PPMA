@@ -398,9 +398,7 @@ def test_history_is_part_of_the_key() -> None:
     assert ask_request_key(_request(history=(HistoryMessage("user", "b"),))) != one
     labelled = HistoryMessage("user", "a", sensitivity=frozenset({"health"}), sources=("e1",))
     assert ask_request_key(_request(history=(labelled,))) != one
-    assert ask_request_key(
-        _request(history=(HistoryMessage("user", "a", sources=("e2",)),))
-    ) != one
+    assert ask_request_key(_request(history=(HistoryMessage("user", "a", sources=("e2",)),))) != one
 
 
 def test_replay_key_separates_trust_and_source_contexts() -> None:
@@ -445,4 +443,3 @@ def test_replay_with_another_source_or_clearance_misses_without_egress(tmp_path:
         asyncio.run(replay.ask(other_source))
     with pytest.raises(ReplayMiss):
         asyncio.run(replay.ask(other_clearance))
-
