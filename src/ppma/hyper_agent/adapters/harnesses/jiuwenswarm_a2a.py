@@ -200,9 +200,7 @@ class JiuwenSwarmA2AHarness:
             raise _refuse("A2A request contains invalid UTF-8 or data") from None
         if len(request_bytes) > MAX_REQUEST_BYTES:
             raise _refuse("A2A request exceeds allowed byte size")
-        remaining = envelope.budget.max_wall_seconds - (
-            asyncio.get_running_loop().time() - started
-        )
+        remaining = envelope.budget.max_wall_seconds - (asyncio.get_running_loop().time() - started)
         if envelope.deadline is not None:
             remaining = min(remaining, (envelope.deadline - self._clock()).total_seconds())
         if remaining <= 0:
