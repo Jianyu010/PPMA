@@ -830,3 +830,29 @@ async def test_a_mission_report_on_a_corrupt_worker_record_is_not_reviewed(tmp_p
         assert stored.value == {"key": ISSUE}
     finally:
         await built.runtime.stop()
+
+
+def test_one_commit_retiring_two_workers_hands_back_every_pending_input() -> None:
+    async def scenario() -> None:
+        state = store()
+        worker = committer(state)
+        for key, decision in ((ISSUE, "dec-a"), (entry_key("c1"), "dec-b")):
+            await seed(
+                state,
+                worker_of(key).model_copy(
+                    update={
+                        "pending": (
+                            PendingInput(events=(), decision_id=decision, request={}, at=NOW),
+                        )
+                    }
+                ),
+            )
+        found = entries()
+        retire(found, core_actor(when=at(1)), "c1", "closed in code")
+        n = await apply(worker, state, 13, [found["c1"]])
+        assert n
+        wake = await state.get(SPACE, "surface/wake/01JDECISION000000000000013")
+        assert wake is not None
+        assert set(wake.value["refs"]) == {"dec-a", "dec-b"}
+
+    asyncio.run(scenario())

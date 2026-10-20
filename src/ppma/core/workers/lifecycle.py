@@ -369,17 +369,22 @@ async def lifecycle_deltas(
             if worker.key not in closed:
                 continue
             if worker.status is WorkerStatus.IDLE:
-                deltas.extend(
-                    await retire(
-                        state,
-                        space,
-                        worker,
-                        at=at,
-                        decision_id=decision_id,
-                        entries=entries,
-                        own_wake=own_wake,
-                    )
+                gone = await retire(
+                    state,
+                    space,
+                    worker,
+                    at=at,
+                    decision_id=decision_id,
+                    entries=entries,
+                    own_wake=own_wake,
                 )
+                # The next retirement joins this one's wake too: one record names every input
+                # handed back (#973 F9).
+                own_wake = next(
+                    (delta.value for delta in gone if delta.key == wake_key(decision_id)),
+                    own_wake,
+                )
+                deltas.extend(gone)
                 retired[at.date().isoformat()] += 1
             else:
                 # Nothing changes a running Worker's transcript: the retirement waits for its
