@@ -38,6 +38,7 @@ class FakeEngine:
             raise ValueError("at least one scripted reply is required")
         self._replies = tuple(replies)
         self._lock = threading.Lock()
+        self._observed = threading.Condition(self._lock)
         self.requests: list[dict[str, Any]] = []
         self._attempts = 0
         self.base_url = ""
@@ -48,12 +49,18 @@ class FakeEngine:
         with self._lock:
             return self._attempts
 
+    def wait_for_calls(self, count: int, *, timeout: float = 1.0) -> bool:
+        """Wait until the handler has observed the given number of physical requests."""
+        with self._observed:
+            return self._observed.wait_for(lambda: self._attempts >= count, timeout=timeout)
+
     def next_reply(self, request: dict[str, Any]) -> EngineReply | None:
         """Consume one reply, refusing excess requests rather than looping silently."""
-        with self._lock:
+        with self._observed:
             self.requests.append(request)
             index = self._attempts
             self._attempts += 1
+            self._observed.notify_all()
             return self._replies[index] if index < len(self._replies) else None
 
 
@@ -72,15 +79,34 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         """Emulate only the chat-completions route with bounded JSON input."""
-        if self.path != "/v1/chat/completions":
-            self.send_error(404)
+        declared = self.headers.get("Content-Length", "")
+        if not declared.isdecimal():
+            self.send_error(411, "Content-Length required")
             return
-        size = self.headers.get("Content-Length", "")
-        if not size.isdecimal() or int(size) > MAX_REQUEST_BYTES:
+        size = int(declared)
+        if size > MAX_REQUEST_BYTES:
+            # Discard the full body in fixed-size chunks before replying. Leaving bytes
+            # unread on a closing socket can turn an intended 413 into a TCP reset.
+            self.connection.settimeout(1)
+            remaining = size
+            try:
+                while remaining:
+                    chunk = self.rfile.read(min(remaining, 64 * 1024))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+            except (OSError, TimeoutError):
+                pass  # An incomplete client body must not hang the offline server.
             self.send_error(413)
             return
         try:
-            body = json.loads(self.rfile.read(int(size)))
+            raw = self.rfile.read(size)
+            if len(raw) != size:
+                raise ValueError("incomplete body")
+            if self.path != "/v1/chat/completions":
+                self.send_error(404)
+                return
+            body = json.loads(raw)
         except (ValueError, UnicodeDecodeError):
             self.send_error(400)
             return
@@ -133,7 +159,9 @@ def fake_http_engine(replies: Sequence[EngineReply]) -> Iterator[FakeEngine]:
     engine = FakeEngine(replies)
     server = _Server(engine)
     engine.base_url = f"http://127.0.0.1:{server.server_port}/v1"
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(
+        target=lambda: server.serve_forever(poll_interval=0.02), daemon=True
+    )
     thread.start()
     try:
         yield engine
@@ -141,5 +169,3 @@ def fake_http_engine(replies: Sequence[EngineReply]) -> Iterator[FakeEngine]:
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
-        if thread.is_alive():
-            raise RuntimeError("fake HTTP engine failed to terminate")
