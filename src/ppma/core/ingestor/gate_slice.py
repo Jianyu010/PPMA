@@ -137,6 +137,8 @@ def _split(surfaces: Surfaces, selected: Sequence[Entry]) -> tuple[list[Entry], 
 
 def select(surfaces: Surfaces, message: Message) -> tuple[list[Entry], list[Entry]]:
     """The entries closest to the event, under the budget, split ``(external, internal)``."""
+    if surfaces.size() <= GATE_SLICE_TOKENS:
+        return surfaces.split()  # the whole surface fits: nothing to choose (review F1)
     event_tokens = _event_tokens(message)
     event_ids = _event_ids(message)
     event_app = message.source.app

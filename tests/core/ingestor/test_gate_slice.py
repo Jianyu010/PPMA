@@ -99,3 +99,27 @@ async def test_run_gate_reads_the_slice_not_the_whole_surface() -> None:
     internal = next(b for b in agent.requests[0].context if b.label == "SURFACE_INTERNAL")
     assert measure(external.content, internal.content) <= GATE_SLICE_TOKENS
     assert '"id": "related"' in external.content
+
+
+@pytest.mark.parametrize("pad", range(0, 40, 3))
+def test_a_surface_that_measures_under_the_budget_is_whole_even_near_it(pad: int) -> None:
+    """Review F1: the per-entry sum over-counts the joined measure; a fitting surface is whole."""
+    from ppma.core.ingestor.gate_slice import select
+
+    def padded(count: int) -> Surfaces:
+        return _surface(
+            *(
+                item.model_copy(
+                    update={
+                        "claim": item.claim.model_copy(update={"text": item.claim.text + "x" * pad})
+                    }
+                )
+                for item in _filler(count)
+            )
+        )
+
+    count = 1
+    while padded(count + 1).size() <= GATE_SLICE_TOKENS:
+        count += 1
+    external, internal = select(padded(count), message())
+    assert len(external) + len(internal) == count

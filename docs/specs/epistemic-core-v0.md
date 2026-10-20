@@ -116,6 +116,8 @@ evidence        replicas: event id, when, a one-line summary   ← never rendere
   No ordering is required: the surface is the full context every decision is based on.
 - **No budget.** The surface is kept small by design (no replicas, entries leave when they stop
   mattering), never by a hard cap on what a call may see. Size has a trigger instead (§10).
+  The one exception is the gate, which reads only the slice of the surface closest to the event
+  under a token budget (§6.1, #950); extract, jurisdiction and the Commander are uncapped.
 - **Memory views.** `about_me` becomes a rendering of the external surface. The wire statement
   shape is unchanged (§16).
 
@@ -520,9 +522,9 @@ answers wake the Commander, which dispatches with them in `OPEN_WORK`.
   trimming pass uses the same verbs and primitives, so it is recorded like any memory change.
   It runs in the Ingestor, not the Commander: only the Ingestor changes entries (ADR-0019 keeps
   action from changing memory).
-- **Threshold:** configurable, default **64k tokens** (owner decision). Every gate, jurisdiction
-  and Commander call carries the whole surface, so a higher threshold raises the cost and latency
-  of every call. The rehearsal surfaces measured 52–80k characters *with* replicas, roughly
+- **Threshold:** configurable, default **64k tokens** (owner decision). Every jurisdiction and
+  Commander call carries the whole surface (the gate reads a budgeted slice, §6.1, #950), so a
+  higher threshold raises the cost and latency of every such call. The rehearsal surfaces measured 52–80k characters *with* replicas, roughly
   13–20k tokens.
 - One trimming pass at a time; if it does not bring the surface under the threshold, the next
   commit triggers another. Each trimming pass is recorded with the size before and after.
