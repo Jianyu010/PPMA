@@ -420,7 +420,12 @@ class Committer:
         return Applied(version=result.version, commands=(), events=(event.entry, *updates))
 
     async def _track(
-        self, space: str, changes: Sequence[StateChange], version: int, trigger: str
+        self,
+        space: str,
+        changes: Sequence[StateChange],
+        version: int,
+        trigger: str,
+        stored: Mapping[str, Mapping[str, Any] | None],
     ) -> list[Delta]:
         """The delta-track record and pruning a commit against ``version`` adds (ADR-0041 point 3).
 
@@ -434,6 +439,7 @@ class Committer:
             sequence=version + 1,
             trigger=trigger,
             thresholds=registry.thresholds,
+            stored=stored,
         )
 
     async def _dispatch_updates(
@@ -497,9 +503,11 @@ class Committer:
                     entry_id = unquote(delta.key.removeprefix(EVIDENCE).split("/", 1)[0])
                     added[entry_id] = added.get(entry_id, 0) + len(delta.value["replicas"])
             changes.append(_to_change(delta))
+        stored: dict[str, Mapping[str, Any] | None] = {}
         for index, change in enumerate(changes):
             if change.key.startswith(ENTRIES) and change.value is not None:
                 old = await self._state.get(space, change.key)
+                stored[change.key] = old.value if old is not None else None
                 # Legacy inline replicas become cold in this same transaction: they must
                 # not count twice. Hot proposals' counters are not trusted on a replay.
                 kept = 0
@@ -594,9 +602,10 @@ class Committer:
         if self._workers:
             # Without a version, commit against the one the track was keyed to (ADR-0041 point 3).
             version = expected if expected is not None else await self._state.version(space)
-            track = await self._track(space, changes, version, trigger)
-            if track:
-                changes.extend(_to_change(delta) for delta in track)
+            track = await self._track(space, changes, version, trigger, stored)
+            changes.extend(_to_change(delta) for delta in track)
+            if any(delta.value is not None for delta in track):
+                # Only a written record is keyed to the version; prunes are idempotent (#944 F2).
                 expected = version
         try:
             result = await self._state.commit(space, changes, provenance, expected_version=expected)

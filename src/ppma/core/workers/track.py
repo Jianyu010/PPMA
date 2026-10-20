@@ -49,11 +49,11 @@ def _entry(value: Mapping[str, Any] | None) -> Entry | None:
 def _external(entry: Entry | None, thresholds: Mapping[str, float]) -> Entry | None:
     """``entry`` as it stands on the external surface: ``None`` if it is not on it.
 
-    A retired entry is kept, so the delta says it was retired rather than that it left."""
+    The threshold applies whether or not the entry is active, so both sides of a change are
+    judged alike: a retired entry that stood on the surface is kept (the delta says it was
+    retired), and retiring an entry that never stood on it is no delta (#944 F1)."""
     if entry is None:
         return None
-    if not entry.active:
-        return entry
     threshold = thresholds.get(entry.category, DEFAULT_THRESHOLD)
     return entry if entry.confidence >= threshold else None
 
@@ -88,23 +88,28 @@ async def track_deltas(
     sequence: int,
     trigger: str,
     thresholds: Callable[[], Awaitable[Mapping[str, float]]],
+    stored: Mapping[str, Mapping[str, Any] | None] | None = None,
 ) -> list[Delta]:
     """The track record and the pruning a commit at version ``sequence`` adds, if any.
 
     ``changes`` is what the commit writes; entry keys are compared with the stored entries they
-    replace; ``thresholds`` gives the per-category surface thresholds, read only when a Worker
-    is live. Nothing is returned when no Worker is live."""
+    replace, taken from ``stored`` when the caller already read them (``None``: not stored);
+    ``thresholds`` gives the per-category surface thresholds, read only when a Worker is live
+    and an entry changes. Nothing is returned when no Worker is live."""
     watermarks = await live_watermarks(state, space)
     if not watermarks:
         return []
-    by_category = await thresholds()
+    entry_changes = [(key, value) for key, value in changes if key.startswith(ENTRIES)]
+    by_category = await thresholds() if entry_changes else {}
     deltas: list[EntryDelta] = []
     shown: dict[str, Entry] = {}
-    for key, value in changes:
-        if not key.startswith(ENTRIES):
-            continue
-        old = await state.get(space, key)
-        before = _external(_entry(old.value if old is not None else None), by_category)
+    for key, value in entry_changes:
+        if stored is not None and key in stored:
+            old_value = stored[key]
+        else:
+            old = await state.get(space, key)
+            old_value = old.value if old is not None else None
+        before = _external(_entry(old_value), by_category)
         after = _external(_entry(value), by_category)
         delta = entry_delta(before, after)
         if delta is None:

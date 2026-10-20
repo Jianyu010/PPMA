@@ -5,6 +5,7 @@ while a Worker is live, in the same state commit; pruning drops what every live 
 """
 
 import asyncio
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from ppma.core.commit import Committer
 from ppma.core.decisions import ActivationDecision, BasisRef, DecisionKind, Delta, StaleDecision
 from ppma.core.history import ENTRIES
 from ppma.core.surface.entry import Entries, Entry
-from ppma.core.surface.primitives import set_confidence
+from ppma.core.surface.primitives import retire, set_confidence
 from ppma.core.workers import (
     TRACK_PREFIX,
     Partition,
@@ -24,7 +25,7 @@ from ppma.core.workers import (
 )
 from ppma.storage.adapters.memory import InMemoryEventLedger, InMemoryStateStore
 from ppma.storage.ports.read import CommitProvenance
-from ppma.storage.ports.write import EventLedger, StateChange, StateStore
+from ppma.storage.ports.write import CommitResult, EventLedger, StateChange, StateStore
 from tests.core.surface.helpers import add, at, core_actor
 
 NOW = datetime(2026, 10, 20, 8, 0, tzinfo=UTC)
@@ -187,5 +188,70 @@ def test_pruning_drops_what_every_live_worker_is_past(tmp_path: Path) -> None:
         add(entries, core_actor(), entry_id="c")
         three = await _apply(committer, state, 3, [entries["c"]])
         assert list(await _track(state)) == [track_key(two), track_key(three)]
+
+    asyncio.run(scenario())
+
+
+def test_retiring_an_entry_that_was_never_on_the_surface_is_no_delta(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        ledger, state = _stores(tmp_path, False)
+        committer = Committer(ledger, state, clock=lambda: NOW, workers=True)
+        await _seed_worker(state, watermark=0)
+        entries: Entries = {}
+        add(entries, core_actor(), entry_id="low", confidence=0.3)
+        await _apply(committer, state, 1, [entries["low"]])
+        retire(entries, core_actor(when=at(1)), "low", "stale")
+        await _apply(committer, state, 2, [entries["low"]])
+        assert await _track(state) == {}
+        add(entries, core_actor(), entry_id="hi", confidence=0.9)
+        await _apply(committer, state, 3, [entries["hi"]])
+        retire(entries, core_actor(when=at(2)), "hi", "done")
+        gone = await _apply(committer, state, 4, [entries["hi"]])
+        assert 'was retired: "done"' in str((await _track(state))[track_key(gone)]["text"])
+
+    asyncio.run(scenario())
+
+
+class _SpyStore(InMemoryStateStore):
+    """An in-memory store that records the version each commit checks."""
+
+    def __init__(self) -> None:
+        super().__init__(clock=lambda: NOW)
+        self.expected: list[int | None] = []
+
+    async def commit(
+        self,
+        space: str,
+        changes: Sequence[StateChange],
+        provenance: CommitProvenance,
+        *,
+        expected_version: int | None = None,
+    ) -> CommitResult:
+        self.expected.append(expected_version)
+        return await super().commit(space, changes, provenance, expected_version=expected_version)
+
+
+def test_a_prune_alone_does_not_pin_a_versionless_commit() -> None:
+    async def scenario() -> None:
+        state = _SpyStore()
+        ledger = InMemoryEventLedger(clock=lambda: NOW)
+        committer = Committer(ledger, state, clock=lambda: NOW, workers=True)
+        await _seed_worker(state, watermark=0)
+        entries: Entries = {}
+        add(entries, core_actor(), entry_id="a")
+        one = await _apply(committer, state, 1, [entries["a"]])
+        await _seed_worker(state, watermark=one)
+        decision = ActivationDecision(
+            decision_id="01JDECISION000000000000009",
+            kind=DecisionKind.UPDATE_STATE,
+            rationale="no entries",
+            basis=(BasisRef("trigger", "t9"),),
+            deltas=(Delta(key="settings/x", value={"v": 1}),),
+            expected_version=None,
+        )
+        state.expected.clear()
+        await committer.apply(SPACE, decision, trigger="t9")
+        assert state.expected == [None]
+        assert await _track(state) == {}, "the prune still ran"
 
     asyncio.run(scenario())
