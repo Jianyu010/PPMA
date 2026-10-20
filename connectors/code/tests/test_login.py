@@ -4,6 +4,7 @@ import json
 import os
 import plistlib
 import subprocess
+import sys
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from pathlib import Path
@@ -53,6 +54,27 @@ def test_run_key_process_record_never_stops_a_reused_pid(
     assert windows_login._stop_tracked(record_path) is stopped
     assert inspected == [(420, record)]
     assert not record_path.exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the guard needs a real Windows process")
+def test_an_exited_connector_process_is_reported_without_stopping_it() -> None:
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.3)"])
+    identity = windows_login._process_identity(child.pid)
+    assert identity is not None
+    child.wait()
+    record = {"pid": child.pid, "created": identity[0], "image": identity[1]}
+    # The recorded process has exited; the guard must notice instead of failing to stop it.
+    assert windows_login._process_identity(child.pid, terminate_if_matches=record) == identity
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the guard needs a real Windows process")
+def test_a_matching_live_process_is_stopped_before_the_identity_is_returned() -> None:
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    identity = windows_login._process_identity(child.pid)
+    assert identity is not None
+    record = {"pid": child.pid, "created": identity[0], "image": identity[1]}
+    assert windows_login._process_identity(child.pid, terminate_if_matches=record) == identity
+    assert child.wait(timeout=10) != 0
 
 
 class Recorder:

@@ -166,8 +166,10 @@ def _process_identity(
     kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
     kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
     query = 0x1000
-    terminate = 0x0001 if terminate_if_matches is not None else 0
-    handle = kernel32.OpenProcess(query | terminate, False, pid)
+    synchronize = 0x00100000  # the waits below need SYNCHRONIZE, or they fail as silent no-ops
+    terminate = 0x0001
+    stop = terminate_if_matches is not None
+    handle = kernel32.OpenProcess(query | (synchronize | terminate if stop else 0), False, pid)
     if not handle:
         return None
     try:
@@ -180,27 +182,35 @@ def _process_identity(
             ctypes.byref(user),
         ):
             return None
+        creation = (created.high << 32) | created.low
+        record = terminate_if_matches
         image_buffer = ctypes.create_unicode_buffer(32768)
         image_size = ctypes.c_uint32(len(image_buffer))
-        if not kernel32.QueryFullProcessImageNameW(
-            handle, 0, image_buffer, ctypes.byref(image_size)
-        ):
-            return None
-        identity = ((created.high << 32) | created.low, image_buffer.value)
-        if terminate_if_matches is not None:
-            expected_image = str(terminate_if_matches.get("image", ""))
-            if identity[0] != terminate_if_matches.get("created") or not _same_path(
-                identity[1], expected_image
+        if record is None:
+            if not kernel32.QueryFullProcessImageNameW(
+                handle, 0, image_buffer, ctypes.byref(image_size)
             ):
-                return identity
-            if kernel32.WaitForSingleObject(handle, 0) == 0:  # WAIT_OBJECT_0: already exited
-                return identity
+                return None
+            return creation, image_buffer.value
+        # An exited process no longer reports its image name; the wait tells exited from live,
+        # and the record then names the process instead.
+        already_exited = kernel32.WaitForSingleObject(handle, 0) == 0  # WAIT_OBJECT_0: exited
+        if kernel32.QueryFullProcessImageNameW(handle, 0, image_buffer, ctypes.byref(image_size)):
+            image = image_buffer.value
+        elif already_exited:
+            image = str(record.get("image", ""))
+        else:
+            return None
+        if creation != record.get("created") or not _same_path(image, str(record.get("image", ""))):
+            return creation, image
+        if not already_exited:
             if not kernel32.TerminateProcess(handle, 1):
                 raise OSError(
                     ctypes.__dict__["get_last_error"](), "could not stop the connector process"
                 )
+            # Wait the exit out, so the next connector starts with the old port already free.
             kernel32.WaitForSingleObject(handle, 5000)
-        return identity
+        return creation, image
     finally:
         kernel32.CloseHandle(handle)
 
