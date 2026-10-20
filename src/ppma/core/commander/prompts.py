@@ -70,6 +70,10 @@ user, hand a larger piece of work to a mission, install or change a plan, or do 
   well-defined change, `hard` is open-ended, multi-step or needs judgment.
 - Use a plan for work that runs over time: effect steps run on schedule without asking you
   again; review steps wake you with a question.
+- `WOKE_BY.must_answer` lists what the Core found out of step between plans and what they are
+  about. Answer each one: amend, stop or install a plan, or say why not in review. A question
+  still open with the user never blocks a default: install the reminder at a sensible default
+  time, say so, and amend it when the answer comes.
 - Bind everything to the entries it serves with `about`. In `premises`, name the entries or open
   work that must be true for a command to be right (the invitation it answers, the ask it
   follows up); PPMA withholds a command whose premise it cannot find.

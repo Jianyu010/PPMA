@@ -2,9 +2,10 @@
 
 The facade folds the space's ``surface/wake/*`` records (the Ingestor's ``WakeNote``s: kinds,
 refs, at) and whatever else woke it (a due plan step and its question, an entry whose ``until``
-passed, a mission report) into one ``WokeBy`` with :func:`woke_by_from`. The Commander then
-resolves the refs against what it reads (entries, open work, plans) and renders the block with
-:func:`render_woke_by`, so the facade never needs the surface in hand.
+passed, a mission report) into one ``WokeBy`` with :func:`woke_by_from`, and adds the plan
+check's lines as ``must_answer`` (#909). The Commander then resolves the refs against what it
+reads (entries, open work, plans) and renders the block with :func:`render_woke_by`, so the
+facade never needs the surface in hand.
 
 Ref conventions: an entry id, a work id (command or dispatch) or a plan id resolves to that
 thing; ``app:<app id>`` names the app a ``user_request`` came from (the rule 2 fallback's
@@ -38,6 +39,10 @@ the Core's notice goes out on that wake only, never again on a later one (#262).
 FLOW_CLEARED = "flow_cleared"
 """The wake kind of a clearance to ``full`` on a pair PPMA held commands for (#437)."""
 
+PLAN_CHECK = "plan_check"
+"""The wake kind of the plan check (#909): plans out of step with what they are about, or a
+user's dated commitment with nothing keeping it (spec §14 rule 16)."""
+
 EVENT_APP_REF_PREFIX = "from:"
 """Prefix of a ref naming an app an event of the waking commit came in."""
 
@@ -56,6 +61,7 @@ KINDS = frozenset(
         FLOW_CLEARED,
         "noise_pattern",
         "filter_probe",
+        PLAN_CHECK,
     }
 )
 """The wake kinds (plan §8); an unknown kind in a record is kept as text."""
@@ -76,6 +82,9 @@ class WokeBy(BaseModel):
     answered_only: bool = False
     """Every event that woke the Commander is a request ``answered`` covers: only then is a lone
     notice to the inbox a repeat of that answer (#815 review F3)."""
+    must_answer: tuple[str, ...] = ()
+    """What the Core found out of step between plans and what they are about (#909): one line per
+    due gap, each of which the decision must answer (spec §14 rule 16)."""
 
     @property
     def requesting_apps(self) -> tuple[str, ...]:
@@ -183,6 +192,8 @@ def render_woke_by(
     block: dict[str, Any] = {"kinds": list(woke_by.kinds)}
     if woke_by.text:
         block["text"] = woke_by.text
+    if woke_by.must_answer:
+        block["must_answer"] = list(woke_by.must_answer)
     if woke_by.requesting_apps:
         block["requesting_apps"] = list(woke_by.requesting_apps)
     if woke_by.event_apps:

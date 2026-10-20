@@ -409,6 +409,7 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
 | A plan step falling due | "review the readings every 12 h"; "set monitoring back to normal on Tue 10:00" |
 | An entry's `until` passing | the exit check (§9) |
 | Batch intake finished | §6.5 |
+| A plan out of step with what it is about | a plan whose entry was replaced or ends before its next step; a user's dated commitment with nothing keeping it — kind `plan_check` (§14 rule 16, #909) |
 
 ### 8.2 The call
 
@@ -748,6 +749,20 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     space, else to the work's app only if that app shows it. Claims, releases, `ui.*`
     and queries are never checked; a hold is a `holder_hold` basis ref, never a notice. Work
     that binds no held commitment (PPMA's own checks, lookups, summaries) is not checked.
+16. **A plan follows what it is about, and a dated commitment the user gave is kept** (#909).
+    Before each decide the Core checks the entries the wake names (plus the `about` entries of
+    active plans that name them) against the plans: a **stale** gap is an active plan with a
+    next step to come while an entry of its `about` is missing or retired, or changed after the
+    plan was last set, or ending (`until`) before the plan's next step; an **uncovered** gap is
+    a commitment the user stated, still ahead, that no active plan and no open non-`ui.*`
+    command keeps (an open question does not count). The due gaps' lines reach the model as
+    `WOKE_BY.must_answer`, and each (entry version, plan version) is shown to at most two
+    decisions — the wake that found it and one `plan_check` wake — after which it is recorded
+    as an unmet `plan_check.` basis ref and dropped. A marker per gap
+    (`surface/plan_check/<stale:plan:entry | uncovered:entry>`) keys the matter on the entry's
+    `last_changed` and the plan's version, so a change on either side makes it due again, and a
+    failed ask writes no marker. A decision that installs or amends a plan past its entry's
+    `until` creates the gap itself and gets the same one `plan_check` wake.
 
 ## 15. Concurrency, ordering, failures
 
