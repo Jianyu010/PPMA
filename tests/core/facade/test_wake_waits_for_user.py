@@ -137,6 +137,8 @@ async def test_a_wake_waits_for_a_users_intake_in_flight_and_decides_once() -> N
     for _ in range(20):
         await asyncio.sleep(0)
     assert _decides(agent) == [], "the wake decided while a user's intake was still in flight"
+    # The wait holds no command lock: a due plan step or another wake is not kept waiting.
+    assert not core._command_lock(SPACE).locked()
 
     held.set()
     await second_intake

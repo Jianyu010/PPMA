@@ -217,8 +217,9 @@ The persistent, doorbell-triggered daemon.
   `core/facade/bursts.py`); a user event never joins a burst. An import's close, which holds
   the lock over every chunk, lets urgent work in between two chunk commits, so a request waits
   one chunk, not the whole import. Which lane is urgent stays the profile's choice.
-  The Commander's wake reads the same lock: a round waits (at most 30 s) while urgent intake
-  holds or waits for it, so requests posted together share one decide (#926).
+  The Commander's wake reads the same lock: before it takes the command lock it waits (at most
+  30 s) while urgent intake holds or waits for it, so requests posted together share one decide
+  (#926).
 - **Early wake and owed continuations (#405, off by default)** — an event whose gate verdict says
   the user is waiting stops at the gate, and the rest of its ingestion is handed back as a durable
   continuation (`ContinuationTrigger`) rather than run inline. The Runtime queues the surface

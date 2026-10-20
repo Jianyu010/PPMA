@@ -81,9 +81,10 @@ WAKE_ROUNDS = 5
 """How many consecutive wakes one surface-change trigger may run (coalesced records)."""
 
 USER_INTAKE_WAIT = 30.0
-"""How long a wake round waits, at most, for a user's intake already in flight (#926): its
-change then reaches this round's decide instead of a decide of its own after it. An intake is
-one model call, seconds; the bound keeps a stuck or retrying one from holding the wake."""
+"""How long a wake waits at most, before it takes the command lock, for a user's intake already
+in flight (#926): its change then reaches the wake's decide instead of a decide of its own after
+it. An intake is one model call, seconds; the bound keeps a stuck or retrying one from holding
+the wake."""
 
 
 JOINED_WAKE = "a wake is running; this change joins the next one"
@@ -674,6 +675,10 @@ class EpistemicCore:
         space = trigger.space
         lock = self._command_lock(space)
         trigger_ref = f"surface:{trigger.version}"
+        if not lock.locked():
+            # Before the lock, once per wake (#926 review F1): a due plan step or another wake
+            # never waits on this, and a wake running by the end of it is joined as below.
+            await self._user_intake_done(space)
         if lock.locked():
             # The running wake runs once more before it lets go of the lock, so a wake record
             # committed after its last round is not left behind. Flag and check happen with no
@@ -688,7 +693,6 @@ class EpistemicCore:
             # for it, up to twice that, so a record flagged during the last round still runs.
             while rounds < WAKE_ROUNDS or (space in self._rewake and rounds < 2 * WAKE_ROUNDS):
                 rounds += 1
-                await self._user_intake_done(space)
                 self._rewake.discard(space)
                 result = await self._wake.run(space, trigger=trigger_ref)
                 if result is None and space not in self._rewake:
@@ -727,7 +731,8 @@ class EpistemicCore:
         return self._ingest_locks.setdefault(space, UrgentFirstLock())
 
     async def _user_intake_done(self, space: str) -> None:
-        """Wait, bounded, while a user's intake holds or waits for the ingest lock (#926).
+        """Wait, bounded, while a user's intake holds or waits for the ingest lock (#926); called
+        before the command lock is taken, so nothing that needs that lock waits on it.
 
         Two requests posted together: deciding the first at once makes the second wait for that
         whole decide and then a decide of its own, or its intake commits during the decide and
