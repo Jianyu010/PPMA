@@ -46,6 +46,14 @@ def test_actionable_work_requests_move_items_forward() -> None:
     assert "missing user" in framing
 
 
+def test_capability_gaps_are_explained_before_preferences_are_requested() -> None:
+    framing = prompts.DECIDE_FRAMING
+    assert "Diagnose capability gaps before asking for preferences" in framing
+    assert "missing data source or integration" in framing
+    assert "only when that answer would let you act with the tools available" in framing
+    assert "do not imply that collecting preferences alone will make the request executable" in framing
+
+
 def test_the_decide_framing_spends_no_command_on_a_bare_acknowledgement() -> None:
     # #695: the feed shows a request at once; a "received" notice from the model is minutes late.
     assert "never send a command only to say so" in prompts.DECIDE_FRAMING
