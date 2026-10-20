@@ -400,7 +400,13 @@ class CliAgent:
             workdir = await asyncio.to_thread(self._core_path)
             lock = _core_locks.setdefault(workdir, asyncio.Lock())
         if lock is not None:
-            await lock.acquire()
+            # Waiting for a busy directory also consumes the ask's overall budget.
+            try:
+                await asyncio.wait_for(lock.acquire(), timeout=remaining())
+            except TimeoutError as exc:
+                raise TransientInferenceError(
+                    f"{self.kind}: request time budget exhausted"
+                ) from exc
         try:
             if lock is not None:
                 # Cancelling an asyncio.to_thread await does NOT stop its worker thread.
