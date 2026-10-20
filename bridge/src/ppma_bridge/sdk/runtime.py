@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import logging
 import sqlite3
 from collections.abc import Awaitable, Callable, Sequence
@@ -309,13 +310,14 @@ class AppRuntime:
         """Register a recovery hook for a tool whose effect happens outside the SDK store.
 
         Recovery never re-runs an interrupted handler — one cut off by a crash, or one that
-        raised mid-effect: it calls the hook with the command as it was executed (after a
-        crash, only the original command is left: the edited args are not persisted) and
-        records the outcome the hook returns on the path the command took. A ``Refused``
-        is not an interruption: it asserts no effect was applied, so it is reported
-        ``rejected`` without the hook. Register it before :meth:`tool` for a
-        ``create``/``update``/``delete`` effect — :meth:`tool` accepts such an effect only
-        with a hook (#551); an ``external`` tool may register one at any time.
+        raised mid-effect: it calls the hook with the command as it was executed — a modify
+        claims its edited args with the command, so they survive the crash — and records the
+        outcome the hook returns on the path the command took, keeping the handler's own
+        failure in the detail when the hook cannot confirm the effect. A ``Refused`` is not
+        an interruption: it asserts no effect was applied, so it is reported ``rejected``
+        without the hook. Register it before :meth:`tool` for a ``create``/``update``/``delete``
+        effect — :meth:`tool` accepts such an effect only with a hook (#551); an ``external``
+        tool may register one at any time.
         """
 
         def decorator(handler: ReconcileHandler) -> ReconcileHandler:
@@ -635,7 +637,13 @@ class AppRuntime:
         if decision.action is DecisionAction.MODIFY:
             modified_args = self._validate_edited_args(command, kind, tool, decision.args or {})
         if not self._store.claim(
-            self._space, command_id, CommandState.ASKING, CommandState.STARTED
+            self._space,
+            command_id,
+            CommandState.ASKING,
+            CommandState.STARTED,
+            executed_args=(
+                json.dumps(modified_args) if decision.action is DecisionAction.MODIFY else None
+            ),
         ):
             raise KeyError(f"no pending confirmation {command_id!r}")
         if self._expired(command):
@@ -735,15 +743,22 @@ class AppRuntime:
                     command, _payload(OutcomeStatus.FAILED, path, detail=INTERRUPTED_DETAIL)
                 )
                 continue
+            # A modify claimed with edited args crashed mid-effect: reconcile what was
+            # actually written, and let the outcome carry the edit, exactly as a live
+            # failure would (#551). An edit to empty args is still the executed write.
+            edited = json.loads(record.executed_args) if record.executed_args is not None else None
+            executed = (
+                command.model_copy(update={"payload": edited}) if edited is not None else command
+            )
             try:
-                payload = await hook(command)
+                payload = await hook(executed)
             except Exception as exc:
                 payload = _payload(
                     OutcomeStatus.FAILED,
                     path,
                     detail=f"reconcile failed: {type(exc).__name__}: {exc}",
                 )
-            await self._finish(command, _routed(payload, path, None))
+            await self._finish(command, _routed(payload, path, edited))
 
     async def deliver_outbox(self) -> int:
         """Deliver this space's starting snapshot in ordered batches of at most 100.
@@ -1126,7 +1141,9 @@ class AppRuntime:
                 except Exception as hook_exc:
                     LOG.warning("reconcile after handler failure failed: %s", hook_exc)
                 else:
-                    await self._finish(command, _routed(payload, path, modified_args))
+                    await self._finish(
+                        command, _routed(_explained(payload, exc), path, modified_args)
+                    )
                     return
             await self._finish(
                 command,
@@ -1338,6 +1355,20 @@ def _refusal_payload(path: OutcomePath, reason: str) -> CommandOutcomePayload:
     if path is OutcomePath.ASKED:
         return _payload(OutcomeStatus.FAILED, path, detail=f"handler refused: {reason}")
     return _payload(OutcomeStatus.REJECTED, path, detail=reason)
+
+
+def _explained(payload: CommandOutcomePayload, exc: Exception) -> CommandOutcomePayload:
+    """Keep the handler's failure visible when its hook cannot confirm the effect.
+
+    A hook reports only what it can see — the write is not upstream; the handler's
+    exception is why the command stopped, and an operator reading the outcome needs both
+    to tell a pre-effect failure from an unverifiable write.
+    """
+    if payload.status is OutcomeStatus.EXECUTED:
+        return payload
+    error = f"{type(exc).__name__}: {exc}"
+    detail = f"{payload.detail}; handler: {error}" if payload.detail else f"handler: {error}"
+    return payload.model_copy(update={"detail": detail})
 
 
 def _routed(

@@ -38,6 +38,7 @@ class CommandRecord:
     type: str
     state: CommandState
     command_json: str
+    executed_args: str | None
     expires_at: str | None
     outcome_id: str | None
     outcome_json: str | None
@@ -45,14 +46,15 @@ class CommandRecord:
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS commands (
-    space        TEXT NOT NULL,
-    command_id   TEXT NOT NULL,
-    type         TEXT NOT NULL,
-    state        TEXT NOT NULL,
-    command_json TEXT NOT NULL,
-    expires_at   TEXT,
-    outcome_id   TEXT,
-    outcome_json TEXT,
+    space         TEXT NOT NULL,
+    command_id    TEXT NOT NULL,
+    type          TEXT NOT NULL,
+    state         TEXT NOT NULL,
+    command_json  TEXT NOT NULL,
+    executed_args TEXT,
+    expires_at    TEXT,
+    outcome_id    TEXT,
+    outcome_json  TEXT,
     PRIMARY KEY (space, command_id)
 );
 CREATE TABLE IF NOT EXISTS policy (
@@ -83,6 +85,7 @@ def _to_record(row: sqlite3.Row) -> CommandRecord:
         type=row["type"],
         state=CommandState(row["state"]),
         command_json=row["command_json"],
+        executed_args=row["executed_args"],
         expires_at=row["expires_at"],
         outcome_id=row["outcome_id"],
         outcome_json=row["outcome_json"],
@@ -99,6 +102,12 @@ class Store:
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(_SCHEMA)
         self._conn.commit()
+        if "executed_args" not in {
+            row[1] for row in self._conn.execute("PRAGMA table_info(commands)")
+        }:
+            # A store from before #551 has no executed-args column; add it in place.
+            self._conn.execute("ALTER TABLE commands ADD COLUMN executed_args TEXT")
+            self._conn.commit()
 
     def close(self) -> None:
         """Close the underlying connection."""
@@ -154,18 +163,26 @@ class Store:
         return _to_record(row) if row is not None else None
 
     def claim(
-        self, space: str, command_id: str, from_state: CommandState, to_state: CommandState
+        self,
+        space: str,
+        command_id: str,
+        from_state: CommandState,
+        to_state: CommandState,
+        executed_args: str | None = None,
     ) -> bool:
         """Atomically move a command from ``from_state`` to ``to_state``.
 
         Returns ``False`` when the command is no longer in ``from_state`` (another path, e.g. the
         expiry sweep or a concurrent confirmation, already took it). Every step that acts on a
-        command claims it first, so no command is acted on twice.
+        command claims it first, so no command is acted on twice. ``executed_args``, when given,
+        records the edited args a modify is about to run — atomically with the claim, so a crash
+        mid-effect recovers what was actually executed (#551).
         """
         with self._conn:
             cursor = self._conn.execute(
-                "UPDATE commands SET state = ? WHERE space = ? AND command_id = ? AND state = ?",
-                (to_state.value, space, command_id, from_state.value),
+                "UPDATE commands SET state = ?, executed_args = ? "
+                "WHERE space = ? AND command_id = ? AND state = ?",
+                (to_state.value, executed_args, space, command_id, from_state.value),
             )
         return cursor.rowcount == 1
 

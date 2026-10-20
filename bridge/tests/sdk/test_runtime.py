@@ -1458,6 +1458,89 @@ async def test_a_refusal_never_consults_the_reconcile_hook(
     assert payload["detail"] == "outside business hours"
 
 
+async def test_a_hook_that_cannot_confirm_keeps_the_handler_failure_visible(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    """A hook sees only the world; the handler's error is why the command stopped (#551).
+
+    A pre-effect failure (auth, configuration, a plain bug) is invisible upstream, so a
+    hook that reports "was not found" must not overwrite the handler's own failure.
+    """
+
+    @runtime.reconcile("demo.do_thing")
+    async def reconcile(original: Message) -> CommandOutcomePayload:
+        return CommandOutcomePayload(
+            status=OutcomeStatus.FAILED,
+            path=OutcomePath.AUTO,
+            detail="Interrupted write was not found; it was not repeated.",
+        )
+
+    @runtime.tool("demo.do_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        raise RuntimeError("quota exceeded before any write")
+
+    cmd = command("demo.do_thing", args={}, confidence=0.9)
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "failed"
+    assert "was not found" in payload["detail"]
+    assert "RuntimeError: quota exceeded" in payload["detail"]
+
+
+@pytest.mark.parametrize("edited_args", [{"x": 2}, {}])
+async def test_recovery_reconciles_a_modified_write_with_the_executed_args(
+    runtime_factory: RuntimeFactory,
+    backend: Any,
+    command: CommandFactory,
+    tmp_path: Path,
+    edited_args: dict[str, Any],
+) -> None:
+    """A modify that crashed mid-write recovers what was actually written (#551).
+
+    The edited args are claimed with the command, so recovery hands the hook the write
+    the handler made and the outcome carries the edit, exactly as a live failure would —
+    including an edit to empty args on a schema that allows them.
+    """
+    store = tmp_path / "reconcile-modified.db"
+    first = runtime_factory(store)
+    gate = asyncio.Event()
+
+    @first.reconcile("demo.ask_thing")
+    async def reconcile(original: Message) -> CommandOutcomePayload:
+        raise AssertionError("nothing to recover while the handler runs")
+
+    @first.tool("demo.ask_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        await gate.wait()  # never completes: simulate a crash mid-effect
+        return {}
+
+    cmd = command("demo.ask_thing", args={"x": 1}, confidence=1.0)
+    await first._handle_command(cmd)  # requires_confirmation: the command waits for the user
+    await _interrupt_started(first, cmd, first.confirm(cmd.id, modify(edited_args)))
+    first.close()
+
+    second = runtime_factory(store)
+    seen: list[dict[str, Any]] = []
+
+    @second.reconcile("demo.ask_thing")
+    async def reconcile_started(executed: Message) -> CommandOutcomePayload:
+        seen.append(dict(executed.payload))
+        return CommandOutcomePayload(
+            status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO, result={"reconciled": True}
+        )
+
+    await second._recover()
+    await second.deliver_outbox()
+
+    assert seen == [edited_args]
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "modified"
+    assert payload["path"] == "asked"
+    assert payload["modified_args"] == edited_args
+
+
 async def test_tool_accepts_out_of_store_effect_with_reconcile_hook(
     runtime: AppRuntime, backend: Any, command: CommandFactory
 ) -> None:
