@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
+from scripts.ci_autolabel import GitHub
 from scripts.ci_issue_links import MARKER, candidates, choose, recommend, run
 
 
@@ -61,8 +62,8 @@ class FakeGitHub:
 
 def test_posts_one_nonbinding_comment_without_modifying_linked_issues() -> None:
     gh = FakeGitHub()
-    assert run(gh, 3, lambda msgs: '{"related":[1]}') == [1]
+    assert run(cast(GitHub, gh), 3, lambda msgs: '{"related":[1]}') == [1]
     assert gh.comment.startswith(MARKER)
     assert "not confirmed duplicates" in gh.comment
-    assert run(gh, 3, lambda msgs: '{"related":[1]}') == [1]
+    assert run(cast(GitHub, gh), 3, lambda msgs: '{"related":[1]}') == [1]
     assert [(verb, path) for verb, path, _ in gh.writes] == [("POST", "/issues/3/comments")]
