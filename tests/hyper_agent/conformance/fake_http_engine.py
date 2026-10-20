@@ -13,7 +13,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any
+from typing import Any, cast
 
 MAX_REQUEST_BYTES = 256 * 1024
 
@@ -67,7 +67,6 @@ class _Server(ThreadingHTTPServer):
 
 
 class _Handler(BaseHTTPRequestHandler):
-    server: _Server
 
     def log_message(self, format: str, *args: Any) -> None:
         """Never log prompts or credentials from a conformance probe."""
@@ -89,14 +88,17 @@ class _Handler(BaseHTTPRequestHandler):
         if not isinstance(body, dict):
             self.send_error(400)
             return
-        reply = self.server.engine.next_reply(body)
+        reply = cast(_Server, self.server).engine.next_reply(body)
         if reply is None:
             self.send_error(503, "script exhausted")
             return
         if reply.delay_seconds:
             threading.Event().wait(reply.delay_seconds)
         if reply.disconnect:
-            self.connection.shutdown(socket.SHUT_RDWR)
+            try:
+                self.connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
             self.connection.close()
             return
         if reply.status != 200:
