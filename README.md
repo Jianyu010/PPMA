@@ -106,22 +106,6 @@ one; it checks the copy before it writes anything. A backup holds your data unen
 does: keep it where you would keep the data itself. Copying `~/.local/share/ppma` by hand is a
 valid backup only while PPMA is stopped (a live database file can be caught mid-write).
 
-### One-command Git & GitHub setup on Windows
-
-From a PPMA checkout in PowerShell, run:
-
-```powershell
-.\scripts\setup-github.ps1
-```
-
-This installs or updates PPMA and its Git & GitHub connector, reuses an existing `gh` login (or
-opens GitHub's one-time browser sign-in), stores the credential in Windows Credential Manager,
-watches the current checkout, starts the connector, and links it to PPMA. It verifies the final
-command-stream status. If Task Scheduler refuses per-user startup registration, setup falls back
-to the current user's Run key; neither route requires administrator privileges. To watch a
-different repository, pass `-Repository 'E:\code\project'`. Credentials are sent directly from
-`gh` to the connector and never written to a plaintext file or printed by the script.
-
 ## Native Windows: Claude Code or Codex CLI (developer mode)
 
 After installing `uv` and signing into the native Windows `claude` or `codex` CLI,

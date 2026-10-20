@@ -1,1 +1,0 @@
-- 2026-10-20 — **Windows Git & GitHub setup takes one command (#887)**: a PowerShell setup installs the connector, securely reuses GitHub CLI credentials, watches a selected repository, handles Task Scheduler denial with a per-user startup fallback, pairs the app, and verifies its command stream.
