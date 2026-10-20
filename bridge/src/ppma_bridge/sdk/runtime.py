@@ -27,7 +27,7 @@ from pydantic import ValidationError
 
 from ppma_bridge.client import ContractClient
 from ppma_bridge.client.client import InvalidStreamFrame
-from ppma_bridge.sdk.calls import Handler, LocalHandler, ToolCall
+from ppma_bridge.sdk.calls import Handler, LocalHandler, Refused, ToolCall
 from ppma_bridge.sdk.clock import Clock, SystemClock
 from ppma_bridge.sdk.decisions import Decision, DecisionAction
 from ppma_bridge.sdk.ids import IdSource
@@ -1092,6 +1092,9 @@ class AppRuntime:
     ) -> None:
         try:
             result = await handler(call)
+        except Refused as exc:
+            await self._finish(command, _payload(OutcomeStatus.REJECTED, path, detail=exc.reason))
+            return
         except Exception as exc:
             await self._finish(
                 command,
@@ -1132,6 +1135,10 @@ class AppRuntime:
                     # Some other path already made this command terminal; drop the effect.
                     raise _CommandAlreadyResolved(command.id)
         except _CommandAlreadyResolved:
+            return
+        except Refused as exc:
+            # Roll back the local effect before writing a rejected terminal outcome.
+            await self._finish(command, _payload(OutcomeStatus.REJECTED, path, detail=exc.reason))
             return
         except Exception as exc:
             # The transaction rolled back; record the failure in a fresh transaction.
