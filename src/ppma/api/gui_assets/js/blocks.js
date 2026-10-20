@@ -93,7 +93,7 @@ export function renderBlocks(root, { openPrivacy }) {
       h(
         "p",
         { class: "card-body muted" },
-        `${blocked.length === 1 ? "Once" : `${blocked.length} times`} since PPMA started, latest ${ago(latest)}. Your apps' events and imports are kept; PPMA just couldn't think about them.`,
+        `${blocked.length === 1 ? "Once" : `${blocked.length} times`} recently, latest ${ago(latest)}. Your apps' events and imports are kept; PPMA just couldn't think about them.`,
       ),
       h(
         "div",

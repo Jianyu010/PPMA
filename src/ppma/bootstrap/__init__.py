@@ -355,6 +355,7 @@ def _app(
     data_dir: DataDir | None = None,
     inference: Callable[[], Any] | None = None,
     engine_settings: EngineManager | None = None,
+    engines: Callable[[], list[dict[str, Any]]] | None = None,
 ) -> FastAPI:
     bridge = BridgeProcess(data_dir.path if data_dir else None)
 
@@ -407,6 +408,8 @@ def _app(
             backup=wired.runtime.backups.snapshot if wired.runtime.backups else None,
             attention=wired.attention,
             calibration=wired.calibration,
+            refusals=wired.core.recent_refusals,
+            engines=engines,
         ),
         engine_settings=engine_settings,
         setup_token=engine_settings.setup_token if engine_settings is not None else None,
@@ -736,6 +739,9 @@ def build(
         data_dir=directory,
         inference=_tally(built_agent),
         engine_settings=manager,
+        engines=_refusal_engines(
+            manager, agent_instance, built_agent, agent, agent_trust, agent_clear
+        ),
     )
 
 
@@ -752,3 +758,40 @@ def _with_cassette(agent: Agent, store: CassetteStore | None, inference: str) ->
 def _tally(agent: Agent) -> Callable[[], Any] | None:
     """The agent's call tally for ``/_local/status`` (PPMA#324)."""
     return agent.snapshot if isinstance(agent, TallyAgent) else None
+
+
+def _refusal_engines(
+    manager: EngineManager | None,
+    agent_instance: Agent | None,
+    built_agent: Agent,
+    kind: str,
+    trust: str | None,
+    clear: Sequence[str] | None,
+) -> Callable[[], list[dict[str, Any]]]:
+    """What the durable refusal list is marked against (#559): each engine's cleared labels.
+
+    The configured slots when the app manages engines; otherwise the one handed-in or built
+    engine's pinned trust, the same value its ``ClearedAgent`` refuses with.
+    """
+    if manager is not None:
+
+        def configured() -> list[dict[str, Any]]:
+            return [
+                {"engine": view.kind, "cleared": list(view.cleared)}
+                for view in manager.views()
+                if view.kind
+            ]
+
+        return configured
+    if agent_instance is not None:
+        resolved = engine_trust("handed-in", level=trust or "local", cleared=clear)
+        name = agent_instance.name
+    else:
+        resolved = engine_trust(kind, level=trust, cleared=clear)
+        name = built_agent.name
+    cleared = sorted(resolved.cleared)
+
+    def single() -> list[dict[str, Any]]:
+        return [{"engine": name, "cleared": list(cleared)}]
+
+    return single

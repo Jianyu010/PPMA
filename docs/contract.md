@@ -439,8 +439,14 @@ The space defaults to `me`, the PPMA app's space.
   (`transient`, `permanent`, and `not_cleared`: the permanent ones an engine refused, ADR-0033),
   since the server started. `flow` measures the flow policy's over-blocking (ADR-0033, #437):
   `holds` (`{total, ask, deny, pairs: [{label, target, ask, deny}]}`, commands core rule 13
-  withheld in the space, one per held label) and `refused` (`{total, tasks: {task: n}}`, asks an
-  engine was not cleared for, server-wide; `null` without a tally).
+  withheld in the space, one per held label) and `refused`: `total` and `tasks: {task: n}` count
+  the process's asks an engine was not cleared for (server-wide; `null` without a tally), and
+  `recent` is the durable list of the newest such refusals per space (#559): each item has `at`,
+  `task`, `engine`, `level`, `missing` (the labels refused), `trigger` (the concerned event or
+  import), `decision_id`, `blocked` (`true`/`false`/`null` when no engine trust is known) and
+  `blocked_labels` (the still-missing labels), marked against the current engine trust and read
+  from committed state, so it survives a restart. The live `total`/`tasks` counters still reset
+  with the process; the GUI reads `recent`.
 - `POST /_local/settle?space=me` (optional body `{timeout}` wall seconds, default 600) →
   `{space, head, issued, now}`. The acknowledge-then-settle barrier: the caller first makes its apps
   deliver what they hold (everything sent is accepted, `202`), then calls this. It returns once the

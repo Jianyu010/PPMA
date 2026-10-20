@@ -26,7 +26,14 @@ from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.tools import MANIFESTS_PREFIX, load_manifests
 from ppma.core.commander.wakes import WAKE_PREFIX, WokeBy, woke_by_from
 from ppma.core.commander.work import WorkRecord, closed
-from ppma.core.commit import CONVERSE_TURN, PPMA_TRIGGER_FAILED, command_id
+from ppma.core.commit import (
+    ASK_REFUSALS_PREFIX,
+    CONVERSE_TURN,
+    PPMA_TRIGGER_FAILED,
+    command_id,
+    refusal_delta,
+    refusal_prune_deltas,
+)
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, BasisRef, CommandDraft, DecisionKind, Delta
 from ppma.core.facade.commits import Commit, decision, decision_kind
@@ -745,13 +752,30 @@ class Wake:
         reason = proposal.skipped or "the Commander's ask failed"
         decision_id = self._ids()
         rationale = f"could not decide on {trigger} because {reason}"
+        basis: list[BasisRef] = [*proposal.basis, BasisRef("failure", trigger, reason)]
+        deltas: list[Delta] = [*extra.deltas, *consumed]
+        if proposal.refusal is not None:
+            basis.append(BasisRef("refusal", proposal.refusal.engine, proposal.refusal.note()))
+            deltas.append(
+                refusal_delta(
+                    decision_id,
+                    at=self._commit.clock(),
+                    trigger=trigger,
+                    refusal=proposal.refusal,
+                )
+            )
 
         async def build(version: int) -> ActivationDecision:
+            # The prune set is read per attempt, so a retried commit never deletes a stale key.
+            prune: list[Delta] = []
+            if proposal.refusal is not None:
+                existing = await self._commit.state.list(space, prefix=ASK_REFUSALS_PREFIX)
+                prune = refusal_prune_deltas([record.key for record in existing])
             return decision(
                 decision_id,
                 rationale=rationale,
-                basis=(*proposal.basis, BasisRef("failure", trigger, reason)),
-                deltas=(*extra.deltas, *consumed),
+                basis=basis,
+                deltas=[*deltas, *prune],
                 expected_version=version,
             )
 

@@ -16,7 +16,7 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from ppma.core.asking import Cost
-from ppma.core.decisions import BasisRef, DecisionKind, Delta
+from ppma.core.decisions import BasisRef, DecisionKind, Delta, Refusal
 from ppma.core.ingestor.applying import USER_REQUEST, Pending, UnplacedEvent
 from ppma.core.ingestor.progress import GateCheckpoint
 from ppma.core.ingestor.surfaces import Surfaces, entry_key, wake_key
@@ -124,8 +124,8 @@ class SurfaceProposal:
     file (the facade merges), so a re-apply that drops this field changes nothing."""
     fast: bool = False
     """This run stopped at the gate: the full ingestion is owed as a continuation (#405)."""
-    refusal: tuple[str, tuple[str, ...]] | None = None
-    """Structured engine identity/missing labels, only for a NotClearedError (#560)."""
+    refusal: Refusal | None = None
+    """Structured engine identity/level/missing labels/task, only for a NotClearedError (#559)."""
 
 
 def skipped(
@@ -133,7 +133,7 @@ def skipped(
     *,
     basis: Iterable[BasisRef],
     cost: Cost,
-    refusal: tuple[str, tuple[str, ...]] | None = None,
+    refusal: Refusal | None = None,
 ) -> SurfaceProposal:
     """A proposal for a stage that failed for good: recorded, nothing applied (spec §15)."""
     return SurfaceProposal(

@@ -16,7 +16,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 
 from ppma.core.asking import Asks, Cost
-from ppma.core.decisions import BasisRef
+from ppma.core.decisions import BasisRef, Refusal
 from ppma.core.flow.import_labels import source_for
 from ppma.core.ingestor import batch, prompts, trim
 from ppma.core.ingestor.applying import (
@@ -41,7 +41,7 @@ from ppma.core.surface.entry import Entries, EventSource, JsonValue
 from ppma.core.surface.render import DEFAULT_THRESHOLD
 from ppma.core.surface.verb_types import ExtractRecord, VerbApplication
 from ppma.hyper_agent.ports.ask import Agent
-from ppma.hyper_agent.ports.errors import NotClearedError, PermanentInferenceError
+from ppma.hyper_agent.ports.errors import PermanentInferenceError
 from ppma.storage.ports.read import StateReader
 from ppma_contracts.envelope import Message
 
@@ -106,11 +106,9 @@ class Prepared:
     """The sensitivity labels of the event alone (its extract is stamped with these)."""
 
 
-def _refusal_of(exc: PermanentInferenceError) -> tuple[str, tuple[str, ...]] | None:
+def _refusal_of(exc: PermanentInferenceError) -> Refusal | None:
     """A permanent failure's structured refusal, when it is an engine-clearance one (#560)."""
-    if not isinstance(exc, NotClearedError):
-        return None
-    return (exc.engine or "unknown", tuple(sorted(exc.missing)))
+    return Refusal.from_error(exc)
 
 
 class Ingestor:

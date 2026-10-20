@@ -14,7 +14,14 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from ppma.core import records
-from ppma.core.commit import Applied, Committer, command_id, emitted_id
+from ppma.core.commit import (
+    ASK_REFUSALS_PREFIX,
+    RECENT_REFUSALS,
+    Applied,
+    Committer,
+    command_id,
+    emitted_id,
+)
 from ppma.core.decisions import (
     ActivationDecision,
     BasisRef,
@@ -22,6 +29,7 @@ from ppma.core.decisions import (
     DecisionKind,
     Delta,
     DispatchRequest,
+    Refusal,
 )
 from ppma.core.observations import LedgerObserved, Observation, StateObserved
 from ppma.core.plugins.records import PluginKind
@@ -790,3 +798,44 @@ def test_apply_stores_about_on_the_command_record_and_empty_by_default() -> None
     assert second is not None
     assert first.value["about"] == list(about)
     assert second.value["about"] == []
+
+
+def test_only_the_newest_refusals_are_kept() -> None:
+    """#559: committing a refusal also prunes the oldest ``ask_refusals/`` records to 50."""
+
+    async def scenario() -> list[str]:
+        committer, _, state = _fresh()
+        decisions = [f"01J{index:023d}" for index in range(RECENT_REFUSALS + 5)]
+        for decision_id in decisions:
+            await committer.record_failure(
+                _SPACE,
+                decision_id=decision_id,
+                trigger=f"trigger:{decision_id}",
+                reason="engine not cleared",
+                refusal=Refusal(
+                    engine="fake", missing=("health",), level="cloud", task="ingest.gate"
+                ),
+            )
+        records = await state.list(_SPACE, prefix=ASK_REFUSALS_PREFIX)
+        return [record.key for record in records]
+
+    keys = asyncio.run(scenario())
+    assert len(keys) == RECENT_REFUSALS
+    assert keys == [
+        f"{ASK_REFUSALS_PREFIX}01J{index:023d}" for index in range(5, RECENT_REFUSALS + 5)
+    ]
+
+
+def test_a_refusal_basis_item_has_the_decision_basis_shape() -> None:
+    """#559 review F1: a refusal is a ``{kind, ref, note}`` basis item, like every other."""
+    from ppma.core.commit import refusal_basis
+    from ppma.core.decisions import Refusal
+
+    item = refusal_basis(
+        Refusal(engine="codex", missing=("health",), level="cloud", task="ingest.gate")
+    )
+    assert item == {
+        "kind": "refusal",
+        "ref": "codex",
+        "note": "engine=codex level=cloud missing=health task=ingest.gate",
+    }

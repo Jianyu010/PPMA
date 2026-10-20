@@ -67,6 +67,7 @@ class NotClearedError(PermanentInferenceError):
 
     ``engine``, ``level`` and ``missing`` say the refusal as data (names, never content,
     ADR-0028 decision 5), so the home screen can tell the owner what was set aside (#530).
+    ``task`` is the ask task that was refused, when the boundary knows it (#559).
     """
 
     calls: int = 0  # Trust refusal is preflight: no engine call was sent.
@@ -78,11 +79,13 @@ class NotClearedError(PermanentInferenceError):
         engine: str | None = None,
         level: str | None = None,
         missing: frozenset[str] = frozenset(),
+        task: str | None = None,
     ) -> None:
         super().__init__(message)
         self.engine = engine
         self.level = level
         self.missing = missing
+        self.task = task
 
 
 def is_transient(exc: BaseException) -> bool:
