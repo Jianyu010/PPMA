@@ -151,6 +151,33 @@ async def test_headless_runtime_still_executes_auto_commands(
     assert backend.outcome_posts()[-1]["payload"]["status"] == "executed"
 
 
+async def test_headless_recovery_finishes_existing_asking_confirmation(
+    runtime_factory: RuntimeFactory, tmp_path: Path, backend: Any, command: CommandFactory
+) -> None:
+    store = tmp_path / "headless-recovery.db"
+    first = runtime_factory(store)
+
+    @first.local_tool("demo.ask_thing")
+    def handler(call: ToolCall, db: sqlite3.Connection) -> dict[str, Any]:
+        raise AssertionError("must not execute")
+
+    cmd = command("demo.ask_thing", confidence=1.0)
+    await first._handle_command(cmd)
+    assert len(first.pending_confirmations()) == 1
+
+    second = runtime_factory(store, can_ask=False)
+    await second._recover()
+    await second._recover()
+    await second.deliver_outbox()
+
+    assert second.pending_confirmations() == []
+    posts = backend.outcome_posts()
+    assert len(posts) == 1
+    assert posts[0]["payload"]["status"] == "rejected"
+    assert posts[0]["payload"]["path"] == "auto"
+    assert "confirmation required" in posts[0]["payload"]["detail"]
+
+
 async def test_ask_accept_executes_with_path_asked(
     runtime: AppRuntime, backend: Any, command: CommandFactory
 ) -> None:
