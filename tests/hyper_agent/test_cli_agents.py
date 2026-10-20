@@ -733,6 +733,43 @@ async def test_cancel_during_threaded_clear_never_unblocks_next_ask(
     assert len(calls) == 1
 
 
+@pytest.mark.anyio
+async def test_serialized_core_queue_respects_remaining_time_budget(tmp_path: Path) -> None:
+    """A queued ask times out rather than waiting indefinitely for the same cwd."""
+    from dataclasses import replace
+
+    from ppma.hyper_agent.ports import TransientInferenceError
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    calls: list[Invocation] = []
+
+    async def runner(call: Invocation) -> CompletedRun:
+        calls.append(call)
+        entered.set()
+        await release.wait()
+        return _streamed(call, b'{"type":"text","part":{"text":"OK"}}')
+
+    agent = CliAgent(
+        "opencode",
+        clock=lambda: datetime.now(UTC),
+        hidden=(),
+        run=runner,
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
+        workdir_root=tmp_path,
+    )
+    first = asyncio.create_task(agent.ask(_request()))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        short = replace(_request(), budget=AskBudget(max_seconds=0.05))
+        with pytest.raises(TransientInferenceError, match="time budget exhausted"):
+            await agent.ask(short)
+        assert len(calls) == 1, "timed-out waiter must not run the CLI"
+    finally:
+        release.set()
+    assert (await first).text == "OK"
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFO regression")
 def test_fifo_leftover_is_unlinked_without_blocking(tmp_path: Path) -> None:
     """F6: cleanup must not recurse through FIFO/socket entries."""
