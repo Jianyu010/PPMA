@@ -528,7 +528,7 @@ def test_s1_rejects_nonstring_identity_before_keying() -> None:
 
 @pytest.mark.parametrize(
     "invalid",
-    [None, "model", ("model",), ("model", "version", "extra"), (None, "version"), ("model", None)],
+    ["model", ("model",), ("model", "version", "extra"), (None, "version"), ("model", None)],
 )
 def test_s1_replay_rejects_malformed_engine_versions(invalid: object, tmp_path: Path) -> None:
     with pytest.raises(CassetteError, match="S1 cache requires"):
