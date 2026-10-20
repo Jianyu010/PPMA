@@ -132,9 +132,11 @@ def _used(conn: sqlite3.Connection, where: str, params: tuple[str, ...]) -> int:
     # where is a fixed SQL fragment from the internal callers, never user data.
     # Only proven terminal states can release reserved liability. Invalid
     # legacy rows retain max(original reservation, reported actual).
-    # Accumulate in Python: SQLite SUM() may overflow on legitimate overages.
+    # Missing or nonpositive reserved is corrupt: charge the maximum so new
+    # admission fails closed. Accumulate in Python to avoid SQLite SUM overflow.
     rows = conn.execute(
-        "SELECT CASE WHEN status = 'settled' AND actual IS NOT NULL AND actual >= 0 "
+        f"SELECT CASE WHEN reserved IS NULL OR reserved <= 0 THEN {MAX_MICRO_USD} "
+        "WHEN status = 'settled' AND actual IS NOT NULL AND actual >= 0 "
         "THEN actual WHEN status = 'unsent' AND actual = 0 THEN 0 "
         "ELSE MAX(reserved, COALESCE(actual, 0)) END "
         "FROM budget_reservations WHERE " + where,
@@ -150,11 +152,13 @@ def _balance(
         # Classify every charged row into a reported liability bucket.
         # Invalid legacy/foreign rows count as unknown and retain at least
         # the original reservation or any larger reported actual.
-        "SELECT CASE WHEN status = 'pending' AND actual IS NULL THEN 'pending' "
+        "SELECT CASE WHEN reserved IS NULL OR reserved <= 0 THEN 'unknown' "
+        "WHEN status = 'pending' AND actual IS NULL THEN 'pending' "
         "WHEN status = 'settled' AND actual IS NOT NULL AND actual >= 0 THEN 'settled' "
         "WHEN status = 'unsent' AND actual = 0 THEN 'unsent' "
         "ELSE 'unknown' END, "
-        "CASE WHEN status = 'settled' AND actual IS NOT NULL AND actual >= 0 "
+        f"CASE WHEN reserved IS NULL OR reserved <= 0 THEN {MAX_MICRO_USD} "
+        "WHEN status = 'settled' AND actual IS NOT NULL AND actual >= 0 "
         "THEN actual WHEN status = 'unsent' AND actual = 0 THEN 0 "
         "ELSE MAX(reserved, COALESCE(actual, 0)) END "
         "FROM budget_reservations WHERE " + where,
