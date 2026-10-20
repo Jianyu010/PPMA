@@ -390,9 +390,7 @@ async def answer_with_reask(request: AskRequest, call: Call) -> AskAnswer:
             usage=add_usage(first.usage, second.usage),
             calls=first.calls + second.calls,
         )
-    return to_answer(
-        parsed, provenance=first.provenance, usage=first.usage, calls=first.calls
-    )
+    return to_answer(parsed, provenance=first.provenance, usage=first.usage, calls=first.calls)
 
 
 def _parse(request: AskRequest, raw: RawAnswer) -> Parsed:
