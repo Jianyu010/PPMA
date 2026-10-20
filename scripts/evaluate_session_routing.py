@@ -56,8 +56,8 @@ def load_fixture(path: Path = FIXTURE) -> tuple[tuple[Session, ...], tuple[Case,
         Session(
             id=item["id"],
             anchors=frozenset(item["anchors"]),
-            summary=item["summary"],
-            latest=item["latest"],
+            summary=item.get("summary"),
+            latest=item.get("latest"),
             drift_summary=item.get("drift_summary"),
             drift_latest=item.get("drift_latest"),
         )
@@ -169,6 +169,8 @@ def score(
         raise ValueError("nonempty cases and equal-length predictions required")
     if any(pred not in labels for pred in predictions):
         raise ValueError("prediction outside label set")
+    if any(case.expected not in labels for case in cases):
+        raise ValueError("expected label outside label set")
     by_class: dict[str, dict[str, float | int]] = {}
     for label in labels:
         tp = sum(
