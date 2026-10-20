@@ -104,3 +104,20 @@ def test_settings_read_the_lifecycle_tunables_from_the_environment() -> None:
     unreadable = worker_settings({"PPMA_WORKERS_IDLE_DAYS": "soon", "PPMA_WORKERS_CAP": "many"})
     assert unreadable.idle_after == IDLE_AFTER
     assert unreadable.cap == CAP
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        {"PPMA_WORKERS_CAP": "inf"},
+        {"PPMA_WORKERS_CAP": "1e400"},
+        {"PPMA_WORKERS_IDLE_DAYS": "inf"},
+        {"PPMA_WORKERS_IDLE_DAYS": "1000000000"},
+    ],
+)
+def test_an_overflowing_lifecycle_value_keeps_the_defaults(env: dict[str, str]) -> None:
+    from ppma.core.workers.settings import CAP, IDLE_AFTER
+
+    tuned = worker_settings(env)
+    assert tuned.cap == CAP
+    assert tuned.idle_after == IDLE_AFTER

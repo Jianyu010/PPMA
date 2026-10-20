@@ -333,6 +333,7 @@ async def lifecycle_deltas(
 
     The stats delta is one, merged with any stats delta already among ``changes``."""
     deltas: list[Delta] = []
+    closed = await _closed_keys(state, space, changes, stored)
     for key, value in changes:
         if not key.startswith(LIVE_PREFIX) or value is None:
             continue
@@ -340,12 +341,13 @@ async def lifecycle_deltas(
             written = parse_worker(value)
         except ValidationError:
             continue
+        if written.key in closed:
+            continue  # it leaves the live set in this commit: no timer outlives it (#973 F2)
         record = await state.get(space, key)
-        before = parse_worker(record.value) if record is not None else None
+        before = _parse_live(record.value) if record is not None else None
         if before is not None and before.last_input_at == written.last_input_at:
             continue
         deltas.append(idle_timer_delta(written.key, written.last_input_at + settings.idle_after))
-    closed = await _closed_keys(state, space, changes, stored)
     if closed:
         # The live Workers as this commit leaves them: one it writes is retired as written.
         values: dict[str, Mapping[str, Any] | None] = {

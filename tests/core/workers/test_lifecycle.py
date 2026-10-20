@@ -687,3 +687,46 @@ def test_a_closing_commit_retires_a_worker_as_that_same_commit_leaves_it() -> No
         assert ("ran", "d9") in {(link.kind, link.to) for link in node.links}
 
     asyncio.run(scenario())
+
+
+def test_a_commit_that_writes_and_retires_a_worker_arms_no_idle_timer() -> None:
+    async def scenario() -> None:
+        state = store()
+        worker = committer(state)
+        found = entries()
+        retire(found, core_actor(when=at(1)), "c1", "closed in code")
+        decision = ActivationDecision(
+            decision_id="01JDECISION000000000000011",
+            kind=DecisionKind.UPDATE_STATE,
+            rationale="created and closed",
+            basis=(BasisRef("trigger", "t11"),),
+            deltas=(
+                Delta(key=f"{ENTRIES}c1", value=found["c1"].model_dump(mode="json")),
+                worker_delta(worker_of(ISSUE)),
+            ),
+            expected_version=await state.version(SPACE),
+        )
+        await worker.apply(SPACE, decision, trigger="t11")
+        assert await state.get(SPACE, worker_record_key(ISSUE)) is None
+        assert await state.get(SPACE, timer_key(idle_timer_id(ISSUE))) is None
+
+    asyncio.run(scenario())
+
+
+def test_a_corrupt_stored_worker_does_not_abort_a_commit_that_writes_it() -> None:
+    async def scenario() -> None:
+        state = store()
+        worker = committer(state)
+        await write(state, [Delta(key=worker_record_key(ISSUE), value={"key": ISSUE})])
+        decision = ActivationDecision(
+            decision_id="01JDECISION000000000000012",
+            kind=DecisionKind.UPDATE_STATE,
+            rationale="rewrite",
+            basis=(BasisRef("trigger", "t12"),),
+            deltas=(worker_delta(worker_of(ISSUE)),),
+            expected_version=await state.version(SPACE),
+        )
+        await worker.apply(SPACE, decision, trigger="t12")
+        assert await state.get(SPACE, timer_key(idle_timer_id(ISSUE))) is not None
+
+    asyncio.run(scenario())

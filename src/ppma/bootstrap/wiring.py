@@ -444,7 +444,8 @@ def worker_settings(environ: Mapping[str, str]) -> WorkerSettings:
             idle_after=timedelta(days=idle) if idle is not None else IDLE_AFTER,
             cap=cap if cap is not None else CAP,
         )
-    except ValueError:
+    except (ValueError, OverflowError):
+        # ``inf`` or a huge number overflows an int or a timedelta (#973 F1).
         logger.warning(
             "an unreadable %s, %s or %s keeps the Worker defaults",
             WORKERS_COMPACT_ENV,
