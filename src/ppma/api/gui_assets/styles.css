@@ -269,6 +269,7 @@ body[data-model-state]:not([data-model-state="ready"]) .listening .ring { animat
 .orbit-line { stroke-width: 1.5; stroke-linecap: round; }
 .orbit-line.ok { stroke: var(--accent); stroke-dasharray: 3 7; opacity: 0.75; animation: inflow 1.4s linear infinite; }
 .orbit-line.bad { stroke: var(--red); opacity: 0.45; }
+.orbit-pulse { fill: var(--accent); pointer-events: none; }
 .orbit-cross { stroke: var(--red); stroke-width: 2.2; stroke-linecap: round; fill: none; }
 .orbit-app {
   position: absolute;
