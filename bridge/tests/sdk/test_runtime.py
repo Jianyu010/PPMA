@@ -210,9 +210,7 @@ async def test_headless_recovery_leaves_other_space_asking_untouched(
     runtime_factory: RuntimeFactory, tmp_path: Path, backend: Any, command: CommandFactory
 ) -> None:
     app = runtime_factory(tmp_path / "multi-space.db", can_ask=False)
-    foreign = command("demo.ask_thing", confidence=1.0).model_copy(
-        update={"space": "old-space"}
-    )
+    foreign = command("demo.ask_thing", confidence=1.0).model_copy(update={"space": "old-space"})
     app._store.insert_command_if_absent(
         "old-space",
         foreign.id,
