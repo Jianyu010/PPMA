@@ -369,7 +369,10 @@ class CliAgent:
         """Where this kind and model's Core asks run (the root is chosen once per agent)."""
         if self._workdir_root is None:
             self._workdir_root = _default_workdir_root()
-        name = f"{self.kind}-{_workdir_slug(self._model or '')}-{_instance_tag(self._hidden)}"
+        model_id = self._model or ""
+        # The readable slug alone collides for names such as "model/a" and "model_a".
+        digest = hashlib.sha256(model_id.encode()).hexdigest()[:10]
+        name = f"{self.kind}-{_workdir_slug(model_id)[:48]}-{digest}-{_instance_tag(self._hidden)}"
         return self._workdir_root / name
 
     async def ask(self, request: AskRequest) -> AskAnswer:
