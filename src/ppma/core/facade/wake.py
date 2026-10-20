@@ -278,13 +278,6 @@ class Wake:
             events = _events_of(wakes)
             woke_by = await self._with_feed_answers(space, woke_by, events, wakes)
             work = await self._commit.work(space)
-            # Rule 16 (#909): what the Core found out of step between plans and what they are
-            # about, among what woke us, joins the ask as lines the decision must answer.
-            plan_check = await self._plan_gaps(space, woke_by, work)
-            if plan_check.gaps:
-                woke_by = woke_by.model_copy(
-                    update={"must_answer": tuple(gap.line for gap in plan_check.gaps)}
-                )
             events = tuple(
                 dict.fromkeys(
                     (
@@ -308,6 +301,15 @@ class Wake:
                 if progress is not None and progress.early is not None and progress.owed():
                     phase = FAST
                     break
+            # Rule 16 (#909): what the Core found out of step between plans and what they are
+            # about, among what woke us, joins the ask as lines the decision must answer.
+            # An early wake (#405), or one forced FAST just above, installs no plan, so it is not
+            # shown them.
+            plan_check = NO_GAPS if phase == FAST else await self._plan_gaps(space, woke_by, work)
+            if plan_check.gaps:
+                woke_by = woke_by.model_copy(
+                    update={"must_answer": tuple(gap.line for gap in plan_check.gaps)}
+                )
             # The versions the Commander reads are taken *before* the ask: an entry intake rewrites
             # while the model is thinking must rerun the ask, not pass the pre-commit check.
             before = await self._surface_versions(space)
@@ -600,10 +602,14 @@ class Wake:
         # Rule 16 (#909): the markers for the due gaps the decision was shown, and one
         # ``plan_check`` wake for those it did not answer (plus any gap of the ``next_at >
         # until`` kind it created itself, case (c)). A failed ask never reaches here, so the
-        # gaps stay due on the next wake.
-        gap_deltas, gap_unmet = await self._plan_check_deltas(
-            space, plan_check, plan_result, issued.commands, now=now
-        )
+        # gaps stay due on the next wake. An early wake may install no plan (§4 above), so it
+        # writes no marker either: the gaps stay due for the wake the finished ingestion brings.
+        gap_deltas: tuple[Delta, ...] = ()
+        gap_unmet: tuple[BasisRef, ...] = ()
+        if phase != FAST:
+            gap_deltas, gap_unmet = await self._plan_check_deltas(
+                space, plan_check, plan_result, issued.commands, now=now
+            )
         rationale = proposal.rationale
         if blocked:
             rationale = f"{rationale} — not issued on an early wake: {'; '.join(blocked)}"
