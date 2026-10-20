@@ -6,6 +6,8 @@ dismisses it there, or its ``expires_at`` passes; each is a ``command.outcome`` 
 the one ingestion path, and an answer wakes the Commander like any app's answer.
 """
 
+import asyncio
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -92,6 +94,12 @@ async def _question(app: FastAPI, status: str = "pending") -> dict[str, Any] | N
     )
 
 
+async def _committed(app: FastAPI, item_id: str, status: str) -> bool:
+    """Whether the Core's own records show ``item_id`` closed (not just the feed's overlay)."""
+    listed = await app.state.views.feed_items(LOCAL_SPACE)
+    return any(i["id"] == item_id and i["status"] == status for i in listed)
+
+
 async def _outcomes(app: FastAPI) -> list[dict[str, Any]]:
     messages = await v0.ledger_messages(app, space=LOCAL_SPACE)
     return [m.payload for m in messages if m.type == COMMAND_OUTCOME and m.source.app == INBOX_APP]
@@ -174,6 +182,167 @@ async def test_a_dismissed_question_is_dismissed(tmp_path: Path) -> None:
         assert response.json()["status"] == "dismissed"
         await v0.wait_for(lambda: _question(app, "dismissed"))
         assert await _outcomes(app) == [{"status": "dismissed", "path": "asked"}]
+
+
+class _HeldCommit:
+    """Hold every state commit until released, so an outcome stays uncommitted for the test.
+
+    The window's answer is reported on the doorbell at once, but the Core commits the outcome on
+    its lane later: holding that commit keeps the records saying ``pending``, which is exactly the
+    window the feed must paper over (#954).
+    """
+
+    def __init__(self, store: Any) -> None:
+        self._real = store.commit
+        self.release = asyncio.Event()
+
+    async def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        await self.release.wait()
+        return await self._real(*args, **kwargs)
+
+
+@pytest.mark.anyio
+async def test_an_answer_in_its_window_shows_in_the_feed_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#954: the panel shows the answer when the window closes, not one commit and a tick later."""
+    agent = _agent(_ask)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await _saved(app)
+        question = await v0.wait_for(lambda: _question(app))
+        held = _HeldCommit(app.state.views._state)
+        monkeypatch.setattr(app.state.views._state, "commit", held)
+
+        response = await helpers.request(
+            app,
+            "POST",
+            f"/_local/feed/{question['id']}/answer",
+            headers={**helpers.AUTH, **helpers.JSON_HEADERS},
+            body=b'{"answer": "Sat 31 Oct", "option_index": 1}',
+        )
+        assert response.status == 202, response.body
+        # The Core has not committed the outcome; the feed shows the answer anyway.
+        shown = next(i for i in await _feed(app) if i["id"] == question["id"])
+        assert shown["status"] == "answered"
+        assert shown["answer"] == {"answer": "Sat 31 Oct", "option_index": 1}
+
+        held.release.set()
+        await v0.wait_for(lambda: _committed(app, question["id"], "answered"))
+        await _feed(app)  # the overlay forgets once the Core has caught up
+        assert question["id"] not in app.state.inbox._closings
+
+
+@pytest.mark.anyio
+async def test_a_second_answer_while_the_core_catches_up_is_refused_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#960 F3: the feed shows the question closed, so a retry gets 409 without waiting."""
+    agent = _agent(_ask)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await _saved(app)
+        question = await v0.wait_for(lambda: _question(app))
+        held = _HeldCommit(app.state.views._state)
+        monkeypatch.setattr(app.state.views._state, "commit", held)
+        path = f"/_local/feed/{question['id']}/answer"
+        headers = {**helpers.AUTH, **helpers.JSON_HEADERS}
+        body = b'{"answer": "Sat 31 Oct", "option_index": 1}'
+        first = await helpers.request(app, "POST", path, headers=headers, body=body)
+        assert first.status == 202, first.body
+
+        started = time.monotonic()
+        again = await helpers.request(app, "POST", path, headers=headers, body=body)
+        assert again.status == 409
+        assert time.monotonic() - started < 1.0
+        # Still at once after the closing stopped being shown (#960 F5).
+        monkeypatch.setattr(inbox_module, "CLOSING_SHOWN_SECONDS", 0.0)
+        await _feed(app)
+        assert question["id"] not in app.state.inbox._closings
+        started = time.monotonic()
+        late = await helpers.request(app, "POST", path, headers=headers, body=body)
+        assert late.status == 409
+        assert time.monotonic() - started < 1.0
+        held.release.set()
+
+
+@pytest.mark.anyio
+async def test_a_closing_the_core_never_commits_is_shown_only_for_a_while(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#960 F1: an outcome the Core never commits stops reading as closed."""
+    agent = _agent(_ask)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await _saved(app)
+        question = await v0.wait_for(lambda: _question(app))
+        held = _HeldCommit(app.state.views._state)
+        monkeypatch.setattr(app.state.views._state, "commit", held)
+        response = await helpers.request(
+            app, "POST", f"/_local/feed/{question['id']}/dismiss", headers=helpers.AUTH
+        )
+        assert response.status == 202, response.body
+        monkeypatch.setattr(inbox_module, "CLOSING_SHOWN_SECONDS", 0.0)
+
+        shown = next(i for i in await _feed(app) if i["id"] == question["id"])
+        assert shown["status"] == "pending"
+        assert question["id"] not in app.state.inbox._closings
+        held.release.set()
+
+
+@pytest.mark.anyio
+async def test_a_dismissal_in_the_window_shows_in_the_feed_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    agent = _agent(_ask)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await _saved(app)
+        question = await v0.wait_for(lambda: _question(app))
+        held = _HeldCommit(app.state.views._state)
+        monkeypatch.setattr(app.state.views._state, "commit", held)
+
+        response = await helpers.request(
+            app, "POST", f"/_local/feed/{question['id']}/dismiss", headers=helpers.AUTH
+        )
+        assert response.status == 202, response.body
+        shown = next(i for i in await _feed(app) if i["id"] == question["id"])
+        assert shown["status"] == "dismissed"
+
+        held.release.set()
+        await v0.wait_for(lambda: _committed(app, question["id"], "dismissed"))
+        await _feed(app)
+        assert question["id"] not in app.state.inbox._closings
+
+
+@pytest.mark.anyio
+async def test_the_feed_stream_carries_a_window_answer_without_waiting_twice(
+    tmp_path: Path,
+) -> None:
+    """An open panel is woken when the answer is reported, not on its next two-second tick."""
+    agent = _agent(_ask)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await _saved(app)
+        question = await v0.wait_for(lambda: _question(app))
+        status, _, body = await helpers.open_stream(
+            app, "GET", "/_local/feed/events", headers=helpers.AUTH
+        )
+        assert status == 200
+        try:
+            assert (await anext(body)).startswith(b"data: ")
+            started = time.monotonic()
+            response = await helpers.request(
+                app,
+                "POST",
+                f"/_local/feed/{question['id']}/answer",
+                headers={**helpers.AUTH, **helpers.JSON_HEADERS},
+                body=b'{"answer": "Sat 31 Oct", "option_index": 1}',
+            )
+            assert response.status == 202, response.body
+            async with asyncio.timeout(1.0):
+                while True:
+                    chunk = (await anext(body)).decode()
+                    if '"status": "answered"' in chunk and question["id"] in chunk:
+                        break
+            assert time.monotonic() - started < 1.0
+        finally:
+            await body.aclose()
 
 
 @pytest.mark.anyio
