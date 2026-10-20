@@ -186,6 +186,15 @@ async def test_public_repository_search_failure_is_not_an_empty_result(github: A
 
 
 @pytest.mark.anyio
+async def test_public_repository_search_rejects_incomplete_results(github: Any) -> None:
+    github.repository_hits = [{"full_name": "org/partial"}]
+    github.incomplete_repository_search = True
+    with pytest.raises(GitHubError, match="incomplete repository search result"):
+        await Tools(github.client()).run("search_repositories", {"query": "agent"})
+    assert github.writes == []
+
+
+@pytest.mark.anyio
 async def test_public_repository_search_validates_bounds(github: Any) -> None:
     status, reason = await Tools(github.client()).run(
         "search_repositories", {"query": "agent", "limit": 31}
