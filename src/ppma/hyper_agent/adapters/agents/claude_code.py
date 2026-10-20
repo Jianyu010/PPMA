@@ -23,11 +23,13 @@ A mission's agent (``tools``, #164) gets those CLI tools, pre-approved with ``--
 (a headless run cannot ask), and its fixed ``cwd`` as the one added directory; bootstrap gives
 it a stricter sandbox (``_sandbox.confined``) that lets it write only there.
 
-``--max-budget-usd`` is a postflight CLI signal, not a proven hard pre-egress cap: a
-single-turn ask that costs more than the cap ends as ``error_max_budget_usd``, raised as
-``BudgetExhaustedError`` (permanent, ADR-0028 §5), so callers set it generously or leave it
-unset. Measured on 2026-10-16: a gate question with ~1k characters of context takes one call and
-~5 s wall on ``haiku``. PPMA reports calls and tokens, never a dollar figure (#367).
+The CLI's ``--max-budget-usd`` is not a proven hard pre-egress cap: a provider
+can charge for a call before returning ``error_max_budget_usd``. Thus a live ask with
+``AskBudget.max_cost_usd`` set is refused before starting the CLI (#157 B3).
+An unbudgeted response reporting ``error_max_budget_usd`` remains a typed
+``BudgetExhaustedError`` (permanent, ADR-0028 §5). Measured on 2026-10-16:
+a gate question with ~1k characters of context takes one call and ~5 s wall on
+``haiku``. PPMA reports calls and tokens, never a dollar figure (#367).
 ``AskBudget.effort`` goes on as ``--effort`` (#688; ``claude -p --effort low`` checked live on CLI
 2.1.296, whose help lists low|medium|high|xhigh|max); the CLI takes no output-token cap.
 
