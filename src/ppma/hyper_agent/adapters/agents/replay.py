@@ -4,9 +4,11 @@ In ``record`` mode a request whose key is already recorded is answered from the 
 *hit*), otherwise the inner agent answers live and the answer is appended; in ``replay`` mode the
 inner agent is never called and a request with no recorded answer raises ``ReplayMiss``
 (permanent) after an ERROR log. The key is the sha256 of the canonical request: task,
-instructions, question, shape, context blocks, tools, attachment digests and the history when
-there is one (budget and deadline are not part of it, so a replayed take may use a different
-clock).
+instructions, question, shape, context blocks, tools, attachment digests, optional history,
+and source/sensitivity metadata. The latter prevents otherwise identical content from being
+reused across distinct trust contexts (#158). Budget and deadline are excluded so replay
+can use a different clock. Legacy recordings made with different labels/source metadata
+need re-recording; there is deliberately no unsafe fallback to the old key.
 
 Every answer says where it came from (invariant 9, PPMA#324): a live answer in record mode keeps
 the inner agent's provenance with its adapter marked ``record:`` (``record:claude-code``), and a
