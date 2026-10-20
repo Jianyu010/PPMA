@@ -126,6 +126,24 @@ def ask_request_key(request: AskRequest) -> str:
     return request_key(payload)
 
 
+def s1_request_key(request: AskRequest, *, engine: str, version: str) -> str:
+    """Version-isolated S1 key: immutable engine version plus the full request identity.
+
+    Opt-in only; the legacy S2 cassette key and file format are unchanged.
+    Missing identities never fall back to a potentially cross-version cache hit.
+    """
+    if not engine.strip() or not version.strip():
+        raise CassetteError("S1 cache requires an engine identity and immutable version")
+    return request_key(
+        {
+            "namespace": "s1-key-v1",
+            "engine": engine,
+            "version": version,
+            "ask": ask_request_key(request),
+        }
+    )
+
+
 def _payload(answer: AskAnswer) -> AskPayload:
     try:
         return AskPayload(
@@ -155,9 +173,17 @@ class ReplayAgent:
         *,
         clock: Callable[[], datetime] | None = None,
         key: Callable[[AskRequest], str] | None = None,
+        s1_engine: tuple[str, str] | None = None,
     ) -> None:
         if cassette.mode == "record" and inner is None:
             raise CassetteError("ReplayAgent in record mode requires an inner agent")
+        if s1_engine is not None:
+            if key is not None:
+                raise CassetteError("S1 key cannot be combined with a custom cassette key")
+            engine, version = s1_engine
+            if not engine.strip() or not version.strip():
+                raise CassetteError("S1 cache requires an engine identity and immutable version")
+            key = lambda request: s1_request_key(request, engine=engine, version=version)
         self._cassette = cassette
         self._inner = inner
         self._key = key if key is not None else ask_request_key
