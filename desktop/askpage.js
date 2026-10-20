@@ -3,7 +3,9 @@
 // The title bar says only what kind of thing it is ("PPMA needs your decision"), so it is never
 // cropped; the body holds the whole matter, the details (scrolling when long), a *Why?* that
 // shows PPMA's explanation of the decision behind it, and one button per choice. Hovering or
-// focusing a button says what it does. *Ask me later* is always there. Plain node, no Electron:
+// focusing a button says what it does. *Ask me later* is always there. A click shows at once: the
+// button spins "Sending…" and the others lock until PPMA has the answer, then the window says
+// "Received" and closes; if PPMA did not take it, it says why and the buttons work again (#739). Plain node, no Electron:
 // askPage(q) returns the HTML, which main.js loads with askpreload.js; tested by
 // tests/api/test_desktop_notices.py.
 
@@ -66,6 +68,10 @@ footer{border-top:1px solid var(--line);padding:12px 24px 16px;background:var(--
 .btn.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
 .btn.quiet{margin-right:auto;background:transparent}
 .btn:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.btn:disabled{opacity:.55;cursor:default}.btn[aria-busy=true]{opacity:.9;cursor:progress}
+.spinner{display:inline-block;width:12px;height:12px;margin-right:6px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;vertical-align:-1px;animation:spin .7s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+#effect.ok{color:var(--accent)}#effect.error{color:#b5432f}
 form{display:flex;flex-direction:column;gap:8px;margin:0 0 4px}
 textarea{font:inherit;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);resize:vertical}
 form .btn{align-self:flex-end}
@@ -76,21 +82,52 @@ form .btn{align-self:flex-end}
 </main><footer><p id="effect" aria-live="polite"></p><div class="row">${later}${buttons}</div></footer>
 <script>
 const effect = document.getElementById("effect");
-const say = (el) => { effect.textContent = el.dataset.effect || ""; };
+let sending = false;
+const say = (el) => { if (!sending) { effect.className = ""; effect.textContent = el.dataset.effect || ""; } };
 for (const el of document.querySelectorAll("[data-effect]")) {
   el.addEventListener("mouseenter", () => say(el));
   el.addEventListener("focus", () => say(el));
-  el.addEventListener("mouseleave", () => { effect.textContent = ""; });
+  el.addEventListener("mouseleave", () => { if (!sending) effect.textContent = ""; });
 }
+const controls = () => document.querySelectorAll("button, textarea");
+const send = async (el, deliver, later) => {
+  if (sending) return;
+  sending = true;
+  const label = el.innerHTML;
+  for (const c of controls()) c.disabled = true;
+  el.setAttribute("aria-busy", "true");
+  el.innerHTML = '<span class="spinner" aria-hidden="true"></span>' + (later ? "Closing…" : "Sending…");
+  effect.className = "";
+  effect.textContent = later ? "" : "Sending your answer to PPMA…";
+  let result;
+  try {
+    result = await deliver();
+  } catch (error) {
+    result = { ok: false, error: String(error && error.message || error) };
+  }
+  if (result && result.ok) {
+    el.innerHTML = label;
+    effect.className = "ok";
+    effect.textContent = later ? "" : "Received. PPMA acts on your answer; it shows in PPMA's feed.";
+    return; // the window closes in a moment
+  }
+  sending = false;
+  for (const c of controls()) c.disabled = false;
+  el.removeAttribute("aria-busy");
+  el.innerHTML = label;
+  effect.className = "error";
+  effect.textContent = (result && result.error) || "PPMA did not take your answer. Try again, or answer in PPMA.";
+};
 for (const el of document.querySelectorAll("[data-choice]")) {
-  el.addEventListener("click", () => window.ppmaAsk.choose(Number(el.dataset.choice)));
+  el.addEventListener("click", () => send(el, () => window.ppmaAsk.choose(Number(el.dataset.choice))));
 }
-document.querySelector("[data-later]")?.addEventListener("click", () => window.ppmaAsk.later());
+const laterButton = document.querySelector("[data-later]");
+laterButton?.addEventListener("click", () => send(laterButton, () => window.ppmaAsk.later(), true));
 const free = document.getElementById("free");
 if (free) free.addEventListener("submit", (event) => {
   event.preventDefault();
   const value = document.getElementById("answer").value.trim();
-  if (value) window.ppmaAsk.text(value);
+  if (value) send(free.querySelector("button"), () => window.ppmaAsk.text(value));
 });
 const why = document.getElementById("why");
 if (why) why.addEventListener("toggle", async () => {

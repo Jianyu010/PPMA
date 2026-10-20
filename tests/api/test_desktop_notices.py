@@ -126,6 +126,64 @@ def test_the_page_shows_the_whole_matter_effects_and_why_and_escapes_everything(
     assert "From Code" in html
 
 
+# Runs the question window's own script against a few fake elements: a click spins at once, a
+# delivered answer says "Received", a refused one says why and unlocks the buttons (#739).
+CLICK_SCRIPT = r"""
+const html = p.askPage(n.parseAsk(__ASK__));
+const code = html.slice(html.lastIndexOf("<script>") + 8, html.lastIndexOf("</script>"));
+const el = (props = {}) => ({
+  dataset: {}, disabled: false, innerHTML: "", textContent: "", className: "", attrs: {}, on: {},
+  addEventListener(k, fn) { this.on[k] = fn; },
+  setAttribute(k, v) { this.attrs[k] = v; }, removeAttribute(k) { delete this.attrs[k]; },
+  ...props,
+});
+const effect = el();
+const allow = el({ dataset: { choice: "0", effect: "Does it" }, innerHTML: "Allow" });
+const deny = el({ dataset: { choice: "1", effect: "Nothing" }, innerHTML: "Don't allow" });
+const later = el({ dataset: { later: "1", effect: "Later" }, innerHTML: "Ask me later" });
+const buttons = [later, allow, deny];
+const document = {
+  getElementById: (id) => (id === "effect" ? effect : null),
+  querySelector: (q) => (q === "[data-later]" ? later : null),
+  querySelectorAll: (q) => (q === "[data-choice]" ? [allow, deny] : buttons),
+};
+let answer;
+const window = { ppmaAsk: { choose: () => new Promise((resolve) => { answer = resolve; }) } };
+new Function("document", "window", code)(document, window);
+const tick = () => new Promise((r) => setImmediate(r));
+const snap = () => ({ effect: effect.textContent, tone: effect.className, allow: allow.innerHTML,
+  busy: allow.attrs["aria-busy"] ?? null, locked: buttons.map((b) => b.disabled) });
+(async () => {
+  const out = [];
+  allow.on.click(); out.push(snap());
+  deny.on.click(); // a second click while sending is ignored
+  answer({ ok: false, error: "PPMA is restarting." }); await tick(); out.push(snap());
+  allow.on.click(); answer({ ok: true }); await tick(); out.push(snap());
+  console.log(JSON.stringify(out));
+})();
+"""
+
+
+def test_a_click_in_the_question_window_spins_then_says_received_or_why_not() -> None:
+    out = _node(CLICK_SCRIPT.replace("__ASK__", json.dumps(ASK)))
+    sending, refused, received = out
+    assert "Sending…" in sending["allow"]
+    assert "spinner" in sending["allow"]
+    assert sending["busy"] == "true"
+    assert sending["locked"] == [True, True, True]
+    assert sending["effect"] == "Sending your answer to PPMA…"
+    assert refused == {
+        "effect": "PPMA is restarting.",
+        "tone": "error",
+        "allow": "Allow",
+        "busy": None,
+        "locked": [False, False, False],
+    }
+    assert received["tone"] == "ok"
+    assert received["effect"].startswith("Received.")
+    assert received["locked"] == [True, True, True]  # the window closes in a moment
+
+
 def test_a_question_without_a_snooze_wording_shows_no_snooze_button() -> None:
     html = _node(
         "console.log(JSON.stringify(p.askPage(n.parseAsk("

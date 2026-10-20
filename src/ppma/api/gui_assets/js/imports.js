@@ -4,6 +4,7 @@
 
 import { imports, PpmaError, sources } from "./client.js";
 import { ago, fill, h, icon } from "./dom.js";
+import { busyLabel } from "./pending.js";
 
 const STATUS = {
   queued: { label: "Queued", tone: "orange" },
@@ -71,6 +72,7 @@ export function renderImport(root) {
       dropZone(),
       picker,
       state.message && h("p", { class: "message error" }, state.message),
+      state.sent && h("p", { class: "message ok", role: "status" }, state.sent),
       state.formats.length > 0 &&
         h(
           "div",
@@ -116,7 +118,7 @@ export function renderImport(root) {
         },
       },
       icon("import", 30),
-      h("span", { class: "drop-title" }, state.busy ? "Sending…" : "Drop files here, or choose some"),
+      h("span", { class: "drop-title busy-line" }, busyLabel(state.busy === "upload", "Drop files here, or choose some", "Sending…")),
       h("span", { class: "drop-sub" }, state.formats.length ? accept().replaceAll(",", "  ") : "Calendar, notes, spreadsheets, PPMA backups"),
     );
 
@@ -142,8 +144,8 @@ export function renderImport(root) {
         job.can_read_again &&
           h(
             "button",
-            { class: "link-btn", type: "button", disabled: state.busy, onclick: () => readAgain(job) },
-            "Read again",
+            { class: "link-btn", type: "button", disabled: Boolean(state.busy), onclick: () => readAgain(job) },
+            busyLabel(state.busy === job.import_id, "Read again", "Reading again…"),
           ),
       ),
       h("span", { class: "tile-status" }, h("span", { class: "light" }), status.label),
@@ -151,7 +153,7 @@ export function renderImport(root) {
   };
 
   const readAgain = async (job) => {
-    state.busy = true;
+    state.busy = job.import_id;
     state.message = null;
     draw();
     try {
@@ -170,11 +172,13 @@ export function renderImport(root) {
     if (list.length === 0) return;
     const sensitivity = state.sensitivity || null;
     state.sensitivity = "";
-    state.busy = true;
+    state.busy = "upload";
     state.message = null;
+    state.sent = null;
     draw();
     try {
       await imports.upload(list, null, sensitivity);
+      state.sent = `Sent ${list.length === 1 ? list[0].name : `${list.length} files`}. PPMA is reading ${list.length === 1 ? "it" : "them"}; progress shows below.`;
     } catch (error) {
       state.message = describe(error);
     }
