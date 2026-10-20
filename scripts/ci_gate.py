@@ -649,8 +649,9 @@ def _judge(gh: GitHub, number: int, required: list[str], run_url: str, wait: boo
     problems = auto_problems(gh, {**pull, "mergeable": True} if unknown else pull, required)
     if not wait and NO_REVIEW in problems and _only_waiting(problems):
         note = rerun_review(gh, pull["head"]["sha"])
-        if note:
-            problems[problems.index(NO_REVIEW)] = f"{NO_REVIEW}; {note}"
+        if note:  # first, since the status shows only the first problem
+            problems.remove(NO_REVIEW)
+            problems.insert(0, f"{NO_REVIEW}; {note}")
     if not problems:
         if unknown:
             print(f"auto: #{number}: mergeable not computed yet; left for the next sweep")

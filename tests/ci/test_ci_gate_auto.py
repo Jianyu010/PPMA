@@ -975,3 +975,4 @@ def test_the_sweep_does_not_re_run_a_review_that_cannot_unblock_the_pr() -> None
     gh.runs = [GREEN[0], {**GREEN[1], "status": "in_progress"}]  # tier 1 still running: may pass
     sweep(gh, REQUIRED, "run")
     assert gh.reruns == ["/actions/runs/42/rerun"]
+    assert gh.posted[-1][2].endswith("review re-run (2/3)")  # shown before tier 1 still running
