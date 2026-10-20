@@ -20,14 +20,15 @@
 #   into the issue below.
 #   What the night produced is published so a developer without access to this box can read it
 #   (#900, ADR-0035 Amendment 1): the report JSON, `soak.log`, and the night's cassette only when
-#   its header marks it synthetic (`--synthetic`, #463; one not marked synthetic is never
-#   uploaded) go to the `soak-<run id>` artifact, kept 30 days. A per-run job summary (below) shows
-#   the result and the artifact on the run page.
+#   its header marks it synthetic (`--synthetic`, #463; a night whose cassette is not marked
+#   synthetic uploads nothing) go to the `soak-<run id>-<attempt>` artifact, kept 30 days. A
+#   per-run job summary (below) shows the result and the artifact on the run page.
 # - live: the live system tests (`make live`, tests/live) after the soak, on the same runner, agent
 #   and model, under the same switch (ADR-0021 Amendment 4 point 3, #527). They run whether or not
 #   the soak passed. LIVE_MAX_CALLS [60] caps each test's engine calls. A failure's summary goes
 #   into the issue below. A green nightly (every job) makes `main`'s commit a release candidate.
-#   `live.log` goes to the `live-<run id>` artifact, kept 30 days (#900, ADR-0035 Amendment 1).
+#   `live.log` goes to the `live-<run id>-<attempt>` artifact, kept 30 days (#900, ADR-0035
+#   Amendment 1).
 # - status-summary: folds the status entry files in docs/status/ (and any dated AGENTS.md §2 entry)
 #   into one §2 entry and deletes the files, through a PR from `status-summary/nightly`
 #   (scripts/ci_status_summary.py, #731, #809). One model call
@@ -203,7 +204,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: soak-${{ github.run_id }}
+          name: soak-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/soak-artifact/
           retention-days: 30
           if-no-files-found: warn
@@ -230,7 +231,7 @@ jobs:
             if [ -n "$SOAK_SUMMARY" ]; then
               printf '%s\n\n' "$SOAK_SUMMARY"
             fi
-            echo "Artifact: \`soak-${{ github.run_id }}\` (report, cassette (synthetic only) and log; 30 days)."
+            echo "Artifact: \`soak-${{ github.run_id }}-${{ github.run_attempt }}\` (report, cassette (synthetic only) and log; 30 days)."
           } >> "$GITHUB_STEP_SUMMARY"
 
   live:
@@ -321,7 +322,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: live-${{ github.run_id }}
+          name: live-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/live.log
           retention-days: 30
           if-no-files-found: warn
@@ -347,7 +348,7 @@ jobs:
             if [ -n "$LIVE_SUMMARY" ]; then
               printf '%s\n\n' "$LIVE_SUMMARY"
             fi
-            echo "Artifact: \`live-${{ github.run_id }}\` (log; 30 days)."
+            echo "Artifact: \`live-${{ github.run_id }}-${{ github.run_attempt }}\` (log; 30 days)."
           } >> "$GITHUB_STEP_SUMMARY"
 
   status-summary:
