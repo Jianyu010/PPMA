@@ -88,7 +88,10 @@ def load_fixture(path: Path = FIXTURE) -> tuple[tuple[Session, ...], tuple[Case,
         )
         for s in sessions
     ):
-        raise ValueError("sessions need anchors and nonempty summary/latest and drift_summary/drift_latest")
+        raise ValueError(
+            "sessions need anchors and nonempty summary/latest and "
+            "drift_summary/drift_latest"
+        )
     return sessions, cases
 
 
@@ -191,7 +194,11 @@ def score(
             4,
         ),
         "macro_precision": round(
-            sum(float(by_class[label]["precision"]) for label in labels if label in predicted_labels)
+            sum(
+                float(by_class[label]["precision"])
+                for label in labels
+                if label in predicted_labels
+            )
             / len(predicted_labels), 4
         ) if predicted_labels else 0.0,
         "macro_recall": round(
