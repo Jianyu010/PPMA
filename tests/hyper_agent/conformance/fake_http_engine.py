@@ -10,7 +10,7 @@ import json
 import socket
 import threading
 from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, cast
@@ -67,7 +67,6 @@ class _Server(ThreadingHTTPServer):
 
 
 class _Handler(BaseHTTPRequestHandler):
-
     def log_message(self, format: str, *args: Any) -> None:
         """Never log prompts or credentials from a conformance probe."""
 
@@ -95,10 +94,8 @@ class _Handler(BaseHTTPRequestHandler):
         if reply.delay_seconds:
             threading.Event().wait(reply.delay_seconds)
         if reply.disconnect:
-            try:
+            with suppress(OSError):
                 self.connection.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
             self.connection.close()
             return
         if reply.status != 200:
