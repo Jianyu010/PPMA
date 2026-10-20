@@ -101,7 +101,7 @@ class _Handler(BaseHTTPRequestHandler):
         if reply.status != 200:
             data = b'{"error":{"message":"scripted failure"}}'
         elif reply.malformed_json:
-            data = b'{not json'
+            data = b"{not json"
         else:
             data = json.dumps(
                 {
