@@ -205,6 +205,14 @@ def facts(gh: GitHub, required: list[str], checks: GitHub | None = None) -> list
         gate = gate_state(gh, sha)
         if gate == "success" and tier1_problems(checks.check_runs(sha), required):
             gate = "pending"
+        if gate == "success":
+            # A green commit status alone does not prove the old PR remains
+            # applicable after newer merges or linked Issue changes.
+            from scripts.ci_pr_relevance import relevance_problems
+
+            current = gh.call("GET", f"/pulls/{number}") or {}
+            if relevance_problems(gh, current):
+                gate = "pending"
         if gate != "success":
             # One read, no wait: a conflict stops tier 1 itself, so it is reported either way.
             detail = gh.call("GET", f"/pulls/{number}") or {}
