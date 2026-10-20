@@ -52,6 +52,9 @@ FOLLOW_THROUGH = frozenset(
         "flow_cleared",
         "missed",
         "worker_retired",
+        # ADR-0042: PPMA's own intake housekeeping, never a new matter for the user.
+        "noise_pattern",
+        "filter_probe",
     }
 )
 """The wake kinds of work already out or asked for: what Quiet still decides on."""

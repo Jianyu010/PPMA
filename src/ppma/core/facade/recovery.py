@@ -22,6 +22,7 @@ never asked twice for one event.
 """
 
 import logging
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
@@ -31,6 +32,7 @@ from ppma.core import records
 from ppma.core.commit import CONVERSE_TURN, Committer
 from ppma.core.core import ResumedDispatch
 from ppma.core.decisions import Delta, DispatchRequest
+from ppma.core.facade.filtering import owed_rereads
 from ppma.core.facade.imports import IMPORTS_PREFIX
 from ppma.core.ingestor.progress import INGEST_PREFIX, parse
 from ppma.core.ingestor.progress import resumable as progress_resumable
@@ -76,15 +78,30 @@ class Recovery:
         """
         marker = await self._state.get(records.SYSTEM_SPACE, records.space_key(space))
         after = int(marker.value.get(CURSOR, 0)) if marker is not None else 0
-        decided = {
+        triggers = Counter(
             str(record.value.get("trigger"))
             for record in await self._state.list(space, prefix="decisions/")
-        }
+        )
+        decided = set(triggers)
         owed_continuations = {trigger.event_id for trigger in await self.owed_continuations(space)}
+        # ADR-0042: a held event a lift released and nobody read yet is owed despite its hold.
+        # Only while the hold is its one decision: a re-read that failed for good is on record
+        # with a decision of its own, and is not tried again on every start.
+        released = {
+            event_id
+            for event_id in await owed_rereads(self._state, space)
+            if triggers[event_id] <= 1
+        }
         members = _members(
             record.value for record in await self._state.list(space, prefix=IMPORTS_PREFIX)
         )
         owed: list[LedgerEntry] = []
+        # Released events may lie before the cursor, which moved past them when they were held.
+        for event_id in sorted(released):
+            entry = await self._ledger.get(space, event_id)
+            if entry is not None and entry.seq <= after:
+                owed.append(entry)
+        owed.sort(key=lambda entry: entry.seq)
         while True:
             page = await self._ledger.read(space, after=after, limit=PAGE)
             if not page:
@@ -95,7 +112,7 @@ class Recovery:
                     message.id in owed_continuations
                     or (message.source.app == "ppma" and message.type != STREAM_STATUS)
                     or message.type == CONVERSE_TURN
-                    or message.id in decided
+                    or (message.id in decided and message.id not in released)
                     or message.id in members
                 ):
                     continue
@@ -213,12 +230,18 @@ class Recovery:
         )
 
     async def mark(self, space: str, owed: Sequence[LedgerEntry]) -> None:
-        """Move the cursor to just before the first event still owed (or to the head)."""
+        """Move the cursor to just before the first event still owed (or to the head).
+
+        An owed event at or before the cursor (one a lift released, ADR-0042) never moves it
+        back: ``owed_rereads`` owes it again on every start until it is read.
+        """
         marker = await self._state.get(records.SYSTEM_SPACE, records.space_key(space))
         if marker is None:
             return
-        through = owed[0].seq - 1 if owed else await self._ledger.head(space)
-        if int(marker.value.get(CURSOR, 0)) == through:
+        cursor = int(marker.value.get(CURSOR, 0))
+        scanned = [entry for entry in owed if entry.seq > cursor]
+        through = scanned[0].seq - 1 if scanned else await self._ledger.head(space)
+        if cursor == through:
             return
         await self._committer.commit_system(
             (Delta(key=marker.key, value={**marker.value, CURSOR: through}),),

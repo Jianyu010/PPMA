@@ -2,7 +2,8 @@
 
 ``Wake.run`` reads the space's wake records, asks the Commander once, and commits the decision:
 calibrated commands with their open-work records and durable expiry timers, the dispatch, the
-plan deltas, the skeleton nodes, the deletion of the wake records it consumed, the closing of
+plan deltas, the plan check's markers and its one ``plan_check`` wake (#909, spec §14 rule 16),
+the skeleton nodes, the deletion of the wake records it consumed, the closing of
 the finished work it saw (``work.closed``, #377), and the retiring of the rule 2 episode of each
 ``user.request`` it answered (rule 14, #691). Before the
 commit it re-reads the keys the Commander relied on; a key that changed reruns the ask (at most
@@ -12,24 +13,35 @@ wake records are consumed, so a dead wake never loops.
 
 import logging
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import partial
+from typing import Any
 
 from ppma.core import proactivity
 from ppma.core.calibration import FAST, NORMAL
 from ppma.core.commander import allowlist, receipts
 from ppma.core.commander.commander import Commander
-from ppma.core.commander.plan_ops import apply_ops
-from ppma.core.commander.plans import PlanOp
+from ppma.core.commander.filter_ops import FilterOp, FilterResult
+from ppma.core.commander.filter_ops import apply as apply_filters
+from ppma.core.commander.plan_check import (
+    PLAN_CHECK_PREFIX,
+    Gap,
+    addressed,
+    due,
+    find_gaps,
+    is_overrun,
+    marker_key,
+)
+from ppma.core.commander.plan_ops import PlanResult, apply_ops, load_plans
+from ppma.core.commander.plans import Plan, PlanOp
 from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.tools import MANIFESTS_PREFIX, load_manifests
-from ppma.core.commander.wakes import WAKE_PREFIX, WokeBy, woke_by_from
+from ppma.core.commander.wakes import PLAN_CHECK, WAKE_PREFIX, WokeBy, wake_key, woke_by_from
 from ppma.core.commander.work import WorkRecord, closed
 from ppma.core.commit import (
     ASK_REFUSALS_PREFIX,
     CONVERSE_TURN,
-    PPMA_TRIGGER_FAILED,
     command_id,
     refusal_delta,
     refusal_prune_deltas,
@@ -64,6 +76,7 @@ from ppma.core.skeleton.nodes import Node, entry_node
 from ppma.core.surface import holding
 from ppma.core.surface.entry import EventSource, Hold
 from ppma.core.surface.primitives import set_holder
+from ppma.core.triggers import EventTrigger
 from ppma.core.workers.route import Routed, route
 from ppma.storage.ports.read import EventLedgerReader, StateRecord
 from ppma_contracts.manifest import AppManifest
@@ -163,6 +176,67 @@ NO_INPUT = WakeInput()
 """A wake with nothing added by the facade (a plain surface change)."""
 
 
+@dataclass(frozen=True, slots=True)
+class _GapCheck:
+    """The plan check of one wake (#909): the due gaps, the markers and the plans as read before
+    the ask (the post-decision check needs the plans as they will be after the commit)."""
+
+    gaps: tuple[Gap, ...] = ()
+    markers: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    plans: Mapping[str, Plan] = field(default_factory=dict)
+
+
+NO_GAPS = _GapCheck()
+"""A wake whose plan check found nothing (the common case: no gaps, no extra records)."""
+
+
+@dataclass(slots=True)
+class _Rewake:
+    """The gaps one decision rewakes (#909): their lines and refs, joined in one wake record."""
+
+    lines: list[str] = field(default_factory=list)
+    refs: list[str] = field(default_factory=list)
+
+    def add(self, gap: Gap) -> None:
+        self.lines.append(gap.line)
+        self.refs.append(gap.entry_id)
+        if gap.plan_id is not None:
+            self.refs.append(gap.plan_id)
+
+
+def _stamp_marker(markers: Mapping[str, Mapping[str, Any]], gap: Gap) -> Mapping[str, Any] | None:
+    """The gap's marker when it was written for the same stamp, else ``None`` (#909)."""
+    marker = markers.get(marker_key(gap))
+    if marker is not None and marker.get("stamp") == gap.stamp:
+        return marker
+    return None
+
+
+def _marker_delta(
+    gap: Gap,
+    now: datetime,
+    *,
+    resolved: bool = False,
+    rewoken: bool = False,
+    gave_up: bool = False,
+) -> Delta:
+    """The gap's marker record (#909): the versions checked, and how far the matter got."""
+    value: dict[str, Any] = {"stamp": gap.stamp, "at": now.isoformat()}
+    if resolved:
+        value["resolved"] = True
+    if rewoken:
+        value["rewoken"] = True
+    if gave_up:
+        value["gave_up"] = True
+    return Delta(key=marker_key(gap), value=value)
+
+
+def dedupe_markers(deltas: Sequence[Delta]) -> tuple[Delta, ...]:
+    """One delta per key, the later one winning: a decision that answers a stale gap and makes it
+    again as an overrun commits the overrun's marker alone (#971 review F3)."""
+    return tuple({delta.key: delta for delta in deltas}.values())
+
+
 class Wake:
     """Runs and commits Commander wakes for the facade."""
 
@@ -235,6 +309,15 @@ class Wake:
                 if progress is not None and progress.early is not None and progress.owed():
                     phase = FAST
                     break
+            # Rule 16 (#909): what the Core found out of step between plans and what they are
+            # about, among what woke us, joins the ask as lines the decision must answer.
+            # An early wake (#405), or one forced FAST just above, installs no plan, so it is not
+            # shown them.
+            plan_check = NO_GAPS if phase == FAST else await self._plan_gaps(space, woke_by, work)
+            if plan_check.gaps:
+                woke_by = woke_by.model_copy(
+                    update={"must_answer": tuple(gap.line for gap in plan_check.gaps)}
+                )
             # The versions the Commander reads are taken *before* the ask: an entry intake rewrites
             # while the model is thinking must rerun the ask, not pass the pre-commit check.
             before = await self._surface_versions(space)
@@ -290,6 +373,7 @@ class Wake:
                     flows=flows,
                     trigger=trigger,
                     extra=extra,
+                    plan_check=plan_check,
                 )
             except ReliedOnChanged:
                 logger.info("v0 wake on %s: a relied-on entry changed; asking again", trigger)
@@ -388,6 +472,41 @@ class Wake:
             size = min(size * 2, 500)
         return None
 
+    async def _plan_gaps(
+        self, space: str, woke_by: WokeBy, work: Mapping[str, WorkRecord]
+    ) -> _GapCheck:
+        """Rule 16 (#909): the gaps between the plans and the entries they are about, among what
+        woke us, that no decision has answered or been rewoken for.
+
+        The scope is the entry ids among the wake's plain refs plus the ``about`` entries of
+        active plans that name any of them or that a ref names (a ``plan_check`` wake names its
+        plans, so a gap whose entry is missing is still found on it, #971 review F4). When
+        nothing that woke us names an entry or a plan (a timer, a lone work record) there are no
+        gaps, and no markers are read.
+        """
+        refs = set(woke_by.plain_refs)
+        if not refs:
+            return NO_GAPS
+        entries = await self._commit.entries(space)
+        plans = await load_plans(self._commit.state, space)
+        woke_entries = refs.intersection(entries)
+        named_plans = refs.intersection(plans)
+        if not woke_entries and not named_plans:
+            return NO_GAPS
+        scope = set(woke_entries)
+        for plan in plans.values():
+            if plan.active and (
+                plan.plan_id in named_plans or woke_entries.intersection(plan.about)
+            ):
+                scope.update(plan.about)
+        markers = {
+            record.key: record.value
+            for record in await self._commit.state.list(space, prefix=PLAN_CHECK_PREFIX)
+        }
+        found = find_gaps(entries, plans, work, scope=scope, now=self._commit.clock())
+        gaps = due(found, markers)
+        return _GapCheck(gaps, markers, plans)
+
     async def _receipts(self, space: str, events: Sequence[str]) -> dict[str, receipts.Receipt]:
         """The effects the waking events have already caused, by effect digest (#405 §3)."""
         found: dict[str, receipts.Receipt] = {}
@@ -447,6 +566,7 @@ class Wake:
         flows: dict[str, int],
         trigger: str,
         extra: WakeInput,
+        plan_check: _GapCheck = NO_GAPS,
     ) -> Handled:
         consumed = tuple(Delta(key=record.key, value=None) for record in wakes)
         # A failed ask decided nothing, so the finished work it read stays open: the next decision
@@ -481,6 +601,10 @@ class Wake:
             if dispatch is not None:
                 blocked = (*blocked, "a mission cannot be dispatched before the event is read")
                 dispatch = None
+        filter_ops: Sequence[FilterOp] = proposal.filters
+        if phase == FAST and filter_ops:
+            blocked = (*blocked, "an intake filter cannot change before the event is read")
+            filter_ops = ()
         # §3: an effect this event already caused is not issued again, however settled its work
         # record is by now (the early wake's answer is long in by the time ingestion finishes).
         drafts, duplicates = receipts.withheld(drafts, already, fast=phase == FAST)
@@ -496,6 +620,20 @@ class Wake:
         plan_result = await apply_ops(
             self._commit.state, space, plans, decision_id=decision_id, now=now
         )
+        # Read again in every build (ADR-0042): a hold committed meanwhile makes this commit
+        # stale, and the rebuilt lift must release the event that hold just added.
+        filter_result = FilterResult()
+        # Rule 16 (#909): the markers for the due gaps the decision was shown, and one
+        # ``plan_check`` wake for those it did not answer (plus any gap of the ``next_at >
+        # until`` kind it created itself, case (c)). A failed ask never reaches here, so the
+        # gaps stay due on the next wake. An early wake may install no plan (§4 above), so it
+        # writes no marker either: the gaps stay due for the wake the finished ingestion brings.
+        gap_deltas: tuple[Delta, ...] = ()
+        gap_unmet: tuple[BasisRef, ...] = ()
+        if phase != FAST:
+            gap_deltas, gap_unmet = await self._plan_check_deltas(
+                space, plan_check, plan_result, issued.commands, now=now
+            )
         rationale = proposal.rationale
         if blocked:
             rationale = f"{rationale} — not issued on an early wake: {'; '.join(blocked)}"
@@ -505,13 +643,14 @@ class Wake:
             rationale = f"{rationale} — not issued: {'; '.join(issued.withheld)}"
         if plan_result.notes:
             rationale = f"{rationale} — plans: {'; '.join(plan_result.notes)}"
-        basis = (*proposal.basis, *plan_result.unmet)
+        basis = (*proposal.basis, *plan_result.unmet, *gap_unmet)
         if phase == FAST:
             # Provenance (§4): how this decision was reached is part of the decision, and the
             # wake that follows the ingestion reads it rather than guessing.
             basis = (*basis, BasisRef("phase", FAST))
 
         async def build(version: int) -> ActivationDecision:
+            nonlocal filter_result
             if await self._relied_on_changed(space, snapshot, proposal.work):
                 raise ReliedOnChanged
             if (issued.commands or plans) and await self._manifest_versions() != manifests:
@@ -522,7 +661,20 @@ class Wake:
             ) and await flow_state.versions(self._commit.state, space) != flows:
                 # The owner changed a clearance or a label: rule 13 must see the new answer.
                 raise ReliedOnChanged
-            deltas: list[Delta] = [*extra.deltas, *consumed, *plan_result.deltas]
+            if filter_ops:
+                filter_result = await apply_filters(
+                    self._commit.state, space, filter_ops, decision_id=decision_id, now=now
+                )
+            filtered = (
+                f" — filters: {'; '.join(filter_result.notes)}" if filter_result.notes else ""
+            )
+            deltas: list[Delta] = [
+                *extra.deltas,
+                *consumed,
+                *plan_result.deltas,
+                *filter_result.deltas,
+                *gap_deltas,
+            ]
             # ADR-0041 point 5: a dispatch runs on its Worker, or waits on it while it is busy.
             run = dispatch
             waiting = ""
@@ -632,7 +784,7 @@ class Wake:
             deltas.extend(await self._commit.nodes_deltas(space, nodes))
             return decision(
                 decision_id,
-                rationale=f"{rationale}{waiting}{answered.note}",
+                rationale=f"{rationale}{filtered}{waiting}{answered.note}",
                 basis=basis,
                 deltas=deltas,
                 commands=issued.commands,
@@ -640,7 +792,7 @@ class Wake:
                 expected_version=version,
             )
 
-        return await self._commit.apply(
+        handled = await self._commit.apply(
             space,
             build,
             trigger=trigger,
@@ -648,6 +800,84 @@ class Wake:
             dispatch_id=dispatch_id,
             requested_by="ppma" if dispatch_id is not None else None,
         )
+        if not filter_result.released or self._ledger is None:
+            return handled
+        # ADR-0042: a lift reads its newest held events again, as ordinary events; the Runtime
+        # queues them once this commit (the lift) is in.
+        released: list[EventTrigger] = []
+        for event_id in filter_result.released:
+            entry = await self._ledger.get(space, event_id)
+            if entry is not None:
+                released.append(EventTrigger(space=space, seq=entry.seq, message=entry.message))
+        return replace(handled, released=tuple(sorted(released, key=lambda item: item.seq)))
+
+    async def _plan_check_deltas(
+        self,
+        space: str,
+        check: _GapCheck,
+        plan_result: PlanResult,
+        commands: Sequence[CommandDraft],
+        *,
+        now: datetime,
+    ) -> tuple[tuple[Delta, ...], tuple[BasisRef, ...]]:
+        """Rule 16's commit side (#909): a marker per due gap — ``resolved`` when the decision
+        answered it, ``rewoken`` with one ``plan_check`` wake when it did not, ``gave_up`` (and
+        an unmet basis ref) when it was already rewoken and stayed unanswered — plus, for every
+        plan the decision touched, the marker and wake of a new stale gap of the
+        ``next_at > until`` kind it created itself (case (c))."""
+        marker_deltas: list[Delta] = []
+        unmet: list[BasisRef] = []
+        rewake = _Rewake()
+        for gap in check.gaps:
+            seen = _stamp_marker(check.markers, gap)
+            if addressed(gap, plan_result.plans, commands):
+                marker_deltas.append(_marker_delta(gap, now, resolved=True))
+            elif seen is None or not seen.get("rewoken"):
+                marker_deltas.append(_marker_delta(gap, now, rewoken=True))
+                rewake.add(gap)
+            else:
+                marker_deltas.append(_marker_delta(gap, now, resolved=True, gave_up=True))
+                unmet.append(
+                    BasisRef("unmet", f"plan_check.{gap.key}", "still no plan after a second wake")
+                )
+        for gap in await self._new_overruns(space, check, plan_result, now=now):
+            marker_deltas.append(_marker_delta(gap, now, rewoken=True))
+            rewake.add(gap)
+        if rewake.lines:
+            marker_deltas.append(
+                Delta(
+                    key=wake_key(self._ids()),
+                    value={
+                        "kinds": [PLAN_CHECK],
+                        "refs": list(rewake.refs),
+                        "at": now.isoformat(),
+                        "text": "\n".join(rewake.lines),
+                    },
+                )
+            )
+        return dedupe_markers(marker_deltas), tuple(unmet)
+
+    async def _new_overruns(
+        self, space: str, check: _GapCheck, plan_result: PlanResult, *, now: datetime
+    ) -> tuple[Gap, ...]:
+        """The stale gaps of the ``next_at > until`` kind this decision created (#909, case (c)):
+        for every plan it touched, checked against the plans as they will be after this commit
+        and the entries as they stand, one per plan and entry no marker has shown yet."""
+        scope = {entry_id for plan in plan_result.plans for entry_id in plan.about}
+        if not scope:
+            return ()
+        plans_after = {**check.plans, **{plan.plan_id: plan for plan in plan_result.plans}}
+        entries = await self._commit.entries(space)
+        work = await self._commit.work(space)
+        found: list[Gap] = []
+        for gap in find_gaps(entries, plans_after, work, scope=scope, now=now):
+            if not is_overrun(gap, entries, plans_after, now=now):
+                continue
+            seen = _stamp_marker(check.markers, gap)
+            if seen is not None and (seen.get("rewoken") or seen.get("resolved")):
+                continue
+            found.append(gap)
+        return tuple(found)
 
     async def _route(
         self,
@@ -837,10 +1067,8 @@ class Wake:
             )
 
         handled = await self._commit.apply(space, build, trigger=trigger)
-        await self._commit.committer.emit(
-            space,
-            PPMA_TRIGGER_FAILED,
-            {"trigger": trigger, "reason": reason, "decision_id": decision_id},
+        await self._commit.committer.failure_event(
+            space, trigger=trigger, reason=reason, decision_id=decision_id
         )
         return handled
 

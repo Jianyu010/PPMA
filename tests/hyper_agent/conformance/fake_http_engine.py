@@ -7,15 +7,29 @@ No provider SDKs, accounts, API keys, or outbound requests. The server binds
 from __future__ import annotations
 
 import json
+import math
 import socket
 import threading
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, cast
+from typing import Any, NoReturn, cast
 
 MAX_REQUEST_BYTES = 256 * 1024
+
+
+def _reject_nonfinite(value: str) -> NoReturn:
+    """Reject Python-only JSON constants like NaN and Infinity."""
+    raise ValueError(f"invalid JSON constant: {value}")
+
+
+def _parse_finite_float(value: str) -> float:
+    """Reject JSON numbers too large to represent as finite floats."""
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("non-finite JSON number")
+    return number
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,7 +124,9 @@ class _Handler(BaseHTTPRequestHandler):
             if self.path != "/v1/chat/completions":
                 self.send_error(404)
                 return
-            body = json.loads(raw)
+            body = json.loads(
+                raw, parse_constant=_reject_nonfinite, parse_float=_parse_finite_float
+            )
         except (ValueError, UnicodeDecodeError):
             self.send_error(400)
             return

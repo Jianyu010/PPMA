@@ -80,6 +80,7 @@ COMPONENTS = [
     "ppma.core.commander.call",
     "ppma.core.commander.commander",
     "ppma.core.commander.exit_check",
+    "ppma.core.commander.plan_check",
     "ppma.core.commander.plan_ops",
     "ppma.core.commander.plan_timers",
     "ppma.core.commander.plans",

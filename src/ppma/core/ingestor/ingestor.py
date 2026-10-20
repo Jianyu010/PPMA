@@ -17,6 +17,7 @@ from datetime import datetime
 
 from ppma.core.asking import Asks, Cost
 from ppma.core.decisions import BasisRef, Refusal
+from ppma.core.filters import patterns_of
 from ppma.core.flow.import_labels import source_for
 from ppma.core.ingestor import batch, prompts, trim
 from ppma.core.ingestor.applying import (
@@ -54,13 +55,15 @@ def event_summary(message: Message) -> str:
     return f"{message.type} from {message.source.app}"
 
 
-def checkpoint(gated: Gated) -> GateCheckpoint:
-    """The durable checkpoint of one gate verdict: category names, not the registry's objects."""
+def checkpoint(gated: Gated, message: Message) -> GateCheckpoint:
+    """The durable checkpoint of one gate verdict: category names, not the registry's objects,
+    and the event's filter patterns, so the commit counts the verdict against them (ADR-0042)."""
     return GateCheckpoint(
         verdict="noise" if gated.noise else "digest",
         categories=tuple(category.name for category in gated.categories),
         unknown=gated.unknown,
         reason=gated.reason,
+        patterns=patterns_of(message),
     )
 
 
@@ -105,6 +108,8 @@ class Prepared:
     """The event's own sources, as flow policy labels them (ADR-0033)."""
     own: frozenset[str]
     """The sensitivity labels of the event alone (its extract is stamped with these)."""
+    gate: GateCheckpoint | None = None
+    """The gate's verdict on the event, committed on its progress record (ADR-0042)."""
 
 
 def _refusal_of(exc: PermanentInferenceError) -> Refusal | None:
@@ -172,6 +177,8 @@ class Ingestor:
         basis = (BasisRef("event", message.id),)
         cost = Cost()
         notes: list[str] = []
+        # The verdict this run asked the gate for, carried on the proposal (ADR-0042).
+        seen_gate: GateCheckpoint | None = None
         # What each ask carries (ADR-0033): the event, and the surfaces where they are shown. An
         # outcome's ``COMMAND`` was written over the whole surface, so its extract carries it too.
         labeller = await runner.labeller(space)
@@ -181,8 +188,11 @@ class Ingestor:
             else (await source_for(runner.state, space, message),)
         )
         own = labeller.sensitivity(sources)
+        rows, filtered = await runner.filter_rows(space)
         seen = own | await runner.surface_labels(space, labeller, surfaces)
         with_surfaces = runner.asks.labelled(seen)
+        # The gate alone reads the filter rows, so only its ask carries their apps' labels.
+        gate_asks = runner.asks.labelled(seen | labeller.sensitivity(filtered))
         event_only = runner.asks.labelled(own if command is None else seen)
         stage = prompts.GATE
         try:
@@ -194,19 +204,21 @@ class Ingestor:
                 summary = event_summary(message)
             else:
                 gated, spent = await run_gate(
-                    with_surfaces,
+                    gate_asks,
                     now=now,
                     message=message,
                     attachments=attachments,
                     surfaces=surfaces,
                     categories=registered.categories,
+                    filters=rows,
                 )
                 cost = cost.add(spent)
                 if gated.unknown:
                     notes.append("gate named unknown categories: " + ", ".join(gated.unknown))
+                checkpoint_ = checkpoint(gated, message)
                 if gated.noise:
                     reason = f"noise: {gated.reason}"
-                    return await runner.finish(
+                    noise = await runner.finish(
                         surfaces,
                         registered,
                         space=space,
@@ -219,7 +231,8 @@ class Ingestor:
                         cost=cost,
                         notes=[reason, *notes],
                     )
-                checkpoint_ = checkpoint(gated)
+                    return replace(noise, gate=checkpoint_)
+                seen_gate = checkpoint_
                 if fast and gated.fast:
                     # #405: the gate says the user is waiting on this event. Record the verdict
                     # and wake the Commander now; extract and jurisdiction are owed as a durable
@@ -303,7 +316,11 @@ class Ingestor:
                 cost = cost.add(spent)
         except PermanentInferenceError as exc:
             if message.type != USER_REQUEST:
-                return skipped(f"{stage}: {exc}", basis=basis, cost=cost, refusal=_refusal_of(exc))
+                failed = skipped(
+                    f"{stage}: {exc}", basis=basis, cost=cost, refusal=_refusal_of(exc)
+                )
+                # A digest verdict still counts against the event's patterns (ADR-0042).
+                return replace(failed, gate=seen_gate) if seen_gate is not None else failed
             # Rule 2 (spec §14): a user request surfaces even when the model stage failed for
             # good; the deterministic fallback runs alone and the failure stays on record.
             failure = f"{stage}: {exc}"
@@ -333,7 +350,7 @@ class Ingestor:
         unplaced = (
             UnplacedEvent(message, actor, presupposes, said or summary) if presupposes else None
         )
-        return await runner.finish(
+        proposal = await runner.finish(
             surfaces,
             registered,
             space=space,
@@ -349,6 +366,7 @@ class Ingestor:
             notes=notes,
             unplaced=unplaced,
         )
+        return replace(proposal, gate=seen_gate) if seen_gate is not None else proposal
 
     async def prepare(
         self, space: str, message: Message, *, decision_id: str
@@ -371,6 +389,7 @@ class Ingestor:
         basis = (BasisRef("event", message.id),)
         cost = Cost()
         notes: list[str] = []
+        gate: GateCheckpoint | None = None
         labeller = await runner.labeller(space)
         sources = (await source_for(runner.state, space, message),)
         own = labeller.sensitivity(sources)
@@ -382,20 +401,23 @@ class Ingestor:
                 offered = list(registered.categories.values())
                 summary = event_summary(message)
             else:
+                rows, filtered = await runner.filter_rows(space)
                 gated, spent = await run_gate(
-                    runner.asks.labelled(seen),
+                    runner.asks.labelled(seen | labeller.sensitivity(filtered)),
                     now=now,
                     message=message,
                     attachments=attachments,
                     surfaces=surfaces,
                     categories=registered.categories,
+                    filters=rows,
                 )
                 cost = cost.add(spent)
                 if gated.unknown:
                     notes.append("gate named unknown categories: " + ", ".join(gated.unknown))
+                gate = checkpoint(gated, message)
                 if gated.noise:
                     reason = f"noise: {gated.reason}"
-                    return await runner.finish(
+                    noise = await runner.finish(
                         surfaces,
                         registered,
                         space=space,
@@ -407,6 +429,7 @@ class Ingestor:
                         cost=cost,
                         notes=[reason, *notes],
                     )
+                    return replace(noise, gate=gate)
                 offered = list(gated.categories)
                 summary = gated.reason
             stage = prompts.EXTRACT
@@ -421,7 +444,8 @@ class Ingestor:
             cost = cost.add(spent)
             notes.extend(extracted.notes)
         except PermanentInferenceError as exc:
-            return skipped(f"{stage}: {exc}", basis=basis, cost=cost, refusal=_refusal_of(exc))
+            failed = skipped(f"{stage}: {exc}", basis=basis, cost=cost, refusal=_refusal_of(exc))
+            return replace(failed, gate=gate) if gate is not None else failed
         return Prepared(
             message=message,
             summary=summary,
@@ -430,6 +454,7 @@ class Ingestor:
             cost=cost,
             sources=sources,
             own=own,
+            gate=gate,
         )
 
     async def judge(
@@ -457,7 +482,7 @@ class Ingestor:
         )
         asks = runner.asks.labelled(seen)
         if len(prepared) == 1:
-            return await self._judge_alone(
+            judged = await self._judge_alone(
                 asks,
                 space,
                 prepared[0],
@@ -466,15 +491,20 @@ class Ingestor:
                 now=now,
                 decision_id=decision_id,
             )
-        return await self._judge_burst(
-            asks,
-            space,
-            tuple(prepared),
-            surfaces=surfaces,
-            registered=registered,
-            now=now,
-            decision_id=decision_id,
-        )
+        else:
+            judged = await self._judge_burst(
+                asks,
+                space,
+                tuple(prepared),
+                surfaces=surfaces,
+                registered=registered,
+                now=now,
+                decision_id=decision_id,
+            )
+        # The first event's verdict rides on the proposal; the facade writes every other
+        # member's own on its progress record (ADR-0042).
+        first = prepared[0].gate
+        return replace(judged, gate=first) if first is not None else judged
 
     async def _judge_alone(
         self,

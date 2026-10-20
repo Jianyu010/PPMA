@@ -13,7 +13,9 @@ on fresh entries from a proposal's replay, with no model call.
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
+from ppma.core import filters as intake
 from ppma.core.asking import Asks, Cost
 from ppma.core.commander.work import answer_sources, load_work
 from ppma.core.decisions import BasisRef
@@ -103,6 +105,17 @@ class Runner:
         links to, and the answers their open work renders (an answering app's own information)."""
         answers = await self.work_answers(space)
         return labeller.sensitivity((*active_sources(surfaces.entries), *answers))
+
+    async def filter_rows(self, space: str) -> tuple[list[dict[str, Any]], tuple[EventSource, ...]]:
+        """The gate's ``FILTERS`` rows (ADR-0042) and the event sources they name."""
+        found = await intake.load_filters(self.state, space)
+        if not found:
+            return [], ()
+        rows = intake.gate_block_rows(
+            found.values(), await intake.load_held(self.state, space), self.clock()
+        )
+        sources = tuple(dict.fromkeys(intake.source_of(str(row["holds"])) for row in rows))
+        return rows, sources
 
     async def surfaces(self, space: str, registered: Registered) -> Surfaces:
         """The space's entries and open work as a working copy."""

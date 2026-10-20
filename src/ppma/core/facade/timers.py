@@ -24,7 +24,7 @@ from ppma.core.commander.plan_timers import discard
 from ppma.core.commander.plans import Plan, StepCommand, fire
 from ppma.core.commander.tools import check_command, load_manifests
 from ppma.core.commander.work import WorkRecord
-from ppma.core.commit import PPMA_TRIGGER_FAILED, command_id
+from ppma.core.commit import command_id
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, BasisRef, Delta
 from ppma.core.facade.commits import Commit, decision, label_delta
@@ -581,10 +581,8 @@ class Timers:
             decision_id=decision_id,
         )
         if verdict.skipped is not None:
-            await self._commit.committer.emit(
-                space,
-                PPMA_TRIGGER_FAILED,
-                {"trigger": trigger_ref, "reason": verdict.skipped, "decision_id": decision_id},
+            await self._commit.committer.failure_event(
+                space, trigger=trigger_ref, reason=verdict.skipped, decision_id=decision_id
             )
         return handled
 

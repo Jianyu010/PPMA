@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
+import contextlib
+import hashlib
 import json
 import os
+import re
 import shutil
+import stat
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Sequence
 from datetime import datetime
@@ -199,6 +205,121 @@ def parse_events(kind: CliKind, stdout: bytes) -> tuple[str, str | None]:
     return events.result()
 
 
+def _workdir_slug(text: str) -> str:
+    """A filesystem-safe name for a model id; an empty one reads as ``default``."""
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", text).strip("._-")
+    return safe or "default"
+
+
+def _default_workdir_root() -> Path:
+    """The base of the Core asks' stable working directories (#951).
+
+    Codex puts its environment context (``cwd`` among it) before PPMA's prompt, so a random
+    directory per ask starts the provider's prompt cache at zero. The directory must lie
+    outside every hidden path — the config dir (the owner token) and the data dir are mounted
+    empty over the child — because the agent has to read its own ``cwd``.
+    """
+    global _fallback_root
+    # Windows does not provide os.getuid() or a reliable POSIX permission check.
+    # Use the private per-process fallback there rather than trust a predictable path.
+    if hasattr(os, "getuid"):
+        root = Path(tempfile.gettempdir()) / f"ppma-cli-{os.getuid()}"
+        with contextlib.suppress(OSError):  # pre-created file or untrusted dir: fallback
+            root.mkdir(mode=0o700, exist_ok=True)
+        if _ours(root):
+            return root
+    with _fallback_lock:  # asks reach here on worker threads: one fallback per process (F5)
+        if _fallback_root is None:  # removed at exit
+            _fallback_root = Path(tempfile.mkdtemp(prefix="ppma-cli-"))
+            atexit.register(shutil.rmtree, _fallback_root, ignore_errors=True)
+        return _fallback_root
+
+
+_fallback_root: Path | None = None
+"""The private root used when the stable one is not ours (review F4: one per process)."""
+
+_fallback_lock = threading.Lock()
+
+_core_slots: dict[Path, set[int]] = {}
+"""In-use stable cwd slots for concurrent Core asks; remove idle entries (#951)."""
+
+_core_slots_lock = threading.Lock()
+"""Protects the slot table across event loops/threads (F12), never across awaits."""
+
+CANCEL_CLEANUP_GRACE_SECONDS = 5.0
+"""Maximum cancellation delay before an unfinished cleanup owns its slot asynchronously."""
+
+
+def _acquire_core_slot(base: Path) -> tuple[Path, int]:
+    """Claim the lowest unused stable cwd slot synchronously, before any await.
+
+    Overlapping asks never see each other's cwd files, yet neither queues behind
+    a model call. Later non-overlapping asks reuse slot 0 and its stable prompt
+    prefix. The map tracks active asks only, so it cannot grow with old models.
+    """
+    with _core_slots_lock:
+        slots = _core_slots.setdefault(base, set())
+        index = 0
+        while index in slots:
+            index += 1
+        slots.add(index)
+    return (base if index == 0 else base.with_name(f"{base.name}-slot-{index}")), index
+
+
+def _release_core_slot(base: Path, index: int) -> None:
+    """Release a slot only after cleanup or CLI execution has really finished."""
+    with _core_slots_lock:
+        slots = _core_slots[base]
+        slots.remove(index)
+        if not slots:
+            del _core_slots[base]
+
+
+def _instance_tag(hidden: Sequence[Path]) -> str:
+    """A short tag for one PPMA instance: its hidden paths include its own data dir.
+
+    One process holds a data dir at a time (``ppma.lock``), so two PPMA processes of one user
+    never share a working directory, while one instance keeps its directory across restarts."""
+    joined = "\n".join(sorted(str(path) for path in hidden))
+    return hashlib.sha256(joined.encode()).hexdigest()[:8]
+
+
+def _ours(path: Path) -> bool:
+    """Whether ``path`` is a real directory this user owns that no one else may enter.
+
+    A shared temp dir lets another user create the name first; such a directory (or a
+    symlink) is never used, and the caller falls back to a private ``mkdtemp``."""
+    if not hasattr(os, "getuid"):
+        return False
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    return (
+        stat.S_ISDIR(info.st_mode)
+        and info.st_uid == os.getuid()
+        and not info.st_mode & (stat.S_IRWXG | stat.S_IRWXO)
+    )
+
+
+def _empty_dir(path: Path) -> None:
+    """Create ``path`` if needed and remove whatever it holds (without following symlinks).
+
+    A symlink or non-directory at ``path`` itself is removed first, so a link planted there is
+    never followed into another directory's contents (review F2)."""
+    with contextlib.suppress(FileNotFoundError):
+        if not stat.S_ISDIR(path.lstat().st_mode):
+            path.unlink()
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for child in path.iterdir():
+        # Only real directories may be traversed. FIFOs/sockets/devices must be unlinked
+        # directly: passing them to rmtree can leave them behind or block (#959 F6).
+        if stat.S_ISDIR(child.lstat().st_mode):
+            shutil.rmtree(child)
+        else:
+            child.unlink(missing_ok=True)
+
+
 class CliAgent:
     """A sandboxed, one-shot non-interactive CLI model provider."""
 
@@ -215,6 +336,7 @@ class CliAgent:
         sandbox: Sandboxer = sandboxed,
         cwd: Path | None = None,
         workspace: bool = False,
+        workdir_root: Path | None = None,
     ) -> None:
         self.kind = kind
         self._clock = clock
@@ -226,6 +348,7 @@ class CliAgent:
         self._sandbox = sandbox
         self._cwd = cwd
         self._workspace = workspace
+        self._workdir_root = workdir_root
 
     @property
     def name(self) -> str:
@@ -265,6 +388,29 @@ class CliAgent:
             args.append("-")
         return tuple(args)
 
+    def _core_workdir(self) -> Path:
+        """The one stable, empty working directory of every Core ask for this kind and model.
+
+        A fresh ``mkdtemp`` per ask made codex's environment prefix (which carries ``cwd``)
+        differ every time, so the provider's prompt cache could never reach #804's ordering
+        (#951). The directory is never removed; a leftover from an interrupted run is cleared
+        first. Isolation is unchanged: the sandbox still hides the owner token and the data
+        dir, and this path lies outside both so the read-only child can start in it.
+        """
+        workdir = self._core_path()
+        _empty_dir(workdir)
+        return workdir
+
+    def _core_path(self) -> Path:
+        """Where this kind and model's Core asks run (the root is chosen once per agent)."""
+        if self._workdir_root is None:
+            self._workdir_root = _default_workdir_root()
+        model_id = self._model or ""
+        # The readable slug alone collides for names such as "model/a" and "model_a".
+        digest = hashlib.sha256(model_id.encode()).hexdigest()[:10]
+        name = f"{self.kind}-{_workdir_slug(model_id)[:48]}-{digest}-{_instance_tag(self._hidden)}"
+        return self._workdir_root / name
+
     async def ask(self, request: AskRequest) -> AskAnswer:
         started = time.monotonic()
         request = _within_text_budget(
@@ -280,11 +426,48 @@ class CliAgent:
             return left
 
         remaining()
-        # A mission's dispatch runs in its own workspace (``cwd``), which outlives the ask and is
-        # never removed here; every other ask gets a fresh private directory.
-        own = self._cwd is None
-        workdir = self._cwd if self._cwd is not None else Path(tempfile.mkdtemp(prefix="ppma-cli-"))
+        # Missions retain their own workspace. Core asks use stable *independent*
+        # directories when concurrent, instead of serializing provider calls (F8).
+        # The slot claim is protected by a short threading lock, so even
+        # different event loops never claim the same cwd. Slot zero stays stable.
+        if self._cwd is not None:
+            workdir = self._cwd
+            base = None
+            index = None
+        else:
+            base = await asyncio.to_thread(self._core_path)
+            workdir, index = _acquire_core_slot(base)
+        deferred_release = False
         try:
+            if base is not None:
+                # A cancelled asyncio.to_thread await cannot stop its worker.
+                # Keep the directory slot claimed until cleanup actually ends,
+                # even when the cancellation grace period expires (F7/F11).
+                clearing = asyncio.create_task(asyncio.to_thread(_empty_dir, workdir))
+                try:
+                    await asyncio.shield(clearing)
+                except asyncio.CancelledError:
+                    assert index is not None
+                    slot_base, slot_index = base, index
+                    deferred_release = True
+
+                    def release_after_clear(task: asyncio.Task[None]) -> None:
+                        with contextlib.suppress(Exception, asyncio.CancelledError):
+                            task.result()
+                        _release_core_slot(slot_base, slot_index)
+
+                    clearing.add_done_callback(release_after_clear)
+                    # A hung cleanup retains its slot for the done callback,
+                    # but must not block cancellation forever (F11).
+                    # Cancellation must remain Cancellation even if cleanup
+                    # subsequently fails with an OSError or another exception (F14).
+                    with contextlib.suppress(Exception, asyncio.CancelledError):
+                        await asyncio.wait_for(
+                            asyncio.shield(clearing),
+                            timeout=CANCEL_CLEANUP_GRACE_SECONDS,
+                        )
+                    raise
+            remaining()
             try:
                 argv = self._sandbox(self._argv(request), self._hidden, environ=os.environ)
             except SandboxUnavailable as exc:
@@ -326,5 +509,6 @@ class CliAgent:
 
             return await answer_with_reask(request, call)
         finally:
-            if own:
-                await asyncio.to_thread(shutil.rmtree, workdir, ignore_errors=True)
+            if base is not None and not deferred_release:
+                assert index is not None
+                _release_core_slot(base, index)

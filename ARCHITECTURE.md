@@ -22,7 +22,7 @@ Goal-seeking agents remain, but as **bounded missions PPMA launches**, sandboxed
 proposals until PPMA's Epistemic Core accepts them.
 
 ```
-apps → /messages → doorbell/router → Ingestor [gate → extract → jurisdiction] → commit
+apps → /messages → doorbell/router → intake filter → Ingestor [gate → extract → jurisdiction] → commit
       → wake (surface change, answer, plan step, until, batch) → Commander → commit → delivery → apps
       ↺ outcomes and answers return as events; mission reports return through the Ingestor
 ```
@@ -194,6 +194,14 @@ The persistent, doorbell-triggered daemon.
   and enforces ingress rules (`check_inbound`) before anything is recorded (ADR-0011), then routes
   new events to lanes. Internal timers and dispatch results enter lanes as typed triggers; they do not
   pass the app-message doorbell.
+- **Intake filter** (`runtime/filter.py`, ADR-0042) — screens every app event routed to the
+  background lane against the space's active intake filters (model-free patterns: app, type,
+  sender, list, labels, repo, kind). A match is held: the Core records a decision naming the filter
+  and counts it, and the event is never queued, so no model sees it; one match in 25 goes through
+  as the filter's probe. The filters are Core state the Commander installs and lifts (`filters[]`
+  beside `plans[]`, `core/commander/filter_ops.py`), each resting on the gate's own noise
+  verdicts on its pattern (`core/filters.py`, counted by `core/facade/filtering.py`); a lift reads
+  the newest held events again.
 - **Router** — sorts recorded messages into lanes by kind; no model call (whether an event matters
   is the Ingestor's gate, ADR-0026). `user.*` events are never triaged away: a user is waiting, so
   they go to the `interactive` lane. The built-in inbox's human `ui.ask` answers and dismissals
@@ -238,7 +246,10 @@ The persistent, doorbell-triggered daemon.
   are exhausted the Runtime records the failure through the Core (never a silent drop): a
   `ppma.trigger_failed` ledger event — rendered
   by the ledger tap as kind `failure` with the trigger, reason and time — and a NOOP decision whose
-  rationale reads ``could not decide on X because Y`` (readable through `explain`). A committed
+  rationale reads ``could not decide on X because Y`` (readable through `explain`). Every trigger
+  keeps its decision, but identical failures (same space and reason, no 30-minute gap) form a run
+  whose ledger event appears only at the 1st, 10th, 100th, … failure, with `repeats` and `since`
+  (`core/failure_runs.py`, #955), so a refused backlog is not thousands of events. A committed
   timer is re-armed on a transient failure (at most 3 times per timer version; then the failure
   counts as permanent, so a persistent outage cannot re-fire it without end) and
   marked `failed` on a permanent one, so it is never stuck `pending`; only the version that fired
@@ -671,7 +682,7 @@ import only `common` and the component's own `_common`). Until then, CI enforces
 |---|---|---|
 | API | `api.app`, `api.sse`, `api.auth`, `api.local` (`/_local` observation), `api.gui` | `recall` read route and MCP (ADR-0020, #94) |
 | Runtime | `runtime.service`, `lanes`, `delivery`, `dispatches`; `runtime.ingress.{doorbell, router}`; `runtime.timers.{activation, scheduler, backup}`; `runtime.observe.{tap, activity, owed}` | command delivery/expiry recovery (#92) |
-| Epistemic Core | `core.core` (the `Core` seam), `triggers`, `decisions`, `records`, `observations`, `calibration`, `expiry`, `commit`, `credentials` (app tokens as committed records, ADR-0030), `flow` (labels, clearances, rule 13; ADR-0033), `dispatch_diagnostics`, `asking`, `views`; `core.facade` (facade: `commits`, `events`, `wake`, `timers`, `imports`, `flow`); `core.surface.*` (entry, primitives, verbs, categories, render, chunking, size); `core.plugins.*`; `core.skeleton.*` (nodes, links, explain); `core.ingestor.*`; `core.commander.*` (plans, tools, wakes, work) | bridge re-check of flow policy (#137); media routing live; Codex/opencode agents |
+| Epistemic Core | `core.core` (the `Core` seam), `triggers`, `decisions`, `records`, `observations`, `calibration`, `expiry`, `commit`, `credentials` (app tokens as committed records, ADR-0030), `flow` (labels, clearances, rule 13; ADR-0033), `dispatch_diagnostics`, `asking`, `views`; `core.facade` (facade: `commits`, `events`, `wake`, `timers`, `imports`, `flow`); `core.surface.*` (entry, primitives, verbs, categories, render, chunking, size); `core.plugins.*`; `core.skeleton.*` (nodes, links, explain); `core.ingestor.*`; `core.commander.*` (plans, plan_check, tools, wakes, work) | bridge re-check of flow policy (#137); media routing live; Codex/opencode agents |
 | Missions | `missions.sandbox`, `worker`, `staging` | scope (#169); long-lived missions (#170); durability (#171); isolation (#164) |
 | Storage | `storage.ports.read`, `write`, `backup`; `storage.adapters.memory`, `sqlite`, `files`, `backup` | other backends; a derived index builder |
 | HyperAgent | `hyper_agent.ports.{types, harness, errors, ask, tasks}`; `hyper_agent.adapters.agents.{fake, claude_code, _sandbox, openai_compat, llm_client, replay, routing}`, `adapters.harnesses.ask`, `adapters.replay.cassette` | #154–#161, #165; JEV (#91), Qwen-VL (#90) |

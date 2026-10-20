@@ -21,7 +21,7 @@ from typing import Any
 from urllib.parse import unquote
 
 from ppma.core.commander.plan_timers import timer_record
-from ppma.core.commit import PPMA_TRIGGER_FAILED, emitted_id
+from ppma.core.commit import emitted_id
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, BasisRef, Delta
 from ppma.core.facade.commits import Commit, decision
@@ -426,10 +426,8 @@ class Imports:
                     trigger=trigger,
                     decision_id=decision_id,
                 )
-                await self._commit.committer.emit(
-                    space,
-                    PPMA_TRIGGER_FAILED,
-                    {"trigger": trigger, "reason": proposal.skipped, "decision_id": decision_id},
+                await self._commit.committer.failure_event(
+                    space, trigger=trigger, reason=proposal.skipped, decision_id=decision_id
                 )
             else:
                 handled = await self._chunk_commit(

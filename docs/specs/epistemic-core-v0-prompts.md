@@ -33,7 +33,7 @@ not guaranteed. Verify savings with #782's real usage report, not FakeAgent coun
 | `CATEGORIES` | the descriptions of the categories offered (built-in and plug-in) |
 | `RECORDS` | extract's output |
 | `VERBS` | the descriptions and arguments of the registered verbs |
-| `WOKE_BY` | what woke the Commander: `came_in`, the apps the waking events came in; the changed entries (an unplaced one with its `unplaced` phrase and its own `came_in`), the outcome or answer, the due plan step, the entry whose `until` passed; after a restart, kind `missed` names the plans and entries whose timers fell due while PPMA was down (ADR-0031); kind `flow_cleared` with a `text` naming the pair (and what was held) when the owner cleared a flow PPMA had withheld commands for (rule 13, #437); `answered_in_feed`, the reply the PPMA inbox already gave the waking request from memory (ADR-0040, #810) |
+| `WOKE_BY` | what woke the Commander: `came_in`, the apps the waking events came in; the changed entries (an unplaced one with its `unplaced` phrase and its own `came_in`), the outcome or answer, the due plan step, the entry whose `until` passed; after a restart, kind `missed` names the plans and entries whose timers fell due while PPMA was down (ADR-0031); kind `flow_cleared` with a `text` naming the pair (and what was held) when the owner cleared a flow PPMA had withheld commands for (rule 13, #437); `answered_in_feed`, the reply the PPMA inbox already gave the waking request from memory (ADR-0040, #810); `must_answer`, one line per plan the Core found out of step with what it is about, or per user commitment with nothing keeping it (rule 16, #909) |
 | `TOOLS` | per app: its tools with their argument schemas and the app's usage instructions, `no_user` for an app no user sees, `connected: false` for one with no `ok` stream record in the space (#609), `ui_commands` for an app that takes only those `ui.*` (#738); plus the standard `ui.*` commands |
 | `GUIDE` | the suite guide (plain text) |
 | `OPEN_WORK` | commands and dispatches not yet settled (`open`, `answered` or `silent`, with answers so far) and active plans |
@@ -89,6 +89,17 @@ extract and jurisdiction still read the whole surface.
 ```json
 {"verdict": "digest | noise", "categories": ["..."], "reason": "one sentence"}
 ```
+
+When the space has intake filters (ADR-0042), the context also carries `FILTERS`: one row per
+active filter and per filter lifted in the last 7 days (`filter`, `holds`, `except`, `reason`,
+`held`, `status`, `lifted_because`), and the framing gains:
+
+> `FILTERS` lists the kinds of events PPMA holds back as noise before they reach you, and the
+> filters lifted lately with why. An event of a lifted filter that comes to you now is judged in
+> light of `lifted_because`.
+
+Every verdict is counted against the event's filter patterns in the commit that records it; an
+event an active filter holds never reaches this ask (one in 25 does, as the filter's probe).
 
 The Core never sends `user.*` events, answers to asks, outcomes of PPMA's commands or mission
 reports to the gate (spec §14 rule 1); they go straight to extract with all categories (a
@@ -452,6 +463,10 @@ Context: `TOOLS`, `GUIDE` (when provided), `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_
 >   well-defined change, `hard` is open-ended, multi-step or needs judgment.
 > - Use a plan for work that runs over time: effect steps run on schedule without asking you
 >   again; review steps wake you with a question.
+> - `WOKE_BY.must_answer` lists what the Core found out of step between plans and what they are
+>   about. Answer each one: amend, stop or install a plan, or say why not in review. A question
+>   still open with the user never blocks a default: install the reminder at a sensible default
+>   time, say so, and amend it when the answer comes.
 > - Bind everything to the entries it serves with `about`. In `premises`, name the entries or open
 >   work that must be true for a command to be right (the invitation it answers, the ask it
 >   follows up); PPMA withholds a command whose premise it cannot find.
@@ -482,9 +497,29 @@ Context: `TOOLS`, `GUIDE` (when provided), `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_
                        "at": "time", "every": "ISO duration", "from": "time", "until": "time",
                        "command": {"target": "...", "type": "...", "args": {}},
                        "question": "..."}]}],
+ "filters": [{"op": "install | lift", "filter_id": "...", "match": "pattern",
+              "except": ["finer pattern"], "reason": "...", "about": ["entry id"],
+              "reread": 0}],
  "unmet": ["what you wanted to do that no tool allows"],
  "silence": "reason, if nothing is done"}
 ```
+
+Intake filters (ADR-0042): only when the space has an active filter or a rooted noise pattern, the
+context adds `FILTERS` (each active filter: `filter_id`, `holds`, `except`, `reason`, `about`,
+`installed_at`, `held`, `probes`, `since_install` noise/digest) and, when there are any,
+`NOISE_PATTERNS` (at most five rooted patterns no filter covers: `pattern`, `noise`, `digest`,
+`digested_within`), and the framing gains one bullet before the proactivity line:
+
+> - Intake filters keep events PPMA keeps calling noise from being read at all. Install one
+>   (`filters[]`, op `install`) only on a pattern in `NOISE_PATTERNS`, and only when nothing on
+>   the surface makes those events matter; use `except` for finer patterns that should still
+>   come in. Lift a filter in `FILTERS` (op `lift`) as soon as the surface shows those events
+>   may matter now (a new plan, interest or task), and set `reread` to read the newest held
+>   ones again. A filter whose probes the gate digests should be lifted or narrowed.
+
+The Core installs a filter only on a root (20 noise verdicts at 90% or more, exceptions taken
+off) and records any other install as unmet; `reread` is capped at 50. Two wake kinds bring this
+ask: `noise_pattern` and `filter_probe`.
 
 `dispatch` may be `null`; empty lists are fine. Its `difficulty` (default `medium`) is how hard
 the work is for an agent — `easy`: one small well-defined change; `hard`: open-ended, multi-step
@@ -511,7 +546,8 @@ by level; Balanced (the default) adds none, so the framing above is unchanged th
 | Eager | Proactivity is eager: for every open matter on the surface with no work out, take or propose a next step now; prefer acting to waiting, and ask when the choice is the user's. |
 
 The level also sets which wake kinds reach this ask at all (Off: `user_request`; Quiet: also
-`answer`, `outcome`, `mission_report`, `plan_step`, `unplaced`, `flow_cleared`, `missed`; the
+`answer`, `outcome`, `mission_report`, `plan_step`, `unplaced`, `flow_cleared`, `missed`,
+`noise_pattern`, `filter_probe`; the
 others: all) and the most asks in a row (Off 1, Quiet 2, Balanced 3, Active 4, Eager 5).
 
 ## 6. Exit check (`command.exit_check`)
