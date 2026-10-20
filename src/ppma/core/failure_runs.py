@@ -15,7 +15,8 @@ IDLE = timedelta(minutes=30)
 """How long a run waits for a repeat before the next failure starts a new run."""
 
 KEPT = 256
-"""Past this many runs, the idle ones are let go (a reason may carry an id, so keys vary)."""
+"""Past this many runs, the table is cut to half of it, idle and then stalest runs first (a
+reason may carry an id, so keys vary). Cutting to half keeps the cost per failure constant."""
 
 
 @dataclass
@@ -44,13 +45,23 @@ class FailureRuns:
         """Count one failure; the run's size when it is reported, else ``None``."""
         key = (space, reason)
         if len(self._runs) > KEPT:
-            self._runs = {k: r for k, r in self._runs.items() if at - r.last <= IDLE}
+            live = sorted(
+                ((k, r) for k, r in self._runs.items() if at - r.last <= IDLE),
+                key=lambda item: item[1].last,
+            )
+            self._runs = dict(live[-(KEPT // 2) :])
         run = self._runs.get(key)
         if run is None or at - run.last > IDLE:
             run = self._runs[key] = Run(since=at, last=at, count=0)
         run.count += 1
         run.last = max(run.last, at)
         return run.count if _reported(run.count) else None
+
+    def undo(self, space: str, reason: str) -> None:
+        """Take back the last ``note`` (its event could not be appended), so it reports again."""
+        run = self._runs.get((space, reason))
+        if run is not None and run.count > 0:
+            run.count -= 1
 
     def since(self, space: str, reason: str) -> datetime | None:
         """When the open run for ``reason`` began, if one is open."""

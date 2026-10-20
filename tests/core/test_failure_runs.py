@@ -70,3 +70,22 @@ def test_record_failure_keeps_every_decision_but_coalesces_the_ledger() -> None:
     assert payloads[1]["repeats"] == 10
     assert payloads[1]["trigger"] == "event-9"
     assert payloads[1]["since"] == _T0.isoformat()
+
+
+def test_the_table_stays_bounded_while_every_run_is_live() -> None:
+    """#956 review F1: distinct reasons inside the idle window cannot grow it past ``KEPT``."""
+    from ppma.core.failure_runs import KEPT
+
+    runs = FailureRuns()
+    for index in range(10 * KEPT):
+        assert runs.note(_SPACE, f"reason {index}", _T0 + timedelta(seconds=index)) == 1
+        assert len(runs._runs) <= KEPT + 1
+
+
+def test_an_undone_report_is_reported_again() -> None:
+    """#956 review F2: a report whose event could not be appended is not lost."""
+    runs = FailureRuns()
+    assert runs.note(_SPACE, "a", _T0) == 1
+    runs.undo(_SPACE, "a")
+    assert runs.note(_SPACE, "a", _T0) == 1
+    assert runs.note(_SPACE, "a", _T0) is None

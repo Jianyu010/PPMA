@@ -776,14 +776,18 @@ class Committer:
         if count > 1 and since is not None:
             payload.update(repeats=count, since=since.isoformat())
         source = Source(app="ppma", app_version=self._ppma_version)
-        result = await self._append_event(
-            space,
-            source,
-            PPMA_TRIGGER_FAILED,
-            payload,
-            causation_id=causation_id,
-            correlation_id=correlation_id,
-        )
+        try:
+            result = await self._append_event(
+                space,
+                source,
+                PPMA_TRIGGER_FAILED,
+                payload,
+                causation_id=causation_id,
+                correlation_id=correlation_id,
+            )
+        except BaseException:
+            self._failure_runs.undo(space, reason)  # the next failure reports in its place
+            raise
         return result.entry
 
     async def emit(
