@@ -317,8 +317,18 @@ class AppRuntime:
         an interruption: it asserts no effect was applied, so it is reported ``rejected``
         without the hook. Register it before :meth:`tool` for a ``create``/``update``/``delete``
         effect — :meth:`tool` accepts such an effect only with a hook (#551); an ``external``
-        tool may register one at any time.
+        tool may register one at any time. The name must be a declared tool, and not one
+        whose effect is ``none``: a read applies no effect outside the SDK store, so there
+        is nothing to reconcile.
         """
+        tool = self._manifest.tool(name)
+        if tool is None:
+            raise ValueError(f"tool {name!r} is not declared in the {self._manifest.app} manifest")
+        if tool.effect is ToolEffect.NONE:
+            raise ValueError(
+                f"tool {name!r} has effect 'none'; there is no effect to reconcile outside "
+                "the SDK store"
+            )
 
         def decorator(handler: ReconcileHandler) -> ReconcileHandler:
             self._reconciles[name] = handler
@@ -729,6 +739,10 @@ class AppRuntime:
                 continue
             command = Message.model_validate_json(record.command_json)
             path = self._route(command, self._manifest.tool(command.type))
+            if record.executed_args is not None:
+                # A modify only executes after a user confirmation; the recomputed route
+                # cannot know that — the policy may have changed across the restart (#551).
+                path = OutcomePath.ASKED
             if self._is_local(command.type):
                 # The effect committed with its outcome or not at all: a rolled-back transaction
                 # guarantees no local effect was applied.
@@ -746,7 +760,7 @@ class AppRuntime:
             # A modify claimed with edited args crashed mid-effect: reconcile what was
             # actually written, and let the outcome carry the edit, exactly as a live
             # failure would (#551). An edit to empty args is still the executed write.
-            edited = json.loads(record.executed_args) if record.executed_args is not None else None
+            edited = _edited_args(record)
             executed = (
                 command.model_copy(update={"payload": edited}) if edited is not None else command
             )
@@ -1392,6 +1406,28 @@ def _routed(
         detail=payload.detail,
         modified_args=modified_args if status is OutcomeStatus.MODIFIED else None,
     )
+
+
+def _edited_args(record: CommandRecord) -> dict[str, Any] | None:
+    """The args a confirmed modify executed, as claimed with the command (#551).
+
+    Recovery is robust to a malformed row — bit-rot or a future writer — because one
+    bad row must not stop the whole loop: the original command is reconciled instead.
+    """
+    if record.executed_args is None:
+        return None
+    try:
+        edited = json.loads(record.executed_args)
+    except ValueError:
+        edited = None
+    if not isinstance(edited, dict):
+        LOG.warning(
+            "command %s has malformed executed args %r; reconciling as unmodified",
+            record.command_id,
+            record.executed_args,
+        )
+        return None
+    return edited
 
 
 def _payload(

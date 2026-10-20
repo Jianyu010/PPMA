@@ -1541,6 +1541,148 @@ async def test_recovery_reconciles_a_modified_write_with_the_executed_args(
     assert payload["modified_args"] == edited_args
 
 
+async def test_reconcile_hooks_are_for_out_of_store_effects_only(runtime: AppRuntime) -> None:
+    """A hook verifies an effect outside the SDK store; a none-effect tool has none (#551).
+
+    Without the check, a hook mistakenly registered on a query tool would be consulted
+    after a plain handler bug, and a hook reporting the world could record it 'executed'.
+    """
+    with pytest.raises(ValueError, match="not declared"):
+        runtime.reconcile("demo.nonexistent")
+
+    with pytest.raises(ValueError, match="no effect to reconcile"):
+        runtime.reconcile("demo.query_thing")
+
+    @runtime.reconcile("demo.sync_thing")
+    async def external_hook(original: Message) -> CommandOutcomePayload:
+        return CommandOutcomePayload(status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO)
+
+
+async def test_recovery_records_the_path_a_modify_actually_took(
+    runtime_factory: RuntimeFactory,
+    backend: Any,
+    command: CommandFactory,
+    tmp_path: Path,
+) -> None:
+    """A modify only executes after a user confirmation, whatever the policy now says (#551).
+
+    The recomputed route reads the current policy: a threshold learned while the app was
+    down would relabel a confirmed edit as auto. The claimed edit is the evidence.
+    """
+    store = tmp_path / "reconcile-path.db"
+    first = runtime_factory(store)
+    gate = asyncio.Event()
+
+    @first.reconcile("demo.do_thing")
+    async def reconcile(original: Message) -> CommandOutcomePayload:
+        raise AssertionError("nothing to recover while the handler runs")
+
+    @first.tool("demo.do_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        await gate.wait()  # never completes: simulate a crash mid-effect
+        return {}
+
+    cmd = command("demo.do_thing", args={"x": 1}, confidence=0.1)  # below 0.7: the app asks
+    await first._handle_command(cmd)
+    await _interrupt_started(first, cmd, first.confirm(cmd.id, modify({"x": 2})))
+    first.close()
+
+    second = runtime_factory(store)
+    second._store.upsert_policy(
+        PolicyEntry(
+            tool="demo.do_thing",
+            threshold=0.0,
+            always_ask=False,
+            pinned=False,
+            origin=PolicyOrigin.LEARNED,
+        )
+    )
+
+    @second.reconcile("demo.do_thing")
+    async def reconcile_started(executed: Message) -> CommandOutcomePayload:
+        return CommandOutcomePayload(
+            status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO, result={"reconciled": True}
+        )
+
+    await second._recover()
+    await second.deliver_outbox()
+
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "modified"
+    assert payload["path"] == "asked"
+    assert payload["modified_args"] == {"x": 2}
+
+
+async def test_a_malformed_executed_args_row_does_not_stop_recovery(
+    runtime_factory: RuntimeFactory,
+    backend: Any,
+    command: CommandFactory,
+    tmp_path: Path,
+) -> None:
+    """One corrupted row must not stop the whole recovery loop (#551).
+
+    ``executed_args`` is written in the claim's transaction, so valid rows always parse;
+    bit-rot or a future writer could still leave a malformed one. Recovery reconciles
+    that row's original command and continues with the rest.
+    """
+    store = tmp_path / "reconcile-badrow.db"
+    first = runtime_factory(store)
+    gate = asyncio.Event()
+
+    @first.reconcile("demo.ask_thing")
+    async def reconcile_ask(original: Message) -> CommandOutcomePayload:
+        raise AssertionError("nothing to recover while the handler runs")
+
+    @first.tool("demo.ask_thing")
+    async def ask_handler(call: ToolCall) -> dict[str, Any]:
+        await gate.wait()  # never completes: simulate a crash mid-effect
+        return {}
+
+    @first.reconcile("demo.do_thing")
+    async def reconcile_do(original: Message) -> CommandOutcomePayload:
+        raise AssertionError("nothing to recover while the handler runs")
+
+    @first.tool("demo.do_thing")
+    async def do_handler(call: ToolCall) -> dict[str, Any]:
+        await gate.wait()  # never completes: simulate a crash mid-effect
+        return {}
+
+    corrupted = command("demo.ask_thing", args={"a": 1}, confidence=1.0)
+    await first._handle_command(corrupted)
+    await _interrupt_started(first, corrupted, first.confirm(corrupted.id, modify({"a": 2})))
+    with first.transaction() as conn:
+        conn.execute(
+            "UPDATE commands SET executed_args = 'not-json' WHERE command_id = ?",
+            (corrupted.id,),
+        )
+    plain = command("demo.do_thing", args={"b": 1}, confidence=0.9)
+    await _interrupt_started(first, plain)
+    first.close()
+
+    second = runtime_factory(store)
+    seen: list[dict[str, Any]] = []
+
+    @second.reconcile("demo.ask_thing")
+    async def reconcile_ask_started(executed: Message) -> CommandOutcomePayload:
+        seen.append(dict(executed.payload))
+        return CommandOutcomePayload(
+            status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO, result={"reconciled": True}
+        )
+
+    @second.reconcile("demo.do_thing")
+    async def reconcile_do_started(executed: Message) -> CommandOutcomePayload:
+        seen.append(dict(executed.payload))
+        return CommandOutcomePayload(
+            status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO, result={"reconciled": True}
+        )
+
+    await second._recover()
+    await second.deliver_outbox()
+
+    assert seen == [{"a": 1}, {"b": 1}]  # the corrupted row falls back to the original command
+    assert len(backend.outcome_posts()) == 2
+
+
 async def test_tool_accepts_out_of_store_effect_with_reconcile_hook(
     runtime: AppRuntime, backend: Any, command: CommandFactory
 ) -> None:
