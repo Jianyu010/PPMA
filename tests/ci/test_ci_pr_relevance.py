@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import Any, cast
 
-from scripts.ci_gate import GitHub
-
 import pytest
+
+from scripts.ci_gate import GitHub
 
 from scripts.ci_merge import still_mergeable
 from scripts.ci_pr_relevance import ATTEST, linked_issues, relevance_problems
@@ -94,7 +94,7 @@ def test_any_linked_issue_state_change_requires_renewal(name: str) -> None:
     gh = FakeGitHub()
     gh.issues[17] = {"created_at": "2026-10-01T00:00:00Z"}
     gh.events[17] = [issue_event(name, "2026-10-16T00:00:00Z")]
-    assert f"Issue #17 changed" in relevance_problems(gh, pr())[0]
+    assert "Issue #17 changed" in relevance_problems(gh, pr())[0]
 
 
 def test_issue_comment_and_cross_reference_are_not_state_changes() -> None:
