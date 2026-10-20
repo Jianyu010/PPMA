@@ -35,15 +35,25 @@ class FilterView:
     filters: Mapping[str, intake.IntakeFilter] = field(default_factory=dict)
     patterns: Mapping[str, intake.PatternTally] = field(default_factory=dict)
     held: Mapping[str, intake.HeldTally] = field(default_factory=dict)
+    _active: tuple[intake.IntakeFilter, ...] = field(init=False, repr=False, compare=False)
+    _candidates: tuple[intake.PatternTally, ...] = field(init=False, repr=False, compare=False)
 
-    def active(self) -> list[intake.IntakeFilter]:
-        return sorted(
+    def __post_init__(self) -> None:
+        # Computed once per view: a wake reads them for the blocks, the labels and the framing.
+        active = sorted(
             (item for item in self.filters.values() if item.active),
             key=lambda item: item.filter_id,
         )
+        object.__setattr__(self, "_active", tuple(active))
+        object.__setattr__(
+            self, "_candidates", tuple(intake.candidates(self.patterns, self.filters.values()))
+        )
+
+    def active(self) -> list[intake.IntakeFilter]:
+        return list(self._active)
 
     def candidates(self) -> list[intake.PatternTally]:
-        return intake.candidates(self.patterns, self.filters.values())
+        return list(self._candidates)
 
     @property
     def shown(self) -> bool:
@@ -58,10 +68,12 @@ class FilterView:
 
 
 async def load(state: StateReader, space: str) -> FilterView:
+    """The space's filters and patterns; the held tallies only when it has a filter."""
+    found = await intake.load_filters(state, space)
     return FilterView(
-        filters=await intake.load_filters(state, space),
+        filters=found,
         patterns=await intake.load_patterns(state, space),
-        held=await intake.load_held(state, space),
+        held=await intake.load_held(state, space) if found else {},
     )
 
 

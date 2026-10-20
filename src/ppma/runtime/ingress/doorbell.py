@@ -5,8 +5,10 @@ nothing (docs/contract.md §8): a message whose ``source.app`` is not the caller
 ``forbidden``, ADR-0030), a ``kind: command`` message, a space disagreement, or any message
 failing the contract's ingress rules raises ``IngestRejected`` with the matching error code.
 Accepted messages are recorded through the Core (dedupe on id); non-duplicates are then routed,
-screened by the intake filters (an event one holds back is recorded and never queued, ADR-0042),
-and submitted to a lane fire-and-forget, so the doorbell never awaits a decision.
+screened by the intake filters, and submitted to a lane fire-and-forget, so the doorbell never
+awaits a model. An event an intake filter holds back (ADR-0042) is not queued: its hold is one
+small model-free commit the doorbell does await, so the hold is on record before the batch is
+acknowledged, and recovery never has to tell a held event from an unhandled one.
 
 Dedupe is kept even when a message's handling later fails: a resend is still dropped. What makes a
 lost event visible is not a resend path but the failure recorded through the Core (PPMA#109) — a
