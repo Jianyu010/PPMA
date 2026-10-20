@@ -25,6 +25,7 @@ from ppma.hyper_agent.ports import (
     AskRequest,
     Attachment,
     ContextBlock,
+    HistoryMessage,
     JsonShape,
     ModelProvenance,
     OptionsShape,
@@ -293,3 +294,30 @@ def test_no_picture_instruction_without_a_picture_the_agent_can_see() -> None:
     assert PICTURE_INSTRUCTION not in render_body(unreadable)
     pdf = _request(attachments=(Attachment("doc.pdf", "application/pdf", data=b"%PDF"),))
     assert PICTURE_INSTRUCTION not in render_body(pdf, files={0: "/work/0-doc.pdf"})
+
+
+def test_history_is_joined_between_the_instructions_and_the_body() -> None:
+    """#913: an agent that takes one prompt gets the history in order, verbatim."""
+    request = AskRequest(
+        task="mission.run",
+        instructions="Frame.",
+        question="Go?",
+        shape=TEXT,
+        context=(ContextBlock("NOW", '"t"'),),
+    )
+    plain = render_prompt(request)
+    assert plain == f"Frame.\n\n{render_body(request)}"
+    with_history = render_prompt(
+        AskRequest(
+            task=request.task,
+            instructions=request.instructions,
+            question=request.question,
+            shape=request.shape,
+            context=request.context,
+            history=(HistoryMessage("user", "base\n"), HistoryMessage("assistant", "report")),
+        )
+    )
+    assert with_history == (
+        "Frame.\n\n### HISTORY 1 (user)\nbase\n\n### HISTORY 2 (assistant)\nreport\n\n"
+        + render_body(request)
+    )

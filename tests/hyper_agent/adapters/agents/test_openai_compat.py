@@ -6,6 +6,7 @@ Every test injects a fake ``post`` transport into the existing ``LLMClient``; no
 import asyncio
 import email.message
 import urllib.error
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -20,9 +21,11 @@ from ppma.hyper_agent.ports import (
     AskRequest,
     Attachment,
     ContextBlock,
+    HistoryMessage,
     JsonShape,
     OptionsShape,
     PermanentInferenceError,
+    Role,
     TextShape,
     Usage,
     is_transient,
@@ -431,3 +434,58 @@ def test_deeply_nested_http_json_is_permanent_at_agent_boundary() -> None:
     assert not is_transient(info.value)
     assert opener.call_count == 1
     assert response.closed
+
+
+# ---------------------------------------------------------------- history (#913, ADR-0041 point 9)
+
+
+def test_without_history_the_request_is_one_system_and_one_user_message() -> None:
+    transport = FakeTransport([_response('{"verdict": "noise"}')])
+    asyncio.run(_agent(transport).ask(_request()))
+    messages = transport.calls[0][2]["messages"]
+    assert [message["role"] for message in messages] == ["system", "user"]
+    assert messages[0]["content"] == "Preamble."
+    assert messages[1]["content"].startswith('### NOW\n"2026-10-16T08:00:00Z"\n\n### QUESTION')
+
+
+def _history_request(*texts: str) -> AskRequest:
+    roles: tuple[Role, Role] = ("user", "assistant")
+    return replace(
+        _request(),
+        history=tuple(HistoryMessage(roles[index % 2], text) for index, text in enumerate(texts)),
+    )
+
+
+def test_each_history_message_is_its_own_message_before_the_request() -> None:
+    transport = FakeTransport([_response('{"verdict": "noise"}')])
+    asyncio.run(_agent(transport).ask(_history_request("base", "report", "delta")))
+    messages = transport.calls[0][2]["messages"]
+    assert [(m["role"], m["content"]) for m in messages[:4]] == [
+        ("system", "Preamble."),
+        ("user", "base"),
+        ("assistant", "report"),
+        ("user", "delta"),
+    ]
+    assert messages[4]["role"] == "user"
+    assert messages[4]["content"].startswith("### NOW")
+    assert len(messages) == 5
+
+
+def test_a_changed_later_message_leaves_the_earlier_ones_byte_identical() -> None:
+    transport = FakeTransport(
+        [_response('{"verdict": "noise"}'), _response('{"verdict": "noise"}')]
+    )
+    agent = _agent(transport)
+    asyncio.run(agent.ask(_history_request("base", "report", "delta one")))
+    asyncio.run(agent.ask(_history_request("base", "report", "delta two", "input")))
+    first, second = (call[2]["messages"] for call in transport.calls)
+    assert second[:3] == first[:3]
+    assert second[3] != first[3]
+
+
+def test_a_reask_follows_the_history_and_the_request() -> None:
+    transport = FakeTransport([_response("not json"), _response('{"verdict": "noise"}')])
+    asyncio.run(_agent(transport).ask(_history_request("base")))
+    messages = transport.calls[1][2]["messages"]
+    assert [m["role"] for m in messages] == ["system", "user", "user", "assistant", "user"]
+    assert messages[1]["content"] == "base"

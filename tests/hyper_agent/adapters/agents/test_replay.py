@@ -27,6 +27,7 @@ from ppma.hyper_agent.ports import (
     AskRequest,
     Attachment,
     ContextBlock,
+    HistoryMessage,
     JsonShape,
     ModelProvenance,
     OptionsShape,
@@ -373,3 +374,27 @@ def test_inner_answer_that_is_not_recordable_is_a_cassette_error(tmp_path: Path)
     wrapper = ReplayAgent(_store(tmp_path / "ask.json", "record"), _Bad())
     with pytest.raises(CassetteError, match="not recordable"):
         asyncio.run(wrapper.ask(_request()))
+
+
+def test_a_request_without_history_keeps_its_key() -> None:
+    """#913: the key of a request with no history is the one recorded before history existed."""
+    request = AskRequest(
+        task="mission.run",
+        instructions="frame",
+        question="q?",
+        shape=JsonShape({"type": "object"}),
+        context=(ContextBlock("NOW", '"2026-10-20T09:00:00+00:00"'),),
+    )
+    assert ask_request_key(request) == (
+        "670329090b01c1a9d723471237533f562c62c9506c03a8caa12daafd31832917"
+    )
+
+
+def test_history_is_part_of_the_key() -> None:
+    base = ask_request_key(_request())
+    one = ask_request_key(_request(history=(HistoryMessage("user", "a"),)))
+    assert one != base
+    assert ask_request_key(_request(history=(HistoryMessage("assistant", "a"),))) != one
+    assert ask_request_key(_request(history=(HistoryMessage("user", "b"),))) != one
+    labelled = HistoryMessage("user", "a", sensitivity=frozenset({"health"}), sources=("e1",))
+    assert ask_request_key(_request(history=(labelled,))) == one

@@ -155,44 +155,52 @@ class MissionHarness:
         )
 
     def _request(self, envelope: DispatchEnvelope) -> AskRequest:
-        now = self._clock()
+        """The ``mission.run`` ask. Without a transcript it is the fresh mission's request.
+
+        With one (ADR-0041 point 9) the stable parts come first, so a prefix cache that matches
+        whole messages hits on them: the framing and the effects in the instructions, then each
+        transcript message as its own history message, then the newest input with ``NOW`` last.
+        """
+        labels = envelope.sensitivity
+        now = ContextBlock("NOW", json.dumps(self._clock().isoformat()), sensitivity=labels)
+        effects = (
+            # App commands the mission may propose, never call (invariant 4, #693).
+            ContextBlock("EFFECTS", json.dumps(list(envelope.tool_scope)), sensitivity=labels)
+            if envelope.tool_scope
+            else None
+        )
         context = [
-            ContextBlock("NOW", json.dumps(now.isoformat()), sensitivity=envelope.sensitivity),
-            ContextBlock("GOAL", json.dumps(envelope.goal), sensitivity=envelope.sensitivity),
+            ContextBlock("GOAL", json.dumps(envelope.goal), sensitivity=labels),
             ContextBlock(
                 "CONTEXT",
                 json.dumps({item.ref: item.content for item in envelope.context}, sort_keys=True),
-                sensitivity=envelope.sensitivity,
+                sensitivity=labels,
             ),
         ]
         if envelope.completion_criteria:
             context.append(
                 ContextBlock(
-                    "COMPLETION",
-                    json.dumps(list(envelope.completion_criteria)),
-                    sensitivity=envelope.sensitivity,
+                    "COMPLETION", json.dumps(list(envelope.completion_criteria)), sensitivity=labels
                 )
             )
         if envelope.deadline is not None:
             context.append(
                 ContextBlock(
-                    "DEADLINE",
-                    json.dumps(envelope.deadline.isoformat()),
-                    sensitivity=envelope.sensitivity,
+                    "DEADLINE", json.dumps(envelope.deadline.isoformat()), sensitivity=labels
                 )
             )
-        if envelope.tool_scope:
-            # App commands the mission may propose, never call (invariant 4, #693).
-            context.append(
-                ContextBlock(
-                    "EFFECTS",
-                    json.dumps(list(envelope.tool_scope)),
-                    sensitivity=envelope.sensitivity,
-                )
-            )
+        instructions = self.framing
+        if envelope.transcript:
+            if effects is not None:
+                instructions = f"{instructions}\n\n### {effects.label}\n{effects.content}"
+            context.append(now)
+        else:
+            context.insert(0, now)
+            if effects is not None:
+                context.append(effects)
         return AskRequest(
             task=Task.MISSION_RUN,
-            instructions=self.framing,
+            instructions=instructions,
             question="Carry out the goal and report.",
             shape=JsonShape(schema=self.answer_shape.model_json_schema()),
             context=tuple(context),
@@ -202,7 +210,8 @@ class MissionHarness:
                 max_cost_usd=envelope.budget.max_cost_usd,
             ),
             deadline=envelope.deadline,
-            sensitivity=envelope.sensitivity,
+            history=envelope.transcript,
+            sensitivity=labels,
         )
 
     def _provenance(self, answer: AskAnswer | None) -> ModelProvenance:

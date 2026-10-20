@@ -12,6 +12,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Protocol
 
+from ppma.hyper_agent.ports.ask import HistoryMessage
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
 
@@ -58,6 +59,10 @@ class DispatchEnvelope:
     """How hard the work is for an agent (``easy`` / ``medium`` / ``hard``), the Core's judgement
     (#855): HyperAgent picks the engine, model and effort by it. An unreadable value is
     ``medium``. Never names an engine or vendor."""
+    transcript: tuple[HistoryMessage, ...] = ()
+    """A Worker's checkpoint, replayed in order before the newest input (ADR-0041 points 2 and
+    9): each message verbatim, with its own labels and sources. The mission receives it only
+    through the envelope (invariant 4). Empty: a fresh mission, rendered as before."""
 
 
 class DispatchOutcome(StrEnum):

@@ -17,6 +17,7 @@ from ppma.hyper_agent.ports import (
     DispatchEnvelope,
     DispatchOutcome,
     EngineTrust,
+    HistoryMessage,
     TrustLevel,
 )
 from ppma.hyper_agent.ports.errors import (
@@ -183,3 +184,74 @@ def test_an_envelope_its_engine_is_not_cleared_for_fails_unsent(tmp_path: Path) 
     cleared = ClearedAgent(engine, EngineTrust.of(TrustLevel.CLOUD, ["health"]))
     asyncio.run(AskHarness(cleared, clock=_clock).run(envelope))
     assert engine.requests[0].sensitivity == frozenset({"health"})
+
+
+# ------------------------------------------------------- transcript (#913, ADR-0041 point 9)
+
+
+def test_without_a_transcript_the_request_is_the_fresh_missions(tmp_path: Path) -> None:
+    agent = FakeAgent()
+    asyncio.run(AskHarness(agent, clock=_clock).run(_envelope(tmp_path)))
+    (request,) = agent.requests
+    assert request.history == ()
+    assert [block.label for block in request.context] == [
+        "NOW",
+        "GOAL",
+        "CONTEXT",
+        "COMPLETION",
+        "DEADLINE",
+        "EFFECTS",
+    ]
+    assert "### EFFECTS" not in request.instructions
+
+
+def test_a_transcript_replays_after_the_framing_with_now_last(tmp_path: Path) -> None:
+    transcript = (
+        HistoryMessage("user", "base", sensitivity=frozenset({"general"})),
+        HistoryMessage("assistant", "report", sensitivity=frozenset({"general"})),
+        HistoryMessage("user", "verdict: accepted", sensitivity=frozenset({"general"})),
+    )
+    agent = FakeAgent()
+    envelope = replace(_envelope(tmp_path), transcript=transcript)
+    asyncio.run(AskHarness(agent, clock=_clock).run(envelope))
+    (request,) = agent.requests
+    assert request.history == transcript
+    assert request.instructions.endswith('### EFFECTS\n["health.schedule_ecg"]')
+    assert [block.label for block in request.context] == [
+        "GOAL",
+        "CONTEXT",
+        "COMPLETION",
+        "DEADLINE",
+        "NOW",
+    ]
+
+
+def test_the_stable_prefix_does_not_depend_on_the_newest_input(tmp_path: Path) -> None:
+    """The instructions and the replayed transcript are byte-identical across inputs."""
+    agent = FakeAgent()
+    harness = AskHarness(agent, clock=_clock)
+    first = replace(_envelope(tmp_path), transcript=(HistoryMessage("user", "base"),))
+    second = replace(
+        first,
+        goal="Another input",
+        transcript=(*first.transcript, HistoryMessage("assistant", "report")),
+    )
+    asyncio.run(harness.run(first))
+    asyncio.run(harness.run(second))
+    one, two = agent.requests
+    assert one.instructions == two.instructions
+    assert two.history[: len(one.history)] == one.history
+
+
+def test_a_transcript_the_engine_is_not_cleared_for_fails_unsent(tmp_path: Path) -> None:
+    engine = FakeAgent()
+    agent = ClearedAgent(engine, EngineTrust.of(TrustLevel.APPROVED_CLOUD))
+    envelope = replace(
+        _envelope(tmp_path),
+        sensitivity=frozenset({"personal"}),
+        transcript=(HistoryMessage("user", "BP 150/95", sensitivity=frozenset({"health"})),),
+    )
+    result = asyncio.run(AskHarness(agent, clock=_clock).run(envelope))
+    assert result.outcome is DispatchOutcome.FAILED
+    assert "NotClearedError" in result.log
+    assert engine.requests == []

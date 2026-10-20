@@ -4,8 +4,9 @@ In ``record`` mode a request whose key is already recorded is answered from the 
 *hit*), otherwise the inner agent answers live and the answer is appended; in ``replay`` mode the
 inner agent is never called and a request with no recorded answer raises ``ReplayMiss``
 (permanent) after an ERROR log. The key is the sha256 of the canonical request: task,
-instructions, question, shape, context blocks, tools and attachment digests (budget and deadline
-are not part of it, so a replayed take may use a different clock).
+instructions, question, shape, context blocks, tools, attachment digests and the history when
+there is one (budget and deadline are not part of it, so a replayed take may use a different
+clock).
 
 Every answer says where it came from (invariant 9, PPMA#324): a live answer in record mode keeps
 the inner agent's provenance with its adapter marked ``record:`` (``record:claude-code``), and a
@@ -75,25 +76,32 @@ def _shape_identity(request: AskRequest) -> dict[str, Any]:
 
 
 def ask_request_key(request: AskRequest) -> str:
-    """Semantic key for ``ask``: everything the model sees, nothing a take regenerates."""
-    return request_key(
-        {
-            "port": "ask",
-            "task": request.task,
-            "instructions": request.instructions,
-            "question": request.question,
-            "shape": _shape_identity(request),
-            "context": [
-                {"label": block.label, "content": block.content, "media_type": block.media_type}
-                for block in request.context
-            ],
-            "tools": [
-                {"name": tool.name, "description": tool.description, "schema": dict(tool.schema)}
-                for tool in request.tools
-            ],
-            "attachments": [_attachment_identity(item) for item in request.attachments],
-        }
-    )
+    """Semantic key for ``ask``: everything the model sees, nothing a take regenerates.
+
+    ``history`` enters the key only when there is one, so a request without it keeps the key it
+    had before history existed (recorded cassettes still replay).
+    """
+    payload: dict[str, Any] = {
+        "port": "ask",
+        "task": request.task,
+        "instructions": request.instructions,
+        "question": request.question,
+        "shape": _shape_identity(request),
+        "context": [
+            {"label": block.label, "content": block.content, "media_type": block.media_type}
+            for block in request.context
+        ],
+        "tools": [
+            {"name": tool.name, "description": tool.description, "schema": dict(tool.schema)}
+            for tool in request.tools
+        ],
+        "attachments": [_attachment_identity(item) for item in request.attachments],
+    }
+    if request.history:
+        payload["history"] = [
+            {"role": message.role, "text": message.text} for message in request.history
+        ]
+    return request_key(payload)
 
 
 def _payload(answer: AskAnswer) -> AskPayload:
