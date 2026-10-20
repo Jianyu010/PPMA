@@ -478,7 +478,7 @@ class EpistemicCore:
         whose lexicographic order is their commit order.
         """
         records = await self._state.list(space, prefix=ASK_REFUSALS_PREFIX)
-        newest = sorted(records, key=lambda record: record.key)[-limit:]
+        newest = sorted(records, key=lambda record: record.key)[-limit:] if limit > 0 else []
         return [dict(record.value) for record in newest]
 
     async def unhandled(self, space: str) -> list[LedgerEntry]:
