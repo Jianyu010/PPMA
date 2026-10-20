@@ -61,7 +61,8 @@ NEXT_HEADING = re.compile(r"^## ")
 BULLET = re.compile(r"^- ")
 DATED = re.compile(r"^- (\d{4}-\d{2}-\d{2})\b")
 SUMMARY = re.compile(r"^- \d{4}-\d{2}-\d{2} — \*\*" + re.escape(SUMMARY_LABEL) + r"\*\*")
-TITLE_TEXT = re.compile(r"\*\*(.+?)\*\*")
+TITLE_TEXT = re.compile(r"\*\*((?:(?!\n\s*\n).)+?)\*\*", re.S)
+HEADING = re.compile(r"^#+\s*(?:\d{4}-\d{2}-\d{2}\s*[—\u2013:-]\s*)?")
 ENTRY_FILE = re.compile(r"^(\d{4}-\d{2}-\d{2})-[^/]+\.md$")
 
 LOG_HEADER = """# Status log
@@ -212,7 +213,7 @@ def file_entry(name: str, text: str) -> list[str]:
     lines = _strip(text.strip("\n").split("\n"))
     if DATED.match(lines[0]):
         return lines
-    first = lines[0].removeprefix("- ").strip()
+    first = HEADING.sub("", lines[0].removeprefix("- ").strip())
     rest = [f"  {line}" if line.strip() else "" for line in lines[1:]]
     return [f"- {name[:10]} — {first}", *rest]
 
@@ -244,7 +245,8 @@ def pending(agents: str, on: str | None = None, files: Files | None = None) -> l
 
 def titles(entries: list[str]) -> str:
     """The fallback summary: each folded entry's bold title."""
-    names = [m.group(1).rstrip(":").strip() for e in entries if (m := TITLE_TEXT.search(e))]
+    found = (TITLE_TEXT.search(e) for e in entries)
+    names = [" ".join(m.group(1).split()).rstrip(":").strip() for m in found if m]
     return "; ".join(names) + "." if names else f"{len(entries)} changes."
 
 
