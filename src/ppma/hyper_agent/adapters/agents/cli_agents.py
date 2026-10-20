@@ -220,11 +220,14 @@ def _default_workdir_root() -> Path:
     empty over the child — because the agent has to read its own ``cwd``.
     """
     global _fallback_root
-    root = Path(tempfile.gettempdir()) / f"ppma-cli-{os.getuid()}"
-    with contextlib.suppress(OSError):  # a file or someone else's dir there: fall back below
-        root.mkdir(mode=0o700, exist_ok=True)
-    if _ours(root):
-        return root
+    # Windows does not provide os.getuid() or a reliable POSIX permission check.
+    # Use the private per-process fallback there rather than trust a predictable path.
+    if hasattr(os, "getuid"):
+        root = Path(tempfile.gettempdir()) / f"ppma-cli-{os.getuid()}"
+        with contextlib.suppress(OSError):  # pre-created file or untrusted dir: fallback
+            root.mkdir(mode=0o700, exist_ok=True)
+        if _ours(root):
+            return root
     with _fallback_lock:  # asks reach here on worker threads: one fallback per process (F5)
         if _fallback_root is None:  # removed at exit
             _fallback_root = Path(tempfile.mkdtemp(prefix="ppma-cli-"))
@@ -255,6 +258,8 @@ def _ours(path: Path) -> bool:
 
     A shared temp dir lets another user create the name first; such a directory (or a
     symlink) is never used, and the caller falls back to a private ``mkdtemp``."""
+    if not hasattr(os, "getuid"):
+        return False
     try:
         info = path.lstat()
     except OSError:
