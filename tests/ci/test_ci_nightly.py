@@ -92,3 +92,14 @@ def test_summaries_are_collected_and_trimmed(tmp_path: Path) -> None:
     (tmp_path / "scenarios-pinned" / "summary.md").write_text("x" * 10000)
     assert collect_summaries(tmp_path).endswith("(trimmed)")
     assert collect_summaries(None) == ""
+
+
+def test_the_nightly_fetches_no_git() -> None:
+    """github.com stalls on hp-laptop while the API works (#892): no job may use a git checkout."""
+    root = Path(__file__).resolve().parents[2]
+    source = (root / ".github" / "workflows" / "nightly.yml").read_text()
+    assert "uses: actions/checkout" not in source
+    assert source.count("/tarball/$GITHUB_SHA") == 2  # soak and live
+    assert "/contents/scripts/$f?ref=$REF" in source.split("\n  report:\n", 1)[1]
+    # A report that cannot run still says so on the run (#892).
+    assert "if: ${{ failure() || cancelled() }}" in source.split("\n  report:\n", 1)[1]

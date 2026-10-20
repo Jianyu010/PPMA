@@ -73,10 +73,23 @@ jobs:
         if: ${{ env.SOAK_ON != 'true' }}
         run: echo "The live-model soak is off; the owner sets SOAK_NIGHTLY=true to run it (#442)."
 
-      - uses: actions/checkout@v7
+      # Not actions/checkout: on hp-laptop github.com stalls while the API works (#892, as ci.yml
+      # since #518). The tree is the API tarball at github.sha; nothing keeps the token.
+      - name: Fetch the tree (API tarball, no git)
         if: ${{ env.SOAK_ON == 'true' }}
-        with:
-          persist-credentials: false
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          curl -sSfL --connect-timeout 10 --max-time 120 --retry 5 --retry-all-errors \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            -o "$RUNNER_TEMP/tree.tar.gz" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA"
+          tar -xzf "$RUNNER_TEMP/tree.tar.gz" -C "$GITHUB_WORKSPACE" --strip-components=1 \
+            --no-same-owner
+          rm -f "$RUNNER_TEMP/tree.tar.gz"
 
       - uses: astral-sh/setup-uv@v7
         if: ${{ env.SOAK_ON == 'true' && runner.environment == 'github-hosted' }}
@@ -150,10 +163,23 @@ jobs:
         if: ${{ env.LIVE_ON != 'true' }}
         run: echo "The live tests run with the soak; the owner sets SOAK_NIGHTLY=true to run them (#527)."
 
-      - uses: actions/checkout@v7
+      # Not actions/checkout: on hp-laptop github.com stalls while the API works (#892, as ci.yml
+      # since #518). The tree is the API tarball at github.sha; nothing keeps the token.
+      - name: Fetch the tree (API tarball, no git)
         if: ${{ env.LIVE_ON == 'true' }}
-        with:
-          persist-credentials: false
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          curl -sSfL --connect-timeout 10 --max-time 120 --retry 5 --retry-all-errors \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            -o "$RUNNER_TEMP/tree.tar.gz" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA"
+          tar -xzf "$RUNNER_TEMP/tree.tar.gz" -C "$GITHUB_WORKSPACE" --strip-components=1 \
+            --no-same-owner
+          rm -f "$RUNNER_TEMP/tree.tar.gz"
 
       - uses: astral-sh/setup-uv@v7
         if: ${{ env.LIVE_ON == 'true' && runner.environment == 'github-hosted' }}
@@ -239,22 +265,33 @@ jobs:
     needs: [check, soak, live]
     if: ${{ always() && github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
-    timeout-minutes: 5
+    timeout-minutes: 8
     permissions:
       actions: read
       contents: read
       issues: write
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          sparse-checkout: scripts/ci_nightly.py
-          # Its own directory: a sparse checkout left in the shared workspace breaks the next
-          # full checkout on a self-hosted runner.
-          path: .ci-sparse
-          sparse-checkout-cone-mode: false
+      - name: Fetch main's nightly script (contents API, not git)
+        # As the gate fetches ci_gate.py (#510): a checkout hung for 2x 136 s and the job timed out
+        # with no issue filed (#892). Bounded so the last step below still has time to run.
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.sha }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/nightly/scripts"
+          for f in ci_nightly.py; do
+            curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
+              -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
+              -o "$RUNNER_TEMP/nightly/scripts/$f" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/$f?ref=$REF"
+          done
 
-      - env:
+      - name: Open, update or close the nightly issue
+        # Bounded too (2 + 4 of the job's 8 minutes; each API call has a 30 s timeout): a stalled
+        # call fails this step, and the last step still runs (#895 review).
+        timeout-minutes: 4
+        env:
           GITHUB_TOKEN: ${{ github.token }}
           NEEDS: ${{ toJSON(needs) }}
           SOAK_SUMMARY: ${{ needs.soak.outputs.summary }}
@@ -268,4 +305,25 @@ jobs:
           if [ -n "$LIVE_SUMMARY" ]; then
             printf '%s\n' "$LIVE_SUMMARY" > "$summaries/live/summary.md"
           fi
-          python3 .ci-sparse/scripts/ci_nightly.py --needs "$NEEDS" --summaries "$summaries"
+          python3 "$RUNNER_TEMP"/nightly/scripts/ci_nightly.py --needs "$NEEDS" --summaries "$summaries"
+
+      - name: The report did not finish
+        # The report could not run or finish (the fetch or the API failed, or the job was
+        # cancelled): the night's results may reach no issue, so the run says so itself, red and
+        # in its summary, and GitHub's failed-run notice reaches the owner (#892). Filing from
+        # here would need the same API that just failed.
+        if: ${{ failure() || cancelled() }}
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          echo "::error::The nightly report did not finish: the source/nightly issue may not show this night (#892)"
+          {
+            echo "## The nightly report did not finish"
+            echo
+            echo "The report step did not finish, so the \`source/nightly\` issue may not show this night (it may have been opened or commented on before the step broke). Jobs:"
+            echo
+            echo '```json'
+            printf '%s\n' "$NEEDS"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 1
