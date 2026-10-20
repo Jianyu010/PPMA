@@ -194,12 +194,18 @@ def test_a_stopped_plan_or_one_with_no_next_step_is_never_stale() -> None:
     assert find_gaps(entries, {"r1": stopped, "r2": fired}, {}, scope=("e1",), now=NOW) == ()
 
 
-def test_gaps_are_sorted_and_capped() -> None:
+def test_gaps_are_sorted_and_the_due_ones_capped_after_the_answered_are_left_out() -> None:
+    """#971 review F1: the cap counts only the gaps still due, so the ones past it are shown once
+    those before it are answered."""
     entries = {f"e{i}": commitment(f"e{i}", until=TUESDAY) for i in range(MAX_GAPS + 2)}
     plans = {f"r{i}": reminder(f"r{i}", about=(f"e{i}",), at=FRIDAY) for i in range(MAX_GAPS + 2)}
     gaps = find_gaps(entries, plans, {}, scope=tuple(entries), now=NOW + timedelta(hours=1))
-    assert len(gaps) == MAX_GAPS
+    assert len(gaps) == MAX_GAPS + 2
     assert [gap.key for gap in gaps] == sorted(gap.key for gap in gaps)
+    first = due(gaps, {})
+    assert first == gaps[:MAX_GAPS]
+    answered = {marker_key(gap): {"stamp": gap.stamp, "resolved": True} for gap in first}
+    assert due(gaps, answered) == gaps[MAX_GAPS:]
 
 
 def test_addressed_stale_by_touching_the_plan_or_its_entry() -> None:

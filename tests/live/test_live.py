@@ -351,16 +351,10 @@ async def test_a_moved_reminder_follows_the_commitment(tmp_path: Path) -> None:
                 await asyncio.sleep(2.0)
 
         state = app.state.views._state
-        setting = await state.get(LOCAL_SPACE, "settings/timezone")
-        name = None
-        if setting is not None:
-            for key in ("pinned", "detected"):
-                found = setting.value.get(key)
-                if isinstance(found, str) and found:
-                    name = found
-                    break
-        tz = ZoneInfo(name) if name is not None else datetime.now().astimezone().tzinfo
-        assert tz is not None
+        # The zone PPMA itself writes the user's times in (#668): pinned, detected or the host's.
+        response = await helpers.request(app, "GET", "/_local/timezone", headers=AUTH)
+        assert response.status == 200, response.body
+        tz = ZoneInfo(str(response.json()["zone"]))
         tomorrow = (datetime.now(tz) + timedelta(days=1)).date()
         friday = tomorrow + timedelta(days=(4 - tomorrow.weekday()) % 7)
         print(f"\n[live] moved reminder: tomorrow={tomorrow} friday={friday} zone={tz}")
@@ -377,8 +371,7 @@ async def test_a_moved_reminder_follows_the_commitment(tmp_path: Path) -> None:
             datetime.fromisoformat(str(timer["due_at"])).astimezone(tz).date() for timer in pending
         ]
         print("[live] pending plan_step timers:", sorted(dates))
-        assert all(date >= friday for date in dates), sorted(dates)
-        assert any(date >= friday for date in dates)
+        assert min(dates) == friday, sorted(dates)
 
         commitments = [
             record.value

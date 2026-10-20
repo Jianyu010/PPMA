@@ -13,8 +13,12 @@ from typing import Any
 
 import pytest
 
+from ppma.core.decisions import Delta
+from ppma.core.facade.wake import WakeInput, dedupe_markers
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskRequest
+from ppma.storage.ports.read import CommitProvenance
+from ppma.storage.ports.write import StateChange
 from tests.api import system_helpers as v0
 
 ADD_BLOCK = "notes.add_block"
@@ -310,3 +314,57 @@ async def test_amending_a_plan_past_its_entrys_until_gets_one_plan_check_wake(
         assert unmet
         await asyncio.sleep(0.2)
         assert len(v0.requests_for(agent, "command.decide")) == 3
+
+
+@pytest.mark.anyio
+async def test_a_plan_check_wake_finds_a_gap_whose_entry_is_missing(tmp_path: Path) -> None:
+    """#971 review F4: a ``plan_check`` wake names the plan, so a gap whose entry is missing is
+    shown on it even though no ref names an entry in state. An install drops unknown ids from
+    ``about`` today, so the plan record is written as an older one could have been."""
+    tuesday = datetime.now(UTC) + timedelta(days=2)
+    agent = FakeAgent(
+        {
+            "ingest.intake": _intake_commitment(tuesday),
+            "command.decide": [_install("p1", tuesday), v0.SILENT_DECIDE],
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(
+            app,
+            v0.event(
+                "user.request", payload={"text": "Remind me to call my mother tomorrow evening"}
+            ),
+        )
+        await v0.wait_for(lambda: _plan_installed(app))
+        await _decide_count_stays(app, agent, 1)
+        plan = (await v0.records(app, "surface/plans/"))["surface/plans/p1"]
+        store = app.state.views._state
+        await store.commit(
+            v0.SPACE,
+            [StateChange("surface/plans/p1", {**plan, "about": [*plan["about"], "ghost"]})],
+            CommitProvenance(
+                actor="test", trigger="test", decision_id=None, basis=(), at=datetime.now(UTC)
+            ),
+        )
+
+        await app.state.core._wake.run(
+            v0.SPACE, trigger="test", extra=WakeInput(kinds=("plan_check",), refs=("ghost", "p1"))
+        )
+
+        second = v0.requests_for(agent, "command.decide")[1]
+        lines = _must_answer(second)
+        assert len(lines) == 1
+        assert "plan p1" in lines[0]
+        assert "about ghost, which is missing" in lines[0]
+        marker = await _marker(app, "stale:p1:ghost")
+        assert marker["rewoken"] is True
+
+
+def test_one_marker_per_key_the_later_one_winning() -> None:
+    """#971 review F3: a decision that answers a stale gap and makes it again as an overrun
+    commits one marker for that key, the overrun's."""
+    first = Delta(key="surface/plan_check/stale:p1:e1", value={"stamp": "a|v1", "resolved": True})
+    later = Delta(key="surface/plan_check/stale:p1:e1", value={"stamp": "a|v2", "rewoken": True})
+    assert dedupe_markers((first, later)) == (later,)

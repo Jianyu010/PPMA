@@ -25,7 +25,8 @@ PLAN_CHECK_PREFIX = "surface/plan_check/"
 """Prefix of the plan check's markers (#909): one per gap, at ``<prefix><gap.key>``."""
 
 MAX_GAPS = 8
-"""The most gaps one wake shows the model (#909); the rest wait for a later wake."""
+"""The most gaps one wake shows the model (#909), counted after the answered ones are left out
+(:func:`due`), so the rest are shown on a later wake once these are answered."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,7 +65,7 @@ def find_gaps(
     scope: Iterable[str],
     now: datetime,
 ) -> tuple[Gap, ...]:
-    """The gaps among ``scope``'s entries (#909), sorted by key, at most :data:`MAX_GAPS`.
+    """The gaps among ``scope``'s entries (#909), sorted by key (:func:`due` caps them).
 
     Only an entry in ``scope`` counts. A stale gap needs an active plan with a next occurrence
     at or after ``now`` and one of its ``about`` entries in scope that is missing, retired,
@@ -115,7 +116,7 @@ def find_gaps(
                     ),
                 )
             )
-    return tuple(sorted(found, key=lambda gap: gap.key)[:MAX_GAPS])
+    return tuple(sorted(found, key=lambda gap: gap.key))
 
 
 def addressed(gap: Gap, plans_touched: Sequence[Plan], commands: Sequence[CommandDraft]) -> bool:
@@ -143,7 +144,9 @@ def due(gaps: Sequence[Gap], markers: Mapping[str, Mapping[str, Any]]) -> tuple[
     as unmet (``resolved`` with ``gave_up``). A marker written by the first decision (``rewoken``
     alone) keeps the gap due for exactly that one ``plan_check`` wake; a changed stamp (the entry
     or the plan moved again) makes it due again. ``markers`` maps the full record keys
-    (:func:`marker_key`) to their values.
+    (:func:`marker_key`) to their values. At most :data:`MAX_GAPS` are kept, counted after the
+    answered ones are left out, so a gap past the cap is shown once those before it are answered
+    (#971 review F1).
     """
     kept: list[Gap] = []
     for gap in gaps:
@@ -155,7 +158,7 @@ def due(gaps: Sequence[Gap], markers: Mapping[str, Mapping[str, Any]]) -> tuple[
         ):
             continue
         kept.append(gap)
-    return tuple(kept)
+    return tuple(kept[:MAX_GAPS])
 
 
 def is_overrun(

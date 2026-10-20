@@ -229,6 +229,12 @@ def _marker_delta(
     return Delta(key=marker_key(gap), value=value)
 
 
+def dedupe_markers(deltas: Sequence[Delta]) -> tuple[Delta, ...]:
+    """One delta per key, the later one winning: a decision that answers a stale gap and makes it
+    again as an overrun commits the overrun's marker alone (#971 review F3)."""
+    return tuple({delta.key: delta for delta in deltas}.values())
+
+
 class Wake:
     """Runs and commits Commander wakes for the facade."""
 
@@ -471,23 +477,32 @@ class Wake:
         woke us, that no decision has answered or been rewoken for.
 
         The scope is the entry ids among the wake's plain refs plus the ``about`` entries of
-        active plans that name any of them. When nothing that woke us names an entry (a timer,
-        a lone work record) there are no gaps, and no markers are read.
+        active plans that name any of them or that a ref names (a ``plan_check`` wake names its
+        plans, so a gap whose entry is missing is still found on it, #971 review F4). When
+        nothing that woke us names an entry or a plan (a timer, a lone work record) there are no
+        gaps, and no markers are read.
         """
-        entries = await self._commit.entries(space)
-        woke_entries = {ref for ref in woke_by.plain_refs if ref in entries}
-        if not woke_entries:
+        refs = set(woke_by.plain_refs)
+        if not refs:
             return NO_GAPS
+        entries = await self._commit.entries(space)
         plans = await load_plans(self._commit.state, space)
+        woke_entries = refs.intersection(entries)
+        named_plans = refs.intersection(plans)
+        if not woke_entries and not named_plans:
+            return NO_GAPS
         scope = set(woke_entries)
         for plan in plans.values():
-            if plan.active and woke_entries.intersection(plan.about):
+            if plan.active and (
+                plan.plan_id in named_plans or woke_entries.intersection(plan.about)
+            ):
                 scope.update(plan.about)
         markers = {
             record.key: record.value
             for record in await self._commit.state.list(space, prefix=PLAN_CHECK_PREFIX)
         }
-        gaps = due(find_gaps(entries, plans, work, scope=scope, now=self._commit.clock()), markers)
+        found = find_gaps(entries, plans, work, scope=scope, now=self._commit.clock())
+        gaps = due(found, markers)
         return _GapCheck(gaps, markers, plans)
 
     async def _receipts(self, space: str, events: Sequence[str]) -> dict[str, receipts.Receipt]:
@@ -807,7 +822,7 @@ class Wake:
                     },
                 )
             )
-        return tuple(marker_deltas), tuple(unmet)
+        return dedupe_markers(marker_deltas), tuple(unmet)
 
     async def _new_overruns(
         self, space: str, check: _GapCheck, plan_result: PlanResult, *, now: datetime
