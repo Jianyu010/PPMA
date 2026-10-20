@@ -103,7 +103,7 @@ jobs:
       group: gate-auto-${{ github.event.workflow_run.head_sha || inputs.pr || 'sweep' }}
       cancel-in-progress: true
     permissions:
-      actions: read
+      actions: write # the sweep re-runs a review run that ended without a review (#927)
       contents: read
       checks: read
       issues: read # the PR's base_ref_changed events

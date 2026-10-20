@@ -1,7 +1,12 @@
 """Unit tests for the pure parts of bin/review-pr: python3 -m unittest discover tests"""
 import importlib.machinery
 import importlib.util
+import os
+import tempfile
+import threading
+import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 _path = Path(__file__).resolve().parent.parent / "bin/review-pr"
@@ -273,6 +278,143 @@ class Settings(unittest.TestCase):
 
     def test_missing_file_is_empty(self):
         self.assertEqual(rp.load_settings(rp.Path("/nonexistent/settings.env")), {})
+
+
+RATE_LIMIT_EVENT = (
+    '{"type": "error", "error": {"name": "APIError", "data": {"message": "Rate limit exceeded for '
+    'api_key: hashedkeyplaceholder. Limit type: '
+    'max_parallel_requests. Current limit: 10, Remaining: 0. Limit resets at: 2026-10-20 12:05:42 '
+    'UTC", "statusCode": 429, "isRetryable": true}}}')
+
+
+class Patched:
+    """Set module attributes for one test and restore them after."""
+
+    def __init__(self, **values):
+        self.values = values
+        self.saved = {}
+
+    def __enter__(self):
+        for name, value in self.values.items():
+            self.saved[name] = getattr(rp, name)
+            setattr(rp, name, value)
+
+    def __exit__(self, *exc):
+        for name, value in self.saved.items():
+            setattr(rp, name, value)
+
+
+class RateLimit(unittest.TestCase):
+    def test_reset_drops_the_gateways_mislabelled_hours(self):
+        # Seen on 2026-10-20 (#927): "resets at 12:05:42 UTC" at 04:04:42Z, one minute later.
+        from datetime import datetime, timezone
+        now = datetime(2026, 10, 20, 4, 4, 42, tzinfo=timezone.utc)
+        self.assertEqual(rp.reset_in(RATE_LIMIT_EVENT, now), 60)
+        self.assertEqual(rp.reset_in("Limit resets at: 2026-10-20 04:05:12 UTC", now), 30)
+        self.assertEqual(rp.reset_in("Limit resets at: 2026-10-20 04:04:12 UTC", now), 0)  # just past
+        self.assertIsNone(rp.reset_in("Limit resets at: 2026-10-20 04:34:42 UTC", now))  # far off
+        self.assertIsNone(rp.reset_in("no time here", now))
+
+    def test_pause_honours_a_near_reset_else_backs_off(self):
+        self.assertTrue(65 <= rp.rate_limit_pause(rp.RateLimited("x", 60), 0) < 75)
+        self.assertTrue(30 <= rp.rate_limit_pause(rp.RateLimited("x"), 0) < 40)
+        self.assertTrue(240 <= rp.rate_limit_pause(rp.RateLimited("x"), 9) <= rp.RATE_LIMIT_MAX_PAUSE)
+
+    def test_opencode_429_is_rate_limited_and_hides_the_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            oc = home / "opencode/node_modules/opencode-linux-x64/bin/opencode"
+            oc.parent.mkdir(parents=True)
+            oc.write_text("#!/bin/sh\ncat >/dev/null\ncat <<'X'\n" + RATE_LIMIT_EVENT + "\nX\nexit 1\n")
+            oc.chmod(0o755)
+            os.environ.setdefault("REVIEW_LLM_BASE_URL", "http://127.0.0.1:1/v1")
+            with self.assertRaises(rp.RateLimited) as caught:
+                rp.run_opencode("bundle", home, "csi/m", timeout=30)
+            self.assertNotIn("hashedkeyplaceholder", str(caught.exception))
+            oc.write_text("#!/bin/sh\ncat >/dev/null\necho '{\"type\": \"error\", \"error\": \"boom\"}'\n")
+            with self.assertRaises(rp.ReviewError) as caught:
+                rp.run_opencode("bundle", home, "csi/m", timeout=30)
+            self.assertNotIsInstance(caught.exception, rp.RateLimited)
+
+    def run_generate(self, outcomes, **settings):
+        calls, sleeps = [], []
+
+        def fake_run(bundle, home, model, timeout):
+            calls.append(timeout)
+            outcome = outcomes.pop(0)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        with tempfile.TemporaryDirectory() as tmp, Patched(
+                run_opencode=fake_run, SLOT_DIR=Path(tmp),
+                _deadline=rp.time.monotonic() + 1000, **settings), \
+                mock.patch.object(rp.time, "sleep", sleeps.append):
+            result = rp.generate("b", Path(tmp), "m")
+        return result, calls, sleeps
+
+    def test_rate_limit_retries_without_spending_an_attempt(self):
+        limited = rp.RateLimited("429", None)
+        result, calls, sleeps = self.run_generate(
+            [limited, limited, rp.ReviewError("bad json"), '{"summary": "ok"}'])
+        self.assertEqual(result, {"summary": "ok"})
+        self.assertEqual(len(calls), 4)  # two 429s, then both attempts
+        self.assertEqual(len(sleeps), 2)
+
+    def test_rate_limit_that_does_not_clear_is_not_run_not_failed(self):
+        with self.assertRaises(rp.ReviewNotRun):
+            self.run_generate([rp.RateLimited("429")] * 20, RATE_LIMIT_WAIT=100)
+
+    def test_ordinary_failures_still_fail_after_two_attempts(self):
+        with self.assertRaises(rp.ReviewError) as caught:
+            self.run_generate([rp.ReviewError("a"), rp.ReviewError("b")])
+        self.assertNotIsInstance(caught.exception, rp.ReviewNotRun)
+
+
+class Slots(unittest.TestCase):
+    def test_slots_are_exclusive_across_holders_and_freed_on_exit(self):
+        with tempfile.TemporaryDirectory() as tmp, Patched(SLOT_DIR=Path(tmp), SLOTS=2):
+            with rp.review_slot(), rp.review_slot():
+                self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ["1", "2"])
+                # Both slots are held: a third holder queues until the deadline, then is not run.
+                with Patched(_deadline=rp.time.monotonic() + rp.MIN_ATTEMPT_SECONDS), \
+                        self.assertRaises(rp.ReviewNotRun):
+                    with rp.review_slot():
+                        self.fail("got a third slot")
+            with rp.review_slot(), rp.review_slot():
+                pass  # released on exit
+
+    def test_a_queued_review_runs_when_a_slot_frees(self):
+        with tempfile.TemporaryDirectory() as tmp, Patched(SLOT_DIR=Path(tmp), SLOTS=1,
+                                                           SLOT_POLL_SECONDS=0):
+            got = threading.Event()
+            release = threading.Event()
+
+            def holder():
+                with rp.review_slot():
+                    got.set()
+                    release.wait(5)
+
+            thread = threading.Thread(target=holder)
+            thread.start()
+            got.wait(5)
+            threading.Timer(0.3, release.set).start()
+            started = time.monotonic()
+            with rp.review_slot():
+                waited = time.monotonic() - started
+            thread.join()
+            self.assertGreater(waited, 0.2)
+
+    def test_read_only_slot_files_still_lock(self):
+        with tempfile.TemporaryDirectory() as tmp, Patched(SLOT_DIR=Path(tmp), SLOTS=1):
+            (Path(tmp) / "1").touch()
+            os.chmod(Path(tmp) / "1", 0o444)
+            os.chmod(tmp, 0o555)
+            try:
+                with rp.review_slot():
+                    pass
+            finally:
+                os.chmod(tmp, 0o755)
 
 
 if __name__ == "__main__":
