@@ -28,8 +28,8 @@ AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 
 UNREACHABLE = (
     "PPMA could not reach Google (oauth2.googleapis.com) to finish the sign-in. Try again in a"
-    " minute; if it keeps failing and your network needs a proxy, turn on the system proxy"
-    " (System Settings → Network → Proxies) or set PPMA_GOOGLE_PROXY."
+    " minute; if your network uses a proxy, check the OS proxy settings or set"
+    " PPMA_GOOGLE_PROXY, then fully restart PPMA."
 )
 """The browser may reach Google through a proxy the bridge does not use (#709); the code
 exchange then fails on the network, which is not a credentials problem. A 502/503/504 may also be
