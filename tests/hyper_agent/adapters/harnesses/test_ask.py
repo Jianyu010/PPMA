@@ -140,7 +140,6 @@ def test_explicit_budget_refusal_is_not_a_generic_failure(tmp_path: Path, calls:
     assert agent.requests[-1].task == "mission.run"
 
 
-
 def test_unverifiable_hard_cap_is_failed_not_budget_exceeded(tmp_path: Path) -> None:
     """F3: unsupported hard-money capability never masquerades as exhausted spend."""
     error = UnverifiableBudgetError("cannot verify provider cap; nothing was sent")
