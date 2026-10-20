@@ -824,3 +824,18 @@ def test_only_the_newest_refusals_are_kept() -> None:
     assert keys == [
         f"{ASK_REFUSALS_PREFIX}01J{index:023d}" for index in range(5, RECENT_REFUSALS + 5)
     ]
+
+
+def test_a_refusal_basis_item_has_the_decision_basis_shape() -> None:
+    """#559 review F1: a refusal is a ``{kind, ref, note}`` basis item, like every other."""
+    from ppma.core.commit import refusal_basis
+    from ppma.core.decisions import Refusal
+
+    item = refusal_basis(
+        Refusal(engine="codex", missing=("health",), level="cloud", task="ingest.gate")
+    )
+    assert item == {
+        "kind": "refusal",
+        "ref": "codex",
+        "note": "engine=codex level=cloud missing=health task=ingest.gate",
+    }

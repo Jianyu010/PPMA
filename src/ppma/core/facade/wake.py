@@ -764,15 +764,18 @@ class Wake:
                     refusal=proposal.refusal,
                 )
             )
-            existing = await self._commit.state.list(space, prefix=ASK_REFUSALS_PREFIX)
-            deltas.extend(refusal_prune_deltas([record.key for record in existing]))
 
         async def build(version: int) -> ActivationDecision:
+            # The prune set is read per attempt, so a retried commit never deletes a stale key.
+            prune: list[Delta] = []
+            if proposal.refusal is not None:
+                existing = await self._commit.state.list(space, prefix=ASK_REFUSALS_PREFIX)
+                prune = refusal_prune_deltas([record.key for record in existing])
             return decision(
                 decision_id,
                 rationale=rationale,
                 basis=basis,
-                deltas=deltas,
+                deltas=[*deltas, *prune],
                 expected_version=version,
             )
 

@@ -87,7 +87,7 @@ _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 def refusal_basis(refusal: Refusal) -> dict[str, Any]:
     """One decision-basis entry naming an engine refusal as data (#559)."""
-    return {"kind": "refusal", **refusal.render()}
+    return {"kind": "refusal", "ref": refusal.engine, "note": refusal.note()}
 
 
 def refusal_delta(decision_id: str, *, at: datetime, trigger: str, refusal: Refusal) -> Delta:
@@ -343,11 +343,6 @@ class Committer:
             changes.append(
                 _to_change(refusal_delta(decision_id, at=at, trigger=trigger, refusal=refusal))
             )
-            existing = await self._state.list(space, prefix=ASK_REFUSALS_PREFIX)
-            changes.extend(
-                _to_change(delta)
-                for delta in refusal_prune_deltas([record.key for record in existing])
-            )
         changes.extend(_to_change(delta) for delta in extra)
         if timer_key is not None:
             timer = await self._state.get(space, timer_key)
@@ -379,7 +374,16 @@ class Committer:
         for _ in range(5):
             version = await self._state.version(space)
             tallies = await tally_deltas(self._state, space, extra)
-            changes = [*base_changes, *(_to_change(delta) for delta in tallies)]
+            # The prune set is read at this version, so a retry never deletes a stale key (#559).
+            prune: list[Delta] = []
+            if refusal is not None:
+                existing = await self._state.list(space, prefix=ASK_REFUSALS_PREFIX)
+                prune = refusal_prune_deltas([record.key for record in existing])
+            changes = [
+                *base_changes,
+                *(_to_change(delta) for delta in tallies),
+                *(_to_change(delta) for delta in prune),
+            ]
             try:
                 result = await self._state.commit(
                     space, tuple(changes), provenance, expected_version=version
