@@ -655,7 +655,7 @@ async def test_concurrent_core_asks_are_serialized_and_clean_between_calls(tmp_p
     release = anyio.Event()
     arrivals: list[bool] = []
     events = (
-        b'{"type":"item.completed","item":{"type":"agent_message","text":"OK"}}\\n'
+        b'{"type":"item.completed","item":{"type":"agent_message","text":"OK"}}\n'
         b'{"type":"turn.completed"}'
     )
 
