@@ -31,7 +31,7 @@ These replace the demo profile's ``/_demo/ledger``, ``/_demo/status`` and ``/_de
 import asyncio
 import ipaddress
 import tempfile
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any, cast
@@ -86,7 +86,8 @@ def loopback_only(request: Request) -> None:
 class LocalState:
     """What the local routes read: the tap, the activity board, the agent's tally (optional),
     the rule-13 hold counts (optional), the exporter (optional: no ``/_local/export`` without
-    one) and the automatic backup's last result (optional)."""
+    one), the automatic backup's last result (optional), the durable refusal list (optional;
+    ``None``: none) and the current engine trust (optional)."""
 
     tap: LedgerTap
     activity: ActivityBoard
@@ -96,11 +97,40 @@ class LocalState:
     backup: Callable[[], Any] | None = None
     attention: AttentionMetrics | None = None
     calibration: CalibrationReport | None = None
+    refusals: Callable[[str], Awaitable[Sequence[Mapping[str, Any]]]] | None = None
+    engines: Callable[[], list[dict[str, Any]]] | None = None
 
 
-def _flow(local: LocalState, space: str, inference: Any) -> dict[str, Any]:
+def _normalize(text: Any) -> str:
+    """An engine id compared the way the GUI compares it (``claude-code`` == ``claude_code``)."""
+    return str(text or "").replace("-", "_").lower()
+
+
+def _mark_refusal(item: Mapping[str, Any], engines: list[dict[str, Any]]) -> dict[str, Any]:
+    """``item`` with ``blocked`` and ``blocked_labels`` against the current engine trust (#559)."""
+    entry = dict(item)
+    missing = [str(label) for label in (entry.get("missing") or [])]
+    engine = _normalize(entry.get("engine"))
+    own = [candidate for candidate in engines if _normalize(candidate.get("engine")) == engine]
+    candidates = own or engines
+    if not candidates:
+        entry["blocked"] = None
+        entry["blocked_labels"] = sorted(missing)
+        return entry
+    blocked_labels = sorted(
+        label
+        for label in missing
+        if any(label not in (candidate.get("cleared") or []) for candidate in candidates)
+    )
+    entry["blocked"] = bool(blocked_labels)
+    entry["blocked_labels"] = blocked_labels
+    return entry
+
+
+async def _flow(local: LocalState, space: str, inference: Any) -> dict[str, Any]:
     """How often the flow policy blocked (ADR-0033, #437): rule-13 holds in ``space`` and the
-    engine's refusals by task (``None`` when there is no tally; refusals are not per space)."""
+    engine's refusals by task (``None`` when there is no tally; refusals are not per space).
+    ``recent`` is the durable list of refusals (#559), each marked blocked or cleared."""
     refused: dict[str, Any] | None = None
     if isinstance(inference, dict):
         tasks = inference.get("tasks") or {}
@@ -110,7 +140,11 @@ def _flow(local: LocalState, space: str, inference: Any) -> dict[str, Any]:
             if isinstance(counts, dict) and counts.get("not_cleared")
         }
         total = (inference.get("failures") or {}).get("not_cleared", 0)
-        refused = {"total": total, "tasks": by_task, "recent": inference.get("refused") or []}
+        recent: list[dict[str, Any]] = []
+        if local.refusals is not None:
+            engines = local.engines() if local.engines is not None else []
+            recent = [_mark_refusal(item, engines) for item in await local.refusals(space)]
+        refused = {"total": total, "tasks": by_task, "recent": recent}
     return {
         "holds": (local.flow or FlowHolds()).snapshot(space),
         "refused": refused,
@@ -185,7 +219,7 @@ def local_router(dependencies: Sequence[Depends]) -> APIRouter:
             "now": _now(),
             **await local.activity.snapshot(space),
             "inference": inference,
-            "flow": _flow(local, space, inference),
+            "flow": await _flow(local, space, inference),
             "backup": local.backup() if local.backup is not None else None,
             "calibration": (
                 await local.calibration.snapshot(space) if local.calibration is not None else None

@@ -19,10 +19,16 @@ from typing import Any
 from ppma.core.calibration import Calibrator
 from ppma.core.commander.commander import Commander
 from ppma.core.commander.plan_timers import PLAN_END, PLAN_STEP
-from ppma.core.commit import Applied, Committer, emitted_id
+from ppma.core.commit import (
+    ASK_REFUSALS_PREFIX,
+    RECENT_REFUSALS,
+    Applied,
+    Committer,
+    emitted_id,
+)
 from ppma.core.core import Handled, Ingested, ResumedDispatch
 from ppma.core.credentials import Credentials, Issued, Revoked
-from ppma.core.decisions import ActivationDecision, BasisRef, Delta
+from ppma.core.decisions import ActivationDecision, BasisRef, Delta, Refusal
 from ppma.core.expiry import ExpiryPolicy
 from ppma.core.facade.bursts import Bursts
 from ppma.core.facade.catch_up import CatchUp
@@ -462,6 +468,19 @@ class EpistemicCore:
             if record.value.get("status") == "queued"
         ]
 
+    async def recent_refusals(
+        self, space: str, *, limit: int = RECENT_REFUSALS
+    ) -> list[dict[str, Any]]:
+        """The newest durable engine-clearance refusals of ``space``, oldest first (#559).
+
+        Read from the committed ``ask_refusals/`` records, not from the in-memory tally, so the
+        home screen's list survives a restart. Bounded to ``limit``; keys are the decision ULIDs,
+        whose lexicographic order is their commit order.
+        """
+        records = await self._state.list(space, prefix=ASK_REFUSALS_PREFIX)
+        newest = sorted(records, key=lambda record: record.key)[-limit:]
+        return [dict(record.value) for record in newest]
+
     async def unhandled(self, space: str) -> list[LedgerEntry]:
         """Accepted events a restart must still handle (``recovery``); no model call. Their
         import markers are noted as when they were recorded, so a replayed finish handled before
@@ -491,7 +510,9 @@ class EpistemicCore:
         """Move the space's recovery cursor past what is handled (``recovery``)."""
         await self._recovery.mark(space, owed)
 
-    async def record_failure(self, trigger: Trigger, reason: str, *, permanent: bool) -> Applied:
+    async def record_failure(
+        self, trigger: Trigger, reason: str, *, permanent: bool, refusal: Refusal | None = None
+    ) -> Applied:
         """Record a trigger the lanes gave up on; a failed import session is closed (plan §9.1)."""
         space, causation_id, correlation_id, ref = self._context(trigger)
         timer_key: str | None = None
@@ -537,6 +558,7 @@ class EpistemicCore:
             correlation_id=correlation_id,
             extra=extra,
             explain_basis=explain_basis,
+            refusal=refusal,
         )
         if permanent:
             import_id = self._import_of(trigger)

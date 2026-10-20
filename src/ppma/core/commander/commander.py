@@ -18,7 +18,7 @@ from ppma.core.commander.answers import CommanderAnswer
 from ppma.core.commander.plans import Plan, Step
 from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.wakes import WokeBy
-from ppma.core.decisions import PLAN_ORIGIN, BasisRef, CommandDraft
+from ppma.core.decisions import PLAN_ORIGIN, BasisRef, CommandDraft, Refusal
 from ppma.core.expiry import ExpiryPolicy
 from ppma.core.ingestor import prompts as event_prompts
 from ppma.core.plugins.registry import PluginRegistry
@@ -160,6 +160,7 @@ class Commander:
                 review="",
                 basis=basis,
                 skipped=reason,
+                refusal=Refusal.from_error(exc),
                 plugin_refs=space_view.plugin_refs,
             )
         settings = assemble.Settings(

@@ -52,6 +52,7 @@ class ClearedAgent:
                 engine=self._inner.name,
                 level=self._trust.level.value,
                 missing=frozenset(missing),
+                task=request.task,
             )
         return await self._inner.ask(request)
 

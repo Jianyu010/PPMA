@@ -19,6 +19,7 @@ from ppma.core import records
 from ppma.core.commander.wakes import WAKE_PREFIX
 from ppma.core.commit import CONVERSE_TURN
 from ppma.core.core import Core, Handled
+from ppma.core.decisions import Refusal
 from ppma.core.triggers import (
     BACKGROUND,
     DISPATCHES,
@@ -578,7 +579,9 @@ class Runtime:
                     permanent = True
                     reason = f"{reason} (gave up after {count} transient failures)"
         try:
-            await self._core.record_failure(trigger, reason, permanent=permanent)
+            await self._core.record_failure(
+                trigger, reason, permanent=permanent, refusal=Refusal.from_error(error)
+            )
         except Exception:
             logger.exception("could not record a failed trigger %r", trigger)
         if self._scheduler is not None and isinstance(trigger, TimerTrigger):

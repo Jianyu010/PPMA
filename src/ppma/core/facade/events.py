@@ -1138,7 +1138,7 @@ class Events:
             ) + extra
             refusal_deltas: tuple[Delta, ...] = ()
             if allow_reread and proposal.refusal is not None:
-                engine, missing = proposal.refusal
+                engine, missing = proposal.refusal.engine, proposal.refusal.missing
                 refusal_deltas = (
                     Delta(
                         refusal_key,
@@ -1171,6 +1171,7 @@ class Events:
                 explain_basis=tuple(
                     item for item in proposal.basis if item.kind in ("reread", "reread_request")
                 ),
+                refusal=proposal.refusal,
             )
             noop = decision(
                 failed_id,

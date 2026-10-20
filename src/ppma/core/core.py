@@ -11,7 +11,7 @@ from typing import Any, Protocol
 
 from ppma.core.commit import Applied
 from ppma.core.credentials import Issued, Revoked
-from ppma.core.decisions import ActivationDecision, DispatchRequest
+from ppma.core.decisions import ActivationDecision, DispatchRequest, Refusal
 from ppma.core.triggers import ContinuationTrigger, Profile, Trigger
 from ppma.core.user_zone import UserZone
 from ppma.storage.ports.read import FileRef, LedgerEntry, StateRecord
@@ -135,8 +135,12 @@ class Core(Protocol):
     ) -> Handled: ...
 
     async def record_failure(
-        self, trigger: Trigger, reason: str, *, permanent: bool
+        self, trigger: Trigger, reason: str, *, permanent: bool, refusal: Refusal | None = None
     ) -> Applied: ...
+
+    async def recent_refusals(self, space: str, *, limit: int = 50) -> Sequence[Mapping[str, Any]]:
+        """The newest durable engine-clearance refusals of ``space``, oldest first (#559)."""
+        ...
 
     async def available_refusals(self, space: str) -> int: ...
 

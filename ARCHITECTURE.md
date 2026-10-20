@@ -297,7 +297,12 @@ renders committed records (it observes the commit stream; bounded per space), th
 `ActivityBoard` (PPMA#116) records each trigger a lane hands to the Core and reads outstanding
 commands and dispatches from state, `OwedAnswers` tracks commands a listening app has not
 answered, and `FlowHolds` counts the `flow_hold` refs of committed decisions (rule 13's holds,
-served with the tally's engine refusals as `/_local/status.flow`, #437). `Runtime.settle` waits until lanes, running tasks and owed answers are quiet; a task
+served with the tally's engine refusals as `/_local/status.flow`, #437). A refused ask (#559)
+also commits a durable `ask_refusals/<decision_id>` record with its engine, level, missing
+labels, task and the concerned trigger (the failed decision's basis names it too); `/_local/status`
+reads the newest 50 per space and marks each still blocked or cleared against the current engine
+trust, so the home screen's list survives a restart while the tally keeps the process counters.
+`Runtime.settle` waits until lanes, running tasks and owed answers are quiet; a task
 asleep on the `ParkingSleep` until a later deadline counts as parked. The `Exporter` (#462,
 ADR-0035) writes the owner's readable copy of a space (`GET /_local/export`, `ppma export`): a
 versioned zip of JSON and files read from one state snapshot, the ledger up to the head after it

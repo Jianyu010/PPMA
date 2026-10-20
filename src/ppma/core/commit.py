@@ -32,6 +32,7 @@ from ppma.core.decisions import (
     CommandDraft,
     DecisionKind,
     Delta,
+    Refusal,
     StaleDecision,
 )
 from ppma.core.history import ENTRIES, EVIDENCE, LINKS, externalise
@@ -75,7 +76,35 @@ renders it as a ``failure`` entry and its decision record is readable through ``
 
 _DISPATCHES_PREFIX = "dispatches/"
 
+ASK_REFUSALS_PREFIX = "ask_refusals/"
+"""Durable per-decision records of engine-clearance refusals (#559), the home screen's list."""
+
+RECENT_REFUSALS = 50
+"""How many of the newest refusal records ``/_local/status`` reads back per space (#559)."""
+
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+
+def refusal_basis(refusal: Refusal) -> dict[str, Any]:
+    """One decision-basis entry naming an engine refusal as data (#559)."""
+    return {"kind": "refusal", **refusal.render()}
+
+
+def refusal_delta(decision_id: str, *, at: datetime, trigger: str, refusal: Refusal) -> Delta:
+    """The durable ``ask_refusals/<decision_id>`` record of one refusal (#559).
+
+    Committed with the failed decision's own record, so it survives a restart; keyed by the
+    decision's ULID, so the newest records sort last and a retried commit is idempotent.
+    """
+    return Delta(
+        f"{ASK_REFUSALS_PREFIX}{decision_id}",
+        {
+            "at": at.isoformat(),
+            "decision_id": decision_id,
+            "trigger": trigger,
+            **refusal.render(),
+        },
+    )
 
 
 def command_id(decision_id: str, index: int) -> str:
@@ -261,6 +290,7 @@ class Committer:
         correlation_id: str | None = None,
         extra: Sequence[Delta] = (),
         explain_basis: Sequence[BasisRef] = (),
+        refusal: Refusal | None = None,
     ) -> Applied:
         """Record a trigger that could not be handled, so it is never a silent drop (PPMA#109).
 
@@ -270,28 +300,34 @@ class Committer:
         committed timer, that timer is marked ``failed`` in the same commit so it is never stuck
         ``pending``. ``extra`` is what the caller knows without the failed step (an outcome's
         label, its answered work and its wake, #385): committed with the failure, the decision is
-        then ``update_state``.
+        then ``update_state``. ``refusal`` is an engine-clearance refusal (#559): its details go
+        into the decision's basis and a durable ``ask_refusals/`` record, so the home screen's
+        list survives a restart without changing the decision kind.
         """
         at = self._clock()
         rationale = f"could not decide on {trigger} because {reason}"
         kind = DecisionKind.UPDATE_STATE if extra else DecisionKind.NOOP
+        basis: list[dict[str, Any]] = [
+            {"kind": "failure", "ref": trigger, "note": reason},
+            *[{"kind": item.kind, "ref": item.ref, "note": item.note} for item in explain_basis],
+        ]
+        if refusal is not None:
+            basis.append(refusal_basis(refusal))
         changes: list[StateChange] = [
             StateChange(
                 key=records.decision_key(decision_id),
                 value={
                     "kind": kind.value,
                     "rationale": rationale,
-                    "basis": [
-                        {"kind": "failure", "ref": trigger, "note": reason},
-                        *[
-                            {"kind": item.kind, "ref": item.ref, "note": item.note}
-                            for item in explain_basis
-                        ],
-                    ],
+                    "basis": basis,
                     "trigger": trigger,
                 },
             )
         ]
+        if refusal is not None:
+            changes.append(
+                _to_change(refusal_delta(decision_id, at=at, trigger=trigger, refusal=refusal))
+            )
         changes.extend(_to_change(delta) for delta in extra)
         if timer_key is not None:
             timer = await self._state.get(space, timer_key)

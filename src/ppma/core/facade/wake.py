@@ -26,7 +26,7 @@ from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.tools import MANIFESTS_PREFIX, load_manifests
 from ppma.core.commander.wakes import WAKE_PREFIX, WokeBy, woke_by_from
 from ppma.core.commander.work import WorkRecord, closed
-from ppma.core.commit import CONVERSE_TURN, PPMA_TRIGGER_FAILED, command_id
+from ppma.core.commit import CONVERSE_TURN, PPMA_TRIGGER_FAILED, command_id, refusal_delta
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, BasisRef, CommandDraft, DecisionKind, Delta
 from ppma.core.facade.commits import Commit, decision, decision_kind
@@ -745,13 +745,25 @@ class Wake:
         reason = proposal.skipped or "the Commander's ask failed"
         decision_id = self._ids()
         rationale = f"could not decide on {trigger} because {reason}"
+        basis: list[BasisRef] = [*proposal.basis, BasisRef("failure", trigger, reason)]
+        deltas: list[Delta] = [*extra.deltas, *consumed]
+        if proposal.refusal is not None:
+            basis.append(BasisRef("refusal", proposal.refusal.engine, proposal.refusal.note()))
+            deltas.append(
+                refusal_delta(
+                    decision_id,
+                    at=self._commit.clock(),
+                    trigger=trigger,
+                    refusal=proposal.refusal,
+                )
+            )
 
         async def build(version: int) -> ActivationDecision:
             return decision(
                 decision_id,
                 rationale=rationale,
-                basis=(*proposal.basis, BasisRef("failure", trigger, reason)),
-                deltas=(*extra.deltas, *consumed),
+                basis=basis,
+                deltas=deltas,
                 expected_version=version,
             )
 

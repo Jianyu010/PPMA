@@ -16,7 +16,7 @@ from ppma.core.asking import Cost
 from ppma.core.commander.holding import HoldChange
 from ppma.core.commander.plans import Plan, PlanOp
 from ppma.core.commander.work import WorkRecord
-from ppma.core.decisions import BasisRef, CommandDraft, DispatchRequest
+from ppma.core.decisions import BasisRef, CommandDraft, DispatchRequest, Refusal
 from ppma.core.skeleton.nodes import Node, command_node, decision_node, mission_node, plan_node
 
 
@@ -38,6 +38,8 @@ class CommandProposal:
     cost: Cost = field(default_factory=Cost)
     relied_on: tuple[str, ...] = ()
     skipped: str | None = None
+    refusal: Refusal | None = None
+    """The engine-clearance refusal behind ``skipped``, when the failed ask was one (#559)."""
     plugin_refs: tuple[str, ...] = ()
     """The plug-in versions in force (the decision node's ``used`` links)."""
     about: tuple[str, ...] = ()
