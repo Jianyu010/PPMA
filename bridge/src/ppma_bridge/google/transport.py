@@ -71,9 +71,7 @@ def _read_system_proxy(host: str) -> str | None:
         if sys.platform == "darwin":
             # These OS-specific urllib functions are not in cross-platform typeshed.
             bypass = getattr(urllib.request, "proxy_bypass_macosx_sysconf")  # noqa: B009
-            found: dict[str, str] = getattr(
-                urllib.request, "getproxies_macosx_sysconf"
-            )()  # noqa: B009
+            found: dict[str, str] = getattr(urllib.request, "getproxies_macosx_sysconf")()  # noqa: B009
         else:
             # Unlike urllib.getproxies(), these do not read process proxy env vars.
             # WinINET covers the current user's static system proxy, not PAC scripts.
