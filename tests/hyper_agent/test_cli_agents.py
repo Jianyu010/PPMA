@@ -597,6 +597,7 @@ async def test_cli_usage_comes_from_completed_events_when_reported(
     ) == expected
 
 
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX owner bits only")
 def test_a_stable_workdir_root_someone_else_could_enter_is_not_used(tmp_path: Path) -> None:
     """#951 review: a shared-temp name another user could own or enter is never trusted."""
     from ppma.hyper_agent.adapters.agents.cli_agents import _ours
@@ -615,6 +616,7 @@ def test_a_stable_workdir_root_someone_else_could_enter_is_not_used(tmp_path: Pa
     assert not _ours(tmp_path / "missing")
 
 
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX uid path only")
 def test_a_file_at_the_stable_root_falls_back_instead_of_crashing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -629,6 +631,21 @@ def test_a_file_at_the_stable_root_falls_back_instead_of_crashing(
     assert first.parent == tmp_path
     assert first.name != f"ppma-cli-{os.getuid()}"
     assert cli_agents._default_workdir_root() == first, "one fallback per process, not per agent"
+
+
+def test_stable_workdir_works_without_posix_uid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows callers must get one private fallback, not AttributeError from os.getuid."""
+    from ppma.hyper_agent.adapters.agents import cli_agents
+
+    monkeypatch.delattr(os, "getuid", raising=False)
+    monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(cli_agents, "_fallback_root", None)
+    first = cli_agents._default_workdir_root()
+    assert first.is_dir()
+    assert cli_agents._default_workdir_root() == first
+    assert not cli_agents._ours(first), "do not infer Windows ACLs from POSIX mode bits"
 
 
 def test_a_symlink_at_the_workdir_is_never_followed(tmp_path: Path) -> None:
