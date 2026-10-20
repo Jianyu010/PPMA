@@ -683,6 +683,18 @@ class AppRuntime:
 
     async def _recover(self) -> None:
         """Resolve commands left ``started`` by a crash: never re-run, report or reconcile."""
+        if not self._can_ask:
+            for record in self._store.commands_in_state(CommandState.ASKING):
+                command = Message.model_validate_json(record.command_json)
+                await self._finish(
+                    command,
+                    _payload(
+                        OutcomeStatus.REJECTED,
+                        OutcomePath.AUTO,
+                        detail=self._unanswerable_detail(command.type),
+                    ),
+                    expected=CommandState.ASKING,
+                )
         for record in self._store.commands_in_state(CommandState.STARTED):
             command = Message.model_validate_json(record.command_json)
             path = self._route(command, self._manifest.tool(command.type))
@@ -822,7 +834,7 @@ class AppRuntime:
                     _payload(
                         OutcomeStatus.REJECTED,
                         OutcomePath.AUTO,
-                        detail="confirmation required, but this app cannot ask the user",
+                        detail=self._unanswerable_detail(command.type),
                     ),
                 )
                 return
@@ -1009,6 +1021,12 @@ class AppRuntime:
 
     def _expired(self, command: Message) -> bool:
         return command.expires_at is not None and self._clock.now() >= command.expires_at
+
+    def _unanswerable_detail(self, command_type: str) -> str:
+        """Explain why a headless runtime cannot route an interactive request."""
+        if command_type in self._questions:
+            return "question requires the user, but this app cannot ask"
+        return "confirmation required, but this app cannot ask the user"
 
     def _route(self, command: Message, tool: ToolDecl | None) -> OutcomePath:
         """The path this command is routed down: ``auto`` iff the policy auto-executes it."""
