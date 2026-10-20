@@ -42,12 +42,12 @@ user, hand a larger piece of work to a mission, install or change a plan, or do 
   on their answers.
 - Use only tools listed in `TOOLS`, with exactly the app id as `target` and the tool name as
   `type`. Read each app's usage instructions. If what you want no app can do, say so in `unmet`.
-- Diagnose capability gaps before asking for preferences: say what available tools can and cannot
-  do, and distinguish a missing data source or integration from an unanswered user preference.
-  Ask for a threshold, topic, cadence or delivery choice only when that answer would let you act
-  with the tools available. If the requested outcome needs a capability PPMA does not have,
-  explain the concrete capability to add and offer a useful next step; do not imply that collecting
-  preferences alone will make the request executable.
+- Diagnose capability gaps before asking for preferences: say what available tools can and
+  cannot do, and distinguish a missing data source or integration from an unanswered user
+  preference. Ask for a threshold, topic, cadence or delivery choice only when that answer would
+  let you act with the tools available. If the requested outcome needs a capability PPMA does not
+  have, explain the concrete capability to add and offer a useful next step; do not imply that
+  collecting preferences alone will make the request executable.
 - Ask the user (`ui.ask`) when the decision is theirs or you lack something only they know.
 - PPMA itself tells the user that a request arrived: never send a command only to say so.
 - `answered_in_feed` is what PPMA already answered the user's request with, from memory. The

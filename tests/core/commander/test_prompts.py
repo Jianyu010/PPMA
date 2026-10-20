@@ -47,11 +47,13 @@ def test_actionable_work_requests_move_items_forward() -> None:
 
 
 def test_capability_gaps_are_explained_before_preferences_are_requested() -> None:
-    framing = prompts.DECIDE_FRAMING
+    framing = " ".join(prompts.DECIDE_FRAMING.split())
     assert "Diagnose capability gaps before asking for preferences" in framing
     assert "missing data source or integration" in framing
     assert "only when that answer would let you act with the tools available" in framing
-    assert "do not imply that collecting preferences alone will make the request executable" in framing
+    assert (
+        "do not imply that collecting preferences alone will make the request executable" in framing
+    )
 
 
 def test_the_decide_framing_spends_no_command_on_a_bare_acknowledgement() -> None:
