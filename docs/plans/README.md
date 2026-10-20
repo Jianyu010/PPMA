@@ -15,3 +15,4 @@ is `2026-10-16-core-v0-implementation.md`.
 | [2026-10-09-phase2-fake-backend.md](2026-10-09-phase2-fake-backend.md) | Phase 2: the fake backend serving contract v0 |
 | [2026-10-16-core-v0-implementation.md](2026-10-16-core-v0-implementation.md) | The Epistemic Core v0: module layout, record shapes, the facade's rules and the deviations from the spec (#281) |
 | [2026-10-16-main-swap.md](2026-10-16-main-swap.md) | `route-a/real-model` becomes `main`; the fixture-only backend is stripped in ordered PRs (#278) |
+| [2026-10-19-jiuwenswarm-a2a-integration.md](2026-10-19-jiuwenswarm-a2a-integration.md) | Proposed #807: JiuwenSwarm A2A/Harness scope, security prerequisites, rollout stages and acceptance tests; **not** an implemented backend |
