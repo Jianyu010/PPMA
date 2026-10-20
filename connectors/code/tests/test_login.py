@@ -58,13 +58,19 @@ def test_run_key_process_record_never_stops_a_reused_pid(
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the guard needs a real Windows process")
 def test_an_exited_connector_process_is_reported_without_stopping_it() -> None:
-    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(0.3)"])
-    identity = windows_login._process_identity(child.pid)
-    assert identity is not None
-    child.wait()
-    record = {"pid": child.pid, "created": identity[0], "image": identity[1]}
-    # The recorded process has exited; the guard must notice instead of failing to stop it.
-    assert windows_login._process_identity(child.pid, terminate_if_matches=record) == identity
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        identity = windows_login._process_identity(child.pid)
+        assert identity is not None
+        child.kill()
+        child.wait(timeout=10)
+        record = {"pid": child.pid, "created": identity[0], "image": identity[1]}
+        # The recorded process has exited; the guard must notice instead of failing to stop it.
+        assert windows_login._process_identity(child.pid, terminate_if_matches=record) == identity
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=10)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the guard needs a real Windows process")
