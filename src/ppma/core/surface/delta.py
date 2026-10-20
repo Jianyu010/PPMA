@@ -34,13 +34,15 @@ _HOLDER_BOOKKEEPING = frozenset({"note"})
 
 
 class FieldChange(BaseModel):
-    """One field of an entry, as it is now and as it was (``None``: absent)."""
+    """One field of an entry, as it is now and as it was; ``*_present`` tells absent from null."""
 
     model_config = ConfigDict(frozen=True)
 
     field: str
     now: JsonValue = None
     was: JsonValue = None
+    now_present: bool = True
+    was_present: bool = True
 
 
 class EntryDelta(BaseModel):
@@ -86,10 +88,26 @@ def _changes(before: Entry, after: Entry) -> tuple[FieldChange, ...]:
     was, now = _flat(_said(before)), _flat(_said(after))
     fields = list(now) + [field for field in was if field not in now]
     return tuple(
-        FieldChange(field=field, now=now.get(field), was=was.get(field))
+        FieldChange(
+            field=field,
+            now=now.get(field),
+            was=was.get(field),
+            now_present=field in now,
+            was_present=field in was,
+        )
         for field in fields
-        if now.get(field) != was.get(field)
+        if _differs(field, now, was)
     )
+
+
+def _differs(field: str, now: dict[str, JsonValue], was: dict[str, JsonValue]) -> bool:
+    """A field changed if it appeared, disappeared, or its JSON differs.
+
+    JSON, not ``==``: ``False == 0`` and ``True == 1`` in Python, but they are different values
+    to a model reading the delta (#921 F1)."""
+    if (field in now) != (field in was):
+        return True
+    return _value(now.get(field)) != _value(was.get(field))
 
 
 def entry_delta(before: Entry | None, after: Entry | None) -> EntryDelta | None:
@@ -139,6 +157,10 @@ def _value(value: JsonValue) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
+def _shown(value: JsonValue, present: bool) -> str:
+    return _value(value) if present else "absent"
+
+
 def _line(delta: EntryDelta) -> str:
     head = f"entry {delta.entry_id} ({delta.category})"
     if delta.kind == "added":
@@ -149,7 +171,8 @@ def _line(delta: EntryDelta) -> str:
         why = f": {_value(delta.reason)}" if delta.reason is not None else ""
         return f"{head} was retired{why} (it said {_value(delta.text)})"
     said = "; ".join(
-        f"{change.field} is now {_value(change.now)} (was {_value(change.was)})"
+        f"{change.field} is now {_shown(change.now, change.now_present)} "
+        f"(was {_shown(change.was, change.was_present)})"
         for change in delta.changes
     )
     return f"{head}: {said}"

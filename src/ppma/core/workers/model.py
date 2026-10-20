@@ -11,7 +11,7 @@ from typing import Annotated, Self
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
-from ppma.core.surface.entry import AwareUtc, EventSource
+from ppma.core.surface.entry import AwareUtc, EventSource, ensure_utc
 from ppma.core.surface.render import estimate_tokens
 from ppma_contracts.flow import Sensitivity
 
@@ -147,5 +147,5 @@ class WorkerRecord(_Frozen):
         """This record with ``messages`` added at the end; nothing earlier changes."""
         update: dict[str, object] = {"transcript": self.transcript + messages}
         if at is not None:
-            update["last_input_at"] = at
+            update["last_input_at"] = ensure_utc(at)  # model_copy runs no validator (#921 F3)
         return self.model_copy(update=update)

@@ -20,26 +20,27 @@ _TRACK_DIGITS = 12
 
 
 def work_key(uri: str) -> str:
-    """The key for an app's work URI; it must be an absolute URI (``scheme://…``)."""
+    """The key for an app's work URI: an absolute URI (``scheme://…``) with no whitespace."""
     scheme, sep, rest = uri.partition("://")
-    if not sep or not scheme or not rest or uri != uri.strip():
+    if not sep or not scheme or not rest or any(char.isspace() for char in uri):
         raise ValueError(f"not a work URI: {uri!r}")
     return uri
 
 
 def entry_key(entry_id: str) -> str:
     """The key for a goal or commitment entry a dispatch is bound to."""
-    if not entry_id or entry_id != entry_id.strip():
+    if not entry_id or any(char.isspace() for char in entry_id):
         raise ValueError(f"not an entry id: {entry_id!r}")
     return f"{ENTRY_SCHEME}{entry_id}"
 
 
 def is_work_key(key: str) -> bool:
     """Whether ``key`` is a Worker key of either form."""
-    if key.startswith(ENTRY_SCHEME):
-        return len(key) > len(ENTRY_SCHEME)
     try:
-        work_key(key)
+        if key.startswith(ENTRY_SCHEME):
+            entry_key(key.removeprefix(ENTRY_SCHEME))
+        else:
+            work_key(key)
     except ValueError:
         return False
     return True
@@ -72,7 +73,7 @@ def track_sequence(record_key: str) -> int | None:
     if not record_key.startswith(TRACK_PREFIX):
         return None
     digits = record_key.removeprefix(TRACK_PREFIX)
-    if len(digits) != _TRACK_DIGITS or not digits.isdigit():
+    if len(digits) != _TRACK_DIGITS or not digits.isascii() or not digits.isdigit():
         return None
     return int(digits)
 

@@ -98,3 +98,17 @@ def test_render_is_deterministic_whatever_the_order() -> None:
     assert render_delta(5, [two, one]) == render_delta(5, [one, two])
     assert render_delta(5, [one, two]).index("a1") < render_delta(5, [one, two]).index("g1")
     assert render_delta(6, []) == "Committed change #6:\n- nothing on this surface changed"
+
+
+def test_a_bool_that_becomes_a_number_or_a_dropped_null_is_a_change() -> None:
+    entries: Entries = {}
+    add(entries, core_actor(), entry_id="f1", text="Flag", data={"done": False, "note": None})
+    before = entries["f1"]
+    set_claim(entries, core_actor(when=at(1)), "f1", Claim(text="Flag", data={"done": 0}))
+    delta = entry_delta(before, entries["f1"])
+    assert delta is not None
+    assert [(c.field, c.now, c.was) for c in delta.changes] == [
+        ("data.done", 0, False),
+        ("data.note", None, None),
+    ]
+    assert "data.note is now absent (was null)" in render_delta(1, [delta])

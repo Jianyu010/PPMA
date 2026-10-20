@@ -1,6 +1,6 @@
 """Worker records, transcript messages and their state keys (ADR-0041 points 1-4)."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 from pydantic import ValidationError
@@ -102,7 +102,9 @@ def test_keys_are_exact_work_ids() -> None:
     assert entry_key("g1") == "entry:g1"
     assert is_work_key("entry:g1")
     assert is_work_key(ISSUE)
-    for bad in ("entry:", "issue 911", "code://", " code://x/1"):
+    bad_keys: tuple[str, ...] = ("entry:", "entry: ", "entry: g1 ", "issue 911")
+    bad_keys += ("code://", " code://x/1", "code://a b")
+    for bad in bad_keys:
         assert not is_work_key(bad)
     with pytest.raises(ValueError, match="not a work URI"):
         work_key("#911")
@@ -117,6 +119,7 @@ def test_track_keys_sort_in_track_order() -> None:
     assert track_sequence(track_key(123)) == 123
     assert track_sequence("workers/track/12") is None
     assert track_sequence("workers/live/x") is None
+    assert track_sequence("workers/track/" + "\u00b2" * 12) is None
     with pytest.raises(ValueError, match="out of range"):
         track_key(-1)
 
@@ -127,3 +130,12 @@ def test_workers_switch_is_off_by_default() -> None:
     assert not workers_enabled({})
     assert not workers_enabled({"PPMA_WORKERS": "1"})
     assert workers_enabled({"PPMA_WORKERS": " ON "})
+
+
+def test_appending_rejects_a_naive_time_and_normalises_an_aware_one() -> None:
+    record = _record()
+    with pytest.raises(ValueError, match="timezone-aware"):
+        record.appended(at=datetime(2026, 10, 20, 9, 0))
+    shifted = datetime(2026, 10, 20, 17, 0, tzinfo=timezone(timedelta(hours=8)))
+    assert record.appended(at=shifted).last_input_at == T0 + timedelta(hours=1)
+    assert record.appended(at=shifted).last_input_at.tzinfo is UTC
