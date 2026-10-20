@@ -3,7 +3,7 @@
 Agents add a Status entry with every change as its own file, ``docs/status/YYYY-MM-DD-<slug>.md``
 holding one bullet, so parallel PRs never edit the same lines (#809); nobody edits §2 by hand.
 Each night this folds every entry file, and any dated entry still in §2 that no summary holds
-(entries written there before #809), into one summary entry, placed at the top of §2:
+(entries written there before #809), into one summary entry, placed above the older summaries in §2:
 
     - 2026-10-19 — **Since the last nightly** (3 changes, in `docs/status-log.md`): <summary>
 
@@ -291,10 +291,12 @@ def fold(
     summaries = [i for i, b in enumerate(blocks) if _is_bullet(b) and SUMMARY.match(b[0])]
     if day is None:
         dates = [str(_date(item)) for item in moved] + [str(_date(blocks[i])) for i in summaries]
-        day = date.fromisoformat(max(dates))
+        day = date.fromisoformat(max(d for d in dates if _real_date(d)))
     summary = summary_entry(day, text, ["\n".join(item) for item in moved])
     gone = set(moving) | set(summaries[max(keep - 1, 0) :])
-    at = summaries[0] if summaries else len(blocks)
+    # Above the newest summary; with none yet, where the first entry was.
+    bullets = [i for i, b in enumerate(blocks) if _is_bullet(b)]
+    at = summaries[0] if summaries else (bullets[0] if bullets else len(blocks))
     kept = [b for i, b in enumerate(blocks[:at]) if i not in gone]
     kept += [summary, *(b for i, b in enumerate(blocks) if i >= at and i not in gone)]
     body = _join(kept)

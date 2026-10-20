@@ -381,3 +381,15 @@ def test_a_back_dated_entry_never_dates_the_summary_before_the_newest() -> None:
     assert f"- 2026-10-18 — **{SUMMARY_LABEL}** (1 change" in section
     assert section.index("Late one.") < section.index("summary 18.")
     assert "summary 9." not in section
+
+
+def test_a_summary_with_no_real_date_does_not_stop_the_fold() -> None:
+    text = agents(entry("2026-10-18", "A (#1)"), summary("2026-13-05"))
+    section = status(fold(text, None, None, "S.").agents)
+    assert f"- 2026-10-18 — **{SUMMARY_LABEL}** (1 change" in section
+
+
+def test_the_first_summary_goes_where_the_first_entry_was() -> None:
+    text = agents(entry("2026-10-18", "A (#1)"), "A note below the entries.")
+    section = status(fold(text, None, None, "S.").agents)
+    assert section.index(f"**{SUMMARY_LABEL}**") < section.index("A note below")
