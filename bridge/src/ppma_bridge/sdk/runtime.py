@@ -599,7 +599,11 @@ class AppRuntime:
             result if isinstance(result, UiAskResult) else UiAskResult.model_validate(result)
         )
         if not self._store.claim(
-            self._space, command_id, CommandState.ASKING, CommandState.STARTED
+            self._space,
+            command_id,
+            CommandState.ASKING,
+            CommandState.STARTED,
+            path=OutcomePath.ASKED.value,
         ):
             raise KeyError(f"no pending question {command_id!r}")
         if self._expired(command):
@@ -622,7 +626,11 @@ class AppRuntime:
             raise KeyError(f"no pending question {command_id!r}")
         command = Message.model_validate_json(record.command_json)
         if not self._store.claim(
-            self._space, command_id, CommandState.ASKING, CommandState.STARTED
+            self._space,
+            command_id,
+            CommandState.ASKING,
+            CommandState.STARTED,
+            path=OutcomePath.ASKED.value,
         ):
             raise KeyError(f"no pending question {command_id!r}")
         if self._expired(command):
@@ -654,6 +662,7 @@ class AppRuntime:
             executed_args=(
                 json.dumps(modified_args) if decision.action is DecisionAction.MODIFY else None
             ),
+            path=OutcomePath.ASKED.value,
         ):
             raise KeyError(f"no pending confirmation {command_id!r}")
         if self._expired(command):
@@ -738,11 +747,10 @@ class AppRuntime:
             if record.space != self._space:
                 continue
             command = Message.model_validate_json(record.command_json)
-            path = self._route(command, self._manifest.tool(command.type))
-            if record.executed_args is not None:
-                # A modify only executes after a user confirmation; the recomputed route
-                # cannot know that — the policy may have changed across the restart (#551).
-                path = OutcomePath.ASKED
+            # The claim stored the route the command took — accept and modify alike (#551);
+            # only a row from before #551 recomputes it, from a policy that may have
+            # changed across the restart.
+            path = _recorded_path(record) or self._route(command, self._manifest.tool(command.type))
             if self._is_local(command.type):
                 # The effect committed with its outcome or not at all: a rolled-back transaction
                 # guarantees no local effect was applied.
@@ -868,7 +876,13 @@ class AppRuntime:
             )
             asks = asks and self._route(command, tool) is OutcomePath.ASKED
         target = CommandState.ASKING if asks and self._can_ask else CommandState.STARTED
-        if not self._store.claim(space, command.id, CommandState.NEW, target):
+        if not self._store.claim(
+            space,
+            command.id,
+            CommandState.NEW,
+            target,
+            path=OutcomePath.AUTO.value if target is CommandState.STARTED else None,
+        ):
             return  # another path already took this command
         if invalid is not None:
             # Args are checked before the ask/auto decision: a malformed command is never shown.
@@ -1406,6 +1420,25 @@ def _routed(
         detail=payload.detail,
         modified_args=modified_args if status is OutcomeStatus.MODIFIED else None,
     )
+
+
+def _recorded_path(record: CommandRecord) -> OutcomePath | None:
+    """The route the command took, as claimed with it (#551).
+
+    Recovery is robust to a malformed row — bit-rot or a future writer — because one
+    bad row must not stop the whole loop: the route is recomputed instead.
+    """
+    if record.path is None:
+        return None
+    try:
+        return OutcomePath(record.path)
+    except ValueError:
+        LOG.warning(
+            "command %s has malformed path %r; recomputing the route",
+            record.command_id,
+            record.path,
+        )
+        return None
 
 
 def _edited_args(record: CommandRecord) -> dict[str, Any] | None:
