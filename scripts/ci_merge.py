@@ -154,6 +154,13 @@ def still_mergeable(
         return "a draft now"
     if HOLD_NAMES & set(labels):
         return f"`{HOLD}` added"
+    # Fail closed even when a green gate was posted before another merge or
+    # linked Issue update; the final preflight reads current GitHub evidence.
+    from scripts.ci_pr_relevance import relevance_problems
+
+    stale = relevance_problems(gh, pull)
+    if stale:
+        return stale[0]
     if (pull.get("head") or {}).get("sha", sha) != sha:
         return "pushed since"
     gate = gate_state(gh, sha)
