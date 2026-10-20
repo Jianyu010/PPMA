@@ -137,7 +137,7 @@ def test_unstamped_context_not_downgraded_by_general_envelope(tmp_path: Path) ->
         sensitivity=frozenset({"general"}),
         context=(ContextItem("a", "unknown"),),
     )
-    assert SENSITIVE <= envelope_labels(envelope)
+    assert envelope_labels(envelope) >= SENSITIVE
 
 
 def test_worker_stages_a_trust_refusal_as_failed_without_disclosure(tmp_path: Path) -> None:
