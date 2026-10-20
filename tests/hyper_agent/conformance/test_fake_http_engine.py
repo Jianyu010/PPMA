@@ -73,9 +73,7 @@ def test_valid_wire_answer_stamps_provenance_usage_and_one_call() -> None:
 
 def test_one_shape_reask_consumes_exactly_two_physical_requests() -> None:
     """One malformed shape is repaired once, with no hidden third request."""
-    with fake_http_engine(
-        [EngineReply(content='{"verdict":"wrong"}'), EngineReply()]
-    ) as engine:
+    with fake_http_engine([EngineReply(content='{"verdict":"wrong"}'), EngineReply()]) as engine:
         answer = asyncio.run(_ask(engine.base_url).ask(_request()))
         assert answer.json == {"verdict": "digest"}
         assert answer.calls == 2
@@ -138,9 +136,7 @@ def test_slow_http_response_observes_ask_budget() -> None:
 def test_denied_trust_never_reaches_loopback_engine() -> None:
     """Sensitivity rejection has exactly zero physical sends."""
     with fake_http_engine([EngineReply()]) as engine:
-        guarded = ClearedAgent(
-            _ask(engine.base_url), EngineTrust.of(TrustLevel.CLOUD)
-        )
+        guarded = ClearedAgent(_ask(engine.base_url), EngineTrust.of(TrustLevel.CLOUD))
         request = AskRequest(
             task="ingest.gate",
             instructions="conformance-test",
