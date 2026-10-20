@@ -167,3 +167,20 @@ def test_a_review_of_another_dispatch_changes_nothing() -> None:
         assert await h.worker(state) == before
 
     asyncio.run(scenario())
+
+
+def test_a_reset_with_a_compaction_also_owed_counts_both() -> None:
+    async def scenario() -> None:
+        state = h.store()
+        await h.dispatch(state, "d1")
+        await h.dispatch(state, "d2", h.wider(), minutes=1)
+        long = " ".join(["finding"] * 600)
+        settled = await h.review(state, "d1", h.result("d1", report=long))
+        assert settled is not None
+        assert settled.applied == ("reset (partition)", "compaction folded in (size)")
+        stats = await state.get(h.SPACE, STATS_KEY)
+        assert stats is not None
+        assert stats.value["resets"] == {"partition": 2}
+        assert stats.value["compactions"] == {"size": 1}
+
+    asyncio.run(scenario())

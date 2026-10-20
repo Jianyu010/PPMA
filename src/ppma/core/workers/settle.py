@@ -129,7 +129,12 @@ async def settle(
         if resets:
             worker = reset(worker, partition, base, resets, version=version)
             applied.append(_named("reset", resets))
-            stats = await counted(state, space, resets=Counter(resets))
+            if owed.compactions:
+                applied.append(_named("compaction folded in", owed.compactions))
+            # A reset is a compaction too: every owed reason is counted (#962 F2).
+            stats = await counted(
+                state, space, resets=Counter(resets), compactions=Counter(owed.compactions)
+            )
         else:
             worker = compacted(worker, base, version=version)
             applied.append(_named("compacted", owed.compactions))

@@ -78,3 +78,10 @@ def test_settings_reject_a_factor_below_one_and_read_the_environment() -> None:
     assert worker_settings({}).compact_factor == COMPACT_FACTOR
     assert worker_settings({"PPMA_WORKERS_COMPACT_AT": "1.5"}).compact_factor == 1.5
     assert worker_settings({"PPMA_WORKERS_COMPACT_AT": "x"}).compact_factor == COMPACT_FACTOR
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "1e400"])
+def test_a_factor_that_is_not_finite_keeps_the_default(value: str) -> None:
+    with pytest.raises(ValueError, match="compaction factor"):
+        WorkerSettings(compact_factor=float(value))
+    assert worker_settings({"PPMA_WORKERS_COMPACT_AT": value}).compact_factor == COMPACT_FACTOR
