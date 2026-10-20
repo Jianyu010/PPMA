@@ -429,3 +429,16 @@ def test_titles_keeps_a_title_that_wraps() -> None:
     assert titles(["- 2026-10-19 — **First part\n  second part (#1)**: text"]) == (
         "First part second part (#1)."
     )
+
+
+@pytest.mark.parametrize("sep", ["\u2013", "-", ":", "—"])
+def test_heading_separator_forms(sep: str) -> None:
+    """Any common separator after the heading's date is stripped, so the date is not doubled."""
+    item = file_entry("2026-10-19-x.md", f"# 2026-10-19 {sep} Title (#1)\n")
+    assert item[0] == "- 2026-10-19 — Title (#1)"
+
+
+def test_titles_does_not_span_a_blank_line() -> None:
+    """A stray `**` does not pair with a bold span in a later paragraph."""
+    entry = "- 2026-10-19 — **Open title\n\n  text with **emphasis** here"
+    assert "text with" not in titles([entry])

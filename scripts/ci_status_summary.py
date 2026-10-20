@@ -61,8 +61,8 @@ NEXT_HEADING = re.compile(r"^## ")
 BULLET = re.compile(r"^- ")
 DATED = re.compile(r"^- (\d{4}-\d{2}-\d{2})\b")
 SUMMARY = re.compile(r"^- \d{4}-\d{2}-\d{2} — \*\*" + re.escape(SUMMARY_LABEL) + r"\*\*")
-TITLE_TEXT = re.compile(r"\*\*(.+?)\*\*", re.S)
-HEADING = re.compile(r"^#+\s+(?:\d{4}-\d{2}-\d{2}\s+—\s+)?")
+TITLE_TEXT = re.compile(r"\*\*((?:(?!\n\s*\n).)+?)\*\*", re.S)
+HEADING = re.compile(r"^#+\s*(?:\d{4}-\d{2}-\d{2}\s*[—\u2013:-]\s*)?")
 ENTRY_FILE = re.compile(r"^(\d{4}-\d{2}-\d{2})-[^/]+\.md$")
 
 LOG_HEADER = """# Status log
