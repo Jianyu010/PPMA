@@ -76,11 +76,16 @@ def test_an_exited_connector_process_is_reported_without_stopping_it() -> None:
 @pytest.mark.skipif(sys.platform != "win32", reason="the guard needs a real Windows process")
 def test_a_matching_live_process_is_stopped_before_the_identity_is_returned() -> None:
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
-    identity = windows_login._process_identity(child.pid)
-    assert identity is not None
-    record = {"pid": child.pid, "created": identity[0], "image": identity[1]}
-    assert windows_login._process_identity(child.pid, terminate_if_matches=record) == identity
-    assert child.wait(timeout=10) != 0
+    try:
+        identity = windows_login._process_identity(child.pid)
+        assert identity is not None
+        record = {"pid": child.pid, "created": identity[0], "image": identity[1]}
+        assert windows_login._process_identity(child.pid, terminate_if_matches=record) == identity
+        assert child.wait(timeout=10) != 0
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=10)
 
 
 class Recorder:
