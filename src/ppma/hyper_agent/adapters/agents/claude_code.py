@@ -23,7 +23,7 @@ A mission's agent (``tools``, #164) gets those CLI tools, pre-approved with ``--
 (a headless run cannot ask), and its fixed ``cwd`` as the one added directory; bootstrap gives
 it a stricter sandbox (``_sandbox.confined``) that lets it write only there.
 
-``--max-budget-usd`` (from ``AskBudget.max_cost_usd``) is checked by the CLI after the turn: a
+``--max-budget-usd`` is a postflight CLI signal, not a proven hard pre-egress cap: a
 single-turn ask that costs more than the cap ends as ``error_max_budget_usd``, raised as
 ``BudgetExhaustedError`` (permanent, ADR-0028 §5), so callers set it generously or leave it
 unset. Measured on 2026-10-16: a gate question with ~1k characters of context takes one call and
@@ -79,6 +79,7 @@ from ppma.hyper_agent.adapters.agents._subprocess import (
     scrub_env,
     system_proxies,
 )
+from ppma.hyper_agent.adapters.agents._hard_money import refuse_unverified_hard_cost
 from ppma.hyper_agent.ports import (
     AskAnswer,
     AskRequest,
@@ -247,6 +248,9 @@ class ClaudeCodeAgent:
 
     async def ask(self, request: AskRequest) -> AskAnswer:
         """Run ``claude -p`` for the request; re-ask once on a shape failure."""
+        # The CLI's --max-budget-usd is a postflight signal, not a pre-egress
+        # ceiling. Fail before sandbox setup or any subprocess creation.
+        refuse_unverified_hard_cost(request.budget.max_cost_usd)
         request = await asyncio.to_thread(resolve_attachments, request, self._files)
         limit = self._limit(request)
         workdir = self._cwd if self._cwd is not None else Path(tempfile.mkdtemp(prefix="ppma-ask-"))
@@ -344,8 +348,6 @@ class ClaudeCodeAgent:
             argv += ["--json-schema", json.dumps(dict(request.shape.schema), sort_keys=True)]
         if self._model is not None:
             argv += ["--model", self._model]
-        if request.budget.max_cost_usd is not None:
-            argv += ["--max-budget-usd", repr(float(request.budget.max_cost_usd))]
         if request.budget.effort is not None:
             argv += ["--effort", request.budget.effort]
         return tuple(argv)
