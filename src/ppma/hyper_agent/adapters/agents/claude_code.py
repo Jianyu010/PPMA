@@ -3,7 +3,8 @@
 One call per ask (plus the one re-ask of spec §15). The prompt goes in on **stdin** (prompts
 can be 100k+ characters); stdout is the session's transcript, one JSON event per line
 (``--output-format stream-json --verbose``), ending with the result object: ``structured_output``
-when a ``--json-schema`` was given, ``result`` (text), ``is_error``, ``session_id``,
+when a native Claude model was given ``--json-schema``, ``result`` (text), ``is_error``,
+``session_id``,
 ``total_cost_usd``, ``usage`` and ``modelUsage``. The transcript is read for the ``Read`` calls
 that succeeded, so the answer's provenance names the attachments the model actually opened
 (``ModelProvenance.opened``) and an unopened picture is logged as a warning (#370). The child
@@ -111,6 +112,65 @@ _MAX_NAME = 100
 INLINE_TEXT = 256 * 1024
 """Bytes of attachment text one prompt carries inline, in total; past it a text file is Read."""
 
+_PROVIDER_SETTINGS_ENV = frozenset(
+    {
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_MODEL",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL",
+        "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    }
+)
+"""Provider settings safe to copy without enabling Claude Code hooks, tools or MCP servers."""
+
+
+def _provider_environ(environ: Mapping[str, str]) -> dict[str, str]:
+    """Add provider variables from the user's Claude settings to the process environment.
+
+    ``--setting-sources ""`` keeps executable hooks and other user configuration out of PPMA's
+    headless run.  Compatible gateways commonly keep their endpoint, token and model aliases in
+    the ``env`` object of that same file, so copy only those named provider values.  Explicit
+    process environment values win, and malformed or oversized settings fail closed.
+    """
+    merged = dict(environ)
+    configured = environ.get("CLAUDE_CONFIG_DIR")
+    if configured:
+        config_dir = Path(configured)
+    else:
+        home = environ.get("HOME") or environ.get("USERPROFILE")
+        config_dir = (Path(home) if home else Path.home()) / ".claude"
+    settings = config_dir / "settings.json"
+    try:
+        if settings.stat().st_size > 1024 * 1024:
+            return merged
+        document = json.loads(settings.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return merged
+    values = document.get("env") if isinstance(document, dict) else None
+    if not isinstance(values, dict):
+        return merged
+    for key in _PROVIDER_SETTINGS_ENV:
+        value = values.get(key)
+        if key not in merged and isinstance(value, str):
+            merged[key] = value
+    return merged
+
+
+def _native_json_schema(model: str | None) -> bool:
+    """Use Claude Code's native schema flag only for Anthropic model families.
+
+    Compatible gateways can accept Claude's text protocol while rejecting the CLI's native
+    structured-output option.  The rendered prompt already carries the schema and PPMA validates
+    the returned JSON, including its one bounded re-ask, so other model families use that portable
+    path instead.
+    """
+    if model is None:
+        return True
+    folded = model.casefold()
+    return any(family in folded for family in ("claude", "haiku", "sonnet", "opus"))
+
 
 class ClaudeCodeAgent:
     """Headless Claude Code as an ``Agent``; see the module docstring."""
@@ -163,7 +223,8 @@ class ClaudeCodeAgent:
             # File writes are blocking I/O; they run in a worker thread (AGENTS.md §7).
             files = await asyncio.to_thread(_write_binary_attachments, request, workdir)
             prompt = render_prompt(request, files=files)
-            environ = self._environ if self._environ is not None else os.environ
+            base_environ = self._environ if self._environ is not None else os.environ
+            environ = await asyncio.to_thread(_provider_environ, base_environ)
             try:
                 argv = self._sandbox(
                     self._argv(request, workdir, with_files=bool(files)),
@@ -230,7 +291,7 @@ class ClaudeCodeAgent:
             argv += ["--allowedTools", tools, "--add-dir", str(workdir)]
         elif with_files:
             argv += ["--add-dir", str(workdir)]
-        if isinstance(request.shape, JsonShape):
+        if isinstance(request.shape, JsonShape) and _native_json_schema(self._model):
             argv += ["--json-schema", json.dumps(dict(request.shape.schema), sort_keys=True)]
         if self._model is not None:
             argv += ["--model", self._model]

@@ -1,0 +1,1 @@
+- 2026-10-20 — **Claude-compatible gateways keep PPMA's CLI isolation (#888)**: Claude Code asks copy only allowlisted provider variables from the user's settings while hooks, tools and MCP configuration stay disabled; non-Claude model families use PPMA's prompt schema and validation instead of the CLI's native `--json-schema` option.

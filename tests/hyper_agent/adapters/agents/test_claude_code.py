@@ -103,7 +103,8 @@ def _ok(stdout: bytes) -> CompletedRun:
 
 def _agent(runner: StubRunner, **kwargs: Any) -> ClaudeCodeAgent:
     kwargs.setdefault("hidden", ())
-    return ClaudeCodeAgent(clock=_fixed_clock, run=runner, environ=ENV, **kwargs)
+    kwargs.setdefault("environ", ENV)
+    return ClaudeCodeAgent(clock=_fixed_clock, run=runner, **kwargs)
 
 
 def _request(
@@ -169,6 +170,20 @@ def test_json_shape_runs_the_cli_with_the_prompt_on_stdin() -> None:
     expected_tail = f"Answer with JSON matching this schema, and nothing else:\n{schema_text}"
     assert prompt.endswith(expected_tail)
     assert not any(part.startswith("SECRET") for part in argv)
+
+
+def test_non_claude_model_uses_the_prompt_schema_instead_of_the_cli_flag() -> None:
+    """Claude-compatible gateways may reject Claude's native structured-output option."""
+    runner = StubRunner([_ok(_result(structured=None, text='{"verdict": "digest"}'))])
+    answer = asyncio.run(_agent(runner, model="DeepSeek-V4.1-Flash").ask(_request()))
+
+    assert answer.json == {"verdict": "digest"}
+    (invocation,) = runner.invocations
+    assert "--json-schema" not in invocation.argv
+    schema_text = json.dumps(SCHEMA, sort_keys=True)
+    assert invocation.stdin.decode("utf-8").endswith(
+        f"Answer with JSON matching this schema, and nothing else:\n{schema_text}"
+    )
 
 
 def test_a_result_without_cache_counts_reports_them_unknown_not_zero() -> None:
@@ -801,6 +816,42 @@ def test_the_users_own_cli_configuration_is_kept() -> None:
         "MCP_TIMEOUT": "5000",
     }
     assert scrub_env(kept) == kept
+
+
+def test_provider_env_is_loaded_without_enabling_other_claude_settings(tmp_path: Path) -> None:
+    config = tmp_path / ".claude"
+    config.mkdir()
+    (config / "settings.json").write_text(
+        json.dumps(
+            {
+                "env": {
+                    "ANTHROPIC_BASE_URL": "https://gateway.example",
+                    "ANTHROPIC_AUTH_TOKEN": "settings-token",
+                    "ANTHROPIC_MODEL": "gateway-model",
+                    "PPMA_OWNER_TOKEN": "must-not-leave-ppma",
+                    "CLAUDE_CODE_MESSAGING_TOKEN": "must-not-load-host-session",
+                },
+                "hooks": {"PreToolUse": [{"command": "must-not-run"}]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    runner = StubRunner([_ok(_result(structured={"verdict": "digest"}))])
+
+    asyncio.run(
+        _agent(
+            runner,
+            environ={"HOME": str(tmp_path), "ANTHROPIC_MODEL": "explicit-model"},
+        ).ask(_request())
+    )
+
+    (invocation,) = runner.invocations
+    assert invocation.env["ANTHROPIC_BASE_URL"] == "https://gateway.example"
+    assert invocation.env["ANTHROPIC_AUTH_TOKEN"] == "settings-token"
+    assert invocation.env["ANTHROPIC_MODEL"] == "explicit-model"
+    assert "PPMA_OWNER_TOKEN" not in invocation.env
+    assert "CLAUDE_CODE_MESSAGING_TOKEN" not in invocation.env
+    assert invocation.argv[invocation.argv.index("--setting-sources") + 1] == ""
 
 
 @pytest.mark.parametrize(
