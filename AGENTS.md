@@ -30,6 +30,18 @@ them verbatim to `docs/status-log.md` and deletes the files. The ten newest summ
 changes since the last night are in `docs/status/`. Each entry describes what was true on its
 date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-21 — **Since the last nightly** (28 changes, in `docs/status-log.md`): With
+  PPMA_WORKERS=on, Workers now have ADR-0041 foundations (#911), dispatch routing (#915),
+  per-mission review (#916), and retire/archive lifecycle (#917); Committer.apply writes
+  workers/track (#912). Surface handling changed: ingest.gate reads a deterministic slice under
+  GATE_SLICE_TOKENS (#950); trims slice at TRIM_SLICE_TOKENS=32k with soft forces and GET
+  /_local/surface?days=N (#953); filters[] can hold noisy events (#952); when ingest.trim times out,
+  core/ingestor/shrink.py retires stalest entries (#835). Refusals persist in ask_refusals and prune
+  to 50 (#559); Read again re-reads all missed events via GET /_local/events/refusals (#902); trust
+  pins survive backend changes (#789, #769); #951 gives Core asks one stable working dir; #739/#954
+  give immediate UI feedback. DispatchResult handoff fields and ppma:engines-changed roster refresh
+  also landed (#914, #934).
+
 - 2026-10-20 — **Since the last nightly** (58 changes, in `docs/status-log.md`): Privacy questions
   say which way data flows (#812); No dangling claims; held work keeps one entry (#792); Calendar
   events are labelled (#813); Windows gets a native PPMA desktop executable (#336); Desktop has a
@@ -139,11 +151,6 @@ date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   health demo profile (#54) was built: SQLite stores, committed timers with restart reconciliation,
   deterministic takes. The demo profile and its fixtures are gone since #278 and #113; the SQLite
   stores and committed timers remain.
-
-- 2026-10-11 — **Since the last nightly** (3 changes, in `docs/status-log.md`): ADR-0016–0020
-  accepted (memory items and surface, intake split from action, chat through agents that use PPMA's
-  memory), and `ui.notify.severity` added to the contract. ADR-0016–0019 were superseded by ADR-0025
-  and ADR-0026 on 2026-10-16.
 
 ## 3. Read before working
 

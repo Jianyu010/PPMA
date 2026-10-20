@@ -1,1 +1,0 @@
-- 2026-10-20 — **Refusals are pruned as they are committed (#559)**: the commit that adds an `ask_refusals/<decision_id>` record also deletes the oldest ones so at most 50 remain per space, through one `refusal_prune_deltas` helper reused by `Committer.record_failure` and the Commander's failed wake, so a long backlog no longer grows state or what `/_local/status` reads.

@@ -1284,3 +1284,152 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   links for rule 14 instead of being folded into same-identity evidence. Profile and situation
   entries remain distinct; situation expiry can refresh. Held work still reinforces its original
   holder-bearing entry (#792). Ordinary benign duplicates continue to reinforce.
+- 2026-10-20 — **Commander explains missing capabilities before asking for preferences**: when no
+  available app can perform a requested outcome, it distinguishes that capability gap from
+  unanswered preferences and offers a useful next step.
+- 2026-10-20 — **An oversize surface shrinks even when the trim ask times out (#835)**: when
+  `ingest.trim` fails (it ran out of its 120 s budget on every attempt once the surface passed
+  ~130k tokens) or leaves the surface over the threshold, the Core retires the stalest entries
+  itself with no model (`core/ingestor/shrink.py`) down to 90% of the threshold: overdue
+  situations, then situations, then extracted profile episodes; never stated, lasting or held
+  entries, nor entries with open work. On a copy of the owner's data it took 162k → 74k tokens
+  in 0.2 s; the remaining 74k is mostly held GitHub work.
+- 2026-10-20 — **The layered delta track (#912)**: with `PPMA_WORKERS=on` and a live Worker,
+  `Committer.apply` adds one `workers/track/<version>` record per commit that changes the
+  external surface, in the same transaction: the change-stating text, the trigger, the entry ids
+  and their sources (rule 13 resolves labels per ask). Reinforcement writes nothing; the same
+  commit prunes what every live Worker's watermark is past. Off by default; no Worker exists yet.
+- 2026-10-20 — **The dispatch roster refreshes when an engine changes (#934)**: the settings page
+  re-reads the roster on `ppma:engines-changed` (and after a rejected check-in), so a slot that
+  stops being an openai engine loses its "API engine" checkbox instead of sending an id the
+  backend rejects. The API engine stays a real, checkable dispatch agent, as #855 intended.
+- 2026-10-20 — **Missions hand over; dispatches name their work (#914, part of #910)**: `DispatchResult` gains optional `report_for_worker`, `handoff_note` and `handoff_applied` (ADR-0041 point 2), which the `mission.run` framing asks for; `DispatchRequest.work` is the exact Worker key, derived by the Core from the bound entries (one commitment's work URI, else one goal or commitment as `entry:<id>`, else none) and kept on the dispatch record. Nothing routes on it yet.
+- 2026-10-20 — **Refusals are durable (#559)**: a refused ask commits an `ask_refusals/<decision_id>` record with its engine, level, missing labels, task and concerned event/import (named in the failed decision's basis too); `/_local/status` `flow.refused.recent` reads the newest 50 per space from committed state and marks each still blocked or now cleared against the current engine trust, so the home screen's "set aside" list survives a restart while the tally keeps the per-process counters.
+- 2026-10-20 — **What an engine may see survives a backend change (#789, #769)**: a trust pin
+  belongs to the slot's provider (kind and base URL), so another model keeps it; each remembered
+  backend keeps its own pin, so switching back restores it; a switch to a provider with no pin of
+  its own keeps the previous pin, marked `trust_kept_from` until the owner presses *Keep* or
+  changes it in Privacy. Before, any such change fell back to cloud, `general` only, and PPMA
+  refused every sensitive event without saying so.
+- 2026-10-20 — **The gate reads a slice, not the whole surface (#950)**: `ingest.gate` renders a
+  deterministic, model-free slice of the entries closest to the event under `GATE_SLICE_TOKENS`
+  (about 4k tokens, `core/ingestor/gate_slice.py`), keeping the external/internal split and the
+  sensitivity labels; shared words and ids, the source app and linked or held/open work rank the
+  entries. A surface that fits the budget is returned whole, so small spaces and replays are
+  unchanged; extract and jurisdiction still read the whole surface. Targets `ingest.gate`'s average
+  input tokens (about 118k on the owner's install) falling below 10k (#677).
+- 2026-10-20 — **The desktop app checks that its notifications reach you (#908)**: Settings ›
+  Notifications sends a test notification and asks whether you saw it; on No it opens the
+  system's notification settings. A home card and the tray offer the check until you say yes (the
+  answer is kept in `~/.local/share/ppma-desktop/notify-check.json`). The OS can hide PPMA's
+  notifications while Electron reports them shown (#891); detecting that without asking is still
+  open on #908.
+- 2026-10-20 — **The code connector can search public GitHub repositories (#941)**: the
+  read-only `code.search_repositories` command returns bounded repository metadata by query,
+  minimum stars and sort order, so existing PPMA plans can call it on a cadence. It does not
+  evaluate technical merit or provide general web search.
+- 2026-10-20 — **Refusals are pruned as they are committed (#559)**: the commit that adds an `ask_refusals/<decision_id>` record also deletes the oldest ones so at most 50 remain per space, through one `refusal_prune_deltas` helper reused by `Committer.record_failure` and the Commander's failed wake, so a long backlog no longer grows state or what `/_local/status` reads.
+- 2026-10-20 — **Read again re-reads every missed app event (#902)**: one click claims all
+  eligible refusals durably (no more 25-at-a-time count mismatch) and queues them on the
+  background lane in bounded waves, so incoming app events keep flowing; a claimed event is
+  `pending`, not missed, until its re-read ends. `GET /_local/events/refusals` now returns
+  `{available, pending}` and the home card is replaced by its receipt while a re-read runs,
+  returning only for events still refused afterwards.
+- 2026-10-20 — **The nightly fold keeps headed entries and wrapped titles (#899 review)**: an entry file that opens with `# <date> — title` folds as one dated bullet, and the fallback summary names entries whose bold title wraps across lines.
+- 2026-10-20 — **Google sign-in reads Windows static system proxy**: with
+  `PPMA_GOOGLE_PROXY` unset, the Google-only bridge consults the current user's Windows
+  WinINET proxy registry (including bypass) as well as macOS system settings. It does not
+  inherit general `HTTPS_PROXY`, resolve PAC scripts, proxy non-Google/local traffic or
+  disable TLS verification; PAC users can explicitly configure `PPMA_GOOGLE_PROXY`.
+- 2026-10-20 — **Dispatches run on Workers (#915)**: with `PPMA_WORKERS=on`, the DISPATCH
+  commit routes the mission by its exact work key, then by a unique link from its bound
+  entries, otherwise fresh. A work key with no Worker creates one with a base of the linked
+  external entries plus one hop. A busy Worker takes the dispatch as a pending input instead of
+  a second mission, and an idle one appends the track deltas its labels cover. The runner
+  replays the transcript as `DispatchEnvelope.transcript`. Keep the switch off: until the review
+  step (#916) a Worker stays running after its first mission, so later dispatches on it wait.
+- 2026-10-20 — **ADR-0041 accepted; Worker types and change-stating deltas (#911)**: the owner
+  accepted ADR-0041 (mission Workers as transcript checkpoints, built under #910). New
+  `core/workers/` holds the Worker record, partition, transcript messages and the `workers/live/`
+  and `workers/track/` state keys; `core/surface/delta.py` renders a committed surface change as
+  "field is now Y (was Z)", deterministic and blind to bookkeeping (confidence, counts, times).
+  `PPMA_WORKERS` (default off) is read by nothing yet; no behaviour change.
+- 2026-10-21 — **Core CLI asks share one stable working dir (#951)**: codex and opencode ran
+  every Core ask in a fresh `tempfile.mkdtemp(prefix="ppma-cli-")`, so codex's environment
+  context (which carries `cwd`, sent before PPMA's prompt) changed each time and the provider's
+  prompt cache could never reach #804's ordering. A Core ask now runs in one stable, empty
+  directory per agent kind, model and PPMA instance (under `$TMPDIR/ppma-cli-<uid>`, or an injected `workdir_root`),
+  cleared before each ask; missions keep their own workspace. Isolation is unchanged: the
+  directory is outside the hidden config and data dirs, and the sandbox still hides the owner
+  token and the data dir.
+- 2026-10-21 — **Every click shows at once (#739)**: the clicked button spins with an "…ing"
+  label until PPMA confirms the step (`js/pending.js`; inventory in
+  `docs/specs/gui-click-feedback.md`). Ask keeps its text until `POST /_local/requests` returns,
+  then shows the "Received" card at once and how far PPMA is with it; a send unconfirmed in 15 s
+  says so. Gmail/Calendar connect, connector add, linking and model tests outlive the panel: the
+  home screen spins "Signing in to Gmail…" until it can be linked. Question windows spin
+  "Sending…", say "Received" and close, or say why PPMA did not take the answer.
+- 2026-10-21 — **Repeated failures are one ledger run (#955)**: every failed or refused trigger
+  still commits its own explainable decision, but identical failures (same space and reason, no
+  30-minute gap) append `ppma.trigger_failed` only at the run's 1st, 10th, 100th, … failure, with
+  `repeats` and `since` (shown on the tap's `failure`). A live install had 20,869 identical
+  clearance refusals as separate events while a Gmail backlog drained.
+- 2026-10-21 — **Fake HTTP Engine rejects non-finite JSON (#161)**: The offline OpenAI-compatible test server returns HTTP 400 without consuming scripted replies for `NaN`, `Infinity`, `-Infinity`, and finite-token numeric overflow; finite JSON numbers remain accepted.
+- 2026-10-21 — **The feed shows a window answer at once (#954)**: answering or dismissing a
+  question in the desktop window now updates every open feed panel immediately, from the inbox's
+  memory of the closing, instead of waiting for the Core to commit the outcome and the next
+  two-second tick.
+- 2026-10-21 — **PPMA holds back noise before the gate, and lets it in again (#952)**: the gate's
+  verdicts are counted per event pattern (app, type, sender, list, label, repo, kind); once a
+  pattern has 20 noise verdicts at 90% or more, the Commander may install an intake filter on it
+  (`filters[]` beside `plans[]`, ADR-0042, proposed), and the Runtime then holds matching app
+  events with no model call (a decision names the filter; 1 in 25 still goes to the gate as a
+  probe). The Commander lifts a filter when the surface shows those events matter, and a lift
+  re-reads up to 50 held events, durably. `GET /_local/filters` lists every filter and what it
+  held; Gmail facts now carry their labels and List-Id.
+- 2026-10-21 — **A plan follows what it is about (#909)**: before each decide the Core checks
+  the woken entries against the plans about them (and user commitments with nothing keeping
+  them) and shows the gaps as `WOKE_BY.must_answer`; an unanswered gap gets one `plan_check`
+  wake and then an unmet record, keyed on the entry's `last_changed` and the plan's version. A
+  decision that amends a plan past its entry's `until` wakes the same way.
+- 2026-10-21 — **A trim works on a surface of any size (#953)**: a surface over
+  `TRIM_SLICE_TOKENS` (32k) is trimmed in slices, one `ingest.trim` ask each (at most 4 at a
+  time): categories kept whole where they fit, an oversized one split by `last_seen`. Each ask
+  sees only its slice, is labelled for it, and a failed slice no longer stops the rest (spec §10,
+  prompts doc §7).
+- 2026-10-21 — **Surface growth is measurable (#953)**: `GET /_local/surface?days=N` (loopback,
+  owner-only) reads the `size` refs every creating framing and trim records into UTC daily
+  cohorts, empty days included: the last and largest surface size, entries created and changed
+  with each resistance level's add share, the trims with their before and after, and the current
+  size, level and next trim trigger (`runtime/observe/surface.py`). Malformed refs are counted,
+  not raised.
+- 2026-10-21 — **The surface has no size limit, only soft forces (#953)**: a trim names no size
+  to reach and compresses as much as it can; the Core's own trim retires only situations past
+  their `until`, never stalest-first to fit 90% of the threshold. The trigger moves: the base
+  (64k) or what the last trim left plus 25% (`surface/size`), so a surface of lasting entries is
+  no longer trimmed on every commit. Jurisdiction, burst, batch and intake framings resist new
+  entries at 50% and 100% of the base (update, merge or supersede first; a "new:" reason at the
+  last level); adding is never refused. Each proposal's basis records `size` with created/changed.
+- 2026-10-21 — **The Worker lifecycle retires and archives (#917)**: with `PPMA_WORKERS=on`,
+  the commit that closes a Worker's work (a goal or commitment entry retired or reached, an
+  `app.holder` report closing the commitment its `work` URI names) retires it: a `worker`
+  skeleton node keeps its key, status, handoff note, verdicts, partition and missions, and the
+  live record with its transcript is deleted, so it holds no delta back. A retirement that
+  falls due while a mission runs is owed to its review, which retires it and hands its pending
+  inputs back to the Commander as a wake. A Worker with no input for 7 days
+  (`PPMA_WORKERS_IDLE_DAYS`, a committed `worker_idle` timer reconciled after a restart) is
+  archived with its whole record on the node, and revives by its exact key — compacted in the
+  same partition, reset into another. At most 512 live Workers per space
+  (`PPMA_WORKERS_CAP`); over the cap the longest idle is archived, ties by fewest missions,
+  never a running or pending one. A Worker still `running` a dispatch whose record is final
+  (its review commit cut off by a restart) is settled once on start, its next mission resumed.
+  `workers/stats` counts retirements and archives by UTC date.
+- 2026-10-21 — **A mission's review settles its Worker (#916)**: with `PPMA_WORKERS=on`, the
+  Core reviews each mission on its Worker in its own commit: the input, the mission's report and
+  a verdict (accepted, modified, rejected, and why) join the transcript, and only a mission it
+  did not reject replaces the handoff note. Inputs that waited start one next mission, in ledger
+  order. A transcript past 2× its base (`PPMA_WORKERS_COMPACT_AT`) is compacted onto a new base
+  with the dated note; a clearance or partition change, or drift, resets it (model and trust resets wait for the roster's engine preference, ADR-0041 point 7).
+  Anything that falls due while a mission runs is owed until its review, applied as retire >
+  reset > compact > next mission, and counted in `workers/stats`. Keep the switch off until the
+  lifecycle (#917) retires and archives Workers.
