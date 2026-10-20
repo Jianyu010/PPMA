@@ -1,0 +1,1 @@
+- 2026-10-21 — **Fake HTTP Engine rejects non-finite JSON (#161)**: The offline OpenAI-compatible test server returns HTTP 400 without consuming scripted replies for `NaN`, `Infinity`, `-Infinity`, and finite-token numeric overflow; finite JSON numbers remain accepted.

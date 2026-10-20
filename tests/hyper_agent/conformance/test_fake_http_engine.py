@@ -161,6 +161,11 @@ def test_slow_http_response_observes_ask_budget() -> None:
     [
         ("/missing", b'{"probe": true}', 404),
         ("/chat/completions", b"{broken json", 400),
+        ("/chat/completions", b'{"probe":NaN}', 400),
+        ("/chat/completions", b'{"probe":Infinity}', 400),
+        ("/chat/completions", b'{"probe":-Infinity}', 400),
+        ("/chat/completions", b'{"probe":1e999}', 400),
+        ("/chat/completions", b'{"probe":-1e999}', 400),
         ("/chat/completions", b"x" * (MAX_REQUEST_BYTES + 1), 413),
     ],
 )
@@ -214,3 +219,18 @@ def test_denied_trust_never_reaches_loopback_engine() -> None:
         with pytest.raises(NotClearedError):
             asyncio.run(guarded.ask(request))
         assert engine.calls == 0
+
+
+def test_finite_json_float_is_accepted_without_losing_a_scripted_reply() -> None:
+    """Strict finite parsing still accepts valid real-valued JSON numbers."""
+    with fake_http_engine([EngineReply()]) as engine:
+        request = urllib.request.Request(
+            f"{engine.base_url}/chat/completions",
+            data=b'{"probe":1e308}',
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=3) as response:
+            assert response.status == 200
+        assert engine.calls == 1
+        assert engine.requests[0]["probe"] == 1e308
