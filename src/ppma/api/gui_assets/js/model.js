@@ -71,15 +71,26 @@ export function renderModel(root) {
   // The dispatch roster (#855) is a plain read: no probe, no model call. It is re-read whenever
   // an engine changes: the roster is derived from the configured slots, so a slot that stops
   // being an openai engine must not keep its checkbox (#934).
+  // Reads are sequenced: an older read that settles last never restores a stale roster. A failed
+  // read keeps the last good roster (a blip is no evidence an agent left) and never replaces
+  // another slot's message (a save's confirmation); a successful one clears a dispatch error.
+  // ``true`` when this read's roster is the one on screen.
+  let dispatchRequest = 0;
   const loadDispatch = async () => {
+    const id = ++dispatchRequest;
     try {
-      state.dispatch = await engines.dispatch.list();
+      const roster = await engines.dispatch.list();
+      if (id !== dispatchRequest) return false;
+      state.dispatch = roster;
+      if (state.message?.slot === "dispatch") state.message = null;
+      return true;
     } catch (error) {
-      state.dispatch = [];
-      // A failed re-read never replaces another slot's message (a save's confirmation).
+      if (id !== dispatchRequest) return false;
+      state.dispatch = state.dispatch ?? [];
       if (sources.engines.mode === "live" && (!state.message || state.message.slot === "dispatch")) {
         state.message = { slot: "dispatch", tone: "error", text: describe(error) };
       }
+      return false;
     }
   };
 
@@ -314,12 +325,16 @@ export function renderModel(root) {
       // The row outlived its engine (a raced or missed change): re-read the roster so the GUI
       // stops offering an id the backend has already stopped accepting (#934).
       if (error instanceof PpmaError && error.status === 422) {
+        // Reload first, then say what happened: the message reflects whether it worked.
+        const refreshed = await loadDispatch();
+        if (!refreshed) state.dispatch = (state.dispatch ?? []).filter((item) => item.id !== view.id);
         state.message = {
           slot: "dispatch",
           tone: "error",
-          text: "That engine can no longer run tasks; the list was refreshed.",
+          text: refreshed
+            ? "That engine can no longer run tasks; the list was refreshed."
+            : "That engine can no longer run tasks.",
         };
-        await loadDispatch();
       }
     }
     state.busy = null;
