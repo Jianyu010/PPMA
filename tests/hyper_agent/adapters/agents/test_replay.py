@@ -449,7 +449,6 @@ def test_replay_with_another_source_or_clearance_misses_without_egress(tmp_path:
         asyncio.run(replay.ask(other_clearance))
 
 
-
 def test_s1_versioned_keys_isolate_engine_and_immutable_version() -> None:
     request = _request()
     first = s1_request_key(request, engine="model-a", version="rev-1")
@@ -489,14 +488,12 @@ def test_s1_record_and_replay_are_isolated_by_engine_version(tmp_path: Path) -> 
     assert answer.provenance.at == FIXED_TIME
     with pytest.raises(ReplayMiss):
         asyncio.run(
-            ReplayAgent(
-                _store(path, "replay"), _Sentinel(), s1_engine=("model", "rev-2")
-            ).ask(request)
+            ReplayAgent(_store(path, "replay"), _Sentinel(), s1_engine=("model", "rev-2")).ask(
+                request
+            )
         )
     with pytest.raises(ReplayMiss):
-        asyncio.run(
-            ReplayAgent(_store(path, "replay"), _Sentinel()).ask(request)
-        )
+        asyncio.run(ReplayAgent(_store(path, "replay"), _Sentinel()).ask(request))
 
 
 def test_s1_does_not_read_unversioned_s2_cassette(tmp_path: Path) -> None:
