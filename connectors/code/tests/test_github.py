@@ -147,6 +147,55 @@ async def test_pr_status_reads(github: Any) -> None:
 
 
 @pytest.mark.anyio
+async def test_public_repository_search_is_bounded_and_normalized(github: Any) -> None:
+    github.repository_hits = [
+        {
+            "full_name": "org/agent",
+            "html_url": "https://github.com/org/agent",
+            "description": "An agent",
+            "stargazers_count": 1234,
+            "forks_count": 56,
+            "language": "Python",
+            "topics": ["agents", "llm"],
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-10-19T00:00:00Z",
+        }
+    ]
+    status, result = await Tools(github.client()).run(
+        "search_repositories",
+        {"query": "agent topic:llm", "min_stars": 100, "sort": "updated", "limit": 5},
+    )
+    assert status == "executed"
+    assert result["count"] == 1
+    assert result["repositories"][0]["stars"] == 1234
+    assert github.repository_search == {
+        "q": "agent topic:llm is:public stars:>=100",
+        "sort": "updated",
+        "order": "desc",
+        "per_page": "5",
+        "page": "1",
+    }
+    assert github.writes == []
+
+
+@pytest.mark.anyio
+async def test_public_repository_search_failure_is_not_an_empty_result(github: Any) -> None:
+    github.fail_repository_search = True
+    with pytest.raises(GitHubError):
+        await Tools(github.client()).run("search_repositories", {"query": "agent"})
+
+
+@pytest.mark.anyio
+async def test_public_repository_search_validates_bounds(github: Any) -> None:
+    status, reason = await Tools(github.client()).run(
+        "search_repositories", {"query": "agent", "limit": 31}
+    )
+    assert status == "rejected"
+    assert "limit" in reason
+    assert github.repository_search == {}
+
+
+@pytest.mark.anyio
 async def test_history_skips_long_closed_items(github: Any) -> None:
     github.hit(1, state="closed", updated="2026-10-02T00:00:00Z")  # closed 17 days ago
     github.hit(2, state="closed", updated="2026-10-18T00:00:00Z")
