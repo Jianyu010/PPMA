@@ -45,7 +45,9 @@ change makes the earlier tier 1 and review stale until a new push, so ``guard`` 
 retargeted PR the automatic route made green to pending at once, and ``auto`` posts success only
 when a fresh read shows the head and base it judged. The sweep does not wait for ``mergeable``
 (an unknown one still gets every other check, and never success), rotates where it starts, and
-stops after ``SWEEP_BUDGET_S``, so it ends inside its job's timeout.
+stops after ``SWEEP_BUDGET_S``, so it ends inside its job's timeout. When the head has no review
+because its review run ended without one (the reviewer could not run, #927), the sweep re-runs that
+run, at most until its ``REVIEW_RERUNS``-th attempt (``rerun_review``).
 
 ``merge-gate`` is a commit status. Because a status belongs to one commit, a new push leaves the
 new head without a green ``merge-gate``, which is what makes it safe to require. For the same
@@ -57,6 +59,7 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import calendar
 import json
 import os
 import re
@@ -342,6 +345,72 @@ def ready_problems(
     return problems
 
 
+NO_REVIEW = "no OpenCode review of this commit yet"
+# The sweep re-runs a review run that ended without a review (#927: the reviewer could not run,
+# e.g. the LLM gateway's parallel-request limit was used up), up to this attempt, and only once
+# the run has been over for a while, so a busy gateway gets time to clear.
+REVIEW_RERUNS = 3
+REVIEW_RERUN_AFTER_S = 600
+
+
+def _epoch(stamp: str) -> float | None:
+    """Epoch seconds of a GitHub timestamp (``2026-10-20T04:09:46Z``), None if unreadable."""
+    try:
+        return float(calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")))
+    except (TypeError, ValueError):
+        return None
+
+
+def _only_waiting(problems: list[str]) -> bool:
+    """Whether nothing but the missing review and tier 1 still running stops the PR.
+
+    A review is re-run only when it may unblock the PR: not for a failed check, a Codex P0/P1 or
+    anything else a review cannot fix, since each run spends the shared gateway's budget (#927).
+    """
+    return all(
+        p == NO_REVIEW or p.endswith("has not run on this commit") or " is still " in p
+        for p in problems
+    )
+
+
+def rerun_review(gh: GitHub, sha: str, now: float | None = None) -> str:
+    """Re-run the head's last review run when it ended with no review of ``sha``; a note if it did.
+
+    Called by the sweep only, for a head that has no OpenCode review. The run is re-run (same
+    ``pull_request_target`` event, so its review counts) when it completed as success, failure or
+    timed out, has had fewer than ``REVIEW_RERUNS`` attempts and ended ``REVIEW_RERUN_AFTER_S`` ago.
+    A run still going, a cancelled one (a newer push replaced it) and skipped runs (other labels)
+    are left alone.
+    """
+    runs = [
+        r
+        for r in gh.review_runs(sha)
+        if r.get("event") == "pull_request_target"
+        and r.get("head_sha") == sha
+        and r.get("conclusion") != "skipped"
+    ]
+    if not runs:
+        return ""
+    run = max(runs, key=lambda r: str(r.get("run_started_at") or r.get("created_at") or ""))
+    attempt = int(run.get("run_attempt") or 1)
+    if (
+        run.get("status") != "completed"
+        or run.get("conclusion") not in ("success", "failure", "timed_out")
+        or attempt >= REVIEW_RERUNS
+    ):
+        return ""
+    ended = _epoch(str(run.get("updated_at") or ""))
+    if ended is None or (time.time() if now is None else now) - ended < REVIEW_RERUN_AFTER_S:
+        return ""  # an unreadable end counts as too recent
+    try:
+        gh.call("POST", f"/actions/runs/{run['id']}/rerun")
+    except (urllib.error.URLError, TimeoutError) as exc:  # HTTPError too; BudgetSpent goes on
+        print(f"auto: re-running review run {run.get('id')} for {sha[:7]} failed: {exc}")
+        return ""
+    print(f"auto: {sha[:7]} has no review; re-ran review run {run.get('id')} ({attempt + 1})")
+    return f"review re-run ({attempt + 1}/{REVIEW_RERUNS})"
+
+
 def review_problems(
     sha: str, reviews: list[dict[str, Any]], runs: list[dict[str, Any]], since: str = ""
 ) -> list[str]:
@@ -353,7 +422,7 @@ def review_problems(
         and any(m == sha for m in REVIEW_MARKER.findall(str(r.get("body") or "")))
     ]
     if not own:
-        return ["no OpenCode review of this commit yet"]
+        return [NO_REVIEW]
     latest = max(own, key=lambda r: str(r.get("submitted_at") or ""))
     if verdict(str(latest.get("body") or "")) != REVIEW_CLEAN:
         return ["the OpenCode review of this commit has blocking findings; fix them and push"]
@@ -434,7 +503,7 @@ def review_finding_problems(
         and sha in REVIEW_MARKER.findall(str(r.get("body") or ""))
     ]
     if not own:
-        return ["no OpenCode review of this commit yet"]
+        return [NO_REVIEW]
     latest = max(own, key=lambda r: str(r.get("submitted_at") or ""))
     outstanding = _open_findings(str(latest.get("body") or ""))
     if outstanding is None:
@@ -578,6 +647,11 @@ def _judge(gh: GitHub, number: int, required: list[str], run_url: str, wait: boo
         return False
     unknown = not wait and pull.get("mergeable") is None and pull.get("state", "open") == "open"
     problems = auto_problems(gh, {**pull, "mergeable": True} if unknown else pull, required)
+    if not wait and NO_REVIEW in problems and _only_waiting(problems):
+        note = rerun_review(gh, pull["head"]["sha"])
+        if note:  # first, since the status shows only the first problem
+            problems.remove(NO_REVIEW)
+            problems.insert(0, f"{NO_REVIEW}; {note}")
     if not problems:
         if unknown:
             print(f"auto: #{number}: mergeable not computed yet; left for the next sweep")

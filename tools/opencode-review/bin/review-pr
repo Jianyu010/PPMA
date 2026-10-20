@@ -27,12 +27,16 @@ Environment (set by the runner's .env):
   REVIEW_LLM_BASE_URL    OpenAI-compatible base URL (the local csi-relay)
   OPENCODE_REVIEW_MODEL  optional, provider/model (default csi/DeepSeek-V4.1-Flash)
 
-Exit codes: 0 reviewed or skipped on purpose, 1 failure (logged with ::error::).
+Exit codes: 0 reviewed, skipped on purpose, timed out or not run yet (::warning::), 1 failure
+(logged with ::error::). "Not run yet" (#927): every review slot stayed busy, or the LLM gateway's
+rate limit did not clear in time; nothing is posted, so merge-gate reads "no OpenCode review of
+this commit yet" and its 15-minute sweep re-runs the review.
 """
 from __future__ import annotations
 
 import base64
 import difflib
+import fcntl
 import json
 import os
 import re
@@ -43,6 +47,8 @@ import tempfile
 import time
 import zlib
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from datetime import datetime, timezone
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -53,7 +59,7 @@ from pathlib import Path
 # start). Values there override the process environment. Only the keys below are accepted.
 TUNABLE = {"OPENCODE_REVIEW_MODEL", "OPENCODE_REVIEW_TIMEOUT", "REVIEW_DEADLINE", "REVIEW_OUTPUT_TOKENS",
            "REVIEW_CONTEXT_TOKENS", "REVIEW_BATCH_TOKENS", "REVIEW_MAX_BATCHES", "REVIEW_PARALLEL",
-           "REVIEW_MAX_FINDINGS"}
+           "REVIEW_MAX_FINDINGS", "REVIEW_SLOTS", "REVIEW_RATE_LIMIT_WAIT"}
 
 
 def load_settings(path: Path) -> dict[str, str]:
@@ -69,8 +75,8 @@ def load_settings(path: Path) -> dict[str, str]:
     return found
 
 
-os.environ.update(load_settings(
-    Path(os.environ.get("OPENCODE_REVIEW_HOME", Path(__file__).resolve().parent.parent)) / "settings.env"))
+HOME = Path(os.environ.get("OPENCODE_REVIEW_HOME", Path(__file__).resolve().parent.parent))
+os.environ.update(load_settings(HOME / "settings.env"))
 
 API = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
 MARKER = "<!-- opencode-review:sha={sha} -->"
@@ -115,6 +121,45 @@ REVIEW_DEADLINE = int(os.environ.get("REVIEW_DEADLINE", "1800"))
 MIN_ATTEMPT_SECONDS = 60
 _deadline = time.monotonic() + REVIEW_DEADLINE
 
+# Gateway concurrency (#927). Every review on the box shares one gateway key that allows 10
+# parallel requests, and each opencode run holds one request open for its whole run. A burst of
+# PRs used to exceed it, and each review spent both attempts on 429s and failed. So each opencode
+# run first takes one of REVIEW_SLOTS host-wide slots (flock on slots/<n>; the files ship with
+# the tool, since the jail mounts it read-only, and a lock on a read-only file works across
+# jails), and a 429 waits and retries without spending an attempt, for at most
+# REVIEW_RATE_LIMIT_WAIT seconds. When neither clears before the deadline the review is
+# reported as not run yet, not as failed.
+MAX_SLOTS = 10  # the gateway key's max_parallel_requests: more slots could never help
+
+
+def slot_count(raw: str, default: int = 6) -> int:
+    """REVIEW_SLOTS, capped at MAX_SLOTS. Only 0 opts out of the bound: a negative or
+    unreadable value is a typo, so it falls back to the default instead of running unbounded."""
+    try:
+        value = int(raw)
+    except ValueError:
+        value = -1
+    if value < 0:
+        print(f"::warning::REVIEW_SLOTS={raw!r} is not a count of slots; using {default}", flush=True)
+        value = default
+    return min(value, MAX_SLOTS)
+
+
+SLOTS = slot_count(os.environ.get("REVIEW_SLOTS", "6"))
+SLOT_DIR = HOME / "slots"
+SLOT_POLL_SECONDS = 5
+try:
+    RATE_LIMIT_WAIT = max(0, int(os.environ.get("REVIEW_RATE_LIMIT_WAIT", "900")))
+except ValueError:
+    print("::warning::REVIEW_RATE_LIMIT_WAIT is not a number of seconds; using 900", flush=True)
+    RATE_LIMIT_WAIT = 900
+RATE_LIMIT_BACKOFF = (30, 60, 120, 240)  # seconds before each retry when no near reset is given
+RATE_LIMIT_MAX_PAUSE = 300
+RATE_LIMIT_RE = re.compile(r"rate limit exceeded|max_parallel_requests|too many requests|"
+                           r"[\"']?statusCode[\"']?\s*:\s*429|HTTP 429", re.I)
+RESET_RE = re.compile(r"Limit resets at:?\s*(\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d)")
+API_KEY_RE = re.compile(r"(api_key:?\s*)[^\s'\",]+")
+
 
 # ---------------------------------------------------------------- logging
 
@@ -143,6 +188,18 @@ class ReviewError(Exception):
 
 class ReviewTimeout(ReviewError):
     pass
+
+
+class ReviewNotRun(ReviewError):
+    """The review could not run yet (busy slots, gateway rate limit): not a failed review."""
+
+
+class RateLimited(ReviewError):
+    """The gateway answered 429; ``reset`` is the seconds until its limit resets, when near."""
+
+    def __init__(self, msg: str, reset: float | None = None) -> None:
+        super().__init__(msg)
+        self.reset = reset
 
 
 def remaining() -> float:
@@ -397,11 +454,104 @@ def run_opencode(bundle: str, home: Path, model: str, timeout: float = OPENCODE_
         if event.get("type") == "text":
             texts.append(event.get("part", {}).get("text", ""))
         elif event.get("type") == "error" or event.get("error"):
-            errors.append(json.dumps(event.get("error", event))[:400])
+            errors.append(API_KEY_RE.sub(r"\1…", json.dumps(event.get("error", event))))
     if proc.returncode != 0 or errors or not "".join(texts).strip():
-        stderr_tail = re.sub(r"\x1b\[[0-9;]*m", "", proc.stderr)[-800:]
-        raise ReviewError(f"opencode rc={proc.returncode} errors={errors[:2]} stderr={stderr_tail!r}")
+        stderr = API_KEY_RE.sub(r"\1…", proc.stderr)
+        stderr_tail = re.sub(r"\x1b\[[0-9;]*m", "", stderr)[-800:]
+        msg = f"opencode rc={proc.returncode} errors={[e[:400] for e in errors[:2]]} stderr={stderr_tail!r}"
+        failure = " ".join(errors) + stderr
+        if RATE_LIMIT_RE.search(failure):
+            raise RateLimited(msg, reset_in(failure, datetime.now(timezone.utc)))
+        raise ReviewError(msg)
     return "".join(texts)
+
+
+def reset_in(text: str, now: datetime) -> float | None:
+    """Seconds until the rate limit resets, from the gateway's "Limit resets at", when near.
+
+    The gateway labels its local time (UTC+8) as UTC: at 04:04:42Z it said "resets at
+    2026-10-20 12:05:42 UTC" (#927). So whole hours are dropped from the difference, and a reset
+    just past reads as now. None when there is no time, or the reset is further off than one pause.
+    """
+    match = RESET_RE.search(text)
+    if not match:
+        return None
+    try:
+        reset = datetime.fromisoformat(match.group(1).replace(" ", "T")).replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    left = (reset - now).total_seconds() % 3600
+    if left > 3600 - 120:
+        left = 0.0
+    return left if left <= RATE_LIMIT_MAX_PAUSE else None
+
+
+def rate_limit_pause(exc: RateLimited, retries: int) -> float:
+    """How long to wait before retrying after a 429: until a near reset, else back off."""
+    if exc.reset is not None:
+        base = max(15.0, exc.reset + 5)
+    else:
+        base = RATE_LIMIT_BACKOFF[min(retries, len(RATE_LIMIT_BACKOFF) - 1)]
+    return min(RATE_LIMIT_MAX_PAUSE, base + secrets.randbelow(10_000) / 1000)
+
+
+def _slot_files() -> list[Path]:
+    """The host's slot files, slots/1 … slots/REVIEW_SLOTS, created where the dir is writable."""
+    found = []
+    for n in range(1, SLOTS + 1):
+        path = SLOT_DIR / str(n)
+        if not path.is_file():
+            try:
+                SLOT_DIR.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            except OSError:
+                continue
+        found.append(path)
+    return found
+
+
+@contextmanager
+def review_slot(label: str = ""):
+    """Hold one of the host-wide review slots while calling the gateway; queue while all are busy.
+
+    A slot is an exclusive flock on its file, released when the file is closed or the process
+    dies, so a killed review never keeps one. Raises ReviewNotRun when no slot frees up before
+    too little of the deadline is left for an attempt."""
+    if SLOTS <= 0:
+        yield
+        return
+    paths = _slot_files()
+    if not paths:
+        # Fail closed: without slots the host-wide bound is gone and #927 comes back.
+        raise ReviewError(f"no review slot files in {SLOT_DIR}: deploy the tool with its slots/ "
+                          "(README, step 2), or set REVIEW_SLOTS=0 to run unbounded")
+    queued = time.monotonic()
+    noted = False
+    while True:
+        for path in paths:
+            try:
+                fd = os.open(path, os.O_RDONLY)
+            except OSError:
+                continue  # unreadable or gone: try the next slot
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                os.close(fd)
+                continue
+            try:
+                if noted:
+                    log(f"{label}got review slot {path.name} after {time.monotonic() - queued:.0f}s")
+                yield
+            finally:
+                os.close(fd)
+            return
+        if remaining() < MIN_ATTEMPT_SECONDS + SLOT_POLL_SECONDS:
+            raise ReviewNotRun(f"{label}all {len(paths)} review slots on this host stayed busy for "
+                               f"{time.monotonic() - queued:.0f}s, until the review deadline")
+        if not noted:
+            log(f"{label}all {len(paths)} review slots are busy; queueing")
+            noted = True
+        time.sleep(SLOT_POLL_SECONDS + secrets.randbelow(2000) / 1000)
 
 
 def extract_json(text: str) -> dict:
@@ -960,20 +1110,48 @@ def plan_batches(gh: GitHub, files: list[dict], sha: str, meta_tokens: int):
 
 
 def generate(bundle: str, home: Path, model: str, label: str = "") -> dict:
+    """Ask opencode for the review: up to ATTEMPTS attempts, each in a host-wide slot.
+
+    A 429 from the gateway is retried after a pause and spends no attempt, for at most
+    RATE_LIMIT_WAIT seconds (the rate-limited runs included), then the review is not run."""
     last_exc = None
-    for attempt in range(1, ATTEMPTS + 1):
-        budget = min(OPENCODE_TIMEOUT, remaining())
-        if budget < MIN_ATTEMPT_SECONDS:
+    attempt, retries, limited = 1, 0, 0.0
+    while attempt <= ATTEMPTS:
+        if min(OPENCODE_TIMEOUT, remaining()) < MIN_ATTEMPT_SECONDS:
+            if isinstance(last_exc, RateLimited):
+                raise ReviewNotRun(f"{label}the LLM gateway kept answering 429 until the review "
+                                   f"deadline; last error: {last_exc}")
             raise ReviewTimeout(f"{label}review deadline ({REVIEW_DEADLINE}s) reached before attempt "
                                 f"{attempt}; last error: {last_exc}")
         started = time.time()
         try:
-            data = extract_json(run_opencode(bundle, home, model, budget))
+            with review_slot(label):
+                budget = min(OPENCODE_TIMEOUT, remaining())
+                if budget < MIN_ATTEMPT_SECONDS:
+                    raise ReviewNotRun(f"{label}waiting for a review slot used the time left "
+                                       "before the review deadline")
+                started = time.time()
+                data = extract_json(run_opencode(bundle, home, model, budget))
             log(f"{label}opencode attempt {attempt}: ok in {time.time() - started:.0f}s")
             return data
+        except ReviewNotRun:
+            raise
+        except RateLimited as exc:
+            last_exc = exc
+            limited += time.time() - started
+            pause = rate_limit_pause(exc, retries)
+            if limited + pause > RATE_LIMIT_WAIT or remaining() - pause < MIN_ATTEMPT_SECONDS:
+                raise ReviewNotRun(f"{label}the LLM gateway's rate limit did not clear within "
+                                   f"{limited:.0f}s; last error: {exc}") from None
+            log(f"{label}opencode attempt {attempt} hit the gateway rate limit after "
+                f"{time.time() - started:.0f}s; retrying in {pause:.0f}s (attempt not spent)")
+            time.sleep(pause)
+            limited += pause
+            retries += 1
         except ReviewError as exc:
             last_exc = exc
             log(f"{label}opencode attempt {attempt} failed after {time.time() - started:.0f}s: {exc}")
+            attempt += 1
     if isinstance(last_exc, ReviewTimeout):
         raise ReviewTimeout(f"{label}review did not finish within the {REVIEW_DEADLINE}s deadline")
     raise ReviewError(f"{label}review generation failed after {ATTEMPTS} attempts: {last_exc}")
@@ -1030,6 +1208,17 @@ def report_timeout_pr(gh: GitHub, pr_num: int, sha: str, reason: str) -> int:
                 "`opencode-review` label (remove it first if it is already set).")
         post_review(gh, pr_num, {"commit_id": sha, "event": "COMMENT", "body": body})
     step_summary(f"OpenCode review of `{sha[:12]}` timed out: {reason}")
+    return 0
+
+
+def report_not_run(sha: str, reason: str) -> int:
+    """The review could not run yet: post nothing and succeed, so the check is not red.
+
+    With no review for the commit, merge-gate stays pending on "no OpenCode review of this commit
+    yet", and its 15-minute sweep re-runs this review (scripts/ci_gate.py, #927)."""
+    print(f"::warning title=OpenCode review not run yet::{_esc_data(reason)}", flush=True)
+    step_summary(f"OpenCode review of `{sha[:12]}` not run yet: {reason}. merge-gate's sweep "
+                 "re-runs it; or add the `opencode-review` label.")
     return 0
 
 
@@ -1122,6 +1311,8 @@ def review_pr(gh: GitHub, pr_num: int, force: bool, home: Path, model: str, base
         return 0
     try:
         data = review_batches(pr, batches, skipped, home, model, followup)
+    except ReviewNotRun as exc:
+        return report_not_run(sha, str(exc))
     except ReviewTimeout as exc:
         return report_timeout_pr(gh, pr_num, sha, str(exc))
 
@@ -1249,6 +1440,9 @@ def review_push(gh: GitHub, sha: str, before: str, branch: str, home: Path, mode
         return 0
     try:
         data = review_batches(pseudo, batches, skipped, home, model)
+    except ReviewNotRun as exc:
+        # Nothing re-runs a push review (no merge-gate sweep), so it fails visibly: re-run the job.
+        raise ReviewError(f"OpenCode push review of {sha[:12]} could not run: {exc}") from None
     except ReviewTimeout as exc:
         print(f"::warning title=OpenCode review timed out::{_esc_data(str(exc))}", flush=True)
         step_summary(f"OpenCode push review of `{sha[:12]}` timed out: {exc}")
@@ -1304,6 +1498,8 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         sys.exit(main())
+    except ReviewNotRun as exc:
+        sys.exit(report_not_run(os.environ.get("SHA", "") or "this commit", str(exc)))
     except ReviewError as exc:
         gh_error(str(exc))
         step_summary(f"OpenCode review failed: {exc}")
