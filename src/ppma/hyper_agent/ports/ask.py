@@ -159,12 +159,12 @@ class AskRequest:
     tools: tuple[ToolSpec, ...] = ()
     budget: AskBudget = AskBudget()
     deadline: datetime | None = None
-    history: tuple[HistoryMessage, ...] = ()
     sensitivity: frozenset[str] | None = None
     """The union of the labels of everything that informed the request, instructions and
     question included (ADR-0028 decision 8, ADR-0033): the engine must be cleared for all of
     them. ``None``: not stamped, which counts as every sensitive label (``trust.request_labels``).
     """
+    history: tuple[HistoryMessage, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

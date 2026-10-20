@@ -73,9 +73,10 @@ def render_prompt(request: AskRequest, *, files: Mapping[int, str] | None = None
 
 def render_history(request: AskRequest) -> str:
     """The history joined for an agent that takes one prompt: one ``### HISTORY n (role)``
-    section per message, in order, each verbatim; empty without history."""
+    section per message, in order, each verbatim (never stripped, like ``openai_compat``);
+    empty without history."""
     return "\n\n".join(
-        f"### HISTORY {index} ({message.role})\n{message.text.rstrip()}"
+        f"### HISTORY {index} ({message.role})\n{message.text}"
         for index, message in enumerate(request.history, start=1)
     )
 

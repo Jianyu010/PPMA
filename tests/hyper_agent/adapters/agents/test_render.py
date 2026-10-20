@@ -318,6 +318,6 @@ def test_history_is_joined_between_the_instructions_and_the_body() -> None:
         )
     )
     assert with_history == (
-        "Frame.\n\n### HISTORY 1 (user)\nbase\n\n### HISTORY 2 (assistant)\nreport\n\n"
+        "Frame.\n\n### HISTORY 1 (user)\nbase\n\n\n### HISTORY 2 (assistant)\nreport\n\n"
         + render_body(request)
     )
