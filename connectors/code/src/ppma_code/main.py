@@ -315,7 +315,7 @@ def main() -> None:
             parser.error("--login-fallback is only available on Windows")
         from ppma_code.windows_login import record_current_process
 
-        record_current_process(data_dir)
+        record_current_process()
     if editing:
         edit_repos(args.add_repo, args.remove_repo, data_dir)
         if not args.login:

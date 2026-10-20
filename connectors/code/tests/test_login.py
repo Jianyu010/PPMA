@@ -1,6 +1,7 @@
 """Starting at login: a plain LaunchAgent on the saved repositories, refused with none saved."""
 
 import json
+import os
 import plistlib
 import subprocess
 import xml.etree.ElementTree as ET
@@ -256,3 +257,204 @@ def test_windows_task_success_removes_a_stale_run_key(
         windows_login.RUN_VALUE,
         "/f",
     ] in commands
+
+
+def test_the_run_key_fallback_is_tracked_in_the_default_data_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PPMA_SUITE_DATA", str(tmp_path))
+    commands: list[list[str]] = []
+    run_key_registered = False
+    monkeypatch.setattr(windows_login, "current_sid", lambda: "S-1-5-21-100")
+
+    class Started:
+        pid = 4242
+
+        def terminate(self) -> None:
+            pass
+
+    def popen(_arguments: Sequence[str], **_kwargs: object) -> Started:
+        return Started()
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+
+    def identity(
+        _pid: int, *, terminate_if_matches: dict[str, object] | None = None
+    ) -> tuple[int, str]:
+        return 123456, r"C:\tool\bin\python.exe"
+
+    monkeypatch.setattr(windows_login, "_process_identity", identity)
+
+    def run(argv: Sequence[str]) -> int:
+        nonlocal run_key_registered
+        commands.append(list(argv))
+        if argv[:2] == ["schtasks.exe", "/Query"]:
+            return 1
+        if argv[:2] == ["schtasks.exe", "/Create"]:
+            return 1  # Typical locked-down user: Task Scheduler returns Access denied.
+        if argv[:2] == ["reg.exe", "query"]:
+            return 0 if run_key_registered else 1
+        if argv[:2] == ["reg.exe", "add"]:
+            run_key_registered = True
+        if argv[:2] == ["reg.exe", "delete"]:
+            run_key_registered = False
+        return 0
+
+    # The connector watches a custom data dir; the record must stay findable for --login off.
+    agent = login.agent(
+        Path("/tool/bin/python"),
+        port=8791,
+        data_dir=tmp_path / "custom-data",
+        poll=60.0,
+        no_dialogs=False,
+        log=tmp_path / "ppma-code.log",
+    )
+    assert (
+        windows_login.turn_on(agent, run=run, sid="S-1-5-21-100")
+        == Path(windows_login.RUN_KEY) / windows_login.RUN_VALUE
+    )
+    record_path = tmp_path / "code" / windows_login.PROCESS_RECORD
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    assert record == {"pid": 4242, "created": 123456, "image": r"C:\tool\bin\python.exe"}
+    assert not (tmp_path / "custom-data" / windows_login.PROCESS_RECORD).exists()
+
+    assert windows_login.turn_off(run=run)
+    assert not run_key_registered
+    assert not record_path.exists()
+
+
+def test_a_run_key_child_records_itself_in_the_default_data_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PPMA_SUITE_DATA", str(tmp_path))
+
+    def identity(
+        _pid: int, *, terminate_if_matches: dict[str, object] | None = None
+    ) -> tuple[int, str]:
+        return 777, r"C:\Python\python.exe"
+
+    monkeypatch.setattr(windows_login, "_process_identity", identity)
+    windows_login.record_current_process()
+    record = json.loads(
+        (tmp_path / "code" / windows_login.PROCESS_RECORD).read_text(encoding="utf-8")
+    )
+    assert record == {"pid": os.getpid(), "created": 777, "image": r"C:\Python\python.exe"}
+
+
+def test_a_failed_stop_keeps_the_record_for_a_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record_path = tmp_path / windows_login.PROCESS_RECORD
+    record_path.write_text(
+        json.dumps({"pid": 420, "created": 123, "image": r"C:\Python\python.exe"}),
+        encoding="utf-8",
+    )
+
+    def refuse(
+        _pid: int, *, terminate_if_matches: dict[str, object] | None = None
+    ) -> tuple[int, str]:
+        raise OSError(5, "could not stop the connector process")
+
+    monkeypatch.setattr(windows_login, "_process_identity", refuse)
+    with pytest.raises(OSError, match="could not stop the connector process"):
+        windows_login._stop_tracked(record_path)
+    assert record_path.exists()
+
+
+def test_a_failed_stop_during_turn_off_reports_a_login_error_and_keeps_the_run_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    record_path = tmp_path / windows_login.PROCESS_RECORD
+    record_path.write_text(
+        json.dumps({"pid": 420, "created": 123, "image": r"C:\Python\python.exe"}),
+        encoding="utf-8",
+    )
+    commands: list[list[str]] = []
+
+    def refuse(
+        _pid: int, *, terminate_if_matches: dict[str, object] | None = None
+    ) -> tuple[int, str]:
+        raise OSError(5, "could not stop the connector process")
+
+    monkeypatch.setattr(windows_login, "_process_identity", refuse)
+    monkeypatch.setattr(windows_login, "_record_path", lambda: record_path)
+
+    def run(argv: Sequence[str]) -> int:
+        commands.append(list(argv))
+        if argv[:2] == ["schtasks.exe", "/Query"]:
+            return 1
+        if argv[:2] == ["reg.exe", "query"]:
+            return 0
+        return 0
+
+    with pytest.raises(LoginError, match="could not be stopped"):
+        windows_login.turn_off(run=run)
+    assert [
+        "reg.exe",
+        "delete",
+        windows_login.RUN_KEY,
+        "/v",
+        windows_login.RUN_VALUE,
+        "/f",
+    ] not in (commands)
+    assert record_path.exists()
+
+
+@pytest.mark.parametrize("body", ["[1, 2]", '"a string"', "17", "{broken"])
+def test_an_unusable_record_is_discarded_without_inspecting_a_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str
+) -> None:
+    record_path = tmp_path / windows_login.PROCESS_RECORD
+    record_path.write_text(body, encoding="utf-8")
+    inspected: list[int] = []
+
+    def identity(
+        pid: int, *, terminate_if_matches: dict[str, object] | None = None
+    ) -> tuple[int, str]:
+        inspected.append(pid)
+        return 1, r"C:\Python\python.exe"
+
+    monkeypatch.setattr(windows_login, "_process_identity", identity)
+    assert windows_login._stop_tracked(record_path) is False
+    assert inspected == []
+    assert not record_path.exists()
+
+
+def test_a_denied_task_reregistration_removes_the_stale_task(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    task_registered = True  # a task from an earlier install is still present
+    run_key_registered = False
+    commands: list[list[str]] = []
+    monkeypatch.setattr(windows_login, "_stop_tracked", lambda _path: True)
+    monkeypatch.setattr(windows_login, "current_sid", lambda: "S-1-5-21-100")
+    started: list[tuple[str, ...]] = []
+    monkeypatch.setattr(windows_login, "_start_now", lambda agent: started.append(agent.arguments))
+
+    def run(argv: Sequence[str]) -> int:
+        nonlocal task_registered, run_key_registered
+        commands.append(list(argv))
+        if argv[:2] == ["schtasks.exe", "/Query"]:
+            return 0 if task_registered else 1
+        if argv[:2] == ["schtasks.exe", "/Create"]:
+            return 1  # re-registration is refused (for example Access denied)
+        if argv[:2] == ["schtasks.exe", "/Delete"]:
+            task_registered = False
+        if argv[:2] == ["reg.exe", "query"]:
+            return 0 if run_key_registered else 1
+        if argv[:2] == ["reg.exe", "add"]:
+            run_key_registered = True
+        if argv[:2] == ["reg.exe", "delete"]:
+            run_key_registered = False
+        return 0
+
+    assert (
+        windows_login.turn_on(_agent(tmp_path), run=run, sid="S-1-5-21-100")
+        == Path(windows_login.RUN_KEY) / windows_login.RUN_VALUE
+    )
+    assert not task_registered  # the stale task no longer starts a second connector
+    assert run_key_registered
+    assert len(started) == 1
+    delete = commands.index(["schtasks.exe", "/Delete", "/TN", windows_login.TASK_NAME, "/F"])
+    add = next(index for index, command in enumerate(commands) if command[:2] == ["reg.exe", "add"])
+    assert delete < add

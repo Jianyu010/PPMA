@@ -100,7 +100,7 @@ def installed(run: Runner = run_command) -> bool:
 
 def _start_now(loginagent: LoginAgent) -> None:
     """Start and record the current-user fallback without opening a console window."""
-    record_path = _record_path(_agent_data_dir(loginagent))
+    record_path = _record_path()
     _stop_tracked(record_path)
     arguments = (*loginagent.arguments, "--login-fallback")
     process = subprocess.Popen(
@@ -122,27 +122,24 @@ def _start_now(loginagent: LoginAgent) -> None:
         raise
 
 
-def record_current_process(data_dir: Path) -> None:
-    """Record a Run-key child so later refresh/off commands can stop this exact process."""
+def record_current_process() -> None:
+    """Record a Run-key child so later refresh/off commands can stop this exact process.
+
+    The record always lives in the default ``code`` data directory, never in the connector's own
+    ``--data-dir``, so ``turn_off`` and ``turn_on`` find it whichever data directory the
+    fallback connector runs with.
+    """
     identity = _process_identity(os.getpid())
     if identity is None:
         raise LoginError("could not inspect the connector process started at login")
     write_private(
-        _record_path(data_dir), {"pid": os.getpid(), "created": identity[0], "image": identity[1]}
+        _record_path(), {"pid": os.getpid(), "created": identity[0], "image": identity[1]}
     )
 
 
-def _agent_data_dir(loginagent: LoginAgent) -> Path:
-    """Read the connector's data directory from its launch arguments."""
-    try:
-        index = loginagent.arguments.index("--data-dir")
-        return Path(loginagent.arguments[index + 1])
-    except (ValueError, IndexError) as exc:
-        raise LoginError("the connector login command has no data directory") from exc
-
-
-def _record_path(data_dir: Path | None = None) -> Path:
-    return (data_dir or app_data_dir("code")).expanduser() / PROCESS_RECORD
+def _record_path() -> Path:
+    """The well-known record location: the default ``code`` data directory."""
+    return app_data_dir("code").expanduser() / PROCESS_RECORD
 
 
 def _process_identity(
@@ -196,6 +193,8 @@ def _process_identity(
                 identity[1], expected_image
             ):
                 return identity
+            if kernel32.WaitForSingleObject(handle, 0) == 0:  # WAIT_OBJECT_0: already exited
+                return identity
             if not kernel32.TerminateProcess(handle, 1):
                 raise OSError(
                     ctypes.__dict__["get_last_error"](), "could not stop the connector process"
@@ -211,22 +210,29 @@ def _same_path(left: str, right: str) -> bool:
 
 
 def _stop_tracked(record_path: Path) -> bool:
-    """Stop the tracked fallback only if the PID still identifies the same process."""
+    """Stop the tracked fallback only if the PID still identifies the same process.
+
+    A termination attempt that fails raises OSError and keeps the record, so no second connector
+    is started beside a live one and a later command can retry the stop.
+    """
     try:
         record = json.loads(record_path.read_text(encoding="utf-8"))
-        pid = record.get("pid")
-        if not isinstance(pid, int) or pid < 1:
-            record_path.unlink(missing_ok=True)
-            return False
-        identity = _process_identity(pid, terminate_if_matches=record)
+    except (OSError, ValueError, TypeError):
         record_path.unlink(missing_ok=True)
+        return False
+    pid = record.get("pid") if isinstance(record, dict) else None
+    if not isinstance(pid, int) or pid < 1:
+        record_path.unlink(missing_ok=True)
+        return False
+    identity = _process_identity(pid, terminate_if_matches=record)
+    record_path.unlink(missing_ok=True)
+    try:
         return (
             identity is not None
             and identity[0] == record.get("created")
             and _same_path(identity[1], str(record.get("image", "")))
         )
-    except (OSError, ValueError, TypeError):
-        record_path.unlink(missing_ok=True)
+    except (OSError, ValueError):
         return False
 
 
@@ -248,7 +254,10 @@ def _register_run_key(loginagent: LoginAgent, run: Runner) -> Path:
 
 def turn_on(loginagent: LoginAgent, *, run: Runner = run_command, sid: str | None = None) -> Path:
     """Register or replace the user task, then start it immediately."""
-    _stop_tracked(_record_path(_agent_data_dir(loginagent)))
+    try:
+        _stop_tracked(_record_path())
+    except OSError as exc:
+        raise LoginError(f"the previous connector process could not be stopped ({exc})") from exc
     if installed(run):
         run(["schtasks.exe", "/End", "/TN", TASK_NAME])
     task_file: Path | None = None
@@ -261,6 +270,9 @@ def turn_on(loginagent: LoginAgent, *, run: Runner = run_command, sid: str | Non
         if task_file is not None:
             task_file.unlink(missing_ok=True)
     if created != 0:
+        # A stale task from an earlier registration must not start a second connector next to
+        # the Run key at the next logon, so remove it before falling back.
+        run(["schtasks.exe", "/Delete", "/TN", TASK_NAME, "/F"])
         return _register_run_key(loginagent, run)
     if run(["schtasks.exe", "/Run", "/TN", TASK_NAME]) != 0:
         run(["schtasks.exe", "/Delete", "/TN", TASK_NAME, "/F"])
@@ -282,7 +294,10 @@ def turn_off(*, run: Runner = run_command) -> bool:
             raise LoginError("Task Scheduler could not remove the Git and GitHub connector")
         removed = True
     if run(["reg.exe", "query", RUN_KEY, "/v", RUN_VALUE]) == 0:
-        _stop_tracked(_record_path())
+        try:
+            _stop_tracked(_record_path())
+        except OSError as exc:
+            raise LoginError(f"the connector process could not be stopped ({exc})") from exc
         if run(["reg.exe", "delete", RUN_KEY, "/v", RUN_VALUE, "/f"]) != 0:
             raise LoginError("The current-user startup fallback could not be removed")
         removed = True
