@@ -130,7 +130,22 @@ _deadline = time.monotonic() + REVIEW_DEADLINE
 # REVIEW_RATE_LIMIT_WAIT seconds. When neither clears before the deadline the review is
 # reported as not run yet, not as failed.
 MAX_SLOTS = 10  # the gateway key's max_parallel_requests: more slots could never help
-SLOTS = min(int(os.environ.get("REVIEW_SLOTS", "6")), MAX_SLOTS)
+
+
+def slot_count(raw: str, default: int = 6) -> int:
+    """REVIEW_SLOTS, capped at MAX_SLOTS. Only 0 opts out of the bound: a negative or
+    unreadable value is a typo, so it falls back to the default instead of running unbounded."""
+    try:
+        value = int(raw)
+    except ValueError:
+        value = -1
+    if value < 0:
+        print(f"::warning::REVIEW_SLOTS={raw!r} is not a count of slots; using {default}", flush=True)
+        value = default
+    return min(value, MAX_SLOTS)
+
+
+SLOTS = slot_count(os.environ.get("REVIEW_SLOTS", "6"))
 SLOT_DIR = HOME / "slots"
 SLOT_POLL_SECONDS = 5
 RATE_LIMIT_WAIT = int(os.environ.get("REVIEW_RATE_LIMIT_WAIT", "900"))

@@ -409,6 +409,13 @@ class Slots(unittest.TestCase):
             thread.join()
             self.assertGreater(waited, 0.2)
 
+    def test_slot_count_is_capped_and_only_zero_opts_out(self):
+        self.assertEqual(rp.slot_count("6"), 6)
+        self.assertEqual(rp.slot_count("50"), rp.MAX_SLOTS)
+        self.assertEqual(rp.slot_count("0"), 0)
+        self.assertEqual(rp.slot_count("-1"), 6)
+        self.assertEqual(rp.slot_count("6.0"), 6)
+
     def test_missing_slot_files_fail_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "file").touch()  # slots/ under a file cannot be created, even by root
