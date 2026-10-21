@@ -98,9 +98,7 @@ def _canon(value: Any) -> Any:
     if isinstance(value, list):
         return [_canon(item) for item in value]
     if isinstance(value, str):
-        return value.replace("record:fake", "cassette:fake").replace(
-            "replay:fake", "cassette:fake"
-        )
+        return value.replace("record:fake", "cassette:fake").replace("replay:fake", "cassette:fake")
     return value
 
 
@@ -109,11 +107,7 @@ def _bag(rows: list[dict[str, Any]], *, tap: bool = False) -> Counter[str]:
     return Counter(
         json.dumps(
             _canon(
-                {
-                    key: value
-                    for key, value in row.items()
-                    if not tap or key not in {"cursor", "at"}
-                }
+                {key: value for key, value in row.items() if not tap or key not in {"cursor", "at"}}
             ),
             sort_keys=True,
             ensure_ascii=False,
