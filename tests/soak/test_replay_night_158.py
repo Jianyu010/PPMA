@@ -7,6 +7,7 @@ on replay. Compare causal business records, not diagnostic tap cursors or schedu
 
 import itertools
 import json
+import re
 import socket
 from collections import Counter
 from datetime import UTC, datetime
@@ -99,7 +100,7 @@ def _canon(value: Any) -> Any:
     if isinstance(value, list):
         return [_canon(item) for item in value]
     if isinstance(value, str):
-        return value.replace("record:fake", "cassette:fake").replace("replay:fake", "cassette:fake")
+        return re.sub(r"\\b(?:record|replay):(?=[A-Za-z0-9_-]+)", "cassette:", value)
     return value
 
 
