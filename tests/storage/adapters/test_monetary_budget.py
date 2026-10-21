@@ -678,9 +678,7 @@ def test_revision_setup_failure_closes_owned_connection_but_not_injected(
 
     path = tmp_path / "budget.sqlite"
     with closing(sqlite3.connect(path)) as connection:
-        connection.execute(
-            "CREATE TABLE budget_revision (id INTEGER PRIMARY KEY)"
-        )
+        connection.execute("CREATE TABLE budget_revision (id INTEGER PRIMARY KEY)")
         connection.commit()
 
     original = sqlite3.connect
