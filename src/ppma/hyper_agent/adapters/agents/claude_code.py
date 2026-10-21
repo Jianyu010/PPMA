@@ -564,7 +564,7 @@ def _write_binary_attachments(request: AskRequest, workdir: Path) -> dict[int, s
 def _count(value: Any) -> int:
     try:
         return max(0, int(value))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
 
 

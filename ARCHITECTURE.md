@@ -110,7 +110,8 @@ Runtime ──► Core        core.ingest(message)                   record an a
 Core ─────► Runtime     ActivationDecision {NOOP | UPDATE_STATE | ISSUE_COMMAND | DISPATCH}
                         + committed timer intents (the scheduler reads them back from state)
 Runtime ──► Missions    start a mission (envelope from the decision) → staged result
-                        → back to the Core as a DispatchResultTrigger
+                        → back to the Core as a DispatchResultTrigger; the envelope carries
+                        the mission's Worker transcript, read from Core state (ADR-0041)
 Missions ─► HyperAgent  Harness.run(envelope) → DispatchResult
 Core ─────► HyperAgent  ask (one request shape; text, JSON-schema or closed-option answers)
 Core ─────► Storage     read ports (everyone reads); write ports from commit only (invariant 3)
@@ -446,7 +447,8 @@ modules and their record shapes; its §12 lists where the code deviates from the
   is held too), one line of the decide framing, and the most asks in a row. A user request is
   answered at every level; the exit check runs at every level. Owner routes:
   `/_local/proactivity` (`api/proactivity.py`), with the last week's counts.
-- **Workers** (`core/workers/`, ADR-0041, being built under #910; off unless `PPMA_WORKERS=on`)
+- **Workers** (`core/workers/`, ADR-0041, #910; on by default since #918, `PPMA_WORKERS=off`
+  turns them off and missions run fresh)
   ─ a checkpoint of mission work per exact work ID (an app's work URI, or `entry:<id>`): a
   partition it never crosses, an append-only transcript the next mission replays, the accepted
   handoff note and a watermark into the space's delta track. Records live at `workers/live/<key>`
@@ -527,6 +529,14 @@ a short mission; a heart-rhythm watch is a long one. "Dispatch" stays the wire t
 - **Envelope** — goal, completion criteria, allowed context, tool scope, budget, deadline, stop
   conditions. The Core decides it; the Runtime assembles it. Missions get context as data in the
   envelope and never read memory.
+- **Workers (ADR-0041, on by default; `PPMA_WORKERS=off` disables):** a mission on one piece of
+  work (an app's work URI, or a goal or commitment entry) runs on that work's Worker, a Core-owned
+  checkpoint: the envelope's `transcript` replays its base, the deltas since, earlier inputs,
+  reports and the Core's verdicts, and the mission writes `report_for_worker`, `handoff_note`
+  and `handoff_applied` back. Routing, the review, compaction, resets, retirement, the idle
+  archive and the cap are Core work (Epistemic Core, `core/workers/`); the Runtime only reads the
+  Worker record to fill the envelope, and a mission never sees another work's transcript.
+  `/_local/status.workers` reports them.
 - **Planned:** long-lived missions bound to entries, with a lifetime the Core extends or ends on
   evidence and routing rules applied after the doorbell (#170) and their lifetime across a restart
   (#171, after #170); missions in containers.

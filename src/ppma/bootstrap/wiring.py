@@ -249,6 +249,8 @@ def build_agent(
     client: LLMClient | None = None,
     cassette: CassetteStore | None = None,
     inference_mode: str = "live",
+    replay_policy: str = "s2",
+    replay_engine_version: str | None = None,
     files: FileResolver | None = None,
     trust: EngineTrust | None = None,
     hidden: Sequence[Path] = AGENT_HIDDEN_PATHS,
@@ -262,9 +264,18 @@ def build_agent(
     """
     if kind not in AGENTS:
         raise ValueError(f"unknown agent {kind!r}; known: {', '.join(AGENTS)}")
+    if replay_policy not in {"s1", "s2"}:
+        raise ValueError("replay_policy must be s1 or s2")
+    s1_engine: tuple[str, str] | None = None
+    if replay_policy == "s1":
+        if cassette is None:
+            raise ValueError("S1 replay requires a cassette")
+        if not isinstance(replay_engine_version, str) or not replay_engine_version.strip():
+            raise ValueError("S1 replay requires a pinned replay_engine_version")
+        s1_engine = (kind, replay_engine_version.strip())
     if cassette is not None and inference_mode == "replay":
         # Replay never calls the agent, so none is built (no endpoint or CLI needed).
-        return ReplayAgent(cassette, clock=clock)
+        return ReplayAgent(cassette, clock=clock, s1_engine=s1_engine)
     inner: Agent
     if kind == "fake":
         inner = FakeAgent(clock=clock)
@@ -291,7 +302,7 @@ def build_agent(
         trust = engine_trust(kind)
     inner = ClearedAgent(inner, trust)
     if cassette is not None:
-        return ReplayAgent(cassette, inner=inner, clock=clock)
+        return ReplayAgent(cassette, inner=inner, clock=clock, s1_engine=s1_engine)
     # One routing table (spec §13.2): every task on the same agent until a second one is configured.
     return RoutingAgent({}, inner)
 
@@ -406,16 +417,17 @@ def fast_events_enabled(environ: Mapping[str, str]) -> bool:
 
 
 WORKERS_ENV = "PPMA_WORKERS"
-"""Set to ``on`` to keep mission Workers (ADR-0041, #910).
+"""Mission Workers (ADR-0041, #910): on by default since #918; ``off`` turns them off, and a
+mission then runs fresh, with no transcript, as before #915."""
 
-Off by default while the Workers are built step by step; nothing reads it until the routing step
-(#915), and the last step (#918) turns it on.
-"""
+
+WORKERS_OFF = frozenset({"off", "false", "0", "no", "disabled"})
+"""The values that turn Workers off: every way an operator plausibly writes it (#990 F1)."""
 
 
 def workers_enabled(environ: Mapping[str, str]) -> bool:
-    """Whether the environment opted into mission Workers (default: off, ADR-0041)."""
-    return environ.get(WORKERS_ENV, "").strip().lower() == "on"
+    """Whether mission Workers are on (default: on; ``PPMA_WORKERS=off`` turns them off)."""
+    return environ.get(WORKERS_ENV, "").strip().lower() not in WORKERS_OFF
 
 
 WORKERS_COMPACT_ENV = "PPMA_WORKERS_COMPACT_AT"

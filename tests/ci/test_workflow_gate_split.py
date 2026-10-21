@@ -55,7 +55,7 @@ def test_gate_jobs_fetch_main_scripts_without_git() -> None:
         source = (WORKFLOWS / name).read_text(encoding="utf-8")
         assert "actions/checkout" not in source
         assert source.count("Fetch main's gate scripts (contents API, not git)") == jobs
-        # at most 55 s a file (#513 review F2), so the merger's two files fit its 2-minute step
+        # At most 55 s a file (#513 review F2); each fetch step covers its serial downloads.
         fetch = "curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 "
         assert source.count(fetch + "--retry-max-time 55") == jobs
         assert "/contents/scripts/$f?ref=$REF" in source
@@ -64,7 +64,8 @@ def test_gate_jobs_fetch_main_scripts_without_git() -> None:
     # github.sha: review-comment events set that to the PR merge commit (#986 review F1).
     assert queue.count("REF: ${{ github.workflow_sha }}") == 3
     assert "REF: ${{ github.sha }}" not in queue
-    assert "for f in ci_gate.py ci_merge.py; do" in queue
+    assert "for f in ci_gate.py ci_merge.py ci_pr_relevance.py; do" in queue
+    assert "three requests can take 165 s" in queue
     assert "working-directory: ${{ runner.temp }}/gate" in queue
 
 
@@ -94,9 +95,32 @@ def test_queue_jobs_start_only_on_runs_that_can_change_a_gate() -> None:
     assert gate_ran in merge
     main_moved = "workflow_run.name == 'CI' && github.event.workflow_run.event == 'push'"
     assert main_moved in merge
-    # PR conversation and inline-review replies wake both re-evaluation and the merger directly.
+    # Human PR conversation replies wake both re-evaluation and the merger directly.
     comment = "github.event_name == 'issue_comment' && github.event.issue.pull_request"
     assert comment in auto
     assert comment in merge
     assert "github.event.comment.user.type != 'Bot'" in auto
     assert "github.event.comment.user.type != 'Bot'" in merge
+    merger_mark = "!contains(github.event.comment.body, '<!-- ci-merge:')"
+    assert merger_mark in auto
+    assert merger_mark in merge
+
+
+def test_relevance_label_provisioning_preserves_both_embedded_scripts() -> None:
+    """Both github-script jobs must have balanced JS blocks (#924 review F6)."""
+    source = (WORKFLOWS / "label-lint.yml").read_text(encoding="utf-8")
+    jobs = source.split("\njobs:\n", 1)[1]
+    lint, sync = jobs.split("\n  sync-relevance-label:\n", 1)
+    for job in (lint, sync):
+        script = job.split("          script: |\n", 1)[1].rstrip()
+        assert script.endswith("}"), "github-script job ended before its closing brace"
+        assert script.count("{") == script.count("}"), "unbalanced github-script block"
+
+
+def test_auto_label_fetch_timeout_covers_three_serial_downloads() -> None:
+    source = (WORKFLOWS / "auto-label.yml").read_text(encoding="utf-8")
+    fetch = source.split("- name: Fetch main's script and the manifest", 1)[1].split(
+        "\n      - name:", 1
+    )[0]
+    assert "scripts/ci_autolabel.py scripts/ci_issue_links.py LABELING.md" in fetch
+    assert "timeout-minutes: 3" in fetch  # 3 x 55 s can exceed the old 2-minute limit

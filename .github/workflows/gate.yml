@@ -53,7 +53,7 @@ jobs:
           REF: ${{ github.sha }} # the base branch (main): the gate's own code, never the PR's
         run: |
           mkdir -p "$RUNNER_TEMP/gate/scripts"
-          for f in ci_gate.py; do
+          for f in ci_gate.py ci_pr_relevance.py; do
             curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
               -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
               -o "$RUNNER_TEMP/gate/scripts/$f" \
@@ -64,7 +64,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           REQUIRED_CHECKS: check,hygiene
-        run: python3 "$RUNNER_TEMP"/gate/scripts/ci_gate.py guard
+        run: PYTHONPATH="$RUNNER_TEMP/gate" python3 "$RUNNER_TEMP"/gate/scripts/ci_gate.py guard
 
       - name: finish
         if: ${{ steps.guard.outputs.proceed == 'true' }}
@@ -73,4 +73,4 @@ jobs:
           REQUIRED_CHECKS: check,hygiene
           PR: ${{ github.event.pull_request.number }}
           SHA: ${{ steps.guard.outputs.sha }}
-        run: python3 "$RUNNER_TEMP"/gate/scripts/ci_gate.py finish --pr "$PR" --sha "$SHA" --result success
+        run: PYTHONPATH="$RUNNER_TEMP/gate" python3 "$RUNNER_TEMP"/gate/scripts/ci_gate.py finish --pr "$PR" --sha "$SHA" --result success

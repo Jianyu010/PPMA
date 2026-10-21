@@ -143,6 +143,7 @@ labels describe state.
 | `gate/<gate-name>-failed` | Automation | That gate is failing; removed when it passes again. One label per gate failure pattern |
 | `pr/needs-human` | Automation / auto-fix | Auto-fix gave up (N attempts or unresolvable conflict); the agent loop stops |
 | `pr/hold` | Humans only | Auto-merge must not merge, even if green |
+| `pr/still-relevant` | Maintainers only | Re-attests this PR against current main and linked Issue changes; expires after five more merges or another linked Issue update |
 | `pr/no-issue` | Automation | No linked issue; blocks merge |
 | `type/*` (mirrored) | Automation | All `type/*` labels copied from the linked issue(s), for changelogs |
 
@@ -155,6 +156,18 @@ labels describe state.
 5. Never add or remove `pr/hold`, `agent/human-only`, or `blocker` on your own judgment. File `priority/critical` only with concrete evidence and flag a human.
 6. Never set `pr/*` or `gate/*` labels by hand; they belong to automation.
 7. Do not create labels outside this standard. If a new `area/*` or `gate/*` value is needed, add it to the manifest below in the same PR.
+
+**Old-PR relevance gate (#924).** Five PRs merged into main since a PR was opened (or since
+its last maintainer confirmation), or a subsequent status/metadata event on any same-repo linked
+Issue, forces a renewed maintainer `pr/still-relevant` attestation. The label is meaningful only
+when the GitHub `labeled` event was authored by an `admin`/`maintain` collaborator and occurred
+after the changes under review. Merely keeping an old label is not an approval: remove and re-add
+to renew it. This is in addition to, never instead of, CI/check, hygiene, OpenCode review,
+`merge-gate`, and `pr/hold`. Drafts remain drafts; automatic agents **must not** self-approve.
+The gate recomputes relevance immediately before the merge write, so another PR merged during
+a queued job cannot sneak stale code into main. Changes to linked Issue labels, state, metadata,
+or milestone count even when the Issue remains open; comments alone do not change Issue status.
+
 
 ## Repo-specific values
 
@@ -234,6 +247,7 @@ table (`gh label create --force`).
 | pr/ready | 0E8A16 | Checks green, mergeable, issue linked |
 | pr/needs-human | D93F0B | Auto-fix gave up |
 | pr/hold | B60205 | Do not merge |
+| pr/still-relevant | 5319E7 | Maintainer reviewed stale PR applicability; expires on new merges or linked Issue changes |
 | pr/no-issue | FBCA04 | No linked issue |
 | area/api | C5DEF5 | API binding and served GUI |
 | area/runtime | C5DEF5 | Runtime: lanes, timers, delivery |

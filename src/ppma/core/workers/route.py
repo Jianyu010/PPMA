@@ -61,7 +61,7 @@ from ppma.core.workers.model import (
     WorkerStatus,
 )
 from ppma.core.workers.settings import CAP, COMPACT_FACTOR
-from ppma.core.workers.stats import counted
+from ppma.core.workers.stats import STATS_KEY, counted
 from ppma.storage.ports.read import StateReader
 from ppma_contracts.flow import Sensitivity
 
@@ -314,6 +314,48 @@ async def prepared(
 
 
 async def route(
+    state: StateReader,
+    space: str,
+    request: DispatchRequest,
+    *,
+    version: int,
+    entries: Entries,
+    thresholds: Mapping[str, float],
+    labeller: Labeller,
+    woke: Sequence[str],
+    events: Sequence[str],
+    decision_id: str,
+    dispatch_id: str,
+    at: datetime,
+    compact_factor: float = COMPACT_FACTOR,
+    cap: int = CAP,
+) -> Routed:
+    """Route one dispatch at the decision's ``version`` (module docstring), and count its rule
+    in ``workers/stats`` in the same commit (ADR-0041 point 10, #918)."""
+    routed = await _route(
+        state,
+        space,
+        request,
+        version=version,
+        entries=entries,
+        thresholds=thresholds,
+        labeller=labeller,
+        woke=woke,
+        events=events,
+        decision_id=decision_id,
+        dispatch_id=dispatch_id,
+        at=at,
+        compact_factor=compact_factor,
+        cap=cap,
+    )
+    prior = next((delta for delta in routed.deltas if delta.key == STATS_KEY), None)
+    stats = await counted(state, space, routing=Counter((routed.rule,)), prior=prior)
+    assert stats is not None  # a routing count is always something to count
+    rest = tuple(delta for delta in routed.deltas if delta.key != STATS_KEY)
+    return replace(routed, deltas=(*rest, stats))
+
+
+async def _route(
     state: StateReader,
     space: str,
     request: DispatchRequest,

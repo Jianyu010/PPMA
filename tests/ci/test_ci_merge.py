@@ -104,6 +104,8 @@ class FakeGitHub(GitHub):
             return None
         if path.startswith("/pulls?state=open"):
             return list(self.pulls.values()) if "page=1" in path else []
+        if path.startswith("/pulls?state=closed"):
+            return []  # no newly merged PRs in these otherwise unrelated merge fixtures
         if path.startswith("/commits/") and "/check-runs" in path:
             sha = path.split("/")[2]
             pull = next(p for p in self.pulls.values() if p["head"]["sha"] == sha)
@@ -139,6 +141,7 @@ class FakeGitHub(GitHub):
 def _api_pull(number: int, **extra: Any) -> dict[str, Any]:
     return {
         "number": number,
+        "created_at": "2026-10-15T00:00:00Z",
         "draft": False,
         "labels": [{"name": n} for n in extra.pop("labels", ())],
         "head": {"sha": f"{number:040x}"},

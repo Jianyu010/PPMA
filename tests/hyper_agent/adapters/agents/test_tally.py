@@ -94,6 +94,10 @@ def test_live_mode_counts_every_answer_as_live() -> None:
             "transient": 0,
             "permanent": 0,
             "not_cleared": 0,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "cache_read_unreported": 2,
+            "cache_write_unreported": 2,
         }
     }
     assert tally.name == "costly"
@@ -173,6 +177,10 @@ def test_failed_asks_are_counted_by_kind_and_re_raised() -> None:
         "transient": 1,
         "permanent": 1,
         "not_cleared": 0,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cache_read_unreported": 1,
+        "cache_write_unreported": 1,
     }
 
 
@@ -598,3 +606,17 @@ def test_a_failed_reask_counts_both_calls() -> None:
     with pytest.raises(AnswerShapeError):
         asyncio.run(CappedAgent(_Reasked(fail=True), cap).ask(_request()))
     assert cap.sent == 2
+
+
+def test_cache_tokens_are_counted_per_task_too() -> None:
+    # #918: the workers block reads mission.run's own cache tokens.
+    tally = TallyAgent(_Costly(Usage(input_tokens=10, cache_read_tokens=8, cache_write_tokens=2)))
+    asyncio.run(tally.ask(replace(_request(), task="mission.run")))
+    asyncio.run(tally.ask(replace(_request(), task="mission.run")))
+    unreported = TallyAgent(_Costly(Usage(input_tokens=10)))
+    asyncio.run(unreported.ask(replace(_request(), task="mission.run")))
+    task = tally.snapshot()["tasks"]["mission.run"]
+    assert (task["cache_read_tokens"], task["cache_write_tokens"]) == (16, 4)
+    assert (task["cache_read_unreported"], task["cache_write_unreported"]) == (0, 0)
+    other = unreported.snapshot()["tasks"]["mission.run"]
+    assert (other["cache_read_tokens"], other["cache_read_unreported"]) == (0, 1)

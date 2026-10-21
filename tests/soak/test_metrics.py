@@ -173,3 +173,29 @@ def test_wake_scheduling_noops_are_not_empty_decisions() -> None:
     metrics = measure(seen)
     assert metrics["empty_decisions"] == 1
     assert metrics["decisions"] == 4
+
+
+def test_the_night_carries_the_workers_block_and_its_summary_line() -> None:
+    from tests.soak.report import summary
+
+    block = {
+        "enabled": True,
+        "live": {"idle": 2, "running": 1, "pending": 0},
+        "routing": {"app_id": 3, "link": 0, "fresh": 5, "conflict": 1},
+        "mission_cache": {"read_tokens": 12000, "write_tokens": 3000, "unreported": {}},
+    }
+    metrics = measure(Observation(status={"workers": block}))
+    assert metrics["workers"] == block
+    assert measure(Observation())["workers"] == {}
+    report = {
+        "passed": True,
+        "run": {"agent": "openai", "agent_model": "m"},
+        "metrics": metrics,
+        "checks": [],
+        "comparison": {"breaches": []},
+        "previous": None,
+    }
+    line = next(row for row in summary(report).splitlines() if row.strip().startswith("workers"))
+    assert "live idle=2 running=1 pending=0" in line
+    assert "routing app_id=3 link=0 fresh=5 conflict=1" in line
+    assert "mission_cache read=12000 write=3000" in line

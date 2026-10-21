@@ -71,7 +71,7 @@ jobs:
           REF: ${{ github.workflow_sha }} # trusted commit containing this workflow: one tree per run
         run: |
           mkdir -p "$RUNNER_TEMP/gate/scripts"
-          for f in ci_gate.py; do
+          for f in ci_gate.py ci_pr_relevance.py; do
             curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
               -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
               -o "$RUNNER_TEMP/gate/scripts/$f" \
@@ -83,13 +83,14 @@ jobs:
           SHA: ${{ github.event.workflow_run.head_sha }}
           WORKFLOW: ${{ github.event.workflow_run.name }}
           CONCLUSION: ${{ github.event.workflow_run.conclusion || github.event.action }}
-        run: python3 "$RUNNER_TEMP"/gate/scripts/ci_gate.py revoke --sha "$SHA" --workflow "$WORKFLOW" --conclusion "$CONCLUSION"
+        run: PYTHONPATH="$RUNNER_TEMP/gate" python3 "$RUNNER_TEMP"/gate/scripts/ci_gate.py revoke --sha "$SHA" --workflow "$WORKFLOW" --conclusion "$CONCLUSION"
 
   auto:
     if: >-
       ${{ github.event_name == 'schedule'
       || (github.event_name == 'issue_comment' && github.event.issue.pull_request
-          && github.event.comment.user.type != 'Bot')
+          && github.event.comment.user.type != 'Bot'
+          && !contains(github.event.comment.body, '<!-- ci-merge:'))
       || (github.event_name == 'workflow_dispatch'
           && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
       || (github.event_name == 'workflow_run'
@@ -122,10 +123,10 @@ jobs:
         timeout-minutes: 2
         env:
           GH_TOKEN: ${{ github.token }}
-          REF: ${{ github.workflow_sha }} # never a PR merge SHA on review-comment events
+          REF: ${{ github.workflow_sha }} # trusted workflow commit, not an event-dependent SHA
         run: |
           mkdir -p "$RUNNER_TEMP/gate/scripts"
-          for f in ci_gate.py; do
+          for f in ci_gate.py ci_pr_relevance.py; do
             curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
               -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
               -o "$RUNNER_TEMP/gate/scripts/$f" \
@@ -139,6 +140,7 @@ jobs:
           SHA: ${{ github.event.workflow_run.head_sha }}
           SWEEP: ${{ github.event_name == 'schedule' }}
         run: |
+          export PYTHONPATH="$RUNNER_TEMP/gate"
           if [ "$SWEEP" = "true" ]; then
             python3 "$RUNNER_TEMP"/gate/scripts/ci_gate.py auto --all
           elif [ -n "$PR" ]; then
@@ -152,7 +154,8 @@ jobs:
     if: >-
       ${{ !cancelled() && (github.event_name == 'schedule'
       || (github.event_name == 'issue_comment' && github.event.issue.pull_request
-          && github.event.comment.user.type != 'Bot')
+          && github.event.comment.user.type != 'Bot'
+          && !contains(github.event.comment.body, '<!-- ci-merge:'))
       || (github.event_name == 'workflow_dispatch'
           && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
       || (github.event_name == 'workflow_run' && github.event.action == 'completed'
@@ -178,15 +181,14 @@ jobs:
     steps:
       - name: Fetch main's gate scripts (contents API, not git)
         # One API request per file at a pinned commit, bounded by curl's timeouts and retries (at
-        # most 55 s a file, so two fit the step): a git checkout on the wiped workspace hung for
-        # 2x 133 s whenever github.com stalled (#510).
-        timeout-minutes: 2
+        # most 55 s a file; three requests can take 165 s): a checkout used to hang (#510).
+        timeout-minutes: 3
         env:
           GH_TOKEN: ${{ github.token }}
-          REF: ${{ github.workflow_sha }} # never a PR merge SHA on review-comment events
+          REF: ${{ github.workflow_sha }} # trusted workflow commit, not an event-dependent SHA
         run: |
           mkdir -p "$RUNNER_TEMP/gate/scripts"
-          for f in ci_gate.py ci_merge.py; do
+          for f in ci_gate.py ci_merge.py ci_pr_relevance.py; do
             curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
               -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
               -o "$RUNNER_TEMP/gate/scripts/$f" \

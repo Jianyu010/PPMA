@@ -93,6 +93,7 @@ from ppma.runtime.observe.flow import FlowHolds
 from ppma.runtime.observe.owed import OwedAnswers
 from ppma.runtime.observe.surface import SurfaceGrowth
 from ppma.runtime.observe.tap import CursorPool, LedgerTap
+from ppma.runtime.observe.workers import WorkersReport
 from ppma.runtime.service import Runtime
 from ppma.runtime.timers.activation import ParkingSleep, Sleeper, default_sleep
 from ppma.runtime.timers.backup import DEFAULT_INTERVAL, BackupTimer
@@ -240,6 +241,7 @@ class Wired:
     attention: AttentionMetrics
     calibration: CalibrationReport
     surface: SurfaceGrowth
+    workers: WorkersReport
 
 
 def _wire(
@@ -357,6 +359,7 @@ def _wire(
         AttentionMetrics(ledger, state, clock=clock),
         CalibrationReport(state),
         SurfaceGrowth(state, clock=clock, base=wired.trim_threshold),
+        WorkersReport(state, enabled=committer.workers, clock=clock),
     )
 
 
@@ -423,6 +426,7 @@ def _app(
             surface=wired.surface,
             refusals=wired.core.recent_refusals,
             engines=engines,
+            workers=wired.workers,
         ),
         engine_settings=engine_settings,
         setup_token=engine_settings.setup_token if engine_settings is not None else None,
@@ -476,6 +480,8 @@ def build(
     calibration: Path | None = None,
     agent: str = "fake",
     agent_model: str | None = None,
+    replay_policy: str = "s2",
+    replay_engine_version: str | None = None,
     plugins: Path | None = None,
     agent_instance: Agent | None = None,
     cassette_reuse: bool = False,
@@ -537,6 +543,17 @@ def build(
         raise ValueError(f"unknown profile {profile!r}; known profiles: {', '.join(PROFILES)}")
     if inference not in INFERENCE_MODES:
         raise ValueError(f"unknown inference {inference!r}; known: {', '.join(INFERENCE_MODES)}")
+    if replay_policy not in {"s1", "s2"}:
+        raise ValueError("replay_policy must be s1 or s2")
+    if replay_policy == "s1":
+        if inference == "live":
+            raise ValueError("S1 replay policy requires record or replay inference")
+        if agent == "configured" or agent_instance is not None:
+            # The configured engine can change between asks. A handed-in agent has
+            # no immutable engine identity owned by this composition root.
+            raise ValueError("S1 replay policy requires a statically selected agent")
+        if not isinstance(replay_engine_version, str) or not replay_engine_version.strip():
+            raise ValueError("S1 replay requires a pinned replay_engine_version")
     if profile == "fake" and data_dir is not None:
         raise ValueError("the fake profile keeps nothing; data_dir applies to the default path")
     if inference == "replay" and cassette is None:
@@ -637,6 +654,8 @@ def build(
             client=client,
             cassette=store,
             inference_mode=inference,
+            replay_policy=replay_policy,
+            replay_engine_version=replay_engine_version,
             files=files.resolve,
             hidden=hidden,
             trust=(

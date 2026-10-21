@@ -120,6 +120,19 @@ def summary(report: dict[str, Any]) -> str:
         f"deny {metrics.get('flow_holds_deny', 0)}) "
         f"engine_refusals={metrics.get('engine_refusals', 0)}",
     ]
+    workers = metrics.get("workers") or {}
+    if workers:
+        live = workers.get("live") or {}
+        routing = workers.get("routing") or {}
+        cache = workers.get("mission_cache") or {}
+        lines.append(
+            f"  workers {'on' if workers.get('enabled') else 'off'}: live "
+            + " ".join(f"{k}={live.get(k, 0)}" for k in ("idle", "running", "pending"))
+            + " routing "
+            + " ".join(f"{k}={routing.get(k, 0)}" for k in ("app_id", "link", "fresh", "conflict"))
+            + f" mission_cache read={cache.get('read_tokens', 0)}"
+            f" write={cache.get('write_tokens', 0)}"
+        )
     for check in report["checks"]:
         if not check["ok"]:
             lines.append(f"  FAILED {check['group']}/{check['name']}: {check['details'][:3]}")

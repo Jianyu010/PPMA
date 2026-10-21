@@ -243,5 +243,5 @@ def _cache_read(usage: dict[str, Any]) -> int | None:
 def _count(value: Any) -> int:
     try:
         return max(0, int(value))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
