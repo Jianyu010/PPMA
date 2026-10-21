@@ -87,9 +87,14 @@ async def smoke(root: Path) -> None:
     # App processes never inherit the owner credential.
     env.pop("PPMA_OWNER_TOKEN", None)
 
-    async def ready(name: str, nonce: str) -> bool:
-        """Whether this App (its own nonce, not a process on a raced port) became ready."""
+    async def ready(name: str, nonce: str) -> bool | None:
+        """Whether this App (its own nonce, not a process on a raced port) became ready.
+
+        None when it answered with its nonce but never became ready (its pairing did not
+        advertise): a fresh port cannot fix that, as in ``conformance_linking.serving``.
+        """
         child = children[name]
+        answered = False
         async with httpx.AsyncClient(trust_env=False, timeout=1) as probe:
             for _ in range(200):
                 if child.poll() is not None:
@@ -97,12 +102,14 @@ async def smoke(root: Path) -> None:
                 try:
                     answer = await probe.get(f"http://127.0.0.1:{ports[name]}/ready")
                     body = answer.json()
-                    if answer.status_code == 200 and body.get("nonce") == nonce:
-                        return True
+                    if body.get("nonce") == nonce:
+                        if answer.status_code == 200:
+                            return True
+                        answered = True
                 except (httpx.HTTPError, ValueError, AttributeError):
                     pass
                 await asyncio.sleep(0.1)
-        return False
+        return None if answered else False
 
     async def start(name: str, *, fresh_port: bool) -> None:
         """Start ``name`` and wait until it is ready; a first start retries a port lost to a race.
@@ -126,9 +133,15 @@ async def smoke(root: Path) -> None:
                     stderr=log,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
-            if await ready(name, nonce):
+            result = await ready(name, nonce)
+            if result:
                 return
             stop(name)
+            if result is None:
+                raise RuntimeError(
+                    f"The {name} App served but its pairing never advertised; "
+                    f"see {root / f'{name}.log'}"
+                )
             if fresh_port:
                 ports[name] = free_port()
         raise RuntimeError(f"The {name} App never became ready; see {root / f'{name}.log'}")
