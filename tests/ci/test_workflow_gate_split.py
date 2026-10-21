@@ -124,3 +124,35 @@ def test_auto_label_fetch_timeout_covers_three_serial_downloads() -> None:
     )[0]
     assert "scripts/ci_autolabel.py scripts/ci_issue_links.py LABELING.md" in fetch
     assert "timeout-minutes: 3" in fetch  # 3 x 55 s can exceed the old 2-minute limit
+
+
+def test_merger_owner_token_comment_negative_cases() -> None:
+    """A merger notice by a User must not start auto/merge again (PR #986 F5)."""
+    _, jobs = _parts("gate-queue.yml")
+    auto, merge = jobs.split("  auto:", 1)[1].split("  merge:", 1)
+    merger = (Path(__file__).resolve().parents[2] / "scripts/ci_merge.py").read_text(
+        encoding="utf-8"
+    )
+    assert 'CONFLICT_MARK = "<!-- ci-merge:conflict sha={sha} -->"' in merger
+    assert 'REFUSED_MARK = "<!-- ci-merge:refused-{action} sha={sha} -->"' in merger
+    for section in (auto, merge):
+        clause = section.split("github.event_name == 'issue_comment'", 1)[1].split(
+            "|| (github.event_name == 'workflow_dispatch'", 1
+        )[0]
+        assert "github.event.issue.pull_request" in clause
+        assert "github.event.comment.user.type != 'Bot'" in clause
+        exclusions = re.findall(
+            r"!contains\(github\.event\.comment\.body, '([^']+)'\)", clause
+        )
+        assert exclusions == ["<!-- ci-merge:"]
+        for body, author_type, expected in [
+            ("F5: addressed by the author", "User", True),
+            ("ordinary conversation reply", "User", True),
+            ("bot status", "Bot", False),
+            ("conflict\n<!-- ci-merge:conflict sha=abc -->", "User", False),
+            ("refused\n<!-- ci-merge:refused-merge sha=abc -->", "User", False),
+        ]:
+            accepted = author_type != "Bot" and all(
+                excluded not in body for excluded in exclusions
+            )
+            assert accepted is expected, (body, author_type)
