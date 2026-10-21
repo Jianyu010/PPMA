@@ -144,7 +144,7 @@ def test_main_and_preload_wire_the_check() -> None:
     section = main.split("can PPMA notify you? (#908)")[1]
     section = section.split("function openNotifyCheck()")[0]
     assert section.count("fromPage(event)") == 4
-    assert 'notifyState.status() !== "ok" && { label: "Check that PPMA can notify you…"' in main
+    assert 'notifyState.status() !== "ok" && { label: t("Check that PPMA can notify you…")' in main
     assert 'webContents.send("ppma:open-notify-check")' in main
     # after a failed start showWindow() opens nothing, so the tray item must not touch a null win
     opener = main.split("function openNotifyCheck()")[1].split("\n}\n")[0]

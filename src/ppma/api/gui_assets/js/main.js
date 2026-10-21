@@ -8,7 +8,7 @@ import { renderBackup } from "./backup.js";
 import { fill, h, icon } from "./dom.js";
 import { renderFeed } from "./feed.js";
 import { renderImport } from "./imports.js";
-import { language, locale, t } from "./i18n.js";
+import { language, languagePinned, locale, t } from "./i18n.js";
 import { renderKnows } from "./knows.js";
 import { renderLanguage } from "./language.js";
 import { renderModel } from "./model.js";
@@ -46,6 +46,8 @@ async function boot() {
   if (shell) {
     document.body.classList.add("in-shell", `os-${shell.platform}`);
     setSetupToken(await shell.setupToken().catch(() => null));
+    // The shell speaks the language picked here (#1042); an older shell has no setLanguage.
+    shell.setLanguage?.(languagePinned() ? language() : null)?.catch?.(() => {});
   } else {
     const fragment = new URLSearchParams(window.location.hash.slice(1));
     if (fragment.has("token")) {
