@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
@@ -12,6 +13,7 @@ from pydantic import ValidationError
 
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent, ask_request_key, s1_request_key
+from ppma.hyper_agent.adapters.agents.tally import TallyAgent
 from ppma.hyper_agent.adapters.replay.cassette import (
     AskPayload,
     AskRecord,
@@ -265,6 +267,62 @@ def test_replay_returns_the_recorded_answer_and_marks_provenance(tmp_path: Path)
     assert answer.provenance.adapter == "replay:claude_code"
     assert answer.provenance.model == "m"
     assert answer.provenance.at == FIXED_TIME
+
+
+
+@pytest.mark.parametrize(
+    ("read", "write"),
+    ((60, 20), (0, 0), (None, 7), (9, None), (None, None)),
+)
+def test_record_replay_preserves_cache_usage_and_hit_tally(
+    tmp_path: Path, read: int | None, write: int | None
+) -> None:
+    """Replay must not contact the agent or misclassify reported zero as unknown."""
+    class CachedAgent(_Counting):
+        async def ask(self, request: AskRequest) -> AskAnswer:
+            answer = await super().ask(request)
+            return replace(
+                answer,
+                usage=Usage(
+                    input_tokens=100,
+                    output_tokens=12,
+                    cache_read_tokens=read,
+                    cache_write_tokens=write,
+                ),
+            )
+
+    path = tmp_path / "cache.json"
+    writer_store = _store(path, "record")
+    writer = TallyAgent(ReplayAgent(writer_store, CachedAgent()), mode="record", cassette=writer_store)
+    request = _request()
+    recorded = asyncio.run(writer.ask(request))
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    assert raw["version"] == 1
+    usage = raw["records"][0]["response"]["usage"]
+    assert usage["cache_read_tokens"] == read
+    assert usage["cache_write_tokens"] == write
+
+    reader_store = _store(path, "replay")
+    reader = TallyAgent(ReplayAgent(reader_store, _Sentinel()), mode="replay", cassette=reader_store)
+    replayed = asyncio.run(reader.ask(request))
+    assert replayed.usage == recorded.usage
+    assert replayed.json == recorded.json
+    assert replayed.provenance.adapter == "replay:fake"
+    assert reader.snapshot()["misses"] == 0
+
+    for snapshot, side in ((writer.snapshot(), "live"), (reader.snapshot(), "hits")):
+        counts = snapshot[side]
+        assert counts["asks"] == counts["calls"] == 1
+        assert counts["input_tokens"] == 100
+        assert counts["output_tokens"] == 12
+        assert counts["cache_read_tokens"] == (read if read is not None else 0)
+        assert counts["cache_write_tokens"] == (write if write is not None else 0)
+        assert counts["cache_unreported"] == {
+            "read": int(read is None), "write": int(write is None),
+        }
+        task = snapshot["tasks"][request.task]
+        assert task["cache_read_unreported"] == int(read is None)
+        assert task["cache_write_unreported"] == int(write is None)
 
 
 def test_replay_miss_raises_and_logs_error(
