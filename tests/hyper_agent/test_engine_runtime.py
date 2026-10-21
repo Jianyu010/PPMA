@@ -1937,3 +1937,62 @@ def test_malformed_remembered_entry_is_dropped_not_fatal(tmp_path: Path) -> None
     view = EngineManager(path=path, secrets=MemorySecrets()).views()[0]
     assert view.status == "untested"
     assert set(view.remembered) == {"codex", "opencode"}
+
+
+def test_the_probes_read_a_plain_key_kept_after_a_refused_rewrite(tmp_path: Path) -> None:
+    """#936 review F4: a key the built engine got after a refused rewrite is the probes' too."""
+
+    class NoRewrites(MemorySecrets):
+        """Reads work; every write is refused."""
+
+        def set(self, slot: str, secret: str) -> None:
+            raise RuntimeError("OS keychain refused the credential")
+
+    path = tmp_path / "engines.json"
+    keychain = NoRewrites()
+    keychain.data["main"] = "legacy-plain-key"
+    url = "https://api.example/v1"
+    path.write_text(
+        json.dumps(
+            {"version": 1, "slots": {"main": {"kind": "openai", "base_url": url, "model": "m"}}}
+        ),
+        encoding="utf-8",
+    )
+    manager = EngineManager(path=path, secrets=keychain)
+    assert manager._saved_probe_key("main", url) == "legacy-plain-key"
+    assert manager._saved_probe_key("main", "https://other.example/v1") is None
+    assert keychain.data["main"] == "legacy-plain-key"
+
+
+def test_a_locked_vault_does_not_block_a_disconnect_with_no_openai_backend(
+    tmp_path: Path,
+) -> None:
+    """#936 review F5: a Disconnect with no key of its own needs no keychain."""
+
+    class Locked(MemorySecrets):
+        def get(self, slot: str) -> str | None:
+            raise RuntimeError("OS keychain is locked")
+
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=Locked())
+    manager.update("main", EngineUpdate(kind="codex"))
+    assert manager.update("main", EngineUpdate(kind=None)).kind is None
+
+
+def test_a_disconnected_slot_binds_a_plain_key_to_its_remembered_url(tmp_path: Path) -> None:
+    """#936 review F6: a remembered openai URL can bind a plain entry, so it is not dropped."""
+    path = tmp_path / "engines.json"
+    keychain = MemorySecrets()
+    keychain.data["main"] = "legacy-plain-key"
+    url = "https://api.example/v1"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "slots": {"main": {"kind": None}},
+                "remembered": {"main": {"openai": {"base_url": url, "model": "m"}}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    EngineManager(path=path, secrets=keychain)
+    assert json.loads(keychain.data["main"]) == {"base_url": url, "key": "legacy-plain-key"}

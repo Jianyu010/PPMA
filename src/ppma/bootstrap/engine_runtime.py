@@ -657,16 +657,15 @@ class EngineManager:
                     except RuntimeError:
                         self._status[slot] = "failing"
                         self._detail[slot] = "OS keychain is unavailable"
-                    if config["kind"] != "openai" and "openai" in self._remembered[slot]:
-                        # Only what the summary says of a remembered key: never fails the slot.
-                        try:
-                            remembered_url = self._remembered[slot]["openai"].get("base_url")
-                            self._has_key[slot] = bool(self._load_key(slot, remembered_url))
-                        except RuntimeError:
-                            self._has_key[slot] = False
-                if config["kind"] != "openai" and (
-                    config["kind"] is None or "openai" not in self._remembered[slot]
-                ):
+                if config["kind"] != "openai" and "openai" in self._remembered[slot]:
+                    # Only what the summary says of a remembered key: never fails the slot.
+                    # A disconnected slot (kind None) binds its remembered key too (#936).
+                    try:
+                        remembered_url = self._remembered[slot]["openai"].get("base_url")
+                        self._has_key[slot] = bool(self._load_key(slot, remembered_url))
+                    except RuntimeError:
+                        self._has_key[slot] = False
+                if config["kind"] != "openai" and "openai" not in self._remembered[slot]:
                     # The slot names no openai URL, current or remembered, so no load
                     # can ever bind a plain pre-#936 entry: drop it rather than leave
                     # it in the vault for whatever URL a later save names (#936).
@@ -1009,7 +1008,14 @@ class EngineManager:
                 # The vault is read even when no openai backend is remembered, so a
                 # plain pre-#936 entry cannot survive this save to be bound to the
                 # URL it names later (#936); it counts as no key and is deleted.
-                old_entry = self._secrets.get(slot)
+                try:
+                    old_entry = self._secrets.get(slot)
+                except RuntimeError:
+                    if config["kind"] is not None or change.clear_api_key or keyed is not None:
+                        raise
+                    # A Disconnect with no openai backend has no key of its own: a locked
+                    # vault must not block it, and the next load drops a stranded entry.
+                    old_entry = None
                 bound, saved_key = _unpack_key(old_entry)
                 # The key is kept only when the keychain entry itself was saved for the
                 # URL being configured (#936); the file's word alone is not enough.
@@ -1120,17 +1126,14 @@ class EngineManager:
         try:
             if config["kind"] == "openai":
                 try:
-                    entry = await asyncio.to_thread(self._secrets.get, slot)
+                    # The probe dials the configured URL: only a key bound to it, read as
+                    # the built engine read it, a plain entry's migration included (#936).
+                    key = await asyncio.to_thread(self._load_key, slot, config["base_url"])
                 except RuntimeError:
                     result = (False, "OS keychain is unavailable")
                 else:
-                    # The probe dials the configured URL: only a key bound to it (#936).
-                    bound, key = _unpack_key(entry)
                     result = await asyncio.to_thread(
-                        _model_ready,
-                        config["base_url"],
-                        config["model"],
-                        key if bound == config["base_url"] else None,
+                        _model_ready, config["base_url"], config["model"], key
                     )
             else:
                 result = await asyncio.to_thread(_cli_ready, config["kind"], self.path.parent)
@@ -1227,9 +1230,9 @@ class EngineManager:
                 matches = keyed is not None and keyed.get("base_url") == base_url
             if not matches:
                 return None
-            # ... and only when the keychain entry itself is bound to that URL (#936).
-            bound, key = _unpack_key(self._secrets.get(slot))
-            return key if bound == base_url else None
+            # ... and only when the keychain entry itself is bound to that URL (#936): read
+            # as the built engine read it, so a plain entry kept after a refused rewrite works.
+            return self._load_key(slot, base_url)
 
     async def probe(self, slot: Slot, change: EngineUpdate) -> EngineView:
         """Test unsaved editor values without persisting, swapping engines or changing health.
