@@ -114,14 +114,21 @@ def test_runtime_replay_policy_never_constructs_live_engine(
     key = s1_request_key(request, engine=kind, version=version) if policy == "s1" else None
     _record_fixture(path, request, key=key)
     for name in (
-        "FakeAgent", "ClaudeCodeAgent", "CliAgent", "OpenAIAgent",
-        "ClearedAgent", "check_agent_sandbox", "engine_trust",
+        "FakeAgent",
+        "ClaudeCodeAgent",
+        "CliAgent",
+        "OpenAIAgent",
+        "ClearedAgent",
+        "check_agent_sandbox",
+        "engine_trust",
     ):
         monkeypatch.setattr(wiring, name, _forbid_engine)
     agent = wiring.build_agent(
-        kind, clock=lambda: RECORDED_AT,
+        kind,
+        clock=lambda: RECORDED_AT,
         cassette=CassetteStore.open(path, mode="replay"),
-        inference_mode="replay", replay_policy=policy,
+        inference_mode="replay",
+        replay_policy=policy,
         replay_engine_version=version if policy == "s1" else None,
     )
     assert isinstance(agent, ReplayAgent)
@@ -134,26 +141,36 @@ def test_runtime_replay_policy_never_constructs_live_engine(
         asyncio.run(agent.ask(replace(request, question="changed")))
     if policy == "s1":
         with pytest.raises(ReplayMiss):
-            asyncio.run(wiring.build_agent(
-                kind, clock=lambda: RECORDED_AT,
-                cassette=CassetteStore.open(path, mode="replay"),
-                inference_mode="replay", replay_policy="s1",
-                replay_engine_version="pinned-engine-revision-2",
-            ).ask(request))
+            asyncio.run(
+                wiring.build_agent(
+                    kind,
+                    clock=lambda: RECORDED_AT,
+                    cassette=CassetteStore.open(path, mode="replay"),
+                    inference_mode="replay",
+                    replay_policy="s1",
+                    replay_engine_version="pinned-engine-revision-2",
+                ).ask(request)
+            )
         with pytest.raises(ReplayMiss):
-            asyncio.run(wiring.build_agent(
-                kind, clock=lambda: RECORDED_AT,
-                cassette=CassetteStore.open(path, mode="replay"),
-                inference_mode="replay", replay_policy="s2",
-            ).ask(request))
+            asyncio.run(
+                wiring.build_agent(
+                    kind,
+                    clock=lambda: RECORDED_AT,
+                    cassette=CassetteStore.open(path, mode="replay"),
+                    inference_mode="replay",
+                    replay_policy="s2",
+                ).ask(request)
+            )
 
 
 def test_s1_requires_pinned_version_before_engine_setup(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="pinned replay_engine_version"):
         wiring.build_agent(
-            "openai", clock=lambda: RECORDED_AT,
+            "openai",
+            clock=lambda: RECORDED_AT,
             cassette=CassetteStore.open(tmp_path / "unused.json", mode="replay"),
-            inference_mode="replay", replay_policy="s1",
+            inference_mode="replay",
+            replay_policy="s1",
         )
     with pytest.raises(ValueError, match="replay_policy must"):
         wiring.build_agent("fake", clock=lambda: RECORDED_AT, replay_policy="unknown")
@@ -200,9 +217,7 @@ def test_empty_cassette_records_under_selected_policy_and_replays(
 
 
 @pytest.mark.parametrize("agent_kind", ["configured", "handed-in"])
-def test_build_rejects_unstable_s1_agent_identity(
-    tmp_path: Path, agent_kind: str
-) -> None:
+def test_build_rejects_unstable_s1_agent_identity(tmp_path: Path, agent_kind: str) -> None:
     """F2: configured or injected engines must not silently take an S2 key."""
     from ppma.bootstrap import build
     from ppma.hyper_agent.adapters.agents.fake import FakeAgent
