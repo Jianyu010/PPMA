@@ -8,10 +8,10 @@ COMPACT_FACTOR = 2.0
 """A transcript is compacted once it passes this many times its base (point 6, measured)."""
 
 COMPACT_FLOOR = 2000
-"""The base a compaction threshold is measured from, at least: with a small base a mission's
-inputs and reports alone pass 2x and every mission compacts, so the next gets no transcript reuse
-(#1010). 2000 tokens stays under a typical mission round (input + report + verdict ~400-500) so a
-handful of rounds still accumulate before one compaction."""
+"""The fewest tokens a compaction threshold is measured from: a mission round (input, report and
+verdict) is about 400-500 tokens, so with a small base one or two rounds pass 2x and every mission
+compacts, leaving the next no transcript to reuse (#1010). 2000 lets a few rounds
+accumulate first."""
 
 IDLE_AFTER = timedelta(days=7)
 """How long without an input before a Worker is archived (point 8, measured: 3 → 7 days halves
