@@ -127,7 +127,7 @@ def main() -> None:
     args = parser.parse_args()
     gh = GitHub(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
     base = os.environ.get("AUTOLABEL_BASE_URL", "http://127.0.0.1:18081/v1")
-    model = os.environ.get("AUTOLABEL_MODEL", "DeepSeek-V4.1-Flash")
+    model = os.environ.get("AUTOLABEL_MODEL", "DeepSeek-V4.1-Flash-1017")
     results = run(gh, args.issue, lambda msgs: ask_model(base, model, msgs))
     print(f"Issue #{args.issue}: related candidates {results}")
 

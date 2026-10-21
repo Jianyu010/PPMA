@@ -25,7 +25,7 @@ commit's check plus the job summary (no extra token permissions needed).
 Environment (set by the runner's .env):
   OPENCODE_REVIEW_HOME   install dir (bin/, config/, prompts/, opencode/)
   REVIEW_LLM_BASE_URL    OpenAI-compatible base URL (the local csi-relay)
-  OPENCODE_REVIEW_MODEL  optional, provider/model (default csi/DeepSeek-V4.1-Flash)
+  OPENCODE_REVIEW_MODEL  optional, provider/model (default csi/DeepSeek-V4.1-Flash-1017)
 
 Exit codes: 0 reviewed, skipped on purpose, timed out or not run yet (::warning::), 1 failure
 (logged with ::error::). "Not run yet" (#927): every review slot stayed busy, or the LLM gateway's
@@ -1473,7 +1473,7 @@ def main() -> int:
     event = os.environ.get("EVENT", "pull_request")
     home = Path(os.environ.get("OPENCODE_REVIEW_HOME", Path(__file__).resolve().parent.parent))
     base_url = os.environ.get("REVIEW_LLM_BASE_URL", "")
-    model = os.environ.get("OPENCODE_REVIEW_MODEL", "csi/DeepSeek-V4.1-Flash")
+    model = os.environ.get("OPENCODE_REVIEW_MODEL", "csi/DeepSeek-V4.1-Flash-1017")
     if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo) or not token:
         gh_error("REPO and GH_TOKEN must be set")
         return 1

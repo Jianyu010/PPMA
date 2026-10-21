@@ -115,7 +115,7 @@ AUTH_MODES = ("dev", "strict")
 INFERENCE_MODES = ("live", "record", "replay")
 """``--inference``: live agent calls, or a live agent recorded into / replayed from a cassette."""
 
-DEFAULT_LLM_MODEL = "DeepSeek-V4.1-Flash"
+DEFAULT_LLM_MODEL = "DeepSeek-V4.1-Flash-1017"
 """The default OpenAI-compatible model behind ``--agent openai`` (shared facts §1)."""
 
 DEFAULT_LLM_TIMEOUT = 300.0
@@ -140,7 +140,7 @@ def build_llm_client() -> LLMClient:
     """Build the live LLM client from the environment; ``PPMA_LLM_BASE_URL`` is required.
 
     Config: ``PPMA_LLM_BASE_URL`` (required), ``PPMA_LLM_API_KEY`` (optional),
-    ``PPMA_LLM_MODEL`` (default ``DeepSeek-V4.1-Flash``) and ``PPMA_LLM_TIMEOUT`` (seconds).
+    ``PPMA_LLM_MODEL`` (default ``DeepSeek-V4.1-Flash-1017``) and ``PPMA_LLM_TIMEOUT`` (seconds).
     """
     base_url = os.environ.get("PPMA_LLM_BASE_URL")
     if not base_url:
