@@ -133,6 +133,7 @@ def test_data_uri_attachments_are_resolved_before_the_body_is_rendered() -> None
         (Attachment("RECEIPT.PDF", "", uri="file:///tmp/receipt"),),
         (Attachment("scan", "application/octet-stream", data=b"%PDF-1.7\ncontents"),),
         (Attachment("scan", "", uri="data:;base64,JVBERi0xLjQ="),),
+        (Attachment("scan", "application/octet-stream", data=b"\xef\xbb\xbf%PDF-1.4"),),
     ],
     ids=[
         "inline-pdf",
@@ -142,6 +143,7 @@ def test_data_uri_attachments_are_resolved_before_the_body_is_rendered() -> None
         "upper-case-filename",
         "octet-stream-pdf-magic",
         "typeless-data-uri-pdf-magic",
+        "pdf-magic-with-bom",
     ],
 )
 def test_pdf_requires_pdf_capable_engine_and_never_sends_partial_request(
@@ -152,6 +154,20 @@ def test_pdf_requires_pdf_capable_engine_and_never_sends_partial_request(
         asyncio.run(_agent(transport).ask(_request(TextShape(), attachments=attachments)))
     assert info.value.calls == 0, "preflight refusal spends no physical model requests"
     assert transport.calls == [], "never send an image while silently dropping its PDF"
+
+
+def test_extracted_text_with_pdf_filename_is_not_rejected() -> None:
+    """#293 F3: file names are not proof that already-extracted text is a PDF."""
+    transport = FakeTransport([_response("ok")])
+    request = _request(
+        TextShape(),
+        attachments=(Attachment("invoice.pdf", "text/plain", data=b"line items"),),
+    )
+    assert asyncio.run(_agent(transport).ask(request)).text == "ok"
+    assert len(transport.calls) == 1
+    content = transport.calls[0][2]["messages"][1]["content"]
+    assert isinstance(content, str)
+    assert "line items" in content
 
 
 def test_pictures_are_sent_as_image_parts_with_the_picture_instruction() -> None:
