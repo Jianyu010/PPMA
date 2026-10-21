@@ -109,6 +109,7 @@ def test_killed_external_s1_falls_back_and_manual_reattach_recovers(tmp_path: Pa
 
     with _external_s1(tmp_path / "first-endpoint") as (child, address):
         runtime.replace("system1", _local_s1(address))
+
         async def fail_over() -> tuple[AskAnswer, AskAnswer]:
             first_answer = await runtime.ask(_request())
             await asyncio.to_thread(_stop_child, child)
