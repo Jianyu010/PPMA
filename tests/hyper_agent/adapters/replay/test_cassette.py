@@ -67,6 +67,38 @@ def test_save_and_load_round_trip(tmp_path: Path) -> None:
     assert loaded == record
 
 
+
+@pytest.mark.parametrize("field", ("cache_read_tokens", "cache_write_tokens"))
+@pytest.mark.parametrize("value", (-1, True, 1.5, "2"))
+def test_cache_usage_rejects_invalid_counts(field: str, value: object) -> None:
+    """Reported cache counts must be actual non-negative integers, not coerced data."""
+    with pytest.raises(ValidationError):
+        UsagePayload.model_validate({field: value})
+
+
+def test_old_cassette_without_cache_counts_stays_compatible(tmp_path: Path) -> None:
+    path = tmp_path / "old.json"
+    asyncio.run(CassetteStore.open(path, mode="record").put(_ask_record("legacy")))
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    usage = raw["records"][0]["response"]["usage"]
+    usage.pop("cache_read_tokens", None)
+    usage.pop("cache_write_tokens", None)
+    usage["cost_usd"] = 0.25  # Old pre-#367 cassette field is still tolerated.
+    path.write_text(json.dumps(raw), encoding="utf-8")
+
+    loaded = CassetteStore.open(path, mode="replay").get("ask", "legacy")
+    assert isinstance(loaded, AskRecord)
+    assert loaded.response.usage.cache_read_tokens is None
+    assert loaded.response.usage.cache_write_tokens is None
+    assert "cost_usd" not in loaded.response.usage.model_dump()
+    assert json.loads(path.read_text(encoding="utf-8")) == raw  # No replay rewrite.
+
+
+def test_usage_payload_still_rejects_unknown_fields() -> None:
+    with pytest.raises(ValidationError):
+        UsagePayload.model_validate({"input_tokens": 1, "unexpected_cache_field": 8})
+
+
 def test_missing_file_in_replay_is_an_empty_cassette(tmp_path: Path) -> None:
     reader = CassetteStore.open(tmp_path / "missing.json", mode="replay")
     assert reader.get("ask", "nope") is None
