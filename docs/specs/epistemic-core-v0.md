@@ -659,8 +659,11 @@ These hold whatever the model answers. They are the guarantee tests (§17).
 1. `user.*` events, answers to asks, outcomes of PPMA's commands and mission reports are never noise
    (an outcome may still stay on its work record with no entry, §6.1).
 2. A `user.request` reaches the external surface (at least its topic) and gets a user-facing answer.
-   When the Commander's answer sends nothing user-facing to the requesting app, the Core adds a
-   `ui.notify` (the review, or its own words when rule 13 holds the review). In the PPMA inbox
+   When the Commander's answer sends nothing user-facing to the requesting app (a `ui.*` command,
+   or a tool of that app itself, which shows its own result), the Core adds a `ui.notify` "About
+   your request" in its own words: that it is looking into it when the decision moved something,
+   that it could not act yet when nothing moved. Never the review: that is PPMA's own record of
+   why, not an answer (#1008). In the PPMA inbox
    of the owner's space the feed showed the request when it came (#695) and a converse turn
    answered it from the external surface beside its intake (ADR-0040), so there the
    Core adds nothing. The converse turn from `inbox` gets its own framing: answer a question; for
@@ -691,7 +694,7 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     effect steps are checked at install and inside the commit of every fire. A command with a
     `(source app, label)` its target is not cleared for (not its own app, not `general`, not
     pinned `full` by the owner) is withheld as unmet; an undecided pair is recorded as a pending
-    flow. The rule 2 acknowledgement then carries the Core's own words instead of the review.
+    flow.
     A claim or release (a tool tagged `holding`, rule 15) whose args are only the URI of work
     its target app reported is not checked: it carries the app's own information back to it, as
     the Core's own claims do (#791); one with any other arg is checked as usual, and the

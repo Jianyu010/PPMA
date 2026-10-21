@@ -127,7 +127,14 @@ MAX_ASKS_IN_ROW = 3
 the default proactivity; each level sets its own (``proactivity.Level.asks_in_row``, #820)."""
 
 ACKNOWLEDGEMENT = "PPMA has noted your request and is looking into it."
-"""The rule 2 acknowledgement's body when the review may not reach the app (rule 13)."""
+"""The rule 2 notice's body when the decision moved something (a command, a mission or a plan)."""
+
+NOT_ACTED = "PPMA could not act on your request with your apps yet."
+"""The rule 2 notice's body when the decision moved nothing. Never the model's review: that is
+PPMA's own record of why, written over the whole surface, not an answer for the user (#1008)."""
+
+RULE_2_TITLE = "About your request"
+"""The rule 2 notice's title."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -678,8 +685,13 @@ class _Assembly:
             fixed_text=True,
         )
 
-    def fallback(self, review: str) -> None:
-        """Rule 2: an acknowledgement to each requesting app no ``ui.*`` command answered."""
+    def fallback(self, *, acted: bool) -> None:
+        """Rule 2: a notice to each requesting app the decision sent nothing user-facing.
+
+        A ``ui.*`` command answers the request, and so does a tool of the requesting app itself
+        (``diet.suggest_meal`` when the user asked in diet): the app shows its own result. The
+        notice carries the Core's own words, never the model's review (#1008).
+        """
         if USER_REQUEST_KIND not in self._woke_by.kinds:
             return
         apps = self._woke_by.requesting_apps
@@ -688,7 +700,8 @@ class _Assembly:
             return
         for app in apps:
             if app in self.told_for or any(
-                d.target == app and d.type.startswith("ui.") for d in self.commands
+                d.target == app and (d.type.startswith(UI_PREFIX) or d.type.startswith(f"{app}."))
+                for d in self.commands
             ):
                 continue
             if flow_check.to_owner(app, UI_NOTIFY, self._view.space):
@@ -696,16 +709,15 @@ class _Assembly:
                 # beside its intake (ADR-0040): the user has their answer already.
                 self.notes.append("rule 2: the PPMA inbox answered the request when it came")
                 continue
-            # The review was written over the whole surface; it reaches the app only when all
-            # of that (wake included) may (rule 13). Otherwise the acknowledgement carries no
-            # content of its own. Either way the check is done here, so rule 2 always holds.
-            whole = flow_check.holds(app, self.flow(self.external_ids), self._view.flow)
-            body = (not whole and review.strip()) or ACKNOWLEDGEMENT
             self.command(
                 CommandAnswer(
                     target=app,
                     type=UI_NOTIFY,
-                    args={"title": "Request received", "body": body, "severity": "info"},
+                    args={
+                        "title": RULE_2_TITLE,
+                        "body": ACKNOWLEDGEMENT if acted or self.commands else NOT_ACTED,
+                        "severity": "info",
+                    },
                     # Never the unplaced ones: naming them would read as rule 12's notice.
                     about=[e for e in self.woke_entries if e not in self.unplaced],
                     confidence=1.0,
@@ -837,7 +849,7 @@ def assemble(
     plans = work.plans(answer)
     filter_ops = work.filters(answer)
     work.holding()
-    work.fallback(answer.review)
+    work.fallback(acted=bool(dispatch is not None or plans or filter_ops))
     work.tell_unplaced()
     if _repeats_feed_answer(work.commands, issued_by_model, woke_by, dispatch, plans):
         # Recorded as unmet, so the decision's explanation shows what was not sent and why.

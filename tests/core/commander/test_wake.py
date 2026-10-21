@@ -5,7 +5,12 @@ from typing import Any
 
 import pytest
 
-from ppma.core.commander.assemble import ACKNOWLEDGEMENT, RULE_2_RATIONALE
+from ppma.core.commander.assemble import (
+    ACKNOWLEDGEMENT,
+    NOT_ACTED,
+    RULE_2_RATIONALE,
+    RULE_2_TITLE,
+)
 from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.wakes import APP_REF_PREFIX
 from ppma.core.records import INBOX_APP, OWNER_SPACE
@@ -278,11 +283,58 @@ def test_rule_2_fallback_notifies_the_requesting_app() -> None:
     assert len(proposal.commands) == 1
     draft = proposal.commands[0]
     assert (draft.target, draft.type) == (SHELL, "ui.notify")
-    assert draft.args["title"] == "Request received"
-    assert draft.args["body"] == "Noted."
+    assert draft.args["title"] == RULE_2_TITLE
+    assert draft.args["body"] == NOT_ACTED
     assert draft.rationale == RULE_2_RATIONALE
     assert draft.calibrated is False
     assert proposal.silence is None
+
+
+def test_rule_2_never_shows_the_model_review_to_the_user() -> None:
+    """#1008: the notice's body was the review, the model's own reasoning ("Nothing else is open,
+    so no dispatch or plan is needed"), even where rule 13 let it reach the app."""
+    review = "One step answers it. Nothing else is open, so no dispatch or plan is needed."
+    proposal, _ = asyncio.run(
+        _wake(
+            decide(review=review, silence="no input"),
+            kinds=("user_request",),
+            refs=("s1", f"{APP_REF_PREFIX}{SHELL}"),
+            clear_shell=True,
+        )
+    )
+    (draft,) = proposal.commands
+    assert draft.args["title"] != "Request received"
+    assert "dispatch" not in draft.args["body"]
+    assert review in proposal.review  # kept on PPMA's own record
+
+
+def test_rule_2_says_work_started_when_the_decision_moved_something() -> None:
+    mission = {"goal": "Look into it", "about": ["s1"], "deadline": at(1).isoformat()}
+    proposal, _ = asyncio.run(
+        _wake(
+            decide(review="Dispatching.", dispatch=mission),
+            kinds=("user_request",),
+            refs=("s1", f"{APP_REF_PREFIX}{SHELL}"),
+            clear_shell=True,
+        )
+    )
+    assert proposal.dispatch is not None
+    (draft,) = proposal.commands
+    assert (draft.target, draft.type) == (SHELL, "ui.notify")
+    assert draft.args["body"] == ACKNOWLEDGEMENT
+
+
+def test_rule_2_the_requesting_apps_own_tool_answers_the_request() -> None:
+    """#1008: a request made in an app is answered by that app's tool (``diet.suggest_meal`` in
+    diet); the Core adds no notice beside it."""
+    proposal, _ = asyncio.run(
+        _wake(
+            decide(commands=[command()]),
+            kinds=("user_request",),
+            refs=("s1", f"{APP_REF_PREFIX}{HEALTH}"),
+        )
+    )
+    assert [(d.target, d.type) for d in proposal.commands] == [(HEALTH, RECORD_ECG)]
 
 
 async def _inbox_wake(review: str) -> CommandProposal:
@@ -324,7 +376,7 @@ def test_rule_2_holds_when_the_surface_may_not_reach_the_app() -> None:
     )
     (draft,) = proposal.commands
     assert (draft.target, draft.type) == (SHELL, "ui.notify")
-    assert draft.args["body"] == ACKNOWLEDGEMENT
+    assert draft.args["body"] == NOT_ACTED
     ((ref, note),) = _unmet_refs(proposal)
     assert ref == f"{SHELL}.ui.ask"
     assert note is not None
