@@ -389,6 +389,24 @@ def test_choose_ignores_a_preference_with_an_unknown_engine() -> None:
     assert choice.kind == "claude-code"
 
 
+def test_choose_keeps_the_slot_that_runs_the_preferred_model() -> None:
+    """Two slots of one kind: the preference is the one that runs its model, not the first."""
+    candidates = [_openai("a", model="m1"), _openai("b", model="m2")]
+    preferred = _engine("openai", "m2", CLOUD.generation)
+    choice = choose(candidates, "easy", frozenset({"general"}), preferred)
+    assert choice is not None
+    assert (choice.id, choice.model) == ("b", "m2")
+
+
+def test_choose_does_not_keep_an_engine_that_cannot_run_the_preferred_model() -> None:
+    """A model the engine no longer lists is no preference: the roster picks as usual."""
+    candidates = [_cli("claude-code"), _cli("opencode", models=("vendor/other",))]
+    preferred = _engine("opencode", "vendor/gone", LOCAL.generation)
+    choice = choose(candidates, "medium", frozenset({"general"}), preferred)
+    assert choice is not None
+    assert (choice.kind, choice.model) == ("claude-code", "sonnet")
+
+
 # ------------------------------------------------------------------ RosterHarness
 
 
@@ -652,3 +670,16 @@ async def test_decide_capabilities_describe_each_configured_fallback() -> None:
     url_only = AskHarness(RecordingAgent("url"), clock=now)
     url_hint = await with_fallback(url_only).capabilities(frozenset({"health"}))
     assert "text-only fallback can research and draft" in url_hint
+
+
+@pytest.mark.anyio
+async def test_a_follow_up_stays_on_the_worker_model(tmp_path: Path) -> None:
+    """#1006 done-when: the envelope's preference reaches the roster and the result names it."""
+    claude_calls: list[tuple[Path, str | None]] = []
+    harness, _fallback = _harness(FixedSource([_cli("claude-code")]), claude_calls=claude_calls)
+    preferred = _engine("claude-code", "opus", LOCAL.generation)
+    envelope = replace(_envelope(difficulty="easy", workspace=tmp_path), preferred_engine=preferred)
+    result = await harness.run(envelope)
+    assert claude_calls == [(tmp_path, "opus")]
+    assert result.engine == preferred, "the same string: the Core sees no engine change"
+    assert (result.model, result.trust_generation) == ("opus", LOCAL.generation)

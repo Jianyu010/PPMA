@@ -155,24 +155,29 @@ def choose(
 def _preferred(
     usable: Sequence[Candidate], level: str, preferred_engine: str | None
 ) -> Choice | None:
-    """The choice that keeps ``preferred_engine``, or ``None`` to pick as usual (ADR-0041 p. 7)."""
+    """The choice that keeps ``preferred_engine``, or ``None`` to pick as usual (ADR-0041 p. 7).
+
+    Kept only when a usable engine of that kind runs exactly that model at the same trust
+    generation, and that model is at or above ``level``'s tier: a kept engine whose model would
+    change is no keep, so the usual pick decides."""
     if not preferred_engine:
         return None
     kind, model, generation = _parse_engine(preferred_engine)
-    candidate = next((item for item in usable if item.kind == kind), None)
-    if candidate is None:
-        return None
-    if generation is not None and generation != candidate.trust.generation:
-        return None  # the engine's trust changed: its transcript must be re-checked, so reset
-    if not _at_or_above(candidate, model, usable, level):
-        return None
-    return Choice(
-        id=candidate.id,
-        kind=kind,
-        model=_kept_model(candidate, model, level),
-        effort=_EFFORT[level],
-        trust_generation=candidate.trust.generation,
-    )
+    for candidate in usable:
+        if candidate.kind != kind or _kept_model(candidate, model) != model:
+            continue
+        if generation is not None and generation != candidate.trust.generation:
+            continue  # the engine's trust changed: its transcript must be re-checked, so reset
+        if not _at_or_above(candidate, model, usable, level):
+            return None
+        return Choice(
+            id=candidate.id,
+            kind=kind,
+            model=model,
+            effort=_EFFORT[level],
+            trust_generation=candidate.trust.generation,
+        )
+    return None
 
 
 def _parse_engine(engine: str) -> tuple[str, str | None, int | None]:
@@ -221,14 +226,13 @@ def _model_tier(kind: str, model: str | None) -> int:
     return 1
 
 
-def _kept_model(candidate: Candidate, preferred: str | None, level: str) -> str | None:
-    """The model a kept preference runs: the candidate's pinned/configured one, else the name."""
+def _kept_model(candidate: Candidate, preferred: str | None) -> str | None:
+    """The model ``candidate`` would run to keep ``preferred``: a pinned or configured one wins,
+    an opencode model only while it is still listed, a Claude Code alias as it was."""
     if candidate.kind == "claude-code":
         return candidate.model or preferred
     if candidate.kind == "opencode":
-        if preferred in candidate.models:
-            return preferred
-        return _opencode_model(candidate.models, level)
+        return preferred if preferred in candidate.models else None
     return candidate.model
 
 
