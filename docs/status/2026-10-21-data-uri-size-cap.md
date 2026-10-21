@@ -1,0 +1,1 @@
+- 2026-10-21 — **Oversized data URI attachments fail before engine egress (#992)**: Base64 and percent-encoded `data:` references now enforce the existing 20 MiB inline cap with typed zero-call preflight errors and offline boundary tests.
