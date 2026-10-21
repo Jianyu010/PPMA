@@ -138,7 +138,7 @@ def fingerprint(connection: sqlite3.Connection) -> str:
                 "SELECT revision, generation FROM budget_revision WHERE id = 1"
             ).fetchone()
             if row is not None:
-                return f"{base}:g{str(row[1])}:r{int(row[0])}"
+                return f"{base}:g{row[1]!s}:r{int(row[0])}"
     # A reservation can change pending -> unknown -> settled without changing
     # the row count. Hash every persisted obligation and ceiling (not just SUM),
     # streaming rows to avoid materialising the ledger in memory.
