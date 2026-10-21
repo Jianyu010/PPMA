@@ -152,7 +152,12 @@ def _outcome_id_mapping(
         after = rep[ref]
 
         def without_id(row: dict[str, Any]) -> dict[str, Any]:
-            return {key: value for key, value in row.items() if key != "decision_id"}
+            # Same diagnostic-only exclusion as _bag(..., tap=True).
+            return {
+                key: value
+                for key, value in row.items()
+                if key not in {"decision_id", "cursor", "at"}
+            }
 
         assert _canon(without_id(before)) == _canon(without_id(after)), (
             f"outcome decision changed semantically: {ref}"
@@ -174,8 +179,13 @@ def _outcome_id_mapping(
     recorded_ids, replayed_ids = decision_ids(recorded), decision_ids(replayed)
     assert len(recorded_ids) == len(set(recorded_ids)), "duplicate record decision ID"
     assert len(replayed_ids) == len(set(replayed_ids)), "duplicate replay decision ID"
-    assert set(recorded_ids) == {mapping.get(value, value) for value in replayed_ids}, (
-        "non-outcome decision IDs differ, or outcome mapping aliases another decision"
+    # This fixture pins the ingress/surface/dispatch IDs. Any drift beyond the
+    # independently scheduled outcome decisions is unexpected and remains a failure.
+    rec_set = set(recorded_ids)
+    rep_set = {mapping.get(value, value) for value in replayed_ids}
+    assert rec_set == rep_set, (
+        f"non-outcome decision IDs diverged: record_only={sorted(rec_set - rep_set)} "
+        f"replay_only={sorted(rep_set - rec_set)}"
     )
     return mapping
 
@@ -241,6 +251,16 @@ def test_outcome_id_mapping_preserves_timer_causality() -> None:
 def test_outcome_id_mapping_rejects_semantic_change() -> None:
     before, after = _outcome_example("decision-a"), _outcome_example("decision-b")
     after["rationale"] = "a different decision"
+    with pytest.raises(AssertionError, match="changed semantically"):
+        _outcome_id_mapping([before], [after])
+
+
+def test_outcome_id_mapping_ignores_only_tap_diagnostics() -> None:
+    before, after = _outcome_example("decision-a"), _outcome_example("decision-b")
+    before.update({"cursor": 12, "at": "2026-10-21T12:00:00Z"})
+    after.update({"cursor": 18, "at": "2026-10-21T12:00:01Z"})
+    assert _outcome_id_mapping([before], [after]) == {"decision-b": "decision-a"}
+    after["basis"] = [{"kind": "event", "ref": "unrelated"}]
     with pytest.raises(AssertionError, match="changed semantically"):
         _outcome_id_mapping([before], [after])
 
