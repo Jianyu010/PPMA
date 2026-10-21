@@ -3,8 +3,12 @@
 import io
 import os
 import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import cast
 
+import httpx
 import pytest
 
 from scripts import conformance_linking
@@ -79,9 +83,60 @@ def test_an_app_whose_pairing_never_advertises_is_not_retried_as_a_port_race(
         return _UnkillableTree()
 
     monkeypatch.setattr(subprocess, "Popen", popen)
-    monkeypatch.setattr(conformance_linking, "serving", lambda address, child: None)
+    monkeypatch.setattr(conformance_linking, "serving", lambda address, child, nonce: None)
     monkeypatch.setattr(conformance_linking, "stop", lambda child: None)
     log = io.BytesIO()
     assert conformance_linking.start_native_app({}, tmp_path, log, 0) is None
     assert len(started) == 1
     assert b"pairing never advertised" in log.getvalue()
+
+
+class _Foreign(BaseHTTPRequestHandler):
+    """Another process that took the reserved port first: it answers 200 with no nonce."""
+
+    def do_GET(self) -> None:
+        body = b'{"ready": true}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+class _ExitsSoon(_UnkillableTree):
+    """Our child, which lost the port: alive for a few polls, then exits."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.polls = 0
+
+    def poll(self) -> int | None:  # type: ignore[override]  # returns the exit code once done
+        self.polls += 1
+        return None if self.polls < 4 else 1
+
+
+def test_a_foreign_server_on_a_raced_port_is_a_lost_port_not_a_ready_app() -> None:
+    """Only an answer echoing this start's nonce counts, so the runner retries on a fresh port."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Foreign)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        address = f"http://127.0.0.1:{server.server_address[1]}"
+        child = cast("subprocess.Popen[bytes]", _ExitsSoon())
+        assert conformance_linking.serving(address, child, "this-start") is False
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_own_answer_needs_the_nonce() -> None:
+    def answer(content: bytes) -> httpx.Response:
+        return httpx.Response(503, content=content)
+
+    assert conformance_linking.own_answer(answer(b'{"ready": false, "nonce": "n"}'), "n")
+    assert not conformance_linking.own_answer(answer(b'{"ready": false, "nonce": "x"}'), "n")
+    assert not conformance_linking.own_answer(answer(b'{"ready": true}'), "n")
+    assert not conformance_linking.own_answer(answer(b"<html>"), "n")

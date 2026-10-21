@@ -26,7 +26,10 @@ from ppma_contracts.manifest import AppManifest, EventTypeDecl, ToolDecl, ToolEf
 
 VERSION = "0.1.0"
 READY_PATH = "/ready"
-"""200 once the App serves and its pairing has advertised (503 before); runners poll it."""
+"""200 once the App serves and its pairing has advertised (503 before); runners poll it.
+
+Every answer echoes ``NATIVE_APP_NONCE``, so a runner can tell its own App from another process
+that took the same port first."""
 
 
 class Weight(BaseModel):
@@ -78,7 +81,7 @@ def manifest(app: str) -> AppManifest:
     )
 
 
-def create_app(app_id: str, port: int) -> FastAPI:
+def create_app(app_id: str, port: int, nonce: str = "") -> FastAPI:
     """The App's HTTP surface: pairing routes, one write route and the readiness probe."""
     declared = manifest(app_id)
     placeholder = ContractClient(
@@ -116,7 +119,7 @@ def create_app(app_id: str, port: int) -> FastAPI:
     async def ready() -> JSONResponse:
         # 503 until the pairing has advertised, so a runner never links an App that cannot pair.
         ready = pairing.ready.is_set()
-        return JSONResponse({"ready": ready}, status_code=200 if ready else 503)
+        return JSONResponse({"ready": ready, "nonce": nonce}, status_code=200 if ready else 503)
 
     @app.post(f"/{app_id}/weight", status_code=201)
     async def record(weight: Weight) -> dict[str, str]:
@@ -130,4 +133,5 @@ def main() -> None:
     """Serve the App named by ``NATIVE_APP_ID`` on ``NATIVE_APP_PORT``."""
     app_id = os.environ.get("NATIVE_APP_ID", "health")
     port = int(os.environ["NATIVE_APP_PORT"])
-    uvicorn.run(create_app(app_id, port), host="127.0.0.1", port=port, log_level="warning")
+    nonce = os.environ.get("NATIVE_APP_NONCE", "")
+    uvicorn.run(create_app(app_id, port, nonce), host="127.0.0.1", port=port, log_level="warning")

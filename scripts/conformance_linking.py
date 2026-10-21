@@ -83,22 +83,33 @@ def ready(url: str, owner: str, child: subprocess.Popen[bytes]) -> bool:
     return False
 
 
-def serving(address: str, child: subprocess.Popen[bytes]) -> bool | None:
+def own_answer(response: httpx.Response, nonce: str) -> bool:
+    """Whether ``response`` is from the App started with ``nonce``, not one on a raced port."""
+    try:
+        body = response.json()
+    except ValueError:
+        return False
+    return isinstance(body, dict) and body.get("nonce") == nonce
+
+
+def serving(address: str, child: subprocess.Popen[bytes], nonce: str) -> bool | None:
     """Wait for a direct child to be ready on ``address``.
 
     True when ready; False when it never answered (it exited, or lost its port to a race);
     None when it answered but never became ready (its pairing did not advertise), which a fresh
-    port cannot fix.
+    port cannot fix. Only answers that echo ``nonce`` count: another process that took the port
+    first is a race like any other.
     """
     answered = False
     with httpx.Client(trust_env=False, timeout=1) as client:
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline and child.poll() is None:
             try:
-                status = client.get(address + NATIVE_READY_PATH).status_code
-                if status == 200:
-                    return True
-                answered = True
+                response = client.get(address + NATIVE_READY_PATH)
+                if own_answer(response, nonce):
+                    if response.status_code == 200:
+                        return True
+                    answered = True
             except httpx.HTTPError:
                 pass
             time.sleep(0.1)
@@ -119,12 +130,14 @@ def start_native_app(
     for _ in range(BIND_ATTEMPTS):
         port = free_port()
         address = f"http://127.0.0.1:{port}"
+        nonce = secrets.token_urlsafe(16)
         app_env = {
             **env,
             "PPMA_LINK_MODE": "bridge",
             "PPMA_SUITE_DATA": str(root / "apps"),
             "NATIVE_APP_ID": "health",
             "NATIVE_APP_PORT": str(port),
+            "NATIVE_APP_NONCE": nonce,
         }
         app_env.pop("PPMA_OWNER_TOKEN", None)
         child = subprocess.Popen(
@@ -135,7 +148,7 @@ def start_native_app(
             stderr=log,
             creationflags=flags,
         )
-        result = serving(address, child)
+        result = serving(address, child, nonce)
         if result:
             return child, address
         stop(child)
