@@ -57,6 +57,11 @@ def _list(lines: Sequence[str]) -> str:
     return "[\n" + ",\n".join(lines) + "\n]"
 
 
+def _work_keys(items: Sequence[OpenWorkItem]) -> frozenset[tuple[str, str]]:
+    """The open work a line shows, by kind and id: what an ask's labels must keep covering."""
+    return frozenset((item.kind, item.id) for item in items)
+
+
 class StableSurface:
     """One surface's append-only layout: a remembered base plus a log of what changed since.
 
@@ -72,9 +77,10 @@ class StableSurface:
     in cached-token units. For a log that grows by about the same amount per ask this is the
     cost-optimal point, a log of ``sqrt(2 * price_ratio * base * growth)``; it also never pays
     more than twice the optimum however the asks arrive. The log may also not outgrow the base
-    (a context guard), and an idle surface rebases for free. An entry that **left** the surface
-    rebases at once: the ask's sensitivity labels cover only the entries on it now, so the base
-    may never keep the line of one that left (ADR-0033, #1056 F5).
+    (a context guard), and an idle surface rebases for free. Anything already sent that an ask's
+    sensitivity labels no longer cover rebases at once (ADR-0033): an entry shown in the base or
+    the log that left the surface, or open work a shown line carried that has since settled
+    (#1056 F5-F7).
     """
 
     def __init__(
@@ -88,6 +94,7 @@ class StableSurface:
         self.base_tokens = 0
         self.log: list[str] = []
         self.shown: dict[str, str] = {}
+        self.shown_work: dict[str, frozenset[tuple[str, str]]] = {}
         self.carried = 0
         self.last_render_at: datetime | None = None
         self.idle_rebase = idle_rebase
@@ -104,21 +111,21 @@ class StableSurface:
             entry.entry_id: entry_line(entry, open_work.get(entry.entry_id, ()))
             for entry in ordered
         }
+        work = {entry_id: _work_keys(open_work.get(entry_id, ())) for entry_id in current}
         idle = self.last_render_at is None or now - self.last_render_at > self.idle_rebase
-        # An entry that left this surface rebases: the base must never show a line for an entry
-        # the ask's sensitivity labels no longer cover (ADR-0033; #1056 F5).
-        departed = any(entry_id not in current for entry_id in self.base_order)
-        if idle or departed:
-            return self._rebase(current, now)
+        if idle or self._uncovered(current, work):
+            return self._rebase(current, now, work)
         appended = self._appended(current)
         section = self._section(self.log + appended)
         size = estimate_tokens(section)
         costly = self.carried + size >= self.price_ratio * self.base_tokens
         if section and (costly or size > self.base_tokens):
-            return self._rebase(current, now)
+            return self._rebase(current, now, work)
         self.log.extend(appended)
         for line in appended:
-            self.shown[json.loads(line)["id"]] = line
+            entry_id = json.loads(line)["id"]
+            self.shown[entry_id] = line
+            self.shown_work[entry_id] = work[entry_id]
         self.carried += size
         self.last_render_at = now
         return _list([self.base_lines[entry_id] for entry_id in self.base_order]) + section
@@ -133,7 +140,24 @@ class StableSurface:
         """The changes section as the ask carries it: the separator and the log, or nothing."""
         return f"\n{SEPARATOR}\n{_list(log)}" if log else ""
 
-    def _rebase(self, current: Mapping[str, str], now: datetime) -> str:
+    def _uncovered(
+        self, current: Mapping[str, str], work: Mapping[str, frozenset[tuple[str, str]]]
+    ) -> bool:
+        """Whether something already sent is no longer covered by an ask's sensitivity labels,
+        which count only what is on the surface now (ADR-0033): an entry shown in the base **or
+        the log** left the surface (#1056 F5, F6), or a shown line carried open work, with its
+        answering app's information, that has since settled (#1056 F7). Either one rebases."""
+        return any(
+            entry_id not in current or not shown <= work[entry_id]
+            for entry_id, shown in self.shown_work.items()
+        )
+
+    def _rebase(
+        self,
+        current: Mapping[str, str],
+        now: datetime,
+        work: Mapping[str, frozenset[tuple[str, str]]],
+    ) -> str:
         """base := current; the log is cleared; the output is the plain rendering."""
         plain = _list(list(current.values()))
         self.base_lines = dict(current)
@@ -141,6 +165,7 @@ class StableSurface:
         self.base_tokens = estimate_tokens(plain)
         self.log = []
         self.shown = dict(current)
+        self.shown_work = dict(work)
         self.carried = 0
         self.last_render_at = now
         return plain

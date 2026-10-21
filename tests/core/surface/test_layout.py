@@ -396,3 +396,48 @@ def test_the_system_helpers_read_ids_as_the_prompt_says() -> None:
     assert SEPARATOR in content
     request = SimpleNamespace(context=[ContextBlock(label=SURFACE_EXTERNAL, content=content)])
     assert external_ids(request) == ["e1", "e2", "e3"]  # type: ignore[arg-type]  # duck-typed
+
+
+def test_an_entry_first_shown_in_the_log_that_leaves_rebases_too() -> None:
+    # #1056 F6: departures are checked over everything shown, the log included.
+    entries = _entries()
+    layout = StableSurface()
+    _render(layout, entries, minute=0)
+    add(entries, core_actor(when=_at(1)), entry_id="e99", text=f"e99: {LONG}", confidence=0.9)
+    second = _render(layout, entries, minute=1)
+    assert SEPARATOR in second
+    assert '"e99"' in second
+
+    retire(entries, core_actor(when=_at(2)), "e99", "settled")
+    third = _render(layout, entries, minute=2)
+
+    assert third == render_surface(_sides(entries)[0], {})
+    assert '"e99"' not in third
+
+
+def test_open_work_that_settled_rebases_so_its_answer_is_never_resent() -> None:
+    # #1056 F7: a settled record's answer no longer counts in the ask's labels, so a line that
+    # showed it may not stay in the base or the log.
+    from ppma.core.surface.render import OpenWorkItem
+
+    entries = _entries()
+    sides = _sides(entries)[0]
+    answered = OpenWorkItem(
+        kind="command",
+        id="c1",
+        title="Book",
+        status="answered",
+        answer={"secret": "the clinic's reply"},
+        since=_at(0),
+    )
+    layout = StableSurface()
+    first = layout.render(sides, {"e02": [answered]}, _at(0))
+    assert "the clinic's reply" in first
+    # An unrelated change only appends, and the answer is still on the surface.
+    set_confidence(entries, core_actor(when=_at(1)), "e05", 0.95)
+    assert SEPARATOR in layout.render(_sides(entries)[0], {"e02": [answered]}, _at(1))
+
+    settled = layout.render(_sides(entries)[0], {}, _at(2))
+
+    assert settled == render_surface(_sides(entries)[0], {})
+    assert "the clinic's reply" not in settled

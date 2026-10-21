@@ -2,7 +2,8 @@
   (part of #677)**: `core/surface/layout.py` keeps one rendered base per `(space, surface,
   task)` and sends it byte-for-byte, then a fixed separator and an append-only log of the lines
   that changed since (a later line for an id wins). A rebase is plain `render_surface`: when an
-  entry left the surface (the ask's sensitivity labels must cover every line sent, ADR-0033),
+  entry shown in the base or log left the surface, or open work a shown line carried settled
+  (the ask's sensitivity labels must cover every line sent, ADR-0033),
   on the first render, after 10 idle minutes, when the log outgrows the base, or once re-sending
   the log at the cached price has cost one rebase at the uncached price
   (`PPMA_CACHE_PRICE_RATIO`, default 10 for OpenAI; about 50 for DeepSeek). One registry per

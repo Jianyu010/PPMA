@@ -765,7 +765,8 @@ tier, `until`, links, open work, evidence count and times, **never the replicas*
 A task that reads a full surface renders it through the stable, append-only layout
 (`core/surface/layout.py`, #677): per `(space, surface, task)`, the remembered base verbatim, then an append-only log of the lines
 that changed since under a fixed separator (a later line for an id wins). It rebases to the plain
-rendering when an entry left the surface (the ask's labels must cover every line), when idle,
+rendering when a shown entry left the surface or its shown open work settled (the ask's labels
+must cover every line), when idle,
 when the log outgrows the base, or once re-sending the log has cost one
 rebase at `PPMA_CACHE_PRICE_RATIO` (rent or buy), so a provider's token-prefix cache holds
 across asks. The gate's slice and a

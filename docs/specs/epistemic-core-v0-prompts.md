@@ -35,9 +35,10 @@ CHANGED SINCE THE LIST ABOVE (a line here replaces every earlier line with the s
 
 The second list is a log: lines are only ever appended, and a later line for an `id`
 replaces every earlier one, so changing the same entry twice appends a second line instead
-of editing the first. Read both lists together: they are the surface now. An entry that
-**left** the surface rebases at once, so the base never shows an entry the ask's sensitivity
-labels no longer cover (ADR-0033). The base also rebases to the plain rendering on the first
+of editing the first. Read both lists together: they are the surface now. Anything
+already sent that the ask's sensitivity labels no longer cover rebases at once (ADR-0033): an
+entry shown in the base or the log that left the surface, or open work a shown line carried
+(with its answering app's information) that has since settled. The base also rebases to the plain rendering on the first
 render after a restart, when the
 provider's cache is cold anyway (10 minutes since the last render), when the log grows larger
 than the base, or **once re-sending the log has cost one rebase**. Each ask re-sends the log
