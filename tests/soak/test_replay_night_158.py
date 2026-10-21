@@ -17,6 +17,7 @@ import pytest
 
 import ppma.bootstrap as bootstrap
 import ppma.bootstrap.wiring as wiring
+import ppma.api.imports as imports
 from ppma.bootstrap import build
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports import AskRequest
@@ -134,6 +135,7 @@ async def test_four_app_soak_history_parallel_dispatch_outcomes_replay_exactly(
 
     monkeypatch.setattr(bootstrap, "_wire", wire)
     monkeypatch.setattr(bootstrap, "_utcnow", lambda: AT)
+    monkeypatch.setattr(imports, "_now", lambda: AT)
     monkeypatch.setattr(driver, "datetime", _FixedDatetime)
 
     cassette = tmp_path / "night.cassette.json"
@@ -144,7 +146,9 @@ async def test_four_app_soak_history_parallel_dispatch_outcomes_replay_exactly(
     }
 
     async def take(directory: str, *, inference: str, agent: str) -> tuple[Any, ...]:
-        monkeypatch.setattr(bootstrap, "new_ulid", _ids())
+        ids = _ids()
+        monkeypatch.setattr(bootstrap, "new_ulid", ids)
+        monkeypatch.setattr(imports, "new_ulid", ids)
         app = build(
             "default",
             data_dir=tmp_path / directory,
