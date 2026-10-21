@@ -200,12 +200,14 @@ def _with_query_tool() -> AppManifest:
     return manifest.model_copy(update={"tools": (*manifest.tools, query)})
 
 
-async def _wake_with_query(answer: Any) -> CommandProposal:
+async def _wake_with_query(
+    answer: Any, kinds: tuple[str, ...] = ("surface_change",), refs: tuple[str, ...] = ("s1",)
+) -> CommandProposal:
     state = InMemoryStateStore(clock=clock)
     await seed_system(state, (_with_query_tool(), shell_manifest()))
     await seed(state, SPACE, [entry_delta(entry("s1")), *cleared(SHELL)])
     agent = FakeAgent({"command.decide": answer}, clock=clock)
-    return await commander(state, agent).wake(SPACE, woke())
+    return await commander(state, agent).wake(SPACE, woke(kinds, refs))
 
 
 MISSION = {"goal": "Using the projection, plan recovery runs", "about": ["s1"]}
@@ -654,3 +656,29 @@ def test_a_bare_name_the_app_does_not_declare_stays_unmet() -> None:
     assert _unmet_refs(proposal) == [
         ("health.fly_to_moon", "app 'health' does not declare tool 'fly_to_moon'")
     ]
+
+
+def test_rule_2_a_query_to_the_requesting_app_does_not_answer_the_request() -> None:
+    """#1012 review F1: a query (``effect: none``) answers PPMA, not the user."""
+    query = command(type_="health.project_weight", args={})
+    proposal = asyncio.run(
+        _wake_with_query(
+            decide(commands=[query]), ("user_request",), ("s1", f"{APP_REF_PREFIX}{HEALTH}")
+        )
+    )
+    assert [(d.target, d.type) for d in proposal.commands] == [
+        (HEALTH, "health.project_weight"),
+        (HEALTH, "ui.notify"),
+    ]
+    assert proposal.commands[1].args["body"] == ACKNOWLEDGEMENT
+
+
+def test_rule_2_tells_every_requesting_app_the_same() -> None:
+    """#1012 review F2: the first app's notice must not make the second one say "looking into
+    it" when nothing moved."""
+    refs = ("s1", f"{APP_REF_PREFIX}{HEALTH}", f"{APP_REF_PREFIX}{SHELL}")
+    proposal, _ = asyncio.run(
+        _wake(decide(silence="no input"), kinds=("user_request",), refs=refs, clear_shell=True)
+    )
+    assert sorted(d.target for d in proposal.commands) == [HEALTH, SHELL]
+    assert {d.args["body"] for d in proposal.commands} == {NOT_ACTED}

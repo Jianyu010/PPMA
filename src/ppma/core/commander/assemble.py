@@ -702,9 +702,10 @@ class _Assembly:
     def fallback(self, *, acted: bool) -> None:
         """Rule 2: a notice to each requesting app the decision sent nothing user-facing.
 
-        A ``ui.*`` command answers the request, and so does a tool of the requesting app itself
-        (``diet.suggest_meal`` when the user asked in diet): the app shows its own result. The
-        notice carries the Core's own words, never the model's review (#1008).
+        A ``ui.*`` command answers the request, and so does an effect tool of the requesting app
+        itself (``diet.suggest_meal`` when the user asked in diet): the app shows its own result.
+        A query (``effect: none``) or a claim answers PPMA, not the user. The notice carries the
+        Core's own words, never the model's review (#1008).
         """
         if USER_REQUEST_KIND not in self._woke_by.kinds:
             return
@@ -712,11 +713,10 @@ class _Assembly:
         if not apps:
             self.miss(UI_NOTIFY, f"rule 2: the {USER_REQUEST} wake names no requesting app")
             return
+        # Fixed before the loop: a notice issued here must not change what the next one says.
+        moved = acted or bool(self.commands)
         for app in apps:
-            if app in self.told_for or any(
-                d.target == app and (d.type.startswith(UI_PREFIX) or d.type.startswith(f"{app}."))
-                for d in self.commands
-            ):
+            if app in self.told_for or any(self._answers_in(app, d) for d in self.commands):
                 continue
             if flow_check.to_owner(app, UI_NOTIFY, self._view.space):
                 # The inbox showed the request when it came (#695) and answered it from memory
@@ -729,7 +729,7 @@ class _Assembly:
                     type=UI_NOTIFY,
                     args={
                         "title": RULE_2_TITLE,
-                        "body": ACKNOWLEDGEMENT if acted or self.commands else NOT_ACTED,
+                        "body": ACKNOWLEDGEMENT if moved else NOT_ACTED,
                         "severity": "info",
                     },
                     # Never the unplaced ones: naming them would read as rule 12's notice.
@@ -739,6 +739,20 @@ class _Assembly:
                 rationale=RULE_2_RATIONALE,
                 fixed_text=True,
             )
+
+    def _answers_in(self, app: str, draft: CommandDraft) -> bool:
+        """Whether ``draft`` shows the user something in ``app``: a ``ui.*`` command, or one of
+        the app's own tools that is neither a query nor a claim (rule 2)."""
+        if draft.target != app:
+            return False
+        if draft.type.startswith(UI_PREFIX):
+            return True
+        manifests = self._view.manifests
+        return (
+            draft.type.startswith(f"{app}.")
+            and not awaits_answer(app, draft.type, manifests)
+            and holding_tool(app, draft.type, manifests) is None
+        )
 
     def tell_unplaced(self) -> None:
         """Rule 12: a ``ui.notify`` for each entry that became unplaced in the commit that woke us

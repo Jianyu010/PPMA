@@ -847,7 +847,7 @@ an ingestion commit is two calls, one commit each, and never a second commit per
   standard command whose args fail its payload model, is an **unmet capability**: recorded in the
   basis, visible, and the other commands still issue (rule 9); a bare tool name (`suggest_meal`
   to `diet`) is first read as the target's own declared tool (#1008). A user request whose wake
-  issued nothing user-facing (no `ui.*` command, no tool of the requesting app) gets a Core
+  issued nothing user-facing (no `ui.*` command, no effect tool of the requesting app) gets a Core
   `ui.notify` in the Core's own words, never the model's review (rule 2, #1008); in the PPMA inbox,
   which showed the request when it came (#695) and answered it from memory beside its intake (a
   converse turn, ADR-0040), the Core adds nothing. An effect bound to an

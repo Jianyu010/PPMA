@@ -660,7 +660,8 @@ These hold whatever the model answers. They are the guarantee tests (§17).
    (an outcome may still stay on its work record with no entry, §6.1).
 2. A `user.request` reaches the external surface (at least its topic) and gets a user-facing answer.
    When the Commander's answer sends nothing user-facing to the requesting app (a `ui.*` command,
-   or a tool of that app itself, which shows its own result), the Core adds a `ui.notify` "About
+   or an effect tool of that app itself, which shows its own result; a query or a claim does not),
+   the Core adds a `ui.notify` "About
    your request" in its own words: that it is looking into it when the decision moved something,
    that it could not act yet when nothing moved. Never the review: that is PPMA's own record of
    why, not an answer (#1008). In the PPMA inbox
