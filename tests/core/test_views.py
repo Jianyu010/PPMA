@@ -22,7 +22,7 @@ from ppma.core.decisions import (
 )
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.entry import Claim, Entry, Evidence, Lifecycle, Origin, Tier, Times
-from ppma.core.views import Views
+from ppma.core.views import WAKE_PREFIX, Views
 from ppma.hyper_agent.ports.harness import Budget
 from ppma.storage.adapters.memory import InMemoryEventLedger, InMemoryStateStore
 from ppma.storage.ports.read import CommitProvenance, StateRecord
@@ -382,7 +382,7 @@ def test_an_intake_commit_landing_between_the_reads_leaves_the_request_undone() 
 
         async def straddled(space: str, *, prefix: str = "") -> Sequence[StateRecord]:
             found = await listed(space, prefix=prefix)
-            if prefix == "surface/wake/":
+            if prefix == WAKE_PREFIX:
                 # The intake commit lands right after the poll read the wake records.
                 await state.commit(
                     "me",
@@ -434,3 +434,28 @@ def test_the_latest_requests_are_read_back_from_near_the_head() -> None:
     texts, starts = asyncio.run(run())
     assert texts == ["q1", "q2"]
     assert min(starts) > 0, "the first 2000+ events were never read"
+
+
+def test_every_event_of_a_batch_waits_for_the_wake_its_intake_left() -> None:
+    """#1040 review: a batch intake's decision names only its first event as ``trigger``, so the
+    others read as done while the wake was still pending. The wake's ``events`` names them all."""
+
+    async def run() -> set[str]:
+        state = InMemoryStateStore()
+        at = datetime(2026, 10, 21, tzinfo=UTC)
+        provenance = CommitProvenance(actor="t", trigger="t", decision_id=None, basis=(), at=at)
+        await state.commit(
+            "me",
+            [
+                StateChange("skeleton/nodes/req1", {"node_id": "req1"}),
+                StateChange("skeleton/nodes/req2", {"node_id": "req2"}),
+                StateChange(records.decision_key("d1"), {"trigger": "req1"}),
+                StateChange(
+                    f"{WAKE_PREFIX}d1", {"kinds": ["user_request"], "events": ["req1", "req2"]}
+                ),
+            ],
+            provenance,
+        )
+        return await Views(state).decided_on("me", ["req1", "req2"])
+
+    assert asyncio.run(run()) == set()

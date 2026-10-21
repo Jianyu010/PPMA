@@ -250,7 +250,9 @@ class Views:
         Commander consume that wake — reading them the other way round, a poll whose reads
         straddled the intake commit saw the node with no wake yet and called the request done
         before the Commander was even asked (#1040). The feed is polled, so this reads one node
-        per event and the few pending wakes, never every decision (#720 review).
+        per event and the few pending wakes, never every decision (#720 review). A wake names every
+        event its commit recorded (``events``), so each event of a batch intake waits for it, not
+        only the batch's first, which a decision's ``trigger`` names.
         """
         wanted = [event_id for event_id in event_ids]
         if not wanted:
@@ -264,7 +266,11 @@ class Views:
         for record in await self._state.list(space, prefix=WAKE_PREFIX):
             key = (space, record.key.removeprefix(WAKE_PREFIX))
             pending.add(key)
-            if key not in self._wake_triggers:
+            events = record.value.get("events")
+            if isinstance(events, list) and events:
+                waking.update(str(event_id) for event_id in events)  # every event of a batch
+                continue
+            if key not in self._wake_triggers:  # a record written before ``events``: its trigger
                 made = await self._state.get(space, f"decisions/{key[1]}")
                 self._wake_triggers[key] = str(made.value.get("trigger")) if made else ""
             waking.add(self._wake_triggers[key])
