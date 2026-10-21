@@ -218,6 +218,9 @@ at a Worker's start is never used.
 A transcript that passes a **size threshold** (tokens; default **2× the base**, configurable) is
 **compacted once**: the Worker's `handoff_note` (the last note the Core accepted) and a new base
 rendered now replace the whole transcript, and the watermark becomes the current sequence number.
+The base is measured from a floor (`PPMA_WORKERS_COMPACT_FLOOR`, default 2000 tokens), so a small
+base does not compact on one or two missions alone: with a base near 250 tokens a mission's input,
+report and verdict alone pass 2×, and the next mission then reuses no transcript (#1010).
 Compaction is the one point where a Worker's prefix changes, so it happens in one batch, never a
 delta at a time (#871: re-basing on every pruned delta lost most of the hits). The next call
 after a compaction pays one full miss, about what fresh costs.
