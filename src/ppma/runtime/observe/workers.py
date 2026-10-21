@@ -7,6 +7,7 @@ of mission calls' prompt-cache tokens (#776). Present with zeros when no Worker 
 """
 
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -63,9 +64,42 @@ class WorkersReport:
         self._state = state
         self._enabled = enabled
         self._clock = clock
+        self._scans: dict[str, tuple[int, _Scan]] = {}
 
     async def snapshot(self, space: str, inference: Mapping[str, Any] | None) -> dict[str, Any]:
-        """The block for ``space``; ``inference`` is the agent tally's snapshot, if any."""
+        """The block for ``space``; ``inference`` is the agent tally's snapshot, if any.
+
+        The state it reads is scanned once per space version: a poll at an unchanged version
+        reads nothing again, however long the delta track is (#990 F2)."""
+        version = await self._state.version(space)
+        cached = self._scans.get(space)
+        if cached is None or cached[0] != version:
+            cached = (version, await self._scan(space, version))
+            self._scans[space] = cached
+        scan = cached[1]
+        now = self._clock()
+        stats = scan.stats
+        today = now.date().isoformat()
+        return {
+            "enabled": self._enabled,
+            "live": dict(scan.live),
+            "pending_inputs": scan.pending,
+            "retired_today": _counts(stats.get(RETIRED), (today,))[today],
+            "archived_today": _counts(stats.get(ARCHIVED), (today,))[today],
+            "compactions": _counts(stats.get(COMPACTIONS), _reasons("compact")),
+            "resets": _counts(stats.get(RESETS), _reasons("reset")),
+            "routing": _counts(stats.get(ROUTING), RULES),
+            "track": {"length": scan.track_length, "tokens": scan.track_tokens},
+            "oldest_watermark": {
+                "behind": scan.behind,
+                "age_s": (now - scan.oldest_delta).total_seconds()
+                if scan.oldest_delta is not None
+                else None,
+            },
+            "mission_cache": _mission_cache(inference),
+        }
+
+    async def _scan(self, space: str, version: int) -> "_Scan":
         live = dict.fromkeys((status.value for status in WorkerStatus), 0)
         pending = 0
         watermarks: list[int] = []
@@ -79,27 +113,26 @@ class WorkersReport:
             watermarks.append(worker.watermark)
         track = await self._state.list(space, prefix=TRACK_PREFIX)
         oldest = min(track, key=lambda record: record.key, default=None)
-        now = self._clock()
         stored = await self._state.get(space, STATS_KEY)
-        stats = stored.value if stored is not None else {}
-        today = now.date().isoformat()
-        version = await self._state.version(space)
-        return {
-            "enabled": self._enabled,
-            "live": live,
-            "pending_inputs": pending,
-            "retired_today": _counts(stats.get(RETIRED), (today,))[today],
-            "archived_today": _counts(stats.get(ARCHIVED), (today,))[today],
-            "compactions": _counts(stats.get(COMPACTIONS), _reasons("compact")),
-            "resets": _counts(stats.get(RESETS), _reasons("reset")),
-            "routing": _counts(stats.get(ROUTING), RULES),
-            "track": {
-                "length": len(track),
-                "tokens": sum(estimate_tokens(str(r.value.get("text", ""))) for r in track),
-            },
-            "oldest_watermark": {
-                "behind": version - min(watermarks) if watermarks else 0,
-                "age_s": (now - oldest.updated_at).total_seconds() if oldest is not None else None,
-            },
-            "mission_cache": _mission_cache(inference),
-        }
+        return _Scan(
+            live=live,
+            pending=pending,
+            behind=version - min(watermarks) if watermarks else 0,
+            track_length=len(track),
+            track_tokens=sum(estimate_tokens(str(r.value.get("text", ""))) for r in track),
+            oldest_delta=oldest.updated_at if oldest is not None else None,
+            stats=dict(stored.value) if stored is not None else {},
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _Scan:
+    """What the block reads from state, at one version."""
+
+    live: dict[str, int]
+    pending: int
+    behind: int
+    track_length: int
+    track_tokens: int
+    oldest_delta: datetime | None
+    stats: dict[str, Any]

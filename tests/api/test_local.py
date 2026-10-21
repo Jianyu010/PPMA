@@ -74,7 +74,10 @@ async def _settle(app: Any, timeout: float = 5.0) -> Any:
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("profile", ["default", "fake"])
-async def test_status_ledger_and_settle_follow_a_request(tmp_path: Path, profile: str) -> None:
+async def test_status_ledger_and_settle_follow_a_request(
+    tmp_path: Path, profile: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("PPMA_WORKERS", raising=False)  # the default: on (#990 F3)
     async with running(tmp_path, profile) as app:
         status = await _get(app, f"/_local/status?space={SPACE}")
         assert status["state"] == "idle"

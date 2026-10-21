@@ -2,6 +2,7 @@
 
 import ast
 import asyncio
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -19,7 +20,7 @@ from ppma.core.workers import (
 from ppma.core.workers.stats import STATS_KEY
 from ppma.runtime.observe.workers import WorkersReport
 from ppma.storage.adapters.memory import InMemoryStateStore
-from ppma.storage.ports.read import CommitProvenance
+from ppma.storage.ports.read import CommitProvenance, StateRecord
 from ppma.storage.ports.write import StateChange
 from ppma_contracts.flow import Sensitivity
 
@@ -139,3 +140,22 @@ def test_the_report_has_no_write_port() -> None:
     assert not any(
         name.startswith(("ppma.storage.ports.write", "ppma.core.commit")) for name in imported
     )
+
+
+def test_a_poll_at_an_unchanged_version_reads_no_state_again() -> None:
+    class Counting(InMemoryStateStore):
+        lists = 0
+
+        async def list(self, space: str, *, prefix: str = "") -> Sequence[StateRecord]:
+            Counting.lists += 1
+            return await super().list(space, prefix=prefix)
+
+    async def scenario() -> None:
+        state = Counting(clock=lambda: NOW)
+        report = WorkersReport(state, enabled=True)
+        await report.snapshot(SPACE, None)
+        reads = Counting.lists
+        await report.snapshot(SPACE, None)
+        assert Counting.lists == reads
+
+    asyncio.run(scenario())

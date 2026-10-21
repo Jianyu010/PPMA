@@ -135,6 +135,8 @@ def test_workers_are_on_by_default_and_off_turns_them_off() -> None:
     assert workers_enabled({})
     assert workers_enabled({"PPMA_WORKERS": "on"})
     assert not workers_enabled({"PPMA_WORKERS": " OFF "})
+    for value in ("false", "0", "no", "disabled"):
+        assert not workers_enabled({"PPMA_WORKERS": value}), value
 
 
 def test_appending_rejects_a_naive_time_and_normalises_an_aware_one() -> None:

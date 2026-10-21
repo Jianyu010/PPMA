@@ -421,9 +421,13 @@ WORKERS_ENV = "PPMA_WORKERS"
 mission then runs fresh, with no transcript, as before #915."""
 
 
+WORKERS_OFF = frozenset({"off", "false", "0", "no", "disabled"})
+"""The values that turn Workers off: every way an operator plausibly writes it (#990 F1)."""
+
+
 def workers_enabled(environ: Mapping[str, str]) -> bool:
     """Whether mission Workers are on (default: on; ``PPMA_WORKERS=off`` turns them off)."""
-    return environ.get(WORKERS_ENV, "").strip().lower() != "off"
+    return environ.get(WORKERS_ENV, "").strip().lower() not in WORKERS_OFF
 
 
 WORKERS_COMPACT_ENV = "PPMA_WORKERS_COMPACT_AT"
