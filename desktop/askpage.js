@@ -129,6 +129,11 @@ if (free) free.addEventListener("submit", (event) => {
   const value = document.getElementById("answer").value.trim();
   if (value) send(free.querySelector("button"), () => window.ppmaAsk.text(value));
 });
+const draft = document.getElementById("answer");
+if (draft) draft.addEventListener("input", () => {
+  // Typed-but-unsent text keeps the window open past the unattended timeout (#1043).
+  if (draft.value.trim()) window.ppmaAsk.activity();
+});
 const why = document.getElementById("why");
 if (why) why.addEventListener("toggle", async () => {
   if (!why.open || why.dataset.loaded) return;

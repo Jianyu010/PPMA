@@ -6,9 +6,11 @@ Run with node; the feed is a function the test hands in, so nothing listens and 
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import stat
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +21,7 @@ DESKTOP = Path(__file__).resolve().parents[2] / "desktop"
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
 
 
-def _node(script: str) -> Any:
+def _node(script: str, env: dict[str, str] | None = None) -> Any:
     """Run ``script`` with ``i`` (inbox.js); return what it printed as JSON."""
     prelude = f"const i = require({json.dumps(str(DESKTOP / 'inbox.js'))});\n"
     result = subprocess.run(
@@ -29,6 +31,7 @@ def _node(script: str) -> Any:
         text=True,
         check=False,
         timeout=30,
+        env={**os.environ, **env} if env else None,
     )
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout) if result.stdout.strip() else None
@@ -230,13 +233,14 @@ QUESTION = {"kind": "question", "status": "pending", "title": "Merge #740 now?",
 
 def _asking(
     seen: Path,
-    feeds: list[list[dict[str, Any]]],
+    feeds: list[list[dict[str, Any]] | None],
     acts: list[Any],
     now: list[int],
     accepted: bool = True,
 ) -> Any:
     """Tick a watcher with a window per open question. ``acts[k]`` is what the person does in
-    the window opened k-th (``None``: nothing yet); ``now[t]`` is the clock at tick t."""
+    the window opened k-th (``None``: nothing yet; ``{"typing": True}``: types an answer,
+    unsent); ``now[t]`` is the clock at tick t. A feed of ``None`` is a read that failed."""
     return _node(
         f"""
         const feeds = {json.dumps(feeds)}, acts = {json.dumps(acts)}, clock = {json.dumps(now)};
@@ -247,10 +251,10 @@ def _asking(
           const w = i.watchInbox({{
             read: async () => feeds[k],
             announce: (notice) => log.push(["notice", notice.title]),
-            ask: (question, signal, deliver) => new Promise((resolve) => {{
+            ask: (question, signal, deliver, activity) => new Promise((resolve) => {{
               const n = opened++;
               log.push(["open", question.heading, question.choices.map((c) => c.label),
-                        question.freeText, question.why]);
+                        question.freeText, question.why, question.expiresAt]);
               signal.addEventListener("abort", () => {{
                 log.push(["closed", n]);
                 resolve({{ status: "closed" }});
@@ -263,6 +267,7 @@ def _asking(
                 log.push(["window", taken ? "received" : "not taken"]);
                 resolve(taken ? {{ ...act, delivered: true }} : {{ status: "closed" }});
               }}, 0);
+              else if (acts[n]?.typing) setTimeout(() => activity(), 0);
               else if (acts[n]) setTimeout(() => resolve(acts[n]), 0);
             }}),
             answer: async (space, id, body) => {{
@@ -308,6 +313,7 @@ def test_an_open_question_opens_the_window_and_its_answer_goes_to_the_feed(
         ["Yes", "Not yet"],
         False,
         {"space": "me", "decision_id": "01JABCDEFGHJKMNPQRSTVWXYZ0", "rationale": None},
+        None,  # the feed item carried no expires_at
     ]
     assert log[2] == ["answer", "me", q["id"], {"answer": "Not yet", "option_index": 1}]
     assert len(log) == 3, "answered once, and nothing opens again"
@@ -405,6 +411,66 @@ def test_a_question_seen_before_opens_no_window(tmp_path: Path) -> None:
     assert log == []
 
 
+IDLE = 3 * 60 * 1000
+
+
+def test_the_unattended_timeout_is_three_minutes_and_env_overridable() -> None:
+    assert _node("console.log(i.IDLE_MS)") == IDLE
+    assert _node("console.log(i.IDLE_MS)", env={"PPMA_ASK_IDLE_MS": "12000"}) == 12000
+
+
+def test_an_ignored_window_closes_itself_and_never_opens_again(tmp_path: Path) -> None:
+    """#1043: a question window left unanswered closes after the idle timeout. That is neither a
+    dismissal nor *Ask me later*: nothing is posted, the question stays pending in the feed, and
+    no window opens for that id again — not while the feed cannot be read, not after."""
+    q = _item(2, **QUESTION, options=["Yes"], allow_free_text=False)
+    log = _asking(
+        tmp_path / "seen.json",
+        [[_item(1)], [_item(1), q], None, [_item(1), q], [_item(1), q]],
+        [None],
+        [0, 0, IDLE + 1, IDLE + 5000, IDLE + 10000],
+    )
+    assert [entry[0] for entry in log] == ["notice", "open", "closed"]
+    # The question still pending in the feed opens no second window (tick 4 said so too).
+
+
+def test_a_window_closes_at_its_expires_at_while_the_feed_cannot_be_read(tmp_path: Path) -> None:
+    """#1043: the item carries the question's expires_at, and the window closes when it passes
+    even though every read fails (PPMA down, restarting, or the owner check failing)."""
+    when = "2026-10-18T11:00:00+00:00"
+    at = int(datetime(2026, 10, 18, 11, 0, tzinfo=UTC).timestamp() * 1000)
+    q = _item(2, **QUESTION, options=["Yes"], allow_free_text=False, expires_at=when)
+    log = _asking(
+        tmp_path / "seen.json",
+        [[_item(1)], [_item(1), q], None, None],
+        [None],
+        [at - 60000, at - 60000, at, at + 5000],
+    )
+    assert [entry[0] for entry in log] == ["notice", "open", "closed"]
+    assert log[1][5] == at  # the question carried its expiry, parsed
+
+
+def test_typed_but_unsent_text_keeps_an_unattended_window_open(tmp_path: Path) -> None:
+    """#1043: the window reports typing through the ask channel, and an idle sweep then leaves
+    it alone — the person is mid-answer. A read that fails meanwhile changes nothing."""
+    q = _item(2, **QUESTION, options=None, allow_free_text=True)
+    log = _asking(
+        tmp_path / "seen.json",
+        [[_item(1)], [_item(1), q], None],
+        [{"typing": True}],
+        [0, 0, IDLE + 1],
+    )
+    assert [entry[0] for entry in log] == ["notice", "open"]
+    # The feed answering it still closes the window (and only the feed can, now).
+    log = _asking(
+        tmp_path / "seen-again.json",
+        [[_item(1)], [_item(1), q], None, [_item(1), q | {"status": "answered"}]],
+        [{"typing": True}],
+        [0, 0, IDLE + 1, IDLE + 5000],
+    )
+    assert [entry[0] for entry in log] == ["notice", "open", "closed"]
+
+
 def test_many_new_items_at_once_are_summed_up(tmp_path: Path) -> None:
     seen = tmp_path / "inbox-seen.json"
     many = [_item(n) for n in range(2, 12)]
@@ -445,3 +511,7 @@ def test_main_wires_the_feed_reader_and_opens_the_item() -> None:
     assert "ask: showAsk" in main
     assert "answer: answerFeed" in main
     assert "/answer`" in main
+    # #1043: typed text reaches the watcher through the ask channel, so a window an answer is
+    # being written in is never closed for idle
+    assert '"ppma-ask:activity"' in main
+    assert "activity" in (DESKTOP / "askpreload.js").read_text()

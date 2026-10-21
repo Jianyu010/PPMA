@@ -193,6 +193,32 @@ def test_a_question_without_a_snooze_wording_shows_no_snooze_button() -> None:
     assert 'data-later="1"' not in html
 
 
+def test_typed_text_reports_activity_so_an_idle_window_stays_open() -> None:
+    """#1043: typing into the free-text field tells the shell (``ppmaAsk.activity``), so the
+    desktop watcher does not close an unattended window an answer is being written in; blank
+    text is not typing."""
+    out = _node(
+        r"""
+        const html = p.askPage(n.parseAsk(__ASK__));
+        const code = html.slice(html.lastIndexOf("<script>") + 8, html.lastIndexOf("</script>"));
+        let input;
+        const answer = { value: "", addEventListener(k, fn) { if (k === "input") input = fn; } };
+        const document = {
+          getElementById: (id) => (id === "answer" ? answer : null),
+          querySelectorAll: () => [],
+          querySelector: () => null,
+        };
+        let called = 0;
+        const window = { ppmaAsk: { activity: () => { called += 1; } } };
+        new Function("document", "window", code)(document, window);
+        answer.value = "  "; input();
+        answer.value = "Not before lunch"; input(); input();
+        console.log(JSON.stringify(called));
+        """.replace("__ASK__", json.dumps(dict(ASK, free_text=True)))
+    )
+    assert out == 2
+
+
 def test_why_reads_the_explanation_then_the_rationale() -> None:
     out = _node(
         """

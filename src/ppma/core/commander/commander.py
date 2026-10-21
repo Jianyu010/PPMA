@@ -27,6 +27,7 @@ from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.errors import TransientInferenceError
 from ppma.storage.ports.read import StateReader
 from ppma_contracts.envelope import Message
+from ppma_contracts.standard import UI_ASK
 
 logger = logging.getLogger(__name__)
 
@@ -171,6 +172,7 @@ class Commander:
             now=now,
             ids=self._ids,
             default_deadline=self._expiry.default,
+            ask_lifetime=self._expiry.lifetime(UI_ASK),
             mission_seconds=self._mission_seconds,
         )
         if refresh is not None:

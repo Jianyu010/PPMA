@@ -103,3 +103,22 @@ just pop up to the user. [...] Make sure they are synced."
    answers.
 
 Points 1–2 are built in the Core PR for #738 (#743), and points 3–4 in its desktop PR.
+
+## Amendment 2 (Accepted 2026-10-21, owner; #1043): an unattended window goes away by itself
+
+Context: a "PPMA has a question" window was left unanswered on purpose and was still open many
+minutes later (the owner, real use). A window only closed when the feed said its question was no
+longer open, so while the feed could be read it stayed up until answered, dismissed or expired —
+up to 24 h — and while the feed could not be read (PPMA restarting, no owner token) it could not
+close at all.
+
+1. **Idle close.** A question window with no interaction closes itself after three minutes
+   (`PPMA_ASK_IDLE_MS`, ms). That is neither a dismissal nor *Ask me later*: nothing is posted,
+   the question stays pending in the feed (answerable there), and no window opens for that id
+   again. Typed-but-unsent text keeps the window open: the page reports the typing over the
+   window's IPC (`ppma-ask:activity`), and the watcher holds its close.
+2. **Expiry close without reads.** The feed item carries the question's `expires_at`, and the
+   window closes when that time passes, even while the feed cannot be read at all.
+3. **The Core caps what the Commander may set.** A Commander-set `expires_at` for a `ui.ask` may
+   not exceed the expiry policy's lifetime for it (24 h by default): a model may shorten a
+   question's life, never stretch it.

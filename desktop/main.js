@@ -860,8 +860,10 @@ const RECEIVED_SHOWN_MS = 1200; // how long a window says "Received" before it c
  * closes. With `deliver(result)` (resolving true when PPMA took the answer), the window stays
  * open while the answer is delivered: it says "Received" and closes when it was taken, and says
  * why not, keeping its buttons, when it was not (#739). Without it, an answer closes the window.
+ * `activity()` fires when the person interacts with the window (typed text), so an unattended
+ * window with an answer being written in is not closed for idle (#1043).
  */
-function showAsk(question, signal, deliver = null) {
+function showAsk(question, signal, deliver = null, activity = null) {
   return new Promise((resolve) => {
     const window = new BrowserWindow({
       width: 560,
@@ -906,7 +908,7 @@ function showAsk(question, signal, deliver = null) {
       setTimeout(() => settle({ ...result, delivered: true }), RECEIVED_SHOWN_MS);
       return { ok: true };
     };
-    asking.set(id, { question, submit });
+    asking.set(id, { question, submit, activity });
     signal.addEventListener("abort", () => settle({ status: "closed" }), { once: true });
     window.on("closed", () => settle({ status: "closed" }));
     window.webContents.on("will-navigate", (event) => event.preventDefault());
@@ -932,6 +934,12 @@ ipcMain.handle("ppma-ask:answer", async (event, answer) => {
     return submit({ status: "answered", answer: answer.text.trim().slice(0, 4000) });
   }
   return { ok: false, error: "That is not an answer this question takes." };
+});
+
+ipcMain.handle("ppma-ask:activity", (event) => {
+  // #1043: the person is writing an answer; the watcher holds its unattended close.
+  asking.get(event.sender.id)?.activity?.();
+  return { ok: true };
 });
 
 /** Why the question was asked: PPMA's explanation of the decision, read as the owner. */

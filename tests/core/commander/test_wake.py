@@ -125,6 +125,42 @@ def test_model_times_and_confidence_are_kept_in_range() -> None:
     assert proposal.commands[0].confidence == 1.0
 
 
+def _ask(expires_at: str | None) -> dict[str, Any]:
+    return command(
+        target=SHELL,
+        type_=UI_ASK,
+        args={"question": "Run on Saturday?", "options": ["yes", "no"]},
+        expires_at=expires_at,
+    )
+
+
+def _asking(answer: dict[str, Any]) -> CommandProposal:
+    proposal, _ = asyncio.run(_wake(answer, clear_shell=True))
+    return proposal
+
+
+def test_a_ui_ask_deadline_past_the_default_lifetime_is_capped() -> None:
+    """#1043: the desktop window closes a question at its ``expires_at`` even while the feed
+    cannot be read, so a Commander-set deadline may not outlive the expiry policy's own."""
+    proposal = _asking(decide(commands=[_ask(at(48).isoformat())]))
+    assert proposal.commands[0].expires_at == at(24)
+    assert "capped" in proposal.review
+
+
+def test_a_ui_ask_deadline_within_the_lifetime_and_a_shorter_one_are_kept() -> None:
+    proposal = _asking(decide(commands=[_ask(at(2).isoformat())]))
+    assert proposal.commands[0].expires_at == at(2)
+    assert "capped" not in proposal.review
+    proposal = _asking(decide(commands=[_ask(at(0.5).isoformat())]))
+    assert proposal.commands[0].expires_at == at(0.5)
+
+
+def test_only_a_ui_ask_deadline_is_capped() -> None:
+    """A tool command may carry a longer life: only a question's window waits on its expiry."""
+    proposal, _ = asyncio.run(_wake(decide(commands=[command(expires_at=at(48).isoformat())])))
+    assert proposal.commands[0].expires_at == at(48)
+
+
 def test_dispatch_budget_derives_from_the_deadline() -> None:
     answer = decide(
         dispatch={

@@ -13,17 +13,18 @@ A thin Electron window around the GUI PPMA serves at `/app/` (ADR-0027). The GUI
 | `install.sh` | copied here by the installer, so the tray's *Update* re-runs it for the same channel (ADR-0021 Amendment 4 point 6); once it has fetched the new version it hands over to that version's own installer (#659) |
 | `backup.js` | moving the automatic backup (#464): the `ppma-backup` folder in the picked one, the checks, the `desktop.json` write, the same-disk test; plain node, tested by `tests/api/test_backup_page.py` |
 | `notices.js` | connectors' notifications and questions (ADR-0038, #614, #621): a loopback service on a random port with a bearer token, both in `~/.local/share/ppma-desktop/notices.json` (0600) while the app runs; plain node, tested by `tests/api/test_desktop_notices.py` |
-| `inbox.js` | PPMA's inbox as notifications (ADR-0038 point 4, #629): reads `/_local/feed` as the owner every 5 s, announces each new open question or delivered notice once (the ids seen, per space, in `~/.local/share/ppma-desktop/inbox-seen.json`, 0600), a click opens the window at the item; never answers a question. Plain node, tested by `tests/api/test_desktop_inbox.py` |
+| `inbox.js` | PPMA's inbox as notifications (ADR-0038 point 4, #629): reads `/_local/feed` as the owner every 5 s, announces each new open question or delivered notice once (the ids seen, per space, in `~/.local/share/ppma-desktop/inbox-seen.json`, 0600), a click opens the window at the item; never answers a question. A question window nobody touches closes itself after 3 min (`PPMA_ASK_IDLE_MS`): not a dismissal and not *Ask me later* — the question stays pending in the feed and its window never opens again — and every window closes at its question's `expires_at` (the item carries it), even while the feed cannot be read (#1043). Plain node, tested by `tests/api/test_desktop_inbox.py` |
 | `notifycheck.js` | can PPMA's notifications reach you? (#908): the OS can hide them while Electron still reports them shown (#891), so the owner confirms a test notification; the answer (`ok`, `off`, or `unknown` until given) is kept in `~/.local/share/ppma-desktop/notify-check.json` (0600), and Settings › Notifications, a home card and the tray offer the check until it is yes. Plain node, tested by `tests/api/test_desktop_notifycheck.py` |
-| `askpage.js` | the question window's page: the kind as the title, the whole matter, *Why?* (the decision's `explain`, read by the shell as the owner), one button per choice with what it does, *Ask me later*; tested by the same file |
-| `askpreload.js` | exposes `window.ppmaAsk` = `{ choose(i), text(v), later(), why() }` to a question window; nothing else |
+| `askpage.js` | the question window's page: the kind as the title, the whole matter, *Why?* (the decision's `explain`, read by the shell as the owner), one button per choice with what it does, *Ask me later*; typed-but-unsent text is reported so an unattended window is not closed for idle (#1043); tested by the same file |
+| `askpreload.js` | exposes `window.ppmaAsk` = `{ choose(i), text(v), later(), why(), activity() }` to a question window; nothing else |
 | `preload.js` | exposes `window.ppmaShell` = `{ platform, setupToken(), backupDisk(location), moveBackup(), pickFolder(), onOpenItem(callback), notifyCheck(), notifyTest(), notifyAnswer(seen), openNotifySettings(), onOpenNotifyCheck(callback) }` to the page (`onOpenItem`: the feed item whose notification was clicked, #629; the `notify*` calls: the notification check, #908); nothing else |
 | `icons.py` | draws `icon.png` and the tray template PNGs (stdlib only) |
 
 Config: `~/.config/ppma/desktop.json` (a file that is not a JSON object reads as no settings) (`ppma`, `port`, `auth`, `agent`, optional `agent_model`,
 `agent_trust`, `agent_clear` and `backup_dir`), written by the installer; `PPMA_BIN`, `PPMA_PORT`,
 `PPMA_AUTH`, `PPMA_AGENT`, `PPMA_AGENT_MODEL`, `PPMA_AGENT_TRUST`, `PPMA_AGENT_CLEAR`,
-`PPMA_BACKUP_DIR` override it. `backup_dir` is where PPMA's automatic backup goes (default
+`PPMA_BACKUP_DIR` override it; `PPMA_ASK_IDLE_MS` (ms) sets how long an untouched question
+window stays open before it closes itself (#1043). `backup_dir` is where PPMA's automatic backup goes (default
 `~/.local/share/ppma-backup`; `"none"` turns it off; #461). That default is on the disk that
 holds PPMA's data, so it does not survive that disk: gear → *Backup and export* → *Move to
 another disk…* opens a folder picker, puts the backup in a `ppma-backup` folder inside the chosen
