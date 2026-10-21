@@ -332,6 +332,10 @@ A mission's request is the transcript replayed in order, stable and shared parts
 3. every later message in append order, each its own message;
 4. the newest input, with `NOW`, last.
 
+The input a Worker keeps for a mission is the exact body the harness sent
+(`DispatchResult.sent_input`), not a re-rendered summary, so the next mission's request extends
+the previous one verbatim (Amendment 1).
+
 Nothing is appended inside an earlier message. The cache saving needs the next input to arrive
 within the cache's lifetime: budget a full miss for any input more than about 10 minutes after
 the Worker's last call (the lifetime is 10–15 minutes, renewed by use). PPMA sends no keep-alive
@@ -383,6 +387,17 @@ read and write tokens of mission calls (#776).
   asks only for new messages today, so it never sees an archive); `preferred_engine` in the
   roster (point 7).
 - Open, to settle with data: the exact cache lifetime between 10 and 15 minutes; whether other
-  models and gateways (Claude, OpenAI, DeepSeek) keep the same prefix rules and lifetime; the
-  correctness rates at larger n (every measurement above is one model, small samples, and one
-  user's ledger with 2.3 days recorded live).
+  models and gateways (Claude, OpenAI) keep the same prefix rules and lifetime (DeepSeek's rule is
+  now known, Amendment 1); the correctness rates at larger n (every measurement above is one
+  model, small samples, and one user's ledger with 2.3 days recorded live).
+
+## Amendment 1 (2026-10-21, #1009): the input kept is the body sent
+
+DeepSeek-V4.1-Flash on the csi gateway caches whole earlier requests in 64-token units and hits
+only when a new request starts with an entire earlier one: measured on #1009, an extended request
+hit 2,176 of 2,277 tokens, while the same system message and base with a different ~600-token tail
+hit 0. GLM-5.3 matches whole messages from the start (point 9). So the INPUT a Worker keeps for a
+mission is the exact last user message the harness sent — `DispatchResult.sent_input`, the
+rendered body with `NOW` included — not a re-rendered `Mission:` summary; mission n+1's request
+then extends mission n's verbatim, which is a hit under both rules. Pending inputs that never ran
+keep the rendered `Mission:` text: they were never sent, so there is nothing to extend.

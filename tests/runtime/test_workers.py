@@ -16,6 +16,10 @@ from ppma.core.workers import (
     parse_worker,
     worker_record_key,
 )
+from ppma.core.workers.settings import WorkerSettings
+from ppma.hyper_agent.adapters.agents.llm_client import LLMClient
+from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
+from ppma.hyper_agent.adapters.harnesses.ask import AskHarness
 from ppma.hyper_agent.ports.ask import AskRequest
 from ppma.hyper_agent.ports.harness import DispatchEnvelope, DispatchOutcome, DispatchResult
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
@@ -216,5 +220,94 @@ async def test_a_dispatch_that_waited_runs_after_the_review_on_the_reviewed_tran
         assert texts[1].startswith("Mission: Plan the next step"), "the first mission's input"
         assert texts[2] == "done", "then its report"
         assert texts[3].startswith("Review of that mission: accepted"), "then the verdict"
+    finally:
+        await built.runtime.stop()
+
+
+class _RecordingPost:
+    """A chat-completions transport that records every call's wire ``messages`` (#1009)."""
+
+    def __init__(self) -> None:
+        self.messages: list[list[dict[str, Any]]] = []
+
+    def __call__(
+        self, url: str, headers: dict[str, str], body: dict[str, Any], timeout: float
+    ) -> dict[str, Any]:
+        self.messages.append(body["messages"])
+        answer = '{"outcome": "completed", "report": "done"}'
+        return {
+            "id": "req-1",
+            "model": "test-model",
+            "choices": [{"message": {"role": "assistant", "content": answer}}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 5},
+        }
+
+
+@pytest.mark.anyio
+async def test_a_follow_up_missions_request_extends_the_previous_one_verbatim(
+    tmp_path: Path,
+) -> None:
+    """#1009: a gateway that caches whole earlier requests (DeepSeek-V4.1-Flash on the csi
+    gateway) hits only when a new request starts with an entire earlier one, so the input a
+    Worker keeps for a mission is the exact body the harness sent, and mission n+1's request
+    extends mission n's verbatim. The harness is the real ``AskHarness`` over an ``OpenAIAgent``
+    whose client records the wire messages of every call."""
+    post = _RecordingPost()
+    client = LLMClient(base_url="http://127.0.0.1:9/v1", model="test-model", post=post)
+    harness = AskHarness(OpenAIAgent(client, clock=helpers.utcnow), clock=helpers.utcnow)
+    built = helpers.build_runtime(
+        tmp_path,
+        agent=helpers.fake_agent(
+            {
+                "command.decide": [
+                    _dispatch_on_goal,
+                    v0.SILENT_DECIDE,
+                    _dispatch_on_goal,
+                    v0.SILENT_DECIDE,
+                ]
+            }
+        ),
+        harness=harness,
+        workers=True,
+        # A test base is one entry; the kept body (with its JSON schema) alone would pass the
+        # measured 2x threshold and compact the Worker between the missions under test.
+        worker_settings=WorkerSettings(compact_factor=1000.0),
+    )
+    await _seed_goal(built)
+    await built.runtime.start()
+    key = worker_record_key(entry_key("g1"))
+    try:
+        await built.runtime.doorbell.ingest(
+            SPACE,
+            MessageBatch(
+                messages=[helpers.event(SPACE, "user.request", payload={"text": "thesis next?"})]
+            ),
+        )
+        with anyio.fail_after(10.0):
+            while len(post.messages) < 1:
+                await anyio.sleep(0.01)
+        with anyio.fail_after(10.0):
+            while True:
+                record = await built.state.get(SPACE, key)
+                assert record is not None
+                if parse_worker(record.value).status is WorkerStatus.IDLE:
+                    break
+                await anyio.sleep(0.01)
+        # The report's wake is decided before the second request, so the scripted answers
+        # keep their order (the wake and the request run on different lanes).
+        with anyio.fail_after(10.0):
+            while len(v0.requests_for(built.agent, "command.decide")) < 2:
+                await anyio.sleep(0.01)
+        await built.runtime.doorbell.ingest(
+            SPACE,
+            MessageBatch(
+                messages=[helpers.event(SPACE, "user.request", payload={"text": "and after that?"})]
+            ),
+        )
+        with anyio.fail_after(10.0):
+            while len(post.messages) < 2:
+                await anyio.sleep(0.01)
+        first, second = post.messages
+        assert second[: len(first)] == first, "request 2 starts with request 1, byte for byte"
     finally:
         await built.runtime.stop()

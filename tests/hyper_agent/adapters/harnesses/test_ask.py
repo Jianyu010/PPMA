@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from ppma.hyper_agent.adapters.agents._render import render_body
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.harnesses.ask import AskHarness, MissionAnswer
@@ -261,6 +262,46 @@ def test_the_stable_prefix_does_not_depend_on_the_newest_input(tmp_path: Path) -
     one, two = agent.requests
     assert one.instructions == two.instructions
     assert two.history[: len(one.history)] == one.history
+
+
+# ---------------------------------------------------- the input kept (#1009, ADR-0041 A.1)
+
+
+def test_the_result_carries_the_body_the_agent_was_sent(tmp_path: Path) -> None:
+    """#1009: ``sent_input`` is the exact text of the request's last user message — the
+    rendered body, ``NOW`` included — so a Worker keeps it verbatim and the next mission's
+    request extends this one."""
+    agent = FakeAgent({"mission.run": {"outcome": "completed", "report": "ok"}}, clock=_clock)
+    result = asyncio.run(AskHarness(agent, clock=_clock).run(_envelope(tmp_path)))
+    (request,) = agent.requests
+    assert result.sent_input == render_body(request)
+    assert "### NOW" in result.sent_input
+    assert "### QUESTION" in result.sent_input
+
+
+def test_the_sent_input_is_the_body_with_a_transcript_too(tmp_path: Path) -> None:
+    """With a transcript the body is the same text, ``NOW`` last; the field still carries it."""
+    agent = FakeAgent({"mission.run": {"outcome": "completed", "report": "ok"}}, clock=_clock)
+    envelope = replace(_envelope(tmp_path), transcript=(HistoryMessage("user", "base"),))
+    result = asyncio.run(AskHarness(agent, clock=_clock).run(envelope))
+    (request,) = agent.requests
+    assert result.sent_input == render_body(request)
+    assert result.sent_input.index("### NOW") > result.sent_input.index("### GOAL")
+
+
+def test_a_spent_budget_before_any_request_has_no_sent_input(tmp_path: Path) -> None:
+    agent = FakeAgent(clock=_clock)
+    result = asyncio.run(AskHarness(agent, clock=_clock).run(_envelope(tmp_path, seconds=0)))
+    assert result.outcome is DispatchOutcome.TIMED_OUT
+    assert result.sent_input is None
+
+
+def test_a_failure_after_the_request_keeps_the_sent_input(tmp_path: Path) -> None:
+    agent = FakeAgent({"mission.run": PermanentInferenceError("boom")}, clock=_clock)
+    result = asyncio.run(AskHarness(agent, clock=_clock).run(_envelope(tmp_path)))
+    assert result.outcome is DispatchOutcome.FAILED
+    (request,) = agent.requests
+    assert result.sent_input == render_body(request)
 
 
 def test_a_transcript_the_engine_is_not_cleared_for_fails_unsent(tmp_path: Path) -> None:

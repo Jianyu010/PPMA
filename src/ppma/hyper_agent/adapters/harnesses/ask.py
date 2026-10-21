@@ -11,7 +11,10 @@ envelope's ``tool_scope`` (app commands) is shown as ``EFFECTS`` to propose, nev
 
 ``MissionHarness`` is the shared part (the request, the answer parsing, the result); a subclass
 names the agent for an envelope. ``WorkspaceHarness`` (``workspace``) is the other one: a fresh
-tool-using agent per dispatch, confined to the workspace (#164).
+tool-using agent per dispatch, confined to the workspace (#164). Every result carries the
+request's rendered body as ``sent_input`` (``None`` when it is not exactly what the agent was
+sent, #1009): the text the Core keeps on a Worker, so the next mission's request extends this
+one verbatim.
 """
 
 import json
@@ -28,6 +31,7 @@ from pydantic import (
     field_validator,
 )
 
+from ppma.hyper_agent.adapters.agents._render import render_body
 from ppma.hyper_agent.ports import (
     Artifact,
     DispatchEnvelope,
@@ -164,21 +168,31 @@ class MissionHarness:
         if envelope.budget.max_wall_seconds <= 0:
             return self._failed(envelope, DispatchOutcome.TIMED_OUT, "dispatch budget is spent")
         request = self._request(envelope)
+        sent = _sent_input(request)
         try:
             answer = await self._agent_for(envelope).ask(request)
         except TransientInferenceError:
             raise
         except BudgetExhaustedError as exc:
             return self._failed(
-                envelope, DispatchOutcome.BUDGET_EXCEEDED, f"{type(exc).__name__}: {exc}"
+                envelope,
+                DispatchOutcome.BUDGET_EXCEEDED,
+                f"{type(exc).__name__}: {exc}",
+                sent_input=sent,
             )
         except InferenceError as exc:
-            return self._failed(envelope, DispatchOutcome.FAILED, f"{type(exc).__name__}: {exc}")
+            return self._failed(
+                envelope, DispatchOutcome.FAILED, f"{type(exc).__name__}: {exc}", sent_input=sent
+            )
         try:
             parsed = self.answer_shape.model_validate(answer.json)
         except ValidationError as exc:
             return self._failed(
-                envelope, DispatchOutcome.FAILED, f"mission answer did not fit: {exc}", answer
+                envelope,
+                DispatchOutcome.FAILED,
+                f"mission answer did not fit: {exc}",
+                answer,
+                sent_input=sent,
             )
         return DispatchResult(
             dispatch_id=envelope.dispatch_id,
@@ -193,6 +207,7 @@ class MissionHarness:
             report_for_worker=_text(parsed.report_for_worker),
             handoff_note=_text(parsed.handoff_note),
             handoff_applied=parsed.handoff_applied,
+            sent_input=sent,
         )
 
     def _request(self, envelope: DispatchEnvelope) -> AskRequest:
@@ -271,6 +286,7 @@ class MissionHarness:
         outcome: DispatchOutcome,
         log: str,
         answer: AskAnswer | None = None,
+        sent_input: str | None = None,
     ) -> DispatchResult:
         return DispatchResult(
             dispatch_id=envelope.dispatch_id,
@@ -282,6 +298,7 @@ class MissionHarness:
             proposed_delta=None,
             usage=answer.usage if answer is not None else Usage(),
             provenance=self._provenance(answer),
+            sent_input=sent_input,
         )
 
 
@@ -306,6 +323,13 @@ def _text(value: str | None) -> str | None:
     if cut:
         return f"{text} …"
     return text or None
+
+
+def _sent_input(request: AskRequest) -> str | None:
+    """The body the request ends with, when that is exactly what the agent is sent as its last
+    user message (no attachments; #1009): the text a Worker keeps verbatim, so the next
+    mission's request extends this one. Otherwise ``None``: not known."""
+    return None if request.attachments else render_body(request)
 
 
 class AskHarness(MissionHarness):

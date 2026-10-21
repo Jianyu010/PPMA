@@ -19,6 +19,7 @@ from ppma.core.commit import Committer
 from ppma.core.expiry import ExpiryPolicy
 from ppma.core.facade import EpistemicCore
 from ppma.core.views import Views
+from ppma.core.workers.settings import WorkerSettings
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent, block_value
 from ppma.hyper_agent.ports.ask import AskRequest
 from ppma.hyper_agent.ports.harness import Harness
@@ -106,17 +107,20 @@ def build_runtime(
     clock: Callable[[], datetime] = utcnow,
     fast_events: bool = False,
     workers: bool = False,
+    worker_settings: WorkerSettings | None = None,
 ) -> Built:
     """Wire the real Core + Runtime over fresh in-memory stores and the fake agent.
 
     ``agent`` is the (scripted) ``FakeAgent`` behind every model question; ``expiry`` overrides
     the Core's command-deadline policy (its ``grace`` delays the committed expiry timer, ADR-0011);
     ``fast_events`` is the bootstrap's ``PPMA_FAST_EVENTS`` switch (#405, off); ``workers`` its
-    ``PPMA_WORKERS`` switch (ADR-0041, off).
+    ``PPMA_WORKERS`` switch (ADR-0041, off); ``worker_settings`` its Workers tunables.
     """
     ledger = InMemoryEventLedger(clock=clock)
     state = InMemoryStateStore(clock=clock)
-    committer = Committer(ledger, state, clock=clock, workers=workers)
+    committer = Committer(
+        ledger, state, clock=clock, workers=workers, worker_settings=worker_settings
+    )
     fake = agent if agent is not None else fake_agent(clock=clock)
     wired = wire_core(
         committer,
