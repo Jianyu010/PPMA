@@ -79,6 +79,7 @@ def test_percent_input_even_with_invalid_escape_is_bounded(
         resolve_attachments(_request("data:," + "%" * 25))
     assert info.value.calls == 0
 
+
 def test_nonascii_percent_input_rejected_before_decoding(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
