@@ -101,6 +101,7 @@ class FakeGitHub(GitHub):
         super().__init__("o/r", "t")
         self.pr: dict[str, Any] = {
             "number": 7,
+            "created_at": "2026-10-15T00:00:00Z",
             "state": "open",
             "draft": False,
             "mergeable": True,
@@ -130,6 +131,8 @@ class FakeGitHub(GitHub):
         self.later_from = 2  # 1 the judged read, 2 the read before the write, 3 the one after it
 
     def call(self, method: str, path: str, body: Any = None) -> Any:
+        if method == "GET" and path.startswith("/pulls?state=closed"):
+            return []  # no newly merged PRs in these otherwise unrelated gate fixtures
         if path.startswith("/statuses/"):
             self.posted.append(
                 (path.removeprefix("/statuses/"), body["state"], body["description"])
@@ -942,7 +945,8 @@ def test_the_sweep_leaves_a_review_run_it_should_not_re_run(run: dict[str, Any])
     gh = _unreviewed(**run)
     sweep(gh, REQUIRED, "run")
     assert gh.reruns == []
-    assert gh.posted[-1][2] == "automatic route: no OpenCode review of this commit yet"
+    assert gh.posted == []  # the unchanged pending reason is not re-posted every sweep
+    assert gh.gates[SHA] == "automatic route: no OpenCode review of this commit yet"
 
 
 def test_a_skipped_label_run_does_not_hide_the_review_run() -> None:
@@ -989,4 +993,5 @@ def test_a_failed_re_run_call_does_not_stop_the_sweep(monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(gh, "call", call)
     sweep(gh, REQUIRED, "run")
-    assert gh.posted[-1][2] == "automatic route: no OpenCode review of this commit yet"
+    assert gh.posted == []  # unchanged pending reason; the failed re-run is not a new verdict
+    assert gh.gates[SHA] == "automatic route: no OpenCode review of this commit yet"

@@ -38,7 +38,10 @@ class FakeGitHub(GitHub):
         super().__init__("o/r", "t")
         self.calls: list[tuple[str, str, Any]] = []
         self._role = role
-        self._pull = pull or {"draft": False, "mergeable": True}
+        self._pull = {
+            "created_at": "2026-10-15T00:00:00Z",
+            **(pull or {"draft": False, "mergeable": True}),
+        }
         self.runs: list[dict[str, Any]] = list(GREEN)
         self.heads: list[dict[str, Any]] = []
 
@@ -46,6 +49,8 @@ class FakeGitHub(GitHub):
         self.calls.append((method, path, body))
         if method == "GET" and path.startswith("/collaborators/"):
             return {"role_name": self._role}
+        if method == "GET" and path.startswith("/pulls?state=closed"):
+            return []
         if method == "GET" and path.startswith("/pulls/"):
             return self._pull
         if method == "GET" and "/check-runs" in path:
