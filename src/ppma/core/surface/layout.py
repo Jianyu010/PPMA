@@ -9,10 +9,13 @@ exactly as rendered at base time, then — only when something differs — a fix
 second list of the lines that changed since. A provider's token-prefix cache then covers the base
 on every ask.
 
-The base rebases to the current surface (byte-identical to ``render_surface``) when there is no
-base yet, when the last render is older than ``idle_rebase`` (the provider cache is cold anyway,
-so a rebase costs nothing), or when the changes section would exceed ``max_delta_ratio`` of the
-base. :class:`SurfaceLayouts` holds one layout per ``(space, label)`` for a whole Core.
+The changes section is a log: lines are only ever appended, and a later line for an id
+replaces every earlier one, so a second change to the same entry does not rewrite the section
+either. The base rebases to the current surface (byte-identical to ``render_surface``) when
+there is no base yet, when the last render is older than ``idle_rebase`` (the provider cache is
+cold anyway, so a rebase costs nothing), or when re-sending the log has cost as much as one
+rebase (see :class:`StableSurface`). :class:`SurfaceLayouts` holds one layout per
+``(space, label)`` for a whole Core.
 
 Pure like the rest of ``core.surface``: entries and open work in, text out, no I/O and no clock
 of its own (``now`` is passed in). Rendering is synchronous, so concurrent asks on one event
@@ -27,8 +30,8 @@ from ppma.core.surface.entry import Entry
 from ppma.core.surface.render import OpenWorkItem, entry_line, estimate_tokens
 
 SEPARATOR = (
-    "CHANGED SINCE THE LIST ABOVE (a line here replaces the line with the same id above; "
-    "left_surface means it is no longer on this surface):"
+    "CHANGED SINCE THE LIST ABOVE (a line here replaces every earlier line with the same id, "
+    "above or in this list; left_surface means it is no longer on this surface):"
 )
 """The one fixed line between the base list and the changes list (prompts doc, #677)."""
 
@@ -39,8 +42,9 @@ SURFACE_INTERNAL = "SURFACE_INTERNAL"
 IDLE_REBASE = timedelta(minutes=10)
 """After this long between renders the base rebases: the provider's cache is cold anyway."""
 
-MAX_DELTA_RATIO = 0.25
-"""The share of the base (in estimated tokens) the changes section may not exceed."""
+PRICE_RATIO = 10.0
+"""A provider's price of an uncached input token over a cached one: about 10 for OpenAI
+(GPT-6 Luna $0.10 / $0.01 per million), about 50 for DeepSeek ($0.15 / $0.003)."""
 
 Work = Mapping[str, Sequence[OpenWorkItem]]
 
@@ -52,32 +56,48 @@ def _list(lines: Sequence[str]) -> str:
     return "[\n" + ",\n".join(lines) + "\n]"
 
 
+def _left(entry_id: str) -> str:
+    return json.dumps({"id": entry_id, "left_surface": True}, ensure_ascii=False)
+
+
 class StableSurface:
-    """One surface's append-only layout: a remembered base plus the lines that changed since.
+    """One surface's append-only layout: a remembered base plus a log of what changed since.
 
     The state is the base at base time (``base_lines`` with ``base_order`` and its
-    ``base_tokens``), the ids that have diverged from it in the order they first diverged
-    (``pending_order``), and when the surface last rendered (``last_render_at``).
+    ``base_tokens``), the changes log (``log``: lines only ever appended, a later line for an id
+    replacing every earlier one), the line each id shows now (``shown``: its last log line, else
+    its base line), the hit-priced tokens the log has cost so far (``carried``) and when the
+    surface last rendered (``last_render_at``).
+
+    **When to rebase (rent or buy).** Every ask re-sends the whole log, at the cached price on
+    top of the base; a rebase sends everything once at the uncached price. So the base rebases
+    once the log's accumulated cost reaches one rebase: ``carried + log >= price_ratio * base``,
+    in cached-token units. For a log that grows by about the same amount per ask this is the
+    cost-optimal point, a log of ``sqrt(2 * price_ratio * base * growth)``; it also never pays
+    more than twice the optimum however the asks arrive. The log may also not outgrow the base
+    (a context guard), and an idle surface rebases for free.
     """
 
     def __init__(
         self,
         *,
         idle_rebase: timedelta = IDLE_REBASE,
-        max_delta_ratio: float = MAX_DELTA_RATIO,
+        price_ratio: float = PRICE_RATIO,
     ) -> None:
         self.base_lines: dict[str, str] = {}
         self.base_order: list[str] = []
         self.base_tokens = 0
-        self.pending_order: list[str] = []
+        self.log: list[str] = []
+        self.shown: dict[str, str] = {}
+        self.carried = 0
         self.last_render_at: datetime | None = None
         self.idle_rebase = idle_rebase
-        self.max_delta_ratio = max_delta_ratio
+        self.price_ratio = price_ratio
 
     def render(self, entries: Sequence[Entry], open_work: Work, now: datetime) -> str:
         """The surface as the model reads it: the base, then what changed since, append-only.
 
-        A rebase (first render, idle, or an over-large changes section) returns exactly what
+        A rebase (first render, idle, or a log that has cost a rebase) returns exactly what
         ``render_surface`` returns for the same entries and makes that the new base.
         """
         ordered = sorted(entries, key=lambda entry: (entry.times.first_seen, entry.entry_id))
@@ -85,58 +105,47 @@ class StableSurface:
             entry.entry_id: entry_line(entry, open_work.get(entry.entry_id, ()))
             for entry in ordered
         }
-        self._track(current)
-        changes = self._section(current)
-        # The changes section as the ask carries it: the separator and the second list.
-        section = f"\n{SEPARATOR}\n{_list(changes)}" if changes else ""
         idle = self.last_render_at is None or now - self.last_render_at > self.idle_rebase
-        oversize = (
-            bool(section) and estimate_tokens(section) > self.max_delta_ratio * self.base_tokens
-        )
-        if idle or oversize:
-            # base := current; pending cleared; the output is the plain rendering.
-            plain = _list(list(current.values()))
-            self.base_lines = dict(current)
-            self.base_order = list(current)
-            self.base_tokens = estimate_tokens(plain)
-            self.pending_order = []
-            self.last_render_at = now
-            return plain
+        appended = [] if idle else self._appended(current)
+        section = self._section(self.log + appended)
+        size = estimate_tokens(section)
+        costly = self.carried + size >= self.price_ratio * self.base_tokens
+        if idle or (section and (costly or size > self.base_tokens)):
+            return self._rebase(current, now)
+        self.log.extend(appended)
+        for line in appended:
+            self.shown[json.loads(line)["id"]] = line
+        self.carried += size
         self.last_render_at = now
-        return self._base() + section
+        return _list([self.base_lines[entry_id] for entry_id in self.base_order]) + section
 
-    def _track(self, current: Mapping[str, str]) -> None:
-        """Append this render's new divergences to ``pending_order``, never reordering it.
-
-        On-surface ids join in creation order (the order they are first seen), entries that
-        left the surface after them; an id that no longer diverges simply stops being shown.
-        """
-        pending = set(self.pending_order)
-        for entry_id, line in current.items():
-            if entry_id not in pending and self.base_lines.get(entry_id) != line:
-                self.pending_order.append(entry_id)
-                pending.add(entry_id)
-        for entry_id in self.base_order:
-            if entry_id not in current and entry_id not in pending:
-                self.pending_order.append(entry_id)
-                pending.add(entry_id)
-
-    def _section(self, current: Mapping[str, str]) -> list[str]:
-        """The changed lines, in first-divergence order: current lines, departures marked."""
-        lines: list[str] = []
-        for entry_id in self.pending_order:
-            if entry_id in current:
-                line = current[entry_id]
-                if self.base_lines.get(entry_id) != line:  # changed, or new since the base
-                    lines.append(line)
-                # else: back at exactly its base line, so dropped from the section
-            elif entry_id in self.base_lines:
-                lines.append(json.dumps({"id": entry_id, "left_surface": True}, ensure_ascii=False))
+    def _appended(self, current: Mapping[str, str]) -> list[str]:
+        """The lines this render adds to the log: each id whose line differs from what it
+        shows now, in creation order, then the ids that left this surface since."""
+        lines = [line for entry_id, line in current.items() if self.shown.get(entry_id) != line]
+        lines += [
+            _left(entry_id)
+            for entry_id, line in self.shown.items()
+            if entry_id not in current and line != _left(entry_id)
+        ]
         return lines
 
-    def _base(self) -> str:
-        """The base text exactly as rendered at base time, unchanged entries and all."""
-        return _list([self.base_lines[entry_id] for entry_id in self.base_order])
+    @staticmethod
+    def _section(log: Sequence[str]) -> str:
+        """The changes section as the ask carries it: the separator and the log, or nothing."""
+        return f"\n{SEPARATOR}\n{_list(log)}" if log else ""
+
+    def _rebase(self, current: Mapping[str, str], now: datetime) -> str:
+        """base := current; the log is cleared; the output is the plain rendering."""
+        plain = _list(list(current.values()))
+        self.base_lines = dict(current)
+        self.base_order = list(current)
+        self.base_tokens = estimate_tokens(plain)
+        self.log = []
+        self.shown = dict(current)
+        self.carried = 0
+        self.last_render_at = now
+        return plain
 
 
 class SurfaceLayouts:
@@ -151,20 +160,18 @@ class SurfaceLayouts:
         self,
         *,
         idle_rebase: timedelta = IDLE_REBASE,
-        max_delta_ratio: float = MAX_DELTA_RATIO,
+        price_ratio: float = PRICE_RATIO,
     ) -> None:
         self._surfaces: dict[tuple[str, str], StableSurface] = {}
         self._idle_rebase = idle_rebase
-        self._max_delta_ratio = max_delta_ratio
+        self._price_ratio = price_ratio
 
     def surface(self, space: str, label: str) -> StableSurface:
         """The layout of ``(space, label)``, created on first use."""
         key = (space, label)
         found = self._surfaces.get(key)
         if found is None:
-            found = StableSurface(
-                idle_rebase=self._idle_rebase, max_delta_ratio=self._max_delta_ratio
-            )
+            found = StableSurface(idle_rebase=self._idle_rebase, price_ratio=self._price_ratio)
             self._surfaces[key] = found
         return found
 

@@ -32,7 +32,7 @@ from ppma.core.surface.entry import (
 )
 from ppma.core.surface.layout import (
     IDLE_REBASE,
-    MAX_DELTA_RATIO,
+    PRICE_RATIO,
     SEPARATOR,
     SURFACE_EXTERNAL,
     SURFACE_INTERNAL,
@@ -86,7 +86,7 @@ __all__ = [
     "DEFAULT_THRESHOLD",
     "DEFAULT_TRIM_THRESHOLD",
     "IDLE_REBASE",
-    "MAX_DELTA_RATIO",
+    "PRICE_RATIO",
     "SEPARATOR",
     "SURFACE_EXTERNAL",
     "SURFACE_INTERNAL",

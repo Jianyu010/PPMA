@@ -2,7 +2,8 @@
 
 ``render_surface`` rewrote an OLD entry's line in place, so every token after it was a cache
 miss. ``StableSurface`` instead keeps the last base verbatim and appends what changed since
-under a fixed separator; only an idle gap or an over-large changes section rebases. These tests
+under a fixed separator, as a log a later line for an id overrides; only an idle gap, a log
+that has cost one rebase, or a log larger than its base rebases. These tests
 pin the byte-level contract: a rebase is ``render_surface`` exactly, an extension is the base
 plus a separator plus a second list, and nothing already sent ever moves.
 """
@@ -163,19 +164,39 @@ def test_successive_changes_to_different_entries_only_append() -> None:
     assert third.index(entry_line(entries["e02"])) < third.index(entry_line(entries["e07"]))
 
 
-def test_an_entry_back_at_exactly_its_base_line_leaves_the_changes_section() -> None:
+def test_a_second_change_to_the_same_entry_appends_and_the_later_line_wins() -> None:
+    # The log is append-only: a re-changed entry gets a new line, never an edit of its earlier
+    # one, so the section's own prefix stays cached too (#677).
+    entries = _entries()
+    layout = StableSurface()
+    _render(layout, entries, minute=0)
+    set_confidence(entries, core_actor(when=_at(1)), "e02", 0.95)
+    second = _render(layout, entries, minute=1)
+    earlier = entry_line(entries["e02"])
+    set_confidence(entries, core_actor(when=_at(2)), "e02", 0.6)
+
+    third = _render(layout, entries, minute=2)
+
+    later = entry_line(entries["e02"])
+    assert third.startswith(second[:-2])
+    assert third.index(earlier) < third.index(later)
+    assert "replaces every earlier line with the same id" in SEPARATOR
+
+
+def test_an_entry_back_at_its_base_line_appends_that_line_again() -> None:
     entries = _entries()
     layout = StableSurface()
     first = _render(layout, entries, minute=0)
-    # A copy, not a primitive: a real change moves ``last_changed``, and only a line that is
-    # byte-identical to its base line returns to the base.
     entries["e02"] = entries["e02"].model_copy(update={"confidence": 0.95})
-    assert SEPARATOR in _render(layout, entries, minute=1)
+    second = _render(layout, entries, minute=1)
 
     entries["e02"] = entries["e02"].model_copy(update={"confidence": 0.9})
     third = _render(layout, entries, minute=2)
 
-    assert third == first, "nothing differs any more, so there is no section at all"
+    base, changes = _changes_of(third)
+    assert base == first
+    assert third.startswith(second[:-2]), "the revert is appended, never an edit"
+    assert changes.rstrip("\n]").endswith(entry_line(entries["e02"]))
 
 
 def test_an_idle_gap_rebases_to_the_plain_rendering() -> None:
@@ -196,7 +217,7 @@ def test_an_idle_gap_rebases_to_the_plain_rendering() -> None:
     assert SEPARATOR in edge.render(_sides(entries)[0], {}, _at(0) + IDLE_REBASE)
 
 
-def test_changes_outgrowing_their_share_of_the_base_rebase() -> None:
+def test_a_changes_log_larger_than_its_base_rebases() -> None:
     entries = _entries(("e1", "e2"))
     layout = StableSurface()
     layout.render(_sides(entries)[0], {}, _at(0))
@@ -208,6 +229,36 @@ def test_changes_outgrowing_their_share_of_the_base_rebase() -> None:
 
     assert second == render_surface(_sides(entries)[0], {})
     assert SEPARATOR not in second
+
+
+def test_the_base_rebases_once_resending_the_log_has_cost_one_rebase() -> None:
+    # Rent or buy: every ask re-sends the log at the cached price; a rebase sends everything
+    # once at the uncached price, ``price_ratio`` times dearer per token.
+    entries = _entries()
+    original = dict(entries)
+    layout = StableSurface(price_ratio=2.0)
+    patient = StableSurface(price_ratio=10.0)
+    _render(layout, entries, minute=0)
+    patient.render(_sides(original)[0], {}, _at(0))
+    base = layout.base_tokens
+    set_confidence(entries, core_actor(when=_at(1)), "e02", 0.95)
+    renders = []
+    for minute in range(1, 60):
+        rendered = _render(layout, entries, minute=minute)
+        renders.append(rendered)
+        if SEPARATOR not in rendered:
+            break
+        assert layout.carried < 2.0 * base
+    else:
+        pytest.fail("the log never rebased")
+    assert renders[-1] == render_surface(_sides(entries)[0], {})
+    assert len(renders) > 2, "the log is kept while it is cheaper than a rebase"
+    # A ratio like OpenAI's keeps the same log far longer before buying a rebase.
+    kept = sum(
+        SEPARATOR in patient.render(_sides(entries)[0], {}, _at(minute))
+        for minute in range(1, len(renders) + 1)
+    )
+    assert kept == len(renders)
 
 
 def test_each_space_and_label_keeps_its_own_layout() -> None:
@@ -262,3 +313,13 @@ async def test_two_events_in_a_row_the_second_jurisdiction_ask_extends_the_first
     base, changes = _changes_of(second)
     assert base == first
     assert "Lunch of 1200 kcal" in changes, "the first event's entry rides in the section"
+
+
+def test_the_cache_price_ratio_comes_from_the_environment() -> None:
+    from ppma.bootstrap.wiring import CACHE_PRICE_RATIO_ENV, cache_price_ratio
+    from ppma.core.surface.layout import PRICE_RATIO
+
+    assert cache_price_ratio({}) == PRICE_RATIO == 10.0
+    assert cache_price_ratio({CACHE_PRICE_RATIO_ENV: " 50 "}) == 50.0
+    for bad in ("", "cheap", "0.5", "-3", "nan", "inf"):
+        assert cache_price_ratio({CACHE_PRICE_RATIO_ENV: bad}) == PRICE_RATIO

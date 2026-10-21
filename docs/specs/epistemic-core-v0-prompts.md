@@ -29,15 +29,21 @@ byte-for-byte as it was, then — only when something differs — one fixed line
 JSON-lines list of what changed since:
 
 ```
-CHANGED SINCE THE LIST ABOVE (a line here replaces the line with the same id above; left_surface means it is no longer on this surface):
+CHANGED SINCE THE LIST ABOVE (a line here replaces every earlier line with the same id, above or in this list; left_surface means it is no longer on this surface):
 ```
 
-A line in that list replaces the line with the same `id` in the list above; an entry that
-left the surface appears as `{"id": "...", "left_surface": true}`. Read both lists together:
-they are the surface now. The base rebases to the plain rendering when the provider's cache
-is cold anyway (10 minutes since the last render), when the changes would outgrow a quarter
-of the base, or on the first render after a restart — a rebase looks exactly like the old
-single list. The gate's slice (#950) and a sliced trim (#953) are partial views and always
+The second list is a log: lines are only ever appended, and a later line for an `id`
+replaces every earlier one, so changing the same entry twice appends a second line instead
+of editing the first. An entry that left the surface appears as
+`{"id": "...", "left_surface": true}`. Read both lists together: they are the surface now.
+The base rebases to the plain rendering on the first render after a restart, when the
+provider's cache is cold anyway (10 minutes since the last render), when the log grows larger
+than the base, or **once re-sending the log has cost one rebase**. Each ask re-sends the log
+at the cached price, and a rebase sends everything once at the uncached price, so the base
+rebases when the log's accumulated cost reaches `PPMA_CACHE_PRICE_RATIO × base`, in cached
+tokens (default 10, OpenAI's ratio; about 50 for DeepSeek). For a log that grows at a steady
+rate this is the cost-optimal point, a log of about `√(2 × ratio × base × growth per ask)`.
+A rebase looks exactly like the old single list. The gate's slice (#950) and a sliced trim (#953) are partial views and always
 render the plain single list. Replay keys on the exact request, so a cassette recorded
 before #677 misses once a full-surface ask extends a base: re-record it.
 

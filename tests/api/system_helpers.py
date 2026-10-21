@@ -84,14 +84,19 @@ def _ids_of(request: AskRequest, label: str) -> list[str]:
 
 
 def surface_entries(request: AskRequest, label: str = "SURFACE_EXTERNAL") -> list[dict[str, Any]]:
-    """The rendered entries of a surface block, as dicts."""
+    """The entries a surface block shows now, as dicts, read as its prompt says (#677): a
+    later line for an id replaces every earlier one, and ``left_surface`` removes it."""
     content = next((b.content for b in request.context if b.label == label), "")
-    found: list[dict[str, Any]] = []
+    found: dict[str, dict[str, Any]] = {}
     for line in content.splitlines():
         line = line.strip().rstrip(",")
         if line.startswith("{"):
-            found.append(json.loads(line))
-    return found
+            entry = json.loads(line)
+            if entry.get("left_surface"):
+                found.pop(entry["id"], None)
+            else:
+                found[entry["id"]] = entry
+    return list(found.values())
 
 
 def block(request: AskRequest, label: str) -> Any:
