@@ -66,7 +66,9 @@ def _assert_required_parity(workflow: str, makefile: str) -> None:
                 for line in step.splitlines()
                 if line.startswith("        timeout-minutes:")
             ]
-            assert timeout_lines == ["timeout-minutes: 5"], f"{name}: invalid five-minute step watchdog"
+            assert timeout_lines == ["timeout-minutes: 5"], (
+                f"{name}: invalid five-minute step watchdog"
+            )
         positions.append(workflow.index(f"      - name: {name}\n"))
     assert positions == sorted(positions), "CI gates differ from local make check order"
     assert "steps.tags.outcome == 'success'" in _step(
