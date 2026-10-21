@@ -23,10 +23,13 @@ GONE = frozenset({"TRASH", "SPAM"})
 
 
 def remember(conn: Any, mail: Mail) -> None:
-    """Store a read message's thread, labels and subject; a later read refreshes labels only."""
+    """Store a read message's thread, labels and subject; a later read refreshes labels, and
+    fills the subject of a message stored without one (seeded by a label change)."""
     conn.execute(
         "INSERT INTO gmail_messages (id, thread_id, labels, title) VALUES (?,?,?,?) "
-        "ON CONFLICT(id) DO UPDATE SET thread_id=excluded.thread_id, labels=excluded.labels",
+        "ON CONFLICT(id) DO UPDATE SET thread_id=excluded.thread_id, labels=excluded.labels, "
+        "title=CASE WHEN gmail_messages.title='' THEN excluded.title "
+        "ELSE gmail_messages.title END",
         (mail.id, mail.threadId, json.dumps(mail.labelIds), mail.subject()),
     )
     touch(conn, [mail.threadId])
@@ -89,17 +92,23 @@ def current(
     """``thread_ids`` as stored, each open when any message is still in the inbox.
 
     A thread that was reported before and whose messages are all gone is closed, not silently
-    forgotten, so deleting a trashed thread's mail still retires its Worker.
+    forgotten, so deleting a trashed thread's mail still retires its Worker. A thread's title is
+    stable: the one last reported, else the subject of its first stored message that has one.
     """
     found: dict[str, holders.Thread] = {}
     for thread_id, labels_text, title in _where(
-        conn, "SELECT thread_id, labels, title FROM gmail_messages", "thread_id", thread_ids
+        conn,
+        "SELECT thread_id, labels, title FROM gmail_messages",
+        "thread_id",
+        thread_ids,
+        order=" ORDER BY rowid",
     ):
         known = found.get(thread_id)
         present = set(labels(labels_text))
+        named = str(previous.get(thread_id, {}).get("title") or "")
         found[thread_id] = holders.Thread(
             open=(INBOX in present and not GONE & present) or bool(known and known.open),
-            title=(known.title if known and known.title else title) or "",
+            title=named or (known.title if known and known.title else title) or "",
         )
     for thread_id in thread_ids:
         if thread_id not in previous:
@@ -203,13 +212,14 @@ def labels(value: Any) -> list[str]:
     return [label for label in parsed if isinstance(label, str)] if isinstance(parsed, list) else []
 
 
-def _where(conn: Any, select: str, column: str, values: list[str]) -> list[Any]:
-    """``select`` restricted to rows whose ``column`` is in ``values``, in bounded queries."""
+def _where(conn: Any, select: str, column: str, values: list[str], *, order: str = "") -> list[Any]:
+    """``select`` restricted to rows whose ``column`` is in ``values``, in bounded queries, each
+    followed by ``order``."""
     rows: list[Any] = []
     for offset in range(0, len(values), CHUNK):
         batch = values[offset : offset + CHUNK]
         marks = ",".join("?" for _ in batch)
-        rows.extend(conn.execute(f"{select} WHERE {column} IN ({marks})", batch).fetchall())
+        rows.extend(conn.execute(f"{select} WHERE {column} IN ({marks}){order}", batch).fetchall())
     return rows
 
 

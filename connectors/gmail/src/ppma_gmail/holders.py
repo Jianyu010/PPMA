@@ -62,7 +62,9 @@ def report(
 
     A thread that changed state (open → archived or trashed, or back) gets one report; a repeat
     of the last report is silent, so a stable mailbox reports nothing on later syncs. A thread
-    first seen already closed gets none.
+    first seen already closed gets none. A title alone is never a change: Gmail cannot rename a
+    thread, so a different title only means a different message named it, and the last report
+    stands (unlike a code item, whose title is renamed by its author).
     """
     out: list[Change] = []
     reported: dict[str, dict[str, Any]] = {}
@@ -71,10 +73,17 @@ def report(
         if not thread.open and thread_id not in previous:
             continue
         body = payload(thread_id, thread.title, closed=not thread.open)
+        last = previous.get(thread_id)
+        if last is not None and _untitled(last) == _untitled(body):
+            reported[thread_id] = last
+            continue
         reported[thread_id] = body
-        if previous.get(thread_id) != body:
-            out.append(Change(APP_HOLDER, body, now))
+        out.append(Change(APP_HOLDER, body, now))
     return out, reported
+
+
+def _untitled(body: Mapping[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in body.items() if key != "title"}
 
 
 __all__ = ["Change", "Thread", "payload", "report", "work"]

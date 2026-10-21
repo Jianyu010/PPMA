@@ -14,7 +14,7 @@ from ppma_bridge.google.auth import AuthorizationError
 from ppma_bridge.google.http import GoogleHTTP, ProviderError
 from ppma_bridge.sdk import AppRuntime
 from ppma_bridge.sync import read_value
-from ppma_gmail import definition, reconcile
+from ppma_gmail import definition, reconcile, state
 from ppma_gmail.api import GmailAPI
 from ppma_gmail.connector import GmailConnector
 from ppma_gmail.models import Mail, manifest
@@ -936,6 +936,55 @@ async def test_first_seen_threads_past_the_cap_are_confirmed_on_later_syncs(
             "gmail://thread/thread-y",
         ]
         assert due(runtime) == []
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_thread_keeps_its_reported_title_and_a_title_alone_reports_nothing(
+    tmp_path: Path,
+) -> None:
+    """F9: losing the message that named the thread neither re-reports it nor renames it."""
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    holders: list[dict[str, Any]] = []
+    upstream.receive("a", "A question")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages, holders)
+    try:
+        await settle(runtime, connector)
+        upstream.receive("b", "Re: A question", thread="thread-a")
+        await settle(runtime, connector)
+        upstream.delete("a")
+        await settle(runtime, connector)
+        assert len(holders) == 1
+        upstream.archive("b")
+        await settle(runtime, connector)
+        assert payloads(holders)[-1] == {
+            "work": "gmail://thread/thread-a",
+            "holder": "none",
+            "title": "A question",
+            "closed": True,
+        }
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_message_stored_without_a_subject_gets_it_once_read(tmp_path: Path) -> None:
+    """F9: a message seeded by a label change (no subject yet) takes its subject when read."""
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    upstream.receive("a", "Named later")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    try:
+        await settle(runtime, connector)
+        with runtime.transaction() as conn:
+            conn.execute("UPDATE gmail_messages SET title='' WHERE id='a'")
+            state.remember(conn, Mail.model_validate(upstream.records["a"]))
+            row = conn.execute("SELECT title FROM gmail_messages WHERE id='a'").fetchone()
+        assert row[0] == "Named later"
     finally:
         runtime.close()
         await client.aclose()
