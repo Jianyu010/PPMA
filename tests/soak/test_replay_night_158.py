@@ -15,9 +15,9 @@ from typing import Any
 
 import pytest
 
+import ppma.api.imports as imports
 import ppma.bootstrap as bootstrap
 import ppma.bootstrap.wiring as wiring
-import ppma.api.imports as imports
 from ppma.bootstrap import build
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports import AskRequest
