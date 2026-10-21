@@ -6,6 +6,7 @@ of mission calls' prompt-cache tokens (#776). Present with zeros when no Worker 
 ``enabled: false`` when ``PPMA_WORKERS=off``.
 """
 
+from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -22,6 +23,9 @@ from ppma.storage.ports.read import StateReader
 
 RULES = ("app_id", "link", "fresh", "conflict")
 """The routing rules, in ADR-0041 point 5's order."""
+
+SCANS_KEPT = 16
+"""Spaces whose latest scan is kept; older ones are scanned again when asked for."""
 
 
 def _utcnow() -> datetime:
@@ -64,7 +68,7 @@ class WorkersReport:
         self._state = state
         self._enabled = enabled
         self._clock = clock
-        self._scans: dict[str, tuple[int, _Scan]] = {}
+        self._scans: OrderedDict[str, tuple[int, _Scan]] = OrderedDict()
 
     async def snapshot(self, space: str, inference: Mapping[str, Any] | None) -> dict[str, Any]:
         """The block for ``space``; ``inference`` is the agent tally's snapshot, if any.
@@ -76,6 +80,10 @@ class WorkersReport:
         if cached is None or cached[0] != version:
             cached = (version, await self._scan(space, version))
             self._scans[space] = cached
+        self._scans.move_to_end(space)
+        while len(self._scans) > SCANS_KEPT:
+            # The route takes any ``space``: only the newest few scans are kept (#990 F4).
+            self._scans.popitem(last=False)
         scan = cached[1]
         now = self._clock()
         stats = scan.stats

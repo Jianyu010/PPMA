@@ -159,3 +159,16 @@ def test_a_poll_at_an_unchanged_version_reads_no_state_again() -> None:
         assert Counting.lists == reads
 
     asyncio.run(scenario())
+
+
+def test_only_the_newest_spaces_scans_are_kept() -> None:
+    from ppma.runtime.observe.workers import SCANS_KEPT
+
+    async def scenario() -> None:
+        report = WorkersReport(InMemoryStateStore(clock=lambda: NOW), enabled=True)
+        for n in range(SCANS_KEPT + 5):
+            await report.snapshot(f"space{n}", None)
+        assert len(report._scans) == SCANS_KEPT
+        assert f"space{SCANS_KEPT + 4}" in report._scans
+
+    asyncio.run(scenario())
