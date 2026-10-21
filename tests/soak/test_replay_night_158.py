@@ -32,8 +32,8 @@ class _FixedDatetime(datetime):
     """Pin only the soak's event times, not asyncio's monotonic timers."""
 
     @classmethod
-    def now(cls, tz: Any = None) -> datetime:
-        return AT if tz is None else AT.astimezone(tz)
+    def now(cls, tz: Any = None) -> "_FixedDatetime":
+        return cls.fromtimestamp(AT.timestamp(), tz=tz or UTC)
 
 
 def _ids() -> Any:
