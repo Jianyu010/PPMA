@@ -35,9 +35,11 @@ def covered(labels: Iterable[Sensitivity], partition: Partition) -> bool:
     return all(label in allowed for label in labels)
 
 
-def over_threshold(worker: WorkerRecord, factor: float) -> bool:
-    """Whether the transcript passed ``factor`` times its base (point 6)."""
-    return worker.size > factor * max(worker.base_tokens, 1)
+def over_threshold(worker: WorkerRecord, factor: float, floor: int) -> bool:
+    """Whether the transcript passed ``factor`` times its base, measured from at least ``floor``.
+
+    The floor keeps a small base from compacting on one or two missions alone (#1010, point 6)."""
+    return worker.size > factor * max(worker.base_tokens, floor, 1)
 
 
 def with_note(base: TranscriptMessage, note: TranscriptMessage | None) -> TranscriptMessage:

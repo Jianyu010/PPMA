@@ -50,7 +50,7 @@ from ppma.core.workers.lifecycle import (
 )
 from ppma.core.workers.review import judge
 from ppma.core.workers.route import Routed, route
-from ppma.core.workers.settings import CAP, IDLE_AFTER
+from ppma.core.workers.settings import CAP, COMPACT_FLOOR, IDLE_AFTER
 from ppma.core.workers.settle import settle
 from ppma.core.workers.stats import ARCHIVED, RETIRED, STATS_KEY
 from ppma.hyper_agent.ports.harness import Budget, DispatchOutcome, DispatchResult
@@ -310,6 +310,7 @@ def test_a_retirement_owed_while_a_mission_runs_applies_at_its_review() -> None:
             next_dispatch_id="next",
             at=NOW + timedelta(minutes=30),
             compact_factor=2.0,
+            compact_floor=COMPACT_FLOOR,
         )
         assert settled is not None
         assert settled.request is None, "a retiring Worker starts no next mission"

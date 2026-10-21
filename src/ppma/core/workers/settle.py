@@ -101,6 +101,7 @@ async def settle(
     next_dispatch_id: str,
     at: datetime,
     compact_factor: float,
+    compact_floor: int,
 ) -> Settled | None:
     """The Worker changes of ``dispatch_id``'s review; ``None`` if no Worker runs it.
 
@@ -113,7 +114,15 @@ async def settle(
     if worker.running != dispatch_id:
         return None
     pending = worker.pending
-    worker = reviewed(worker, result, review, version=version, at=at, compact_factor=compact_factor)
+    worker = reviewed(
+        worker,
+        result,
+        review,
+        version=version,
+        at=at,
+        compact_factor=compact_factor,
+        compact_floor=compact_floor,
+    )
     owed = due(worker.owed)
     if owed.retire:
         # The retirement that fell due while the mission ran: the Worker leaves the live set in
@@ -165,6 +174,7 @@ async def settle(
         labeller=labeller,
         bound=bound,
         compact_factor=compact_factor,
+        compact_floor=compact_floor,
     )
     if grown is not None:
         # A reset or compaction already applied above leaves nothing for ``prepared`` to do.

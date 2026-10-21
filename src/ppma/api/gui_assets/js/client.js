@@ -31,6 +31,11 @@ let setupToken = null;
  * as the bearer for the north contract's routes, where it makes the page the owner under
  * `ppma serve --auth strict`.
  */
+/** The local setup token this page holds, or null (the Language sheet keeps it across a reload). */
+export function heldSetupToken() {
+  return setupToken;
+}
+
 export function setSetupToken(token) {
   setupToken = token || null;
 }

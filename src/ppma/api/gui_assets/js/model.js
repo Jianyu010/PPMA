@@ -689,7 +689,7 @@ export function renderModel(root) {
       state.s1Enabled && slotCard("system1", null, null, view),
       // Turning it off hides the card: say here that it is on its way, then how it went.
       !state.s1Enabled && state.busy === "save-system1" &&
-        h("p", { class: "message busy-line", "aria-busy": "true" }, spinner(), "Turning System-1 off…"),
+        h("p", { class: "message busy-line", "aria-busy": "true" }, spinner(), t("Turning System-1 off…")),
       !state.s1Enabled && state.busy === null && state.message?.slot === "system1" &&
         h("p", { class: `message ${state.message.tone}` }, state.message.text),
     );
