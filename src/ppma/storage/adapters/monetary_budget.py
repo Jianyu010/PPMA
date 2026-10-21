@@ -223,8 +223,7 @@ class SqliteMonetaryBudget(SqliteStoreBase):
                 # a write-cap ledger refuses an incompatible schema, while the
                 # read-only backup fingerprint may hash its budget rows safely.
                 columns = {
-                    str(row[1])
-                    for row in self._conn.execute("PRAGMA table_info(budget_revision)")
+                    str(row[1]) for row in self._conn.execute("PRAGMA table_info(budget_revision)")
                 }
                 if not {"id", "revision", "generation"}.issubset(columns):
                     raise ValueError("incompatible budget_revision schema; budget writes refused")
