@@ -194,7 +194,8 @@ async def test_four_app_soak_history_parallel_dispatch_outcomes_replay_exactly(
     outcomes = {
         entry["command_id"] for entry in record_observed.ledger if entry["kind"] == "outcome"
     }
-    assert commands and commands <= outcomes, "all streamed commands must receive outcomes"
+    assert commands, "the night must issue streamed commands"
+    assert commands <= outcomes, "all streamed commands must receive outcomes"
     assert recorded[4], "dispatch state must be committed, not just proposed"
 
     # The replay has neither a live agent nor any path to a real network socket.
