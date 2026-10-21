@@ -34,9 +34,11 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class Round:
-    """One sync's thread reads: how many more it may make, and the threads it read whole."""
+    """One sync's thread reads: how many more it may make, the threads it tried to read (failed
+    ones included: none is read twice in a sync), and those it read whole."""
 
     left: int = field(default_factory=lambda: READS)
+    tried: set[str] = field(default_factory=set)
     read: set[str] = field(default_factory=set)
 
     def take(self, thread_ids: list[str]) -> list[str]:
@@ -85,6 +87,7 @@ async def refresh(runtime: AppRuntime, api: GmailAPI, round_: Round) -> Provider
         due = round_.take(state.due_refresh(conn))
     for batch in threads.batches(due):
         reads = await threads.read(api, batch)
+        round_.tried.update(batch)
         round_.read.update([*reads.found, *reads.gone])
         with runtime.transaction() as conn:
             for thread_id, listed in reads.found.items():
@@ -114,7 +117,8 @@ async def report(
     closed, which would otherwise never be reported open (F6). A close Gmail cannot answer for,
     or that the round has no read left for, is left as last reported until a later sync; silence
     is never a close. A first-seen thread left unconfirmed is queued for a later sync's refresh.
-    A thread the round already read whole needs no second read."""
+    A thread the round already tried needs no second read: one it read whole is confirmed, and
+    one whose read failed waits in the refresh queue."""
     with runtime.transaction() as conn:
         changed = state.dirty(conn)
         if not changed:
@@ -122,9 +126,13 @@ async def report(
         previous = state.reported(conn, changed)
         found = state.current(conn, changed, previous)
     closing: list[str] = []
+    unread: set[str] = set()
     first_seen: list[str] = []
     for thread_id, thread in found.items():
         if thread.open or thread_id in round_.read:
+            continue
+        if thread_id in round_.tried:
+            unread.add(thread_id)
             continue
         if thread_id not in previous:
             first_seen.append(thread_id)
@@ -135,18 +143,20 @@ async def report(
     throttled: ProviderError | None = None
     for batch in threads.batches(confirming):
         reads = await threads.read(api, batch)
+        round_.tried.update(batch)
         round_.read.update([*reads.found, *reads.gone])
         done.update([*reads.found, *reads.gone])
         with runtime.transaction() as conn:
             for thread_id, listed in reads.found.items():
                 state.replace_thread(conn, thread_id, listed)
+            state.refreshed(conn, [*reads.found, *reads.gone])
         if reads.throttled is not None:
             throttled = reads.throttled
             break
     unconfirmed = {thread_id for thread_id in closing if thread_id not in done}
     with runtime.transaction() as conn:
         found = state.current(conn, changed, previous)
-        for thread_id in unconfirmed:
+        for thread_id in unconfirmed | unread:
             found.pop(thread_id, None)
         changes, held = holders.report(found, previous, now=clock.now())
         for change in changes:

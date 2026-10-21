@@ -988,3 +988,33 @@ async def test_a_message_stored_without_a_subject_gets_it_once_read(tmp_path: Pa
     finally:
         runtime.close()
         await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_thread_whose_refresh_failed_is_not_read_again_in_the_same_sync(
+    tmp_path: Path,
+) -> None:
+    """F11: report() does not re-read a thread refresh() already tried this sync; a later
+    successful confirmation clears its attempt."""
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    holders: list[dict[str, Any]] = []
+    upstream.receive("a", "Archived")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages, holders)
+    try:
+        await settle(runtime, connector)
+        with runtime.transaction() as conn:
+            state.queue_refresh(conn, ["thread-a"])
+        upstream.archive("a")
+        upstream.thread_failures["thread-a"] = 503
+        requests = len(upstream.requests)
+        with pytest.raises(IncompleteSync):
+            await connector.sync()
+        assert threads_read(upstream, requests) == ["thread-a"]
+        del upstream.thread_failures["thread-a"]
+        await settle(runtime, connector)
+        assert due(runtime) == []
+        assert [p.get("closed") for p in payloads(holders)] == [None, True]
+    finally:
+        runtime.close()
+        await client.aclose()
