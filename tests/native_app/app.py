@@ -16,6 +16,7 @@ from typing import Any
 
 import uvicorn
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from ppma_bridge.client import ContractClient
 from ppma_bridge.sdk import AppRuntime, ToolCall, app_data_dir
 from ppma_bridge.sdk.pairing import NativePairing
@@ -25,7 +26,7 @@ from ppma_contracts.manifest import AppManifest, EventTypeDecl, ToolDecl, ToolEf
 
 VERSION = "0.1.0"
 READY_PATH = "/ready"
-"""Answers once the App has bound its port; runners poll it before linking."""
+"""200 once the App serves and its pairing has advertised (503 before); runners poll it."""
 
 
 class Weight(BaseModel):
@@ -112,8 +113,10 @@ def create_app(app_id: str, port: int) -> FastAPI:
     app.include_router(pairing.router())
 
     @app.get(READY_PATH)
-    async def ready() -> dict[str, bool]:
-        return {"ready": pairing.ready.is_set()}
+    async def ready() -> JSONResponse:
+        # 503 until the pairing has advertised, so a runner never links an App that cannot pair.
+        ready = pairing.ready.is_set()
+        return JSONResponse({"ready": ready}, status_code=200 if ready else 503)
 
     @app.post(f"/{app_id}/weight", status_code=201)
     async def record(weight: Weight) -> dict[str, str]:
