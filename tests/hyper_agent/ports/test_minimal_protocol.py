@@ -40,7 +40,9 @@ def test_core_ask_preserves_owner_fields_and_honest_metadata() -> None:
     engine = FakeAgent({"ingest.gate": {"verdict": "digest"}}, clock=_clock)
     context = (ContextBlock("EVENT", '{"id":"e-1"}'),)
     parsed, answer = asyncio.run(
-        Asks(engine, clock=_clock).labelled({"general"}).json(
+        Asks(engine, clock=_clock)
+        .labelled({"general"})
+        .json(
             "ingest.gate",
             "Core framing",
             "Digest?",
@@ -56,7 +58,9 @@ def test_core_ask_preserves_owner_fields_and_honest_metadata() -> None:
     assert len(engine.requests) == 1
     request = engine.requests[0]
     assert (request.task, request.question, request.budget.max_seconds) == (
-        "ingest.gate", "Digest?", 30
+        "ingest.gate",
+        "Digest?",
+        30,
     )
     assert request.sensitivity == frozenset({"general"})
     assert request.context[0].sensitivity == frozenset({"general"})
@@ -67,9 +71,9 @@ def test_off_shape_core_answer_cannot_be_returned_as_success() -> None:
     engine = FakeAgent({"ingest.gate": {"verdict": "invented"}}, clock=_clock)
     with pytest.raises(AnswerShapeError):
         asyncio.run(
-            Asks(engine, clock=_clock).labelled({"general"}).json(
-                "ingest.gate", "Framing", "Digest?", _Gate
-            )
+            Asks(engine, clock=_clock)
+            .labelled({"general"})
+            .json("ingest.gate", "Framing", "Digest?", _Gate)
         )
     assert len(engine.requests) == 1
 
@@ -97,9 +101,7 @@ def test_mission_output_context_is_staged_without_side_effects(tmp_path: Path) -
                 "report": "Proposed a draft.",
                 "evidence": ["event:e-1"],
                 "proposed": {
-                    "commands": [
-                        {"target": "mail", "type": "mail.send", "args": {"text": "Draft"}}
-                    ]
+                    "commands": [{"target": "mail", "type": "mail.send", "args": {"text": "Draft"}}]
                 },
             }
         },
