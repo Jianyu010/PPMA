@@ -9,6 +9,8 @@ the rate limit that cut them short, if any, is returned for the caller to raise 
 work is done.
 """
 
+import logging
+
 from ppma_bridge.google.http import ProviderError
 from ppma_bridge.sdk import AppRuntime, Clock
 from ppma_bridge.sync import read_value, write_value
@@ -18,6 +20,11 @@ from ppma_gmail.api import GmailAPI
 
 BACKFILL = "gmail/backfill"
 """Set once on an install upgraded from before thread state (#1007)."""
+ATTEMPTS = 5
+"""Failed reads after which a thread's refresh is given up: the thread stays as last reported,
+and a later change to it (history, new mail) is still seen."""
+
+logger = logging.getLogger(__name__)
 
 
 async def backfill(runtime: AppRuntime, api: GmailAPI) -> None:
@@ -52,7 +59,8 @@ async def backfill(runtime: AppRuntime, api: GmailAPI) -> None:
 
 async def refresh(runtime: AppRuntime, api: GmailAPI) -> ProviderError | None:
     """Read every thread due for a refresh. A thread Gmail no longer has loses its messages; a
-    thread that fails stays due, and the others go on."""
+    thread that fails stays due, and the others go on, until it failed ``ATTEMPTS`` times. A
+    rate limit counts no attempt: it is the mailbox's, not the thread's."""
     with runtime.transaction() as conn:
         due = state.due_refresh(conn)
     for batch in threads.batches(due):
@@ -63,6 +71,13 @@ async def refresh(runtime: AppRuntime, api: GmailAPI) -> ProviderError | None:
             for thread_id in reads.gone:
                 state.replace_thread(conn, thread_id, [])
             state.refreshed(conn, [*reads.found, *reads.gone])
+            given_up = [] if reads.throttled else state.failed_refresh(conn, reads.failed, ATTEMPTS)
+        for thread_id in given_up:
+            logger.warning(
+                "Gmail thread %s could not be read %d times; left as last reported.",
+                thread_id,
+                ATTEMPTS,
+            )
         if reads.throttled is not None:
             return reads.throttled
     return None
@@ -110,4 +125,4 @@ async def report(runtime: AppRuntime, api: GmailAPI, clock: Clock) -> ProviderEr
     return throttled
 
 
-__all__ = ["BACKFILL", "backfill", "refresh", "report"]
+__all__ = ["ATTEMPTS", "BACKFILL", "backfill", "refresh", "report"]

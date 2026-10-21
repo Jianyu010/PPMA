@@ -14,7 +14,7 @@ from ppma_bridge.google.auth import AuthorizationError
 from ppma_bridge.google.http import GoogleHTTP, ProviderError
 from ppma_bridge.sdk import AppRuntime
 from ppma_bridge.sync import read_value
-from ppma_gmail import definition
+from ppma_gmail import definition, reconcile
 from ppma_gmail.api import GmailAPI
 from ppma_gmail.connector import GmailConnector
 from ppma_gmail.models import Mail, manifest
@@ -807,5 +807,46 @@ async def test_a_steady_poll_neither_scans_nor_rewrites_the_thread_state(tmp_pat
     finally:
         with runtime.transaction() as conn:
             conn.set_trace_callback(None)
+        runtime.close()
+        await client.aclose()
+
+
+def threads_read(upstream: FakeGmail, since: int = 0) -> list[str]:
+    """The threads.get requests made since request ``since``, by thread id."""
+    return [path.rsplit("/", 1)[-1] for _, path in upstream.requests[since:] if "/threads/" in path]
+
+
+def due(runtime: AppRuntime) -> list[str]:
+    with runtime.transaction() as conn:
+        return [row[0] for row in conn.execute("SELECT thread_id FROM gmail_refresh")]
+
+
+@pytest.mark.anyio
+async def test_a_thread_that_never_reads_leaves_the_refresh_queue_after_its_attempts(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """F7: a refresh that can never succeed is given up, not retried (and degraded) forever."""
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    holders: list[dict[str, Any]] = []
+    upstream.receive("a", "Readable")
+    upstream.receive("b", "Never readable")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages, holders)
+    try:
+        await settle(runtime, connector)
+        upstream.thread_failures["thread-b"] = 400
+        upstream.minimum = upstream.sequence + 1  # the saved cursor expires
+        for _ in range(reconcile.ATTEMPTS - 1):
+            with pytest.raises(IncompleteSync):
+                await connector.sync()
+            upstream.minimum = 1  # the new snapshot's cursor is good again
+        await settle(runtime, connector)  # the last attempt gives it up: no longer degraded
+        assert due(runtime) == []
+        assert "thread-b" in caplog.text
+        requests = len(upstream.requests)
+        await settle(runtime, connector)
+        assert threads_read(upstream, requests) == []  # not retried again
+        assert [p.get("closed") for p in payloads(holders)] == [None, None]  # b left as reported
+    finally:
         runtime.close()
         await client.aclose()

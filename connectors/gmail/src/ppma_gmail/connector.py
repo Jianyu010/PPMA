@@ -74,7 +74,17 @@ class GmailConnector:
             )
             # Threads to read whole from Gmail again, e.g. after history expired (#1007), and
             # threads changed since the last holder report.
-            conn.execute("CREATE TABLE IF NOT EXISTS gmail_refresh (thread_id TEXT PRIMARY KEY)")
+            # A refresh that failed counts its attempts, and is given up after a few (#1007).
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS gmail_refresh "
+                "(thread_id TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0)"
+            )
+            if "attempts" not in {
+                row[1] for row in conn.execute("PRAGMA table_info(gmail_refresh)").fetchall()
+            }:
+                conn.execute(
+                    "ALTER TABLE gmail_refresh ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0"
+                )
             conn.execute("CREATE TABLE IF NOT EXISTS gmail_dirty (thread_id TEXT PRIMARY KEY)")
         runtime.resource("gmail://message/{id}")(self.resource)
 
@@ -231,8 +241,10 @@ class GmailConnector:
                 raise failure
             with self.runtime.transaction() as conn:
                 unresolved = conn.execute(
-                    "SELECT 1 FROM gmail_pending UNION ALL SELECT 1 FROM gmail_refresh LIMIT 1"
+                    "SELECT 1 FROM gmail_pending UNION ALL "
+                    "SELECT 1 FROM gmail_refresh WHERE attempts > 0 LIMIT 1"
                 ).fetchone()
+            # A thread merely waiting its turn (the per-sync cap) is not a failure.
             if unresolved:
                 # Availability remains degraded even though healthy mail can continue.
                 raise IncompleteSync("Gmail has unreadable messages or threads queued for retry.")

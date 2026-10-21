@@ -134,7 +134,8 @@ def replace_thread(conn: Any, thread_id: str, messages: list[threads.Message]) -
 def queue_refresh(conn: Any, thread_ids: Any) -> None:
     """Mark threads to read whole from Gmail again: their labels may have changed unseen."""
     conn.executemany(
-        "INSERT OR IGNORE INTO gmail_refresh VALUES (?)", ((tid,) for tid in thread_ids)
+        "INSERT OR IGNORE INTO gmail_refresh (thread_id) VALUES (?)",
+        ((tid,) for tid in thread_ids),
     )
 
 
@@ -151,6 +152,23 @@ def known_threads(conn: Any) -> list[str]:
 def due_refresh(conn: Any) -> list[str]:
     """The threads still to read again, oldest first."""
     return [row[0] for row in conn.execute("SELECT thread_id FROM gmail_refresh ORDER BY rowid")]
+
+
+def failed_refresh(conn: Any, thread_ids: list[str], attempts: int) -> list[str]:
+    """Count a failed read of each thread and move it behind the others; a thread that has
+    failed ``attempts`` times is no longer due. Returns the threads given up."""
+    given_up: list[str] = []
+    for thread_id in thread_ids:
+        row = conn.execute(
+            "SELECT attempts FROM gmail_refresh WHERE thread_id=?", (thread_id,)
+        ).fetchone()
+        count = (row[0] if row else 0) + 1
+        conn.execute("DELETE FROM gmail_refresh WHERE thread_id=?", (thread_id,))
+        if count >= attempts:
+            given_up.append(thread_id)
+        else:
+            conn.execute("INSERT INTO gmail_refresh VALUES (?,?)", (thread_id, count))
+    return given_up
 
 
 def refreshed(conn: Any, thread_ids: list[str]) -> None:
@@ -210,6 +228,7 @@ __all__ = [
     "current",
     "dirty",
     "due_refresh",
+    "failed_refresh",
     "known_threads",
     "labels",
     "queue_refresh",
