@@ -9,10 +9,12 @@ a workspace-capable CLI in the mission's workspace (Claude Code through the same
 agent ``wiring.mission_harness`` builds, codex and opencode as a ``CliAgent`` under the mission
 sandbox, both injected by bootstrap), an ``openai`` slot as one ``mission.run`` ask of its own
 agent. With no candidate the fallback harness (today's ``AskHarness`` over the main agent)
-answers, so a roster with nothing checked in changes nothing.
+answers, so a roster with nothing checked in changes nothing. A dispatch routed to a Worker
+carries its engine as ``DispatchEnvelope.preferred_engine``; ``choose`` keeps it when it still
+qualifies, so the Worker's cached transcript survives (ADR-0041 point 7).
 
-The engine that ran is recorded on the result (``engine``), and the provenance names the agent
-that answered.
+The engine that ran is recorded on the result (``engine``, ``model`` and ``trust_generation``),
+and the provenance names the agent that answered.
 """
 
 from collections.abc import Callable, Sequence
@@ -46,6 +48,9 @@ _CLI_ORDER = {
 
 _CLAUDE_MODELS = {"easy": "haiku", "medium": "sonnet", "hard": "opus"}
 """The model aliases a difficulty picks for Claude Code missions."""
+
+_LEVEL_TIER = {"easy": 0, "medium": 1, "hard": 2}
+"""The model tier a difficulty asks for: a kept Worker engine's model must reach it."""
 
 _EASY_MODELS = ("flash", "mini", "lite", "haiku", "small")
 _HARD_MODELS = ("pro", "max", "opus", "plus", "large")
@@ -81,6 +86,8 @@ class Choice:
     model: str | None
     """The model to run; ``None`` leaves the CLI's own default (its config or alias)."""
     effort: Effort | None
+    trust_generation: int = 0
+    """The chosen engine's trust generation (ADR-0041 point 7), recorded on the result."""
 
 
 class RosterSource(Protocol):
@@ -90,7 +97,10 @@ class RosterSource(Protocol):
 
 
 def choose(
-    candidates: Sequence[Candidate], difficulty: str, sensitivity: frozenset[str] | None
+    candidates: Sequence[Candidate],
+    difficulty: str,
+    sensitivity: frozenset[str] | None,
+    preferred_engine: str | None = None,
 ) -> Choice | None:
     """Pick the engine for one dispatch: checked in, available, trusted, then by difficulty.
 
@@ -100,6 +110,13 @@ def choose(
     and openai keep their configured one; a model pinned for Claude Code by ``--agent-model``
     wins) and the effort with it. An unreadable difficulty is
     ``medium``. Deterministic.
+
+    ``preferred_engine`` is the opaque string the Worker's last mission recorded (#855, ADR-0041
+    point 7). When that engine is still checked in, available, cleared for ``sensitivity``, at
+    its old trust generation and its kind and model are at or above ``difficulty``'s tier, the
+    roster keeps it (and its model) so the Worker's cache survives; a hard dispatch is never
+    downgraded to keep a Worker. Otherwise the roster picks exactly as before and the Worker
+    resets. Effort always follows the new dispatch.
     """
     level = difficulty if difficulty in _EFFORT else "medium"
     labels = SENSITIVE if sensitivity is None else frozenset(sensitivity)
@@ -111,6 +128,9 @@ def choose(
         and not candidate.trust.missing(labels)
         and (candidate.kind in CLI_KINDS or candidate.kind == "openai")
     ]
+    preferred = _preferred(usable, level, preferred_engine)
+    if preferred is not None:
+        return preferred
     order = {kind: rank for rank, kind in enumerate(_CLI_ORDER[level])}
     ranked = sorted(
         usable,
@@ -128,7 +148,88 @@ def choose(
         kind=picked.kind,
         model=_model_for(picked, level),
         effort=_EFFORT[level],
+        trust_generation=picked.trust.generation,
     )
+
+
+def _preferred(
+    usable: Sequence[Candidate], level: str, preferred_engine: str | None
+) -> Choice | None:
+    """The choice that keeps ``preferred_engine``, or ``None`` to pick as usual (ADR-0041 p. 7)."""
+    if not preferred_engine:
+        return None
+    kind, model, generation = _parse_engine(preferred_engine)
+    candidate = next((item for item in usable if item.kind == kind), None)
+    if candidate is None:
+        return None
+    if generation is not None and generation != candidate.trust.generation:
+        return None  # the engine's trust changed: its transcript must be re-checked, so reset
+    if not _at_or_above(candidate, model, usable, level):
+        return None
+    return Choice(
+        id=candidate.id,
+        kind=kind,
+        model=_kept_model(candidate, model, level),
+        effort=_EFFORT[level],
+        trust_generation=candidate.trust.generation,
+    )
+
+
+def _parse_engine(engine: str) -> tuple[str, str | None, int | None]:
+    """Split the roster's own engine string back into kind, model and trust generation.
+
+    A string without a ``trust=`` suffix (or an earlier form) yields ``None``: the caller then
+    keeps only on kind, model and tier, in the spirit of a tolerant reader.
+    """
+    head, sep, tail = engine.rpartition(" trust=")
+    generation = int(tail) if sep and tail.isdigit() else None
+    kind, _, model = (head if sep else engine).partition(":")
+    return kind, (model or None), generation
+
+
+def _at_or_above(
+    candidate: Candidate, model: str | None, usable: Sequence[Candidate], level: str
+) -> bool:
+    """Whether keeping ``candidate`` at ``model`` would not downgrade ``level`` (ADR-0041 p. 7)."""
+    if not candidate.workspace and any(item.workspace for item in usable):
+        return False  # never trade a workspace engine for a URL-only one
+    if level == "hard":
+        order = _CLI_ORDER["hard"]
+        best = min(
+            (order.index(item.kind) for item in usable if item.kind in order), default=len(order)
+        )
+        if candidate.kind in order and order.index(candidate.kind) > best:
+            return False  # a hard dispatch is never downgraded to a lower kind
+    return _model_tier(candidate.kind, model) >= _LEVEL_TIER[level]
+
+
+def _model_tier(kind: str, model: str | None) -> int:
+    """A 0/1/2 tier (easy/medium/hard) for a model name in the roster's own tables."""
+    if kind == "claude-code":
+        if model == "haiku":
+            return 0
+        if model == "opus":
+            return 2
+        return 1  # sonnet, a pinned name, or no model: medium
+    if model:
+        low = any(marker in model.lower() for marker in _EASY_MODELS)
+        high = any(marker in model.lower() for marker in _HARD_MODELS)
+        if high and not low:
+            return 2
+        if low and not high:
+            return 0
+    return 1
+
+
+def _kept_model(candidate: Candidate, preferred: str | None, level: str) -> str | None:
+    """The model a kept preference runs: the candidate's pinned/configured one, else the name."""
+    if candidate.kind == "claude-code":
+        return candidate.model or preferred
+    if candidate.kind == "opencode":
+        if preferred in candidate.models:
+            return preferred
+        return _opencode_model(candidate.models, level)
+    return candidate.model
 
 
 def _model_for(candidate: Candidate, level: str) -> str | None:
@@ -153,10 +254,10 @@ def _opencode_model(models: tuple[str, ...], level: str) -> str | None:
 
 
 def engine_of(choice: Choice) -> str:
-    """The engine string a dispatch result records: ``<kind>[:<model>] effort=<e>``."""
+    """The engine string a dispatch result records and a partition keeps: kind, model and trust
+    generation, without effort (effort follows each dispatch, ADR-0041 point 7)."""
     model = f":{choice.model}" if choice.model else ""
-    effort = f" effort={choice.effort}" if choice.effort else ""
-    return f"{choice.kind}{model}{effort}"
+    return f"{choice.kind}{model} trust={choice.trust_generation}"
 
 
 class EffortAgent:
@@ -275,14 +376,21 @@ class RosterHarness:
         restart; the chosen engine and effort are recorded on the result.
         """
         candidates = await self._source.dispatch_candidates()
-        choice = choose(candidates, envelope.difficulty, envelope.sensitivity)
+        choice = choose(
+            candidates, envelope.difficulty, envelope.sensitivity, envelope.preferred_engine
+        )
         if choice is None:
             return await self._fallback.run(envelope)
         candidate = next((item for item in candidates if item.id == choice.id), None)
         if candidate is None:
             return await self._fallback.run(envelope)
         result = await self._harness_for(choice, candidate, envelope).run(envelope)
-        return replace(result, engine=engine_of(choice))
+        return replace(
+            result,
+            engine=engine_of(choice),
+            model=choice.model,
+            trust_generation=choice.trust_generation,
+        )
 
     def _harness_for(
         self, choice: Choice, candidate: Candidate, envelope: DispatchEnvelope

@@ -206,7 +206,7 @@ def test_choose_maps_claude_code_model_and_effort_by_difficulty(
     choice = choose([_cli("claude-code")], difficulty, frozenset({"general"}))
     assert choice is not None
     assert (choice.kind, choice.model, choice.effort) == ("claude-code", model, effort)
-    assert engine_of(choice) == f"claude-code:{model} effort={effort}"
+    assert engine_of(choice) == f"claude-code:{model} trust={LOCAL.generation}"
 
 
 def test_choose_returns_none_when_nothing_is_checked_in() -> None:
@@ -264,10 +264,10 @@ def test_choose_keeps_the_configured_model_for_codex_and_openai() -> None:
     choice = choose([_cli("codex", model="cfg-model")], "easy", frozenset({"general"}))
     assert choice is not None
     assert choice.model == "cfg-model"
-    assert engine_of(choice) == "codex:cfg-model effort=low"
+    assert engine_of(choice) == f"codex:cfg-model trust={LOCAL.generation}"
     choice = choose([_openai(model="slot-model")], "hard", frozenset({"general"}))
     assert choice is not None
-    assert engine_of(choice) == "openai:slot-model effort=high"
+    assert engine_of(choice) == f"openai:slot-model trust={CLOUD.generation}"
 
 
 @pytest.mark.parametrize(
@@ -299,6 +299,94 @@ def test_choose_reads_an_unreadable_difficulty_as_medium() -> None:
     assert choose([_cli("claude-code")], "brutal", frozenset({"general"})) == choose(
         [_cli("claude-code")], "medium", frozenset({"general"})
     )
+
+
+# ------------------------------------------------------------- the Worker preference
+def _engine(kind: str, model: str | None = None, generation: int = 0) -> str:
+    """The roster's own engine string for a preferred engine."""
+    return f"{kind}:{model} trust={generation}" if model else f"{kind} trust={generation}"
+
+
+def test_choose_keeps_the_worker_engine_and_model_when_it_qualifies() -> None:
+    preferred = _engine("claude-code", "sonnet", LOCAL.generation)
+    choice = choose([_cli("claude-code")], "medium", frozenset({"general"}), preferred)
+    assert choice is not None
+    assert (choice.kind, choice.model, choice.trust_generation) == (
+        "claude-code",
+        "sonnet",
+        LOCAL.generation,
+    )
+    # Effort follows the new dispatch even when the engine and model are kept.
+    easier = choose([_cli("claude-code")], "easy", frozenset({"general"}), preferred)
+    assert easier is not None
+    assert (easier.model, easier.effort) == ("sonnet", "low")
+
+
+def test_choose_keeps_a_stronger_model_for_an_easier_dispatch() -> None:
+    preferred = _engine("claude-code", "opus", LOCAL.generation)
+    choice = choose([_cli("claude-code")], "easy", frozenset({"general"}), preferred)
+    assert choice is not None
+    assert (choice.model, choice.effort) == ("opus", "low")
+
+
+def test_choose_refuses_a_preference_whose_engine_is_unavailable_or_unchecked() -> None:
+    preferred = _engine("claude-code", "sonnet", LOCAL.generation)
+    # Not checked in: the roster picks from what is left.
+    candidates = [_cli("claude-code", checked_in=False), _cli("codex")]
+    choice = choose(candidates, "medium", frozenset({"general"}), preferred)
+    assert choice is not None
+    assert choice.kind == "codex"
+    # Unavailable: same.
+    candidates = [_cli("claude-code", available=False), _openai()]
+    choice = choose(candidates, "medium", frozenset({"general"}), preferred)
+    assert choice is not None
+    assert choice.kind == "openai"
+    # Nothing usable: the preference cannot conjure an engine.
+    assert choose([_cli("claude-code", checked_in=False)], "medium", None, preferred) is None
+
+
+def test_choose_refuses_a_preference_not_cleared_for_the_dispatch_labels() -> None:
+    preferred = _engine("claude-code", "sonnet", CLOUD.generation)
+    candidates = [_cli("claude-code", trust=CLOUD), _cli("codex", trust=LOCAL)]
+    choice = choose(candidates, "medium", frozenset({"health"}), preferred)
+    assert choice is not None
+    assert choice.kind == "codex", "the cleared engine wins over the uncleared preference"
+
+
+def test_choose_refuses_a_preferred_model_below_the_difficulty_tier() -> None:
+    preferred = _engine("claude-code", "haiku", LOCAL.generation)
+    choice = choose([_cli("claude-code")], "hard", frozenset({"general"}), preferred)
+    assert choice is not None
+    assert (choice.model, choice.effort) == ("opus", "high")
+
+
+def test_a_hard_dispatch_is_never_downgraded_to_keep_a_worker() -> None:
+    candidates = [_cli("claude-code"), _cli("codex"), _cli("opencode", models=("vendor/pro",))]
+    for kind, model in (("opencode", "vendor/pro"), ("codex", None), ("claude-code", "sonnet")):
+        preferred = _engine(kind, model, LOCAL.generation)
+        choice = choose(candidates, "hard", frozenset({"general"}), preferred)
+        assert choice is not None
+        assert choice.kind == "claude-code", f"{kind} is a lower kind for a hard dispatch"
+        assert choice.model == "opus"
+
+
+def test_choose_refuses_a_preference_whose_trust_generation_changed() -> None:
+    changed = LOCAL.generation + 1
+    preferred = _engine("claude-code", "sonnet", changed)
+    choice = choose([_cli("claude-code")], "medium", frozenset({"general"}), preferred)
+    assert choice is not None
+    assert choice.trust_generation == LOCAL.generation
+    # The engine kind is unchanged, so the roster's own pick is the same; only the generation
+    # moved, which the Core reports as a trust reset.
+    assert choice.model == "sonnet"
+
+
+def test_choose_ignores_a_preference_with_an_unknown_engine() -> None:
+    choice = choose(
+        [_cli("claude-code")], "medium", frozenset({"general"}), _engine("ghost", "x", 0)
+    )
+    assert choice is not None
+    assert choice.kind == "claude-code"
 
 
 # ------------------------------------------------------------------ RosterHarness
@@ -335,7 +423,8 @@ async def test_roster_runs_a_claude_code_dispatch_in_its_workspace(tmp_path: Pat
     harness, fallback = _harness(source, claude_calls=claude_calls)
     envelope = _envelope(difficulty="easy", workspace=tmp_path)
     result = await harness.run(envelope)
-    assert result.engine == "claude-code:haiku effort=low"
+    assert result.engine == f"claude-code:haiku trust={LOCAL.generation}"
+    assert (result.model, result.trust_generation) == ("haiku", LOCAL.generation)
     assert result.report == "ran on claude-code"
     assert result.provenance.adapter == "workspace:claude-code", "the agent that ran is named"
     assert claude_calls == [(tmp_path, "haiku")]
@@ -351,7 +440,7 @@ async def test_roster_runs_codex_and_opencode_dispatches_as_workspace_clis(
     envelope = _envelope(difficulty="hard", workspace=tmp_path)
     harness, _fallback = _harness(FixedSource([_cli("codex")]))
     result = await harness.run(envelope)
-    assert result.engine == "codex effort=high"
+    assert result.engine == f"codex trust={LOCAL.generation}"
     assert result.report == "ran on cli-codex"
     (built,) = StubCliAgent.built
     assert (built.kind, built.cwd, built.workspace, built.model) == ("codex", tmp_path, True, None)
@@ -361,7 +450,7 @@ async def test_roster_runs_codex_and_opencode_dispatches_as_workspace_clis(
     harness, _fallback = _harness(source)
     envelope = _envelope(difficulty="easy", workspace=tmp_path)
     result = await harness.run(envelope)
-    assert result.engine == "opencode:vendor/mini effort=low"
+    assert result.engine == f"opencode:vendor/mini trust={LOCAL.generation}"
     (built,) = StubCliAgent.built
     assert (built.kind, built.cwd, built.workspace) == ("opencode", tmp_path, True)
     assert built.model == "vendor/mini"
@@ -373,7 +462,7 @@ async def test_roster_runs_an_openai_slot_as_one_ask_of_its_agent() -> None:
     source = FixedSource([_openai(agent=agent, model="slot-model")])
     harness, fallback = _harness(source)
     result = await harness.run(_envelope(difficulty="medium"))
-    assert result.engine == "openai:slot-model effort=medium"
+    assert result.engine == f"openai:slot-model trust={CLOUD.generation}"
     assert result.report == "ran on slot-engine"
     assert result.provenance.adapter == "ask:slot-engine"
     assert not fallback.ran
@@ -408,7 +497,7 @@ async def test_a_check_in_reaches_the_next_dispatch_without_a_restart() -> None:
     source.candidates = [replace(source.candidates[0], checked_in=True)]
     second = await harness.run(_envelope(difficulty="medium"))
     assert second.report == "ran on claude-code"
-    assert second.engine == "claude-code:sonnet effort=medium"
+    assert second.engine == f"claude-code:sonnet trust={LOCAL.generation}"
     assert len(fallback.ran) == 1
 
 
@@ -436,9 +525,9 @@ async def test_roster_does_not_send_to_an_engine_that_is_not_cleared(tmp_path: P
 
 def test_engine_of_formats_kind_model_and_effort() -> None:
     choice = Choice(id="codex", kind="codex", model=None, effort="medium")
-    assert engine_of(choice) == "codex effort=medium"
-    choice = Choice(id="x", kind="openai", model="m", effort="high")
-    assert engine_of(choice) == "openai:m effort=high"
+    assert engine_of(choice) == "codex trust=0"
+    choice = Choice(id="x", kind="openai", model="m", effort="high", trust_generation=7)
+    assert engine_of(choice) == "openai:m trust=7"
 
 
 def test_a_pinned_claude_code_model_wins_over_the_difficulty_alias() -> None:

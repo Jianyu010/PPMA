@@ -265,7 +265,11 @@ a hard dispatch is never downgraded to keep a Worker. The effort level still fol
 dispatch. Otherwise the roster picks as it does today and the Worker resets with reason `model`.
 The preference travels as an opaque `DispatchEnvelope.preferred_engine`, copied from the
 Worker's partition, read by `choose(..., preferred_engine)` in
-`hyper_agent/adapters/harnesses/roster.py`; no engine name enters `ppma.core`.
+`hyper_agent/adapters/harnesses/roster.py`; no engine name enters `ppma.core`. The string names
+the engine kind, its model and the engine's trust generation, never the effort; the generation
+is a stable fingerprint of the pinned `EngineTrust` (`hyper_agent/ports/trust.py`), so it changes
+exactly when the level or the cleared labels do. The Core writes back what the roster ran
+(`DispatchResult.engine`, `model`, `trust_generation`, #1006).
 
 **Staleness is not a reset.** A commit that supersedes what an earlier message said reaches the
 Worker as a delta that states the change (point 3), which #871 found the model reads correctly; a
