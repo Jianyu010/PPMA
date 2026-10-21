@@ -732,3 +732,46 @@ async def test_one_unreadable_thread_after_expiry_does_not_hold_back_the_others(
     finally:
         runtime.close()
         await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_an_upgraded_install_reports_the_threads_already_in_its_inbox(
+    tmp_path: Path,
+) -> None:
+    """F3: a database from before thread state backfills the import window's threads once."""
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    holders: list[dict[str, Any]] = []
+    upstream.receive("a", "Still open")
+    upstream.receive("b", "Archived", labels=["UNREAD"])
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages, holders)
+    try:
+        await settle(runtime, connector)
+        with runtime.transaction() as conn:  # the tables an older connector never had
+            for table in ("gmail_messages", "gmail_holder_state", "gmail_refresh"):
+                conn.execute(f"DROP TABLE {table}")
+    finally:
+        runtime.close()
+        await client.aclose()
+    holders.clear()
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages, holders)
+    try:
+        await settle(runtime, connector)
+        assert payloads(holders) == [
+            {"work": "gmail://thread/thread-a", "holder": "none", "title": "Still open"}
+        ]
+        upstream.archive("a")
+        await settle(runtime, connector)
+        assert [p.get("closed") for p in payloads(holders)] == [None, True]
+    finally:
+        runtime.close()
+        await client.aclose()
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages, holders)
+    try:
+        requests = len(upstream.requests)
+        await settle(runtime, connector)
+        listings = [p for _, p in upstream.requests[requests:] if p.endswith("/messages")]
+        assert not listings  # the backfill ran once
+    finally:
+        runtime.close()
+        await client.aclose()

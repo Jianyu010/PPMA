@@ -47,6 +47,16 @@ class GmailConnector:
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS gmail_pending (id TEXT PRIMARY KEY, code INTEGER)"
             )
+            # An install from before thread state has seen mail but no threads: read the import
+            # window's threads once, or its open threads are never reported (#1007).
+            if (
+                conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='gmail_messages'"
+                ).fetchone()
+                is None
+                and conn.execute("SELECT 1 FROM gmail_seen LIMIT 1").fetchone() is not None
+            ):
+                write_value(conn, reconcile.BACKFILL, "1")
             # Each message's labels and subject, so a thread's open/closed state recomputes from
             # history label changes; and the app.holder payload last reported per thread
             # (ADR-0041 point 8).
@@ -203,11 +213,17 @@ class GmailConnector:
                     cursor = None
             if cursor is None:
                 await self._pages(None)
-            throttled = await reconcile.refresh(self.runtime, self.api)
-            # Before the unreadable check: one bad message must not hold back every close.
-            throttled = await reconcile.report(self.runtime, self.api, self.clock) or throttled
-            if throttled is not None:
-                raise throttled
+            # A failure here is raised only after the holder report: one bad listing, thread
+            # or message must not hold back every close.
+            failure: ProviderError | None = None
+            try:
+                await reconcile.backfill(self.runtime, self.api)
+            except ProviderError as exc:
+                failure = exc
+            failure = await reconcile.refresh(self.runtime, self.api) or failure
+            failure = await reconcile.report(self.runtime, self.api, self.clock) or failure
+            if failure is not None:
+                raise failure
             with self.runtime.transaction() as conn:
                 unresolved = conn.execute(
                     "SELECT 1 FROM gmail_pending UNION ALL SELECT 1 FROM gmail_refresh LIMIT 1"

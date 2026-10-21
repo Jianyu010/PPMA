@@ -1,17 +1,53 @@
 """The Gmail threads' stored state reconciled with Gmail, and the holder reports it drives.
 
-``refresh`` reads whole threads again when their labels may have changed unseen (history
-expired). ``report`` queues one ``app.holder`` per thread whose open/closed state changed
-(ADR-0039), confirming every close with Gmail's whole thread first (#1007). Both read threads
-in bounded batches, keep a failure per thread for a later sync, and return the rate limit that
-cut them short, if any, for the caller to raise once the other work is done.
+``backfill`` queues the import window's threads once, for an install that saw mail before the
+connector kept thread state. ``refresh`` reads whole threads again when their labels may have
+changed unseen (history expired, or the backfill). ``report`` queues one ``app.holder`` per thread
+whose open/closed state changed (ADR-0039), confirming every close with Gmail's whole thread
+first (#1007). Thread reads are bounded batches that keep a failure per thread for a later sync;
+the rate limit that cut them short, if any, is returned for the caller to raise once the other
+work is done.
 """
 
 from ppma_bridge.google.http import ProviderError
 from ppma_bridge.sdk import AppRuntime, Clock
+from ppma_bridge.sync import read_value, write_value
 
 from ppma_gmail import holders, state, threads
 from ppma_gmail.api import GmailAPI
+
+BACKFILL = "gmail/backfill"
+"""Set once on an install upgraded from before thread state (#1007)."""
+
+
+async def backfill(runtime: AppRuntime, api: GmailAPI) -> None:
+    """List the import window and queue each listed thread for a refresh; the flag clears only
+    once every page was listed, so a failed listing is tried again on the next sync."""
+    with runtime.transaction() as conn:
+        if not read_value(conn, BACKFILL):
+            return
+    found: dict[str, None] = {}
+    page: str | None = None
+    pages: set[str] = set()
+    while True:
+        answer = await api.messages(page)
+        references = answer.get("messages", [])
+        if not isinstance(references, list):
+            raise ProviderError(502, "Gmail returned an invalid message list.")
+        for reference in references:
+            thread_id = reference.get("threadId") if isinstance(reference, dict) else None
+            if isinstance(thread_id, str):
+                found[thread_id] = None
+        following = answer.get("nextPageToken")
+        if following is None:
+            break
+        if not isinstance(following, str) or not following or following in pages:
+            raise ProviderError(502, "Gmail returned an invalid or repeated page.")
+        pages.add(following)
+        page = following
+    with runtime.transaction() as conn:
+        state.queue_refresh(conn, found)
+        write_value(conn, BACKFILL, "")
 
 
 async def refresh(runtime: AppRuntime, api: GmailAPI) -> ProviderError | None:
@@ -69,4 +105,4 @@ async def report(runtime: AppRuntime, api: GmailAPI, clock: Clock) -> ProviderEr
     return throttled
 
 
-__all__ = ["refresh", "report"]
+__all__ = ["BACKFILL", "backfill", "refresh", "report"]
