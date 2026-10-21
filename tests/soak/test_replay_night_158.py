@@ -119,6 +119,159 @@ def _bag(rows: list[dict[str, Any]], *, tap: bool = False) -> Counter[str]:
     )
 
 
+def _outcome_id_mapping(
+    recorded: list[dict[str, Any]], replayed: list[dict[str, Any]]
+) -> dict[str, str]:
+    """Map only outcome decision IDs anchored by the *same* incoming outcome event.
+
+    ULID serial allocation is sensitive to concurrent, otherwise independent lane
+    tasks. Never discard the identifiers: rename their references consistently,
+    after proving that their originating decisions have identical other fields.
+    """
+    def outcomes(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        found: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            trigger = row.get("trigger")
+            if row.get("kind") != "decision" or not isinstance(trigger, dict):
+                continue
+            if trigger.get("kind") != "outcome":
+                continue
+            ref = trigger.get("ref")
+            assert isinstance(ref, str) and ref and ref not in found, (
+                "missing or duplicate outcome trigger"
+            )
+            assert isinstance(row.get("decision_id"), str), "missing outcome decision ID"
+            found[ref] = row
+        return found
+
+    rec, rep = outcomes(recorded), outcomes(replayed)
+    assert rec.keys() == rep.keys(), "record/replay outcomes have different causes"
+    mapping: dict[str, str] = {}
+    for ref, before in rec.items():
+        after = rep[ref]
+        def without_id(row: dict[str, Any]) -> dict[str, Any]:
+            return {key: value for key, value in row.items() if key != "decision_id"}
+
+        assert _canon(without_id(before)) == _canon(without_id(after)), (
+            f"outcome decision changed semantically: {ref}"
+        )
+        source, target = after["decision_id"], before["decision_id"]
+        if source != target:
+            assert source not in mapping and target not in mapping.values(), (
+                "outcome ID mapping is not one-to-one"
+            )
+            mapping[source] = target
+
+    def decision_ids(rows: list[dict[str, Any]]) -> list[str]:
+        return [
+            row["decision_id"]
+            for row in rows
+            if row.get("kind") == "decision" and isinstance(row.get("decision_id"), str)
+        ]
+
+    # A rename cannot capture another decision, or hide duplicated IDs.
+    recorded_ids, replayed_ids = decision_ids(recorded), decision_ids(replayed)
+    assert len(recorded_ids) == len(set(recorded_ids)), "duplicate record decision ID"
+    assert len(replayed_ids) == len(set(replayed_ids)), "duplicate replay decision ID"
+    assert set(recorded_ids) == {mapping.get(value, value) for value in replayed_ids}, (
+        "non-outcome decision IDs differ, or outcome mapping aliases another decision"
+    )
+    return mapping
+
+
+def _rekey_outcomes(value: Any, mapping: dict[str, str], *, field: str = "") -> Any:
+    """Rename only typed decision-id fields and exact `decisions/<id>` state keys.
+
+    Business prose containing a bare ID is not necessarily an identifier reference.
+    """
+    if isinstance(value, dict):
+        def state_key(key: str) -> str:
+            prefix, sep, identifier = key.rpartition("/")
+            if sep and prefix == "decisions" and identifier in mapping:
+                return f"decisions/{mapping[identifier]}"
+            return key
+
+        return {
+            state_key(key): _rekey_outcomes(item, mapping, field=key)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_rekey_outcomes(item, mapping, field=field) for item in value]
+    if isinstance(value, str) and field == "decision_id":
+        return mapping.get(value, value)
+    return value
+
+
+def _outcome_example(decision_id: str, ref: str = "outcome-1") -> dict[str, Any]:
+    return {
+        "kind": "decision",
+        "decision_id": decision_id,
+        "trigger": {"kind": "outcome", "ref": ref},
+        "activation": "update_state",
+        "rationale": "outcome: no records beyond the command having run",
+        "basis": [{"kind": "event", "ref": ref}],
+        "command_ids": [],
+    }
+
+
+def test_outcome_id_mapping_preserves_timer_causality() -> None:
+    before, after = _outcome_example("decision-a"), _outcome_example("decision-b")
+    timer = {
+        "kind": "timer", "timer_id": "expiry:command-1",
+        "name": "command_expiry", "status": "discarded",
+        "decision_id": "decision-a",
+    }
+    remapped_timer = {**timer, "decision_id": "decision-b"}
+    old, new = [before, timer], [after, remapped_timer]
+    assert _bag(old) != _bag(new)
+    mapping = _outcome_id_mapping(old, new)
+    assert mapping == {"decision-b": "decision-a"}
+    assert _bag(old) == _bag(_rekey_outcomes(new, mapping))
+    assert _rekey_outcomes({"decisions/decision-b": after}, mapping) == {
+        "decisions/decision-a": before
+    }
+
+
+def test_outcome_id_mapping_rejects_semantic_change() -> None:
+    before, after = _outcome_example("decision-a"), _outcome_example("decision-b")
+    after["rationale"] = "a different decision"
+    with pytest.raises(AssertionError, match="changed semantically"):
+        _outcome_id_mapping([before], [after])
+
+
+def test_outcome_id_mapping_rejects_missing_or_duplicate_causes() -> None:
+    before, after = _outcome_example("decision-a"), _outcome_example("decision-b")
+    with pytest.raises(AssertionError, match="different causes"):
+        _outcome_id_mapping([before], [_outcome_example("decision-b", "other-outcome")])
+    with pytest.raises(AssertionError, match="duplicate outcome trigger"):
+        _outcome_id_mapping([before], [after, _outcome_example("decision-c")])
+
+
+def test_outcome_id_mapping_does_not_hide_broken_timer_reference() -> None:
+    before, after = _outcome_example("decision-a"), _outcome_example("decision-b")
+    old = [before, {"kind": "timer", "decision_id": "decision-a", "status": "discarded"}]
+    broken = [after, {"kind": "timer", "decision_id": "unrelated", "status": "discarded"}]
+    mapping = _outcome_id_mapping(old, broken)
+    assert _bag(old) != _bag(_rekey_outcomes(broken, mapping))
+
+
+def test_outcome_id_mapping_rejects_other_decision_id_drift() -> None:
+    before, after = _outcome_example("decision-a"), _outcome_example("decision-b")
+    ordinary = {"kind": "decision", "decision_id": "ordinary-a",
+                "trigger": {"kind": "surface", "ref": "surface:3"}}
+    changed = {**ordinary, "decision_id": "ordinary-b"}
+    with pytest.raises(AssertionError, match="non-outcome decision"):
+        _outcome_id_mapping([before, ordinary], [after, changed])
+
+
+def test_outcome_id_mapping_does_not_rewrite_business_prose() -> None:
+    original = {"decision_id": "decision-b", "rationale": "decision-b",
+                "text": "decision-b", "other_id": "decision-b"}
+    assert _rekey_outcomes(original, {"decision-b": "decision-a"}) == {
+        **original, "decision_id": "decision-a"
+    }
+
+
 def _pin_operation_ingress(monkeypatch: pytest.MonkeyPatch) -> None:
     """Accept concurrently scheduled app posts in the same event order on both takes.
 
@@ -435,9 +588,19 @@ async def test_four_app_soak_history_parallel_dispatch_outcomes_replay_exactly(
     assert set(replay_observed.phases) == {"history", "operations"}
     assert replayed[5]["live"]["asks"] == 0
     assert replayed[5]["hits"]["asks"] > 0
-    assert _bag(record_observed.ledger, tap=True) == _bag(replay_observed.ledger, tap=True)
-    assert _bag(recorded[1]) == _bag(replayed[1]), "durable message ledger diverged"
+    # Production IDs may be allocated in a different order by independent lanes.
+    # Prove one-to-one equivalence of the outcome's cause and full decision first,
+    # then preserve every reference through all three strict comparisons.
+    id_map = _outcome_id_mapping(record_observed.ledger, replay_observed.ledger)
+    assert _bag(record_observed.ledger, tap=True) == _bag(
+        _rekey_outcomes(replay_observed.ledger, id_map), tap=True
+    )
+    assert _bag(recorded[1]) == _bag(
+        _rekey_outcomes(replayed[1], id_map)
+    ), "durable message ledger diverged"
     for label, rec, rep in zip(
         ("surface", "decisions", "dispatches"), recorded[2:5], replayed[2:5], strict=True
     ):
-        assert _canon(rec) == _canon(rep), f"{label} state diverged between isolated cores"
+        assert _canon(rec) == _canon(_rekey_outcomes(rep, id_map)), (
+            f"{label} state diverged between isolated cores"
+        )
