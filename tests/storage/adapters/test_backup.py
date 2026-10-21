@@ -761,6 +761,50 @@ async def test_reopening_budget_repairs_noncanonical_trigger_before_next_liabili
         assert fingerprint(connection) != repaired_marker
 
 
+@pytest.mark.parametrize("foreign_body", [
+    "UPDATE budget_revision SET revision = revision + 2 WHERE id = 1;",
+    "UPDATE budget_revision SET revision = revision + 1 WHERE id = 1; SELECT 1;",
+])
+@pytest.mark.anyio
+async def test_foreign_budget_revision_trigger_is_never_overwritten(
+    data: Path, foreign_body: str
+) -> None:
+    """F10: unknown/newer trigger DDL fails closed, without downgrading its semantics."""
+    store = data / "ppma.sqlite"
+    await _schema(store)
+    async with SqliteMonetaryBudget(store) as budget:
+        await budget.reserve(
+            "me", "dispatch-1", "physical-1", at=T0,
+            daily_ceiling=100, dispatch_ceiling=100, amount=60,
+        )
+    name = "budget_rev_budget_reservations_update"
+    with closing(sqlite3.connect(store)) as connection:
+        connection.execute(f"DROP TRIGGER {name}")
+        connection.execute(
+            f"CREATE TRIGGER {name} AFTER UPDATE ON budget_reservations BEGIN "
+            + foreign_body + " END"
+        )
+        connection.commit()
+        ddl = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?", (name,)
+        ).fetchone()
+        row = connection.execute(
+            "SELECT revision, generation FROM budget_revision WHERE id=1"
+        ).fetchone()
+        assert ddl is not None and row is not None
+        assert ":b" in fingerprint(connection)
+    with pytest.raises(ValueError, match="unknown budget revision trigger"):
+        SqliteMonetaryBudget(store)
+    with closing(sqlite3.connect(store)) as connection:
+        assert connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?", (name,)
+        ).fetchone() == ddl
+        assert connection.execute(
+            "SELECT revision, generation FROM budget_revision WHERE id=1"
+        ).fetchone() == row
+        assert ":b" in fingerprint(connection)
+
+
 @pytest.mark.anyio
 async def test_foreign_revision_schema_refuses_budget_writes_but_allows_safe_backup_hash(
     data: Path,
