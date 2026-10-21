@@ -139,10 +139,19 @@ async def apply_stream_liveness(
             continue
         if status.state == "disconnected":
             shaped = _shaped_by_disconnect(surfaces, message.id)
-            if not shaped:
+            prior: Mapping[str, Any] | None = records.get(status.app)
+            if prior is None:
+                stored = await state.get(space, outage_key(status.app))
+                prior = stored.value if stored is not None else None
+            # A repeat disconnect inherits: what the record still names and is still active
+            # rides the new record, or a later ok could never retire it.
+            inherited = _still_active(surfaces, _named_by(prior))
+            if not shaped and not inherited:
                 continue
             stream = await state.get(space, stream_key(status.app))
             if _stream_back(stream, status.since):
+                # Handled after its reconnect: what it shaped goes at once; the record, and
+                # what it already names, is the reconnect's to settle.
                 _retire_entries(
                     surfaces,
                     core_actor(message.id, at=now),
@@ -152,16 +161,10 @@ async def apply_stream_liveness(
                     lines=lines,
                 )
                 continue
-            prior: Mapping[str, Any] | None = records.get(status.app)
-            if prior is None:
-                stored = await state.get(space, outage_key(status.app))
-                prior = stored.value if stored is not None else None
-            # A repeat disconnect inherits: what the record still names and is still active
-            # rides the new record, or a later ok could never retire it.
-            inherited = _still_active(surfaces, _named_by(prior))
-            # The record's start never moves back: an older disconnect handled late joins a
-            # newer outage's record but keeps its later ``since`` and event (review F3), or a
-            # late ``ok`` from between the two would pass ``_newer_outage`` and retire it.
+            # The record's start is the latest outage's: a repeat disconnect moves it forward
+            # even when it only reinforced the entry (review F6), and an older disconnect
+            # handled late keeps the newer start and event (review F3). Either way, a late
+            # ``ok`` from between two outages fails ``_newer_outage`` and retires nothing.
             start: Mapping[str, Any] = (
                 prior
                 if prior is not None and _newer_outage(prior, status.since)
@@ -173,7 +176,8 @@ async def apply_stream_liveness(
                 "since": start["since"],
                 "entries": sorted({*shaped, *inherited}),
             }
-            lines.append(f"stream outage: {', '.join(shaped)} holds {status.app}'s disconnect")
+            held = ", ".join(shaped or inherited)
+            lines.append(f"stream outage: {held} holds {status.app}'s disconnect")
             continue
         record: Mapping[str, Any] | None = records.get(status.app)
         if record is None:

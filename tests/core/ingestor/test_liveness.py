@@ -283,3 +283,23 @@ async def test_a_naive_stored_since_is_not_later_and_fails_no_run() -> None:
         SPACE, stream_event("ok", message_id=EVENT3, since=2), skip_gate=True, decision_id=DECISION
     )
     assert not entries_of(proposal)["s1"].active
+
+
+async def test_a_repeat_disconnect_that_only_reinforced_still_moves_the_start_forward() -> None:
+    """Review F6: outage t1 recorded s1; a t3 disconnect only reinforces s1, yet the record now
+    starts at t3, so a late ``ok`` from t2 leaves s1 up."""
+    reinforce = {
+        "ingest.extract": extract(record("fact", "notes command stream disconnected")),
+        "ingest.jurisdiction": jurisdiction(
+            {"verb": "reinforce", "args": {"entry": "s1", "record": 0}, "reason": "again"}
+        ),
+    }
+    ingestor, _, state = build(reinforce)
+    await seed(state, entry("s1", text="notes command stream disconnected", until=at(24)))
+    await write(state, SPACE, (await outage("notes", "s1", since=1),))
+    proposal = await ingestor.ingest(
+        SPACE, stream_event("disconnected", since=3), skip_gate=True, decision_id=DECISION
+    )
+    stored = delta(proposal, outage_key("notes"))
+    assert stored["since"] == at(3).isoformat()
+    assert stored["entries"] == ["s1"]
