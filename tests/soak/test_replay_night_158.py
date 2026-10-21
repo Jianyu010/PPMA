@@ -342,6 +342,137 @@ def test_outcome_mapping_rejects_decision_state_key_collision() -> None:
         )
 
 
+def _dispatch_status_id_mapping(
+    recorded: list[dict[str, Any]], replayed: list[dict[str, Any]]
+) -> dict[str, str]:
+    """Map only identical, uniquely identified dispatch status message causes.
+
+    Status events have transport-generated message IDs, not outcome decision IDs.
+    Compare complete payloads and metadata before mapping those IDs alone.
+    """
+
+    def statuses(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        found: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            if row.get("type") != "ppma.dispatch_updated":
+                continue
+            payload = row.get("payload")
+            assert isinstance(payload, dict), "malformed dispatch status payload"
+            dispatch_id = payload.get("dispatch_id")
+            status = payload.get("status")
+            assert isinstance(dispatch_id, str), "missing dispatch status parent"
+            assert isinstance(status, str), "missing dispatch status kind"
+            key = json.dumps(payload, sort_keys=True, ensure_ascii=False)
+            assert key not in found, "ambiguous duplicate dispatch status"
+            assert isinstance(row.get("id"), str), "missing dispatch status message ID"
+            found[key] = row
+        return found
+
+    before, after = statuses(recorded), statuses(replayed)
+    assert before.keys() == after.keys(), "dispatch statuses or parents diverged"
+    mapping: dict[str, str] = {}
+    for key, rec in before.items():
+        rep = after[key]
+        record_fields = {name: value for name, value in rec.items() if name != "id"}
+        replay_fields = {name: value for name, value in rep.items() if name != "id"}
+        assert _canon(record_fields) == _canon(replay_fields), (
+            "dispatch status message content diverged"
+        )
+        source, target = rep["id"], rec["id"]
+        if source != target:
+            assert source not in mapping, "duplicate replay status message ID"
+            assert target not in mapping.values(), "duplicate recorded status message ID"
+            mapping[source] = target
+
+    def all_ids(rows: list[dict[str, Any]]) -> list[str]:
+        return [row["id"] for row in rows if isinstance(row.get("id"), str)]
+
+    a, b = all_ids(recorded), all_ids(replayed)
+    assert len(a) == len(set(a)), "duplicate recorded message ID"
+    assert len(b) == len(set(b)), "duplicate replay message ID"
+    aligned = [
+        mapping.get(row["id"], row["id"])
+        if row.get("type") == "ppma.dispatch_updated"
+        else row["id"]
+        for row in replayed
+    ]
+    assert set(a) == set(aligned), "unrelated message IDs differ, or status IDs collide"
+    return mapping
+
+
+def _rekey_dispatch_status_messages(
+    rows: list[dict[str, Any]], mapping: dict[str, str]
+) -> list[dict[str, Any]]:
+    """Change only the message ID of an already proven dispatch status pair."""
+    updated: list[dict[str, Any]] = []
+    for row in rows:
+        if row.get("type") == "ppma.dispatch_updated":
+            updated.append({**row, "id": mapping.get(row["id"], row["id"])})
+        else:
+            updated.append(row)
+    return updated
+
+
+def _dispatch_message(
+    message_id: str, *, dispatch_id: str = "dispatch-1", status: str = "reviewing"
+) -> dict[str, Any]:
+    return {
+        "id": message_id,
+        "type": "ppma.dispatch_updated",
+        "payload": {"dispatch_id": dispatch_id, "status": status, "progress": None},
+        "occurred_at": "2026-10-21T12:00:00Z",
+        "source": {"app": "ppma"},
+    }
+
+
+def test_dispatch_status_message_id_causal_mapping() -> None:
+    recorded = [_dispatch_message("status-167")]
+    replayed = [_dispatch_message("status-166")]
+    mapping = _dispatch_status_id_mapping(recorded, replayed)
+    assert mapping == {"status-166": "status-167"}
+    assert _rekey_dispatch_status_messages(replayed, mapping) == recorded
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        "wrong_parent",
+        "wrong_status",
+        "wrong_progress",
+        "wrong_timestamp",
+        "missing_status",
+        "duplicate_status",
+        "unrelated_id",
+        "id_collision",
+    ],
+)
+def test_dispatch_status_message_id_mapping_rejects_drift(changed: str) -> None:
+    recorded = [
+        _dispatch_message("status-167"),
+        {"id": "external-id", "type": "diet.meal_logged", "payload": {"meal": "lunch"}},
+    ]
+    replayed = json.loads(json.dumps(recorded))
+    replayed[0]["id"] = "status-166"
+    if changed == "wrong_parent":
+        replayed[0]["payload"]["dispatch_id"] = "other-dispatch"
+    elif changed == "wrong_status":
+        replayed[0]["payload"]["status"] = "completed"
+    elif changed == "wrong_progress":
+        replayed[0]["payload"]["progress"] = 0.5
+    elif changed == "wrong_timestamp":
+        replayed[0]["occurred_at"] = "2026-10-21T12:01:00Z"
+    elif changed == "missing_status":
+        replayed.pop(0)
+    elif changed == "duplicate_status":
+        replayed.append(_dispatch_message("other-status"))
+    elif changed == "unrelated_id":
+        replayed[-1]["id"] = "different-event"
+    elif changed == "id_collision":
+        replayed[-1]["id"] = "status-167"
+    with pytest.raises(AssertionError):
+        _dispatch_status_id_mapping(recorded, replayed)
+
+
 def _pin_operation_ingress(monkeypatch: pytest.MonkeyPatch) -> None:
     """Accept concurrently scheduled app posts in the same event order on both takes.
 
@@ -665,9 +796,11 @@ async def test_four_app_soak_history_parallel_dispatch_outcomes_replay_exactly(
     assert _bag(record_observed.ledger, tap=True) == _bag(
         _rekey_outcomes(replay_observed.ledger, id_map), tap=True
     )
-    assert _bag(recorded[1]) == _bag(_rekey_outcomes(replayed[1], id_map)), (
-        "durable message ledger diverged"
-    )
+    replayed_messages = _rekey_outcomes(replayed[1], id_map)
+    status_map = _dispatch_status_id_mapping(recorded[1], replayed_messages)
+    assert _bag(recorded[1]) == _bag(
+        _rekey_dispatch_status_messages(replayed_messages, status_map)
+    ), "durable message ledger diverged"
     for label, rec, rep in zip(
         ("surface", "decisions", "dispatches"), recorded[2:5], replayed[2:5], strict=True
     ):
