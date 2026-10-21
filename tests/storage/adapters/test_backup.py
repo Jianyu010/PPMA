@@ -376,6 +376,7 @@ async def test_due_backup_captures_budget_only_liability_changes(
             dispatch_ceiling=100,
             amount=60,
         )
+        clock.now += timedelta(minutes=5)
         reserved = await root.run_if_due()
         assert reserved is not None
         assert reserved.outcome == "ok"
@@ -383,6 +384,7 @@ async def test_due_backup_captures_budget_only_liability_changes(
         assert await root.run_if_due() is None
 
         await budget.mark_unknown("physical-1")
+        clock.now += timedelta(minutes=5)
         unknown = await root.run_if_due()
         assert unknown is not None
         assert unknown.outcome == "ok"
@@ -390,6 +392,7 @@ async def test_due_backup_captures_budget_only_liability_changes(
         assert await root.run_if_due() is None
 
         await budget.settle("physical-1", actual=20)
+        clock.now += timedelta(minutes=5)
         settled = await root.run_if_due()
         assert settled is not None
         assert settled.outcome == "ok"
