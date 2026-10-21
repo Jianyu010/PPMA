@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import importlib
 import json
@@ -685,7 +686,7 @@ class EngineManager:
             self._status["main"] = "failing"
             self._detail["main"] = f"Cannot load engine settings: {type(exc).__name__}"
 
-    def _load_key(self, slot: Slot, base_url: str | None) -> str | None:
+    def _load_key(self, slot: Slot, base_url: str | None, *, migrate: bool = True) -> str | None:
         """The slot's keychain key for ``base_url``, binding a plain entry once (#936).
 
         The key is handed out only when the keychain entry says it was saved for this
@@ -700,6 +701,10 @@ class EngineManager:
         if bound is None:
             if not isinstance(base_url, str) or not base_url:
                 return None
+            if not migrate:
+                # A probe reads as the engine does but never writes: the rewrite belongs to
+                # the load, under no race with a save, and is not retried at 1 Hz (#936).
+                return key
             try:
                 self._secrets.set(slot, _pack_key(base_url, key))
             except RuntimeError:
@@ -1013,8 +1018,10 @@ class EngineManager:
                 except RuntimeError:
                     if config["kind"] is not None or change.clear_api_key or keyed is not None:
                         raise
-                    # A Disconnect with no openai backend has no key of its own: a locked
-                    # vault must not block it, and the next load drops a stranded entry.
+                    # A Disconnect with no openai backend on a vault that cannot be read:
+                    # the credential is still removed, whatever its form, or the Disconnect
+                    # fails here and says so; it never leaves a key behind (#936).
+                    self._secrets.delete(slot)
                     old_entry = None
                 bound, saved_key = _unpack_key(old_entry)
                 # The key is kept only when the keychain entry itself was saved for the
@@ -1128,7 +1135,9 @@ class EngineManager:
                 try:
                     # The probe dials the configured URL: only a key bound to it, read as
                     # the built engine read it, a plain entry's migration included (#936).
-                    key = await asyncio.to_thread(self._load_key, slot, config["base_url"])
+                    key = await asyncio.to_thread(
+                        functools.partial(self._load_key, slot, config["base_url"], migrate=False)
+                    )
                 except RuntimeError:
                     result = (False, "OS keychain is unavailable")
                 else:
@@ -1232,7 +1241,7 @@ class EngineManager:
                 return None
             # ... and only when the keychain entry itself is bound to that URL (#936): read
             # as the built engine read it, so a plain entry kept after a refused rewrite works.
-            return self._load_key(slot, base_url)
+            return self._load_key(slot, base_url, migrate=False)
 
     async def probe(self, slot: Slot, change: EngineUpdate) -> EngineView:
         """Test unsaved editor values without persisting, swapping engines or changing health.

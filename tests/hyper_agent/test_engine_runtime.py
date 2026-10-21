@@ -1939,13 +1939,20 @@ def test_malformed_remembered_entry_is_dropped_not_fatal(tmp_path: Path) -> None
     assert set(view.remembered) == {"codex", "opencode"}
 
 
-def test_the_probes_read_a_plain_key_kept_after_a_refused_rewrite(tmp_path: Path) -> None:
+def test_the_probes_read_a_plain_key_kept_after_a_refused_rewrite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """#936 review F4: a key the built engine got after a refused rewrite is the probes' too."""
 
     class NoRewrites(MemorySecrets):
-        """Reads work; every write is refused."""
+        """Reads work; every write is refused, and counted."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.writes = 0
 
         def set(self, slot: str, secret: str) -> None:
+            self.writes += 1
             raise RuntimeError("OS keychain refused the credential")
 
     path = tmp_path / "engines.json"
@@ -1959,23 +1966,48 @@ def test_the_probes_read_a_plain_key_kept_after_a_refused_rewrite(tmp_path: Path
         encoding="utf-8",
     )
     manager = EngineManager(path=path, secrets=keychain)
+    assert keychain.writes == 1  # the load's one rewrite attempt
     assert manager._saved_probe_key("main", url) == "legacy-plain-key"
     assert manager._saved_probe_key("main", "https://other.example/v1") is None
+    probed: list[str | None] = []
+
+    def ready(base_url: str, model: str, secret: str | None) -> tuple[bool, str | None]:
+        probed.append(secret)
+        return True, None
+
+    monkeypatch.setattr("ppma.bootstrap.engine_runtime._model_ready", ready)
+    asyncio.run(manager._probe_slot("main"))
+    assert probed == ["legacy-plain-key"]
+    # Review F7/F9: the probes read only; the rewrite is the load's, never a probe's.
+    assert keychain.writes == 1
     assert keychain.data["main"] == "legacy-plain-key"
 
 
-def test_a_locked_vault_does_not_block_a_disconnect_with_no_openai_backend(
+def test_a_disconnect_on_an_unreadable_vault_still_removes_the_credential(
     tmp_path: Path,
 ) -> None:
-    """#936 review F5: a Disconnect with no key of its own needs no keychain."""
+    """#936 review F5/F8: a vault that cannot be read does not block a Disconnect with no openai
+    backend, and the credential still goes, bound or plain; one it cannot remove fails it."""
 
-    class Locked(MemorySecrets):
+    class Unreadable(MemorySecrets):
         def get(self, slot: str) -> str | None:
             raise RuntimeError("OS keychain is locked")
 
-    manager = EngineManager(path=tmp_path / "engines.json", secrets=Locked())
+    keychain = Unreadable()
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=keychain)
     manager.update("main", EngineUpdate(kind="codex"))
+    keychain.data["main"] = json.dumps({"base_url": "https://api.example/v1", "key": "k"})
     assert manager.update("main", EngineUpdate(kind=None)).kind is None
+    assert "main" not in keychain.data
+
+    class Locked(Unreadable):
+        def delete(self, slot: str) -> None:
+            raise RuntimeError("OS keychain is locked")
+
+    manager = EngineManager(path=tmp_path / "other.json", secrets=Locked())
+    manager.update("main", EngineUpdate(kind="codex"))
+    with pytest.raises(RuntimeError):
+        manager.update("main", EngineUpdate(kind=None))
 
 
 def test_a_disconnected_slot_binds_a_plain_key_to_its_remembered_url(tmp_path: Path) -> None:
