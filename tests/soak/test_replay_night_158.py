@@ -128,6 +128,7 @@ def _outcome_id_mapping(
     tasks. Never discard the identifiers: rename their references consistently,
     after proving that their originating decisions have identical other fields.
     """
+
     def outcomes(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         found: dict[str, dict[str, Any]] = {}
         for row in rows:
@@ -137,9 +138,9 @@ def _outcome_id_mapping(
             if trigger.get("kind") != "outcome":
                 continue
             ref = trigger.get("ref")
-            assert isinstance(ref, str) and ref and ref not in found, (
-                "missing or duplicate outcome trigger"
-            )
+            assert isinstance(ref, str), "outcome trigger must be a string"
+            assert ref, "missing outcome trigger"
+            assert ref not in found, "duplicate outcome trigger"
             assert isinstance(row.get("decision_id"), str), "missing outcome decision ID"
             found[ref] = row
         return found
@@ -149,6 +150,7 @@ def _outcome_id_mapping(
     mapping: dict[str, str] = {}
     for ref, before in rec.items():
         after = rep[ref]
+
         def without_id(row: dict[str, Any]) -> dict[str, Any]:
             return {key: value for key, value in row.items() if key != "decision_id"}
 
@@ -157,9 +159,8 @@ def _outcome_id_mapping(
         )
         source, target = after["decision_id"], before["decision_id"]
         if source != target:
-            assert source not in mapping and target not in mapping.values(), (
-                "outcome ID mapping is not one-to-one"
-            )
+            assert source not in mapping, "duplicate replay outcome ID"
+            assert target not in mapping.values(), "duplicate recorded outcome ID"
             mapping[source] = target
 
     def decision_ids(rows: list[dict[str, Any]]) -> list[str]:
@@ -185,6 +186,7 @@ def _rekey_outcomes(value: Any, mapping: dict[str, str], *, field: str = "") -> 
     Business prose containing a bare ID is not necessarily an identifier reference.
     """
     if isinstance(value, dict):
+
         def state_key(key: str) -> str:
             prefix, sep, identifier = key.rpartition("/")
             if sep and prefix == "decisions" and identifier in mapping:
@@ -217,8 +219,10 @@ def _outcome_example(decision_id: str, ref: str = "outcome-1") -> dict[str, Any]
 def test_outcome_id_mapping_preserves_timer_causality() -> None:
     before, after = _outcome_example("decision-a"), _outcome_example("decision-b")
     timer = {
-        "kind": "timer", "timer_id": "expiry:command-1",
-        "name": "command_expiry", "status": "discarded",
+        "kind": "timer",
+        "timer_id": "expiry:command-1",
+        "name": "command_expiry",
+        "status": "discarded",
         "decision_id": "decision-a",
     }
     remapped_timer = {**timer, "decision_id": "decision-b"}
@@ -257,18 +261,26 @@ def test_outcome_id_mapping_does_not_hide_broken_timer_reference() -> None:
 
 def test_outcome_id_mapping_rejects_other_decision_id_drift() -> None:
     before, after = _outcome_example("decision-a"), _outcome_example("decision-b")
-    ordinary = {"kind": "decision", "decision_id": "ordinary-a",
-                "trigger": {"kind": "surface", "ref": "surface:3"}}
+    ordinary = {
+        "kind": "decision",
+        "decision_id": "ordinary-a",
+        "trigger": {"kind": "surface", "ref": "surface:3"},
+    }
     changed = {**ordinary, "decision_id": "ordinary-b"}
     with pytest.raises(AssertionError, match="non-outcome decision"):
         _outcome_id_mapping([before, ordinary], [after, changed])
 
 
 def test_outcome_id_mapping_does_not_rewrite_business_prose() -> None:
-    original = {"decision_id": "decision-b", "rationale": "decision-b",
-                "text": "decision-b", "other_id": "decision-b"}
+    original = {
+        "decision_id": "decision-b",
+        "rationale": "decision-b",
+        "text": "decision-b",
+        "other_id": "decision-b",
+    }
     assert _rekey_outcomes(original, {"decision-b": "decision-a"}) == {
-        **original, "decision_id": "decision-a"
+        **original,
+        "decision_id": "decision-a",
     }
 
 
