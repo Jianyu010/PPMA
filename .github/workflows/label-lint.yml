@@ -7,6 +7,10 @@ name: Label lint
 on:
   issues:
     types: [opened, edited, labeled, unlabeled]
+  push:
+    branches: [main]
+    paths: [LABELING.md]
+  workflow_dispatch:
 
 permissions:
   issues: write
@@ -17,6 +21,7 @@ concurrency:
 
 jobs:
   lint:
+    if: ${{ github.event_name == 'issues' }}
     runs-on: [self-hosted, ppma-gate] # hosted runners are billing-blocked (#342)
     timeout-minutes: 5
     steps:
@@ -65,4 +70,27 @@ jobs:
                   name: 'status/triage'});
               }
               await write(`${marker}\nLabels are complete; \`status/triage\` removed.`);
+
+  sync-relevance-label:
+    # Reuse the existing trusted runner workflow (no new runner hook deployment).
+    # A GITHUB_TOKEN merge may not emit push: maintainers can dispatch manually.
+    if: ${{ github.event_name != 'issues' }}
+    runs-on: [self-hosted, ppma-gate]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const {owner, repo} = context.repo;
+            const name = 'pr/still-relevant';
+            try {
+              await github.rest.issues.getLabel({owner, repo, name});
+              core.info(`${name} already exists`);
+            } catch (err) {
+              if (err.status !== 404) throw err;
+              await github.rest.issues.createLabel({
+                owner, repo, name, color: '5319E7',
+                description: 'Maintainer reconfirmed relevance after reviewing current main and linked Issues'
+              });
+            }
             }

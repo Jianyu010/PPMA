@@ -51,9 +51,10 @@ def test_gate_jobs_fetch_main_scripts_without_git() -> None:
         assert source.count(fetch + "--retry-max-time 55") == jobs
         assert "/contents/scripts/$f?ref=$REF" in source
     queue = (WORKFLOWS / "gate-queue.yml").read_text(encoding="utf-8")
-    # main's rules, at one commit: ci_gate.py and ci_merge.py from one tree (#513 review)
+    # main's rules, at one commit: gate, merge and relevance modules from one tree.
     assert queue.count("REF: ${{ github.sha }}") == 3
-    assert "for f in ci_gate.py ci_merge.py; do" in queue
+    assert "for f in ci_gate.py ci_merge.py ci_pr_relevance.py; do" in queue
+    assert "three requests can take 165 s" in queue
     assert "working-directory: ${{ runner.temp }}/gate" in queue
 
 

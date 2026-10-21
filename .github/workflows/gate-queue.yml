@@ -28,11 +28,6 @@
 name: Gate queue
 
 on:
-  # Trusted main-branch events; no PR head code is checked out or executed.
-  issues:
-    types: [edited, closed, reopened, labeled, unlabeled, assigned, unassigned, milestoned, demilestoned]
-  pull_request_target:
-    types: [closed]
   workflow_run:
     workflows: [CI, PR hygiene, OpenCode Review, Gate]
     types: [completed] # not in_progress: see revoke
@@ -90,8 +85,6 @@ jobs:
   auto:
     if: >-
       ${{ github.event_name == 'schedule'
-      || github.event_name == 'issues'
-      || (github.event_name == 'pull_request_target' && github.event.pull_request.merged)
       || (github.event_name == 'workflow_dispatch'
           && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
       || (github.event_name == 'workflow_run'
@@ -139,7 +132,7 @@ jobs:
           REQUIRED_CHECKS: check,hygiene
           PR: ${{ inputs.pr }}
           SHA: ${{ github.event.workflow_run.head_sha }}
-          SWEEP: ${{ github.event_name == 'schedule' || github.event_name == 'issues' || github.event_name == 'pull_request_target' }}
+          SWEEP: ${{ github.event_name == 'schedule' }}
         run: |
           export PYTHONPATH="$RUNNER_TEMP/gate"
           if [ "$SWEEP" = "true" ]; then
@@ -154,8 +147,6 @@ jobs:
     needs: [revoke, auto]
     if: >-
       ${{ !cancelled() && (github.event_name == 'schedule'
-      || github.event_name == 'issues'
-      || (github.event_name == 'pull_request_target' && github.event.pull_request.merged)
       || (github.event_name == 'workflow_dispatch'
           && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
       || (github.event_name == 'workflow_run' && github.event.action == 'completed'
@@ -181,9 +172,8 @@ jobs:
     steps:
       - name: Fetch main's gate scripts (contents API, not git)
         # One API request per file at a pinned commit, bounded by curl's timeouts and retries (at
-        # most 55 s a file, so two fit the step): a git checkout on the wiped workspace hung for
-        # 2x 133 s whenever github.com stalled (#510).
-        timeout-minutes: 2
+        # most 55 s a file; three requests can take 165 s): a checkout used to hang (#510).
+        timeout-minutes: 3
         env:
           GH_TOKEN: ${{ github.token }}
           REF: ${{ github.sha }} # main's commit this run belongs to (dispatches run from main only)

@@ -19,19 +19,32 @@ semantic conflicts.
 - If **five PRs merged into main** since PR creation or the last **maintainer**
   `pr/still-relevant` attestation, an old PR needs a new applicability review.
   The count (not a fixed age) matches actual development velocity.
-- After any substantive linked Issue event (edited, reopened, closed,
-  labeled, unlabeled, assigned or milestone changed), require another review.
-  Comments and cross-reference events alone do not change Issue status.
+- After a material linked Issue event (reopened, closed, a non-mechanical label,
+  assignee or milestone change), require another review. Because REST timelines
+  do not reliably expose Issue body edits, consult GraphQL `lastEditedAt` when
+  the Issue was updated after the checkpoint; comments and bot-managed
+  `status/*`, `agent/*`, `source/*` labels do not themselves invalidate sibling PRs.
+- Follow only explicitly declared same-repository `Depends on: #N`,
+  `Blocked by: #N` and `Parent: #N` relationships in linked Issue bodies.
+  Ignore casual mentions and AI suggestions. Deduplicate visited Issues,
+  bound traversal to five edges and 32 Issues, and block only the affected PR
+  on broken, external or unverifiable dependency evidence.
 - A label addition alone is insufficient: the GitHub event must show an
   `admin` or `maintain` actor adding `pr/still-relevant` **after** the changes.
   To re-attest an existing label, remove and reapply it after review. Agents
-  and CI must not self-approve.
+  and CI must not self-approve. Head commits after the attestation, including
+  force pushes in the PR timeline, invalidate the attestation.
 - Read current evidence both when evaluating the automatic gate and immediately
   before the merge write. Unavailable evidence or an API failure is not a pass.
   Never trust CI or review evidence from a newer/older head in its place.
-- Evaluate on merged PR and linked Issue events, with the 15-minute gate sweep
-  as fallback. The final merge preflight blocks any gap between event delivery
-  and gate recomputation.
+- Re-evaluate through the existing 15-minute sweep and main CI merge wakeup;
+  do not launch a full queue run for every Issue label, comment or sibling merge.
+  Repeated identical verdicts do not repost commit statuses. Share a bounded
+  closed-PR history snapshot during a single sweep/planning pass, but never in
+  the final merge preflight, which always reads fresh evidence.
+- Provision the human-only label using the existing `label-lint.yml` workflow
+  on a manifest push (or a maintainer dispatch when a token merge suppresses
+  push events), avoiding a new runner allowlist entry.
 - When opening a new Issue, the existing private model gateway may suggest
   prior Issues from an allowlisted candidate set. Suggestions are nonbinding:
   no automatic linking, closing, assignment or status changes.

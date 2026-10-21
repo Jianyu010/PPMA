@@ -195,6 +195,9 @@ def facts(gh: GitHub, required: list[str], checks: GitHub | None = None) -> list
     token is not granted the Checks permission); ``gh`` when not given.
     """
     checks = checks or gh
+    from scripts.ci_pr_relevance import MergeHistory
+
+    history = MergeHistory(gh)  # snapshot reused only for queue planning, never for preflight
     pulls: list[Pull] = []
     for item in gh.pages(f"/pulls?state=open&base={BASE}"):
         number, sha = int(item["number"]), str(item["head"]["sha"])
@@ -211,7 +214,7 @@ def facts(gh: GitHub, required: list[str], checks: GitHub | None = None) -> list
             from scripts.ci_pr_relevance import relevance_problems
 
             current = gh.call("GET", f"/pulls/{number}") or {}
-            if relevance_problems(gh, current):
+            if relevance_problems(gh, current, history=history):
                 gate = "pending"
         if gate != "success":
             # One read, no wait: a conflict stops tier 1 itself, so it is reported either way.
