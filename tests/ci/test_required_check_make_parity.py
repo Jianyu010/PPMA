@@ -47,7 +47,10 @@ def _assert_required_parity(workflow: str, makefile: str) -> None:
     positions: list[int] = []
     for target, name in REQUIRED:
         step = _step(workflow, name)
-        assert GUARD in step, f"{name}: a previous failure must stop this gate"
+        if target == "contracts-breaking":
+            assert "success() && steps.sync.outcome == 'success'" in step
+        else:
+            assert GUARD in step, f"{name}: a previous failure must stop this gate"
         assert f"run: make {target}" in step, f"{name}: target omitted or replaced"
         assert "continue-on-error" not in step, f"{name}: fail-open gate"
         assert "|| true" not in step, f"{name}: masked gate failure"
