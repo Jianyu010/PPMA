@@ -17,7 +17,7 @@ from ppma_bridge.google.http import ProviderError
 from ppma_bridge.sdk import AppRuntime, Clock, SystemClock
 from ppma_bridge.sync import read_value, stable_id, write_value
 
-from ppma_gmail import holders, state
+from ppma_gmail import holders, state, threads
 from ppma_gmail.api import GmailAPI
 from ppma_gmail.history import History, parse
 from ppma_gmail.models import Mail
@@ -175,18 +175,44 @@ class GmailConnector:
             if cursor is not None:
                 write_value(conn, "gmail/cursor", cursor)
 
-    def _report_holders(self) -> None:
-        """Queue one ``app.holder`` per thread whose open/closed state changed (ADR-0039)."""
+    async def _report_holders(self) -> ProviderError | None:
+        """Queue one ``app.holder`` per thread whose open/closed state changed (ADR-0039).
+
+        A close is confirmed with Gmail's whole thread first: the store holds only the mail the
+        connector read, so an older message may still be in the inbox. A thread Gmail cannot
+        answer for is left as last reported until a later sync; silence is never a close.
+        Returns the rate limit that cut the confirmations short, if any."""
         with self.runtime.transaction() as conn:
             previous = state.reported(conn)
-            changes, held = holders.report(
-                state.threads(conn, previous), previous, now=self.clock.now()
-            )
+            found = state.current(conn, previous)
+        closing = [
+            thread_id
+            for thread_id, thread in found.items()
+            if not thread.open and thread_id in previous and not previous[thread_id].get("closed")
+        ]
+        unconfirmed: set[str] = set()
+        throttled: ProviderError | None = None
+        for batch in threads.batches(closing):
+            reads = await threads.read(self.api, batch)
+            with self.runtime.transaction() as conn:
+                for thread_id, listed in reads.found.items():
+                    state.replace_thread(conn, thread_id, listed)
+            unconfirmed.update(reads.failed)
+            if reads.throttled is not None:
+                throttled = reads.throttled
+                unconfirmed.update(closing[closing.index(batch[-1]) + 1 :])
+                break
+        with self.runtime.transaction() as conn:
+            found = state.current(conn, previous)
+            for thread_id in unconfirmed:
+                found.pop(thread_id, None)
+            changes, held = holders.report(found, previous, now=self.clock.now())
             for change in changes:
                 self.runtime.queue_event(
                     conn, change.type, change.payload, occurred_at=change.occurred_at
                 )
-            state.save(conn, held)
+            state.save(conn, {**previous, **held})
+        return throttled
 
     async def sync(self) -> bool:
         async with self._lock:
@@ -218,7 +244,9 @@ class GmailConnector:
                 await self._pages(None)
             await self._refresh()
             # Before the unreadable check: one bad message must not hold back every close.
-            self._report_holders()
+            throttled = await self._report_holders()
+            if throttled is not None:
+                raise throttled
             with self.runtime.transaction() as conn:
                 unresolved = conn.execute("SELECT 1 FROM gmail_pending LIMIT 1").fetchone()
             if unresolved:

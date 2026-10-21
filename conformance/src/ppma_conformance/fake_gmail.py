@@ -35,6 +35,7 @@ class FakeGmail:
         self.history_types: list[list[str]] = []
         self.unavailable: int | None = None
         self.message_failures: dict[str, int] = {}
+        self.thread_failures: dict[str, int] = {}
         self.server: ThreadingHTTPServer | None = None
         self.worker: threading.Thread | None = None
         self.lock = threading.RLock()
@@ -178,7 +179,7 @@ class FakeGmail:
                     return httpx.Response(400, json={"error": "unsupported query"})
                 return self._page(
                     [
-                        {"id": identifier}
+                        {"id": identifier, "threadId": record["threadId"]}
                         for identifier, record in self.records.items()
                         if matches(record)
                     ],
@@ -191,7 +192,33 @@ class FakeGmail:
                     return httpx.Response(self.message_failures[identifier])
                 if identifier in self.records:
                     return httpx.Response(200, json=copy.deepcopy(self.records[identifier]))
+            if request.url.path.startswith(root + "/threads/"):
+                return self._thread(request.url.path.removeprefix(root + "/threads/"), params)
             return httpx.Response(404)
+
+    def _thread(self, identifier: str, params: httpx.QueryParams) -> httpx.Response:
+        """``threads.get`` in ``minimal`` or ``metadata`` format: every message's labels, and
+        with ``metadata`` the headers named by ``metadataHeaders``; 404 once no message is left."""
+        if identifier in self.thread_failures:
+            return httpx.Response(self.thread_failures[identifier])
+        wanted = {name.lower() for name in params.get_list("metadataHeaders")}
+        messages = []
+        for record in self.records.values():
+            if record["threadId"] != identifier:
+                continue
+            message = {
+                key: copy.deepcopy(record[key])
+                for key in ("id", "threadId", "labelIds", "internalDate", "snippet")
+            }
+            if params.get("format") == "metadata":
+                headers = record["payload"]["headers"]
+                message["payload"] = {
+                    "headers": [h for h in headers if h["name"].lower() in wanted]
+                }
+            messages.append(message)
+        if not messages:
+            return httpx.Response(404)
+        return httpx.Response(200, json={"id": identifier, "messages": messages})
 
     def _query(self, query: str) -> Any:
         """Only `-in:<label>` and `newer_than:<n>d`; anything else is refused, not ignored."""

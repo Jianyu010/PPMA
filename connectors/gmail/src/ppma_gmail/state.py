@@ -10,7 +10,7 @@ transaction.
 import json
 from typing import Any
 
-from ppma_gmail import holders
+from ppma_gmail import holders, threads
 from ppma_gmail.history import History
 from ppma_gmail.models import Mail
 
@@ -57,7 +57,7 @@ def apply(conn: Any, history: History) -> None:
         conn.execute("DELETE FROM gmail_messages WHERE id=?", (message_id,))
 
 
-def threads(conn: Any, previous: dict[str, dict[str, Any]]) -> dict[str, holders.Thread]:
+def current(conn: Any, previous: dict[str, dict[str, Any]]) -> dict[str, holders.Thread]:
     """Every thread the connector has seen, open when any message is still in the inbox.
 
     A thread that was reported before and whose messages are all gone is closed, not silently
@@ -94,6 +94,25 @@ def open_messages(conn: Any) -> list[str]:
         ).fetchall()
         if thread_id in open_threads
     ]
+
+
+def replace_thread(conn: Any, thread_id: str, messages: list[threads.Message]) -> None:
+    """Make the stored thread exactly what Gmail just reported: every message's labels, a
+    subject where the store has none yet, and no message Gmail no longer lists."""
+    keep = {message.id for message in messages}
+    for (message_id,) in conn.execute(
+        "SELECT id FROM gmail_messages WHERE thread_id=?", (thread_id,)
+    ).fetchall():
+        if message_id not in keep:
+            conn.execute("DELETE FROM gmail_messages WHERE id=?", (message_id,))
+    for message in messages:
+        conn.execute(
+            "INSERT INTO gmail_messages (id, thread_id, labels, title) VALUES (?,?,?,?) "
+            "ON CONFLICT(id) DO UPDATE SET thread_id=excluded.thread_id, labels=excluded.labels, "
+            "title=CASE WHEN gmail_messages.title='' THEN excluded.title "
+            "ELSE gmail_messages.title END",
+            (message.id, thread_id, json.dumps(sorted(message.labels)), message.title),
+        )
 
 
 def forget(conn: Any, message_ids: list[str]) -> None:
@@ -139,11 +158,12 @@ def _json(value: Any) -> Any:
 
 __all__ = [
     "apply",
+    "current",
     "forget",
     "labels",
     "open_messages",
     "remember",
+    "replace_thread",
     "reported",
     "save",
-    "threads",
 ]
