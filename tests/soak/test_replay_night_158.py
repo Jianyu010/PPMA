@@ -119,6 +119,31 @@ def _bag(rows: list[dict[str, Any]], *, tap: bool = False) -> Counter[str]:
     )
 
 
+def _bag_difference(recorded: Counter[str], replayed: Counter[str]) -> str:
+    """Show the *actual* unequal synthetic rows, not pytest's truncated Counter repr."""
+    return json.dumps(
+        {
+            "record_only": sorted((recorded - replayed).elements())[:8],
+            "replay_only": sorted((replayed - recorded).elements())[:8],
+            "record_only_count": sum((recorded - replayed).values()),
+            "replay_only_count": sum((replayed - recorded).values()),
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+
+
+def test_bag_difference_reports_causal_stream_status_drift() -> None:
+    """The failure diagnosis retains mismatched event refs and does not ignore them."""
+    original = _bag([{"kind": "decision", "trigger": {"ref": "stream-id-1"}}])
+    changed = _bag([{"kind": "decision", "trigger": {"ref": "stream-id-2"}}])
+    difference = json.loads(_bag_difference(original, changed))
+    assert "stream-id-1" in difference["record_only"][0]
+    assert "stream-id-2" in difference["replay_only"][0]
+    assert difference["record_only_count"] == 1
+    assert difference["replay_only_count"] == 1
+
+
 def _outcome_id_mapping(
     recorded: list[dict[str, Any]], replayed: list[dict[str, Any]]
 ) -> dict[str, str]:
@@ -493,6 +518,31 @@ def test_dispatch_status_message_id_mapping_rejects_drift(changed: str) -> None:
         _dispatch_status_id_mapping(recorded, replayed)
 
 
+def _pin_stream_status_to_preflight(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Observe connected stand-ins at a reproducible boundary before history import.
+
+    Liveness normally polls on a one-second background clock, so under a slow
+    full-suite run it may emit stream-status records in the middle of a Commander
+    ask. Record and replay then have different context even with identical app
+    events and pinned ULIDs. Keep the *real* Liveness.poll / Doorbell / Core path,
+    but drive it through the normal settle barrier rather than the wall clock.
+    """
+
+    async def only_on_settle(self: liveness.Liveness) -> None:
+        await asyncio.Event().wait()
+
+    original_clear = driver.Night._clear_all
+
+    async def clear_then_observe(self: driver.Night) -> None:
+        # Night._play has waited for every app's stream to connect by this point.
+        await original_clear(self)
+        await self._app.state.runtime.liveness.poll()
+        await self.settle("stream_preflight")
+
+    monkeypatch.setattr(liveness.Liveness, "_run", only_on_settle)
+    monkeypatch.setattr(driver.Night, "_clear_all", clear_then_observe)
+
+
 def _pin_operation_ingress(monkeypatch: pytest.MonkeyPatch) -> None:
     """Accept concurrently scheduled app posts in the same event order on both takes.
 
@@ -692,6 +742,7 @@ async def test_four_app_soak_history_parallel_dispatch_outcomes_replay_exactly(
     monkeypatch.setattr(bootstrap, "_utcnow", lambda: AT)
     monkeypatch.setattr(imports, "_now", lambda: AT)
     monkeypatch.setattr(driver, "datetime", _FixedDatetime)
+    _pin_stream_status_to_preflight(monkeypatch)
 
     # Observe the real key function immediately before cassette lookup, including misses.
     # This changes neither the ReplayAgent result nor the strict no-egress replay gate.
@@ -813,8 +864,10 @@ async def test_four_app_soak_history_parallel_dispatch_outcomes_replay_exactly(
     # Prove one-to-one equivalence of the outcome's cause and full decision first,
     # then preserve every reference through all three strict comparisons.
     id_map = _outcome_id_mapping(record_observed.ledger, replay_observed.ledger)
-    assert _bag(record_observed.ledger, tap=True) == _bag(
-        _rekey_outcomes(replay_observed.ledger, id_map), tap=True
+    original_bag = _bag(record_observed.ledger, tap=True)
+    replay_bag = _bag(_rekey_outcomes(replay_observed.ledger, id_map), tap=True)
+    assert original_bag == replay_bag, "tap ledger diverged: " + _bag_difference(
+        original_bag, replay_bag
     )
     replayed_messages = _rekey_outcomes(replayed[1], id_map)
     status_map = _dispatch_status_id_mapping(recorded[1], replayed_messages)
