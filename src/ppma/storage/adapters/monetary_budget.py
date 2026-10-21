@@ -211,8 +211,10 @@ class SqliteMonetaryBudget(SqliteStoreBase):
         # bodies. Register the revision table/triggers in one atomic savepoint
         # instead; this also upgrades stores created before revision tracking.
         with self._db_lock:
-            self._conn.execute("SAVEPOINT ppma_budget_revision_setup")
+            savepoint_started = False
             try:
+                self._conn.execute("SAVEPOINT ppma_budget_revision_setup")
+                savepoint_started = True
                 self._conn.execute(
                     "CREATE TABLE IF NOT EXISTS budget_revision ("
                     "id INTEGER PRIMARY KEY CHECK (id = 1), "
@@ -294,14 +296,17 @@ class SqliteMonetaryBudget(SqliteStoreBase):
                     )
                 self._conn.execute("RELEASE SAVEPOINT ppma_budget_revision_setup")
             except BaseException:
-                try:
-                    with contextlib.suppress(sqlite3.OperationalError):
+                # The SAVEPOINT itself can fail; no rollback is possible then.
+                # Failed cleanup must never hide the original migration error.
+                if savepoint_started:
+                    with contextlib.suppress(sqlite3.Error):
                         self._conn.execute("ROLLBACK TO SAVEPOINT ppma_budget_revision_setup")
+                    with contextlib.suppress(sqlite3.Error):
                         self._conn.execute("RELEASE SAVEPOINT ppma_budget_revision_setup")
-                finally:
-                    # __init__ cannot return an owner to close this connection.
-                    # An injected connection belongs to its caller; preserve it.
-                    if self._owns_connection:
+                # __init__ cannot return an owned connection to its caller.
+                # Never close caller-injected SQLite connections.
+                if self._owns_connection:
+                    with contextlib.suppress(sqlite3.Error):
                         self._conn.close()
                 raise
 
