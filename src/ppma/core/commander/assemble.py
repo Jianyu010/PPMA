@@ -66,6 +66,13 @@ Asked before (#690): a ``ui.ask`` that repeats a recent ask the user left unansw
 expired or silent; ``asked.repeated``: it serves an entry that ask served, or asks nearly the
 same) is withheld as unmet with the earlier ask named. Silence is an answer: it never brings the
 same question back.
+
+Asked but not actionable (#1046, rule 17): a ``ui.ask`` that repeats a recent ask the user
+*answered* is withheld when the answer was followed, within the window, by a command or dispatch
+that failed or was rejected on an entry that ask served, and no newer successful outcome of the
+same tool served that entry (``commander.failures``): PPMA does not ask a question whose answer
+it cannot act on. The decide framing judges this first, with ``RECENT_FAILURES`` as evidence;
+this rule is the Core's backstop, recorded like any held-back ask.
 """
 
 import logging
@@ -74,7 +81,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
 from ppma.core.asking import Cost
-from ppma.core.commander import asked
+from ppma.core.commander import asked, failures
 from ppma.core.commander.answers import (
     CommandAnswer,
     CommanderAnswer,
@@ -364,6 +371,8 @@ class _Assembly:
             )
         if reason is None and answered.type == UI_ASK:
             reason = self._asked_before(answered)
+        if reason is None and answered.type == UI_ASK:
+            reason = self._cannot_act_on(answered)
         if reason is None and not fixed_text and not self._skips_rule_13(answered):
             reason = self._flow_note(
                 answered.target, answered.type, (*answered.about, *answered.premises)
@@ -453,6 +462,39 @@ class _Assembly:
             f"{earlier.ended} on {earlier.asked_at.date().isoformat()}; silence or a dismissal "
             "is an answer, do not ask it again"
         )
+
+    def _cannot_act_on(self, answered: CommandAnswer) -> str | None:
+        """Why a new ``ui.ask``'s answer cannot be acted on, or ``None`` (rule 17, #1046).
+
+        It repeats an ask the user answered (nearly the same question, or nearly the same on a
+        shared entry), that ask's answer was followed by a command or dispatch that failed or
+        was rejected on an entry it served, and nothing has changed since: no newer successful
+        outcome of the same tool served that entry.
+        """
+        question = str(answered.args.get("question", ""))
+        serves = set(answered.about)
+        outcomes = failures.recent(self._view.outcomes, self._settings.now)
+        for ask in asked.recent(self._view.asked, self._settings.now):
+            if ask.ended != "answered" or not serves & set(ask.about):
+                continue
+            if not (
+                asked.similar(question, ask.question)
+                or asked.similar(question, ask.question, shared=asked.ENTRY_WORDS, overlap=0.5)
+            ):
+                continue
+            answered_at = ask.answered_at or ask.asked_at
+            for failure in (outcome for outcome in outcomes if not outcome.ok):
+                if not set(failure.about) & set(ask.about) or failure.at <= answered_at:
+                    continue
+                if failures.overcome(failure, outcomes):
+                    continue
+                return (
+                    f"withheld: it repeats ask {ask.id} ({ask.question!r}), whose answer PPMA "
+                    f"could not act on: {failure.what} ended {failure.outcome} on "
+                    f"{failure.at.date().isoformat()}; do not ask again until PPMA can act on "
+                    "the answer"
+                )
+        return None
 
     def _asks_in_row(self) -> int:
         """A new ``ui.ask``'s place in its chain: one more than the longest chain of an answered

@@ -64,6 +64,8 @@ class PastAsk:
     asked_at: datetime
     ended: str
     """``answered``, ``dismissed``, ``expired``, ``silent``, or the outcome's status."""
+    answered_at: datetime | None = None
+    """When the user's answer came in; ``None`` when none did. Rule 17 reads it (#1046)."""
 
     @property
     def unanswered(self) -> bool:
@@ -112,6 +114,7 @@ def past_asks(records: Iterable[WorkRecord]) -> tuple[PastAsk, ...]:
                 about=record.about,
                 asked_at=record.issued_at,
                 ended=how,
+                answered_at=record.answered_at,
             )
         )
     return tuple(sorted(found, key=lambda ask: (ask.asked_at, ask.id), reverse=True))
