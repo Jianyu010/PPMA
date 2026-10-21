@@ -658,3 +658,55 @@ async def test_budget_revision_schema_drift_falls_back_to_hash(
         )
         connection.commit()
         assert fingerprint(connection) != before
+
+
+@pytest.mark.parametrize("variant", ["update_of", "when_false", "string_literal"])
+@pytest.mark.anyio
+async def test_budget_revision_rejects_restricted_or_inert_trigger(
+    data: Path, variant: str
+) -> None:
+    """F6: substring matches do not prove every liability mutation was tracked."""
+    store = data / "ppma.sqlite"
+    await _schema(store)
+    async with SqliteMonetaryBudget(store) as budget:
+        await budget.reserve(
+            "me",
+            "dispatch-1",
+            "physical-1",
+            at=T0,
+            daily_ceiling=100,
+            dispatch_ceiling=100,
+            amount=60,
+        )
+    with closing(sqlite3.connect(store)) as connection:
+        before = fingerprint(connection)
+        assert ":r" in before
+        connection.execute("DROP TRIGGER budget_rev_budget_reservations_update")
+        prefix = "CREATE TRIGGER budget_rev_budget_reservations_update "
+        if variant == "update_of":
+            ddl = (
+                prefix
+                + "AFTER UPDATE OF reserved ON budget_reservations BEGIN "
+                + "UPDATE budget_revision SET revision = revision + 1 WHERE id = 1; END"
+            )
+        elif variant == "when_false":
+            ddl = (
+                prefix
+                + "AFTER UPDATE ON budget_reservations WHEN 0 BEGIN "
+                + "UPDATE budget_revision SET revision = revision + 1 WHERE id = 1; END"
+            )
+        else:
+            ddl = (
+                prefix
+                + "AFTER UPDATE ON budget_reservations BEGIN "
+                + "SELECT 'UPDATE budget_revision SET revision = revision + 1 WHERE id = 1'; END"
+            )
+        connection.execute(ddl)
+        connection.execute(
+            "UPDATE budget_reservations SET status = 'unknown' WHERE attempt_id = ?",
+            ("physical-1",),
+        )
+        connection.commit()
+        after = fingerprint(connection)
+        assert ":b" in after
+        assert after != before
