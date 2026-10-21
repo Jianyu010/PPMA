@@ -19,6 +19,7 @@ from ppma_gmail.connector import GmailConnector
 from ppma_gmail.models import Mail, manifest
 
 from ppma_conformance.fake_gmail import TOKEN, FakeGmail
+from ppma_contracts.flow import Sensitivity
 
 
 class Tokens:
@@ -403,6 +404,11 @@ def test_fake_window_includes_its_boundary() -> None:
     matches = upstream._query("newer_than:1d")
     assert matches is not None
     assert matches(upstream.records["edge"])
+
+
+def test_every_emitted_event_is_labelled_so_it_is_not_unknown_to_the_flow_policy() -> None:
+    emits = {declared.type: declared.sensitivity for declared in manifest().emits}
+    assert emits == {"gmail.message_received": Sensitivity.PERSONAL}
 
 
 def test_snapshot_window_defaults_to_thirty_days() -> None:
