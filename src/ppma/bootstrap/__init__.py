@@ -539,6 +539,17 @@ def build(
         raise ValueError(f"unknown profile {profile!r}; known profiles: {', '.join(PROFILES)}")
     if inference not in INFERENCE_MODES:
         raise ValueError(f"unknown inference {inference!r}; known: {', '.join(INFERENCE_MODES)}")
+    if replay_policy not in {"s1", "s2"}:
+        raise ValueError("replay_policy must be s1 or s2")
+    if replay_policy == "s1":
+        if inference == "live":
+            raise ValueError("S1 replay policy requires record or replay inference")
+        if agent == "configured" or agent_instance is not None:
+            # The configured engine can change between asks. A handed-in agent has
+            # no immutable engine identity owned by this composition root.
+            raise ValueError("S1 replay policy requires a statically selected agent")
+        if not isinstance(replay_engine_version, str) or not replay_engine_version.strip():
+            raise ValueError("S1 replay requires a pinned replay_engine_version")
     if profile == "fake" and data_dir is not None:
         raise ValueError("the fake profile keeps nothing; data_dir applies to the default path")
     if inference == "replay" and cassette is None:
