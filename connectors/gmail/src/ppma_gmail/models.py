@@ -7,6 +7,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from ppma_contracts.flow import Sensitivity
 from ppma_contracts.manifest import AppManifest, EventTypeDecl, ResourceDecl
 
 
@@ -77,7 +78,11 @@ class Mail(BaseModel):
 
 
 def manifest() -> AppManifest:
-    """Mailbox reads never authorize sending, labelling, deleting or marking mail read."""
+    """Mailbox reads never authorize sending, labelling, deleting or marking mail read.
+
+    Every event is labelled ``personal`` for the flow policy (ADR-0033): what is in someone's
+    mailbox may reach another app only once the owner clears that app for personal information.
+    """
     return AppManifest(
         app="gmail",
         version="0.1.0",
@@ -87,6 +92,7 @@ def manifest() -> AppManifest:
                 type="gmail.message_received",
                 description="An incoming message was observed.",
                 payload_schema={"type": "object", "required": ["upstream_id", "received_at"]},
+                sensitivity=Sensitivity.PERSONAL,
             )
         ],
         tools=[],
