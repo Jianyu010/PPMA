@@ -62,6 +62,12 @@ def _http_post(data: bytes, content_length: str | None = None) -> tuple[FakeHTTP
     return response, (call, opener)
 
 
+class _OfflineResponse(urllib.response.addinfourl):
+    """Mock status-bearing response exposing the stdlib error processor's msg."""
+
+    msg: str = "fixture"
+
+
 class _OfflineHTTP(urllib.request.BaseHandler):
     """Serve mock HTTP(S) responses entirely in memory; any second request is a test failure."""
 
@@ -80,10 +86,7 @@ class _OfflineHTTP(urllib.request.BaseHandler):
         if self.location is not None:
             headers["Location"] = self.location
         body = json.dumps(_response()).encode() if self.status == 200 else b""
-        response = urllib.response.addinfourl(
-            io.BytesIO(body), headers, request.full_url, code=self.status
-        )
-        response.msg = "fixture"
+        response = _OfflineResponse(io.BytesIO(body), headers, request.full_url, code=self.status)
         return response
 
     def http_open(self, request: urllib.request.Request) -> Any:
@@ -139,6 +142,7 @@ def test_authorized_post_never_follows_http_redirects(
     assert only.full_url == "https://provider.invalid/v1/chat/completions"
     assert only.get_method() == "POST"
     assert only.get_header("Authorization") == "Bearer test-sentinel"
+    assert isinstance(only.data, bytes)
     assert json.loads(only.data) == {"max_tokens": 16}
 
 
@@ -164,7 +168,9 @@ def test_authorized_direct_post_still_succeeds_without_redirect(
     assert answer.calls == 1
     assert len(transport.requests) == 1
     assert transport.requests[0].get_header("Authorization") == "Bearer test-sentinel"
-    assert json.loads(transport.requests[0].data)["max_tokens"] == 16
+    data = transport.requests[0].data
+    assert isinstance(data, bytes)
+    assert json.loads(data)["max_tokens"] == 16
 
 
 def test_redirect_is_permanent_and_never_triggers_budget_fallback(
