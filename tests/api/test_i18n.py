@@ -99,3 +99,21 @@ i18n.setLanguage(null);
 console.log(picked.join(","), i18n.language(), window.localStorage.value);
 """
     assert _run("en", ["en-US"], body) == "zh,zh en null"
+
+
+@node
+def test_chinese_spaces_filled_in_latin_and_joins_lists_natively() -> None:
+    body = """
+console.log(i18n.t("Your {what} information", { what: "Calendar" }));
+const apps = i18n.listOf(["Calendar", "Diet", "Mail"]);
+console.log(i18n.t("Language"), apps, i18n.listOf(["健康", "财务"], "or"));
+"""
+    out = _run("zh", [], body).splitlines()
+    assert out[0] == "你的 Calendar 信息"
+    assert out[1] == "语言 Calendar、Diet 和 Mail 健康或财务"
+
+
+@node
+def test_english_lists_keep_their_shape() -> None:
+    out = _run("en", [], 'console.log(i18n.listOf(["Calendar", "Diet", "Mail"], "or"))')
+    assert out == "Calendar, Diet or Mail"

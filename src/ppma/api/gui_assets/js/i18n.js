@@ -69,11 +69,28 @@ export function locale() {
   return browserLanguages().some((tag) => /^en\b/i.test(tag)) ? undefined : "en";
 }
 
+// Chinese sets a space between Han characters and Latin letters or digits ("连接 Gmail"). The
+// catalogs already do; a filled-in value gets one where it meets the sentence around it.
+const HAN = /[\u3400-\u9fff]/;
+const LATIN = /[A-Za-z0-9]/;
+function gap(left, right) {
+  if (current !== "zh" || !left || !right) return "";
+  const a = left.at(-1);
+  const b = right[0];
+  return (HAN.test(a) && LATIN.test(b)) || (LATIN.test(a) && HAN.test(b)) ? " " : "";
+}
+
 /** `text` in the interface language, with {name} placeholders filled from `vars`. */
 export function t(text, vars) {
   const translated = CATALOGS[current]?.[text] ?? text;
   if (!vars) return translated;
-  return translated.replace(/\{(\w+)\}/g, (match, name) => (name in vars ? String(vars[name]) : match));
+  let out = "";
+  for (const piece of translated.split(/(\{\w+\})/)) {
+    const name = /^\{(\w+)\}$/.exec(piece)?.[1];
+    const value = name && name in vars ? String(vars[name]) : piece;
+    out += gap(out, value) + value;
+  }
+  return out;
 }
 
 /** `t` for a count: `one` when `n` is 1, else `other`; both are keys, and {n} is filled in. */
@@ -104,7 +121,8 @@ export function listOf(items, word = "and") {
   if (items.length <= 1) return items.join("");
   if (current !== "en") {
     try {
-      return new Intl.ListFormat(locale(), { type: word === "or" ? "disjunction" : "conjunction" }).format(items);
+      const parts = new Intl.ListFormat(locale(), { type: word === "or" ? "disjunction" : "conjunction" }).formatToParts(items);
+      return parts.reduce((out, part) => out + gap(out, part.value) + part.value, "");
     } catch {
       // An engine without ListFormat: the English shape below still reads.
     }

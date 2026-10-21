@@ -14,6 +14,9 @@ const SEND_WAIT_MS = 15000;
 // A sent request shows at once; it stays shown this long while the feed has not listed it yet.
 const POSTED_KEPT_MS = 60000;
 
+
+// The pill on a warning or critical card; an unknown severity shows as it came.
+const SEVERITY_TEXT = { warning: t("warning"), critical: t("critical") };
 export function renderFeed(root, { openApps, linked = () => 0, notice = null }) {
   // linked() is null until the app list first answers: the feed then shows no empty state yet,
   // so a returning user never sees "Link your apps" flash before their apps are known.
@@ -59,13 +62,13 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
   const header = () => {
     const today = new Date();
     const hour = Number(new Intl.DateTimeFormat("en-US", inZone({ hour: "numeric", hourCycle: "h23" })).format(today));
-    const greeting = hour < 5 ? t("Good night") : hour < 12 ? t("Good morning") : hour < 18 ? t("Good afternoon") : t("Good evening");
+    const greeting = hour < 5 ? t("Good night.") : hour < 12 ? t("Good morning.") : hour < 18 ? t("Good afternoon.") : t("Good evening.");
     const pending = items.filter((i) => i.kind === "question" && i.status === "pending").length;
     return h(
       "header",
       { class: "feed-head" },
       h("p", { class: "eyebrow" }, today.toLocaleDateString(locale(), inZone({ weekday: "long", month: "long", day: "numeric" }))),
-      h("h1", { class: "greeting" }, greeting + "."),
+      h("h1", { class: "greeting" }, greeting),
       h(
         "p",
         { class: "lede" },
@@ -220,7 +223,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
         { class: "card-top" },
         h("span", { class: "card-icon" }, icon(KIND_ICON[item.kind] ?? "bell", 16)),
         h("span", { class: "card-meta" }, labelFor(item), " · ", ago(item.created_at)),
-        item.severity !== "info" && h("span", { class: `sev-pill sev-${item.severity}` }, item.severity),
+        item.severity !== "info" && h("span", { class: `sev-pill sev-${item.severity}` }, SEVERITY_TEXT[item.severity] ?? item.severity),
       ),
       h("h3", { class: "card-title" }, item.title),
       fullBody && h("p", { class: `card-body${longBody && !openDetails.has(item.id) ? " card-body-preview" : ""}` },

@@ -678,11 +678,11 @@ export function renderModel(root) {
         h(
           "span",
           {},
-          h("span", { class: "slot-title" }, "Include a System-1 model"),
+          h("span", { class: "slot-title" }, t("Include a System-1 model")),
           h(
             "span",
             { class: "slot-sub block" },
-            "A fast model for quick typed choices (triage, scoring). Off: the main agent answers them.",
+            t("A fast model for quick typed choices (triage, scoring). Off: the main agent answers them."),
           ),
         ),
       ),

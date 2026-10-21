@@ -37,6 +37,10 @@ const TRUST_TEXT = {
   cloud: t("Cloud: any other vendor"),
 };
 
+// A trust level in a sentence ("PPMA's default (cloud)"); an unknown one shows as it came.
+const TRUST_NAME = { local: t("local"), "approved-cloud": t("approved-cloud"), cloud: t("cloud") };
+const trustName = (trust) => TRUST_NAME[trust] ?? trust;
+
 const SLOT_TEXT = { main: t("Main agent"), system1: t("System-1 model") };
 
 // The kind of information, as the sentence "your … information" reads it.
@@ -447,7 +451,7 @@ export function renderPrivacy(root) {
               draw();
             },
           },
-          h("option", { value: "", selected: !level }, view.trust_source === "default" ? t("PPMA's default ({trust})", { trust: view.trust }) : t("PPMA's default")),
+          h("option", { value: "", selected: !level }, view.trust_source === "default" ? t("PPMA's default ({trust})", { trust: trustName(view.trust) }) : t("PPMA's default")),
           Object.entries(TRUST_TEXT).map(([value, text]) => h("option", { value, selected: value === level }, text)),
         ),
       ),
@@ -540,8 +544,8 @@ export function renderPrivacy(root) {
 /** "local, may see financial, health, personal". */
 function seesText(view) {
   return view.cleared.length
-    ? t("{trust}, may see {labels}", { trust: view.trust, labels: view.cleared.join(", ") })
-    : t("{trust}, general information only", { trust: view.trust });
+    ? t("{trust}, may see {labels}", { trust: trustName(view.trust), labels: view.cleared.map(infoText).join(t(", ")) })
+    : t("{trust}, general information only", { trust: trustName(view.trust) });
 }
 
 /** The cleared labels a trust level starts with (ports.trust.DEFAULT_CLEARED). */
