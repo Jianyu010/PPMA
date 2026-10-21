@@ -449,7 +449,8 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
   a repeat.
 - **Suggested answers** (#1045): an answered ask keeps the user's answer text too (`ASKED` shows
   it), and a `ui.ask` whose question is similar to one answered before — the same repeat measure,
-  or the looser overlap on a shared `about` entry — offers those past answers as quick-choice
+  the looser overlap on a shared `about` entry, or the same question shape about another item
+  (quoted titles, links, `#refs` and numbers set aside) — offers those past answers as quick-choice
   `options` (at most three, `allow_free_text` kept true). Each past answer scores per ask: its
   question's word overlap times an exponential recency decay (half-life 30 days), summed per
   answer over its asks and grouped case- and whitespace-insensitively (the latest original

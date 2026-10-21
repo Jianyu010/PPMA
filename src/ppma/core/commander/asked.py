@@ -55,6 +55,9 @@ question's) to repeat each other."""
 
 _WORD = re.compile(r"[a-z0-9#]+")
 
+_ITEM = re.compile(r"\"[^\"]*\"|“[^”]*”|`[^`]*`|https?://\S+|\S*#\S+|\b\d+\b")
+"""What names the item a question is about: a quoted title, a link, a ``#ref`` or a number."""
+
 _STOP_WORDS = (
     "about and are can could did does for from has have how into its may might not our please "
     "shall should that the their them then there this was what when where which who why will "
@@ -179,6 +182,22 @@ def _overlap(one: str, other: str) -> float:
     return len(a & b) / min(len(a), len(b))
 
 
+def _shape(text: str) -> str:
+    """``text`` without what names its item (:obj:`_ITEM`): the question's shape, so "who should
+    I assign issue #1012 "…" to?" and the same about another issue read alike (#1045)."""
+    return _ITEM.sub(" ", text)
+
+
+def _fits(question: str, ask: PastAsk, serves: set[str]) -> bool:
+    """Whether ``ask``'s answer may fit ``question``: :func:`repeated`'s similarity, or the same
+    question shape about another item (:func:`_shape`)."""
+    if similar(question, ask.question):
+        return True
+    if serves & set(ask.about) and similar(question, ask.question, shared=ENTRY_WORDS, overlap=0.5):
+        return True
+    return similar(_shape(question), _shape(ask.question), shared=ENTRY_WORDS)
+
+
 def _normalized(answer: str) -> str:
     """``answer`` as it groups: case and whitespace insensitive."""
     return " ".join(answer.casefold().split())
@@ -194,9 +213,11 @@ def suggested_answers(
     """The user's past answers to questions similar to ``question``, best first (#1045).
 
     A similar answered ask is one :func:`repeated` would match (nearly the same question, or a
-    looser overlap on an ``about`` entry the new question serves too). Each scores its question
-    :func:`_overlap` times an exponential recency decay (:obj:`ANSWER_HALF_LIFE`), so an answer
-    used often long ago loses to a rarer one from this year. Scores sum per answer — grouped
+    looser overlap on an ``about`` entry the new question serves too), or one with the same
+    question shape about another item (:func:`_shape`). Each scores its question :func:`_overlap`
+    (on the whole question or its shape, the higher) times an exponential recency decay
+    (:obj:`ANSWER_HALF_LIFE`), so an answer used often long ago loses to a rarer one from this
+    year. Scores sum per answer — grouped
     case- and whitespace-insensitively, the latest original wording kept — and the best
     ``limit`` above :obj:`SUGGESTION_FLOOR` come back. One prior similar answer is enough.
     """
@@ -207,14 +228,13 @@ def suggested_answers(
     for ask in past:
         if not ask.answer or ask.unanswered:
             continue
-        near = similar(question, ask.question) or (
-            bool(serves & set(ask.about))
-            and similar(question, ask.question, shared=ENTRY_WORDS, overlap=0.5)
-        )
-        if not near:
+        if not _fits(question, ask, serves):
             continue
         age = max((now - ask.asked_at).total_seconds(), 0.0)
-        score = _overlap(question, ask.question) * 2.0 ** (-age / ANSWER_HALF_LIFE.total_seconds())
+        relevance = max(
+            _overlap(question, ask.question), _overlap(_shape(question), _shape(ask.question))
+        )
+        score = relevance * 2.0 ** (-age / ANSWER_HALF_LIFE.total_seconds())
         key = _normalized(ask.answer)
         scores[key] = scores.get(key, 0.0) + score
         mark = (ask.asked_at, ask.id)

@@ -156,7 +156,8 @@ def test_only_a_similar_answered_ask_suggests() -> None:
 def test_a_shared_entry_loosens_the_similarity_a_suggested_answer_needs() -> None:
     on_entry = _answered("on_entry", "Who should take over issue 685?", "me", about=("e1",))
     past = past_asks([on_entry])
-    looser = "Who should take issue 701?"  # two shared content words: not similar on its own
+    # shares "issue" and "685" but not its shape: similar only on the shared entry
+    looser = "Is issue 685 ready for review?"
     assert suggested_answers(past, looser, (), NOW) == ()
     assert suggested_answers(past, looser, ("e1",), NOW) == ("me",)
 
@@ -182,3 +183,15 @@ def test_suggested_answers_stop_at_the_limit_and_drop_decayed_away_ones() -> Non
         + [_answered("ancient", WHO, "Robin", days=730)]
     )
     assert suggested_answers(past, WHO, (), NOW) == ("me", "Sam", "Alex")
+
+
+def test_the_same_question_about_different_items_suggests() -> None:
+    """#1045's own case: "who should I assign …" about two issues with different titles and
+    numbers shares only the question's shape, which is what makes a past answer fit."""
+    past = past_asks(
+        [_answered("gmail", 'Who should I assign issue #1012 "Gmail import stalls" to?', "me")]
+    )
+    question = "Who should I assign issue #1020 “Calendar sync drops recurring events” to?"
+    assert suggested_answers(past, question, (), NOW) == ("me",)
+    unrelated = 'Should I close issue #1020 "Calendar sync drops recurring events"?'
+    assert suggested_answers(past, unrelated, (), NOW) == ()
