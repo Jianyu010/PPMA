@@ -267,7 +267,7 @@ class Views:
             key = (space, record.key.removeprefix(WAKE_PREFIX))
             pending.add(key)
             events = record.value.get("events")
-            if isinstance(events, list) and events:
+            if isinstance(events, (list, tuple)) and events:
                 waking.update(str(event_id) for event_id in events)  # every event of a batch
                 continue
             if key not in self._wake_triggers:  # a record written before ``events``: its trigger
