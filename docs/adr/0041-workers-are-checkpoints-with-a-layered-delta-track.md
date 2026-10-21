@@ -327,7 +327,8 @@ backfill; these are upper bounds, since they count events on a work ID, not miss
 
 A mission's request is the transcript replayed in order, stable and shared parts first:
 
-1. the `mission.run` framing and tool definitions (identical for every mission on that engine);
+1. the `mission.run` framing, tool definitions and the answer schema (identical for every
+   mission on that engine);
 2. the base;
 3. every later message in append order, each its own message;
 4. the newest input, with `NOW`, last.
@@ -400,4 +401,9 @@ hit 0. GLM-5.3 matches whole messages from the start (point 9). So the INPUT a W
 mission is the exact last user message the harness sent — `DispatchResult.sent_input`, the
 rendered body with `NOW` included — not a re-rendered `Mission:` summary; mission n+1's request
 then extends mission n's verbatim, which is a hit under both rules. Pending inputs that never ran
-keep the rendered `Mission:` text: they were never sent, so there is nothing to extend.
+keep the rendered `Mission:` text: they were never sent, so there is nothing to extend. With a
+transcript the answer schema is therefore in the system message, after the framing and EFFECTS,
+and the body closes with a short pointer to it, so the kept input is only the mission's own
+GOAL/CONTEXT/COMPLETION/DEADLINE/NOW and question. The schema is the same ~500 tokens for every
+mission, which would otherwise be re-sent as fresh input each time and push the Worker toward
+compaction (point 6), whose rewrite of the prefix loses the cache.

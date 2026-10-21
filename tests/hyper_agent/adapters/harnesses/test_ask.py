@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from ppma.hyper_agent.adapters.agents._render import render_body
+from ppma.hyper_agent.adapters.agents._render import render_body, shape_instruction
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.harnesses.ask import AskHarness, MissionAnswer
@@ -237,7 +237,8 @@ def test_a_transcript_replays_after_the_framing_with_now_last(tmp_path: Path) ->
     asyncio.run(AskHarness(agent, clock=_clock).run(envelope))
     (request,) = agent.requests
     assert request.history == transcript
-    assert request.instructions.endswith('### EFFECTS\n["health.schedule_ecg"]')
+    assert '### EFFECTS\n["health.schedule_ecg"]' in request.instructions
+    assert request.instructions.endswith(shape_instruction(request))
     assert [block.label for block in request.context] == [
         "GOAL",
         "CONTEXT",
@@ -245,6 +246,34 @@ def test_a_transcript_replays_after_the_framing_with_now_last(tmp_path: Path) ->
         "DEADLINE",
         "NOW",
     ]
+
+
+def test_with_a_transcript_the_answer_schema_rides_in_the_instructions(tmp_path: Path) -> None:
+    """#1009: the schema is identical for every mission, so with a transcript it joins EFFECTS
+    in the stable instructions and the kept input is only the mission's own sections."""
+    agent = FakeAgent({"mission.run": {"outcome": "completed", "report": "ok"}}, clock=_clock)
+    envelope = replace(_envelope(tmp_path), transcript=(HistoryMessage("user", "base"),))
+    result = asyncio.run(AskHarness(agent, clock=_clock).run(envelope))
+    (request,) = agent.requests
+    assert request.shape_in_instructions is True
+    assert '"report_for_worker"' in request.instructions
+    assert result.sent_input is not None
+    assert '"report_for_worker"' not in result.sent_input
+    assert result.sent_input.endswith(
+        "Answer with JSON matching the schema in the instructions, and nothing else."
+    )
+    assert len(result.sent_input) < 1000
+
+
+def test_without_a_transcript_the_schema_stays_in_the_body(tmp_path: Path) -> None:
+    """A fresh mission renders exactly as before: the schema in the body, the flag off."""
+    agent = FakeAgent({"mission.run": {"outcome": "completed", "report": "ok"}}, clock=_clock)
+    result = asyncio.run(AskHarness(agent, clock=_clock).run(_envelope(tmp_path)))
+    (request,) = agent.requests
+    assert request.shape_in_instructions is False
+    assert '"report_for_worker"' not in request.instructions
+    assert result.sent_input is not None
+    assert '"report_for_worker"' in result.sent_input
 
 
 def test_the_stable_prefix_does_not_depend_on_the_newest_input(tmp_path: Path) -> None:

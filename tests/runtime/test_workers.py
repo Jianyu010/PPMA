@@ -269,8 +269,9 @@ async def test_a_follow_up_missions_request_extends_the_previous_one_verbatim(
         ),
         harness=harness,
         workers=True,
-        # A test base is one entry; the kept body (with its JSON schema) alone would pass the
-        # measured 2x threshold and compact the Worker between the missions under test.
+        # A test base is one entry (~100 tokens): even the schema-free kept body plus the report
+        # and verdict pass the measured 2x threshold, which would compact the Worker — and so
+        # re-render its base — between the two missions under test.
         worker_settings=WorkerSettings(compact_factor=1000.0),
     )
     await _seed_goal(built)

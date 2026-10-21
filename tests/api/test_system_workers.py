@@ -40,10 +40,6 @@ async def test_a_mission_on_a_goal_runs_on_its_worker_and_status_shows_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("PPMA_WORKERS", raising=False)  # the default: on
-    # The input a Worker keeps is now the whole body the harness sent, JSON schema included
-    # (#1009): far bigger than this test's one-entry base, so the measured 2x threshold would
-    # compact the Worker at the very review this test inspects.
-    monkeypatch.setenv("PPMA_WORKERS_COMPACT_AT", "1000")
     report = {
         "outcome": "completed",
         "report": "Outlined chapter 3.",

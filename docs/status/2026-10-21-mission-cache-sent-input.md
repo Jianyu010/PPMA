@@ -6,5 +6,7 @@
   rendered body, `NOW` included; `None` when not known, e.g. attachments or a recovered review) —
   set by `MissionHarness` on completed and post-request failures alike, and the Core's review
   appends it as the mission's INPUT message (same kind, labels and sources), so mission n+1's
-  wire request extends mission n's byte for byte (ADR-0041 Amendment 1). Pending inputs that
-  never ran keep the rendered text. No contract change.
+  wire request extends mission n's byte for byte; with a transcript the answer schema rides in
+  the stable instructions (`AskRequest.shape_in_instructions`) and the body closes with a short
+  pointer to it, so a kept input is only the mission's own sections (ADR-0041 Amendment 1).
+  Pending inputs that never ran keep the rendered text. No contract change.

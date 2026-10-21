@@ -31,7 +31,7 @@ from pydantic import (
     field_validator,
 )
 
-from ppma.hyper_agent.adapters.agents._render import render_body
+from ppma.hyper_agent.adapters.agents._render import render_body, shape_text
 from ppma.hyper_agent.ports import (
     Artifact,
     DispatchEnvelope,
@@ -214,8 +214,11 @@ class MissionHarness:
         """The ``mission.run`` ask. Without a transcript it is the fresh mission's request.
 
         With one (ADR-0041 point 9) the stable parts come first, so a prefix cache that matches
-        whole messages hits on them: the framing and the effects in the instructions, then each
-        transcript message as its own history message, then the newest input with ``NOW`` last.
+        whole messages hits on them: the framing, the effects and the answer schema in the
+        instructions, then each transcript message as its own history message, then the newest
+        input with ``NOW`` last. The schema is identical for every mission, so with a transcript
+        it rides in the instructions and the body closes with a pointer to it (#1009): the kept
+        input is only the mission's own sections.
         """
         labels = envelope.sensitivity
         now = ContextBlock("NOW", json.dumps(self._clock().isoformat()), sensitivity=labels)
@@ -245,10 +248,12 @@ class MissionHarness:
                     "DEADLINE", json.dumps(envelope.deadline.isoformat()), sensitivity=labels
                 )
             )
+        shape = JsonShape(schema=self.answer_shape.model_json_schema())
         instructions = self.framing
         if envelope.transcript:
             if effects is not None:
                 instructions = f"{instructions}\n\n### {effects.label}\n{effects.content}"
+            instructions = f"{instructions}\n\n{shape_text(shape)}"
             context.append(now)
         else:
             context.insert(0, now)
@@ -258,7 +263,7 @@ class MissionHarness:
             task=Task.MISSION_RUN,
             instructions=instructions,
             question="Carry out the goal and report.",
-            shape=JsonShape(schema=self.answer_shape.model_json_schema()),
+            shape=shape,
             context=tuple(context),
             budget=AskBudget(
                 max_seconds=float(envelope.budget.max_wall_seconds),
@@ -268,6 +273,7 @@ class MissionHarness:
             deadline=envelope.deadline,
             history=envelope.transcript,
             sensitivity=labels,
+            shape_in_instructions=bool(envelope.transcript),
         )
 
     def _provenance(self, answer: AskAnswer | None) -> ModelProvenance:
