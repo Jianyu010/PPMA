@@ -15,6 +15,7 @@ from pydantic import ValidationError
 
 from ppma.core.decisions import BasisRef, DecisionKind, Delta, DispatchRequest
 from ppma.core.surface.entry import UNKNOWN_SOURCE, EventSource
+from ppma.core.workers.keys import is_work_key
 from ppma.hyper_agent.ports.harness import Budget, ContextItem
 from ppma_contracts.dispatches import DispatchStatus
 from ppma_contracts.explain import BasisItem
@@ -195,6 +196,7 @@ def dispatch_request_fields(request: DispatchRequest) -> dict[str, Any]:
         "flow_sources": [source.model_dump() for source in request.flow_sources],
         "sensitivity": (sorted(request.sensitivity) if request.sensitivity is not None else None),
         "difficulty": request.difficulty,
+        "work": request.work,
     }
 
 
@@ -206,6 +208,7 @@ def dispatch_request(value: Mapping[str, Any]) -> DispatchRequest | None:
         return None
     deadline = value.get("deadline")
     difficulty = value.get("difficulty")
+    work = value.get("work")
     try:
         return DispatchRequest(
             title=str(value.get("title", "")),
@@ -231,6 +234,7 @@ def dispatch_request(value: Mapping[str, Any]) -> DispatchRequest | None:
                 if isinstance(difficulty, str) and difficulty in ("easy", "medium", "hard")
                 else "medium"
             ),
+            work=work if isinstance(work, str) and is_work_key(work) else None,
         )
     except (KeyError, TypeError, ValueError, ValidationError):
         return None

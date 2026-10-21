@@ -6,6 +6,7 @@
 
 import { engines, PpmaError, sources } from "./client.js";
 import { fill, h } from "./dom.js";
+import { busyLabel, spinner, track } from "./pending.js";
 import {
   usageThreshold, setUsageThreshold, normalizeThreshold, WARNING_LEVELS,
   beginUsageSession, backendSettingsChanged,
@@ -68,6 +69,38 @@ export function renderModel(root) {
   let modelLookup = { kind: null, models: [], detail: null, loading: false };
   let modelRequest = 0;
 
+  // The dispatch roster (#855) is a plain read: no probe, no model call. It is re-read whenever
+  // an engine changes: the roster is derived from the configured slots, so a slot that stops
+  // being an openai engine must not keep its checkbox (#934).
+  // Reads are sequenced: a read applies only if no newer read has settled yet (applied, or failed
+  // as the newest), so an older read that settles last never restores a stale roster. A
+  // failed read keeps the last good roster (a blip is no evidence an agent left) and never
+  // replaces another slot's message (a save's confirmation); a successful one clears a dispatch
+  // error. Returns "ok", "failed", or "superseded" (a newer read owns the outcome).
+  let dispatchRequest = 0;
+  let dispatchApplied = 0;
+  const loadDispatch = async () => {
+    const id = ++dispatchRequest;
+    try {
+      const roster = await engines.dispatch.list();
+      if (id < dispatchApplied) return "superseded";
+      dispatchApplied = id;
+      state.dispatch = roster;
+      if (state.message?.slot === "dispatch") state.message = null;
+      return "ok";
+    } catch (error) {
+      if (id !== dispatchRequest || dispatchApplied > id) return "superseded";
+      // The newest read settles the outcome even when it fails: an older read that resolves
+      // later may predate an engine change, so it must not reapply its roster.
+      dispatchApplied = id;
+      state.dispatch = state.dispatch ?? [];
+      if (sources.engines.mode === "live" && (!state.message || state.message.slot === "dispatch")) {
+        state.message = { slot: "dispatch", tone: "error", text: describe(error) };
+      }
+      return "failed";
+    }
+  };
+
   const load = async () => {
     if (loading) return false;
     loading = true;
@@ -88,14 +121,7 @@ export function renderModel(root) {
       state.message = { slot: "main", tone: "error", text: describe(error) };
     }
     // The dispatch roster (#855) is a plain read: no probe, no model call.
-    try {
-      state.dispatch = await engines.dispatch.list();
-    } catch (error) {
-      state.dispatch = [];
-      if (sources.engines.mode === "live") {
-        state.message = { slot: "dispatch", tone: "error", text: describe(error) };
-      }
-    }
+    await loadDispatch();
     // Re-authentication must not discard unsaved URL, model, key or kind.
     if (!kindTouched && live) {
       form.main.kind = state.main?.kind ?? "claude-code";
@@ -192,10 +218,21 @@ export function renderModel(root) {
   };
 
   let pollTimer = null;
+  let disposed = false; // the panel closed: a test or save still running reports on the home screen
   let polling = false;
 
   // Form values survive redraws: we read them back from the DOM before re-rendering.
   const form = { main: {}, system1: {} };
+  // Unsaved edits per backend: switching the Backend away and back restores them (#904).
+  const drafts = { main: {}, system1: {} };
+  // What a backend's fields start from: the saved slot when it is that backend, else the
+  // settings the slot remembers from the last time that backend was saved (#904).
+  const savedFor = (slot, kind) => {
+    const view = state[slot];
+    if (!kind) return {};
+    if (view?.kind === kind) return view;
+    return view?.remembered?.[kind] ?? {};
+  };
   let kindTouched = false;
   // A saved, untouched slot shows a read-only summary until the user presses Update.
   const editing = { main: false, system1: false };
@@ -293,6 +330,22 @@ export function renderModel(root) {
       state.dispatch = (state.dispatch ?? []).map((item) => (item.id === updated.id ? updated : item));
     } catch (error) {
       state.message = { slot: "dispatch", tone: "error", text: describe(error, view.kind) };
+      // The row outlived its engine (a raced or missed change): re-read the roster so the GUI
+      // stops offering an id the backend has already stopped accepting (#934).
+      if (error instanceof PpmaError && error.status === 422) {
+        // Reload first, then say what happened: the message reflects whether it worked.
+        const outcome = await loadDispatch();
+        // Only a read that truly failed leaves the rejected row to drop by hand; a superseded
+        // one hands the list to the newer read, which is refreshing it.
+        if (outcome === "failed") state.dispatch = (state.dispatch ?? []).filter((item) => item.id !== view.id);
+        state.message = {
+          slot: "dispatch",
+          tone: "error",
+          text: outcome === "failed"
+            ? "That engine can no longer run tasks."
+            : "That engine can no longer run tasks; the list was refreshed.",
+        };
+      }
     }
     state.busy = null;
     draw();
@@ -380,7 +433,7 @@ export function renderModel(root) {
         type: "button", class: "btn", "data-model-discovery": "",
         disabled: state.busy !== null || Boolean(current?.loading) || sources.engines.mode !== "live",
         onclick: () => discoverCliModels(kind),
-      }, current?.loading ? "Finding models…" : "Find available models"),
+      }, busyLabel(Boolean(current?.loading), "Find available models", "Finding models…")),
       current?.models.length
         ? h("label", { class: "field" },
           h("span", { class: "field-label" }, "Select a CLI-reported model"),
@@ -453,6 +506,8 @@ export function renderModel(root) {
     const kind = values.kind;
     const meta = MAIN_KINDS.find((k) => k.kind === kind) ?? MAIN_KINDS[3];
     const isApi = kind === "openai";
+    // The fields start from this backend's saved or remembered settings, not another's.
+    const saved = savedFor(slot, kind);
 
     const select =
       slot === "main"
@@ -464,10 +519,13 @@ export function renderModel(root) {
               onchange: (event) => {
                 const next = event.target.value || null;
                 if (values.kind !== next) {
-                  values.model = next === state.main?.kind ? (state.main?.model ?? "") : "";
-                  values.editedModel = true;
+                  // Keep this backend's unsaved edits; the next one starts from its own (#904).
+                  if (values.kind) drafts[slot][values.kind] = { ...values };
+                  form[slot] = drafts[slot][next] ?? {
+                    kind: next, model: savedFor(slot, next).model ?? "", editedModel: true,
+                  };
                 }
-                values.kind = next;
+                form[slot].kind = next;
                 kindTouched = true;
                 state.message = null;
                 draw();
@@ -481,15 +539,15 @@ export function renderModel(root) {
 
     const fields = isApi
       ? [
-          field(slot, "base_url", "Base URL", "url", "https://api.example.com/v1", view.base_url),
-          field(slot, "api_key", "API key", "password", view.has_api_key ? "Saved in keychain (leave blank to keep)" : "sk-…", ""),
-          field(slot, "model", "Model", "text", "model name", view.model),
+          field(slot, "base_url", "Base URL", "url", "https://api.example.com/v1", saved.base_url),
+          field(slot, "api_key", "API key", "password", keyHint(slot), ""),
+          field(slot, "model", "Model", "text", "model name", saved.model),
           h("label", { class: "check" },
             h("input", {
               type: "checkbox",
-              checked: isHttpUrl(values.base_url ?? view.base_url ?? "")
-                && (values.allow_insecure_http ?? view.allow_insecure_http ?? false),
-              disabled: !isHttpUrl(values.base_url ?? view.base_url ?? ""),
+              checked: isHttpUrl(values.base_url ?? saved.base_url ?? "")
+                && (values.allow_insecure_http ?? saved.allow_insecure_http ?? false),
+              disabled: !isHttpUrl(values.base_url ?? saved.base_url ?? ""),
               "data-engine-http-toggle": slot,
               onchange: (event) => {
                 values.allow_insecure_http = event.target.checked;
@@ -501,7 +559,7 @@ export function renderModel(root) {
         ]
       : meta.cli
         ? [
-            field(slot, "model", "CLI model (optional)", "text", "Enter a model name", view.model),
+            field(slot, "model", "CLI model (optional)", "text", "Enter a model name", saved.model),
             cliModelDiscovery(slot, kind),
             h("p", { class: "hint" },
               "Choose an explicit model to control cost. Leaving this blank uses the CLI's default, which may be expensive."),
@@ -546,7 +604,7 @@ export function renderModel(root) {
             disabled: state.busy !== null || !isTestable(slot),
             "data-engine-test": slot,
             onclick: () => test(slot),
-          }, state.busy === `test-${slot}` ? "Testing…" : "Test connection"),
+          }, busyLabel(state.busy === `test-${slot}`, "Test connection", "Testing…")),
         ),
       );
     }
@@ -568,7 +626,7 @@ export function renderModel(root) {
       h(
         "div",
         { class: "row" },
-        h("button", { class: "btn btn-primary", type: "button", disabled: state.busy !== null, onclick: () => save(slot) }, state.busy === `save-${slot}` ? "Saving…" : "Save"),
+        h("button", { class: "btn btn-primary", type: "button", disabled: state.busy !== null, onclick: () => save(slot) }, busyLabel(state.busy === `save-${slot}`, "Save", "Saving…")),
         // Update opened this editor over a saved slot: Cancel drops the edits and goes back to
         // the read-only summary without saving (#818 F1).
         editing[slot] && editingSaved[slot] && h("button", {
@@ -580,6 +638,7 @@ export function renderModel(root) {
             editingSaved[slot] = false;
             // The live saved state: a poll may have changed it since this card was drawn (#818 F6).
             form[slot] = { kind: state[slot]?.kind ?? null };
+            drafts[slot] = {};
             if (slot === "main") kindTouched = false;
             state.message = null;
             draw();
@@ -590,7 +649,7 @@ export function renderModel(root) {
           disabled: state.busy !== null || !isTestable(slot),
           "data-engine-test": slot,
           onclick: () => test(slot),
-        }, state.busy === `test-${slot}` ? "Testing…" : "Test connection"),
+        }, busyLabel(state.busy === `test-${slot}`, "Test connection", "Testing…")),
       ),
       isDirty(slot) && isTestable(slot)
         ? h("p", { class: "hint" }, "You can test these settings before saving them.")
@@ -610,6 +669,7 @@ export function renderModel(root) {
         h("input", {
           type: "checkbox",
           checked: state.s1Enabled,
+          disabled: state.busy !== null,
           onchange: (event) => {
             state.s1Enabled = event.target.checked;
             state.message = null;
@@ -629,6 +689,11 @@ export function renderModel(root) {
         ),
       ),
       state.s1Enabled && slotCard("system1", null, null, view),
+      // Turning it off hides the card: say here that it is on its way, then how it went.
+      !state.s1Enabled && state.busy === "save-system1" &&
+        h("p", { class: "message busy-line", "aria-busy": "true" }, spinner(), "Turning System-1 off…"),
+      !state.s1Enabled && state.busy === null && state.message?.slot === "system1" &&
+        h("p", { class: `message ${state.message.tone}` }, state.message.text),
     );
   };
 
@@ -641,6 +706,7 @@ export function renderModel(root) {
       autocomplete: type === "password" ? "off" : null,
       spellcheck: "false",
       value: form[slot][name] ?? value ?? "",
+      "data-engine-key": name === "api_key" ? slot : null,
       oninput: (event) => {
         form[slot][name] = event.target.value;
         if (name === "model") form[slot].editedModel = true;
@@ -652,6 +718,9 @@ export function renderModel(root) {
             if (!http) toggle.checked = false;
           }
           if (!http) form[slot].allow_insecure_http = false;
+          // The key is kept only for the URL it was saved with: say so as the URL changes.
+          const key = root.querySelector(`[data-engine-key="${slot}"]`);
+          if (key) key.placeholder = keyHint(slot);
         }
         // Editing invalidates any prior probe result. Update the pill and
         // message in-place rather than redrawing (which would lose focus).
@@ -682,19 +751,30 @@ export function renderModel(root) {
   const messageFor = (slot) =>
     state.message?.slot === slot ? h("p", { class: `message ${state.message.tone}`, "data-engine-message": slot }, state.message.text) : null;
 
+  // The slot's key is kept for the URL it was saved with: a blank key field keeps it then.
+  const hasSavedKey = (slot) => {
+    const saved = savedFor(slot, "openai");
+    const url = (form[slot].base_url ?? saved.base_url ?? "").trim().replace(/\/+$/, "");
+    return Boolean(saved.has_api_key) && url === (saved.base_url ?? "");
+  };
+
+  const keyHint = (slot) =>
+    hasSavedKey(slot) ? "Saved in keychain (leave blank to keep)" : "sk-…";
+
   const changeFor = (slot) => {
     const values = form[slot];
     const kind = values.kind;
     if (kind === null) return { kind: null };
+    const saved = savedFor(slot, kind);
     if (kind !== "openai") {
-      return { kind, model: (values.model ?? state[slot]?.model ?? "").trim() || null };
+      return { kind, model: (values.model ?? saved.model ?? "").trim() || null };
     }
     const change = {
       kind,
-      base_url: (values.base_url ?? state[slot]?.base_url ?? "").trim() || null,
-      model: (values.model ?? state[slot]?.model ?? "").trim() || null,
-      allow_insecure_http: isHttpUrl(values.base_url ?? state[slot]?.base_url ?? "")
-        && (values.allow_insecure_http ?? state[slot]?.allow_insecure_http ?? false),
+      base_url: (values.base_url ?? saved.base_url ?? "").trim() || null,
+      model: (values.model ?? saved.model ?? "").trim() || null,
+      allow_insecure_http: isHttpUrl(values.base_url ?? saved.base_url ?? "")
+        && (values.allow_insecure_http ?? saved.allow_insecure_http ?? false),
     };
     const key = (values.api_key ?? "").trim();
     if (key) change.api_key = key;
@@ -749,12 +829,28 @@ export function renderModel(root) {
     }
   };
 
+  // A test or save outlives the panel (#739): closed mid-way, its outcome shows on the home screen.
+  const SLOT_NAME = { main: "main agent", system1: "System-1 model" };
+  const OPEN_MODEL = { label: "Open", run: () => { window.location.hash = "model"; } };
+  const outlive = (key, text, done, failed, action) =>
+    track(key, { text, done, failed, action: OPEN_MODEL, visible: () => !disposed }, action);
+
   const run = async (slot, busy, action, success) => {
     state.busy = `${busy}-${slot}`;
     state.message = null;
     draw();
     try {
-      const view = await action();
+      const view = await outlive(
+        `engine-${busy}:${slot}`,
+        busy === "test" ? `Testing your ${SLOT_NAME[slot]}…` : `Saving your ${SLOT_NAME[slot]}…`,
+        (result) => busy !== "test"
+          ? `Your ${SLOT_NAME[slot]} is saved.`
+          : result?.status === "works"
+            ? `Your ${SLOT_NAME[slot]} works.`
+            : { state: "failed", text: `Your ${SLOT_NAME[slot]} test failed`, detail: result?.detail ?? null },
+        busy === "test" ? `Couldn't test your ${SLOT_NAME[slot]}` : `Couldn't save your ${SLOT_NAME[slot]}`,
+        action,
+      );
       state[slot] = view;
       form[slot].api_key = "";
       form[slot].editedModel = false;
@@ -777,13 +873,19 @@ export function renderModel(root) {
     return run(slot, "save", () => engines.update(slot, change), (view) => {
       editing[slot] = false;
       editingSaved[slot] = false;
+      // Saved: the slot now remembers each backend's settings itself (#904).
+      drafts[slot] = {};
       // #779: only a *saved* change of the main Backend starts a new usage session;
       // an unsaved edit and a save of the same settings leave the session alone.
       // A new key alone is a change too: both views only say a key is present (#838 review F2).
       if (slot === "main" && (Boolean(change.api_key) || backendSettingsChanged(previous, view))) {
         beginUsageSession();
       }
-      return { slot, tone: "ok", text: "Saved. Test the connection to be sure it works." };
+      // #789: another provider kept the previous one's privacy choice; say so, default kept.
+      const kept = view.trust_kept_from
+        ? ` What it may see is kept from ${view.trust_kept_from}; review it under Privacy.`
+        : "";
+      return { slot, tone: "ok", text: `Saved. Test the connection to be sure it works.${kept}` };
     });
   };
 
@@ -797,7 +899,15 @@ export function renderModel(root) {
       state.message = null;
       draw();
       try {
-        const result = await engines.probe(slot, change);
+        const result = await outlive(
+          `engine-test:${slot}`,
+          `Testing your ${SLOT_NAME[slot]}…`,
+          (probe) => probe?.status === "works"
+            ? `The new ${SLOT_NAME[slot]} settings work. Open Configure your model to save them.`
+            : { state: "failed", text: `The new ${SLOT_NAME[slot]} settings failed`, detail: probe?.detail ?? null },
+          `Couldn't test your ${SLOT_NAME[slot]}`,
+          () => engines.probe(slot, change),
+        );
         state.message = {
           slot, probe: true, tone: result.status === "works" ? "ok" : "error",
           text: result.status === "works"
@@ -833,10 +943,24 @@ export function renderModel(root) {
     draw();
   };
 
+  // A saved engine change re-derives the roster (#934): a slot that is no longer an openai
+  // engine loses its checkbox, so the GUI never offers an id the backend would now reject.
+  // Never redraw under the user's caret.
+  const onEnginesChanged = async () => {
+    if (!root.isConnected) return;
+    await loadDispatch();
+    // Under the caret the redraw waits for the next health tick, which honours redrawWanted.
+    if (typing()) redrawWanted = true;
+    else draw();
+  };
+  window.addEventListener?.("ppma:engines-changed", onEnginesChanged);
+
   draw();
   load();
   return () => {
+    disposed = true;
     if (pollTimer !== null) window.clearInterval(pollTimer);
+    window.removeEventListener?.("ppma:engines-changed", onEnginesChanged);
   };
 }
 

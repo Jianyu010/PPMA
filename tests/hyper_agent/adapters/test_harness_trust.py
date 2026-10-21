@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from ppma.hyper_agent.adapters.harnesses.trust import ClearedHarness, envelope_labels
+from ppma.hyper_agent.ports.ask import HistoryMessage
 from ppma.hyper_agent.ports.errors import NotClearedError
 from ppma.hyper_agent.ports.harness import (
     Budget,
@@ -172,3 +173,14 @@ def test_refusal_logs_neither_dispatch_identity_nor_unknown_label(tmp_path: Path
     assert secret_id not in staged.log
     assert secret_label not in staged.log
     assert probe.calls == 0
+
+
+def test_transcript_labels_count_for_the_dispatch(tmp_path: Path) -> None:
+    """#913: a Worker's transcript messages carry their own labels into the clearance."""
+    envelope = replace(
+        _envelope(tmp_path, sensitivity=frozenset({"general"})),
+        transcript=(HistoryMessage("user", "x", sensitivity=frozenset({"financial"})),),
+    )
+    assert "financial" in envelope_labels(envelope)
+    unstamped = replace(envelope, transcript=(HistoryMessage("user", "x"),))
+    assert envelope_labels(unstamped) >= SENSITIVE

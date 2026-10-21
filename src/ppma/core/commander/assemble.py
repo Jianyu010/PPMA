@@ -68,7 +68,7 @@ same question back.
 
 import logging
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
 from ppma.core.asking import Cost
@@ -80,6 +80,8 @@ from ppma.core.commander.answers import (
     PlanOpAnswer,
 )
 from ppma.core.commander.call import SpaceView, entry_key
+from ppma.core.commander.filter_ops import FilterOp
+from ppma.core.commander.filter_ops import validate as validate_filters
 from ppma.core.commander.holding import (
     CLAIM_CONFIDENCE,
     HoldChange,
@@ -103,6 +105,7 @@ from ppma.core.flow.labels import Pair, entry_sources, flow_of
 from ppma.core.records import INBOX_APP
 from ppma.core.surface.entry import EventSource, Unplaced
 from ppma.core.surface.holding import INTERNAL_PREFIX
+from ppma.core.workers.bound import dispatch_work
 from ppma.hyper_agent.ports.harness import Budget, ContextItem
 from ppma_contracts.standard import UI_ASK, UI_DELIVER_BRIEF, UI_NOTIFY, USER_REQUEST
 
@@ -526,6 +529,17 @@ class _Assembly:
             flow_sources=sorted_sources(sources),
             sensitivity=self._view.labeller.sensitivity(sources),
             difficulty=answered.difficulty,
+            work=dispatch_work(self._view.entries, self._entry_ids((*answered.about, *holds))),
+        )
+
+    def filters(self, answered: CommanderAnswer) -> tuple[FilterOp, ...]:
+        """The valid intake filter ops (ADR-0042); each dropped one is unmet with its reason."""
+        ops, unmet = validate_filters(answered.filters, self._view.filters, ids=self._settings.ids)
+        for ref in unmet:
+            self.unmet.append(f"{ref.ref}: {ref.note}")
+            self.unmet_refs.append(ref)
+        return tuple(
+            replace(op, about=self.bind(op.about)) if op.op == "install" else op for op in ops
         )
 
     def plans(self, answered: CommanderAnswer) -> tuple[PlanOp, ...]:
@@ -821,6 +835,7 @@ def assemble(
     issued_by_model = len(work.commands)
     dispatch = work.dispatch(answer.dispatch)
     plans = work.plans(answer)
+    filter_ops = work.filters(answer)
     work.holding()
     work.fallback(answer.review)
     work.tell_unplaced()
@@ -835,7 +850,7 @@ def assemble(
     for wanted in answer.unmet:
         if wanted.strip():
             work.miss("wanted", wanted.strip())
-    acts = bool(work.commands or dispatch is not None or plans)
+    acts = bool(work.commands or dispatch is not None or plans or filter_ops)
     silence = answer.silence.strip() if answer.silence and answer.silence.strip() else None
     if silence is not None and acts:
         work.notes.append(f"silence ignored, something is issued: {silence}")
@@ -854,6 +869,7 @@ def assemble(
         unmet=tuple(work.unmet),
         dispatch=dispatch,
         plans=plans,
+        filters=filter_ops,
         silence=silence,
         basis=tuple(basis),
         cost=cost,

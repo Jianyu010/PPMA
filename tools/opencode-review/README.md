@@ -29,6 +29,7 @@ PR opened / pushed ──► GitHub Actions ──(runner long-poll, outbound HT
 | `runner/runner-sandbox` | `~/opencode-review/runner/` | bwrap jail for the runner and all its jobs |
 | `runner/runner-ctl` | `~/opencode-review/runner/` | supervisor, cron entry points, status, logs |
 | `runner/install-runner` | `~/opencode-review/runner/` | download (sha256-checked) and register a runner |
+| `slots/` | `~/opencode-review/slots/` | empty lock files, one per host-wide gateway slot (#927) |
 | `tests/` | | unit tests for diff parsing, validation, sanitizing |
 | (npm) | `~/opencode-review/opencode/` | pinned `opencode-ai@1.18.32` (the box's snap opencode cannot run in bwrap) |
 | | `~/gh-runner/<instance>/` | one runner per repo (`gpu-daemon`, `ppma`) |
@@ -52,6 +53,8 @@ PR opened / pushed ──► GitHub Actions ──(runner long-poll, outbound HT
 5. `opencode run --agent pr-reviewer` runs in an empty temp dir, with a scrubbed environment
    (no GitHub token), and the bundle on **stdin**. It makes up to 2 attempts. Do not use `--file`: opencode cuts
    large attachments (a ~100k-token bundle arrived as 17k tokens).
+   Each `opencode run` first takes a host-wide slot, and a gateway 429 is retried without
+   spending an attempt (see "Gateway limits" below).
 6. The reply must be one JSON object. Findings are checked: severity
    critical/high/medium only, a disposition (`must-fix` or `suggestion`), at most 50, deduplicated, `@mentions` and HTML comments
    neutralized. Each `path:line` is matched against the lines that are actually commentable
@@ -282,6 +285,8 @@ and runners read that file only at start.
 | workflow `timeout-minutes` | 35 | deadline plus setup |
 | `OPENCODE_REVIEW_MODEL` | `csi/DeepSeek-V4.1-Flash` | must also be declared in `config/opencode.json` |
 | `REVIEW_MAX_FINDINGS` | 50 | findings kept per review; 15 cut one-pass reviews short (#394) |
+| `REVIEW_SLOTS` | 6 | `opencode run`s at once across all reviews on the box; leaves 4 of the key's 10 parallel requests (#927) |
+| `REVIEW_RATE_LIMIT_WAIT` | 900 | seconds a review retries gateway 429s before it is reported as not run yet (#927) |
 
 Provider timeouts in `config/opencode.json` are raised to 1 h (`timeout`, `headerTimeout`,
 `chunkTimeout`). csi-relay sends nothing until the gateway finishes, and opencode's default
@@ -290,6 +295,32 @@ Provider timeouts in `config/opencode.json` are raised to 1 h (`timeout`, `heade
 Measured: Flash reviews of small PRs take 15–20 s; PPMA #230 (~350k input tokens, 57k reasoning)
 took 381 s; a 612k-token batch took 233 s. Over 18 PR runs: median 3 min, p75 6.6 min (including
 queue time).
+
+## Gateway limits: slots and 429s (#927)
+
+Every review on the box shares one gateway key, which allows **10 parallel requests**
+(`max_parallel_requests`); oc-task jobs use it too. Each `opencode run` holds one request open
+for its whole run, and a review runs up to `REVIEW_PARALLEL` of them. On 2026-10-20 five reviews
+at once used all 10, and each spent both attempts (~5 minutes each, opencode retries 429s itself)
+on `Rate limit exceeded`, failing correct PRs. Now:
+
+- **Slots.** Before each `opencode run`, `review-pr` takes an exclusive `flock` on one of
+  `slots/1` … `slots/<REVIEW_SLOTS>` (default 6; capped at 10, the key's limit and the files shipped in `slots/`).
+  The jail mounts the tool read-only, and a lock on a read-only file works across jails; the lock
+  goes with the process, so a killed review never keeps a slot. When all are busy the review
+  queues (`all 6 review slots are busy; queueing` in the job log).
+- **429s.** A rate-limit error is retried after a pause and does not count as one of the two
+  attempts: until "Limit resets at" when that is at most 5 minutes off, else 30, 60, 120, 240 s.
+  The gateway labels its local time (UTC+8) as UTC, so whole hours are dropped from that
+  difference. Retrying stops after `REVIEW_RATE_LIMIT_WAIT` seconds (900; the rate-limited runs
+  count).
+- **Not run yet.** When no slot frees up or the limit does not clear before the deadline, nothing
+  is posted and the job **succeeds** with a `::warning::OpenCode review not run yet` naming the
+  cause. `merge-gate` then reads "no OpenCode review of this commit yet", and its 15-minute sweep
+  (`scripts/ci_gate.py` `rerun_review`) re-runs that review run once it has been over 10 minutes,
+  up to attempt 3; the status then ends "review re-run (2/3)".
+  A push review has no sweep, so one that cannot run fails its job instead; re-run it by hand.
+  Without slot files (and `REVIEW_SLOTS` > 0) a review fails closed with an `::error::`.
 
 ## Runners
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import logging
 import sqlite3
 from collections.abc import Awaitable, Callable, Sequence
@@ -66,7 +67,7 @@ type ResourceReader = Callable[[str], Awaitable[Any]]
 """A ``resources.read`` reader: takes the URI, returns inline content (see :meth:`resource`)."""
 
 type ReconcileHandler = Callable[[Message], Awaitable[CommandOutcomePayload]]
-"""Recovery hook for an interrupted external effect: reconciles with the outside world."""
+"""Recovery hook for an interrupted effect outside the SDK store: reconciles with the world."""
 
 type NewInstallHandler = Callable[[sqlite3.Connection], None]
 """Reset app-owned sensing state inside the SDK store's install-switch transaction (#554)."""
@@ -197,18 +198,26 @@ class AppRuntime:
     # ---------------------------------------------------------------- registration
 
     def tool(self, name: str) -> Callable[[Handler], Handler]:
-        """Register an async handler for a manifest tool with effect ``none`` or ``external``.
-
-        Local effects (``create``/``update``/``delete``) must use :meth:`local_tool` so their effect
-        commits in the same transaction as its outcome.
+        """Register an async handler for a manifest tool with effect ``none`` or ``external``, or
+        a ``create``/``update``/``delete`` effect that happens outside the SDK store (a provider
+        API, EventKit, GitHub) when a :meth:`reconcile` hook for the tool is registered first:
+        the effect cannot commit with its outcome, so recovery — after a crash, or when the
+        handler raises mid-effect — verifies it through that hook instead of assuming nothing
+        was applied (#551). A ``Refused`` stays ``rejected``: it is the handler's assertion
+        that no effect was applied. An effect inside the SDK store must use :meth:`local_tool`
+        so it commits with its outcome.
         """
         tool = self._manifest.tool(name)
         if tool is None:
             raise ValueError(f"tool {name!r} is not declared in the {self._manifest.app} manifest")
-        if tool.effect not in (ToolEffect.NONE, ToolEffect.EXTERNAL):
+        if (
+            tool.effect not in (ToolEffect.NONE, ToolEffect.EXTERNAL)
+            and name not in self._reconciles
+        ):
             raise ValueError(
-                f"tool {name!r} has effect {tool.effect.value!r}; use local_tool() for "
-                "create/update/delete effects"
+                f"tool {name!r} has effect {tool.effect.value!r}; use local_tool() to commit the "
+                f"effect with its outcome in the SDK store, or register reconcile({name!r}) "
+                "before tool() when the effect lives outside it"
             )
 
         def decorator(handler: Handler) -> Handler:
@@ -298,7 +307,28 @@ class AppRuntime:
         return decorator
 
     def reconcile(self, name: str) -> Callable[[ReconcileHandler], ReconcileHandler]:
-        """Register a recovery hook for an interrupted ``effect: external`` tool."""
+        """Register a recovery hook for a tool whose effect happens outside the SDK store.
+
+        Recovery never re-runs an interrupted handler — one cut off by a crash, or one that
+        raised mid-effect: it calls the hook with the command as it was executed — a modify
+        claims its edited args with the command, so they survive the crash — and records the
+        outcome the hook returns on the path the command took, keeping the handler's own
+        failure in the detail when the hook cannot confirm the effect. A ``Refused`` is not
+        an interruption: it asserts no effect was applied, so it is reported ``rejected``
+        without the hook. Register it before :meth:`tool` for a ``create``/``update``/``delete``
+        effect — :meth:`tool` accepts such an effect only with a hook (#551); an ``external``
+        tool may register one at any time. The name must be a declared tool, and not one
+        whose effect is ``none``: a read applies no effect outside the SDK store, so there
+        is nothing to reconcile.
+        """
+        tool = self._manifest.tool(name)
+        if tool is None:
+            raise ValueError(f"tool {name!r} is not declared in the {self._manifest.app} manifest")
+        if tool.effect is ToolEffect.NONE:
+            raise ValueError(
+                f"tool {name!r} has effect 'none'; there is no effect to reconcile outside "
+                "the SDK store"
+            )
 
         def decorator(handler: ReconcileHandler) -> ReconcileHandler:
             self._reconciles[name] = handler
@@ -569,7 +599,11 @@ class AppRuntime:
             result if isinstance(result, UiAskResult) else UiAskResult.model_validate(result)
         )
         if not self._store.claim(
-            self._space, command_id, CommandState.ASKING, CommandState.STARTED
+            self._space,
+            command_id,
+            CommandState.ASKING,
+            CommandState.STARTED,
+            path=OutcomePath.ASKED.value,
         ):
             raise KeyError(f"no pending question {command_id!r}")
         if self._expired(command):
@@ -592,7 +626,11 @@ class AppRuntime:
             raise KeyError(f"no pending question {command_id!r}")
         command = Message.model_validate_json(record.command_json)
         if not self._store.claim(
-            self._space, command_id, CommandState.ASKING, CommandState.STARTED
+            self._space,
+            command_id,
+            CommandState.ASKING,
+            CommandState.STARTED,
+            path=OutcomePath.ASKED.value,
         ):
             raise KeyError(f"no pending question {command_id!r}")
         if self._expired(command):
@@ -617,7 +655,14 @@ class AppRuntime:
         if decision.action is DecisionAction.MODIFY:
             modified_args = self._validate_edited_args(command, kind, tool, decision.args or {})
         if not self._store.claim(
-            self._space, command_id, CommandState.ASKING, CommandState.STARTED
+            self._space,
+            command_id,
+            CommandState.ASKING,
+            CommandState.STARTED,
+            executed_args=(
+                json.dumps(modified_args) if decision.action is DecisionAction.MODIFY else None
+            ),
+            path=OutcomePath.ASKED.value,
         ):
             raise KeyError(f"no pending confirmation {command_id!r}")
         if self._expired(command):
@@ -702,7 +747,10 @@ class AppRuntime:
             if record.space != self._space:
                 continue
             command = Message.model_validate_json(record.command_json)
-            path = self._route(command, self._manifest.tool(command.type))
+            # The claim stored the route the command took — accept and modify alike (#551);
+            # only a row from before #551 recomputes it, from a policy that may have
+            # changed across the restart.
+            path = _recorded_path(record) or self._route(command, self._manifest.tool(command.type))
             if self._is_local(command.type):
                 # The effect committed with its outcome or not at all: a rolled-back transaction
                 # guarantees no local effect was applied.
@@ -717,15 +765,22 @@ class AppRuntime:
                     command, _payload(OutcomeStatus.FAILED, path, detail=INTERRUPTED_DETAIL)
                 )
                 continue
+            # A modify claimed with edited args crashed mid-effect: reconcile what was
+            # actually written, and let the outcome carry the edit, exactly as a live
+            # failure would (#551). An edit to empty args is still the executed write.
+            edited = _edited_args(record)
+            executed = (
+                command.model_copy(update={"payload": edited}) if edited is not None else command
+            )
             try:
-                payload = await hook(command)
+                payload = await hook(executed)
             except Exception as exc:
                 payload = _payload(
                     OutcomeStatus.FAILED,
                     path,
                     detail=f"reconcile failed: {type(exc).__name__}: {exc}",
                 )
-            await self._finish(command, payload)
+            await self._finish(command, _routed(payload, path, edited))
 
     async def deliver_outbox(self) -> int:
         """Deliver this space's starting snapshot in ordered batches of at most 100.
@@ -821,7 +876,13 @@ class AppRuntime:
             )
             asks = asks and self._route(command, tool) is OutcomePath.ASKED
         target = CommandState.ASKING if asks and self._can_ask else CommandState.STARTED
-        if not self._store.claim(space, command.id, CommandState.NEW, target):
+        if not self._store.claim(
+            space,
+            command.id,
+            CommandState.NEW,
+            target,
+            path=OutcomePath.AUTO.value if target is CommandState.STARTED else None,
+        ):
             return  # another path already took this command
         if invalid is not None:
             # Args are checked before the ask/auto decision: a malformed command is never shown.
@@ -973,16 +1034,15 @@ class AppRuntime:
         return _Kind.UNKNOWN, None, None
 
     def _is_local(self, type_: str) -> bool:
-        """Whether ``type_`` is handled by a local (transactional) handler."""
+        """Whether ``type_`` is handled by a local (transactional) handler.
+
+        Only a registered handler can promise the store's transaction: with no handler left
+        (an app change), a create/update/delete effect may as well live outside the SDK store
+        (#551), so recovery stays conservative and asks for reconciliation instead of claiming
+        a rollback that may never have happened.
+        """
         registered = self._tools.get(type_) or self._standards.get(type_)
-        if registered is not None:
-            return registered.local
-        tool = self._manifest.tool(type_)
-        return tool is not None and tool.effect in (
-            ToolEffect.CREATE,
-            ToolEffect.UPDATE,
-            ToolEffect.DELETE,
-        )
+        return registered is not None and registered.local
 
     def _validate_args(
         self, command: Message, kind: _Kind, tool: ToolDecl | None
@@ -1096,6 +1156,23 @@ class AppRuntime:
             await self._finish(command, _refusal_payload(path, exc.reason))
             return
         except Exception as exc:
+            hook = self._reconciles.get(command.type)
+            if hook is not None:
+                # The handler stopped mid-effect, so its effect state is unknown — the write
+                # may have applied outside the SDK store before it raised. Ask the world
+                # through the hook, exactly as crash recovery would (#551), with the command
+                # as it was executed: the handler wrote the user's edited args, and those
+                # are what the hook must check the upstream record against.
+                executed = command.model_copy(update={"payload": call.args})
+                try:
+                    payload = await hook(executed)
+                except Exception as hook_exc:
+                    LOG.warning("reconcile after handler failure failed: %s", hook_exc)
+                else:
+                    await self._finish(
+                        command, _routed(_explained(payload, exc), path, modified_args)
+                    )
+                    return
             await self._finish(
                 command,
                 _payload(OutcomeStatus.FAILED, path, detail=f"{type(exc).__name__}: {exc}"),
@@ -1306,6 +1383,84 @@ def _refusal_payload(path: OutcomePath, reason: str) -> CommandOutcomePayload:
     if path is OutcomePath.ASKED:
         return _payload(OutcomeStatus.FAILED, path, detail=f"handler refused: {reason}")
     return _payload(OutcomeStatus.REJECTED, path, detail=reason)
+
+
+def _explained(payload: CommandOutcomePayload, exc: Exception) -> CommandOutcomePayload:
+    """Keep the handler's failure visible when its hook cannot confirm the effect.
+
+    A hook reports only what it can see — the write is not upstream; the handler's
+    exception is why the command stopped, and an operator reading the outcome needs both
+    to tell a pre-effect failure from an unverifiable write.
+    """
+    if payload.status is OutcomeStatus.EXECUTED:
+        return payload
+    error = f"{type(exc).__name__}: {exc}"
+    detail = f"{payload.detail}; handler: {error}" if payload.detail else f"handler: {error}"
+    return payload.model_copy(update={"detail": detail})
+
+
+def _routed(
+    payload: CommandOutcomePayload, path: OutcomePath, modified_args: dict[str, Any] | None
+) -> CommandOutcomePayload:
+    """Record a hook's verdict on the path the command took, with the args the user edited.
+
+    A reconcile hook reports the effect's state; only the runtime knows how the command was
+    routed and which args were executed. A hook-verified effect of edited args is
+    ``modified`` — docs/contract.md §4 lets ``modified_args`` ride only on that status.
+    """
+    status = (
+        OutcomeStatus.MODIFIED
+        if modified_args is not None and payload.status is OutcomeStatus.EXECUTED
+        else payload.status
+    )
+    return _payload(
+        status,
+        path,
+        result=payload.result,
+        detail=payload.detail,
+        modified_args=modified_args if status is OutcomeStatus.MODIFIED else None,
+    )
+
+
+def _recorded_path(record: CommandRecord) -> OutcomePath | None:
+    """The route the command took, as claimed with it (#551).
+
+    Recovery is robust to a malformed row — bit-rot or a future writer — because one
+    bad row must not stop the whole loop: the route is recomputed instead.
+    """
+    if record.path is None:
+        return None
+    try:
+        return OutcomePath(record.path)
+    except ValueError:
+        LOG.warning(
+            "command %s has malformed path %r; recomputing the route",
+            record.command_id,
+            record.path,
+        )
+        return None
+
+
+def _edited_args(record: CommandRecord) -> dict[str, Any] | None:
+    """The args a confirmed modify executed, as claimed with the command (#551).
+
+    Recovery is robust to a malformed row — bit-rot or a future writer — because one
+    bad row must not stop the whole loop: the original command is reconciled instead.
+    """
+    if record.executed_args is None:
+        return None
+    try:
+        edited = json.loads(record.executed_args)
+    except ValueError:
+        edited = None
+    if not isinstance(edited, dict):
+        LOG.warning(
+            "command %s has malformed executed args %r; reconciling as unmodified",
+            record.command_id,
+            record.executed_args,
+        )
+        return None
+    return edited
 
 
 def _payload(

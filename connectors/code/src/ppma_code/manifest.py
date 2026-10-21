@@ -233,6 +233,21 @@ MANIFEST = AppManifest(
             threshold=0.0,
         ),
         _tool(
+            "search_repositories",
+            "Search public GitHub repositories by query and minimum stars. Returns at most 30 "
+            "candidates with repository metadata; it does not judge quality or novelty. A failed "
+            "search is an error, not an empty result.",
+            {
+                "query": {**_S, "minLength": 1, "maxLength": 200},
+                "min_stars": {"type": "integer", "minimum": 0, "maximum": 100000000},
+                "sort": {"enum": ["stars", "updated"]},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 30},
+            },
+            ["query"],
+            ToolEffect.NONE,
+            threshold=0.0,
+        ),
+        _tool(
             "claim_issue",
             "Take an open issue for PPMA, so nobody else starts on it: with the user's token a "
             "comment saying PPMA works on it and the status/claimed label, with PPMA's own "

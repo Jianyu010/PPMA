@@ -64,6 +64,8 @@ from ppma.bootstrap.wiring import (
     mission_agent_for,
     mission_harness,
     wire_core,
+    worker_settings,
+    workers_enabled,
 )
 from ppma.core.calibration import Calibrator, FixedCalibrator, LearnedCalibrator, Learning
 from ppma.core.commit import Committer
@@ -89,6 +91,7 @@ from ppma.runtime.observe.calibration import CalibrationReport
 from ppma.runtime.observe.export import Exporter
 from ppma.runtime.observe.flow import FlowHolds
 from ppma.runtime.observe.owed import OwedAnswers
+from ppma.runtime.observe.surface import SurfaceGrowth
 from ppma.runtime.observe.tap import CursorPool, LedgerTap
 from ppma.runtime.service import Runtime
 from ppma.runtime.timers.activation import ParkingSleep, Sleeper, default_sleep
@@ -236,6 +239,7 @@ class Wired:
     exporter: Exporter
     attention: AttentionMetrics
     calibration: CalibrationReport
+    surface: SurfaceGrowth
 
 
 def _wire(
@@ -294,7 +298,14 @@ def _wire(
 
     file_store = files if files is not None else InMemoryFileStore(clock=clock)
     committer = Committer(
-        ledger, state, clock=clock, observe=observe, ids=new_ulid, files=file_store
+        ledger,
+        state,
+        clock=clock,
+        observe=observe,
+        ids=new_ulid,
+        files=file_store,
+        workers=workers_enabled(os.environ),
+        worker_settings=worker_settings(os.environ),
     )
     wired = wire_core(
         committer,
@@ -345,6 +356,7 @@ def _wire(
         exporter,
         AttentionMetrics(ledger, state, clock=clock),
         CalibrationReport(state),
+        SurfaceGrowth(state, clock=clock, base=wired.trim_threshold),
     )
 
 
@@ -355,6 +367,7 @@ def _app(
     data_dir: DataDir | None = None,
     inference: Callable[[], Any] | None = None,
     engine_settings: EngineManager | None = None,
+    engines: Callable[[], list[dict[str, Any]]] | None = None,
 ) -> FastAPI:
     bridge = BridgeProcess(data_dir.path if data_dir else None)
 
@@ -407,6 +420,9 @@ def _app(
             backup=wired.runtime.backups.snapshot if wired.runtime.backups else None,
             attention=wired.attention,
             calibration=wired.calibration,
+            surface=wired.surface,
+            refusals=wired.core.recent_refusals,
+            engines=engines,
         ),
         engine_settings=engine_settings,
         setup_token=engine_settings.setup_token if engine_settings is not None else None,
@@ -460,6 +476,8 @@ def build(
     calibration: Path | None = None,
     agent: str = "fake",
     agent_model: str | None = None,
+    replay_policy: str = "s2",
+    replay_engine_version: str | None = None,
     plugins: Path | None = None,
     agent_instance: Agent | None = None,
     cassette_reuse: bool = False,
@@ -521,6 +539,17 @@ def build(
         raise ValueError(f"unknown profile {profile!r}; known profiles: {', '.join(PROFILES)}")
     if inference not in INFERENCE_MODES:
         raise ValueError(f"unknown inference {inference!r}; known: {', '.join(INFERENCE_MODES)}")
+    if replay_policy not in {"s1", "s2"}:
+        raise ValueError("replay_policy must be s1 or s2")
+    if replay_policy == "s1":
+        if inference == "live":
+            raise ValueError("S1 replay policy requires record or replay inference")
+        if agent == "configured" or agent_instance is not None:
+            # The configured engine can change between asks. A handed-in agent has
+            # no immutable engine identity owned by this composition root.
+            raise ValueError("S1 replay policy requires a statically selected agent")
+        if not isinstance(replay_engine_version, str) or not replay_engine_version.strip():
+            raise ValueError("S1 replay requires a pinned replay_engine_version")
     if profile == "fake" and data_dir is not None:
         raise ValueError("the fake profile keeps nothing; data_dir applies to the default path")
     if inference == "replay" and cassette is None:
@@ -621,6 +650,8 @@ def build(
             client=client,
             cassette=store,
             inference_mode=inference,
+            replay_policy=replay_policy,
+            replay_engine_version=replay_engine_version,
             files=files.resolve,
             hidden=hidden,
             trust=(
@@ -736,6 +767,9 @@ def build(
         data_dir=directory,
         inference=_tally(built_agent),
         engine_settings=manager,
+        engines=_refusal_engines(
+            manager, agent_instance, built_agent, agent, agent_trust, agent_clear
+        ),
     )
 
 
@@ -752,3 +786,40 @@ def _with_cassette(agent: Agent, store: CassetteStore | None, inference: str) ->
 def _tally(agent: Agent) -> Callable[[], Any] | None:
     """The agent's call tally for ``/_local/status`` (PPMA#324)."""
     return agent.snapshot if isinstance(agent, TallyAgent) else None
+
+
+def _refusal_engines(
+    manager: EngineManager | None,
+    agent_instance: Agent | None,
+    built_agent: Agent,
+    kind: str,
+    trust: str | None,
+    clear: Sequence[str] | None,
+) -> Callable[[], list[dict[str, Any]]]:
+    """What the durable refusal list is marked against (#559): each engine's cleared labels.
+
+    The configured slots when the app manages engines; otherwise the one handed-in or built
+    engine's pinned trust, the same value its ``ClearedAgent`` refuses with.
+    """
+    if manager is not None:
+
+        def configured() -> list[dict[str, Any]]:
+            return [
+                {"engine": view.kind, "cleared": list(view.cleared)}
+                for view in manager.views()
+                if view.kind
+            ]
+
+        return configured
+    if agent_instance is not None:
+        resolved = engine_trust("handed-in", level=trust or "local", cleared=clear)
+        name = agent_instance.name
+    else:
+        resolved = engine_trust(kind, level=trust, cleared=clear)
+        name = built_agent.name
+    cleared = sorted(resolved.cleared)
+
+    def single() -> list[dict[str, Any]]:
+        return [{"engine": name, "cleared": list(cleared)}]
+
+    return single

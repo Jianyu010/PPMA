@@ -6,5 +6,5 @@
   Body edits use GraphQL `lastEditedAt`, and declared same-repository
   dependency chains have bounded cycle-safe traversal. New Issues receive model-ranked,
   allowlisted candidate links only as nonbinding suggestions.
-  See ADR-0042 and LABELING.md. The label is provisioned by the existing
+  See ADR-0043 and LABELING.md. The label is provisioned by the existing
   label-lint workflow on manifest push or maintainer dispatch.

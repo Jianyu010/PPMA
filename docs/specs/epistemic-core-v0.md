@@ -116,6 +116,8 @@ evidence        replicas: event id, when, a one-line summary   ← never rendere
   No ordering is required: the surface is the full context every decision is based on.
 - **No budget.** The surface is kept small by design (no replicas, entries leave when they stop
   mattering), never by a hard cap on what a call may see. Size has a trigger instead (§10).
+  The one exception is the gate, which reads only the slice of the surface closest to the event
+  under a token budget (§6.1, #950); extract, jurisdiction and the Commander are uncapped.
 - **Memory views.** `about_me` becomes a rendering of the external surface. The wire statement
   shape is unchanged (§16).
 
@@ -138,7 +140,8 @@ the event with each read resource re-pointed to its stored file, and deletes the
 
 ### 6.1 Gate
 
-- **In:** the event (with attachments, §13.3) and both surfaces.
+- **In:** the event (with attachments, §13.3) and both surfaces — as a relevant slice under
+  `GATE_SLICE_TOKENS` (#950, prompts doc §1), not the whole surfaces.
 - **Asks:** is this noise, or worth digesting? If worth digesting, which categories does it touch?
 - **Answer shape:** `{"verdict": "noise" | "digest", "categories": [...], "reason": "..."}`.
 - **Fixed rules:** `user.*` events, answers to PPMA's asks, outcomes of PPMA's commands and
@@ -406,6 +409,7 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
 | A plan step falling due | "review the readings every 12 h"; "set monitoring back to normal on Tue 10:00" |
 | An entry's `until` passing | the exit check (§9) |
 | Batch intake finished | §6.5 |
+| A plan out of step with what it is about | a plan whose entry was replaced or ends before its next step; a user's dated commitment with nothing keeping it — kind `plan_check` (§14 rule 16, #909) |
 
 ### 8.2 The call
 
@@ -512,19 +516,49 @@ answers wake the Commander, which dispatches with them in `OPEN_WORK`.
 
 ## 10. Surface size
 
+**No limit, ever (owner, #953).** The surface may grow as far as the model judges it needs.
+Growth meets two soft forces, never a wall: trims that compress, and resistance to new entries.
+
 - After each commit, the Core measures the rendered surface. When it exceeds the **trim
-  threshold**, it records an internal event, `ppma.surface_oversize`.
-- That event runs a **trimming pass**: a jurisdiction call whose question is "the surface is too
-  large: merge, retire or summarise entries, and bring `until` forward where it fits". The
-  trimming pass uses the same verbs and primitives, so it is recorded like any memory change.
-  It runs in the Ingestor, not the Commander: only the Ingestor changes entries (ADR-0019 keeps
-  action from changing memory).
-- **Threshold:** configurable, default **64k tokens** (owner decision). Every gate, jurisdiction
-  and Commander call carries the whole surface, so a higher threshold raises the cost and latency
-  of every call. The rehearsal surfaces measured 52–80k characters *with* replicas, roughly
-  13–20k tokens.
-- One trimming pass at a time; if it does not bring the surface under the threshold, the next
-  commit triggers another. Each trimming pass is recorded with the size before and after.
+  trigger**, it records an internal event, `ppma.surface_oversize` (its `threshold` is the
+  trigger it passed).
+- That event runs a **trimming pass**: a jurisdiction call whose question is "compress the
+  surface as much as you can without losing what matters: merge, retire or summarise entries,
+  and bring `until` forward where it fits". It names no size to reach. The trimming pass uses the
+  same verbs and primitives, so it is recorded like any memory change. It runs in the Ingestor,
+  not the Commander: only the Ingestor changes entries (ADR-0019 keeps action from changing
+  memory).
+- **One ask carries at most a slice** (#953): the surface has no limit, but one trimming ask
+  does. A surface within `TRIM_SLICE_TOKENS` (32k) is shown whole in one `ingest.trim` ask. A
+  larger one is cut into slices that each fit: the active entries grouped by category (so merges
+  within a category stay possible), whole categories packed into slices in name order, a category
+  too large for one slice split by `last_seen`, least recently seen first. Each slice gets its own
+  ask (at most `TRIM_CONCURRENCY`, 4, at a time) showing only its entries as the surfaces, told
+  which part it is (`SLICE`) and stamped with the labels of what it shows (ADR-0033); the changes
+  each answer makes carry the sources of that slice. Every answer is applied to the one working
+  copy, in slice order. A slice whose ask fails is noted in the rationale and the others still
+  apply; the pass is skipped only when every ask failed and nothing changed.
+- **Base threshold:** configurable, default **64k tokens** (owner decision): the first trigger,
+  and the unit of the resistance levels. Every jurisdiction and Commander call carries the whole
+  surface (the gate reads a budgeted slice, §6.1, #950), so the base sets where the soft forces
+  start.
+- **The trigger moves** (#953): each trimming pass records the size it left (`surface/size`,
+  `{"after": tokens}`), also when it changed nothing. The next trigger is the base or that size
+  plus 25% (`TRIM_HEADROOM`), whichever is larger. A surface made mostly of lasting entries is
+  then trimmed again only after it has grown by the headroom, not on every commit. One trimming
+  pass at a time; each is recorded with the size before and after.
+- **The Core's own trim** (#835, #953): whether the asks failed or answered, the Core
+  then retires, with no model, every situation whose `until` has passed and that nothing holds:
+  it has run its course. It retires nothing still in its time and nothing lasting to make the
+  surface fit, never held work (ADR-0039) and never an entry with open work on it. The pass
+  records each failed ask in its rationale; it is a failure (§15) only when nothing changed.
+- **Resistance** (#953): as the surface passes 50% and then 100% of the base, the framings that
+  may create entries (jurisdiction, burst, batch, intake) say more firmly to reinforce, update,
+  merge or supersede an existing entry, and, at the last level, to give a reason starting "new:"
+  for an entry no existing one fits. Above the last level the wording stays the same however
+  large the surface grows; adding is never refused. Each proposal records its size, level and
+  how many entries it created and changed (basis `size`), so the add/update ratio can be read
+  over time (prompts doc §3).
 
 ## 11. Skeleton and retention
 
@@ -715,6 +749,20 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     space, else to the work's app only if that app shows it. Claims, releases, `ui.*`
     and queries are never checked; a hold is a `holder_hold` basis ref, never a notice. Work
     that binds no held commitment (PPMA's own checks, lookups, summaries) is not checked.
+16. **A plan follows what it is about, and a dated commitment the user gave is kept** (#909).
+    Before each decide the Core checks the entries the wake names (plus the `about` entries of
+    active plans that name them) against the plans: a **stale** gap is an active plan with a
+    next step to come while an entry of its `about` is missing or retired, or changed after the
+    plan was last set, or ending (`until`) before the plan's next step; an **uncovered** gap is
+    a commitment the user stated, still ahead, that no active plan and no open non-`ui.*`
+    command keeps (an open question does not count). The due gaps' lines reach the model as
+    `WOKE_BY.must_answer`, and each (entry version, plan version) is shown to at most two
+    decisions — the wake that found it and one `plan_check` wake — after which it is recorded
+    as an unmet `plan_check.` basis ref and dropped. A marker per gap
+    (`surface/plan_check/<stale:plan:entry | uncovered:entry>`) keys the matter on the entry's
+    `last_changed` and the plan's version, so a change on either side makes it due again, and a
+    failed ask writes no marker. A decision that installs or amends a plan past its entry's
+    `until` creates the gap itself and gets the same one `plan_check` wake.
 
 ## 15. Concurrency, ordering, failures
 

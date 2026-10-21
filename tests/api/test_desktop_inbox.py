@@ -247,7 +247,7 @@ def _asking(
           const w = i.watchInbox({{
             read: async () => feeds[k],
             announce: (notice) => log.push(["notice", notice.title]),
-            ask: (question, signal) => new Promise((resolve) => {{
+            ask: (question, signal, deliver) => new Promise((resolve) => {{
               const n = opened++;
               log.push(["open", question.heading, question.choices.map((c) => c.label),
                         question.freeText, question.why]);
@@ -255,7 +255,15 @@ def _asking(
                 log.push(["closed", n]);
                 resolve({{ status: "closed" }});
               }});
-              if (acts[n]) setTimeout(() => resolve(acts[n]), 0);
+              // via_window: the window delivers the answer itself and shows the outcome (#739);
+              // a refused answer keeps the window open until the person closes it.
+              if (acts[n]?.via_window) setTimeout(async () => {{
+                const {{ via_window, ...act }} = acts[n];
+                const taken = await deliver(act);
+                log.push(["window", taken ? "received" : "not taken"]);
+                resolve(taken ? {{ ...act, delivered: true }} : {{ status: "closed" }});
+              }}, 0);
+              else if (acts[n]) setTimeout(() => resolve(acts[n]), 0);
             }}),
             answer: async (space, id, body) => {{
               log.push(["answer", space, id, body]);
@@ -357,6 +365,38 @@ def test_an_answer_the_feed_did_not_take_opens_the_window_again(tmp_path: Path) 
         accepted=False,
     )
     assert [entry[0] for entry in log] == ["notice", "open", "answer", "open"]
+
+
+def test_a_window_that_delivers_its_answer_says_received_and_answers_once(tmp_path: Path) -> None:
+    """#739: the window keeps spinning until PPMA took the answer, then says "Received"; the
+    watcher does not post the same answer a second time."""
+    q = _item(2, **QUESTION, options=["Yes", "No"], allow_free_text=False)
+    log = _asking(
+        tmp_path / "seen.json",
+        [[_item(1)], [_item(1), q], [_item(1), q | {"status": "answered"}]],
+        [{"status": "answered", "answer": "No", "via_window": True}],
+        [0, 0, 0],
+    )
+    assert [entry[0] for entry in log] == ["notice", "open", "answer", "window"]
+    assert log[2] == ["answer", "me", q["id"], {"answer": "No", "option_index": 1}]
+    assert log[3] == ["window", "received"]
+
+
+def test_a_window_whose_answer_was_not_taken_says_so_and_is_not_reopened_at_once(
+    tmp_path: Path,
+) -> None:
+    """#739: a refused answer is shown in the window itself; closing it then is silence, so the
+    watcher neither posts again nor pops the window straight back up."""
+    q = _item(2, **QUESTION, options=["Yes"], allow_free_text=False)
+    log = _asking(
+        tmp_path / "seen.json",
+        [[_item(1)], [_item(1), q], [_item(1), q]],
+        [{"status": "answered", "answer": "Yes", "via_window": True}],
+        [0, 0, 0],
+        accepted=False,
+    )
+    assert [entry[0] for entry in log] == ["notice", "open", "answer", "window"]
+    assert log[3] == ["window", "not taken"]
 
 
 def test_a_question_seen_before_opens_no_window(tmp_path: Path) -> None:

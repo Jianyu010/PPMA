@@ -1,15 +1,17 @@
 """``OpenAIAgent``: the ``ask`` port over the existing OpenAI-compatible ``LLMClient``.
 
-One chat completion per ask: the instructions as the system message and the rendered body
-(context sections, attachments, tools, question, shape) as the user message; JSON mode for a
+One chat completion per ask: the instructions as the system message, each history message as its
+own message in order, and the rendered body (context sections, attachments, tools, question,
+shape) as the last user message; JSON mode for a
 ``JsonShape``. A shape failure is re-asked once with the previous answer and the prompts doc §9
 text appended to the conversation (spec §15). ``LLMTransientError`` passes through (it is a
 ``TransientInferenceError``); every other ``LLMError`` is permanent. Attachments are resolved
 first (``_media.resolve_attachments``: a ``data:`` URI becomes inline bytes, so a text one is
 shown inline). An inline picture of a type endpoints accept (``IMAGE_TYPES``), within
 ``IMAGE_BUDGET`` bytes per ask, is sent as an ``image_url`` part (a base64 ``data:`` URL) after
-the text, which then carries the generic picture instruction (#370); any other binary attachment
-is described, never sent.
+the text, which then carries the generic picture instruction (#370). PDF attachments are not
+supported by this adapter and fail before network egress, including when mixed with an image;
+other unsupported binaries are described, never sent.
 ``ModelProvenance.opened`` stays ``None``: a chat model sees what it is sent, and nothing reports
 what it looked at. Stdlib only (invariant 5).
 """
@@ -23,6 +25,7 @@ from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from ppma.hyper_agent.adapters.agents._hard_money import refuse_unverified_hard_cost
 from ppma.hyper_agent.adapters.agents._media import FileResolver, resolve_attachments
 from ppma.hyper_agent.adapters.agents._render import (
     RawAnswer,
@@ -37,6 +40,7 @@ from ppma.hyper_agent.ports import (
     AskAnswer,
     AskRequest,
     Attachment,
+    AttachmentError,
     JsonShape,
     ModelProvenance,
     PermanentInferenceError,
@@ -83,6 +87,15 @@ def _mime(attachment: Attachment) -> str:
     return attachment.mime_type.split(";", 1)[0].strip().lower()
 
 
+def _is_pdf(attachment: Attachment) -> bool:
+    """Detect PDFs even when an importer used a generic or missing MIME type."""
+    return (
+        _mime(attachment) == "application/pdf"
+        or b"%PDF-" in (attachment.data or b"")[:1024]
+        or (attachment.data is None and attachment.name.lower().endswith(".pdf"))
+    )
+
+
 def _user_content(request: AskRequest) -> str | list[dict[str, Any]]:
     """The user message: the rendered body, plus one ``image_url`` part per inline picture."""
     pictures: dict[int, Attachment] = {}
@@ -124,11 +137,23 @@ class OpenAIAgent:
 
     async def ask(self, request: AskRequest) -> AskAnswer:
         """One chat completion; re-ask once on a shape failure."""
-        request = _within_text_budget(
-            await asyncio.to_thread(resolve_attachments, request, self._files)
-        )
+        # B3: reject before resolving attachments, building prompts, or any HTTP POST.
+        refuse_unverified_hard_cost(request.budget.max_cost_usd)
+        request = await asyncio.to_thread(resolve_attachments, request, self._files)
+        # Do not claim to have read a PDF: this adapter has no PDF transport.
+        # A mixed image+PDF request must not silently send only the image.
+        if any(_is_pdf(attachment) for attachment in request.attachments):
+            error = AttachmentError(
+                "openai: PDF attachments are unsupported; configure a PDF-capable engine"
+            )
+            error.calls = 0
+            raise error
+        request = _within_text_budget(request)
+        # Each history message is its own chat message, before the request's own, so a
+        # gateway prefix cache that matches whole messages hits on them (ADR-0041 point 9).
         base: list[dict[str, Any]] = [
             {"role": "system", "content": request.instructions},
+            *({"role": item.role, "content": item.text} for item in request.history),
             {"role": "user", "content": _user_content(request)},
         ]
         json_mode = isinstance(request.shape, JsonShape)
@@ -142,9 +167,11 @@ class OpenAIAgent:
             if request.deadline is not None:
                 remaining = (request.deadline - self._clock()).total_seconds()
                 if remaining <= 0:
-                    raise PermanentInferenceError(
+                    error = PermanentInferenceError(
                         f"openai task={request.task}: deadline already passed"
                     )
+                    error.calls = 0  # Preflight, including a shape re-ask, sent no POST.
+                    raise error
                 timeout = min(timeout, remaining) if timeout is not None else remaining
             try:
                 completion = await self._client.complete(
@@ -158,8 +185,11 @@ class OpenAIAgent:
             except LLMTransientError:
                 raise
             except LLMError as exc:
-                raise PermanentInferenceError(str(exc)) from exc
+                error = PermanentInferenceError(str(exc))
+                error.calls = exc.calls
+                raise error from exc
             return RawAnswer(
+                calls=completion.calls,
                 text=completion.text,
                 truncated=completion.truncated,
                 usage=completion.usage,

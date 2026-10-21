@@ -42,6 +42,12 @@ user, hand a larger piece of work to a mission, install or change a plan, or do 
   on their answers.
 - Use only tools listed in `TOOLS`, with exactly the app id as `target` and the tool name as
   `type`. Read each app's usage instructions. If what you want no app can do, say so in `unmet`.
+- Diagnose capability gaps before asking for preferences: say what available tools can and
+  cannot do, and distinguish a missing data source or integration from an unanswered user
+  preference. Ask for a threshold, topic, cadence or delivery choice only when that answer would
+  let you act with the tools available. If the requested outcome needs a capability PPMA does not
+  have, explain the concrete capability to add and offer a useful next step; do not imply that
+  collecting preferences alone will make the request executable.
 - Ask the user (`ui.ask`) when the decision is theirs or you lack something only they know.
 - PPMA itself tells the user that a request arrived: never send a command only to say so.
 - `answered_in_feed` is what PPMA already answered the user's request with, from memory. The
@@ -64,6 +70,10 @@ user, hand a larger piece of work to a mission, install or change a plan, or do 
   well-defined change, `hard` is open-ended, multi-step or needs judgment.
 - Use a plan for work that runs over time: effect steps run on schedule without asking you
   again; review steps wake you with a question.
+- `WOKE_BY.must_answer` lists what the Core found out of step between plans and what they are
+  about. Answer each one: amend, stop or install a plan, or say why not in review. A question
+  still open with the user never blocks a default: install the reminder at a sensible default
+  time, say so, and amend it when the answer comes.
 - Bind everything to the entries it serves with `about`. In `premises`, name the entries or open
   work that must be true for a command to be right (the invitation it answers, the ask it
   follows up); PPMA withholds a command whose premise it cannot find.
@@ -84,19 +94,21 @@ user, hand a larger piece of work to a mission, install or change a plan, or do 
 """The ``command.decide`` framing (prompts doc §5)."""
 
 
-def decide_framing(level_line: str, *, dispatch_capabilities: str = "") -> str:
+def decide_framing(
+    level_line: str, *, dispatch_capabilities: str = "", filters_line: str = ""
+) -> str:
     """The stable framing with optional proactivity and vendor-free dispatch capabilities.
 
     The capability line (#861) is supplied by the live roster, not guessed by the Core.
     Without a roster the original framing is unchanged (fake, record and replay).
     """
-    if not level_line and not dispatch_capabilities:
+    if not level_line and not dispatch_capabilities and not filters_line:
         return DECIDE_FRAMING
     level = f"- {level_line}\n" if level_line else ""
     capabilities = (
         f"- Mission capabilities: {dispatch_capabilities}\n" if dispatch_capabilities else ""
     )
-    return f"{DECIDE_FRAMING}{level}{capabilities}"
+    return f"{DECIDE_FRAMING}{filters_line}{level}{capabilities}"
 
 
 DECIDE_QUESTION = (
@@ -113,6 +125,16 @@ This situation was expected to stop mattering by now. Decide:
 """The ``command.exit_check`` framing (prompts doc §6)."""
 
 EXIT_QUESTION = "Does the entry in `ENTRY` still matter? Answer with the verdict."
+
+
+def filters_block(rows: Sequence[Mapping[str, object]]) -> ContextBlock:
+    """``FILTERS``: the intake filters holding events back now (ADR-0042)."""
+    return json_block("FILTERS", list(rows))
+
+
+def noise_block(rows: Sequence[Mapping[str, object]]) -> ContextBlock:
+    """``NOISE_PATTERNS``: patterns the gate keeps calling noise that no filter holds yet."""
+    return json_block("NOISE_PATTERNS", list(rows))
 
 
 def surface_block(

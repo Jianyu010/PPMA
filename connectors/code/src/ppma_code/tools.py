@@ -11,7 +11,7 @@ policy before any of these runs.
 import re
 from typing import Any, Literal
 
-from pydantic import Field, ValidationError, model_validator
+from pydantic import Field, ValidationError, field_validator, model_validator
 
 from ppma_code.changes import payload
 from ppma_code.claiming import Claimer, Refused
@@ -53,6 +53,23 @@ class OnIssue(OnPr):
         if raw.get("repo", repo) != repo or raw.get("number", number) != number:
             raise ValueError("work names another issue than repo and number")
         return {**raw, "repo": repo, "number": number}
+
+
+class RepositorySearch(ContractModel):
+    query: NonEmptyStr = Field(min_length=1, max_length=200)
+    min_stars: int = Field(default=0, ge=0, le=100_000_000)
+    sort: Literal["stars", "updated"] = "stars"
+    limit: int = Field(default=10, ge=1, le=30)
+
+    @field_validator("query")
+    @classmethod
+    def _query_is_not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("query must contain a search term")
+        if re.search(r"(?i)(?:^|\s)-?(?:is|visibility)\s*:", value):
+            raise ValueError("query must not set is: or visibility: qualifiers (public only)")
+        return value
 
 
 _WORK = re.compile(r"^code://github/(?P<repo>[\w.-]+/[\w.-]+)/issues/(?P<number>[1-9]\d*)$")
@@ -103,6 +120,10 @@ class Tools:
                 return "executed", await self.discard(OnPr.model_validate(args))
             if name == "pr_status":
                 return "executed", await self.status(OnPr.model_validate(args))
+            if name == "search_repositories":
+                return "executed", await self.search_repositories(
+                    RepositorySearch.model_validate(args)
+                )
         except ValidationError as exc:
             return "rejected", f"Invalid arguments: {exc.errors()}"
         except Refused as exc:
@@ -170,6 +191,13 @@ class Tools:
             "failing": list(item.failing),
             "reviews": [_review(r, s, bodies.get(i)) for i, r, s in item.reviews],
         }
+
+    async def search_repositories(self, args: RepositorySearch) -> dict[str, Any]:
+        """Return bounded public GitHub candidates; GitHub errors propagate as failed commands."""
+        repositories = await self.github.search_repositories(
+            args.query, min_stars=args.min_stars, sort=args.sort, limit=args.limit
+        )
+        return {"query": args.query, "count": len(repositories), "repositories": repositories}
 
 
 def _work(args: OnIssue) -> str:

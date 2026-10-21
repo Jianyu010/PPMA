@@ -435,12 +435,19 @@ The space defaults to `me`, the PPMA app's space.
   cache_unreported: {read, write}}`; `input_tokens` counts prompt-cache reads and writes too, the
   cache counts sum only the asks whose engine reported them, and `cache_unreported` counts the asks
   that did not (unknown, not zero; PPMA#776); a hit's calls and tokens are what the recorded call
-  used, i.e. what the cassette saved, and a cassette keeps no cache counts; no dollar cost), `misses` (replay misses) and `failures`
+  used, i.e. what the cassette saved, and a cassette keeps no cache counts; no dollar cost; a
+  live OpenAI-compatible HTTP 400 compatibility resend counts as a second physical model call), `misses` (replay misses) and `failures`
   (`transient`, `permanent`, and `not_cleared`: the permanent ones an engine refused, ADR-0033),
   since the server started. `flow` measures the flow policy's over-blocking (ADR-0033, #437):
   `holds` (`{total, ask, deny, pairs: [{label, target, ask, deny}]}`, commands core rule 13
-  withheld in the space, one per held label) and `refused` (`{total, tasks: {task: n}}`, asks an
-  engine was not cleared for, server-wide; `null` without a tally).
+  withheld in the space, one per held label) and `refused`: `total` and `tasks: {task: n}` count
+  the process's asks an engine was not cleared for (server-wide; `null` without a tally), and
+  `recent` is the durable list of the newest such refusals per space (#559): each item has `at`,
+  `task`, `engine`, `level`, `missing` (the labels refused), `trigger` (the concerned event or
+  import), `decision_id`, `blocked` (`true`/`false`/`null` when no engine trust is known) and
+  `blocked_labels` (the still-missing labels), marked against the current engine trust and read
+  from committed state, so it survives a restart. The live `total`/`tasks` counters still reset
+  with the process; the GUI reads `recent`.
 - `POST /_local/settle?space=me` (optional body `{timeout}` wall seconds, default 600) →
   `{space, head, issued, now}`. The acknowledge-then-settle barrier: the caller first makes its apps
   deliver what they hold (everything sent is accepted, `202`), then calls this. It returns once the
@@ -448,14 +455,17 @@ The space defaults to `me`, the PPMA app's space.
   for a command (a `ui.ask` is not owed; neither is an expired command); `504` if that does not
   happen within `timeout`. No clock moves: a timer due later stays asleep. `issued` counts commands
   issued per target app, so an app can check that none is still on the wire to it.
-- `GET /_local/events/refusals?space=me` → `{available: int}`: count of app events
-  refused by an engine's `NotClearedError` during the last seven days that are eligible
-  for a user-initiated re-read. The state is durable, unlike the live refusal tally.
+- `GET /_local/events/refusals?space=me` → `{available: int, pending: int}`: `available` counts
+  app events refused by an engine's `NotClearedError` during the last seven days that are still
+  missed (eligible and not yet claimed); `pending` counts the ones already claimed and owed a
+  re-read. The state is durable, unlike the live refusal tally.
 - `POST /_local/events/read-again?space=me` (no body) → `{queued: int}`: claim
-  at most 25 eligible refused events as persisted `queued` work, then send the
-  original ledger events through the ordinary Runtime intake path. A new decision
-  names the prior failure and the owner's re-read request. Repeated requests never
-  re-ingest completed events; pending claims resume after restart. Re-reading does
+  every eligible refused event as persisted `queued` work, then send the
+  original ledger events through the ordinary Runtime intake path in bounded waves (25 at a
+  time) on the background lane, so a large re-read does not starve incoming app events. A new
+  decision names the prior failure and the owner's re-read request. Repeated requests never
+  re-ingest completed events (a claimed event is pending, not missed, so `queued` matches the
+  count the owner saw); pending claims resume after restart. Re-reading does
   not bypass the engine's trust check and does not append a duplicate inbound event.
   Other permanent failures do not qualify. This is an **owner-triggered mutation**,
   not a read-only observation or a north contract extension.
@@ -476,7 +486,8 @@ Ledger kinds and fields (common: `cursor`, `at`, `kind`):
   value), expires_at`.
 - `memory`: `view, statement_id, op(added|updated|retired), text, confidence, origin, category?, tier?, decision_id?` (a surface entry renders with `view: about_me`).
 - `dispatch`: `dispatch_id, decision_id, title, status, summary?, diagnostics?`.
-- `failure`: `message_id, trigger, reason, decision_id` (a `ppma.trigger_failed`).
+- `failure`: `message_id, trigger, reason, decision_id, repeats?, since?` (a `ppma.trigger_failed`;
+  a run of identical failures appends its 1st, 10th, 100th, … with `repeats` and `since`, #955).
 - `plan`: `plan_id, version, status, steps, ends, decision_id`.
 
 - `timer`: `timer_id, name, due_at, status, decision_id?`, from committed scheduler records.

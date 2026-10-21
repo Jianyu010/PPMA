@@ -9,6 +9,7 @@
 
 import { appEvents, engines, imports, refusals } from "./client.js";
 import { ago, fill, h } from "./dom.js";
+import { busyLabel } from "./pending.js";
 
 const POLL_MS = 15_000;
 const STATUS_MS = 8_000;
@@ -21,7 +22,9 @@ export function renderBlocks(root, { openPrivacy }) {
   let views = [];
   let jobs = [];
   let eventCount = 0;
+  let pendingCount = 0;
   let message = null;
+  let readingEvents = false; // the app events' Read again is on its way (#739)
   let shown = null;
   // Imports read again from here → the new import (null until posted): hidden until the server
   // stops offering them, or the new import ends and the server still offers the old one (#611).
@@ -33,7 +36,12 @@ export function renderBlocks(root, { openPrivacy }) {
       refusals(), engines.list(), imports.list(), appEvents.count(),
     ]);
     if (r.status === "fulfilled") refused = r.value;
-    if (a.status === "fulfilled") eventCount = a.value.available ?? 0;
+    if (a.status === "fulfilled") {
+      eventCount = a.value.available ?? 0;
+      // Events already queued for re-reading are pending, not missed (#902): the card stays
+      // away while a re-read runs and only returns for events still refused afterwards.
+      pendingCount = a.value.pending ?? 0;
+    }
     if (e.status === "fulfilled") views = e.value.filter((view) => view.kind);
     if (j.status === "fulfilled") {
       jobs = j.value;
@@ -42,7 +50,7 @@ export function renderBlocks(root, { openPrivacy }) {
         if (!jobs.some((job) => job.import_id === id && job.can_read_again) || (next && ended(next))) sent.delete(id);
       }
     }
-    const json = JSON.stringify([refused, eventCount, views.map((v) => [v.slot, v.cleared]), jobs.map((x) => [x.import_id, x.can_read_again])]);
+    const json = JSON.stringify([refused, eventCount, pendingCount, views.map((v) => [v.slot, v.cleared]), jobs.map((x) => [x.import_id, x.can_read_again])]);
     if (json !== shown) {
       shown = json;
       draw();
@@ -65,9 +73,11 @@ export function renderBlocks(root, { openPrivacy }) {
   const draw = () => {
     const blocked = stillBlocked();
     const again = jobs.filter((job) => job.can_read_again && !sent.has(job.import_id));
+    // Claimed events are pending, not missed (#902): the card shows only events still unclaimed.
+    const missed = eventCount > 0;
     const status = message && h("p", { class: `message ${message.tone}`, "data-blocks": "status" }, message.text);
     if (blocked.length) fill(root, blockedCard(blocked));
-    else if (again.length || eventCount > 0) fill(root, againCard(again, status));
+    else if (again.length || missed) fill(root, againCard(again, missed, status));
     else fill(root, status || []);
   };
 
@@ -93,7 +103,7 @@ export function renderBlocks(root, { openPrivacy }) {
       h(
         "p",
         { class: "card-body muted" },
-        `${blocked.length === 1 ? "Once" : `${blocked.length} times`} since PPMA started, latest ${ago(latest)}. Your apps' events and imports are kept; PPMA just couldn't think about them.`,
+        `${blocked.length === 1 ? "Once" : `${blocked.length} times`} recently, latest ${ago(latest)}. Your apps' events and imports are kept; PPMA just couldn't think about them.`,
       ),
       h(
         "div",
@@ -103,22 +113,27 @@ export function renderBlocks(root, { openPrivacy }) {
     );
   };
 
-  const againCard = (again, status) =>
+  const againCard = (again, missed, status) =>
     h(
       "article",
       { class: "card notice-card", "data-blocks": "again" },
-      h("h3", { class: "card-title" }, eventCount ? "Read missed app events again?" : again.length === 1 ? "Read this import again?" : "Read these imports again?"),
+      h("h3", { class: "card-title" }, missed ? "Read missed app events again?" : again.length === 1 ? "Read this import again?" : "Read these imports again?"),
       h(
         "p",
         { class: "card-body" },
-        eventCount
+        missed
           ? "Some app events were refused before the engine was cleared. PPMA kept the events; reading them again may add what it missed."
           : "PPMA's agent skipped part of what you imported, so PPMA may have missed what is in it. PPMA still has the files, so nothing needs uploading.",
       ),
-      eventCount > 0 && h(
+      missed && h(
         "div", { class: "again-row" },
-        h("span", { class: "again-name" }, `${eventCount} app event(s) from the last 7 days`),
-        h("button", { class: "btn", type: "button", onclick: readEventsAgain }, "Read again"),
+        h(
+          "span",
+          { class: "again-name" },
+          `${eventCount} app event(s) from the last 7 days` + (pendingCount ? ` (${pendingCount} more still being re-read)` : ""),
+        ),
+        h("button", { class: "btn", type: "button", disabled: readingEvents, onclick: readEventsAgain },
+          busyLabel(readingEvents, "Read again", "Reading again…")),
       ),
       again.map((job) =>
         h(
@@ -149,12 +164,16 @@ export function renderBlocks(root, { openPrivacy }) {
   };
 
   const readEventsAgain = async () => {
+    if (readingEvents) return;
+    readingEvents = true;
+    draw();
     try {
       const result = await appEvents.again();
       say("ok", `Queued ${result.queued} app event(s) for re-reading.`);
     } catch (error) {
       say("error", `Couldn't read app events again: ${String(error?.message ?? error)}`);
     }
+    readingEvents = false;
     shown = null;
     await refresh();
   };

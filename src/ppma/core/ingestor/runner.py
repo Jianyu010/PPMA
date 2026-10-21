@@ -5,14 +5,17 @@ and the one step every path ends with: apply the pending verb applications on th
 run rule 14 (#691: the user's newer word supersedes, one entry per thing said), the rule 2
 fallback and rule 12's marking (#262), build the proposal. The holder step (ADR-0039,
 ``holding``) runs right after the verbs, on the run's events. ``ingestor``,
-``batch`` and ``trim`` each put their stages in front of it; ``Ingestor.reapply`` runs it again
+``batch`` and ``trim`` each put their stages in front of it (a trim's leftover is the Core's own
+trim, ``shrink``); ``Ingestor.reapply`` runs it again
 on fresh entries from a proposal's replay, with no model call.
 """
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
+from ppma.core import filters as intake
 from ppma.core.asking import Asks, Cost
 from ppma.core.commander.work import answer_sources, load_work
 from ppma.core.decisions import BasisRef
@@ -29,11 +32,12 @@ from ppma.core.ingestor.applying import (
 )
 from ppma.core.ingestor.holding import apply_holding
 from ppma.core.ingestor.proposal import Replay, SurfaceProposal, build
+from ppma.core.ingestor.shrink import shrink
 from ppma.core.ingestor.surfaces import Surfaces, Thresholds, load, load_open_work
 from ppma.core.ingestor.user_words import merge_restatements, supersede_contradicted, user_actors
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.categories import Category
-from ppma.core.surface.entry import Entries
+from ppma.core.surface.entry import Entries, EventSource
 from ppma.core.surface.primitives import Actor
 from ppma.core.surface.verb_types import Verb
 from ppma.hyper_agent.ports.ask import Agent
@@ -66,6 +70,7 @@ class Runner:
         clock: Callable[[], datetime],
         ids: Callable[[], str],
         threshold: float,
+        size_base: int,
     ) -> None:
         self.state = state
         self.asks = Asks(agent, clock=clock)
@@ -73,6 +78,7 @@ class Runner:
         self.clock = clock
         self.ids = ids
         self.threshold = threshold
+        self.size_base = size_base
 
     async def snapshot(self) -> Registered:
         """The registry as it stands now (plug-ins are read fresh on every run)."""
@@ -87,24 +93,45 @@ class Runner:
         """How ``space`` labels event sources now (ADR-0033): the asks are stamped with it."""
         return await load_labeller(self.state, space)
 
+    async def work_answers(self, space: str) -> tuple[EventSource, ...]:
+        """The sources of the answers the space's open work renders (an answering app's own
+        information): read once, they count in every ask that shows the surfaces."""
+        return answer_sources((await load_work(self.state, space)).values())
+
     async def surface_labels(
         self, space: str, labeller: Labeller, surfaces: Surfaces
     ) -> frozenset[str]:
         """What both surfaces carry when an ask shows them whole: every active entry and what it
         links to, and the answers their open work renders (an answering app's own information)."""
-        answers = answer_sources((await load_work(self.state, space)).values())
+        answers = await self.work_answers(space)
         return labeller.sensitivity((*active_sources(surfaces.entries), *answers))
+
+    async def filter_rows(self, space: str) -> tuple[list[dict[str, Any]], tuple[EventSource, ...]]:
+        """The gate's ``FILTERS`` rows (ADR-0042) and the event sources they name."""
+        found = await intake.load_filters(self.state, space)
+        if not found:
+            return [], ()
+        rows = intake.gate_block_rows(
+            found.values(), await intake.load_held(self.state, space), self.clock()
+        )
+        sources = tuple(dict.fromkeys(intake.source_of(str(row["holds"])) for row in rows))
+        return rows, sources
 
     async def surfaces(self, space: str, registered: Registered) -> Surfaces:
         """The space's entries and open work as a working copy."""
         return await load(
-            self.state, space, thresholds=registered.thresholds, default=self.threshold
+            self.state,
+            space,
+            thresholds=registered.thresholds,
+            default=self.threshold,
+            size_base=self.size_base,
         )
 
     async def fresh_surfaces(self, space: str, registered: Registered, fresh: Entries) -> Surfaces:
         """A working copy over entries the facade re-read (``reapply``)."""
         open_work = await load_open_work(self.state, space)
-        return Surfaces(dict(fresh), open_work, Thresholds(registered.thresholds, self.threshold))
+        thresholds = Thresholds(registered.thresholds, self.threshold)
+        return Surfaces(dict(fresh), open_work, thresholds, self.size_base)
 
     async def finish(
         self,
@@ -125,6 +152,7 @@ class Runner:
         extra_basis: Callable[[Surfaces], tuple[BasisRef, ...]] | None = None,
         may_wake: bool = True,
         unplaced: UnplacedEvent | Sequence[UnplacedEvent] | None = None,
+        trim_threshold: int | None = None,
     ) -> SurfaceProposal:
         """Apply the pending applications and the fallback, then build the proposal.
 
@@ -146,6 +174,8 @@ class Runner:
             extra_basis=extra_basis,
             may_wake=may_wake,
             unplaced=_unplaced_of(unplaced),
+            asked=surfaces.asked,
+            trim_threshold=trim_threshold,
         )
         return await self.replay(replay, surfaces, registered)
 
@@ -188,6 +218,10 @@ class Runner:
             if marked:
                 held = ", ".join(entry.entry_id for entry in marked)
                 lines.append(f"rule 12: {held} responds to something PPMA has no record of")
+        if replay.trim_threshold is not None:
+            # #835, #953: what has run its course, the Core lets go of without a model.
+            actor = core_actor(replay.caused_by, at=now)
+            lines.extend(shrink(surfaces, actor, now=now))
         return await build(
             self.state,
             surfaces,

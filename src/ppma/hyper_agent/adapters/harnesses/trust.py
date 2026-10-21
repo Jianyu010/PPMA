@@ -11,7 +11,7 @@ from ppma.hyper_agent.ports.trust import SENSITIVE, EngineTrust
 
 
 def envelope_labels(envelope: DispatchEnvelope) -> frozenset[str]:
-    """Union the dispatch and each context stamp; unknown always means all sensitive labels.
+    """Union the dispatch, context and transcript stamps; unknown always means all sensitive.
 
     An outer ``general`` label cannot downgrade an unstamped context item. Unknown
     future labels remain in the set and will fail ``EngineTrust.missing`` by default.
@@ -19,6 +19,8 @@ def envelope_labels(envelope: DispatchEnvelope) -> frozenset[str]:
     labels = set(SENSITIVE if envelope.sensitivity is None else envelope.sensitivity)
     for item in envelope.context:
         labels.update(SENSITIVE if item.sensitivity is None else item.sensitivity)
+    for message in envelope.transcript:
+        labels.update(SENSITIVE if message.sensitivity is None else message.sensitivity)
     return frozenset(labels)
 
 

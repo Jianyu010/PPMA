@@ -8,9 +8,12 @@ call; a review step and an ``until`` that needs action leave a wake record for t
 """
 
 import logging
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+
+from pydantic import ValidationError
 
 from ppma.core import proactivity
 from ppma.core.commander.call import load_take_open
@@ -21,7 +24,7 @@ from ppma.core.commander.plan_timers import discard
 from ppma.core.commander.plans import Plan, StepCommand, fire
 from ppma.core.commander.tools import check_command, load_manifests
 from ppma.core.commander.work import WorkRecord
-from ppma.core.commit import PPMA_TRIGGER_FAILED, command_id
+from ppma.core.commit import command_id
 from ppma.core.core import Handled
 from ppma.core.decisions import ActivationDecision, BasisRef, Delta
 from ppma.core.facade.commits import Commit, decision, label_delta
@@ -35,6 +38,10 @@ from ppma.core.ingestor.proposal import WakeNote
 from ppma.core.ingestor.surfaces import Thresholds
 from ppma.core.surface.render import split
 from ppma.core.triggers import TimerTrigger
+from ppma.core.workers.keys import parse_worker, worker_record_key
+from ppma.core.workers.lifecycle import archive, idle_timer_delta
+from ppma.core.workers.model import WorkerStatus
+from ppma.core.workers.stats import counted
 
 logger = logging.getLogger(__name__)
 
@@ -453,6 +460,73 @@ class Timers:
             basis=(BasisRef("timer", trigger.timer_id), BasisRef("plan", plan_id)),
         )
 
+    # ------------------------------------------------------------------ worker idle
+    async def worker_idle(self, trigger: TimerTrigger) -> Handled:
+        """The idle timeout: archive a Worker with no input for it (ADR-0041 point 8, #917).
+
+        A running or pending Worker is never archived; its timer is re-armed for one idle
+        interval later, and an idle one not yet due re-arms at its due moment. The fired record
+        is rewritten in the same commit either way, so the scheduler never re-arms the fire."""
+        space = trigger.space
+        timer = await self._fired(trigger)
+        basis = (BasisRef("timer", trigger.timer_id),)
+        if timer.stale:
+            return await self._stale(trigger, basis)
+        key, value = timer.key, timer.value
+        worker_key = str(trigger.payload.get("key", ""))
+        settings = self._commit.committer.worker_settings
+        decision_id = self._ids()
+        state = self._commit.state
+
+        async def build(version: int) -> ActivationDecision:
+            # Read inside the build, as every other Worker writer does: a retry after a
+            # concurrent review or retirement sees what that commit left (#973 F10).
+            now = self._commit.clock()
+            record = await state.get(space, worker_record_key(worker_key))
+            try:
+                worker = parse_worker(record.value) if record is not None else None
+            except ValidationError:
+                # A record that does not parse is no live Worker this timer can archive (#973 F5).
+                worker = None
+            if worker is None:
+                return decision(
+                    decision_id,
+                    rationale=f"stale idle timer: Worker {worker_key} is no longer live",
+                    basis=basis,
+                    deltas=self._done(key, value, "discarded"),
+                    expected_version=version,
+                )
+            idle_for = worker.last_input_at + settings.idle_after
+            on = (*basis, BasisRef("worker", worker_key))
+            if worker.status is WorkerStatus.IDLE and idle_for <= now:
+                entries = await self._commit.entries(space)
+                deltas = await archive(
+                    state, space, worker, at=now, entries=entries, timer_fired=True
+                )
+                deltas.extend(self._done(key, value, "completed"))
+                stats = await counted(state, space, archived=Counter({now.date().isoformat(): 1}))
+                if stats is not None:
+                    deltas.append(stats)
+                return decision(
+                    decision_id,
+                    rationale=(
+                        f"Worker {worker_key} saw no input for {settings.idle_after}; archived"
+                    ),
+                    basis=on,
+                    deltas=deltas,
+                    expected_version=version,
+                )
+            due = idle_for if worker.status is WorkerStatus.IDLE else now + settings.idle_after
+            return decision(
+                decision_id,
+                rationale=f"Worker {worker_key} is {worker.status.value}; its idle timer re-armed",
+                basis=on,
+                deltas=[idle_timer_delta(worker_key, due)],
+                expected_version=version,
+            )
+
+        return await self._commit.apply(space, build, trigger=f"timer:{trigger.timer_id}")
+
     # ------------------------------------------------------------------ until
     async def until(self, trigger: TimerTrigger) -> Handled:
         """The exit check (spec §9): keep, act or let go; a failed check re-checks later."""
@@ -516,10 +590,8 @@ class Timers:
             decision_id=decision_id,
         )
         if verdict.skipped is not None:
-            await self._commit.committer.emit(
-                space,
-                PPMA_TRIGGER_FAILED,
-                {"trigger": trigger_ref, "reason": verdict.skipped, "decision_id": decision_id},
+            await self._commit.committer.failure_event(
+                space, trigger=trigger_ref, reason=verdict.skipped, decision_id=decision_id
             )
         return handled
 

@@ -13,6 +13,7 @@ from ppma.hyper_agent.ports import (
     Attachment,
     ContextBlock,
     EngineTrust,
+    HistoryMessage,
     NotClearedError,
     PermanentInferenceError,
     TextShape,
@@ -133,3 +134,26 @@ def test_sensitive_uri_attachment_not_forwarded_to_cloud() -> None:
     assert raised.value.missing == frozenset({"financial"})
     assert SECRET not in str(raised.value)
     assert engine.requests == []
+
+
+def test_a_history_message_the_engine_is_not_cleared_for_is_refused_unsent() -> None:
+    """#913: the history's labels count like the context's."""
+    engine = FakeAgent({"ingest.extract": "ok"})
+    agent = ClearedAgent(engine, EngineTrust.of(TrustLevel.APPROVED_CLOUD))
+    message = HistoryMessage("user", SECRET, sensitivity=frozenset({"health"}))
+    request = replace(_request(frozenset({"personal"})), history=(message,))
+    with pytest.raises(NotClearedError) as raised:
+        asyncio.run(agent.ask(request))
+    assert raised.value.missing == frozenset({"health"})
+    assert engine.requests == []
+    cleared = replace(message, sensitivity=frozenset({"personal"}))
+    assert asyncio.run(agent.ask(replace(request, history=(cleared,)))).text == "ok"
+
+
+def test_an_unstamped_history_message_counts_as_every_sensitive_label() -> None:
+    engine = FakeAgent({"ingest.extract": "ok"})
+    agent = ClearedAgent(engine, EngineTrust.of(TrustLevel.APPROVED_CLOUD))
+    request = replace(_request(frozenset({"general"})), history=(HistoryMessage("user", "x"),))
+    with pytest.raises(NotClearedError) as raised:
+        asyncio.run(agent.ask(request))
+    assert raised.value.missing == frozenset({"health", "financial"})

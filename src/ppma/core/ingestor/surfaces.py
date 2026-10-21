@@ -17,7 +17,7 @@ from pydantic import ValidationError
 from ppma.core.ingestor.prompts import surface_blocks
 from ppma.core.surface.entry import Entries, Entry, ensure_utc
 from ppma.core.surface.render import OpenWorkItem, render_surface, split
-from ppma.core.surface.size import measure
+from ppma.core.surface.size import DEFAULT_TRIM_THRESHOLD, measure, resistance_level
 from ppma.hyper_agent.ports.ask import ContextBlock
 from ppma.storage.ports.read import StateReader
 
@@ -120,7 +120,11 @@ class Surfaces:
     entries: Entries
     open_work: Mapping[str, Sequence[OpenWorkItem]]
     thresholds: Thresholds
+    size_base: int = DEFAULT_TRIM_THRESHOLD
+    """The base trim threshold: the unit of the resistance levels (#953)."""
     before: Entries = field(init=False)
+    asked: tuple[int, int] | None = field(init=False, default=None)
+    """The size and resistance level the last creating framing was given (#953), or None."""
 
     def __post_init__(self) -> None:
         self.before = dict(self.entries)
@@ -141,6 +145,19 @@ class Surfaces:
             render_surface(external, self.open_work), render_surface(internal, self.open_work)
         )
 
+    def resistance(self, external: ContextBlock, internal: ContextBlock) -> int:
+        """How firmly jurisdiction is told to update rather than add (#953), measured on the
+        blocks the ask carries (no second render), and kept in ``asked`` for the proposal."""
+        size = measure(external.content, internal.content)
+        level = resistance_level(size, self.size_base)
+        self.asked = (size, level)
+        return level
+
+    def only(self, ids: Sequence[str]) -> "Surfaces":
+        """A view of just the entries ``ids`` name, for a sliced trim's ask (#953)."""
+        entries = {entry_id: self.entries[entry_id] for entry_id in ids}
+        return Surfaces(entries, self.open_work, self.thresholds, self.size_base)
+
     def is_external(self, entry: Entry) -> bool:
         """Whether ``entry`` is (or was) on the external surface."""
         return entry.active and entry.confidence >= self.thresholds[entry.category]
@@ -155,9 +172,14 @@ class Surfaces:
 
 
 async def load(
-    state: StateReader, space: str, *, thresholds: Mapping[str, float], default: float
+    state: StateReader,
+    space: str,
+    *,
+    thresholds: Mapping[str, float],
+    default: float,
+    size_base: int = DEFAULT_TRIM_THRESHOLD,
 ) -> Surfaces:
     """The space's surfaces: its entries and open work, with the thresholds in force."""
     entries = await load_entries(state, space)
     open_work = await load_open_work(state, space)
-    return Surfaces(entries, open_work, Thresholds(thresholds, default))
+    return Surfaces(entries, open_work, Thresholds(thresholds, default), size_base)

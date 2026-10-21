@@ -32,8 +32,10 @@ from ppma.core.decisions import (
     CommandDraft,
     DecisionKind,
     Delta,
+    Refusal,
     StaleDecision,
 )
+from ppma.core.failure_runs import FailureRuns
 from ppma.core.history import ENTRIES, EVIDENCE, LINKS, externalise
 from ppma.core.liveness import STREAM_STATUS, StreamStatus
 from ppma.core.observations import (
@@ -44,7 +46,11 @@ from ppma.core.observations import (
     observed_changes,
 )
 from ppma.core.plugins import records as plugins
+from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.plugins.validate import problems as plugin_problems
+from ppma.core.workers.lifecycle import lifecycle_deltas
+from ppma.core.workers.settings import WorkerSettings
+from ppma.core.workers.track import track_deltas
 from ppma.storage.ports.read import CommitProvenance, FileRef, LedgerEntry, StateRecord
 from ppma.storage.ports.write import (
     AppendResult,
@@ -75,7 +81,50 @@ renders it as a ``failure`` entry and its decision record is readable through ``
 
 _DISPATCHES_PREFIX = "dispatches/"
 
+ASK_REFUSALS_PREFIX = "ask_refusals/"
+"""Durable per-decision records of engine-clearance refusals (#559), the home screen's list."""
+
+RECENT_REFUSALS = 50
+"""How many of the newest refusal records ``/_local/status`` reads back per space (#559)."""
+
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+
+def refusal_basis(refusal: Refusal) -> dict[str, Any]:
+    """One decision-basis entry naming an engine refusal as data (#559)."""
+    return {"kind": "refusal", "ref": refusal.engine, "note": refusal.note()}
+
+
+def refusal_delta(decision_id: str, *, at: datetime, trigger: str, refusal: Refusal) -> Delta:
+    """The durable ``ask_refusals/<decision_id>`` record of one refusal (#559).
+
+    Committed with the failed decision's own record, so it survives a restart; keyed by the
+    decision's ULID, so the newest records sort last and a retried commit is idempotent.
+    """
+    return Delta(
+        f"{ASK_REFUSALS_PREFIX}{decision_id}",
+        {
+            "at": at.isoformat(),
+            "decision_id": decision_id,
+            "trigger": trigger,
+            **refusal.render(),
+        },
+    )
+
+
+def refusal_prune_deltas(existing_keys: Sequence[str]) -> list[Delta]:
+    """Delete Deltas retiring the oldest ``ask_refusals/`` keys (#559).
+
+    Called from the commit that is about to add one new refusal, so that at most
+    ``RECENT_REFUSALS`` records remain afterwards. Keys are decision ULIDs and sort newest last,
+    so the oldest ``len(existing_keys) + 1 - RECENT_REFUSALS`` are dropped; a delete is
+    ``Delta(key, None)``.
+    """
+    ordered = sorted(existing_keys)
+    excess = len(ordered) + 1 - RECENT_REFUSALS
+    if excess <= 0:
+        return []
+    return [Delta(key, None) for key in ordered[:excess]]
 
 
 def command_id(decision_id: str, index: int) -> str:
@@ -170,8 +219,12 @@ class Committer:
         ppma_version: str = PPMA_VERSION,
         observe: Observer | None = None,
         files: FileStore | None = None,
+        workers: bool = False,
+        worker_settings: WorkerSettings | None = None,
     ) -> None:
         self._ledger = ledger
+        self._workers = workers
+        self._worker_settings = worker_settings or WorkerSettings()
         self._state = state
         self._files = files
         self._clock = clock
@@ -179,6 +232,17 @@ class Committer:
         self._ppma_version = ppma_version
         self._observe = observe
         self._marked: set[str] = set()
+        self._failure_runs = FailureRuns()
+
+    @property
+    def workers(self) -> bool:
+        """Whether mission Workers are on (``PPMA_WORKERS``, ADR-0041)."""
+        return self._workers
+
+    @property
+    def worker_settings(self) -> WorkerSettings:
+        """The Workers' tunables (ADR-0041 points 6 and 8)."""
+        return self._worker_settings
 
     def _observed(self, observation: Observation) -> None:
         """Hand ``observation`` to the configured observer, if any (diagnostic; never mutates)."""
@@ -261,37 +325,44 @@ class Committer:
         correlation_id: str | None = None,
         extra: Sequence[Delta] = (),
         explain_basis: Sequence[BasisRef] = (),
+        refusal: Refusal | None = None,
     ) -> Applied:
         """Record a trigger that could not be handled, so it is never a silent drop (PPMA#109).
 
         Commits a NOOP decision whose rationale reads ``could not decide on <trigger> because
-        <reason>`` (readable through ``explain``) and appends a ``ppma.trigger_failed`` event
-        (rendered by the ledger tap as ``failure``). When ``timer_key`` names a still-pending
-        committed timer, that timer is marked ``failed`` in the same commit so it is never stuck
-        ``pending``. ``extra`` is what the caller knows without the failed step (an outcome's
-        label, its answered work and its wake, #385): committed with the failure, the decision is
-        then ``update_state``.
+        <reason>`` (readable through ``explain``) and, when its run of identical failures reports it
+        (``failure_event``, #955), a ``ppma.trigger_failed`` event (the ledger tap's ``failure``).
+        When ``timer_key`` names a still-pending committed timer, that timer is marked ``failed`` in
+        the same commit so it is never stuck ``pending``. ``extra`` is what the caller knows without
+        the failed step (an outcome's label, its answered work and its wake, #385): committed with
+        the failure, the decision is then ``update_state``. ``refusal`` is an engine-clearance
+        refusal (#559): its details go into the decision's basis and a durable ``ask_refusals/``
+        record, so the home screen's list survives a restart without changing the decision kind.
         """
         at = self._clock()
         rationale = f"could not decide on {trigger} because {reason}"
         kind = DecisionKind.UPDATE_STATE if extra else DecisionKind.NOOP
+        basis: list[dict[str, Any]] = [
+            {"kind": "failure", "ref": trigger, "note": reason},
+            *[{"kind": item.kind, "ref": item.ref, "note": item.note} for item in explain_basis],
+        ]
+        if refusal is not None:
+            basis.append(refusal_basis(refusal))
         changes: list[StateChange] = [
             StateChange(
                 key=records.decision_key(decision_id),
                 value={
                     "kind": kind.value,
                     "rationale": rationale,
-                    "basis": [
-                        {"kind": "failure", "ref": trigger, "note": reason},
-                        *[
-                            {"kind": item.kind, "ref": item.ref, "note": item.note}
-                            for item in explain_basis
-                        ],
-                    ],
+                    "basis": basis,
                     "trigger": trigger,
                 },
             )
         ]
+        if refusal is not None:
+            changes.append(
+                _to_change(refusal_delta(decision_id, at=at, trigger=trigger, refusal=refusal))
+            )
         changes.extend(_to_change(delta) for delta in extra)
         if timer_key is not None:
             timer = await self._state.get(space, timer_key)
@@ -323,7 +394,16 @@ class Committer:
         for _ in range(5):
             version = await self._state.version(space)
             tallies = await tally_deltas(self._state, space, extra)
-            changes = [*base_changes, *(_to_change(delta) for delta in tallies)]
+            # The prune set is read at this version, so a retry never deletes a stale key (#559).
+            prune: list[Delta] = []
+            if refusal is not None:
+                existing = await self._state.list(space, prefix=ASK_REFUSALS_PREFIX)
+                prune = refusal_prune_deltas([record.key for record in existing])
+            changes = [
+                *base_changes,
+                *(_to_change(delta) for delta in tallies),
+                *(_to_change(delta) for delta in prune),
+            ]
             try:
                 result = await self._state.commit(
                     space, tuple(changes), provenance, expected_version=version
@@ -342,18 +422,42 @@ class Committer:
             )
         )
         source = Source(app="ppma", app_version=self._ppma_version)
-        event = await self._append_event(
+        event = await self.failure_event(
             space,
-            source,
-            PPMA_TRIGGER_FAILED,
-            {"trigger": trigger, "reason": reason, "decision_id": decision_id},
+            trigger=trigger,
+            reason=reason,
+            decision_id=decision_id,
             causation_id=causation_id,
             correlation_id=correlation_id,
         )
         # ``extra`` may close a dispatch (a mission report whose intake failed, #385): say so as
         # ``apply`` does. It never touches a memory view, so no ``ppma.memory_updated`` is owed.
         updates = await self._dispatch_updates(space, source, result.records)
-        return Applied(version=result.version, commands=(), events=(event.entry, *updates))
+        failed = () if event is None else (event,)
+        return Applied(version=result.version, commands=(), events=(*failed, *updates))
+
+    async def _track(
+        self,
+        space: str,
+        changes: Sequence[StateChange],
+        version: int,
+        trigger: str,
+        stored: Mapping[str, Mapping[str, Any] | None],
+    ) -> list[Delta]:
+        """The delta-track record and pruning a commit against ``version`` adds (ADR-0041 point 3).
+
+        The record is keyed to the version the commit will have, one past ``version``; a commit
+        that writes a track record always checks ``version``, so the key cannot drift."""
+        registry = PluginRegistry(self._state)
+        return await track_deltas(
+            self._state,
+            space,
+            [(change.key, change.value) for change in changes],
+            sequence=version + 1,
+            trigger=trigger,
+            thresholds=registry.thresholds,
+            stored=stored,
+        )
 
     async def _dispatch_updates(
         self, space: str, source: Source, written: Sequence[StateRecord]
@@ -416,9 +520,11 @@ class Committer:
                     entry_id = unquote(delta.key.removeprefix(EVIDENCE).split("/", 1)[0])
                     added[entry_id] = added.get(entry_id, 0) + len(delta.value["replicas"])
             changes.append(_to_change(delta))
+        stored: dict[str, Mapping[str, Any] | None] = {}
         for index, change in enumerate(changes):
             if change.key.startswith(ENTRIES) and change.value is not None:
                 old = await self._state.get(space, change.key)
+                stored[change.key] = old.value if old is not None else None
                 # Legacy inline replicas become cold in this same transaction: they must
                 # not count twice. Hot proposals' counters are not trusted on a replay.
                 kept = 0
@@ -509,10 +615,37 @@ class Committer:
         changes.extend(
             _to_change(delta) for delta in await tally_deltas(self._state, space, decision.deltas)
         )
-        try:
-            result = await self._state.commit(
-                space, changes, provenance, expected_version=decision.expected_version
+        expected = decision.expected_version
+        if self._workers:
+            # Without a version, commit against the one the track was keyed to (ADR-0041 point 3).
+            version = expected if expected is not None else await self._state.version(space)
+            # The lifecycle (#917) first: a Worker this commit retires stops holding the track
+            # back in this same commit, and one it gives an input re-arms its idle timer.
+            lifecycle = await lifecycle_deltas(
+                self._state,
+                space,
+                [(change.key, change.value) for change in changes],
+                at=now,
+                decision_id=decision.decision_id,
+                settings=self._worker_settings,
+                stored=stored,
             )
+            # A key the lifecycle rewrites (the decision's own wake, joined) replaces that change
+            # in place: one commit writes each key once, whatever the store does with repeats.
+            at_key = {change.key: i for i, change in enumerate(changes)}
+            for delta in lifecycle:
+                if delta.key in at_key:
+                    changes[at_key[delta.key]] = _to_change(delta)
+                else:
+                    at_key[delta.key] = len(changes)
+                    changes.append(_to_change(delta))
+            track = await self._track(space, changes, version, trigger, stored)
+            changes.extend(_to_change(delta) for delta in track)
+            if any(delta.value is not None for delta in track):
+                # Only a written record is keyed to the version; prunes are idempotent (#944 F2).
+                expected = version
+        try:
+            result = await self._state.commit(space, changes, provenance, expected_version=expected)
         except ConflictError as exc:
             raise StaleDecision(str(exc)) from exc
         observed = observed_changes([(change.key, change.value) for change in changes], now)
@@ -648,6 +781,46 @@ class Committer:
         return result
 
     # ------------------------------------------------------------------ v0 seams (plan §9.2)
+    async def failure_event(
+        self,
+        space: str,
+        *,
+        trigger: str,
+        reason: str,
+        decision_id: str,
+        causation_id: str | None = None,
+        correlation_id: str | None = None,
+    ) -> LedgerEntry | None:
+        """The ``ppma.trigger_failed`` for one failed trigger, when its run reports it (#955).
+
+        Identical failures form a run (``failure_runs``): its 1st, 10th, 100th, … failure appends
+        the event, a repeat with ``repeats`` and ``since``; the rest append nothing, since each
+        failure is already its own decision. Returns the appended entry, or ``None``.
+        """
+        count = self._failure_runs.note(space, reason, self._clock())
+        run = self._failure_runs.run(space, reason)
+        if count is None:
+            return None
+        payload: dict[str, Any] = {"trigger": trigger, "reason": reason, "decision_id": decision_id}
+        since = self._failure_runs.since(space, reason)
+        if count > 1 and since is not None:
+            payload.update(repeats=count, since=since.isoformat())
+        source = Source(app="ppma", app_version=self._ppma_version)
+        try:
+            result = await self._append_event(
+                space,
+                source,
+                PPMA_TRIGGER_FAILED,
+                payload,
+                causation_id=causation_id,
+                correlation_id=correlation_id,
+            )
+        except BaseException:
+            if run is not None:
+                self._failure_runs.owe(run)  # the next failure reports in its place
+            raise
+        return result.entry
+
     async def emit(
         self,
         space: str,

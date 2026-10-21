@@ -4,11 +4,16 @@ from typing import Any
 
 import pytest
 
-from ppma.core.surface.entry import Origin, Tier
+from ppma.core.ingestor import trim as trim_module
+from ppma.core.ingestor.trim_slices import entry_tokens, slice_ids
+from ppma.core.surface.entry import Entry, EventSource, Hold, Lifecycle, Origin, Tier, Times
+from ppma.core.surface.size import SIZE_KEY
 from ppma.hyper_agent.ports.ask import AskRequest
-from ppma.hyper_agent.ports.errors import PermanentInferenceError
+from ppma.hyper_agent.ports.errors import BudgetExhaustedError, PermanentInferenceError
+from ppma_contracts.flow import Sensitivity
 from tests.core.ingestor.helpers import (
     DECISION,
+    EVENT,
     SPACE,
     at,
     build,
@@ -53,8 +58,9 @@ async def test_trim_retires_moves_until_and_records_the_size() -> None:
     assert tasks(agent) == ["ingest.trim"]
     labels = [block.label for block in agent.requests[0].context]
     assert labels == ["VERBS", "SURFACE_EXTERNAL", "SURFACE_INTERNAL", "SIZE", "NOW"]
-    assert '"tokens": 70000' in agent.requests[0].context[3].content
-    assert "grown past its size limit" in agent.requests[0].instructions
+    assert agent.requests[0].context[3].content == '{"tokens": 70000}'
+    assert "Compress it as much as\nyou can" in agent.requests[0].instructions
+    assert "There is no size to reach" in agent.requests[0].instructions
 
     changed = entries_of(proposal)
     assert not changed["s1"].active
@@ -68,6 +74,9 @@ async def test_trim_retires_moves_until_and_records_the_size() -> None:
     size = next(ref for ref in proposal.basis if ref.kind == "size")
     assert size.ref.startswith("before=70000 after=")
     assert size.ref.endswith("threshold=64000")
+    # #953: what the trim left moves the next trigger.
+    after = int(size.ref.split("after=")[1].split()[0])
+    assert delta(proposal, SIZE_KEY)["after"] == after
     decision = delta(proposal, f"skeleton/nodes/{DECISION}")
     assert {"kind": "caused", "to": OVERSIZE} in decision["links"]
     assert proposal.external_changed is True
@@ -78,4 +87,203 @@ async def test_a_failed_trim_is_skipped() -> None:
     ingestor, _, _ = build({"ingest.trim": PermanentInferenceError("no")})
     proposal = await ingestor.trim(SPACE, measured=1, threshold=0, decision_id=DECISION)
     assert proposal.skipped == "ingest.trim: no"
+    assert proposal.deltas == ()
+
+
+# ---------------------------------------------------------------- the Core's own trim (#835)
+
+
+def _aged(item: Entry, hours: float) -> Entry:
+    """``item`` last seen ``hours`` from now (negative: in the past)."""
+    times = Times(first_seen=at(-100), last_seen=at(hours), last_changed=at(hours))
+    return item.model_copy(update={"times": times})
+
+
+def _held(entry_id: str) -> Entry:
+    work = f"code://github/o/r/issues/{entry_id}"
+    hold = Hold(work=work, holder="other", who="someone", event_id=EVENT, held_since=at(-50))
+    item = entry(
+        entry_id,
+        category="commitment",
+        text="Someone else's issue",
+        data={"work": work},
+        origin=Origin.APP,
+        source_app="code",
+    )
+    return _aged(item.model_copy(update={"hold": hold}), -90)
+
+
+async def test_a_timed_out_trim_retires_only_the_overdue_situations() -> None:
+    """The ``ingest.trim`` ask runs out of time (#835): the Core lets go of every situation past
+    its ``until`` and keeps every situation still in its time, however large the surface is
+    (#953: no size to reach)."""
+    overdue = _aged(entry("old1", until=at(-2), text="A situation whose time passed"), -80)
+    app_overdue = _aged(
+        entry("old2", until=at(-1), text="Another past one", origin=Origin.APP, source_app="code"),
+        -60,
+    )
+    stale = _aged(entry("old3", until=at(30), text="Untouched for days, still in time"), -90)
+    fresh = _aged(entry("new1", until=at(5), text="A situation seen just now"), 0)
+    ingestor, agent, state = build(
+        {"ingest.trim": BudgetExhaustedError("ask time budget exhausted")}
+    )
+    await seed(state, fresh, overdue, stale, app_overdue)
+
+    proposal = await ingestor.trim(
+        SPACE, measured=200_000, threshold=1, decision_id=DECISION, caused_by=OVERSIZE
+    )
+
+    assert tasks(agent) == ["ingest.trim"]
+    assert proposal.skipped is None
+    changed = entries_of(proposal)
+    assert sorted(changed) == ["old1", "old2"]
+    assert not changed["old1"].active
+    assert not changed["old2"].active
+    assert "time had passed" in (changed["old1"].lifecycle.reason or "")
+    assert "ask time budget exhausted" in proposal.rationale
+    assert "core trim: retired 2 overdue situations" in proposal.rationale
+    assert "after" in delta(proposal, SIZE_KEY)
+
+
+async def test_the_core_trim_never_retires_what_it_may_not() -> None:
+    """With nothing overdue but stated, held, lasting or in-time entries, the Core's trim keeps
+    them all: the user's and an app's lasting entries, held work, a lasting fact PPMA extracted,
+    an extracted episode and a situation still in its time. A held overdue situation stays too."""
+    situation = _aged(entry("s1", until=at(10)), -1)
+    episode = _aged(entry("e1", category="episode", tier=Tier.PROFILE, text="Ran 5 km"), -99)
+    held = _held("h1")
+    held_overdue = _aged(entry("h2", until=at(-5)).model_copy(update={"hold": held.hold}), -90)
+    protected = (
+        entry("u1", tier=Tier.PROFILE, origin=Origin.USER, category="preference", text="Mine"),
+        entry("a1", tier=Tier.PROFILE, origin=Origin.APP, source_app="diet", text="Target"),
+        entry("f1", tier=Tier.PROFILE, text="Lives in Shenzhen"),
+        held,
+        held_overdue,
+    )
+    ingestor, _, state = build({"ingest.trim": {"apply": [], "deviations": []}})
+    await seed(state, situation, episode, *protected)
+
+    proposal = await ingestor.trim(
+        SPACE, measured=200_000, threshold=1, decision_id=DECISION, caused_by=OVERSIZE
+    )
+
+    assert entries_of(proposal) == {}
+    assert "core trim" not in proposal.rationale
+    # Nothing changed, yet the trim's result is on record: the next trigger moves (#953).
+    assert "after" in delta(proposal, SIZE_KEY)
+
+
+# ---------------------------------------------------------------- sliced trims (#953)
+
+
+def _seen(item: Entry, hours: float) -> Entry:
+    """``item`` last seen ``hours`` from now; first seen a day ago, as ``entry`` makes it."""
+    times = Times(first_seen=at(-24), last_seen=at(hours), last_changed=at(hours))
+    return item.model_copy(update={"times": times})
+
+
+def test_slices_keep_categories_whole_and_split_an_oversized_one_by_last_seen() -> None:
+    facts = [entry("f1"), entry("f2")]
+    goals = [
+        _seen(entry("g1", category="goal"), -1),
+        _seen(entry("g2", category="goal"), -30),
+        _seen(entry("g3", category="goal"), -10),
+    ]
+    preference = entry("p1", category="preference")
+    retired = entry("f9").model_copy(update={"lifecycle": Lifecycle(state="retired")})
+    entries = {item.entry_id: item for item in (*facts, *goals, preference, retired)}
+    # Two facts (or two goals) fill a slice; a fact and a goal cost the same.
+    budget = entry_tokens(facts[0], {}) * 2
+
+    assert slice_ids(entries, {}, budget=budget) == [
+        ["f1", "f2"],
+        ["g2", "g3"],
+        ["g1"],
+        ["p1"],
+    ]
+    assert slice_ids(entries, {}, budget=10**6) == [["f1", "f2", "g2", "g3", "g1", "p1"]]
+
+
+def _labelled(entry_id: str, category: str, label: Sensitivity) -> Entry:
+    source = EventSource(app="app", type="app.thing", owner_label=label)
+    return entry(entry_id, category=category).model_copy(update={"shaped_by": (source,)})
+
+
+async def _sliced(monkeypatch: pytest.MonkeyPatch, script: Any) -> Any:
+    """A trim over facts (health) and goals (general) whose budget fits one category per ask."""
+    items = [
+        _labelled("f1", "fact", Sensitivity.HEALTH),
+        _labelled("f2", "fact", Sensitivity.HEALTH),
+        _labelled("g1", "goal", Sensitivity.GENERAL),
+        _labelled("g2", "goal", Sensitivity.GENERAL),
+    ]
+    monkeypatch.setattr(trim_module, "TRIM_SLICE_TOKENS", entry_tokens(items[0], {}) * 2 + 1)
+    ingestor, agent, state = build({"ingest.trim": script})
+    await seed(state, *items)
+    proposal = await ingestor.trim(
+        SPACE, measured=200_000, threshold=64_000, decision_id=DECISION, caused_by=OVERSIZE
+    )
+    return proposal, agent
+
+
+def _shown(request: AskRequest) -> str:
+    return "".join(b.content for b in request.context if b.label.startswith("SURFACE_"))
+
+
+def _retire(entry_id: str) -> dict[str, Any]:
+    application = {"verb": "deactivate", "args": {"entry": entry_id, "reason": "old"}}
+    return {"apply": [{**application, "reason": "old"}], "deviations": []}
+
+
+async def test_a_large_surface_is_trimmed_in_slices(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each slice gets its own ask showing only its entries, told which part it is and stamped
+    with the labels of what it shows; every slice's answer applies to the one working copy."""
+
+    def answer(request: AskRequest) -> dict[str, Any]:
+        return _retire("f1" if '"f1"' in _shown(request) else "g2")
+
+    proposal, agent = await _sliced(monkeypatch, answer)
+
+    assert tasks(agent) == ["ingest.trim", "ingest.trim"]
+    shown = {_shown(request): request for request in agent.requests}
+    facts = next(request for text, request in shown.items() if '"f1"' in text)
+    goals = next(request for text, request in shown.items() if '"g1"' in text)
+    assert '"g1"' not in _shown(facts)
+    assert '"f2"' not in _shown(goals)
+    slices = {b.content for r in agent.requests for b in r.context if b.label == "SLICE"}
+    assert slices == {'{"of": 2, "part": 1}', '{"of": 2, "part": 2}'}
+    assert "you see one part of it" in facts.instructions
+    assert facts.sensitivity == frozenset({"health"})
+    assert goals.sensitivity == frozenset({"general"})
+
+    changed = entries_of(proposal)
+    assert not changed["f1"].active
+    assert not changed["g2"].active
+    # #953: the record of the size still moves the next trigger.
+    assert "after" in delta(proposal, SIZE_KEY)
+    assert any(ref.kind == "size" for ref in proposal.basis)
+
+
+async def test_a_failed_slice_is_noted_and_the_others_apply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def answer(request: AskRequest) -> Any:
+        if '"g1"' in _shown(request):
+            return PermanentInferenceError("too slow")
+        return _retire("f1")
+
+    proposal, _ = await _sliced(monkeypatch, answer)
+
+    assert proposal.skipped is None
+    assert sorted(entries_of(proposal)) == ["f1"]
+    assert "ingest.trim slice 2/2: too slow" in proposal.rationale
+
+
+async def test_a_sliced_trim_is_skipped_only_when_every_slice_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    proposal, agent = await _sliced(monkeypatch, PermanentInferenceError("down"))
+
+    assert tasks(agent) == ["ingest.trim", "ingest.trim"]
+    assert proposal.skipped == "ingest.trim slice 1/2: down; ingest.trim slice 2/2: down"
     assert proposal.deltas == ()

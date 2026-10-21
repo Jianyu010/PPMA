@@ -6,6 +6,7 @@ Every test injects a fake ``post`` transport into the existing ``LLMClient``; no
 import asyncio
 import email.message
 import urllib.error
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -19,10 +20,13 @@ from ppma.hyper_agent.ports import (
     AskBudget,
     AskRequest,
     Attachment,
+    AttachmentError,
     ContextBlock,
+    HistoryMessage,
     JsonShape,
     OptionsShape,
     PermanentInferenceError,
+    Role,
     TextShape,
     Usage,
     is_transient,
@@ -101,7 +105,6 @@ def test_data_uri_attachments_are_resolved_before_the_body_is_rendered() -> None
         attachments=(
             Attachment("note.txt", "", uri="data:text/plain,hi%20there"),
             Attachment("scan.png", "image/png", uri="data:image/png;base64,iVBORw0KGgo="),
-            Attachment("doc.pdf", "application/pdf", uri="file:///tmp/doc.pdf"),
         ),
     )
     assert asyncio.run(agent.ask(request)).text == "ok"
@@ -110,12 +113,61 @@ def test_data_uri_attachments_are_resolved_before_the_body_is_rendered() -> None
     content = text_part["text"]
     assert "- note.txt (text/plain):\n```\nhi there\n```" in content
     assert "- scan.png (image/png), 8 bytes: shown with this message" in content
-    assert "- doc.pdf (application/pdf): file:///tmp/doc.pdf" in content
     assert "data:" not in content
     assert image_part == {
         "type": "image_url",
         "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="},
     }
+
+
+@pytest.mark.parametrize(
+    "attachments",
+    [
+        (Attachment("receipt.pdf", "application/pdf", data=b"%PDF-1.4"),),
+        (Attachment("receipt.pdf", "application/pdf", uri="file:///tmp/receipt.pdf"),),
+        (
+            Attachment("meal.jpg", "image/jpeg", data=b"\xff\xd8"),
+            Attachment("receipt.pdf", "application/pdf", data=b"%PDF-1.4"),
+        ),
+        (Attachment("receipt.pdf", "", uri="data:application/pdf;base64,JVBERi0xLjQ="),),
+        (Attachment("RECEIPT.PDF", "", uri="file:///tmp/receipt"),),
+        (Attachment("scan", "application/octet-stream", data=b"%PDF-1.7\ncontents"),),
+        (Attachment("scan", "", uri="data:;base64,JVBERi0xLjQ="),),
+        (Attachment("scan", "application/octet-stream", data=b"\xef\xbb\xbf%PDF-1.4"),),
+    ],
+    ids=[
+        "inline-pdf",
+        "referenced-pdf",
+        "image-plus-pdf",
+        "pdf-data-uri",
+        "upper-case-filename",
+        "octet-stream-pdf-magic",
+        "typeless-data-uri-pdf-magic",
+        "pdf-magic-with-bom",
+    ],
+)
+def test_pdf_requires_pdf_capable_engine_and_never_sends_partial_request(
+    attachments: tuple[Attachment, ...],
+) -> None:
+    transport = FakeTransport([_response("should-not-be-used")])
+    with pytest.raises(AttachmentError, match="PDF") as info:
+        asyncio.run(_agent(transport).ask(_request(TextShape(), attachments=attachments)))
+    assert info.value.calls == 0, "preflight refusal spends no physical model requests"
+    assert transport.calls == [], "never send an image while silently dropping its PDF"
+
+
+def test_extracted_text_with_pdf_filename_is_not_rejected() -> None:
+    """#293 F3: file names are not proof that already-extracted text is a PDF."""
+    transport = FakeTransport([_response("ok")])
+    request = _request(
+        TextShape(),
+        attachments=(Attachment("invoice.pdf", "text/plain", data=b"line items"),),
+    )
+    assert asyncio.run(_agent(transport).ask(request)).text == "ok"
+    assert len(transport.calls) == 1
+    content = transport.calls[0][2]["messages"][1]["content"]
+    assert isinstance(content, str)
+    assert "line items" in content
 
 
 def test_pictures_are_sent_as_image_parts_with_the_picture_instruction() -> None:
@@ -431,3 +483,58 @@ def test_deeply_nested_http_json_is_permanent_at_agent_boundary() -> None:
     assert not is_transient(info.value)
     assert opener.call_count == 1
     assert response.closed
+
+
+# ---------------------------------------------------------------- history (#913, ADR-0041 point 9)
+
+
+def test_without_history_the_request_is_one_system_and_one_user_message() -> None:
+    transport = FakeTransport([_response('{"verdict": "noise"}')])
+    asyncio.run(_agent(transport).ask(_request()))
+    messages = transport.calls[0][2]["messages"]
+    assert [message["role"] for message in messages] == ["system", "user"]
+    assert messages[0]["content"] == "Preamble."
+    assert messages[1]["content"].startswith('### NOW\n"2026-10-16T08:00:00Z"\n\n### QUESTION')
+
+
+def _history_request(*texts: str) -> AskRequest:
+    roles: tuple[Role, Role] = ("user", "assistant")
+    return replace(
+        _request(),
+        history=tuple(HistoryMessage(roles[index % 2], text) for index, text in enumerate(texts)),
+    )
+
+
+def test_each_history_message_is_its_own_message_before_the_request() -> None:
+    transport = FakeTransport([_response('{"verdict": "noise"}')])
+    asyncio.run(_agent(transport).ask(_history_request("base", "report", "delta")))
+    messages = transport.calls[0][2]["messages"]
+    assert [(m["role"], m["content"]) for m in messages[:4]] == [
+        ("system", "Preamble."),
+        ("user", "base"),
+        ("assistant", "report"),
+        ("user", "delta"),
+    ]
+    assert messages[4]["role"] == "user"
+    assert messages[4]["content"].startswith("### NOW")
+    assert len(messages) == 5
+
+
+def test_a_changed_later_message_leaves_the_earlier_ones_byte_identical() -> None:
+    transport = FakeTransport(
+        [_response('{"verdict": "noise"}'), _response('{"verdict": "noise"}')]
+    )
+    agent = _agent(transport)
+    asyncio.run(agent.ask(_history_request("base", "report", "delta one")))
+    asyncio.run(agent.ask(_history_request("base", "report", "delta two", "input")))
+    first, second = (call[2]["messages"] for call in transport.calls)
+    assert second[:3] == first[:3]
+    assert second[3] != first[3]
+
+
+def test_a_reask_follows_the_history_and_the_request() -> None:
+    transport = FakeTransport([_response("not json"), _response('{"verdict": "noise"}')])
+    asyncio.run(_agent(transport).ask(_history_request("base")))
+    messages = transport.calls[1][2]["messages"]
+    assert [m["role"] for m in messages] == ["system", "user", "user", "assistant", "user"]
+    assert messages[1]["content"] == "base"

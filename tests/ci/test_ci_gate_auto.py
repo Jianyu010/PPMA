@@ -112,7 +112,7 @@ class FakeGitHub(GitHub):
         self.changed = ["src/ppma/core/x.py"]
         self.runs = list(GREEN)
         self.review_list = [_review()]
-        self.produced = [dict(RUN)]
+        self.produced: list[dict[str, Any]] = [dict(RUN)]
         self.thread_list: list[dict[str, Any]] = []
         self.discussion_list: list[dict[str, Any]] = []
         self.heads = [7]
@@ -126,6 +126,7 @@ class FakeGitHub(GitHub):
         self.roles = {"owner": "admin"}
         self.labeler = "owner"
         self.recovers_after = 0
+        self.reruns: list[str] = []
         self.later_from = 2  # 1 the judged read, 2 the read before the write, 3 the one after it
 
     def call(self, method: str, path: str, body: Any = None) -> Any:
@@ -133,6 +134,8 @@ class FakeGitHub(GitHub):
             self.posted.append(
                 (path.removeprefix("/statuses/"), body["state"], body["description"])
             )
+        if path.endswith("/rerun"):
+            self.reruns.append(path)
         return None
 
     def pull(self, number: int, wait: bool = True) -> dict[str, Any]:
@@ -892,3 +895,98 @@ def test_review_threads_are_read_page_by_page() -> None:
     gh = Paged()
     assert [t["resolved"] for t in gh.threads(7)] == [True, False]
     assert gh.afters == [None, "c1"]
+
+
+# A review run that ended without a review (#927): the reviewer could not run.
+ENDED: dict[str, Any] = {
+    "id": 42,
+    "event": "pull_request_target",
+    "head_sha": SHA,
+    "status": "completed",
+    "conclusion": "success",
+    "run_attempt": 1,
+    "run_started_at": "2026-10-17T08:00:00Z",
+    "updated_at": "2026-10-17T08:10:00Z",
+}
+
+
+def _unreviewed(**run: Any) -> FakeGitHub:
+    gh = FakeGitHub()
+    gh.gates[SHA] = "automatic route: no OpenCode review of this commit yet"
+    gh.review_list = []
+    gh.produced = [{**ENDED, **run}]
+    return gh
+
+
+def test_the_sweep_re_runs_a_review_run_that_ended_without_a_review() -> None:
+    gh = _unreviewed()
+    sweep(gh, REQUIRED, "run")
+    assert gh.reruns == ["/actions/runs/42/rerun"]
+    assert gh.posted[-1][1] == "pending"
+    assert gh.posted[-1][2] == (
+        "automatic route: no OpenCode review of this commit yet; review re-run (2/3)"
+    )
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        {"status": "in_progress", "conclusion": None},  # still going
+        {"conclusion": "cancelled"},  # a newer push replaced it
+        {"run_attempt": ci_gate.REVIEW_RERUNS},  # attempts used up
+        {"updated_at": "2999-01-01T00:00:00Z"},  # ended too recently
+        {"updated_at": None},  # unreadable end: too recent
+    ],
+)
+def test_the_sweep_leaves_a_review_run_it_should_not_re_run(run: dict[str, Any]) -> None:
+    gh = _unreviewed(**run)
+    sweep(gh, REQUIRED, "run")
+    assert gh.reruns == []
+    assert gh.posted[-1][2] == "automatic route: no OpenCode review of this commit yet"
+
+
+def test_a_skipped_label_run_does_not_hide_the_review_run() -> None:
+    gh = _unreviewed()
+    gh.produced.append({**ENDED, "id": 43, "conclusion": "skipped", "run_started_at": "2026-10-18"})
+    sweep(gh, REQUIRED, "run")
+    assert gh.reruns == ["/actions/runs/42/rerun"]
+
+
+def test_an_event_driven_judgement_never_re_runs_the_review() -> None:
+    gh = _unreviewed()
+    auto(gh, 7, REQUIRED, "run")
+    assert gh.reruns == []
+
+
+def test_a_reviewed_head_is_never_re_run() -> None:
+    gh = FakeGitHub()
+    gh.gates[SHA] = "automatic route: no OpenCode review of this commit yet"
+    gh.produced = [dict(ENDED)]
+    sweep(gh, REQUIRED, "run")
+    assert gh.reruns == []
+
+
+def test_the_sweep_does_not_re_run_a_review_that_cannot_unblock_the_pr() -> None:
+    gh = _unreviewed()
+    gh.runs = [GREEN[0], {**GREEN[1], "conclusion": "failure"}]  # hygiene failed
+    sweep(gh, REQUIRED, "run")
+    assert gh.reruns == []
+    gh = _unreviewed()
+    gh.runs = [GREEN[0], {**GREEN[1], "status": "in_progress"}]  # tier 1 still running: may pass
+    sweep(gh, REQUIRED, "run")
+    assert gh.reruns == ["/actions/runs/42/rerun"]
+    assert gh.posted[-1][2].endswith("review re-run (2/3)")  # shown before tier 1 still running
+
+
+def test_a_failed_re_run_call_does_not_stop_the_sweep(monkeypatch: pytest.MonkeyPatch) -> None:
+    gh = _unreviewed()
+    original = gh.call
+
+    def call(method: str, path: str, body: Any = None) -> Any:
+        if path.endswith("/rerun"):
+            raise urllib.error.URLError("connection reset")
+        return original(method, path, body)
+
+    monkeypatch.setattr(gh, "call", call)
+    sweep(gh, REQUIRED, "run")
+    assert gh.posted[-1][2] == "automatic route: no OpenCode review of this commit yet"

@@ -179,19 +179,23 @@ function watchInbox({
     later.delete(key);
     const controller = new AbortController();
     windows.set(key, controller);
+    const deliver = async (result) => {
+      const body = answerFor(question, result);
+      if (!body) return false;
+      try {
+        return await answer(space, item.id, body);
+      } catch {
+        return false;
+      }
+    };
     Promise.resolve()
-      .then(() => ask(question, controller.signal))
+      // The window may deliver the answer itself, to show "Received" or why not (#739).
+      .then(() => ask(question, controller.signal, deliver))
       .then(async (result) => {
         if (windows.get(key) === controller) windows.delete(key);
         if (result?.status === "later" && !stopped) later.set(key, now() + LATER_MS);
-        const body = answerFor(question, result);
-        if (!body) return;
-        let taken = false;
-        try {
-          taken = await answer(space, item.id, body);
-        } catch {
-          taken = false;
-        }
+        if (result?.delivered || !answerFor(question, result)) return;
+        const taken = await deliver(result);
         // Not taken (PPMA restarting, or the feed answered first): while the question is still
         // open in the feed, the window comes back on the next look, so the answer is not lost.
         if (!taken && !stopped) later.set(key, now());

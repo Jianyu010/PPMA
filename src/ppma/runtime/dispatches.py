@@ -26,10 +26,15 @@ from collections.abc import Callable, Collection
 from datetime import UTC, datetime
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from ppma.core import records
 from ppma.core.core import Core, ResumedDispatch
 from ppma.core.decisions import ActivationDecision, DispatchRequest
 from ppma.core.triggers import DispatchResultTrigger
+from ppma.core.workers.keys import parse_worker, worker_record_key
+from ppma.core.workers.replay import history
+from ppma.hyper_agent.ports.ask import HistoryMessage
 from ppma.hyper_agent.ports.harness import DispatchEnvelope, Harness
 from ppma.missions.sandbox import Sandbox
 from ppma.missions.worker import run_dispatch
@@ -124,6 +129,7 @@ class DispatchRunner:
             workspace=workspace,
             sensitivity=dispatch.sensitivity,
             difficulty=dispatch.difficulty,
+            transcript=await self._transcript(space, dispatch, dispatch_id),
         )
         result = await run_dispatch(self._harness, envelope, clock=self._clock, sleep=self._sleep)
         await self._core.dispatch_status(space, dispatch_id, DispatchStatus.REVIEWING)
@@ -142,6 +148,27 @@ class DispatchRunner:
             await review
         if await self._final(space, dispatch_id):
             await asyncio.to_thread(self._sandbox.remove, dispatch_id)
+
+    async def _transcript(
+        self, space: str, dispatch: DispatchRequest, dispatch_id: str
+    ) -> tuple[HistoryMessage, ...]:
+        """The Worker checkpoint this mission replays (ADR-0041 point 2), or none.
+
+        Only the Worker the Core started this very dispatch on: one whose ``running`` names
+        another dispatch (or none) is not this mission's, and the mission runs fresh."""
+        if self._state is None or dispatch.work is None:
+            return ()
+        record = await self._state.get(space, worker_record_key(dispatch.work))
+        if record is None:
+            return ()
+        try:
+            worker = parse_worker(record.value)
+        except ValidationError:
+            logger.warning("Worker record %s does not parse; the mission runs fresh", record.key)
+            return ()
+        if worker.running != dispatch_id:
+            return ()
+        return tuple(history(message) for message in worker.transcript)
 
     async def sweep(self, keep: Collection[str]) -> None:
         """Remove every workspace whose dispatch is final or unknown (leftovers, #455).

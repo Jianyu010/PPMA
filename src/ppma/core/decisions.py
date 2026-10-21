@@ -14,6 +14,7 @@ from enum import StrEnum
 from typing import Any
 
 from ppma.core.surface.entry import EventSource
+from ppma.hyper_agent.ports.errors import NotClearedError
 from ppma.hyper_agent.ports.harness import Budget, ContextItem
 
 
@@ -37,6 +38,49 @@ class BasisRef:
     kind: str
     ref: str
     note: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Refusal:
+    """An engine-clearance refusal as data (ADR-0033, #559).
+
+    ``engine``, ``level`` and ``missing`` say who refused and for which labels (names, never
+    content); ``task`` is the ask task, when the boundary knew it. The Core commits it with the
+    failed decision and keeps a durable copy so the home screen's list survives a restart.
+    """
+
+    engine: str
+    missing: tuple[str, ...]
+    level: str | None = None
+    task: str | None = None
+
+    @classmethod
+    def from_error(cls, exc: BaseException) -> "Refusal | None":
+        """The structured refusal of an engine-clearance error, else ``None`` (#559)."""
+        if not isinstance(exc, NotClearedError):
+            return None
+        return cls(
+            engine=exc.engine or "unknown",
+            missing=tuple(sorted(exc.missing)),
+            level=exc.level,
+            task=exc.task,
+        )
+
+    def render(self) -> dict[str, Any]:
+        """The refusal as a JSON-ready mapping (no message text, no content)."""
+        return {
+            "engine": self.engine,
+            "level": self.level,
+            "missing": list(self.missing),
+            "task": self.task,
+        }
+
+    def note(self) -> str:
+        """A compact one-line rendering for a decision basis entry."""
+        missing = ", ".join(self.missing) or "none"
+        level = self.level or "unknown"
+        task = self.task or "unknown"
+        return f"engine={self.engine} level={level} missing={missing} task={task}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,6 +149,9 @@ class DispatchRequest:
     difficulty: str = "medium"
     """How hard the work is for an agent (``easy`` / ``medium`` / ``hard``, #855): the Core's
     judgement, carried to the envelope; HyperAgent picks the engine, model and effort by it."""
+    work: str | None = None
+    """The exact Worker key the dispatch serves (ADR-0041 point 1): derived by the Core from its
+    bound entries (``core.workers.bound``), never by a model. ``None``: no single work."""
 
 
 @dataclass(frozen=True, slots=True)

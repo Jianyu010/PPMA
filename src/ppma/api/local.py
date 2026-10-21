@@ -17,10 +17,13 @@ routes read only; the explicitly requested event re-read below commits recovery 
   ``timeout`` seconds. No clock moves: a timer due later is not waited for.
 - ``GET /_local/export`` — the owner's readable copy of a space: a versioned zip of JSON and
   files (``docs/specs/export-format.md``; ADR-0035, #462), plaintext.
-- ``GET /_local/events/refusals`` — count of recent, durable engine-clearance failures
-  eligible for owner-requested app-event re-reading (seven-day lookback).
-- ``POST /_local/events/read-again`` — persist up to 25 re-read claims and queue the
-  original events on the existing intake lane. Owner-only, never a doorbell resend.
+- ``GET /_local/events/refusals`` — counts of recent, durable engine-clearance failures: how
+  many are still missed (eligible for owner-requested re-reading, seven-day lookback, queued
+  ones excluded) and how many are already owed a re-read.
+- ``POST /_local/events/read-again`` — durably claim every eligible event and queue the
+  originals on the background intake lane in bounded waves. Owner-only, never a doorbell resend.
+- ``GET /_local/filters`` — the intake filters PPMA set and lifted (ADR-0042): each one's
+  pattern, reason, root, and what it held back (counts and the newest held event ids).
 - ``GET /_local/flow/event-types`` — every event type the registered manifests declare, with its
   declared sensitivity label: what the app's Privacy area offers to relabel (ADR-0033, #433).
 
@@ -31,7 +34,7 @@ These replace the demo profile's ``/_demo/ledger``, ``/_demo/status`` and ``/_de
 import asyncio
 import ipaddress
 import tempfile
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Any, cast
@@ -48,6 +51,7 @@ from ppma.runtime.observe.attention import AttentionMetrics
 from ppma.runtime.observe.calibration import CalibrationReport
 from ppma.runtime.observe.export import EXPORT_VERSION, Exporter
 from ppma.runtime.observe.flow import FlowHolds
+from ppma.runtime.observe.surface import SurfaceGrowth
 from ppma.runtime.observe.tap import LedgerTap
 from ppma.runtime.service import Runtime
 
@@ -86,7 +90,8 @@ def loopback_only(request: Request) -> None:
 class LocalState:
     """What the local routes read: the tap, the activity board, the agent's tally (optional),
     the rule-13 hold counts (optional), the exporter (optional: no ``/_local/export`` without
-    one) and the automatic backup's last result (optional)."""
+    one), the automatic backup's last result (optional), the durable refusal list (optional;
+    ``None``: none) and the current engine trust (optional)."""
 
     tap: LedgerTap
     activity: ActivityBoard
@@ -96,11 +101,41 @@ class LocalState:
     backup: Callable[[], Any] | None = None
     attention: AttentionMetrics | None = None
     calibration: CalibrationReport | None = None
+    surface: SurfaceGrowth | None = None
+    refusals: Callable[[str], Awaitable[Sequence[Mapping[str, Any]]]] | None = None
+    engines: Callable[[], list[dict[str, Any]]] | None = None
 
 
-def _flow(local: LocalState, space: str, inference: Any) -> dict[str, Any]:
+def _normalize(text: Any) -> str:
+    """An engine id compared the way the GUI compares it (``claude-code`` == ``claude_code``)."""
+    return str(text or "").replace("-", "_").lower()
+
+
+def _mark_refusal(item: Mapping[str, Any], engines: list[dict[str, Any]]) -> dict[str, Any]:
+    """``item`` with ``blocked`` and ``blocked_labels`` against the current engine trust (#559)."""
+    entry = dict(item)
+    missing = [str(label) for label in (entry.get("missing") or [])]
+    engine = _normalize(entry.get("engine"))
+    own = [candidate for candidate in engines if _normalize(candidate.get("engine")) == engine]
+    candidates = own or engines
+    if not candidates:
+        entry["blocked"] = None
+        entry["blocked_labels"] = sorted(missing)
+        return entry
+    blocked_labels = sorted(
+        label
+        for label in missing
+        if any(label not in (candidate.get("cleared") or []) for candidate in candidates)
+    )
+    entry["blocked"] = bool(blocked_labels)
+    entry["blocked_labels"] = blocked_labels
+    return entry
+
+
+async def _flow(local: LocalState, space: str, inference: Any) -> dict[str, Any]:
     """How often the flow policy blocked (ADR-0033, #437): rule-13 holds in ``space`` and the
-    engine's refusals by task (``None`` when there is no tally; refusals are not per space)."""
+    engine's refusals by task (``None`` when there is no tally; refusals are not per space).
+    ``recent`` is the durable list of refusals (#559), each marked blocked or cleared."""
     refused: dict[str, Any] | None = None
     if isinstance(inference, dict):
         tasks = inference.get("tasks") or {}
@@ -110,7 +145,11 @@ def _flow(local: LocalState, space: str, inference: Any) -> dict[str, Any]:
             if isinstance(counts, dict) and counts.get("not_cleared")
         }
         total = (inference.get("failures") or {}).get("not_cleared", 0)
-        refused = {"total": total, "tasks": by_task, "recent": inference.get("refused") or []}
+        recent: list[dict[str, Any]] = []
+        if local.refusals is not None:
+            engines = local.engines() if local.engines is not None else []
+            recent = [_mark_refusal(item, engines) for item in await local.refusals(space)]
+        refused = {"total": total, "tasks": by_task, "recent": recent}
     return {
         "holds": (local.flow or FlowHolds()).snapshot(space),
         "refused": refused,
@@ -157,6 +196,22 @@ def local_router(dependencies: Sequence[Depends]) -> APIRouter:
             raise HTTPException(status_code=404, detail="this server has no attention metrics")
         return await metrics.snapshot(space, days=days)
 
+    @router.get("/_local/surface")
+    async def surface(
+        request: Request,
+        space: str = LOCAL_SPACE,
+        days: Annotated[int, Query(ge=1, le=366)] = 7,
+    ) -> dict[str, Any]:
+        """UTC daily surface size and growth from decision records, including empty days (#953).
+
+        Per day: the last and largest size, entries created and changed (split by resistance
+        level) and the trims; ``current`` holds the latest size and the next trim trigger.
+        """
+        growth = _local(request).surface
+        if growth is None:
+            raise HTTPException(status_code=404, detail="this server has no surface growth report")
+        return await growth.snapshot(space, days=days)
+
     @router.get("/_local/ledger")
     async def ledger(
         request: Request,
@@ -185,17 +240,30 @@ def local_router(dependencies: Sequence[Depends]) -> APIRouter:
             "now": _now(),
             **await local.activity.snapshot(space),
             "inference": inference,
-            "flow": _flow(local, space, inference),
+            "flow": await _flow(local, space, inference),
             "backup": local.backup() if local.backup is not None else None,
             "calibration": (
                 await local.calibration.snapshot(space) if local.calibration is not None else None
             ),
         }
 
+    @router.get("/_local/filters")
+    async def intake_filters(request: Request, space: str = LOCAL_SPACE) -> dict[str, Any]:
+        """The intake filters PPMA set in ``space`` and what each held back (ADR-0042)."""
+        return {"space": space, "filters": list(await _runtime(request).intake_filters(space))}
+
     @router.get("/_local/events/refusals")
     async def event_refusals(request: Request, space: str = LOCAL_SPACE) -> dict[str, int]:
-        """Owner-only count of clearance-refused app events eligible for a re-read (#560)."""
-        return {"available": await _runtime(request).reread_available(space)}
+        """Owner-only counts of clearance-refused app events (#560, #902).
+
+        ``available`` are still missed (eligible, not yet claimed); ``pending`` are claimed and
+        owed a re-read but not finished, so the GUI never counts them as missed again.
+        """
+        runtime = _runtime(request)
+        return {
+            "available": await runtime.reread_available(space),
+            "pending": await runtime.reread_pending(space),
+        }
 
     @router.post("/_local/events/read-again")
     async def read_events_again(request: Request, space: str = LOCAL_SPACE) -> dict[str, int]:

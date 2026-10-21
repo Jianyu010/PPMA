@@ -18,10 +18,17 @@
 #   days; each night is compared with the previous one of the same agent and model), SOAK_RUNNER
 #   (a JSON list of runner labels) [["self-hosted","ppma-gate"]]. A failed night's summary goes
 #   into the issue below.
+#   What the night produced is published so a developer without access to this box can read it
+#   (#900, ADR-0035 Amendment 1): the report JSON, `soak.log`, and the night's cassette only when
+#   its header marks it synthetic (`--synthetic`, #463; a night whose cassette is not marked
+#   synthetic uploads nothing) go to the `soak-<run id>-<attempt>` artifact, kept 30 days. A
+#   per-run job summary (below) shows the result and the artifact on the run page.
 # - live: the live system tests (`make live`, tests/live) after the soak, on the same runner, agent
 #   and model, under the same switch (ADR-0021 Amendment 4 point 3, #527). They run whether or not
 #   the soak passed. LIVE_MAX_CALLS [60] caps each test's engine calls. A failure's summary goes
 #   into the issue below. A green nightly (every job) makes `main`'s commit a release candidate.
+#   `live.log` goes to the `live-<run id>-<attempt>` artifact, kept 30 days (#900, ADR-0035
+#   Amendment 1).
 # - status-summary: folds the status entry files in docs/status/ (and any dated AGENTS.md §2 entry)
 #   into one §2 entry and deletes the files, through a PR from `status-summary/nightly`
 #   (scripts/ci_status_summary.py, #731, #809). One model call
@@ -31,6 +38,9 @@
 #   part of a release candidate's proof).
 # - report: one `source/nightly` issue, opened or updated on failure, closed on green
 #   (scripts/ci_nightly.py).
+# Every job ends with a summary of its result and artifact in `$GITHUB_STEP_SUMMARY` (the jobs'
+# summaries sit together on the run page); an upload or summary failure never turns a green night
+# red (#900, ADR-0035 Amendment 1).
 # The fixture scenario takes were removed with the fixture backend (#278).
 name: Nightly
 
@@ -145,6 +155,92 @@ jobs:
           find "$out" -maxdepth 1 -type f -name 'soak-*' -mtime +30 -delete || true
           exit "$status"
 
+      # Publish the night's report, log and (only if synthetic) cassette (#900, ADR-0035 Amendment
+      # 1). `continue-on-error` on every step here: an upload or collection failure never turns a
+      # green night red.
+      - name: Collect the soak report, cassette and log
+        if: ${{ always() && env.SOAK_ON == 'true' }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          artifact="$RUNNER_TEMP/soak-artifact"
+          rm -rf "$artifact" && mkdir -p "$artifact"
+          log="$RUNNER_TEMP/soak.log"
+          # No log: the job failed before `make soak` ran (fetch, install); nothing to publish.
+          if [ ! -f "$log" ]; then
+            echo "::warning::the soak never ran this night (no soak.log); nothing to publish"
+            exit 0
+          fi
+          # `python -m tests.soak` prints `report: <path>` as its last line; the cassette is next to
+          # it, `<report stem>.cassette.json`.
+          report=$(sed -n 's/^report: //p' "$log" | tail -n 1)
+          cassette=""
+          if [ -n "$report" ] && [ -f "$report" ]; then
+            cassette="${report%.json}.cassette.json"
+          fi
+          # A cassette not marked synthetic means the night may hold real data: then nothing of it
+          # leaves the machine, not the report or the log either (ADR-0035 Amendment 1).
+          if [ -n "$cassette" ] && [ -f "$cassette" ] && ! python3 -c \
+            'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get("synthetic") is True else 3)' \
+            "$cassette"; then
+            echo "::warning::the soak cassette is not marked synthetic; nothing of this night is published (#900)"
+            exit 0
+          fi
+          if [ -z "$report" ] || [ ! -f "$report" ]; then
+            echo "::warning::the soak wrote no report this run; publishing only the log"
+          else
+            cp "$report" "$artifact/"
+            if [ -f "$cassette" ]; then
+              cp "$cassette" "$artifact/"
+            else
+              echo "::warning::the soak's cassette $cassette is missing; publishing the report and log"
+            fi
+          fi
+          cp "$log" "$artifact/"
+
+      - name: Upload the soak artifact
+        id: soak_upload
+        if: ${{ always() && env.SOAK_ON == 'true' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: soak-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/soak-artifact/
+          retention-days: 30
+          if-no-files-found: warn
+
+      # Every run, on or off: one summary section per job on the run page (#900).
+      - name: Night summary (soak)
+        if: ${{ always() }}
+        continue-on-error: true
+        shell: bash
+        env:
+          JOB_STATUS: ${{ job.status }}
+          SOAK_SUMMARY: ${{ steps.soak.outputs.summary }}
+          ARTIFACT_URL: ${{ steps.soak_upload.outputs.artifact-url }}
+        run: |
+          if [ "$SOAK_ON" != "true" ]; then
+            echo "The nightly soak was off: set \`SOAK_NIGHTLY=true\` to run it (#442)." \
+              >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          {
+            echo "## Soak"
+            echo
+            echo "**Result:** $JOB_STATUS"
+            echo
+            if [ -n "$SOAK_SUMMARY" ]; then
+              printf '%s\n\n' "$SOAK_SUMMARY"
+            fi
+            # Only an artifact that was uploaded is named (none for a non-synthetic or log-less night).
+            if [ -n "$ARTIFACT_URL" ]; then
+              echo "Artifact: [\`soak-${{ github.run_id }}-${{ github.run_attempt }}\`]($ARTIFACT_URL) (report, cassette and log; 30 days)."
+            else
+              echo "No artifact: nothing of this night was published (see the job's warnings)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
   live:
     needs: [soak]
     if: ${{ always() && github.ref == 'refs/heads/main' }}
@@ -225,6 +321,48 @@ jobs:
             echo "LIVE_SUMMARY_END"
           } >> "$GITHUB_OUTPUT"
           exit "$status"
+
+      # Publish the live run's log (#900, ADR-0035 Amendment 1), then summarize every run; both
+      # `continue-on-error`: a failure here never turns a green night red.
+      - name: Upload the live log
+        id: live_upload
+        if: ${{ always() && env.LIVE_ON == 'true' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/live.log
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Night summary (live)
+        if: ${{ always() }}
+        continue-on-error: true
+        shell: bash
+        env:
+          JOB_STATUS: ${{ job.status }}
+          LIVE_SUMMARY: ${{ steps.live.outputs.summary }}
+          ARTIFACT_URL: ${{ steps.live_upload.outputs.artifact-url }}
+        run: |
+          if [ "$LIVE_ON" != "true" ]; then
+            echo "The nightly live tests were off: set \`SOAK_NIGHTLY=true\` to run them (#527)." \
+              >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          {
+            echo "## Live tests"
+            echo
+            echo "**Result:** $JOB_STATUS"
+            echo
+            if [ -n "$LIVE_SUMMARY" ]; then
+              printf '%s\n\n' "$LIVE_SUMMARY"
+            fi
+            if [ -n "$ARTIFACT_URL" ]; then
+              echo "Artifact: [\`live-${{ github.run_id }}-${{ github.run_attempt }}\`]($ARTIFACT_URL) (log; 30 days)."
+            else
+              echo "No artifact: the live log was not published (see the job's warnings)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
   status-summary:
     if: ${{ github.ref == 'refs/heads/main' }}

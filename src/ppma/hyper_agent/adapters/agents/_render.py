@@ -1,7 +1,8 @@
 """Prompt rendering and answer parsing shared by the real ``ask`` adapters.
 
-``render_prompt`` turns an ``AskRequest`` into one text: the instructions, one ``### LABEL``
-section per context block, the attachments, the tools, the question and the shape instruction.
+``render_prompt`` turns an ``AskRequest`` into one text: the instructions, one
+``### HISTORY n (role)`` section per history message, one ``### LABEL`` section per context
+block, the attachments, the tools, the question and the shape instruction.
 When the agent can see an attached picture (a file it opens, or an image part sent with the
 message), the attachments section ends with ``PICTURE_INSTRUCTION``: a generic request to look
 at it and say what is in it (#370; no domain text, ADR-0028).
@@ -62,8 +63,22 @@ def is_picture(attachment: Attachment) -> bool:
 
 
 def render_prompt(request: AskRequest, *, files: Mapping[int, str] | None = None) -> str:
-    """The whole prompt: instructions, then the body (``render_body``)."""
-    return f"{request.instructions.rstrip()}\n\n{render_body(request, files=files)}"
+    """The whole prompt: instructions, the history (``render_history``), then the body
+    (``render_body``). A request without history renders exactly as it did before history."""
+    head = request.instructions.rstrip()
+    if request.history:
+        head = f"{head}\n\n{render_history(request)}"
+    return f"{head}\n\n{render_body(request, files=files)}"
+
+
+def render_history(request: AskRequest) -> str:
+    """The history joined for an agent that takes one prompt: one ``### HISTORY n (role)``
+    section per message, in order, each verbatim (never stripped, like ``openai_compat``);
+    empty without history."""
+    return "\n\n".join(
+        f"### HISTORY {index} ({message.role})\n{message.text}"
+        for index, message in enumerate(request.history, start=1)
+    )
 
 
 def render_body(
@@ -293,6 +308,9 @@ class RawAnswer:
     """The endpoint stopped at the ask's output budget (``AskBudget.max_tokens``), so the text
     is cut: whatever its shape and content it is re-asked once, shorter, never returned."""
 
+    calls: int = 1
+    """Physical egress attempts that produced this response (including HTTP 400 fallback)."""
+
 
 @dataclass(frozen=True, slots=True)
 class ReAsk:
@@ -344,8 +362,9 @@ async def answer_with_reask(request: AskRequest, call: Call) -> AskAnswer:
     ``call(None)`` is the first model call; ``call(ReAsk(...))`` the second, which the adapter
     turns into "the same request plus the previous answer and the §9 text". Usage is summed over
     both calls and the provenance is the last call's. A failing raw re-ask reports calls for
-    *that invocation only*; its error propagates with ``calls = 1 + failed.calls`` to include
-    the first reply, without inventing an egress for a rejected repair.
+    *that invocation only*; its error propagates with ``calls = first.calls + failed.calls``
+    to include the first reply's physical attempts, without inventing an egress for a rejected
+    repair.
     """
     first = await call(None)
     try:
@@ -355,7 +374,7 @@ async def answer_with_reask(request: AskRequest, call: Call) -> AskAnswer:
         try:
             second = await call(ReAsk(previous=first.text, text=text))
         except InferenceError as failed:
-            failed.calls += 1  # Account for the first reply; the failed re-ask may have sent 0.
+            failed.calls += first.calls  # Include all physical sends for the first reply.
             raise
         try:
             parsed = _parse(request, second)
@@ -363,15 +382,15 @@ async def answer_with_reask(request: AskRequest, call: Call) -> AskAnswer:
             failure = AnswerShapeError(
                 f"task={request.task}: answer broke its shape twice: {retry_exc}"
             )
-            failure.calls = 2  # Both model responses were received and rejected.
+            failure.calls = first.calls + second.calls  # Both replies and any HTTP 400 fallbacks.
             raise failure from retry_exc
         return to_answer(
             parsed,
             provenance=second.provenance,
             usage=add_usage(first.usage, second.usage),
-            calls=2,
+            calls=first.calls + second.calls,
         )
-    return to_answer(parsed, provenance=first.provenance, usage=first.usage, calls=1)
+    return to_answer(parsed, provenance=first.provenance, usage=first.usage, calls=first.calls)
 
 
 def _parse(request: AskRequest, raw: RawAnswer) -> Parsed:

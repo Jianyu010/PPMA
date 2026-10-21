@@ -22,7 +22,7 @@ Goal-seeking agents remain, but as **bounded missions PPMA launches**, sandboxed
 proposals until PPMA's Epistemic Core accepts them.
 
 ```
-apps → /messages → doorbell/router → Ingestor [gate → extract → jurisdiction] → commit
+apps → /messages → doorbell/router → intake filter → Ingestor [gate → extract → jurisdiction] → commit
       → wake (surface change, answer, plan step, until, batch) → Commander → commit → delivery → apps
       ↺ outcomes and answers return as events; mission reports return through the Ingestor
 ```
@@ -194,6 +194,14 @@ The persistent, doorbell-triggered daemon.
   and enforces ingress rules (`check_inbound`) before anything is recorded (ADR-0011), then routes
   new events to lanes. Internal timers and dispatch results enter lanes as typed triggers; they do not
   pass the app-message doorbell.
+- **Intake filter** (`runtime/filter.py`, ADR-0042) — screens every app event routed to the
+  background lane against the space's active intake filters (model-free patterns: app, type,
+  sender, list, labels, repo, kind). A match is held: the Core records a decision naming the filter
+  and counts it, and the event is never queued, so no model sees it; one match in 25 goes through
+  as the filter's probe. The filters are Core state the Commander installs and lifts (`filters[]`
+  beside `plans[]`, `core/commander/filter_ops.py`), each resting on the gate's own noise
+  verdicts on its pattern (`core/filters.py`, counted by `core/facade/filtering.py`); a lift reads
+  the newest held events again.
 - **Router** — sorts recorded messages into lanes by kind; no model call (whether an event matters
   is the Ingestor's gate, ADR-0026). `user.*` events are never triaged away: a user is waiting, so
   they go to the `interactive` lane. The built-in inbox's human `ui.ask` answers and dismissals
@@ -238,7 +246,10 @@ The persistent, doorbell-triggered daemon.
   are exhausted the Runtime records the failure through the Core (never a silent drop): a
   `ppma.trigger_failed` ledger event — rendered
   by the ledger tap as kind `failure` with the trigger, reason and time — and a NOOP decision whose
-  rationale reads ``could not decide on X because Y`` (readable through `explain`). A committed
+  rationale reads ``could not decide on X because Y`` (readable through `explain`). Every trigger
+  keeps its decision, but identical failures (same space and reason, no 30-minute gap) form a run
+  whose ledger event appears only at the 1st, 10th, 100th, … failure, with `repeats` and `since`
+  (`core/failure_runs.py`, #955), so a refused backlog is not thousands of events. A committed
   timer is re-armed on a transient failure (at most 3 times per timer version; then the failure
   counts as permanent, so a persistent outage cannot re-fire it without end) and
   marked `failed` on a permanent one, so it is never stuck `pending`; only the version that fired
@@ -246,12 +257,14 @@ The persistent, doorbell-triggered daemon.
   still a duplicate (doorbell dedupe), so the recorded failure is how a lost event stays visible.
   **Engine-clearance exception (#560):** a `NotClearedError` from normal app-event intake
   additionally commits a `refusals/<event_id>` record with the engine, missing labels and the
-  original failure decision. The owner can request a bounded (25 per click, last seven days)
-  re-read from the home banner. The Core commits the queued intent before Runtime schedules the
-  original ledger message on an ordinary lane; restart resubmits outstanding claims. The
-  reread's decision names the original failure, and the claim becomes done in the same commit
-  as the new intake (or refused again if permission still blocks it). Doorbell id dedupe and
-  engine trust remain enforced; other permanent failures are not offered for re-reading.
+  original failure decision. The owner can request a re-read of every eligible event (last seven
+  days) from the home banner. The Core commits all the queued intents before Runtime schedules
+  the original ledger messages on the background lane in bounded waves (25 at a time, so incoming
+  app events are not starved); restart resubmits outstanding claims. The reread's decision names
+  the original failure, and the claim becomes done in the same commit as the new intake (or
+  refused again if permission still blocks it). A claimed event counts as pending, not missed,
+  until its re-read finishes, so one click never re-queues the same events. Doorbell id dedupe
+  and engine trust remain enforced; other permanent failures are not offered for re-reading.
 - **Delivery** — `/stream?app=X` carries only commands targeted at X plus untargeted PPMA→App events
   (`ppma.*`). Stream delivery state is not durable (an app resumes with `Last-Event-ID`).
 - **Timers** — every timer is committed state the Core writes in the decision that needs it:
@@ -297,11 +310,21 @@ renders committed records (it observes the commit stream; bounded per space), th
 `ActivityBoard` (PPMA#116) records each trigger a lane hands to the Core and reads outstanding
 commands and dispatches from state, `OwedAnswers` tracks commands a listening app has not
 answered, and `FlowHolds` counts the `flow_hold` refs of committed decisions (rule 13's holds,
-served with the tally's engine refusals as `/_local/status.flow`, #437). `Runtime.settle` waits until lanes, running tasks and owed answers are quiet; a task
+served with the tally's engine refusals as `/_local/status.flow`, #437). A refused ask (#559)
+also commits a durable `ask_refusals/<decision_id>` record with its engine, level, missing
+labels, task and the concerned trigger (the failed decision's basis names it too), pruning the
+oldest records so at most 50 remain; `/_local/status`
+reads the newest 50 per space and marks each still blocked or cleared against the current engine
+trust, so the home screen's list survives a restart while the tally keeps the process counters.
+`Runtime.settle` waits until lanes, running tasks and owed answers are quiet; a task
 asleep on the `ParkingSleep` until a later deadline counts as parked. The `Exporter` (#462,
 ADR-0035) writes the owner's readable copy of a space (`GET /_local/export`, `ppma export`): a
 versioned zip of JSON and files read from one state snapshot, the ledger up to the head after it
-and the files its events name (`docs/specs/export-format.md`). None of them writes state.
+and the files its events name (`docs/specs/export-format.md`). `SurfaceGrowth` (#953) reads the
+`size` refs of decision records into UTC daily cohorts (`GET /_local/surface?days=N`): the last
+and largest surface size, entries created and changed split by resistance level, the trims with
+their before and after, and the current size, level and trim trigger (`surface/size`). None of
+them writes state.
 
 **Inference timing (#688).** The Core's common `Asks` boundary logs `core ask completed`
 with task key, monotonic wall seconds, physical call count, input/output tokens, and an
@@ -423,6 +446,55 @@ modules and their record shapes; its §12 lists where the code deviates from the
   is held too), one line of the decide framing, and the most asks in a row. A user request is
   answered at every level; the exit check runs at every level. Owner routes:
   `/_local/proactivity` (`api/proactivity.py`), with the last week's counts.
+- **Workers** (`core/workers/`, ADR-0041, being built under #910; off unless `PPMA_WORKERS=on`)
+  ─ a checkpoint of mission work per exact work ID (an app's work URI, or `entry:<id>`): a
+  partition it never crosses, an append-only transcript the next mission replays, the accepted
+  handoff note and a watermark into the space's delta track. Records live at `workers/live/<key>`
+  and the track at `workers/track/<n>`, written only by `core.commit`, on no surface. A delta is
+  rendered once by `core/surface/delta.py` and says what changed ("is now Y (was Z)"). The
+  track (`core/workers/track.py`, #912): while a Worker is live, `Committer.apply` adds one
+  record per commit that changes the external surface, keyed to that commit's version and in
+  the same transaction, with the changed entries' sources for rule 13; a reinforcement is no
+  change. The same commit prunes what every live Worker's watermark is past. A dispatch carries
+  its exact key (`DispatchRequest.work`, derived from its bound entries by `workers/bound.py`,
+  never by a model) and a mission returns `report_for_worker`, `handoff_note` and
+  `handoff_applied` on `DispatchResult` (#914). Routing (`core/workers/route.py`, #915), in
+  the DISPATCH decision's own commit: the exact work key, else a unique link from the bound
+  entries one hop out (two, or one in another partition, is a conflict and goes fresh), else
+  fresh; a work key with no Worker creates one with a base of the external entries linked to
+  the work plus one hop (the whole surface when it is within 2× of that), filtered by the
+  partition's labels. A running Worker takes the dispatch as a pending input and no second
+  mission starts; an idle one gets the covered track deltas since its watermark and starts,
+  its input kept as `current` until the review. The dispatch runner replays the transcript in
+  `DispatchEnvelope.transcript` (`core/workers/replay.py`). The review (`core/facade/workers.py`,
+  `workers/review.py`, `workers/settle.py`, #916) is its own commit right after the report's
+  intake: it appends the mission's input, report and a model-free verdict (accepted, modified,
+  rejected) to the transcript the mission ran on, takes the handoff note only from a mission it
+  did not reject, then applies what is owed in order (retire > one reset > one compaction) and
+  starts one next mission for the pending inputs, in ledger order. Compaction
+  (`workers/compact.py`) replaces the transcript with a new base and the dated note once it
+  passes `PPMA_WORKERS_COMPACT_AT` (default 2) times its base; a reset does the same into a new
+  partition (clearance, partition; drift on `handoff_applied: false` or two rejections in a row),
+  keeping the note only where rule 13 still covers it. Model and trust resets are coded but
+  cannot fire yet: a partition records no engine, model or trust generation until the roster's
+  `preferred_engine` (ADR-0041 point 7) lands. Operations that
+  fall due while a mission runs wait in `owed`; `workers/stats` counts each by reason. The
+  lifecycle (`workers/lifecycle.py`, #917): the commit that closes a Worker's work — a goal or
+  commitment entry retired or reached, an `app.holder` report closing the commitment its `work`
+  URI names (ADR-0039) — retires it, writing a `worker` skeleton node (its key and status, the
+  handoff note, the verdict texts, the partition, links to the work's entry and to each mission
+  it ran) and deleting the live record, so it holds no delta back; a retirement that falls due
+  while a mission runs is owed to its review, which retires it and hands its pending inputs
+  back to the Commander as a wake. A Worker with no input for `PPMA_WORKERS_IDLE_DAYS` (default
+  7) is archived the same way, with its whole record on the node, by a committed `worker_idle`
+  timer re-armed on every commit that gives it a new input and reconciled after a restart; a
+  running or pending Worker is never archived. An archived Worker revives by its exact key:
+  compacted in the same partition, reset into another; the node stays as history. At most
+  `PPMA_WORKERS_CAP` (default 512) live Workers per space — over the cap the commit that brings
+  one live archives the longest idle, ties by fewest missions. A Worker still `running` a
+  dispatch whose record is final (its review commit cut off by a restart) is settled once on
+  start, from that record, and its next mission resumed (`facade/recovery.py`,
+  `facade/workers.py`). `workers/stats` also counts retirements and archives by UTC date.
 - **Agents** (`hyper_agent/adapters/agents/`) ─ `fake` (scriptable per task; every test),
   headless Claude Code (`claude -p`, the development agent), OpenAI-compatible, record/replay, a
   routing table by task and media class; missions run as one `mission.run` ask (`AskHarness`), as
@@ -506,8 +578,8 @@ calls two ports:
 
 | Port | Shape | Adapters |
 |---|---|---|
-| `Agent.ask` | `AskRequest` (task, instructions, question, labelled context blocks, attachments, tools, budget, an answer shape: text, JSON schema or closed options) → `AskAnswer` (text, JSON or option probabilities; `calibrated`; provenance; usage; calls) | `fake` (scriptable per task; every test), headless Claude Code (`claude -p`), OpenAI-compatible (`llm_client`), record/replay (cassette), a routing table by task and media class |
-| `Harness.run` | DispatchEnvelope → DispatchResult | `AskHarness`: one `mission.run` ask of the configured agent; `WorkspaceHarness`: the same ask of a tool-using agent made for the mission's workspace (#164); `RosterHarness`: the same ask of the checked-in engine `choose` picks by the dispatch's difficulty (#855) |
+| `Agent.ask` | `AskRequest` (task, instructions, question, labelled context blocks, attachments, tools, budget, an answer shape: text, JSON schema or closed options, and an optional ordered `history` of labelled messages, each its own chat message where the engine takes messages, ADR-0041 point 9) → `AskAnswer` (text, JSON or option probabilities; `calibrated`; provenance; usage; calls) | `fake` (scriptable per task; every test), headless Claude Code (`claude -p`), OpenAI-compatible (`llm_client`), record/replay (cassette), a routing table by task and media class |
+| `Harness.run` | DispatchEnvelope (with an optional Worker `transcript`, replayed as the ask's history after the framing and effects, the newest input with `NOW` last; ADR-0041) → DispatchResult | `AskHarness`: one `mission.run` ask of the configured agent; `WorkspaceHarness`: the same ask of a tool-using agent made for the mission's workspace (#164); `RosterHarness`: the same ask of the checked-in engine `choose` picks by the dispatch's difficulty (#855) |
 
 Claude Code stdout is consumed as JSON events arrive (#388): only the final answer and Read
 metadata survive parsing. The runner drains stdout and stderr concurrently, retains at most
@@ -568,11 +640,18 @@ enforces. Permanent failures, `AnswerShapeError` and `BudgetExhaustedError` (the
 The engines configured in the app retry per slot, inside the runtime agent (#852): only a failure
 that outlasts the retries, or a refused key or provider, becomes `EngineUnavailableError` and
 marks the slot failing.
-`LLMClient` makes one POST per call (two, once, when an endpoint rejects the budget fields
-below). The conformance kit checks that an adapter raises the first
+`LLMClient` normally makes one POST per call; a 400 rejecting optional budget fields may trigger
+one compatibility POST without them. Both physical POSTs count toward `AskAnswer.calls` or
+`InferenceError.calls`, including failures, shape re-asks and policy retries (#157). This does
+**not** provide S2 Space/day or Dispatch monetary reservations; admission before each physical
+send remains open in #157. The conformance kit checks that an adapter raises the first
 transient failure instead of calling again (R7) and that a reached cap is `BudgetExhaustedError`
 (R6). Still to come under #157: per-space and per-dispatch money budgets, and cost accounting per
 space. PPMA imposes no rate limits on engine calls (ADR-0028 Amendment 1).
+An explicit, unverifiable live `max_cost_usd` hard ceiling is refused before
+HTTP or CLI egress with `UnverifiableBudgetError(calls=0)` (#157 B3):
+this is an unsupported ceiling, not spent funds (`BudgetExhaustedError`).
+It does not implement #157 B2's authoritative Space/day or Dispatch reservation.
 
 **Output budgets** (#688). A model call's time follows its output length, and a reasoning model's
 hidden reasoning is most of that output (DeepSeek-V4.1-Flash on #688: two thirds or more, and a
@@ -610,7 +689,7 @@ import only `common` and the component's own `_common`). Until then, CI enforces
 |---|---|---|
 | API | `api.app`, `api.sse`, `api.auth`, `api.local` (`/_local` observation), `api.gui` | `recall` read route and MCP (ADR-0020, #94) |
 | Runtime | `runtime.service`, `lanes`, `delivery`, `dispatches`; `runtime.ingress.{doorbell, router}`; `runtime.timers.{activation, scheduler, backup}`; `runtime.observe.{tap, activity, owed}` | command delivery/expiry recovery (#92) |
-| Epistemic Core | `core.core` (the `Core` seam), `triggers`, `decisions`, `records`, `observations`, `calibration`, `expiry`, `commit`, `credentials` (app tokens as committed records, ADR-0030), `flow` (labels, clearances, rule 13; ADR-0033), `dispatch_diagnostics`, `asking`, `views`; `core.facade` (facade: `commits`, `events`, `wake`, `timers`, `imports`, `flow`); `core.surface.*` (entry, primitives, verbs, categories, render, chunking, size); `core.plugins.*`; `core.skeleton.*` (nodes, links, explain); `core.ingestor.*`; `core.commander.*` (plans, tools, wakes, work) | bridge re-check of flow policy (#137); media routing live; Codex/opencode agents |
+| Epistemic Core | `core.core` (the `Core` seam), `triggers`, `decisions`, `records`, `observations`, `calibration`, `expiry`, `commit`, `credentials` (app tokens as committed records, ADR-0030), `flow` (labels, clearances, rule 13; ADR-0033), `dispatch_diagnostics`, `asking`, `views`; `core.facade` (facade: `commits`, `events`, `wake`, `timers`, `imports`, `flow`); `core.surface.*` (entry, primitives, verbs, categories, render, chunking, size); `core.plugins.*`; `core.skeleton.*` (nodes, links, explain); `core.ingestor.*`; `core.commander.*` (plans, plan_check, tools, wakes, work) | bridge re-check of flow policy (#137); media routing live; Codex/opencode agents |
 | Missions | `missions.sandbox`, `worker`, `staging` | scope (#169); long-lived missions (#170); durability (#171); isolation (#164) |
 | Storage | `storage.ports.read`, `write`, `backup`; `storage.adapters.memory`, `sqlite`, `files`, `backup` | other backends; a derived index builder |
 | HyperAgent | `hyper_agent.ports.{types, harness, errors, ask, tasks}`; `hyper_agent.adapters.agents.{fake, claude_code, _sandbox, openai_compat, llm_client, replay, routing}`, `adapters.harnesses.ask`, `adapters.replay.cassette` | #154–#161, #165; JEV (#91), Qwen-VL (#90) |
@@ -697,7 +776,11 @@ enter prompts as untrusted text; the primitives bound what they can cause.
 - **Size is a trigger, not a budget.** Every model question carries the whole relevant surface.
   After an entry commit the Core measures the rendered surface (estimated tokens); above the trim
   threshold (64k by default) it emits `ppma.surface_oversize` and runs one trimming pass, a
-  jurisdiction ask with the same verbs, recorded with the size before and after.
+  jurisdiction ask with the same verbs, recorded with the size before and after. The surface has
+  no limit (#953), but one ask does: a surface over `TRIM_SLICE_TOKENS` (32k) is trimmed in slices
+  by category, one ask each (`core/ingestor/trim_slices.py`). Whatever the asks did, the Core then
+  retires the situations whose `until` has passed (`core/ingestor/shrink.py`, #835), never stated,
+  lasting or held entries.
 - **Silence** (ADR-0011): a command whose deadline passes with no outcome gets `no_outcome` from
   its committed expiry timer, and its open work becomes `silent`; that wakes the Commander like an
   outcome, with the silent record in `WOKE_BY`. The decision that sees a finished record

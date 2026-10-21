@@ -1,6 +1,8 @@
 // The only bridge between the page and the desktop shell. The page gets a platform name and,
 // on request, the local setup token and the backup's disk and move (#464) and a picked folder (#663); nothing else from Node or
-// Electron. A click on an inbox notification (#629) tells the page which feed item to show.
+// Electron. A click on an inbox notification (#629) tells the page which feed item to show. The
+// page can send a test notification and record whether the owner saw it (#908); the tray's
+// "Check that PPMA can notify you…" sends the page to that check.
 
 "use strict";
 
@@ -12,6 +14,12 @@ let waitingItem = null;
 ipcRenderer.on("ppma:open-item", (_event, id) => {
   if (openItem) openItem(String(id));
   else waitingItem = String(id);
+});
+let openCheck = null;
+let waitingCheck = false;
+ipcRenderer.on("ppma:open-notify-check", () => {
+  if (openCheck) openCheck();
+  else waitingCheck = true;
 });
 
 contextBridge.exposeInMainWorld("ppmaShell", {
@@ -28,5 +36,19 @@ contextBridge.exposeInMainWorld("ppmaShell", {
     openItem = callback;
     if (waitingItem !== null) callback(waitingItem);
     waitingItem = null;
+  },
+  /** { status: "ok"|"off"|"unknown", platform, can_open_settings } (#908). */
+  notifyCheck: () => ipcRenderer.invoke("ppma:notify-check"),
+  /** Show one test notification: { shown }. */
+  notifyTest: () => ipcRenderer.invoke("ppma:notify-test"),
+  /** Record whether the owner saw it; the new check. */
+  notifyAnswer: (seen) => ipcRenderer.invoke("ppma:notify-answer", seen === true),
+  /** Open the system's notification settings: true when there is a place to open. */
+  openNotifySettings: () => ipcRenderer.invoke("ppma:open-notify-settings"),
+  /** `callback()` when the tray asked for the notification check. */
+  onOpenNotifyCheck: (callback) => {
+    openCheck = callback;
+    if (waitingCheck) callback();
+    waitingCheck = false;
   },
 });

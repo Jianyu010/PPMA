@@ -351,3 +351,20 @@ def test_surface_entries_render_as_about_me_memory_and_plans_as_plans() -> None:
         "decision_id": "d4",
         "cursor": plan["cursor"],
     }
+
+
+def test_a_failure_run_repeat_shows_its_count() -> None:
+    """#955: a repeat of a run of identical failures carries ``repeats`` and ``since``."""
+    tap = LedgerTap(CursorPool())
+    first = _event("ppma.trigger_failed", app="ppma", payload={"trigger": "a", "reason": "r"})
+    repeat = _event(
+        "ppma.trigger_failed",
+        app="ppma",
+        payload={"trigger": "b", "reason": "r", "repeats": 10, "since": _AT.isoformat()},
+    )
+    tap.observe(LedgerObserved(entry=_entry(first)))
+    tap.observe(LedgerObserved(entry=_entry(repeat, seq=2)))
+    _, page = tap.snapshot(_SPACE, after=0, limit=10)
+    assert [entry["kind"] for entry in page] == ["failure", "failure"]
+    assert "repeats" not in page[0]
+    assert (page[1]["repeats"], page[1]["since"]) == (10, _AT.isoformat())

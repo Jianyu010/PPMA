@@ -50,6 +50,7 @@ const { askPage, explainText } = require("./askpage");
 const { rotatingLog } = require("./logfile");
 const { startNotices } = require("./notices");
 const { watchInbox } = require("./inbox");
+const { notifyCheck, settingsUrl } = require("./notifycheck");
 const { installInfo, updateEnv, updateLabel, versionLabel } = require("./update");
 const {
   authMode,
@@ -86,6 +87,7 @@ let ppmaReady = false;
 let startupFailed = false;
 let tray = null;
 let refreshTray = () => {}; // rebuilds the tray menu once it exists
+const notifyState = notifyCheck(); // the owner's answer to "Did you see the test notification?" (#908)
 let sidecar = null; // the PPMA process we started, if any
 let quitting = false;
 let stopping = null; // the sidecar's stop, once quitting started it
@@ -384,6 +386,8 @@ function createTray() {
     tray.setContextMenu(
       Menu.buildFromTemplate([
         { label: "Open PPMA", click: showWindow },
+        // Until the owner saw a test notification (#908): the OS may be hiding PPMA's notifications.
+        notifyState.status() !== "ok" && { label: "Check that PPMA can notify you…", click: openNotifyCheck },
         { type: "separator" },
         { label: `Running on 127.0.0.1:${PORT}${sidecar ? ` (${AUTH} auth)` : " (attached)"}`, enabled: false },
         { label: versionLabel(INSTALL), enabled: false },
@@ -609,6 +613,46 @@ ipcMain.handle("ppma:setup-token", async (event) => {
 /** Only PPMA's own page (the main window on PPMA's origin) may ask the shell about the backup. */
 const fromPage = (event) => Boolean(event.senderFrame && event.senderFrame.url.startsWith(ORIGIN + "/"));
 
+// ------------------------------------------------------------------ can PPMA notify you? (#908)
+
+const checkView = () => ({
+  status: notifyState.status(),
+  platform: process.platform,
+  can_open_settings: settingsUrl(process.platform) !== null,
+});
+
+ipcMain.handle("ppma:notify-check", (event) => (fromPage(event) ? checkView() : null));
+
+ipcMain.handle("ppma:notify-test", (event) => {
+  if (!fromPage(event)) return null;
+  const shown = showNotice({ title: "PPMA test notification", body: "If you can see this, PPMA can reach you.", kind: "update" });
+  if (shown) notifyState.recordTest();
+  return { shown };
+});
+
+ipcMain.handle("ppma:notify-answer", (event, seen) => {
+  if (!fromPage(event)) return null;
+  notifyState.recordAnswer(seen === true);
+  refreshTray();
+  return checkView();
+});
+
+ipcMain.handle("ppma:open-notify-settings", async (event) => {
+  const url = settingsUrl(process.platform);
+  if (!fromPage(event) || !url) return false;
+  await shell.openExternal(url);
+  return true;
+});
+
+/** Open the window at the notification check (the tray's item). */
+function openNotifyCheck() {
+  showWindow();
+  if (!win || win.isDestroyed()) return; // PPMA failed to start: there is no window to open
+  const send = () => win?.webContents.send("ppma:open-notify-check");
+  if (win.webContents.isLoading()) win.webContents.once("did-finish-load", send);
+  else send();
+}
+
 /** Only one operation may stop/spawn the sidecar at a time, including recovery paths. */
 let restartingSidecar = false;
 
@@ -808,10 +852,16 @@ async function answerFeed(space, id, body) {
   }
 }
 
-const asking = new Map(); // webContents id -> { question, settle }
+const asking = new Map(); // webContents id -> { question, submit }
+const RECEIVED_SHOWN_MS = 1200; // how long a window says "Received" before it closes (#739)
 
-/** Open a question window; resolves to {status, answer?} once the person acts or it closes. */
-function showAsk(question, signal) {
+/**
+ * Open a question window; resolves to {status, answer?, delivered?} once the person acts or it
+ * closes. With `deliver(result)` (resolving true when PPMA took the answer), the window stays
+ * open while the answer is delivered: it says "Received" and closes when it was taken, and says
+ * why not, keeping its buttons, when it was not (#739). Without it, an answer closes the window.
+ */
+function showAsk(question, signal, deliver = null) {
   return new Promise((resolve) => {
     const window = new BrowserWindow({
       width: 560,
@@ -837,7 +887,26 @@ function showAsk(question, signal) {
       resolve(result);
       if (!window.isDestroyed()) window.close();
     };
-    asking.set(id, { question, settle });
+    let delivering = false;
+    const submit = async (result) => {
+      if (settled || delivering) return { ok: false, error: "Already sent." };
+      if (!deliver || result.status !== "answered") {
+        settle(result);
+        return { ok: true };
+      }
+      delivering = true;
+      let taken = false;
+      try {
+        taken = await deliver(result);
+      } catch {
+        taken = false;
+      }
+      delivering = false;
+      if (!taken) return { ok: false, error: "PPMA did not take your answer: it may be restarting, or the question was answered in PPMA. Try again, or open PPMA." };
+      setTimeout(() => settle({ ...result, delivered: true }), RECEIVED_SHOWN_MS);
+      return { ok: true };
+    };
+    asking.set(id, { question, submit });
     signal.addEventListener("abort", () => settle({ status: "closed" }), { once: true });
     window.on("closed", () => settle({ status: "closed" }));
     window.webContents.on("will-navigate", (event) => event.preventDefault());
@@ -851,17 +920,18 @@ function showAsk(question, signal) {
   });
 }
 
-ipcMain.on("ppma-ask:answer", (event, answer) => {
+ipcMain.handle("ppma-ask:answer", async (event, answer) => {
   const open = asking.get(event.sender.id);
-  if (!open || !answer || typeof answer !== "object") return;
-  const { question, settle } = open;
-  if (answer.later === true) return settle({ status: "later" });
+  if (!open || !answer || typeof answer !== "object") return { ok: false, error: "This question is closed." };
+  const { question, submit } = open;
+  if (answer.later === true) return submit({ status: "later" });
   if (Number.isInteger(answer.choice) && question.choices[answer.choice]) {
-    return settle({ status: "answered", answer: question.choices[answer.choice].label });
+    return submit({ status: "answered", answer: question.choices[answer.choice].label });
   }
   if (question.freeText && typeof answer.text === "string" && answer.text.trim()) {
-    return settle({ status: "answered", answer: answer.text.trim().slice(0, 4000) });
+    return submit({ status: "answered", answer: answer.text.trim().slice(0, 4000) });
   }
+  return { ok: false, error: "That is not an answer this question takes." };
 });
 
 /** Why the question was asked: PPMA's explanation of the decision, read as the owner. */

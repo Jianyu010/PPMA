@@ -591,7 +591,8 @@ export const feed = {
       () => preview.feed.why(id),
     ),
   /** Ask PPMA to do something (#653): the inbox posts it as a `user.request`; → { id, text }. */
-  ask: (text) => live("feed", () => call("POST", "/_local/requests", { text }), () => preview.feed.ask(text)),
+  ask: (text, { signal } = {}) =>
+    live("feed", () => call("POST", "/_local/requests", { text }, { signal }), () => preview.feed.ask(text)),
 
   /**
    * Keep `onItems(items)` current: the full list, oldest first. Live over SSE

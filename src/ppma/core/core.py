@@ -11,8 +11,9 @@ from typing import Any, Protocol
 
 from ppma.core.commit import Applied
 from ppma.core.credentials import Issued, Revoked
-from ppma.core.decisions import ActivationDecision, DispatchRequest
-from ppma.core.triggers import ContinuationTrigger, Profile, Trigger
+from ppma.core.decisions import ActivationDecision, DispatchRequest, Refusal
+from ppma.core.filters import HoldResult, IntakeFilter
+from ppma.core.triggers import ContinuationTrigger, EventTrigger, Profile, Trigger
 from ppma.core.user_zone import UserZone
 from ppma.storage.ports.read import FileRef, LedgerEntry, StateRecord
 from ppma_contracts.dispatches import DispatchStatus
@@ -43,11 +44,19 @@ class Handled:
     owed: tuple[ContinuationTrigger, ...] = ()
     """Ingestion this commit left owed as a continuation (#405): its early Commander wake is
     already in the commit, so the Runtime queues it after that wake, never before."""
+    released: tuple[EventTrigger, ...] = ()
+    """Held events a lifted intake filter reads again (ADR-0042): the Runtime queues them as
+    ordinary events once this commit is in."""
 
     def dispatches(self) -> tuple["Handled", ...]:
         """Every commit of this ``handle`` that queued a dispatch, in order."""
         own = (self,) if self.decision.dispatch is not None and self.dispatch_id else ()
         return (*self.queued, *own)
+
+    def rereads(self) -> tuple[EventTrigger, ...]:
+        """Every held event this ``handle``'s lifts read again, in order (ADR-0042)."""
+        earlier = tuple(trigger for handled in self.queued for trigger in handled.rereads())
+        return (*earlier, *self.released)
 
     def continuations(self) -> tuple[ContinuationTrigger, ...]:
         """Every continuation this ``handle`` owes, in order; the Runtime queues them next."""
@@ -135,14 +144,32 @@ class Core(Protocol):
     ) -> Handled: ...
 
     async def record_failure(
-        self, trigger: Trigger, reason: str, *, permanent: bool
+        self, trigger: Trigger, reason: str, *, permanent: bool, refusal: Refusal | None = None
     ) -> Applied: ...
+
+    async def recent_refusals(self, space: str, *, limit: int = 50) -> Sequence[Mapping[str, Any]]:
+        """The newest durable engine-clearance refusals of ``space``, oldest first (#559)."""
+        ...
 
     async def available_refusals(self, space: str) -> int: ...
 
-    async def claim_refusals(self, space: str, *, limit: int = 25) -> Sequence[str]: ...
+    async def claim_refusals(self, space: str, *, limit: int | None = 25) -> Sequence[str]: ...
+
+    async def release_refusals(self, space: str, event_ids: Sequence[str]) -> int: ...
 
     async def queued_refusals(self, space: str) -> Sequence[str]: ...
+
+    async def intake_filters(self, space: str) -> Sequence[IntakeFilter]:
+        """The intake filters holding events back in ``space`` now (ADR-0042)."""
+        ...
+
+    async def hold(self, space: str, seq: int, message: Message, filter_id: str) -> HoldResult:
+        """Hold ``message`` back under ``filter_id``: ``held``, ``probe`` or ``gone``."""
+        ...
+
+    async def filter_report(self, space: str) -> Sequence[Mapping[str, Any]]:
+        """Every intake filter of ``space`` with what it held (``GET /_local/filters``)."""
+        ...
 
     async def unhandled(self, space: str) -> Sequence[LedgerEntry]: ...
 

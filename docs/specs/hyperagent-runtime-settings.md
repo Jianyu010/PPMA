@@ -47,6 +47,14 @@ credential at the same endpoint; changing the endpoint clears it unless a new
 key is supplied. Disconnect removes the credential. Remote HTTP endpoints require
 the GUI's explicit insecure-HTTP checkbox; HTTPS is the default requirement.
 
+Each slot remembers every backend's last saved settings (#904), under `remembered` in
+`engines.json` (never a credential; never a trust pin) and in `EngineView.remembered` with
+`has_api_key`. Saving a CLI backend leaves the slot's API key in the keychain for the base URL it
+was saved with, so switching back to API at that URL with a blank key keeps it, and a draft test
+there may use it. The GUI refills a backend's fields from its unsaved edits in this session, else
+from what the slot remembers. Saving API at another URL without a key, clearing the key, or
+**Not configured (remove saved model)** deletes the key; the last also forgets every backend.
+
 ## Engine trust per slot (#433, ADR-0033)
 
 Each slot's engine sits behind its own `ClearedAgent`: a request carrying a label the engine is
@@ -55,9 +63,14 @@ not cleared for is refused before anything is sent. `PUT /_local/engines/{slot}/
 in `engines.json` next to the slot (`trust`, `cleared`) and applies to the next ask without
 rebuilding the engine. `trust: null` drops it. A slot with no pin takes the install default: cloud
 (general only), or `--agent-trust`/`--agent-clear` when the server was started with them. Local
-is never inferred from an address, and a pin is dropped when the slot's kind, base URL or model changes,
-like its API key. `EngineView` reports `trust`, `cleared` and `trust_source` (`owner` or
-`default`). The connection test carries nothing of the user's, so it passes any trust. A System-1
+is never inferred from an address. A pin belongs to the slot's provider, its kind and base URL
+(#789): another model of the same provider keeps it; every provider the slot has had keeps its
+own pin in `engines.json` (`pins`, keyed by CLI kind or by `openai` and the base URL), so switching
+back restores it; a switch to a provider with no pin of
+its own keeps the previous pin and marks it `trust_kept_from` (the previous provider: its CLI kind
+or API host) until the owner sets the trust again, keeping or changing it. A slot with no pin stays
+on the default; removing the slot's model forgets every pin. `EngineView` reports `trust`,
+`cleared`, `trust_source` (`owner` or `default`) and `trust_kept_from`. The connection test carries nothing of the user's, so it passes any trust. A System-1
 engine the request may not reach hands it to main, which applies its own check; a refusal sends
 nothing, so it never marks an engine as failing.
 

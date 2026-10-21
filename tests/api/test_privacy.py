@@ -230,3 +230,37 @@ def test_the_warning_names_only_the_undeclared_events_of_a_partly_labelled_app()
   return new Response(JSON.stringify(body), { status: 200 });"""
     )
     assert "Calendar and some events of Workout don't say how sensitive they are" in text
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_a_kept_pin_is_shown_and_keep_pins_it_as_it_is() -> None:
+    """#789: after a provider switch the page says the choice was kept; Keep confirms it."""
+    script = (
+        PAGE.replace(
+            'trust: "cloud", cleared: [], trust_source: "default" };',
+            'trust: "local", cleared: ["health"], trust_source: "owner",\n'
+            '  trust_kept_from: "codex" };',
+        )
+        .split("const asked =")[0]
+        .replace("__CLIENT__", json.dumps((ASSETS / "js" / "client.js").as_uri()))
+        .replace("__PRIVACY__", json.dumps((ASSETS / "js" / "privacy.js").as_uri()))
+        + """const shown = text().includes("You switched from codex")
+  && text().includes("local, may see health");
+await button("Keep").events.click();
+await settle();
+console.log(JSON.stringify({ shown, calls }));
+"""
+    )
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    seen = json.loads(result.stdout)
+    assert seen["shown"], seen
+    writes = [(c["path"], c["body"]) for c in seen["calls"] if c["method"] == "PUT"]
+    assert writes == [("/_local/engines/main/trust", '{"trust":"local","cleared":["health"]}')]

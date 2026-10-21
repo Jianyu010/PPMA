@@ -18,6 +18,7 @@ import pytest
 
 from ppma.core.calibration import FixedCalibrator
 from ppma.core.commander.plan_timers import PLAN_STEP
+from ppma.core.surface.size import next_trigger
 from ppma.core.triggers import BACKGROUND, COMMAND_EXPIRY, SurfaceChangedTrigger, TimerTrigger
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent, default_answer
 from ppma.hyper_agent.ports.ask import AskRequest
@@ -924,8 +925,24 @@ async def test_rule_11_a_failed_mission_is_a_failed_dispatch_and_ppma_keeps_goin
         assert "mission_report" in v0.block(second, "WOKE_BY")["kinds"]
 
 
+async def _trim_decision(app: Any) -> dict[str, Any]:
+    """The trimming pass's decision record, once the first oversize event's trim committed."""
+    await v0.wait_for(lambda: v0.ledger_of_type(app, "ppma.surface_oversize"))
+    oversize = (await v0.ledger_of_type(app, "ppma.surface_oversize"))[0]
+    key = f"decisions/{oversize.payload['decision_id']}"
+
+    async def committed() -> dict[str, Any] | None:
+        return (await v0.records(app, "decisions/")).get(key)
+
+    found: dict[str, Any] = await v0.wait_for(committed)
+    return found
+
+
 @pytest.mark.anyio
-async def test_rule_11_an_oversize_surface_whose_trim_fails_is_recorded(tmp_path: Path) -> None:
+async def test_rule_11_a_trim_that_cannot_compress_moves_the_trigger(tmp_path: Path) -> None:
+    """The trim ask fails and nothing has run its course (#835, #953): the Core retires nothing
+    to fit a size, the failure and the size the trim left are on record, and the next commit is
+    not trimmed again until the surface has grown past that size plus the headroom."""
     agent = FakeAgent(
         {
             "ingest.extract": v0.extract_title,
@@ -937,16 +954,21 @@ async def test_rule_11_an_oversize_surface_whose_trim_fails_is_recorded(tmp_path
     async with v0.v0_backend_tuned(tmp_path, agent, trim_threshold=40) as app:
         await v0.register(app, v0.manifest())
         await v0.post(app, v0.event("notes.page_saved", payload={"title": "A long page title"}))
-        failure = await _one_failure(app)
-        oversize = await v0.ledger_of_type(app, "ppma.surface_oversize")
-        assert len(oversize) == 1
-        assert oversize[0].id in failure["rationale"]
-        assert "no trim" in failure["rationale"]
-        # the entry that made the surface too big is still on record
+        decision = await _trim_decision(app)
+        assert "no trim" in decision["rationale"]
+        assert "core trim" not in decision["rationale"]
         assert "A long page title" in await v0.about_me_texts(app)
+        oversize = (await v0.ledger_of_type(app, "ppma.surface_oversize"))[0]
+        size = (await v0.records(app, "surface/size"))["surface/size"]
+        assert size["after"] == oversize.payload["tokens"]
 
+        # The Commander's own commits since did not trim again; the next event's entry grew the
+        # surface past the moved trigger, so its trim names that trigger, not the base.
         await _next_command_issues(app, agent, "Fine")
-        assert len(v0.requests_for(agent, "ingest.trim")) == 2
+        await v0.wait_for(lambda: len(v0.requests_for(agent, "ingest.trim")) == 2)
+        second = (await v0.ledger_of_type(app, "ppma.surface_oversize"))[1]
+        assert second.payload["threshold"] == next_trigger(size["after"], 40) > 40
+        assert second.payload["tokens"] > second.payload["threshold"]
 
 
 # ---------------------------------------------------------------- rules 10 and 11 (plan §9.1)
@@ -1176,8 +1198,9 @@ async def test_a_withheld_command_keeps_its_position_in_the_explanation(tmp_path
 
 @pytest.mark.anyio
 async def test_a_failed_trim_does_not_hide_the_wake_the_intake_left(tmp_path: Path) -> None:
-    """Intake surfaces an oversize request and leaves a wake; the trim then fails for good. The
-    failure is recorded, and the Commander still wakes for the request (rule 5, rule 2)."""
+    """Intake surfaces an oversize request and leaves a wake; the trim ask then fails for good.
+    The failure is on the trim's record, and the Commander still wakes for the request (rules 5,
+    2)."""
     agent = FakeAgent(
         {
             "ingest.extract": v0.extract_title,
@@ -1192,6 +1215,5 @@ async def test_a_failed_trim_does_not_hide_the_wake_the_intake_left(tmp_path: Pa
         await v0.post(app, v0.event("user.request", payload={"text": text}))
         seen = await v0.stream_until(app, lambda m: m.type == UI_NOTIFY)
         assert seen[-1].target == "notes"
-        failures = await v0.failures(app)
-        assert any("trim" in f["rationale"] for f in failures), failures
+        assert "trim answered nonsense" in (await _trim_decision(app))["rationale"]
         assert len(v0.requests_for(agent, "command.decide")) >= 1

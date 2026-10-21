@@ -1,9 +1,10 @@
 """Google-only proxy routing; local north traffic never uses these settings.
 
 ``PPMA_GOOGLE_PROXY`` names the proxy for Google's official hosts. Unset, the OS system proxy is
-used for them (macOS: System Settings → Network → Proxies), so a network that reaches Google only
-through it works without setup: PPMA.app started from the Dock gets no proxy in its environment
-(#709, as #581 for the CLI agents). ``PPMA_GOOGLE_PROXY=direct`` turns the fallback off.
+used for them (macOS system settings or Windows WinINET static proxy), so a network that
+reaches Google only through a system proxy works without extra environment configuration.
+PAC/automatic proxy scripts are not resolved: set ``PPMA_GOOGLE_PROXY`` explicitly for those.
+``PPMA_GOOGLE_PROXY=direct`` turns the fallback off (#709).
 """
 
 import logging
@@ -46,11 +47,11 @@ class ProxyConfigError(Exception):
 
 
 def system_proxy(host: str) -> str | None:
-    """The OS system proxy for HTTPS to ``host`` (macOS only), or ``None``.
+    """The OS system proxy for HTTPS to ``host`` (macOS/Windows), or ``None``.
 
-    Read as ``urllib`` reads it; a host the system settings bypass gets none. Elsewhere a proxy
-    lives only in the environment, which the bridge does not trust for Google traffic. The
-    lookup is a blocking OS read, so each host's answer is reused for ``CACHE_SECONDS``.
+    Consult OS settings directly, not environment variables: Google's credential-bearing
+    requests must not inherit arbitrary HTTPS_PROXY. On Windows only a static WinINET user
+    proxy is supported (not PAC/auto-detect). Respect OS bypass settings and cache the result.
     """
     now = time.monotonic()
     cached = _cache.get(host)
@@ -62,19 +63,35 @@ def system_proxy(host: str) -> str | None:
 
 
 def _read_system_proxy(host: str) -> str | None:
-    if sys.platform != "darwin":
+    if sys.platform not in {"darwin", "win32"}:
         return None
     import urllib.request
 
     try:
-        # Defined only on macOS, so typeshed leaves them out.
-        bypass = getattr(urllib.request, "proxy_bypass_macosx_sysconf")  # noqa: B009
+        if sys.platform == "darwin":
+            # These OS-specific urllib functions are not in cross-platform typeshed.
+            bypass = getattr(urllib.request, "proxy_bypass_macosx_sysconf")  # noqa: B009
+            macos_proxies = getattr(urllib.request, "getproxies_macosx_sysconf")  # noqa: B009
+            found: dict[str, str] = macos_proxies()
+        else:
+            # Unlike urllib.getproxies(), these do not read process proxy env vars.
+            # WinINET covers the current user's static system proxy, not PAC scripts.
+            bypass = getattr(urllib.request, "proxy_bypass_registry")  # noqa: B009
+            found = getattr(urllib.request, "getproxies_registry")()  # noqa: B009
         if bypass(host):
             return None
-        found: dict[str, str] = getattr(urllib.request, "getproxies_macosx_sysconf")()  # noqa: B009
     except (AttributeError, OSError, ValueError, TypeError):
         return None
-    return found.get("https") or found.get("http")
+    proxy = found.get("https") or found.get("http")
+    if sys.platform == "win32" and proxy:
+        # WinINET's "https" entry marks the HTTPS *destination*, not TLS
+        # to the proxy. A single proxy may be "https://host:port"; per-protocol
+        # settings may instead return bare "host:port". Both are HTTP CONNECT.
+        if proxy.lower().startswith("https://"):
+            return "http://" + proxy[len("https://") :]
+        if "://" not in proxy:
+            return "http://" + proxy
+    return proxy
 
 
 def _valid(proxy: str) -> bool:

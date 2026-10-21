@@ -128,7 +128,7 @@ def _request(
 def test_json_shape_runs_the_cli_with_the_prompt_on_stdin() -> None:
     runner = StubRunner([_ok(_result(structured={"verdict": "digest"}, text="ignored"))])
     agent = _agent(runner, model="sonnet")
-    answer = asyncio.run(agent.ask(_request(budget=AskBudget(max_seconds=30.0, max_cost_usd=0.5))))
+    answer = asyncio.run(agent.ask(_request(budget=AskBudget(max_seconds=30.0))))
     assert answer.json == {"verdict": "digest"}
     assert answer.text is None
     assert answer.calls == 1
@@ -162,7 +162,7 @@ def test_json_shape_runs_the_cli_with_the_prompt_on_stdin() -> None:
     assert argv[argv.index("--setting-sources") + 1] == ""
     assert json.loads(argv[argv.index("--json-schema") + 1]) == SCHEMA
     assert argv[argv.index("--model") + 1] == "sonnet"
-    assert argv[argv.index("--max-budget-usd") + 1] == "0.5"
+    assert "--max-budget-usd" not in argv  # An unverified budget never starts a CLI.
     assert "--add-dir" not in argv
     assert invocation.timeout == 30.0
     prompt = invocation.stdin.decode("utf-8")

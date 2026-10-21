@@ -32,9 +32,10 @@ async def run_jurisdiction(
 ) -> tuple[JurisdictionAnswer, Cost]:
     """One ``ingest.jurisdiction`` ask over the event's records and both surfaces."""
     external, internal = surfaces.blocks()
+    level = surfaces.resistance(external, internal)
     answer, raw = await asks.json(
         prompts.JURISDICTION,
-        prompts.jurisdiction_framing(message),
+        prompts.resisted(prompts.jurisdiction_framing(message), level),
         prompts.JURISDICTION_QUESTION,
         JurisdictionAnswer,
         context=[
@@ -103,9 +104,10 @@ async def run_burst_jurisdiction(
     each member alone on today's path.
     """
     external, internal = surfaces.blocks()
+    level = surfaces.resistance(external, internal)
     answer, raw = await asks.json(
         prompts.BURST_JURISDICTION,
-        prompts.BURST_JURISDICTION_FRAMING,
+        prompts.resisted(prompts.BURST_JURISDICTION_FRAMING, level),
         prompts.JURISDICTION_QUESTION,
         BurstJurisdictionAnswer,
         context=[
@@ -134,9 +136,10 @@ async def run_batch_jurisdiction(
 ) -> tuple[JurisdictionAnswer, Cost]:
     """One ``ingest.batch_jurisdiction`` ask over the chunk's records and both surfaces."""
     external, internal = surfaces.blocks()
+    level = surfaces.resistance(external, internal)
     answer, raw = await asks.json(
         prompts.BATCH_JURISDICTION,
-        prompts.BATCH_JURISDICTION_FRAMING,
+        prompts.resisted(prompts.BATCH_JURISDICTION_FRAMING, level),
         prompts.JURISDICTION_QUESTION,
         JurisdictionAnswer,
         context=[
@@ -157,15 +160,19 @@ async def run_trim(
     *,
     now: datetime,
     measured: int,
-    threshold: int,
     surfaces: Surfaces,
     verbs: Mapping[str, Verb],
+    part: tuple[int, int] | None = None,
 ) -> tuple[JurisdictionAnswer, Cost]:
-    """One ``ingest.trim`` ask: both surfaces, the verbs, the size and the threshold."""
+    """One ``ingest.trim`` ask: both surfaces, the verbs and the size; no target (#953).
+
+    ``part`` is ``(part, of)`` when ``surfaces`` is one slice of a larger surface: the ask is
+    told so and gets a ``SLICE`` block; ``measured`` stays the whole surface's size.
+    """
     external, internal = surfaces.blocks()
     answer, raw = await asks.json(
         prompts.TRIM,
-        prompts.TRIM_FRAMING,
+        prompts.trim_framing(part is not None),
         prompts.TRIM_QUESTION,
         JurisdictionAnswer,
         context=[
@@ -173,7 +180,8 @@ async def run_trim(
             external,
             internal,
             prompts.verbs_block(verbs.values()),
-            prompts.size_block(measured, threshold),
+            prompts.size_block(measured),
+            *(() if part is None else (prompts.slice_block(*part),)),
         ],
     )
     return answer, Cost().plus(raw)

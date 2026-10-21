@@ -40,10 +40,11 @@ Format: copy `template.md`, next number, kebab-case title.
 | [0031](0031-one-real-default-path-and-fake.md) | One real default path and `fake`; the demo profile is removed | Accepted (points 4, 5 Proposed) |
 | [0032](0032-responses-ppma-cannot-place.md) | Responses PPMA cannot place, and premises on commands | Accepted |
 | [0033](0033-flow-policy-labels-clearances-engine-trust.md) | Flow policy: sensitivity labels, clearances and engine trust | Accepted (amended) |
-| [0035](0035-personal-data-at-rest.md) | Personal data at rest: backup and export first; the rest when PPMA grows | Accepted |
+| [0035](0035-personal-data-at-rest.md) | Personal data at rest: backup and export first; the rest when PPMA grows | Accepted; Amendment 1 accepted (a synthetic soak cassette may be published as a CI artifact, 30 days, #900) |
 | [0036](0036-intake-reads-app-resources.md) | Intake reads an event's app resources before asking the model | Accepted |
 | [0037](0037-standalone-connectors-install-and-login.md) | Standalone connectors: installed on request, kept running by a LaunchAgent | Proposed |
 | [0038](0038-the-desktop-app-is-ppmas-voice-on-the-computer.md) | The desktop app is PPMA's voice on the computer; notify retires | Accepted; Amendment 1 accepted (every message to the user reaches the feed, Notification Center and, for a question, the window) |
 | [0039](0039-who-holds-the-work.md) | Who holds the work: holders on commitments, claims, and taking open work | Accepted |
 | [0040](0040-the-request-box-answers-first-from-memory.md) | The request box answers first from memory; the request is taken in beside it | Accepted |
-| [0041](0041-workers-are-checkpoints-with-a-layered-delta-track.md) | Workers are checkpoints with a layered delta track, not live sessions | Proposed |
+| [0041](0041-workers-are-checkpoints-with-a-layered-delta-track.md) | Workers are checkpoints with a layered delta track, not live sessions | Accepted |
+| [0042](0042-intake-filters-ppma-sets-and-lifts.md) | Intake filters PPMA sets and lifts from what it knows | Proposed |

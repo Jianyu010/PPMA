@@ -61,12 +61,23 @@ class BudgetExhaustedError(PermanentInferenceError):
     """
 
 
+class UnverifiableBudgetError(PermanentInferenceError):
+    """A hard monetary ceiling cannot be verified before egress (#157).
+
+    No paid request was sent. This is a capability/configuration refusal,
+    not exhausted funds, and must not be shown as a top-up prompt.
+    """
+
+    calls: int = 0
+
+
 class NotClearedError(PermanentInferenceError):
     """The engine is not cleared for a label the request carries (ADR-0033, #159); nothing was
     sent. Permanent: the same request to the same engine is refused again.
 
     ``engine``, ``level`` and ``missing`` say the refusal as data (names, never content,
     ADR-0028 decision 5), so the home screen can tell the owner what was set aside (#530).
+    ``task`` is the ask task that was refused, when the boundary knows it (#559).
     """
 
     calls: int = 0  # Trust refusal is preflight: no engine call was sent.
@@ -78,11 +89,13 @@ class NotClearedError(PermanentInferenceError):
         engine: str | None = None,
         level: str | None = None,
         missing: frozenset[str] = frozenset(),
+        task: str | None = None,
     ) -> None:
         super().__init__(message)
         self.engine = engine
         self.level = level
         self.missing = missing
+        self.task = task
 
 
 def is_transient(exc: BaseException) -> bool:

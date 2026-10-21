@@ -6,6 +6,7 @@ wake that follows the finished ingestion. Driving ``Core.handle`` in that order 
 pin it, and it needs no lane, no wall clock and no model.
 """
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -15,6 +16,7 @@ import pytest
 
 from ppma.bootstrap.wiring import wire_core
 from ppma.core.calibration import FAST, FixedCalibrator
+from ppma.core.commander.plan_check import PLAN_CHECK_PREFIX
 from ppma.core.commander.work import WORK_PREFIX, WorkRecord, work_key
 from ppma.core.commit import Committer
 from ppma.core.core import Handled
@@ -22,7 +24,8 @@ from ppma.core.decisions import BasisRef
 from ppma.core.facade import EpistemicCore
 from ppma.core.facade.wake import WakeInput
 from ppma.core.ingestor import progress as ingest_progress
-from ppma.core.surface.entry import EventSource
+from ppma.core.ingestor.surfaces import entry_key
+from ppma.core.surface.entry import Claim, Entry, EventSource, Origin, Tier, Times
 from ppma.core.triggers import (
     BACKGROUND,
     SURFACE_TRIGGER_PREFIXES,
@@ -392,6 +395,41 @@ async def test_a_wake_forced_fast_with_no_due_record_asks_instead_of_raising() -
     assert await _records(built, "surface/plans/") == []
 
 
+async def test_a_wake_forced_fast_leaves_the_plan_check_for_the_wake_after_it() -> None:
+    """#909: a wake forced FAST may install no plan, so it neither shows nor marks the plan
+    check's gaps; an uncovered commitment it names stays due for the wake after the ingestion."""
+    built = await _build(FAST_SCRIPT)
+    message = _meal()
+    handled = await _handle(built, message)
+    await _wake(built, handled, message)
+    (work,) = await _records(built, "surface/work/")
+    assert (await _progress(built, message.id)).owed(), "the next wake is forced FAST"
+    commitment = Entry(
+        entry_id="e909",
+        category="commitment",
+        claim=Claim(text="Call my mother tomorrow evening"),
+        origin=Origin.USER,
+        confidence=1.0,
+        tier=Tier.SITUATION,
+        until=NOW + timedelta(days=1),
+        times=Times(first_seen=NOW, last_seen=NOW, last_changed=NOW),
+    )
+    await _seed(built, entry_key("e909"), commitment.model_dump(mode="json"))
+
+    reviewed = await built.core._wake.run(
+        SPACE,
+        trigger="test",
+        extra=WakeInput(kinds=("surface_change",), refs=(work.value["id"], "e909")),
+    )
+
+    assert reviewed is not None
+    asked = [request for request in built.agent.requests if request.task == "command.decide"][-1]
+    assert "must_answer" not in json.dumps([block.content for block in asked.context])
+    assert await _records(built, PLAN_CHECK_PREFIX) == [], "no marker: the gap is still due"
+    kinds = [record.value.get("kinds") for record in await _records(built, "surface/wake/")]
+    assert ["plan_check"] not in kinds, "no plan_check wake from an early wake"
+
+
 # ------------------------------------------------------- what never stops at the gate
 
 
@@ -508,7 +546,10 @@ async def test_the_setting_off_leaves_the_same_verdict_a_digest_verdict() -> Non
     assert _tasks(built) == ["ingest.gate", "ingest.extract", "ingest.jurisdiction"]
     assert handled.owed == ()
     progress = await _progress(built, message.id)
-    assert progress.gate is None, "the checkpoint is only kept when it is going to be resumed"
+    # ADR-0042: the verdict is on record (the filter tally counts it), but nothing resumes it.
+    assert progress.gate is not None
+    assert progress.gate.verdict == "digest"
+    assert not ingest_progress.resumable(progress)
     assert progress.early is None
     assert progress.ingestion is not None
     assert progress.ingestion.status == ingest_progress.COMMITTED

@@ -16,7 +16,7 @@ import shutil
 import subprocess
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import cast
 
@@ -31,6 +31,7 @@ from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.size import DEFAULT_TRIM_THRESHOLD
 from ppma.core.views import Views
+from ppma.core.workers.settings import CAP, COMPACT_FACTOR, IDLE_AFTER, WorkerSettings
 from ppma.hyper_agent.adapters.agents._media import FileResolver
 from ppma.hyper_agent.adapters.agents._sandbox import (
     SANDBOX_ENV,
@@ -248,6 +249,8 @@ def build_agent(
     client: LLMClient | None = None,
     cassette: CassetteStore | None = None,
     inference_mode: str = "live",
+    replay_policy: str = "s2",
+    replay_engine_version: str | None = None,
     files: FileResolver | None = None,
     trust: EngineTrust | None = None,
     hidden: Sequence[Path] = AGENT_HIDDEN_PATHS,
@@ -261,9 +264,18 @@ def build_agent(
     """
     if kind not in AGENTS:
         raise ValueError(f"unknown agent {kind!r}; known: {', '.join(AGENTS)}")
+    if replay_policy not in {"s1", "s2"}:
+        raise ValueError("replay_policy must be s1 or s2")
+    s1_engine: tuple[str, str] | None = None
+    if replay_policy == "s1":
+        if cassette is None:
+            raise ValueError("S1 replay requires a cassette")
+        if not isinstance(replay_engine_version, str) or not replay_engine_version.strip():
+            raise ValueError("S1 replay requires a pinned replay_engine_version")
+        s1_engine = (kind, replay_engine_version.strip())
     if cassette is not None and inference_mode == "replay":
         # Replay never calls the agent, so none is built (no endpoint or CLI needed).
-        return ReplayAgent(cassette, clock=clock)
+        return ReplayAgent(cassette, clock=clock, s1_engine=s1_engine)
     inner: Agent
     if kind == "fake":
         inner = FakeAgent(clock=clock)
@@ -290,7 +302,7 @@ def build_agent(
         trust = engine_trust(kind)
     inner = ClearedAgent(inner, trust)
     if cassette is not None:
-        return ReplayAgent(cassette, inner=inner, clock=clock)
+        return ReplayAgent(cassette, inner=inner, clock=clock, s1_engine=s1_engine)
     # One routing table (spec §13.2): every task on the same agent until a second one is configured.
     return RoutingAgent({}, inner)
 
@@ -386,6 +398,8 @@ class WiredCore:
     views: Views
     harness: Harness
     router: Router
+    trim_threshold: int = DEFAULT_TRIM_THRESHOLD
+    """The base surface size the Core runs with, for the surface growth report (#953)."""
 
 
 FAST_EVENTS_ENV = "PPMA_FAST_EVENTS"
@@ -400,6 +414,80 @@ digest verdict like any other, and no event ever stops at the gate.
 def fast_events_enabled(environ: Mapping[str, str]) -> bool:
     """Whether the environment opted into the early Commander wake (default: off, #405)."""
     return environ.get(FAST_EVENTS_ENV, "").strip().lower() == "on"
+
+
+WORKERS_ENV = "PPMA_WORKERS"
+"""Set to ``on`` to keep mission Workers (ADR-0041, #910).
+
+Off by default while the Workers are built step by step; nothing reads it until the routing step
+(#915), and the last step (#918) turns it on.
+"""
+
+
+def workers_enabled(environ: Mapping[str, str]) -> bool:
+    """Whether the environment opted into mission Workers (default: off, ADR-0041)."""
+    return environ.get(WORKERS_ENV, "").strip().lower() == "on"
+
+
+WORKERS_COMPACT_ENV = "PPMA_WORKERS_COMPACT_AT"
+"""A Worker's transcript is compacted past this many times its base (ADR-0041 point 6; 2)."""
+
+WORKERS_IDLE_ENV = "PPMA_WORKERS_IDLE_DAYS"
+"""Days without an input before a Worker is archived (ADR-0041 point 8; 7)."""
+
+WORKERS_CAP_ENV = "PPMA_WORKERS_CAP"
+"""The most live Workers a space keeps (ADR-0041 point 8; 512)."""
+
+
+def _tunable[T](
+    environ: Mapping[str, str],
+    name: str,
+    read: Callable[[str], T],
+    check: Callable[[T], WorkerSettings],
+    default: T,
+) -> T:
+    """One Worker tunable from the environment; unset or unreadable keeps ``default`` alone.
+
+    Each value is checked on its own (``check`` builds settings with it), so one bad variable
+    never resets the others (#973 F11); ``inf`` or a huge number overflows an int or a timedelta
+    and keeps the default too (#973 F1)."""
+    raw = environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = read(raw)
+        check(value)
+    except (ValueError, OverflowError):
+        logger.warning("%s=%r is unreadable; its default stays", name, raw)
+        return default
+    return value
+
+
+def worker_settings(environ: Mapping[str, str]) -> WorkerSettings:
+    """The Workers' tunables from the environment; an unreadable value keeps its default."""
+    return WorkerSettings(
+        compact_factor=_tunable(
+            environ,
+            WORKERS_COMPACT_ENV,
+            float,
+            lambda value: WorkerSettings(compact_factor=value),
+            COMPACT_FACTOR,
+        ),
+        idle_after=_tunable(
+            environ,
+            WORKERS_IDLE_ENV,
+            lambda raw: timedelta(days=float(raw)),
+            lambda value: WorkerSettings(idle_after=value),
+            IDLE_AFTER,
+        ),
+        cap=_tunable(
+            environ,
+            WORKERS_CAP_ENV,
+            lambda raw: int(float(raw)),
+            lambda value: WorkerSettings(cap=value),
+            CAP,
+        ),
+    )
 
 
 def wire_core(
@@ -421,7 +509,8 @@ def wire_core(
 ) -> WiredCore:
     """Build the object graph over the shared stores (plan §9.2).
 
-    ``trim_threshold`` is the facade's surface size limit (tests lower it to exercise the trim);
+    ``trim_threshold`` is the base surface size: the first trim trigger and the unit of the
+    resistance levels, never a limit (#953; tests lower it to exercise the trim);
     ``plugins`` are the seeds the Core registers at every start (``--plugins``, the suite guide);
     ``harness`` runs missions (default: ``AskHarness`` over ``agent``); ``fast_events`` turns on
     the early Commander wake :func:`fast_events_enabled` reads from the environment (#405, off).
@@ -431,7 +520,7 @@ def wire_core(
     """
     registry = PluginRegistry(state)
     policy = expiry or ExpiryPolicy()
-    ingestor = Ingestor(state, agent, registry, clock=clock, ids=ids)
+    ingestor = Ingestor(state, agent, registry, clock=clock, ids=ids, size_base=trim_threshold)
     commander = Commander(
         state,
         agent,
@@ -463,6 +552,7 @@ def wire_core(
         views=Views(state, registry, ledger),
         harness=harness if harness is not None else AskHarness(agent, clock=clock),
         router=Router(core),
+        trim_threshold=trim_threshold,
     )
 
 

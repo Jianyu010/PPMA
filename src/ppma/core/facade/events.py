@@ -27,9 +27,11 @@ from ppma.core.decisions import ActivationDecision, BasisRef, DecisionKind, Delt
 from ppma.core.dispatch_diagnostics import failure_fields
 from ppma.core.facade.bursts import TAKEN, Bursts, Member
 from ppma.core.facade.commits import Commit, decision, decision_kind, label_delta
+from ppma.core.facade.filtering import gate_tally
 from ppma.core.facade.locks import UrgentFirstLock
 from ppma.core.facade.reads import IntakeReads, complete, held_key, repointed
 from ppma.core.facade.streams import stream_delta, stream_status
+from ppma.core.facade.workers import review_worker
 from ppma.core.flow.labels import SENSITIVE
 from ppma.core.ingestor import progress as ingest_progress
 from ppma.core.ingestor.ingestor import Ingestor, Prepared, event_summary
@@ -45,6 +47,7 @@ from ppma.core.records import (
 )
 from ppma.core.surface.entry import UNKNOWN_SOURCE, JsonValue
 from ppma.core.surface.render import render_surface, split
+from ppma.core.surface.size import SIZE_KEY, next_trigger
 from ppma.core.triggers import ContinuationTrigger, TimerTrigger
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.errors import (
@@ -604,6 +607,7 @@ class Events:
                     ingest_progress.IngestProgress(
                         event_id=message.id,
                         at=self._commit.clock(),
+                        gate=_prepared_of(member).gate,
                         ingestion=ingest_progress.Ingestion(status=ingest_progress.COMMITTED),
                     )
                 )
@@ -932,13 +936,20 @@ class Events:
                     )
                 )
             )
-        return await self._commit_proposal(
+        handled = await self._commit_proposal(
             space,
             message,
             proposal,
             decision_id=decision_id,
             answering=Answering(dispatch_id, "mission_report", tuple(extra), message),
         )
+        if not self._commit.committer.workers:
+            return handled
+        # ADR-0041 point 8: the review on the mission's Worker, which may start the next mission.
+        review = await review_worker(self._commit, self._ids, space, dispatch_id, result, proposal)
+        if review is None or review.decision.dispatch is None:
+            return handled
+        return replace(handled, queued=(*handled.queued, review))
 
     async def converse(
         self,
@@ -1039,7 +1050,7 @@ class Events:
             return previous
         try:
             measured = await self._commit.size(space)
-            if measured <= self._trim_threshold:
+            if measured <= await self._trim_trigger(space):
                 return previous
             self._trimming.add(space)
             try:
@@ -1050,17 +1061,27 @@ class Events:
             logger.exception("core: the trimming pass failed; the next commit re-checks the size")
             return previous
 
+    async def _trim_trigger(self, space: str) -> int:
+        """The size above which a trim runs (#953): the base threshold, or what the last trim
+        left plus the headroom, so a trim that could not go lower is not repeated every commit."""
+        record = await self._commit.state.get(space, SIZE_KEY)
+        after = record.value.get("after") if record is not None else None
+        if not isinstance(after, int):
+            return self._trim_threshold
+        return next_trigger(after, self._trim_threshold)
+
     async def _trim(self, space: str, previous: Handled | None, measured: int) -> Handled | None:
         decision_id = self._ids()
+        trigger = await self._trim_trigger(space)
         oversize = await self._commit.committer.emit(
             space,
             PPMA_SURFACE_OVERSIZE,
-            {"tokens": measured, "threshold": self._trim_threshold, "decision_id": decision_id},
+            {"tokens": measured, "threshold": trigger, "decision_id": decision_id},
         )
         proposal = await self._ingestor.trim(
             space,
             measured=measured,
-            threshold=self._trim_threshold,
+            threshold=trigger,
             decision_id=decision_id,
             caused_by=oversize.message.id,
         )
@@ -1072,8 +1093,16 @@ class Events:
             if delta.key.startswith("surface/wake/") and delta.value is not None
         ]
         proposal = replace(proposal, deltas=(*proposal.deltas, *pending))
+        # A trim that changed nothing left the surface as it measured: that still moves the next
+        # trigger (#953), or every commit would ask for the same failing trim again.
+        unchanged = (Delta(SIZE_KEY, {"after": measured}),) if proposal.skipped is not None else ()
         handled = await self._commit_proposal(
-            space, oversize.message, proposal, decision_id=decision_id, trigger=oversize.message.id
+            space,
+            oversize.message,
+            proposal,
+            decision_id=decision_id,
+            trigger=oversize.message.id,
+            extra=unchanged,
         )
         if proposal.skipped is not None:
             # The failure is on record; the previous decision still names the wake records it
@@ -1138,7 +1167,7 @@ class Events:
             ) + extra
             refusal_deltas: tuple[Delta, ...] = ()
             if allow_reread and proposal.refusal is not None:
-                engine, missing = proposal.refusal
+                engine, missing = proposal.refusal.engine, proposal.refusal.missing
                 refusal_deltas = (
                     Delta(
                         refusal_key,
@@ -1160,6 +1189,10 @@ class Events:
                         refusal_key, {**refused.value, "status": "done", "decision_id": failed_id}
                     ),
                 )
+            # ADR-0042: a digest verdict whose later stage failed still counts for the tally.
+            tally = await gate_tally(
+                self._commit.state, space, (progress,), now=self._commit.clock(), ids=self._ids
+            )
             applied = await self._commit.committer.record_failure(
                 space,
                 decision_id=failed_id,
@@ -1167,16 +1200,18 @@ class Events:
                 reason=proposal.skipped,
                 causation_id=message.id,
                 correlation_id=message.correlation_id,
-                extra=(*kept, progress, *refusal_deltas),
+                extra=(*kept, progress, *refusal_deltas, *tally),
                 explain_basis=tuple(
                     item for item in proposal.basis if item.kind in ("reread", "reread_request")
                 ),
+                refusal=proposal.refusal,
             )
             noop = decision(
                 failed_id,
                 rationale=f"could not decide on {trigger_ref} because {proposal.skipped}",
                 basis=proposal.basis,
-                deltas=(*kept, progress, *refusal_deltas),
+                # The tally too: a wake it left must reach the Runtime, which queues from here.
+                deltas=(*kept, progress, *refusal_deltas, *tally),
             )
             return Handled(decision=noop, applied=applied, owed=owed)
 
@@ -1227,11 +1262,20 @@ class Events:
                         for delta in current.deltas
                     ),
                 )
+            # ADR-0042: every gate verdict this commit records is counted against its patterns
+            # here, read at this build's version, so a rebuild never counts one twice.
+            tally = await gate_tally(
+                self._commit.state,
+                space,
+                current.deltas,
+                now=self._commit.clock(),
+                ids=self._ids,
+            )
             return decision(
                 chosen,
                 rationale=current.rationale,
                 basis=current.basis,
-                deltas=current.deltas,
+                deltas=(*current.deltas, *tally),
                 expected_version=version,
             )
 

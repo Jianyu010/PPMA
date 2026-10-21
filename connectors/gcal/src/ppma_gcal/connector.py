@@ -62,8 +62,8 @@ class CalendarConnector:
                 "CREATE TABLE IF NOT EXISTS gcal_echoes "
                 "(id TEXT, revision TEXT, outcome_id TEXT, PRIMARY KEY(id,revision))"
             )
-        runtime.tool("gcal.add_block")(self.add_block)
         runtime.reconcile("gcal.add_block")(self.reconcile)
+        runtime.tool("gcal.add_block")(self.add_block)
         runtime.resource("gcal://event/{id}")(self.resource)
 
     def upstream_id(self, command_id: str) -> str:

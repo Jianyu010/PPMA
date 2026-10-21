@@ -13,10 +13,11 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from ppma.core.asking import Cost
+from ppma.core.commander.filter_ops import FilterOp
 from ppma.core.commander.holding import HoldChange
 from ppma.core.commander.plans import Plan, PlanOp
 from ppma.core.commander.work import WorkRecord
-from ppma.core.decisions import BasisRef, CommandDraft, DispatchRequest
+from ppma.core.decisions import BasisRef, CommandDraft, DispatchRequest, Refusal
 from ppma.core.skeleton.nodes import Node, command_node, decision_node, mission_node, plan_node
 
 
@@ -33,11 +34,15 @@ class CommandProposal:
     unmet: tuple[str, ...] = ()
     dispatch: DispatchRequest | None = None
     plans: tuple[PlanOp, ...] = ()
+    filters: tuple[FilterOp, ...] = ()
+    """Intake filter installs and lifts (ADR-0042): the facade commits them with the decision."""
     silence: str | None = None
     basis: tuple[BasisRef, ...] = ()
     cost: Cost = field(default_factory=Cost)
     relied_on: tuple[str, ...] = ()
     skipped: str | None = None
+    refusal: Refusal | None = None
+    """The engine-clearance refusal behind ``skipped``, when the failed ask was one (#559)."""
     plugin_refs: tuple[str, ...] = ()
     """The plug-in versions in force (the decision node's ``used`` links)."""
     about: tuple[str, ...] = ()
@@ -55,7 +60,7 @@ class CommandProposal:
     @property
     def acts(self) -> bool:
         """True when something is issued, dispatched or planned."""
-        return bool(self.commands or self.dispatch is not None or self.plans)
+        return bool(self.commands or self.dispatch is not None or self.plans or self.filters)
 
     @property
     def rationale(self) -> str:

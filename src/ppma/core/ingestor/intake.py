@@ -90,7 +90,7 @@ async def run_intake(
     external, internal = surfaces.blocks()
     answer, raw = await asks.json(
         prompts.INTAKE,
-        prompts.USER_INTAKE_FRAMING,
+        prompts.resisted(prompts.USER_INTAKE_FRAMING, surfaces.resistance(external, internal)),
         prompts.INTAKE_QUESTION,
         IntakeAnswer,
         context=[

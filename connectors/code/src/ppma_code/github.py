@@ -1,8 +1,9 @@
 """GitHub's REST API, just what the connector needs; the token never leaves this process.
 
 Reads: the user's login, issues and pull requests that involve them updated since a time
-(``/search/issues``), their assignees, a pull request's details, reviews and checks, and the
-comments written on an item since a time (issue comments and a pull request's line comments).
+(``/search/issues``), public repository search (``/search/repositories``), their assignees, a pull
+request's details, reviews and checks, and the comments written on an item since a time (issue
+comments and a pull request's line comments).
 Writes: the user's *pending* review (create, add a comment, delete), which GitHub shows to no one
 else until the user submits it, and the claim calls of ``claiming.py`` (ADR-0039: a comment, a
 label, an assignment). Every call is bounded and never follows redirects.
@@ -166,6 +167,35 @@ class GitHub:
             if len(body.get("items", [])) < 100:
                 break
         return hits
+
+    async def search_repositories(
+        self, query: str, *, min_stars: int, sort: str, limit: int
+    ) -> list[dict[str, Any]]:
+        """Search public repositories once; callers bound ``limit`` to GitHub's page ceiling."""
+        terms = f"{query.strip()} is:public"
+        if min_stars:
+            terms = f"{terms} stars:>={min_stars}"
+        body = await self._call(
+            "GET",
+            "/search/repositories",
+            params={"q": terms, "sort": sort, "order": "desc", "per_page": limit, "page": 1},
+        )
+        if body.get("incomplete_results"):
+            raise GitHubError("GitHub returned an incomplete repository search result.")
+        return [
+            {
+                "full_name": str(hit.get("full_name", "")),
+                "url": str(hit.get("html_url", "")),
+                "description": str(hit.get("description") or "")[:500],
+                "stars": int(hit.get("stargazers_count", 0)),
+                "forks": int(hit.get("forks_count", 0)),
+                "language": hit.get("language"),
+                "topics": [str(topic) for topic in (hit.get("topics") or [])[:20]],
+                "created_at": str(hit.get("created_at", "")),
+                "updated_at": str(hit.get("updated_at", "")),
+            }
+            for hit in body.get("items", [])[:limit]
+        ]
 
     async def issue(self, repo: str, number: int) -> dict[str, Any]:
         """One issue or PR in the search-hit shape."""

@@ -53,3 +53,21 @@ def test_harness_protocol_runs(tmp_path: Path) -> None:
     result = asyncio.run(use_harness(_StubHarness(), envelope))
     assert result.dispatch_id == "j1"
     assert result.outcome is DispatchOutcome.COMPLETED
+
+
+def test_a_result_without_the_worker_fields_has_none() -> None:
+    """ADR-0041 point 2 (#914): the handoff fields are optional, so older results still build."""
+    result = DispatchResult(
+        dispatch_id="j1",
+        outcome=DispatchOutcome.COMPLETED,
+        report="done",
+        evidence=(),
+        artifacts=(),
+        log="",
+        proposed_delta=None,
+        usage=Usage(),
+        provenance=ModelProvenance(adapter="stub", model=None, at=datetime.now(UTC)),
+    )
+    assert result.report_for_worker is None
+    assert result.handoff_note is None
+    assert result.handoff_applied is None

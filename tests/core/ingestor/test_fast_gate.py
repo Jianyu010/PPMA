@@ -90,7 +90,9 @@ async def test_the_same_verdict_is_an_ordinary_digest_when_the_setting_is_off() 
 
     assert tasks(agent) == ["ingest.gate", "ingest.extract", "ingest.jurisdiction"]
     assert proposal.fast is False
-    assert proposal.gate is None
+    # ADR-0042: the verdict rides on the proposal for the filter tally; it is not a fast stop.
+    assert proposal.gate is not None
+    assert proposal.gate.verdict == "digest"
     assert proposal.wake is not None
     assert ingest_progress.FAST_WAKE not in proposal.wake.kinds
 

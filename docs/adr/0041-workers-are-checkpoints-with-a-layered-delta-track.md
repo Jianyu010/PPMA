@@ -1,6 +1,6 @@
 # ADR-0041: Workers are checkpoints with a layered delta track, not live sessions
 
-- Status: Proposed
+- Status: Accepted (owner, 2026-10-20; built under #910)
 - Date: 2026-10-19; defaults measured 2026-10-20 (#786)
 - Issues: #786 (this ADR), #677 (history vs fresh sessions, phase 1 E), #784 (session vs fresh vs
   handoff note), #785 (routing), PR #871 (the #784 harness, with the layered-delta and cache

@@ -5,6 +5,7 @@
 
 import { engines, flow, PpmaError, sources } from "./client.js";
 import { ago, fill, h } from "./dom.js";
+import { busyLabel, spinner } from "./pending.js";
 
 export const LABELS = ["health", "financial", "personal"];
 const ALL_LABELS = [...LABELS, "general"];
@@ -65,6 +66,8 @@ export function renderPrivacy(root) {
     types: [],
     engines: [],
     busy: null,
+    // The choice on its way (#739): its select shows it, with a spinner, until the save answers.
+    choosing: null,
     message: null,
     draft: { label: "health", target: "", level: "full" },
     trust: {},
@@ -265,12 +268,17 @@ export function renderPrivacy(root) {
     return [...seen];
   };
 
-  const levelSelect = (current, onchange, label) =>
-    h(
-      "select",
-      { class: `input compact level-${current}`, "aria-label": label, disabled: state.busy !== null, onchange: (event) => onchange(event.target.value) },
-      ["ask", "full", "deny"].map((level) => h("option", { value: level, selected: level === current }, LEVEL_TEXT[level])),
-    );
+  const levelSelect = (current, onchange, label, key) => {
+    const shown = state.choosing?.key === key ? state.choosing.value : current;
+    return [
+      h(
+        "select",
+        { class: `input compact level-${shown}`, "aria-label": label, disabled: state.busy !== null, onchange: (event) => onchange(event.target.value) },
+        ["ask", "full", "deny"].map((level) => h("option", { value: level, selected: level === shown }, LEVEL_TEXT[level])),
+      ),
+      state.choosing?.key === key && spinner(),
+    ];
+  };
 
   const clearancesSection = () => {
     const level = new Map(state.policy.clearances.map((row) => [`${row.label}/${row.target}`, row.level]));
@@ -299,7 +307,7 @@ export function renderPrivacy(root) {
                 return h(
                   "span",
                   { class: "grid-cell", "data-clearance": key },
-                  levelSelect(level.get(key) ?? "ask", (next) => setClearance(label, app, next), `PPMA using your ${infoText(label)} information in ${appName(app)}`),
+                  levelSelect(level.get(key) ?? "ask", (next) => setClearance(label, app, next), `PPMA using your ${infoText(label)} information in ${appName(app)}`, `clearance:${key}`),
                   held.has(key) && h("span", { class: "held" }, `${held.get(key)} held`),
                 );
               }),
@@ -316,7 +324,7 @@ export function renderPrivacy(root) {
         : level === "full"
           ? `PPMA may use your ${infoText(label)} information when acting in ${appName(target)}.`
           : `PPMA will never use your ${infoText(label)} information when acting in ${appName(target)}.`,
-    );
+    { choosing: { key: `clearance:${label}/${target}`, value: level } });
 
   // --------------------------------------------------------------- event-type labels
 
@@ -344,7 +352,8 @@ export function renderPrivacy(root) {
               { class: "rule-group" },
               h("h4", { class: "rule-group-title" }, name),
               rows.map((row) => {
-                const current = owner.get(row.type) ?? row.declared;
+                const choosing = state.choosing?.key === `label:${row.type}`;
+                const current = choosing ? state.choosing.value : owner.get(row.type) ?? row.declared;
                 const why = owner.has(row.type) ? "your choice" : row.declared ? `as ${name} says` : `${name} didn't say, so PPMA is careful`;
                 return h(
                   "div",
@@ -361,6 +370,7 @@ export function renderPrivacy(root) {
                     current === null && h("option", { value: "", selected: true, disabled: true }, "Not said: all three"),
                     ALL_LABELS.map((label) => h("option", { value: label, selected: label === current }, KIND_TEXT[label])),
                   ),
+                  choosing && spinner(),
                 );
               }),
             ),
@@ -372,7 +382,7 @@ export function renderPrivacy(root) {
   const setLabel = (type, sensitivity) =>
     run("labels", () => flow.setLabel(type, sensitivity), () =>
       `PPMA now treats ${type} as ${sensitivity === "general" ? "nothing sensitive" : labelText(sensitivity)}.`,
-    );
+    { choosing: { key: `label:${type}`, value: sensitivity } });
 
   // --------------------------------------------------------------- engine trust
 
@@ -384,7 +394,7 @@ export function renderPrivacy(root) {
       h(
         "p",
         { class: "slot-sub" },
-        "PPMA never sends an engine what it isn't cleared for. A new engine counts as cloud and sees only general information. Only you can say an engine is local: PPMA never guesses it from an address.",
+        "PPMA never sends an engine what it isn't cleared for. A new engine counts as cloud and sees only general information. Only you can say an engine is local: PPMA never guesses it from an address. What you choose stays when you change the model, and each backend keeps its own when you switch back.",
       ),
       state.engines.length === 0
         ? h("p", { class: "hint" }, sources.engines.mode === "live" ? "No engine is configured yet (Configure your model)." : "HyperAgent isn't connected, so engine trust can't be shown.")
@@ -402,6 +412,7 @@ export function renderPrivacy(root) {
       "div",
       { class: "engine-trust", "data-engine-trust": view.slot },
       h("p", { class: "ask-title" }, SLOT_TEXT[view.slot] ?? view.slot, h("span", { class: "rule-sub" }, `${view.kind}${view.model ? ` · ${view.model}` : ""}`)),
+      view.trust_kept_from ? keptNotice(view) : null,
       h(
         "label",
         { class: "field" },
@@ -444,9 +455,28 @@ export function renderPrivacy(root) {
       h(
         "div",
         { class: "row" },
-        h("button", { class: "btn btn-primary", type: "button", disabled: state.busy !== null, onclick: () => saveTrust(view.slot) }, state.busy === `engines` ? "Saving…" : "Save"),
+        h("button", { class: "btn btn-primary", type: "button", disabled: state.busy !== null, onclick: () => saveTrust(view.slot) }, busyLabel(state.busy === "engines", "Save", "Saving…")),
       ),
     );
+  };
+
+  // #789: a switch to another provider kept the previous one's choice; keep it or change it.
+  const keptNotice = (view) =>
+    h(
+      "div",
+      { class: "note", "data-trust-kept": view.slot },
+      h("strong", {}, "Still as before. "),
+      `You switched from ${view.trust_kept_from}, and PPMA kept what it could see for this engine: ${seesText(view)}. Keep that, or change it below and Save.`,
+      h(
+        "div",
+        { class: "row" },
+        h("button", { class: "btn", type: "button", disabled: state.busy !== null, onclick: () => keepTrust(view) }, "Keep"),
+      ),
+    );
+
+  const keepTrust = (view) => {
+    state.trust[view.slot] = { trust: view.trust, cleared: new Set(view.cleared) };
+    return saveTrust(view.slot);
   };
 
   const saveTrust = (slot) => {
@@ -460,16 +490,16 @@ export function renderPrivacy(root) {
         delete state.trust[slot];
         return view;
       },
-      (view) =>
-        `${SLOT_TEXT[slot]}: ${view.trust}${view.cleared.length ? `, may see ${view.cleared.join(", ")}` : ", general information only"}.`,
+      (view) => `${SLOT_TEXT[slot]}: ${seesText(view)}.`,
       { reload: false },
     );
   };
 
   // --------------------------------------------------------------- shared
 
-  const run = async (area, action, success, { reload = true } = {}) => {
+  const run = async (area, action, success, { reload = true, choosing = null } = {}) => {
     state.busy = area;
+    state.choosing = choosing;
     state.message = null;
     draw();
     try {
@@ -480,11 +510,17 @@ export function renderPrivacy(root) {
       state.message = { area, tone: "error", text: describe(error) };
     }
     state.busy = null;
+    state.choosing = null;
     draw();
   };
 
   draw();
   load();
+}
+
+/** "local, may see financial, health, personal". */
+function seesText(view) {
+  return `${view.trust}${view.cleared.length ? `, may see ${view.cleared.join(", ")}` : ", general information only"}`;
 }
 
 /** The cleared labels a trust level starts with (ports.trust.DEFAULT_CLEARED). */

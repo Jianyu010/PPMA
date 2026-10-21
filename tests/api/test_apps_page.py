@@ -215,3 +215,68 @@ def test_remove_cancels_a_running_sign_in_and_the_steps_name_test_users() -> Non
     assert "Desktop app" in client
     assert "JSON" in client
     assert "Google Calendar API" in out["gcal"]
+
+
+FOLLOW_SCRIPT = """
+globalThis.window = { location: { search: "", hash: "" } };
+let tick = null;
+globalThis.setInterval = (fn) => { tick = fn; return 1; };
+globalThis.clearInterval = () => { tick = null; };
+const reads = { account: [], available: [] };
+globalThis.fetch = async (url) => {
+  if (url === "/_local/connectors/gmail/account") return Response.json(reads.account.shift());
+  if (url === "/_local/apps/available") return Response.json(reads.available.shift() ?? []);
+  if (url === "/_local/apps") return Response.json([]);
+  throw new Error("unexpected " + url);
+};
+const { apps, setSetupToken } = await import(__CLIENT__);
+setSetupToken("owner");
+await apps.list(); // the bridge answers: the apps area is live
+const { followSignIn } = await import(__APPS__);
+const { activity, onActivity } = await import(__PENDING__);
+const seen = [];
+onActivity(() => {
+  const a = activity("signin:gmail");
+  seen.push(a && [a.state, a.text, a.action?.label ?? null]);
+});
+const waiting = { app: "gmail", state: "waiting", account: "personal" };
+followSignIn("gmail", waiting);
+followSignIn("gmail", waiting); // one follower per connector
+reads.account.push(waiting, { app: "gmail", state: "connected", account: "personal" });
+reads.available.push([], [{ candidate_id: "bridge:gmail", name: "Gmail" }]);
+for (let i = 0; i < 4 && tick; i++) await tick();
+const ended = tick === null;
+// "Link it" opens Link your apps on the picker and clears the strip.
+activity("signin:gmail").action.run();
+const left = activity("signin:gmail");
+console.log(JSON.stringify({ seen, ended, hash: window.location.hash, left }));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_a_sign_in_is_followed_outside_the_panel_until_the_app_can_be_linked() -> None:
+    """#739: Gmail "connect" spins on the home screen until the connection comes through; closing
+    the panel does not stop it, and it ends by offering to link the app."""
+    script = (
+        FOLLOW_SCRIPT.replace("__APPS__", json.dumps((ASSETS / "js" / "apps.js").as_uri()))
+        .replace("__CLIENT__", json.dumps((ASSETS / "js" / "client.js").as_uri()))
+        .replace("__PENDING__", json.dumps((ASSETS / "js" / "pending.js").as_uri()))
+    )
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    out = json.loads(result.stdout)
+    assert out["seen"][:3] == [
+        ["working", "Signing in to Gmail…", "Open"],
+        ["working", "Gmail signed in. Starting it…", None],
+        ["done", "Gmail is ready to link.", "Link it"],
+    ]
+    assert out["ended"] is True
+    assert out["hash"] == "apps"
+    assert out["left"] is None

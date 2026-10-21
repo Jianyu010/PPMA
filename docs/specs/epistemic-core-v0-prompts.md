@@ -14,7 +14,8 @@ Every request is: the **shared preamble**, the **task framing**, then labelled c
 then the answer shape. Context blocks are JSON unless noted.
 
 **Prefix-cache order (#783):** Core asks reorder their existing blocks: `CATEGORIES`,
-`VERBS`, `TOOLS`, `GUIDE` first; external and internal surfaces next; event, command,
+`VERBS`, `TOOLS`, `GUIDE` first; external and internal surfaces next (for the gate, a
+relevance-picked slice under `GATE_SLICE_TOKENS`, #950); event, command,
 chunk, records, open work and other volatile blocks next; `NOW` last. Missing blocks stay
 missing (extract never receives a surface); privacy labels and content remain unchanged.
 Surface entries sort by `(first_seen, entry_id)` so adding a later entry leaves the earlier
@@ -32,7 +33,7 @@ not guaranteed. Verify savings with #782's real usage report, not FakeAgent coun
 | `CATEGORIES` | the descriptions of the categories offered (built-in and plug-in) |
 | `RECORDS` | extract's output |
 | `VERBS` | the descriptions and arguments of the registered verbs |
-| `WOKE_BY` | what woke the Commander: `came_in`, the apps the waking events came in; the changed entries (an unplaced one with its `unplaced` phrase and its own `came_in`), the outcome or answer, the due plan step, the entry whose `until` passed; after a restart, kind `missed` names the plans and entries whose timers fell due while PPMA was down (ADR-0031); kind `flow_cleared` with a `text` naming the pair (and what was held) when the owner cleared a flow PPMA had withheld commands for (rule 13, #437); `answered_in_feed`, the reply the PPMA inbox already gave the waking request from memory (ADR-0040, #810) |
+| `WOKE_BY` | what woke the Commander: `came_in`, the apps the waking events came in; the changed entries (an unplaced one with its `unplaced` phrase and its own `came_in`), the outcome or answer, the due plan step, the entry whose `until` passed; after a restart, kind `missed` names the plans and entries whose timers fell due while PPMA was down (ADR-0031); kind `flow_cleared` with a `text` naming the pair (and what was held) when the owner cleared a flow PPMA had withheld commands for (rule 13, #437); `answered_in_feed`, the reply the PPMA inbox already gave the waking request from memory (ADR-0040, #810); `must_answer`, one line per plan the Core found out of step with what it is about, or per user commitment with nothing keeping it (rule 16, #909) |
 | `TOOLS` | per app: its tools with their argument schemas and the app's usage instructions, `no_user` for an app no user sees, `connected: false` for one with no `ok` stream record in the space (#609), `ui_commands` for an app that takes only those `ui.*` (#738); plus the standard `ui.*` commands |
 | `GUIDE` | the suite guide (plain text) |
 | `OPEN_WORK` | commands and dispatches not yet settled (`open`, `answered` or `silent`, with answers so far) and active plans |
@@ -67,7 +68,13 @@ has not reported one): re-record it.
 ## 1. Gate (`ingest.gate`)
 
 Context: `CATEGORIES` (names and one-line descriptions only), `SURFACE_EXTERNAL`,
-`SURFACE_INTERNAL`, `EVENT`, `NOW`.
+`SURFACE_INTERNAL`, `EVENT`, `NOW`. The two surfaces are a **relevant slice** of the space's
+entries, not the whole surfaces (#950): the entries closest to the event by shared words and ids,
+source app and linked or held/open work, rendered under the `GATE_SLICE_TOKENS` budget (about 4k
+tokens, both blocks together, counted as the surface-size check counts). Each entry renders exactly
+as the surface renders it, keeping its external/internal side and its sensitivity labels, so a
+small space (one that fits the budget) sees the whole surface, unchanged. Digestion is unaffected:
+extract and jurisdiction still read the whole surface.
 
 > A new event arrived. Decide whether it is worth digesting into memory or is noise.
 >
@@ -82,6 +89,17 @@ Context: `CATEGORIES` (names and one-line descriptions only), `SURFACE_EXTERNAL`
 ```json
 {"verdict": "digest | noise", "categories": ["..."], "reason": "one sentence"}
 ```
+
+When the space has intake filters (ADR-0042), the context also carries `FILTERS`: one row per
+active filter and per filter lifted in the last 7 days (`filter`, `holds`, `except`, `reason`,
+`held`, `status`, `lifted_because`), and the framing gains:
+
+> `FILTERS` lists the kinds of events PPMA holds back as noise before they reach you, and the
+> filters lifted lately with why. An event of a lifted filter that comes to you now is judged in
+> light of `lifted_because`.
+
+Every verdict is counted against the event's filter patterns in the commit that records it; an
+event an active filter holds never reaches this ask (one in 25 does, as the filter's probe).
 
 The Core never sends `user.*` events, answers to asks, outcomes of PPMA's commands or mission
 reports to the gate (spec §14 rule 1); they go straight to extract with all categories (a
@@ -267,6 +285,30 @@ re-asking a normal answer costs more than it saves. The tail measured on #688 (3
 output tokens, nearly all reasoning: weekday arithmetic, verbs weighed back and forth) is
 shortened by the "decide without deliberating" paragraph and the weekday in `NOW`.
 
+**Resistance (#953).** Every framing that may create entries (jurisdiction, burst, batch and
+intake) ends with the addition for the surface's resistance level (`size.resistance_level`: the
+sticks `RESISTANCE_STICKS` are 0.5 and 1.0 of the base trim threshold). Level 0 adds nothing.
+The wording is fixed per level, never the size, so the framing stays cacheable; above the last
+stick it stays the same however large the surface grows. Adding is never refused.
+
+Level 1:
+
+> The surface is getting large, and every call PPMA makes carries it whole. Before you create an
+> entry, look for one that already holds the thing, and prefer reinforcing, updating, merging into
+> or superseding it. Create an entry only for something no existing entry covers.
+
+Level 2:
+
+> The surface is large, and every call PPMA makes carries it whole. Creating an entry is the last
+> resort: first look for an entry that holds the thing or something close to it, and reinforce,
+> update, merge into or supersede that one instead; fold a detail into the entry it belongs to.
+> When nothing on either surface fits, create the entry, and begin its reason with "new:" and why
+> no existing entry fits. Adding is never refused.
+
+Each such proposal records `size` in its basis: `before=<tokens> level=<n> after=<tokens>
+created=<n> changed=<n>`, where `before` and `level` are what the framing was given (measured on
+the blocks the ask carries) and survive a re-apply; runs with no such framing record none.
+
 ```json
 {"apply": [{"verb": "...", "args": {}, "reason": "..."}],
  "deviations": ["one line each, or empty"],
@@ -393,6 +435,12 @@ Context: `TOOLS`, `GUIDE` (when provided), `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_
 >   on their answers.
 > - Use only tools listed in `TOOLS`, with exactly the app id as `target` and the tool name as
 >   `type`. Read each app's usage instructions. If what you want no app can do, say so in `unmet`.
+> - Diagnose capability gaps before asking for preferences: say what available tools can and
+>   cannot do, and distinguish a missing data source or integration from an unanswered user
+>   preference. Ask for a threshold, topic, cadence or delivery choice only when that answer would
+>   let you act with the tools available. If the requested outcome needs a capability PPMA does not
+>   have, explain the concrete capability to add and offer a useful next step; do not imply that
+>   collecting preferences alone will make the request executable.
 > - Ask the user (`ui.ask`) when the decision is theirs or you lack something only they know.
 > - PPMA itself tells the user that a request arrived: never send a command only to say so.
 > - `answered_in_feed` is what PPMA already answered the user's request with, from memory. The
@@ -415,6 +463,10 @@ Context: `TOOLS`, `GUIDE` (when provided), `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_
 >   well-defined change, `hard` is open-ended, multi-step or needs judgment.
 > - Use a plan for work that runs over time: effect steps run on schedule without asking you
 >   again; review steps wake you with a question.
+> - `WOKE_BY.must_answer` lists what the Core found out of step between plans and what they are
+>   about. Answer each one: amend, stop or install a plan, or say why not in review. A question
+>   still open with the user never blocks a default: install the reminder at a sensible default
+>   time, say so, and amend it when the answer comes.
 > - Bind everything to the entries it serves with `about`. In `premises`, name the entries or open
 >   work that must be true for a command to be right (the invitation it answers, the ask it
 >   follows up); PPMA withholds a command whose premise it cannot find.
@@ -445,9 +497,29 @@ Context: `TOOLS`, `GUIDE` (when provided), `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_
                        "at": "time", "every": "ISO duration", "from": "time", "until": "time",
                        "command": {"target": "...", "type": "...", "args": {}},
                        "question": "..."}]}],
+ "filters": [{"op": "install | lift", "filter_id": "...", "match": "pattern",
+              "except": ["finer pattern"], "reason": "...", "about": ["entry id"],
+              "reread": 0}],
  "unmet": ["what you wanted to do that no tool allows"],
  "silence": "reason, if nothing is done"}
 ```
+
+Intake filters (ADR-0042): only when the space has an active filter or a rooted noise pattern, the
+context adds `FILTERS` (each active filter: `filter_id`, `holds`, `except`, `reason`, `about`,
+`installed_at`, `held`, `probes`, `since_install` noise/digest) and, when there are any,
+`NOISE_PATTERNS` (at most five rooted patterns no filter covers: `pattern`, `noise`, `digest`,
+`digested_within`), and the framing gains one bullet before the proactivity line:
+
+> - Intake filters keep events PPMA keeps calling noise from being read at all. Install one
+>   (`filters[]`, op `install`) only on a pattern in `NOISE_PATTERNS`, and only when nothing on
+>   the surface makes those events matter; use `except` for finer patterns that should still
+>   come in. Lift a filter in `FILTERS` (op `lift`) as soon as the surface shows those events
+>   may matter now (a new plan, interest or task), and set `reread` to read the newest held
+>   ones again. A filter whose probes the gate digests should be lifted or narrowed.
+
+The Core installs a filter only on a root (20 noise verdicts at 90% or more, exceptions taken
+off) and records any other install as unmet; `reread` is capped at 50. Two wake kinds bring this
+ask: `noise_pattern` and `filter_probe`.
 
 `dispatch` may be `null`; empty lists are fine. Its `difficulty` (default `medium`) is how hard
 the work is for an agent — `easy`: one small well-defined change; `hard`: open-ended, multi-step
@@ -474,7 +546,8 @@ by level; Balanced (the default) adds none, so the framing above is unchanged th
 | Eager | Proactivity is eager: for every open matter on the surface with no work out, take or propose a next step now; prefer acting to waiting, and ask when the choice is the user's. |
 
 The level also sets which wake kinds reach this ask at all (Off: `user_request`; Quiet: also
-`answer`, `outcome`, `mission_report`, `plan_step`, `unplaced`, `flow_cleared`, `missed`; the
+`answer`, `outcome`, `mission_report`, `plan_step`, `unplaced`, `flow_cleared`, `missed`,
+`noise_pattern`, `filter_probe`; the
 others: all) and the most asks in a row (Off 1, Quiet 2, Balanced 3, Active 4, Eager 5).
 
 ## 6. Exit check (`command.exit_check`)
@@ -493,14 +566,23 @@ then `NOW`.
 
 ## 7. Trimming (`ingest.trim`)
 
-Context: `VERBS`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, the size and the threshold,
-then `NOW`.
+Context: `VERBS`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, the size (no threshold: a trim has
+no size to reach, #953), then `NOW`.
 
-> The surface has grown past its size limit. Make it smaller without losing what matters:
-> retire situations that no longer matter, merge entries that say the same thing, replace many
-> narrow entries with one broader one that keeps their meaning, and bring `until` forward where
-> the content allows. Do not retire what the user or an app stated and still holds. Use only the
-> verbs offered.
+A surface larger than `TRIM_SLICE_TOKENS` is trimmed in slices (spec §10): each ask's two
+surface blocks hold only its slice's entries, `SIZE` stays the whole surface's size, a `SLICE`
+block (`{"part": n, "of": m}`) follows it, and the framing gains:
+
+> The surface is too large for one call, so you see one part of it (`SLICE`): whole categories, or
+> one category's entries from the least recently seen. Other calls trim the other parts. Compress
+> what you see; an entry may link to one you do not see, so leave such links as they are.
+
+> The surface has grown large, and every call PPMA makes carries it whole. Compress it as much as
+> you can without losing what matters: retire situations that no longer matter, merge entries that
+> say the same thing, replace many narrow entries with one broader one that keeps their meaning,
+> and bring `until` forward where the content allows. There is no size to reach: stop where
+> compressing further would lose something that matters. Do not retire what the user or an app
+> stated and still holds. Use only the verbs offered.
 
 Same answer shape as 3.
 
@@ -523,14 +605,28 @@ it had tools it could not call reported a finished brief as failed (#693).
 >
 > Answer `"completed"` when you produced what the goal asks for, even if delivering it needs a
 > proposed command; `"failed"` only when you could not produce it.
+>
+> For the next task on this same work, write `report_for_worker`: what you did and found, in at
+> most 200 words, never raw tool output; and `handoff_note`: the facts and next steps it will
+> need, in at most 200 words. Set `handoff_applied` to `true` if the earlier work you were given
+> (a handoff note or earlier messages on this work) applied to this task, `false` if it did not,
+> and `null` if you were given none. PPMA reviews all three.
 
 ```json
 {"outcome": "completed | failed | stopped",
  "report": "what you found, a few sentences",
  "evidence": ["one line each"],
  "proposed": {"commands": [{"target": "...", "type": "...", "args": {}, "reason": "..."}],
-              "plan": {"ends": "time", "steps": []}}}
+              "plan": {"ends": "time", "steps": []}},
+ "report_for_worker": "≤ 200 words, or null",
+ "handoff_note": "≤ 200 words, or null",
+ "handoff_applied": true}
 ```
+
+The last three are optional and land on `DispatchResult` (ADR-0041 point 2); a Worker uses them
+once the Core reviews them (#910). `handoff_applied` is `true`, `false` or `null`. None of them can
+fail an answer: a value of the wrong type reads as not given, and a text past 200 words or 2,000
+characters is cut there.
 
 The report returns to PPMA as an event and goes through the Ingestor; proposed commands and plans
 reach the Commander through it.

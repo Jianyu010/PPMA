@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from contextlib import suppress
 from datetime import timedelta
 from pathlib import Path
@@ -618,6 +618,31 @@ async def test_restart_delivers_undelivered_outbox(
     assert second._store.pending_messages() == []
 
 
+async def _interrupt_started(
+    runtime: AppRuntime,
+    cmd: Message,
+    drive: Coroutine[Any, Any, None] | None = None,
+) -> None:
+    """Leave ``cmd`` ``started`` in ``runtime``'s store, as a crash mid-handler would.
+
+    ``drive`` is the step that starts execution: handling the command by default, or
+    confirming an asked command that had been waiting for the user.
+    """
+    task = asyncio.create_task(drive if drive is not None else runtime._handle_command(cmd))
+    try:
+        for _ in range(200):
+            await asyncio.sleep(0)
+            record = runtime._store.get_command(cmd.space, cmd.id)
+            if record is not None and record.state is CommandState.STARTED:
+                break
+        else:
+            pytest.fail("command never reached 'started'")
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
 async def test_restart_with_started_external_reports_failed(
     runtime_factory: RuntimeFactory,
     backend: Any,
@@ -634,17 +659,7 @@ async def test_restart_with_started_external_reports_failed(
         return {}
 
     cmd = command("demo.sync_thing", args={}, confidence=0.9)
-    task = asyncio.create_task(first._handle_command(cmd))
-    for _ in range(200):
-        await asyncio.sleep(0)
-        record = first._store.get_command(cmd.space, cmd.id)
-        if record is not None and record.state is CommandState.STARTED:
-            break
-    else:
-        pytest.fail("command never reached 'started'")
-    task.cancel()
-    with suppress(asyncio.CancelledError):
-        await task
+    await _interrupt_started(first, cmd)
     first.close()
 
     second = runtime_factory(store)
@@ -672,17 +687,7 @@ async def test_reconcile_hook_resolves_started_external(
         return {}
 
     cmd = command("demo.sync_thing", args={}, confidence=0.9)
-    task = asyncio.create_task(first._handle_command(cmd))
-    for _ in range(200):
-        await asyncio.sleep(0)
-        record = first._store.get_command(cmd.space, cmd.id)
-        if record is not None and record.state is CommandState.STARTED:
-            break
-    else:
-        pytest.fail("command never reached 'started'")
-    task.cancel()
-    with suppress(asyncio.CancelledError):
-        await task
+    await _interrupt_started(first, cmd)
     first.close()
 
     second = runtime_factory(store)
@@ -699,6 +704,178 @@ async def test_reconcile_hook_resolves_started_external(
     payload = backend.outcome_posts()[-1]["payload"]
     assert payload["status"] == "executed"
     assert payload["result"] == {"reconciled": True}
+
+
+async def test_reconcile_hook_resolves_started_create(
+    runtime_factory: RuntimeFactory,
+    backend: Any,
+    command: CommandFactory,
+    tmp_path: Path,
+) -> None:
+    """Recovery verifies an interrupted create outside the SDK store through its hook (#551)."""
+    store = tmp_path / "reconcile-create.db"
+    first = runtime_factory(store)
+    gate = asyncio.Event()
+
+    @first.reconcile("demo.do_thing")
+    async def reconcile(original: Message) -> CommandOutcomePayload:
+        raise AssertionError("nothing to recover while the handler runs")
+
+    @first.tool("demo.do_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        await gate.wait()  # never completes: simulate a crash mid-effect
+        return {}
+
+    cmd = command("demo.do_thing", args={}, confidence=0.9)
+    await _interrupt_started(first, cmd)
+    first.close()
+
+    second = runtime_factory(store)
+    rerun: list[str] = []
+
+    @second.reconcile("demo.do_thing")
+    async def reconcile_started(original: Message) -> CommandOutcomePayload:
+        return CommandOutcomePayload(
+            status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO, result={"reconciled": True}
+        )
+
+    @second.tool("demo.do_thing")
+    async def handler_started(call: ToolCall) -> dict[str, Any]:
+        rerun.append(call.command_id)
+        return {}
+
+    await second._recover()
+    await second.deliver_outbox()
+
+    assert rerun == []
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "executed"
+    assert payload["result"] == {"reconciled": True}
+
+
+async def test_reconciled_recovery_keeps_the_path_the_command_took(
+    runtime_factory: RuntimeFactory,
+    backend: Any,
+    command: CommandFactory,
+    tmp_path: Path,
+) -> None:
+    """A hook reports the effect's state, not how the command was routed (#551).
+
+    A hook cannot know whether the interrupted command was auto-executed or confirmed by
+    the user, so recovery records the hook's verdict on the path the command took.
+    """
+    store = tmp_path / "reconcile-asked.db"
+    first = runtime_factory(store)
+    gate = asyncio.Event()
+
+    @first.reconcile("demo.ask_thing")
+    async def reconcile(original: Message) -> CommandOutcomePayload:
+        raise AssertionError("nothing to recover while the handler runs")
+
+    @first.tool("demo.ask_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        await gate.wait()  # never completes: simulate a crash mid-effect
+        return {}
+
+    cmd = command("demo.ask_thing", args={}, confidence=1.0)
+    await first._handle_command(cmd)  # requires_confirmation: the command waits for the user
+    await _interrupt_started(first, cmd, first.confirm(cmd.id, accept))
+    first.close()
+
+    second = runtime_factory(store)
+
+    @second.reconcile("demo.ask_thing")
+    async def reconcile_started(original: Message) -> CommandOutcomePayload:
+        return CommandOutcomePayload(
+            status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO, result={"reconciled": True}
+        )
+
+    await second._recover()
+    await second.deliver_outbox()
+
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "executed"
+    assert payload["result"] == {"reconciled": True}
+    assert payload["path"] == "asked"
+
+
+async def test_recovery_prefers_reconcile_hook_when_handler_is_gone(
+    runtime_factory: RuntimeFactory,
+    backend: Any,
+    command: CommandFactory,
+    tmp_path: Path,
+) -> None:
+    """A hook that outlives its handler is consulted, not a presumed rolled-back transaction."""
+    store = tmp_path / "reconcile-legacy.db"
+    first = runtime_factory(store)
+    gate = asyncio.Event()
+
+    @first.reconcile("demo.do_thing")
+    async def reconcile(original: Message) -> CommandOutcomePayload:
+        raise AssertionError("nothing to recover while the handler runs")
+
+    @first.tool("demo.do_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        await gate.wait()  # never completes: simulate a crash mid-effect
+        return {}
+
+    cmd = command("demo.do_thing", args={}, confidence=0.9)
+    await _interrupt_started(first, cmd)
+    first.close()
+
+    second = runtime_factory(store)  # a later version no longer registers the handler
+
+    @second.reconcile("demo.do_thing")
+    async def reconcile_started(original: Message) -> CommandOutcomePayload:
+        return CommandOutcomePayload(
+            status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO, result={"reconciled": True}
+        )
+
+    await second._recover()
+    await second.deliver_outbox()
+
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "executed"
+    assert payload["result"] == {"reconciled": True}
+
+
+async def test_recovery_without_registrations_stays_conservative_for_out_of_store_effects(
+    runtime_factory: RuntimeFactory,
+    backend: Any,
+    command: CommandFactory,
+    tmp_path: Path,
+) -> None:
+    """With neither handler nor hook left, recovery never claims a rolled-back transaction.
+
+    A create effect no longer implies the SDK store's transaction (#551): the write may live
+    upstream, so a recovering version that registers nothing must stay conservative and ask
+    for reconciliation rather than report "no effect applied" for a possibly-committed write.
+    """
+    store = tmp_path / "reconcile-none.db"
+    first = runtime_factory(store)
+    gate = asyncio.Event()
+
+    @first.reconcile("demo.do_thing")
+    async def reconcile(original: Message) -> CommandOutcomePayload:
+        raise AssertionError("nothing to recover while the handler runs")
+
+    @first.tool("demo.do_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        await gate.wait()  # never completes: simulate a crash mid-effect
+        return {}
+
+    cmd = command("demo.do_thing", args={}, confidence=0.9)
+    await _interrupt_started(first, cmd)
+    first.close()
+
+    second = runtime_factory(store)  # a later version registers neither handler nor hook
+
+    await second._recover()
+    await second.deliver_outbox()
+
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "failed"
+    assert payload["detail"] == "interrupted; needs reconciliation"
 
 
 async def test_pinned_policy_ignores_set_threshold(
@@ -1152,11 +1329,549 @@ async def test_local_handler_exception_rolls_back_and_reports_failed(
     assert "boom" in payload["detail"]
 
 
-async def test_tool_rejects_local_effect(runtime: AppRuntime) -> None:
-    """Finding 1: tool() is only for none/external effects; local effects use local_tool()."""
-    with pytest.raises(ValueError, match="local_tool"):
+async def test_a_failed_out_of_store_handler_is_resolved_by_its_reconcile_hook(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    """A live handler that stops mid-effect leaves its effect state unknown (#551).
+
+    The write may have applied upstream before the handler raised, so the runtime asks the
+    world through the reconcile hook — exactly as crash recovery would — instead of recording
+    a terminal failure for an effect that may have committed.
+    """
+    seen: list[str] = []
+
+    @runtime.reconcile("demo.do_thing")
+    async def reconcile(original: Message) -> CommandOutcomePayload:
+        seen.append(original.id)
+        return CommandOutcomePayload(
+            status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO, result={"reconciled": True}
+        )
+
+    @runtime.tool("demo.do_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        raise RuntimeError("lost the provider response after the write")
+
+    cmd = command("demo.do_thing", args={}, confidence=0.9)
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    assert seen == [cmd.id]
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "executed"
+    assert payload["result"] == {"reconciled": True}
+
+
+async def test_a_failed_handler_whose_hook_also_fails_reports_the_handler_failure(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    """When the hook cannot verify the effect either, the handler's failure is the cause."""
+    seen: list[str] = []
+
+    @runtime.reconcile("demo.do_thing")
+    async def reconcile(original: Message) -> CommandOutcomePayload:
+        seen.append(original.id)
+        raise RuntimeError("the provider is unreachable")
+
+    @runtime.tool("demo.do_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        raise ValueError("lost the provider response after the write")
+
+    cmd = command("demo.do_thing", args={}, confidence=0.9)
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    assert seen == [cmd.id]
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "failed"
+    assert "lost the provider response" in payload["detail"]
+
+
+async def test_a_failed_modified_handler_is_reconciled_with_the_executed_args(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    """The hook verifies the write as it was made: with the args the user edited, not the
+    command's originals, and the outcome keeps the asked path and the edit (#551).
+
+    A hook like gcal's matches ``command.payload`` against the upstream record; handing it
+    the original args after a modified write reports a failure for a write that landed
+    exactly as the user edited it.
+    """
+    upstream: list[dict[str, Any]] = []
+    seen: list[dict[str, Any]] = []
+
+    @runtime.reconcile("demo.ask_thing")
+    async def reconcile(executed: Message) -> CommandOutcomePayload:
+        seen.append(dict(executed.payload))
+        if seen[-1] == upstream[-1]:
+            return CommandOutcomePayload(
+                status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO, result={"reconciled": True}
+            )
+        return CommandOutcomePayload(
+            status=OutcomeStatus.FAILED, path=OutcomePath.AUTO, detail="differs upstream"
+        )
+
+    @runtime.tool("demo.ask_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        upstream.append(dict(call.args))  # the provider write lands with the edited args
+        raise RuntimeError("lost the provider response after the write")
+
+    cmd = command("demo.ask_thing", args={"x": 1}, confidence=1.0)
+    await runtime._handle_command(cmd)  # requires_confirmation: the command waits for the user
+    await runtime.confirm(cmd.id, modify({"x": 2}))
+    await runtime.deliver_outbox()
+
+    assert seen == [{"x": 2}]
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "modified"
+    assert payload["path"] == "asked"
+    assert payload["result"] == {"reconciled": True}
+    assert payload["modified_args"] == {"x": 2}
+
+
+async def test_a_refusal_never_consults_the_reconcile_hook(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    """A refusal asserts no effect was applied, so it is reported without reconciliation.
+
+    Routing refusals through the hook would tax every pre-effect validation refusal with
+    an upstream check; the contract instead puts the burden on the handler to refuse
+    before starting any part of the effect (calls.Refused).
+    """
+    seen: list[str] = []
+
+    @runtime.reconcile("demo.do_thing")
+    async def reconcile(original: Message) -> CommandOutcomePayload:
+        seen.append(original.id)
+        return CommandOutcomePayload(status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO)
+
+    @runtime.tool("demo.do_thing")
+    async def handler(call: ToolCall) -> None:
+        raise Refused("outside business hours")
+
+    cmd = command("demo.do_thing", args={}, confidence=0.9)
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    assert seen == []
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "rejected"
+    assert payload["detail"] == "outside business hours"
+
+
+async def test_a_hook_that_cannot_confirm_keeps_the_handler_failure_visible(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    """A hook sees only the world; the handler's error is why the command stopped (#551).
+
+    A pre-effect failure (auth, configuration, a plain bug) is invisible upstream, so a
+    hook that reports "was not found" must not overwrite the handler's own failure.
+    """
+
+    @runtime.reconcile("demo.do_thing")
+    async def reconcile(original: Message) -> CommandOutcomePayload:
+        return CommandOutcomePayload(
+            status=OutcomeStatus.FAILED,
+            path=OutcomePath.AUTO,
+            detail="Interrupted write was not found; it was not repeated.",
+        )
+
+    @runtime.tool("demo.do_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        raise RuntimeError("quota exceeded before any write")
+
+    cmd = command("demo.do_thing", args={}, confidence=0.9)
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "failed"
+    assert "was not found" in payload["detail"]
+    assert "RuntimeError: quota exceeded" in payload["detail"]
+
+
+@pytest.mark.parametrize("edited_args", [{"x": 2}, {}])
+async def test_recovery_reconciles_a_modified_write_with_the_executed_args(
+    runtime_factory: RuntimeFactory,
+    backend: Any,
+    command: CommandFactory,
+    tmp_path: Path,
+    edited_args: dict[str, Any],
+) -> None:
+    """A modify that crashed mid-write recovers what was actually written (#551).
+
+    The edited args are claimed with the command, so recovery hands the hook the write
+    the handler made and the outcome carries the edit, exactly as a live failure would —
+    including an edit to empty args on a schema that allows them.
+    """
+    store = tmp_path / "reconcile-modified.db"
+    first = runtime_factory(store)
+    gate = asyncio.Event()
+
+    @first.reconcile("demo.ask_thing")
+    async def reconcile(original: Message) -> CommandOutcomePayload:
+        raise AssertionError("nothing to recover while the handler runs")
+
+    @first.tool("demo.ask_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        await gate.wait()  # never completes: simulate a crash mid-effect
+        return {}
+
+    cmd = command("demo.ask_thing", args={"x": 1}, confidence=1.0)
+    await first._handle_command(cmd)  # requires_confirmation: the command waits for the user
+    await _interrupt_started(first, cmd, first.confirm(cmd.id, modify(edited_args)))
+    first.close()
+
+    second = runtime_factory(store)
+    seen: list[dict[str, Any]] = []
+
+    @second.reconcile("demo.ask_thing")
+    async def reconcile_started(executed: Message) -> CommandOutcomePayload:
+        seen.append(dict(executed.payload))
+        return CommandOutcomePayload(
+            status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO, result={"reconciled": True}
+        )
+
+    await second._recover()
+    await second.deliver_outbox()
+
+    assert seen == [edited_args]
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "modified"
+    assert payload["path"] == "asked"
+    assert payload["modified_args"] == edited_args
+
+
+async def test_reconcile_hooks_are_for_out_of_store_effects_only(runtime: AppRuntime) -> None:
+    """A hook verifies an effect outside the SDK store; a none-effect tool has none (#551).
+
+    Without the check, a hook mistakenly registered on a query tool would be consulted
+    after a plain handler bug, and a hook reporting the world could record it 'executed'.
+    """
+    with pytest.raises(ValueError, match="not declared"):
+        runtime.reconcile("demo.nonexistent")
+
+    with pytest.raises(ValueError, match="no effect to reconcile"):
+        runtime.reconcile("demo.query_thing")
+
+    @runtime.reconcile("demo.sync_thing")
+    async def external_hook(original: Message) -> CommandOutcomePayload:
+        return CommandOutcomePayload(status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO)
+
+
+async def test_recovery_records_the_path_a_modify_actually_took(
+    runtime_factory: RuntimeFactory,
+    backend: Any,
+    command: CommandFactory,
+    tmp_path: Path,
+) -> None:
+    """A modify only executes after a user confirmation, whatever the policy now says (#551).
+
+    The recomputed route reads the current policy: a threshold learned while the app was
+    down would relabel a confirmed edit as auto. The claimed route is the evidence.
+    """
+    store = tmp_path / "reconcile-path.db"
+    first = runtime_factory(store)
+    gate = asyncio.Event()
+
+    @first.reconcile("demo.do_thing")
+    async def reconcile(original: Message) -> CommandOutcomePayload:
+        raise AssertionError("nothing to recover while the handler runs")
+
+    @first.tool("demo.do_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        await gate.wait()  # never completes: simulate a crash mid-effect
+        return {}
+
+    cmd = command("demo.do_thing", args={"x": 1}, confidence=0.1)  # below 0.7: the app asks
+    await first._handle_command(cmd)
+    await _interrupt_started(first, cmd, first.confirm(cmd.id, modify({"x": 2})))
+    first.close()
+
+    second = runtime_factory(store)
+    second._store.upsert_policy(
+        PolicyEntry(
+            tool="demo.do_thing",
+            threshold=0.0,
+            always_ask=False,
+            pinned=False,
+            origin=PolicyOrigin.LEARNED,
+        )
+    )
+
+    @second.reconcile("demo.do_thing")
+    async def reconcile_started(executed: Message) -> CommandOutcomePayload:
+        return CommandOutcomePayload(
+            status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO, result={"reconciled": True}
+        )
+
+    await second._recover()
+    await second.deliver_outbox()
+
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "modified"
+    assert payload["path"] == "asked"
+    assert payload["modified_args"] == {"x": 2}
+
+
+async def test_recovery_records_the_path_an_accept_actually_took(
+    runtime_factory: RuntimeFactory,
+    backend: Any,
+    command: CommandFactory,
+    tmp_path: Path,
+) -> None:
+    """An accept only executes after a user confirmation too, modify is not special (#551).
+
+    ``executed_args`` marks a modify; an accept leaves it empty, so the route itself must
+    be claimed with the command — else a policy learned while the app was down relabels a
+    confirmed accept as auto.
+    """
+    store = tmp_path / "reconcile-accept-path.db"
+    first = runtime_factory(store)
+    gate = asyncio.Event()
+
+    @first.reconcile("demo.do_thing")
+    async def reconcile(original: Message) -> CommandOutcomePayload:
+        raise AssertionError("nothing to recover while the handler runs")
+
+    @first.tool("demo.do_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        await gate.wait()  # never completes: simulate a crash mid-effect
+        return {}
+
+    cmd = command("demo.do_thing", args={"x": 1}, confidence=0.1)  # below 0.7: the app asks
+    await first._handle_command(cmd)
+    await _interrupt_started(first, cmd, first.confirm(cmd.id, accept))
+    first.close()
+
+    second = runtime_factory(store)
+    second._store.upsert_policy(
+        PolicyEntry(
+            tool="demo.do_thing",
+            threshold=0.0,
+            always_ask=False,
+            pinned=False,
+            origin=PolicyOrigin.LEARNED,
+        )
+    )
+
+    @second.reconcile("demo.do_thing")
+    async def reconcile_started(executed: Message) -> CommandOutcomePayload:
+        return CommandOutcomePayload(
+            status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO, result={"reconciled": True}
+        )
+
+    await second._recover()
+    await second.deliver_outbox()
+
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "executed"
+    assert payload["path"] == "asked"
+    assert payload["modified_args"] is None
+
+
+async def test_recovery_records_the_path_an_auto_run_actually_took(
+    runtime_factory: RuntimeFactory,
+    backend: Any,
+    command: CommandFactory,
+    tmp_path: Path,
+) -> None:
+    """The symmetry holds for auto: a policy tightened while down must not relabel it asked (#551).
+
+    An auto-executed command that crashed mid-effect took the auto path; recomputing the
+    route under a since-tightened policy would record a confirmation that never happened.
+    """
+    store = tmp_path / "reconcile-auto-path.db"
+    first = runtime_factory(store)
+    gate = asyncio.Event()
+
+    @first.reconcile("demo.do_thing")
+    async def reconcile(original: Message) -> CommandOutcomePayload:
+        raise AssertionError("nothing to recover while the handler runs")
+
+    @first.tool("demo.do_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        await gate.wait()  # never completes: simulate a crash mid-effect
+        return {}
+
+    cmd = command("demo.do_thing", args={"x": 1}, confidence=0.9)  # at 0.9: auto
+    await _interrupt_started(first, cmd)
+    first.close()
+
+    second = runtime_factory(store)
+    second._store.upsert_policy(
+        PolicyEntry(
+            tool="demo.do_thing",
+            threshold=0.0,
+            always_ask=True,
+            pinned=False,
+            origin=PolicyOrigin.LEARNED,
+        )
+    )
+
+    @second.reconcile("demo.do_thing")
+    async def reconcile_started(executed: Message) -> CommandOutcomePayload:
+        return CommandOutcomePayload(
+            status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO, result={"reconciled": True}
+        )
+
+    await second._recover()
+    await second.deliver_outbox()
+
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "executed"
+    assert payload["path"] == "auto"
+
+
+async def test_a_malformed_executed_args_row_does_not_stop_recovery(
+    runtime_factory: RuntimeFactory,
+    backend: Any,
+    command: CommandFactory,
+    tmp_path: Path,
+) -> None:
+    """One corrupted row must not stop the whole recovery loop (#551).
+
+    ``executed_args`` is written in the claim's transaction, so valid rows always parse;
+    bit-rot or a future writer could still leave a malformed one. Recovery reconciles
+    that row's original command and continues with the rest.
+    """
+    store = tmp_path / "reconcile-badrow.db"
+    first = runtime_factory(store)
+    gate = asyncio.Event()
+
+    @first.reconcile("demo.ask_thing")
+    async def reconcile_ask(original: Message) -> CommandOutcomePayload:
+        raise AssertionError("nothing to recover while the handler runs")
+
+    @first.tool("demo.ask_thing")
+    async def ask_handler(call: ToolCall) -> dict[str, Any]:
+        await gate.wait()  # never completes: simulate a crash mid-effect
+        return {}
+
+    @first.reconcile("demo.do_thing")
+    async def reconcile_do(original: Message) -> CommandOutcomePayload:
+        raise AssertionError("nothing to recover while the handler runs")
+
+    @first.tool("demo.do_thing")
+    async def do_handler(call: ToolCall) -> dict[str, Any]:
+        await gate.wait()  # never completes: simulate a crash mid-effect
+        return {}
+
+    corrupted = command("demo.ask_thing", args={"a": 1}, confidence=1.0)
+    await first._handle_command(corrupted)
+    await _interrupt_started(first, corrupted, first.confirm(corrupted.id, modify({"a": 2})))
+    with first.transaction() as conn:
+        conn.execute(
+            "UPDATE commands SET executed_args = 'not-json' WHERE command_id = ?",
+            (corrupted.id,),
+        )
+    plain = command("demo.do_thing", args={"b": 1}, confidence=0.9)
+    await _interrupt_started(first, plain)
+    first.close()
+
+    second = runtime_factory(store)
+    seen: list[dict[str, Any]] = []
+
+    @second.reconcile("demo.ask_thing")
+    async def reconcile_ask_started(executed: Message) -> CommandOutcomePayload:
+        seen.append(dict(executed.payload))
+        return CommandOutcomePayload(
+            status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO, result={"reconciled": True}
+        )
+
+    @second.reconcile("demo.do_thing")
+    async def reconcile_do_started(executed: Message) -> CommandOutcomePayload:
+        seen.append(dict(executed.payload))
+        return CommandOutcomePayload(
+            status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO, result={"reconciled": True}
+        )
+
+    await second._recover()
+    await second.deliver_outbox()
+
+    assert seen == [{"a": 1}, {"b": 1}]  # the corrupted row falls back to the original command
+    assert len(backend.outcome_posts()) == 2
+
+
+async def test_a_malformed_path_row_does_not_stop_recovery(
+    runtime_factory: RuntimeFactory,
+    backend: Any,
+    command: CommandFactory,
+    tmp_path: Path,
+) -> None:
+    """A corrupted route value must not stop the loop either; the route is recomputed (#551).
+
+    Like executed_args, the path column is written in the claim's transaction, so valid
+    rows always hold 'auto' or 'asked' — bit-rot or a future writer could still leave a
+    malformed one.
+    """
+    store = tmp_path / "reconcile-badpath.db"
+    first = runtime_factory(store)
+    gate = asyncio.Event()
+
+    @first.reconcile("demo.do_thing")
+    async def reconcile(original: Message) -> CommandOutcomePayload:
+        raise AssertionError("nothing to recover while the handler runs")
+
+    @first.tool("demo.do_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        await gate.wait()  # never completes: simulate a crash mid-effect
+        return {}
+
+    cmd = command("demo.do_thing", args={"x": 1}, confidence=0.9)  # at 0.9: auto
+    await _interrupt_started(first, cmd)
+    with first.transaction() as conn:
+        conn.execute(
+            "UPDATE commands SET path = 'neither' WHERE command_id = ?",
+            (cmd.id,),
+        )
+    first.close()
+
+    second = runtime_factory(store)
+
+    @second.reconcile("demo.do_thing")
+    async def reconcile_started(executed: Message) -> CommandOutcomePayload:
+        return CommandOutcomePayload(
+            status=OutcomeStatus.EXECUTED, path=OutcomePath.AUTO, result={"reconciled": True}
+        )
+
+    await second._recover()
+    await second.deliver_outbox()
+
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert payload["status"] == "executed"
+    assert payload["path"] == "auto"  # recomputed: the default policy still routes it auto
+
+
+async def test_tool_accepts_out_of_store_effect_with_reconcile_hook(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    """A create/update/delete effect outside the SDK store runs through tool() (#551)."""
+    calls: list[str] = []
+
+    @runtime.reconcile("demo.do_thing")
+    async def reconcile(original: Message) -> CommandOutcomePayload:
+        raise AssertionError("nothing to recover while the handler runs")
+
+    @runtime.tool("demo.do_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        calls.append(call.command_id)
+        return {"ok": True}
+
+    cmd = command("demo.do_thing", args={}, confidence=0.9)
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    assert calls == [cmd.id]
+    assert backend.outcome_posts()[-1]["payload"]["status"] == "executed"
+
+
+async def test_tool_rejects_out_of_store_effect_without_reconcile_hook(
+    runtime: AppRuntime,
+) -> None:
+    """tool() on a create/update/delete effect needs a reconcile() hook registered first (#551)."""
+    with pytest.raises(ValueError, match="reconcile"):
         runtime.tool("demo.do_thing")
-    with pytest.raises(ValueError, match="local_tool"):
+    with pytest.raises(ValueError, match="reconcile"):
         runtime.tool("demo.ask_thing")
 
 
