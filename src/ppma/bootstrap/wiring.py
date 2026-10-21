@@ -266,9 +266,13 @@ def build_agent(
         raise ValueError(f"unknown agent {kind!r}; known: {', '.join(AGENTS)}")
     if replay_policy not in {"s1", "s2"}:
         raise ValueError("replay_policy must be s1 or s2")
-    if replay_policy == "s1" and cassette is not None and not replay_engine_version:
-        raise ValueError("S1 replay requires a pinned replay_engine_version")
-    s1_engine = (kind, replay_engine_version) if replay_policy == "s1" and cassette else None
+    s1_engine: tuple[str, str] | None = None
+    if replay_policy == "s1":
+        if cassette is None:
+            raise ValueError("S1 replay requires a cassette")
+        if not isinstance(replay_engine_version, str) or not replay_engine_version.strip():
+            raise ValueError("S1 replay requires a pinned replay_engine_version")
+        s1_engine = (kind, replay_engine_version.strip())
     if cassette is not None and inference_mode == "replay":
         # Replay never calls the agent, so none is built (no endpoint or CLI needed).
         return ReplayAgent(cassette, clock=clock, s1_engine=s1_engine)
