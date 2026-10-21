@@ -2,8 +2,8 @@
 
 import asyncio
 import email.message
-import json
 import io
+import json
 import urllib.error
 import urllib.request
 import urllib.response
