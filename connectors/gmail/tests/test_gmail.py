@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 import pytest
 from ppma_bridge.client import ContractClient
+from ppma_bridge.connector_specs import IncompleteSync
 from ppma_bridge.google.auth import AuthorizationError
 from ppma_bridge.google.http import GoogleHTTP, ProviderError
 from ppma_bridge.sdk import AppRuntime
@@ -524,6 +525,104 @@ async def test_history_sync_requests_label_and_delete_changes(tmp_path: Path) ->
             "labelRemoved",
             "messageDeleted",
         }
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+async def settle(runtime: AppRuntime, connector: GmailConnector) -> None:
+    assert await connector.sync()
+    await runtime.deliver_outbox()
+
+
+@pytest.mark.anyio
+async def test_trash_closes_a_thread_even_when_inbox_stays_on_it(tmp_path: Path) -> None:
+    """A trashed message counts as out of the inbox whatever its other labels say."""
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    holders: list[dict[str, Any]] = []
+    upstream.receive("a", "Junk")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages, holders)
+    try:
+        await settle(runtime, connector)
+        upstream.relabel("a", add=("TRASH",))
+        await settle(runtime, connector)
+        assert [p.get("closed") for p in payloads(holders)] == [None, True]
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_unarchiving_reopens_and_a_restart_sends_nothing_again(tmp_path: Path) -> None:
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    holders: list[dict[str, Any]] = []
+    upstream.receive("a", "Back again")
+    upstream.receive("old", "Archived long ago", labels=["UNREAD"])
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages, holders)
+    try:
+        await settle(runtime, connector)
+        # A thread first seen already archived is never reported.
+        assert [p["work"] for p in payloads(holders)] == ["gmail://thread/thread-a"]
+        upstream.archive("a")
+        await settle(runtime, connector)
+        upstream.relabel("a", add=("INBOX",))
+        await settle(runtime, connector)
+        assert [p.get("closed") for p in payloads(holders)] == [None, True, None]
+    finally:
+        runtime.close()
+        await client.aclose()
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages, holders)
+    try:
+        await settle(runtime, connector)
+        assert len(holders) == 3
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_an_unreadable_message_does_not_hold_back_a_close(tmp_path: Path) -> None:
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    holders: list[dict[str, Any]] = []
+    upstream.receive("a", "Done soon")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages, holders)
+    try:
+        await settle(runtime, connector)
+        upstream.archive("a")
+        upstream.receive("bad", "Unreadable")
+        upstream.message_failures["bad"] = 503
+        with pytest.raises(IncompleteSync):
+            await connector.sync()
+        await runtime.deliver_outbox()
+        assert payloads(holders)[-1].get("closed") is True
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_an_archive_while_history_expired_still_closes_the_thread(tmp_path: Path) -> None:
+    """After a 404 on history the snapshot cannot see label changes; the open threads'
+    messages are read again, so the archive in the gap is not lost."""
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    holders: list[dict[str, Any]] = []
+    upstream.receive("a", "Archived offline")
+    upstream.receive("b", "Deleted offline")
+    upstream.receive("c", "Still open")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages, holders)
+    try:
+        await settle(runtime, connector)
+        upstream.archive("a")
+        upstream.delete("b")
+        upstream.minimum = upstream.sequence + 1  # the saved cursor expires
+        await settle(runtime, connector)
+        closed = {p["work"] for p in payloads(holders) if p.get("closed")}
+        assert closed == {"gmail://thread/thread-a", "gmail://thread/thread-b"}
+        assert len(holders) == 5
     finally:
         runtime.close()
         await client.aclose()

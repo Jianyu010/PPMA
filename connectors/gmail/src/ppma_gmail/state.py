@@ -1,7 +1,7 @@
 """The Gmail connector's durable thread state: each message's labels and the last holder report.
 
 A thread's open/closed state is derived from its messages' labels (ADR-0041 point 8): INBOX on
-any message means open. This module stores those labels, applies history label changes and
+any message that is not in the trash or spam means open. This module stores those labels, applies history label changes and
 deletions, and remembers the ``app.holder`` payload last reported per thread so a steady mailbox
 stays silent. All functions take the caller's open transaction.
 """
@@ -14,6 +14,8 @@ from ppma_gmail.history import History
 from ppma_gmail.models import Mail
 
 INBOX = "INBOX"
+GONE = frozenset({"TRASH", "SPAM"})
+"""A message under these labels is out of the inbox whatever else it carries."""
 
 
 def remember(conn: Any, mail: Mail) -> None:
@@ -55,7 +57,7 @@ def apply(conn: Any, history: History) -> None:
 
 
 def threads(conn: Any, previous: dict[str, dict[str, Any]]) -> dict[str, holders.Thread]:
-    """Every thread the connector has seen, open when any message still carries INBOX.
+    """Every thread the connector has seen, open when any message is still in the inbox.
 
     A thread that was reported before and whose messages are all gone is closed, not silently
     forgotten, so deleting a trashed thread's mail still retires its Worker.
@@ -65,8 +67,9 @@ def threads(conn: Any, previous: dict[str, dict[str, Any]]) -> dict[str, holders
         "SELECT thread_id, labels, title FROM gmail_messages"
     ).fetchall():
         known = found.get(thread_id)
+        present = set(labels(labels_text))
         found[thread_id] = holders.Thread(
-            open=INBOX in labels(labels_text) or bool(known and known.open),
+            open=(INBOX in present and not GONE & present) or bool(known and known.open),
             title=(known.title if known and known.title else title) or "",
         )
     for thread_id in previous:

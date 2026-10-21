@@ -15,6 +15,13 @@ TOKEN = "offline-gmail-upstream-token"
 # The fake's own "now", so `newer_than:` never depends on when a test runs.
 NOW = datetime(2026, 10, 18, tzinfo=UTC)
 CONTROL = "offline-gmail-control-key"
+_TYPES = {
+    "messagesAdded": "messageAdded",
+    "messagesDeleted": "messageDeleted",
+    "labelsAdded": "labelAdded",
+    "labelsRemoved": "labelRemoved",
+}
+"""A history record's key → the ``historyTypes`` value that asks for it."""
 
 
 class FakeGmail:
@@ -70,15 +77,15 @@ class FakeGmail:
 
     def archive(self, identifier: str) -> None:
         """Remove INBOX from a message, as archiving its thread does; report labelRemoved."""
-        self._labels(identifier, add=(), remove=("INBOX",))
+        self.relabel(identifier, add=(), remove=("INBOX",))
 
     def read(self, identifier: str) -> None:
         """Remove UNREAD from a message, as reading it does; report labelRemoved."""
-        self._labels(identifier, add=(), remove=("UNREAD",))
+        self.relabel(identifier, add=(), remove=("UNREAD",))
 
     def trash(self, identifier: str) -> None:
         """Add TRASH and remove INBOX from a message; report labelAdded and labelRemoved."""
-        self._labels(identifier, add=("TRASH",), remove=("INBOX",))
+        self.relabel(identifier, add=("TRASH",), remove=("INBOX",))
 
     def delete(self, identifier: str) -> None:
         """Forget a message, as a trashed message's auto-purge does; report messageDeleted."""
@@ -93,7 +100,10 @@ class FakeGmail:
                 )
             )
 
-    def _labels(self, identifier: str, *, add: tuple[str, ...], remove: tuple[str, ...]) -> None:
+    def relabel(
+        self, identifier: str, *, add: tuple[str, ...] = (), remove: tuple[str, ...] = ()
+    ) -> None:
+        """Add and remove labels on a message; report labelAdded and labelRemoved."""
         with self.lock:
             record = self.records[identifier]
             for labels, key in ((add, "labelsAdded"), (remove, "labelsRemoved")):
@@ -153,8 +163,14 @@ class FakeGmail:
                 start = int(params["startHistoryId"])
                 if start < self.minimum:
                     return httpx.Response(404)
-                self.history_types.append(params.get_list("historyTypes"))
-                records = [{"id": str(seq), **body} for seq, body in self.history if seq > start]
+                types = params.get_list("historyTypes")
+                self.history_types.append(types)
+                # Like Gmail, a record lists only the change types the request asked for.
+                records = [
+                    {"id": str(seq), **body}
+                    for seq, body in self.history
+                    if seq > start and (not types or any(_TYPES[key] in types for key in body))
+                ]
                 return self._page(records, params, "history", historyId=str(self.sequence))
             if request.url.path == root + "/messages":
                 matches = self._query(params.get("q", ""))
