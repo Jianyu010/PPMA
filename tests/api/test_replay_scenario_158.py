@@ -33,9 +33,7 @@ def _canonical(value: Any) -> Any:
     if isinstance(value, list):
         return [_canonical(item) for item in value]
     if isinstance(value, str):
-        return value.replace("record:fake", "cassette:fake").replace(
-            "replay:fake", "cassette:fake"
-        )
+        return value.replace("record:fake", "cassette:fake").replace("replay:fake", "cassette:fake")
     return value
 
 
@@ -78,8 +76,12 @@ async def test_full_api_take_replays_without_engine_and_with_same_domain_ledger(
     monkeypatch.setattr(bootstrap, "new_ulid", _ids())
     recorded = await exercise(
         build(
-            "default", data_dir=tmp_path / "record", agent="fake",
-            inference="record", cassette=cassette, **config
+            "default",
+            data_dir=tmp_path / "record",
+            agent="fake",
+            inference="record",
+            cassette=cassette,
+            **config,
         )
     )
     assert recorded[0]
@@ -92,9 +94,12 @@ async def test_full_api_take_replays_without_engine_and_with_same_domain_ledger(
 
     replayed = await exercise(
         build(
-            "default", data_dir=tmp_path / "replay",
+            "default",
+            data_dir=tmp_path / "replay",
             agent="fake" if policy == "s1" else "openai",
-            inference="replay", cassette=cassette, **config
+            inference="replay",
+            cassette=cassette,
+            **config,
         )
     )
     assert replayed[2]["live"]["asks"] == 0, "no replay may use a live agent"
