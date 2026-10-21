@@ -30,14 +30,15 @@ byte-for-byte as it was, then — only when something differs — one fixed line
 JSON-lines list of what changed since:
 
 ```
-CHANGED SINCE THE LIST ABOVE (a line here replaces every earlier line with the same id, above or in this list; left_surface means it is no longer on this surface):
+CHANGED SINCE THE LIST ABOVE (a line here replaces every earlier line with the same id, above or in this list):
 ```
 
 The second list is a log: lines are only ever appended, and a later line for an `id`
 replaces every earlier one, so changing the same entry twice appends a second line instead
-of editing the first. An entry that left the surface appears as
-`{"id": "...", "left_surface": true}`. Read both lists together: they are the surface now.
-The base rebases to the plain rendering on the first render after a restart, when the
+of editing the first. Read both lists together: they are the surface now. An entry that
+**left** the surface rebases at once, so the base never shows an entry the ask's sensitivity
+labels no longer cover (ADR-0033). The base also rebases to the plain rendering on the first
+render after a restart, when the
 provider's cache is cold anyway (10 minutes since the last render), when the log grows larger
 than the base, or **once re-sending the log has cost one rebase**. Each ask re-sends the log
 at the cached price, and a rebase sends everything once at the uncached price, so the base

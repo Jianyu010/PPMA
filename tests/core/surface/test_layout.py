@@ -8,7 +8,6 @@ pin the byte-level contract: a rebase is ``render_surface`` exactly, an extensio
 plus a separator plus a second list, and nothing already sent ever moves.
 """
 
-import json
 from datetime import datetime, timedelta
 
 import pytest
@@ -134,17 +133,22 @@ def test_a_new_entry_appends_after_the_separator_without_touching_the_base() -> 
     assert entry_line(entries["e99"]) in changes
 
 
-def test_an_entry_that_left_the_surface_is_marked_inside_the_changes_section() -> None:
+def test_an_entry_that_left_the_surface_rebases_so_its_line_is_never_sent() -> None:
+    # #1056 F5: the ask's sensitivity labels cover only the entries on the surface now
+    # (ADR-0033), so a departed entry's base line must not survive: a departure rebases.
     entries = _entries()
     layout = StableSurface()
-    first = _render(layout, entries, minute=0)
+    _render(layout, entries, minute=0)
+    gone = entry_line(entries["e03"])
+    set_confidence(entries, core_actor(when=_at(1)), "e02", 0.95)
+    assert SEPARATOR in _render(layout, entries, minute=1)
 
-    retire(entries, core_actor(when=_at(1)), "e03", "settled")
-    second = _render(layout, entries, minute=1)
+    retire(entries, core_actor(when=_at(2)), "e03", "settled")
+    third = _render(layout, entries, minute=2)
 
-    base, changes = _changes_of(second)
-    assert base == first, "a departed entry's base line stays in the base"
-    assert json.dumps({"id": "e03", "left_surface": True}, ensure_ascii=False) in changes
+    assert third == render_surface(_sides(entries)[0], {})
+    assert gone not in third
+    assert '"e03"' not in third
 
 
 def test_successive_changes_to_different_entries_only_append() -> None:
@@ -377,7 +381,7 @@ def test_resistance_measures_the_plain_surface_not_the_laid_out_blocks() -> None
 
 
 def test_the_system_helpers_read_ids_as_the_prompt_says() -> None:
-    # #1056 F3: a changed id is listed once, and a departed one not at all.
+    # #1056 F3: a changed id is listed once, at its later line.
     from types import SimpleNamespace
 
     from ppma.hyper_agent.ports.ask import ContextBlock
@@ -387,8 +391,8 @@ def test_the_system_helpers_read_ids_as_the_prompt_says() -> None:
     layout = StableSurface()
     _render(layout, entries, minute=0)
     set_confidence(entries, core_actor(when=_at(1)), "e1", 0.95)
-    retire(entries, core_actor(when=_at(1)), "e3", "settled")
+    set_confidence(entries, core_actor(when=_at(1)), "e3", 0.93)
     content = _render(layout, entries, minute=1)
     assert SEPARATOR in content
     request = SimpleNamespace(context=[ContextBlock(label=SURFACE_EXTERNAL, content=content)])
-    assert external_ids(request) == ["e1", "e2"]  # type: ignore[arg-type]  # duck-typed request
+    assert external_ids(request) == ["e1", "e2", "e3"]  # type: ignore[arg-type]  # duck-typed

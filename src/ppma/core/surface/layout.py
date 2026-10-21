@@ -12,7 +12,8 @@ on every ask.
 The changes section is a log: lines are only ever appended, and a later line for an id
 replaces every earlier one, so a second change to the same entry does not rewrite the section
 either. The base rebases to the current surface (byte-identical to ``render_surface``) when
-there is no base yet, when the last render is older than ``idle_rebase`` (the provider cache is
+there is no base yet, when an entry left the surface (its line must not outlive the labels that
+cover it), when the last render is older than ``idle_rebase`` (the provider cache is
 cold anyway, so a rebase costs nothing), or when re-sending the log has cost as much as one
 rebase (see :class:`StableSurface`). :class:`SurfaceLayouts` holds one layout per
 ``(space, label)`` for a whole Core.
@@ -31,7 +32,7 @@ from ppma.core.surface.render import OpenWorkItem, entry_line, estimate_tokens
 
 SEPARATOR = (
     "CHANGED SINCE THE LIST ABOVE (a line here replaces every earlier line with the same id, "
-    "above or in this list; left_surface means it is no longer on this surface):"
+    "above or in this list):"
 )
 """The one fixed line between the base list and the changes list (prompts doc, #677)."""
 
@@ -56,10 +57,6 @@ def _list(lines: Sequence[str]) -> str:
     return "[\n" + ",\n".join(lines) + "\n]"
 
 
-def _left(entry_id: str) -> str:
-    return json.dumps({"id": entry_id, "left_surface": True}, ensure_ascii=False)
-
-
 class StableSurface:
     """One surface's append-only layout: a remembered base plus a log of what changed since.
 
@@ -75,7 +72,9 @@ class StableSurface:
     in cached-token units. For a log that grows by about the same amount per ask this is the
     cost-optimal point, a log of ``sqrt(2 * price_ratio * base * growth)``; it also never pays
     more than twice the optimum however the asks arrive. The log may also not outgrow the base
-    (a context guard), and an idle surface rebases for free.
+    (a context guard), and an idle surface rebases for free. An entry that **left** the surface
+    rebases at once: the ask's sensitivity labels cover only the entries on it now, so the base
+    may never keep the line of one that left (ADR-0033, #1056 F5).
     """
 
     def __init__(
@@ -106,11 +105,16 @@ class StableSurface:
             for entry in ordered
         }
         idle = self.last_render_at is None or now - self.last_render_at > self.idle_rebase
-        appended = [] if idle else self._appended(current)
+        # An entry that left this surface rebases: the base must never show a line for an entry
+        # the ask's sensitivity labels no longer cover (ADR-0033; #1056 F5).
+        departed = any(entry_id not in current for entry_id in self.base_order)
+        if idle or departed:
+            return self._rebase(current, now)
+        appended = self._appended(current)
         section = self._section(self.log + appended)
         size = estimate_tokens(section)
         costly = self.carried + size >= self.price_ratio * self.base_tokens
-        if idle or (section and (costly or size > self.base_tokens)):
+        if section and (costly or size > self.base_tokens):
             return self._rebase(current, now)
         self.log.extend(appended)
         for line in appended:
@@ -121,14 +125,8 @@ class StableSurface:
 
     def _appended(self, current: Mapping[str, str]) -> list[str]:
         """The lines this render adds to the log: each id whose line differs from what it
-        shows now, in creation order, then the ids that left this surface since."""
-        lines = [line for entry_id, line in current.items() if self.shown.get(entry_id) != line]
-        lines += [
-            _left(entry_id)
-            for entry_id, line in self.shown.items()
-            if entry_id not in current and line != _left(entry_id)
-        ]
-        return lines
+        shows now, in creation order. (An id that left the surface rebased instead.)"""
+        return [line for entry_id, line in current.items() if self.shown.get(entry_id) != line]
 
     @staticmethod
     def _section(log: Sequence[str]) -> str:
