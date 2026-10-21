@@ -3,4 +3,5 @@
   native-app link, fact and unlink test runs in every `make check` instead of being skipped
   without `--suite`. `scripts/bridge_smoke.py` runs on it with no suite checkout. The suite-only
   user demo (`scripts/bridge_demo*.py`, `start-demo.cmd`) and `ci_hygiene.py`'s suite photo
-  rules are gone. Switching the suite repo off is the owner's Phase 2 in #1028.
+  rules are gone. The suite repo is archived, its hp-laptop runners are removed, and its four
+  still-relevant issues moved to PPMA (#1031–#1034).
