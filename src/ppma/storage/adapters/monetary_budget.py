@@ -249,7 +249,9 @@ class SqliteMonetaryBudget(SqliteStoreBase):
                     if row[2] is not None
                 }
                 invalid = [
-                    name for name, definition in expected.items() if installed.get(name) != definition
+                    name
+                    for name, definition in expected.items()
+                    if installed.get(name) != definition
                 ]
                 # Rotating generation on any repair preserves backups made
                 # before a malformed/no-op trigger allowed untracked writes.
