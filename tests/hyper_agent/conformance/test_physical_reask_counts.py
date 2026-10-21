@@ -26,10 +26,14 @@ from tests.hyper_agent.conformance.kit import (
 from tests.hyper_agent.conformance.test_claude_code_conformance import (
     ENV,
     ScriptedRunner,
+)
+from tests.hyper_agent.conformance.test_claude_code_conformance import (
     _fixed_clock as cli_clock,
 )
 from tests.hyper_agent.conformance.test_openai_compat_conformance import (
     ScriptedTransport,
+)
+from tests.hyper_agent.conformance.test_openai_compat_conformance import (
     _fixed_clock as http_clock,
 )
 
