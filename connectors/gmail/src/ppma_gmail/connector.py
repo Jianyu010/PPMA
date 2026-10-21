@@ -23,6 +23,8 @@ from ppma_gmail.history import History, parse
 from ppma_gmail.models import Mail
 
 SKIPPED = frozenset({"SENT", "DRAFT", "TRASH", "SPAM"})
+REFRESH = "gmail/refresh"
+"""Set when history expired: the open threads' labels must be read again (#1007)."""
 
 
 def _cursor(value: Any) -> str:
@@ -206,12 +208,15 @@ class GmailConnector:
                 except ProviderError as exc:
                     if exc.status != 404:
                         raise
-                    # History expiry is not an empty mailbox. Retain seen IDs during resync.
+                    # History expiry is not an empty mailbox. Retain seen IDs during resync,
+                    # and read the open threads again: their archives in the gap are lost.
                     with self.runtime.transaction() as conn:
                         write_value(conn, "gmail/cursor", "")
+                        write_value(conn, REFRESH, "1")
                     cursor = None
             if cursor is None:
                 await self._pages(None)
+            await self._refresh()
             # Before the unreadable check: one bad message must not hold back every close.
             self._report_holders()
             with self.runtime.transaction() as conn:
@@ -220,6 +225,36 @@ class GmailConnector:
                 # Availability remains degraded even though healthy mail can continue.
                 raise IncompleteSync("Gmail has unreadable messages queued for retry.")
             return True
+
+    async def _refresh(self) -> None:
+        """After history expired, re-read the labels of every open thread's messages; a
+        message Gmail no longer has is forgotten. Kept due until it completes."""
+        with self.runtime.transaction() as conn:
+            if not read_value(conn, REFRESH):
+                return
+            identifiers = state.open_messages(conn)
+        limit = asyncio.Semaphore(8)
+
+        async def read(identifier: str) -> Mail | None:
+            async with limit:
+                try:
+                    return await self._mail(identifier)
+                except ProviderError as exc:
+                    if exc.status == 404:
+                        return None
+                    raise
+
+        # Let every read finish before raising, so no request outlives a failed refresh.
+        answers = await asyncio.gather(*(read(id_) for id_ in identifiers), return_exceptions=True)
+        for answer in answers:
+            if isinstance(answer, BaseException):
+                raise answer
+        with self.runtime.transaction() as conn:
+            for mail in answers:
+                if isinstance(mail, Mail):
+                    state.remember(conn, mail)
+            state.forget(conn, [i for i, m in zip(identifiers, answers, strict=True) if m is None])
+            write_value(conn, REFRESH, "")
 
     async def _pages(self, cursor: str | None) -> None:
         # Capture a checkpoint before listing, so mail arriving mid-snapshot is caught

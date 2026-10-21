@@ -1,9 +1,10 @@
 """The Gmail connector's durable thread state: each message's labels and the last holder report.
 
 A thread's open/closed state is derived from its messages' labels (ADR-0041 point 8): INBOX on
-any message that is not in the trash or spam means open. This module stores those labels, applies history label changes and
-deletions, and remembers the ``app.holder`` payload last reported per thread so a steady mailbox
-stays silent. All functions take the caller's open transaction.
+any message that is not in the trash or spam means open. This module stores those labels,
+applies history label changes and deletions, and remembers the ``app.holder`` payload last
+reported per thread so a steady mailbox stays silent. All functions take the caller's open
+transaction.
 """
 
 import json
@@ -80,6 +81,26 @@ def threads(conn: Any, previous: dict[str, dict[str, Any]]) -> dict[str, holders
     return found
 
 
+def open_messages(conn: Any) -> list[str]:
+    """The stored messages of every thread last reported open, to read again after history
+    expired: the snapshot lists message ids, never the label changes made in the gap."""
+    open_threads = {
+        thread_id for thread_id, body in reported(conn).items() if not body.get("closed")
+    }
+    return [
+        message_id
+        for message_id, thread_id in conn.execute(
+            "SELECT id, thread_id FROM gmail_messages ORDER BY id"
+        ).fetchall()
+        if thread_id in open_threads
+    ]
+
+
+def forget(conn: Any, message_ids: list[str]) -> None:
+    """Drop messages Gmail no longer has."""
+    conn.executemany("DELETE FROM gmail_messages WHERE id=?", ((id_,) for id_ in message_ids))
+
+
 def reported(conn: Any) -> dict[str, dict[str, Any]]:
     """The ``app.holder`` payload last reported per thread (skipping unreadable rows)."""
     out: dict[str, dict[str, Any]] = {}
@@ -116,4 +137,13 @@ def _json(value: Any) -> Any:
         return None
 
 
-__all__ = ["apply", "labels", "remember", "reported", "save", "threads"]
+__all__ = [
+    "apply",
+    "forget",
+    "labels",
+    "open_messages",
+    "remember",
+    "reported",
+    "save",
+    "threads",
+]
