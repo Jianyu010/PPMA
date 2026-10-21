@@ -194,8 +194,7 @@ def _rekey_outcomes(value: Any, mapping: dict[str, str], *, field: str = "") -> 
             return key
 
         return {
-            state_key(key): _rekey_outcomes(item, mapping, field=key)
-            for key, item in value.items()
+            state_key(key): _rekey_outcomes(item, mapping, field=key) for key, item in value.items()
         }
     if isinstance(value, list):
         return [_rekey_outcomes(item, mapping, field=field) for item in value]
@@ -607,9 +606,9 @@ async def test_four_app_soak_history_parallel_dispatch_outcomes_replay_exactly(
     assert _bag(record_observed.ledger, tap=True) == _bag(
         _rekey_outcomes(replay_observed.ledger, id_map), tap=True
     )
-    assert _bag(recorded[1]) == _bag(
-        _rekey_outcomes(replayed[1], id_map)
-    ), "durable message ledger diverged"
+    assert _bag(recorded[1]) == _bag(_rekey_outcomes(replayed[1], id_map)), (
+        "durable message ledger diverged"
+    )
     for label, rec, rep in zip(
         ("surface", "decisions", "dispatches"), recorded[2:5], replayed[2:5], strict=True
     ):
