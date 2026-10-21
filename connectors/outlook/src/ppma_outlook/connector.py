@@ -103,6 +103,9 @@ class Connector:
         self._generation = 0
         """Bumped by a move to another PPMA install; a poll that overlapped one is dropped and
         redone (#630)."""
+        self._pending_reset = False
+        """Set by the reset hook; the next poll takes the reset into memory only if the
+        install switch committed, by re-reading the saved state (#630)."""
 
     def close(self) -> None:
         """Close the runtime's durable store."""
@@ -113,16 +116,33 @@ class Connector:
 
         Runs inside the SDK's install-switch transaction, which also drops the old install's
         commands, outcomes and pending events, so the next poll senses history again. The
-        generation bump makes a poll that is mid-read discard its result instead of committing
-        it over the reset (#630), and the new state is written before it reaches memory, so a
-        rolled-back switch leaves memory as the database is.
+        reset is written to the transaction and flagged pending; memory follows only at the
+        start of the next poll, by re-reading the saved state, so a switch that rolls back
+        after the hook (the SDK still writes the linked-install row) leaves memory and the
+        database as they were instead of re-importing history to the old install (#630).
+        The generation bump makes a poll that is mid-read discard its result instead of
+        committing it over the reset.
         """
         self._generation += 1
         reset = State()  # no snapshot, no created items: the new install knows none of it
         save_state(conn, reset)
-        self.state.snapshot = reset.snapshot
-        self.state.created_by = reset.created_by
-        self.state.imported = reset.imported
+        self._pending_reset = True
+
+    def _adopt_pending_reset(self) -> None:
+        """Take a pending install-switch reset into memory once the switch settled (#630).
+
+        Whether the switch's transaction committed or rolled back is visible only in the
+        database, so memory re-reads the saved state: the reset when it committed, the
+        previous state (plus anything commands changed in between) when it rolled back.
+        """
+        if not self._pending_reset:
+            return
+        self._pending_reset = False
+        with self.runtime.transaction() as conn:
+            fresh = load_state(conn)
+        self.state.snapshot = fresh.snapshot
+        self.state.created_by = fresh.created_by
+        self.state.imported = fresh.imported
 
     # ---------------------------------------------------------------- sensing
 
@@ -161,6 +181,7 @@ class Connector:
     async def sync(self) -> int:
         """Report history (first time) or what changed; return how many changes were queued."""
         async with self.lock:
+            self._adopt_pending_reset()
             first = not self.state.imported
             now = self.clock()
             writes = self.state.writes

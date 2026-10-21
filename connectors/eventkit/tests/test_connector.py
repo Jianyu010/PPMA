@@ -463,6 +463,8 @@ async def test_ui_notify_reaches_the_asker(ppma: FakePpma, tmp_path: Path) -> No
 
 @pytest.mark.anyio
 async def test_another_install_reimports_history(ppma: FakePpma, tmp_path: Path) -> None:
+    from ppma_eventkit.local_state import load_state
+
     store = FakeStore(events=[dentist()])
     link = _link(store, tmp_path, ppma)
     try:
@@ -473,7 +475,9 @@ async def test_another_install_reimports_history(ppma: FakePpma, tmp_path: Path)
         # What NativePairing.connect runs on a move to another install (#554): the SDK
         # transaction resets the connector's sensing state through its hook.
         assert link.runtime.prepare_install("http://127.0.0.1:9999") is True
-        assert link.state.imported is False
+        with link.runtime.transaction() as conn:
+            assert load_state(conn).imported is False  # the database has the reset
+        assert link.state.imported is True  # memory adopts it at the next poll (#630)
         await link.sync()
         assert ppma.types().count("import.started") == 2
     finally:
@@ -482,6 +486,8 @@ async def test_another_install_reimports_history(ppma: FakePpma, tmp_path: Path)
 
 @pytest.mark.anyio
 async def test_a_relink_during_a_poll_still_reimports(ppma: FakePpma, tmp_path: Path) -> None:
+    from ppma_eventkit.local_state import load_state
+
     store = FakeStore(events=[dentist()])
     link = _link(store, tmp_path, ppma)
     try:
@@ -501,7 +507,11 @@ async def test_a_relink_during_a_poll_still_reimports(ppma: FakePpma, tmp_path: 
         link._read = read_then_relink  # type: ignore[method-assign]
         assert await link.sync() == 0  # its snapshot predates the reset: discarded
         link._read = read  # type: ignore[method-assign]
-        assert link.state.imported is False  # the reset stands, not the poll's imported=True
+        # The reset stands in the database; the discarded poll never wrote imported=True to
+        # memory, which follows the store at the next poll (#630).
+        with link.runtime.transaction() as conn:
+            assert load_state(conn).imported is False
+        assert link.state.imported is True
         await link.sync()
         assert ppma.types().count("import.started") == 1  # history again for the new install
     finally:
@@ -533,7 +543,65 @@ async def test_a_failed_reset_write_leaves_memory_as_the_database(
         with link.runtime.transaction() as conn:
             assert load_state(conn).imported is True  # neither did the database
         assert link.runtime.prepare_install("http://127.0.0.1:9999") is True  # a retry switches
-        assert link.state.imported is False
+        with link.runtime.transaction() as conn:
+            assert load_state(conn).imported is False  # the database resets; memory follows
+    finally:
+        link.close()
+
+
+class _FailingSwitch:
+    """Wrap the store's connection so the SDK's own install write fails after the hook.
+
+    The install-switch transaction runs the connector's reset hook and only then writes the
+    ``linked_install`` row (#630): failing that write rolls the hook's reset back with the
+    whole switch, which is exactly the case the hook must not have reached memory for.
+    """
+
+    def __init__(self, conn: Any) -> None:
+        self._conn = conn
+
+    def execute(self, sql: str, params: Any = ()) -> Any:
+        if (
+            sql.startswith("INSERT INTO kv")
+            and params
+            and str(params[0]).startswith("linked_install:")
+        ):
+            raise OSError("disk full")
+        return self._conn.execute(sql, params)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._conn, name)
+
+
+@pytest.mark.anyio
+async def test_a_rolled_back_install_switch_resets_neither_memory_nor_the_next_poll(
+    ppma: FakePpma, tmp_path: Path
+) -> None:
+    from ppma_eventkit.local_state import load_state
+
+    store = FakeStore(events=[dentist()])
+    link = _link(store, tmp_path, ppma)
+    try:
+        link.runtime.prepare_install("http://127.0.0.1:8765")
+        await link.sync()
+        assert link.state.imported is True
+        ppma.posted.clear()
+
+        conn = link.runtime._store._conn
+        link.runtime._store._conn = _FailingSwitch(conn)  # type: ignore[assignment]  # a stand-in whose one write fails
+        try:
+            with pytest.raises(OSError, match="disk full"):
+                link.runtime.prepare_install("http://127.0.0.1:9999")  # rolls back
+        finally:
+            link.runtime._store._conn = conn
+
+        assert link.state.imported is True  # memory never saw the reset
+        assert set(link.state.snapshot.events) == {"u1"}
+        assert link.runtime._store.get_value("linked_install:me") == "http://127.0.0.1:8765"
+        with link.runtime.transaction() as conn2:
+            assert load_state(conn2).imported is True  # neither did the database
+        assert await link.sync() == 0  # the next poll diffs; it does not re-import history
+        assert ppma.posted == []
     finally:
         link.close()
 

@@ -1,5 +1,6 @@
 """The code connector on the App SDK: import sessions, changes, tools, dialogs and pairing."""
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -22,6 +23,8 @@ from ppma_code.sensor import Sensor
 from ppma_code.tools import Tools
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
+
+from .conftest import Repo
 
 NOW = datetime(2026, 10, 19, 9, 0, tzinfo=UTC)
 H = timedelta(hours=1)
@@ -552,7 +555,8 @@ async def test_another_install_reports_history_again(tmp_path: Path, github: Any
         # What NativePairing.connect runs on a move to another install (#554): the SDK
         # transaction resets the connector's sensing state through its hook.
         assert runtime.prepare_install("http://127.0.0.1:9999") is True
-        assert app.first is True
+        with runtime.transaction() as conn:
+            assert app_module._read(conn, FIRST_KEY) == "true"  # memory follows at the next poll
         assert await app.poll_once() >= 1
         await runtime.deliver_outbox()
         assert north.types().count("import.started") == 2
@@ -620,7 +624,108 @@ async def test_a_failed_reset_write_leaves_memory_as_the_database(
         with app.runtime.transaction() as conn:
             assert app_module._read(conn, FIRST_KEY) == "false"  # neither did the database
         assert runtime.prepare_install("http://127.0.0.1:9999") is True  # a retry switches
-        assert app.first is True
+        with app.runtime.transaction() as conn:
+            assert app_module._read(conn, FIRST_KEY) == "true"
+    finally:
+        await close(runtime, client)
+
+
+class _FailingSwitch:
+    """Wrap the store's connection so the SDK's own install write fails after the hook.
+
+    The install-switch transaction runs the connector's reset hook and only then writes the
+    ``linked_install`` row (#630): failing that write rolls the hook's reset back with the
+    whole switch, which is exactly the case the hook must not have reached memory for.
+    """
+
+    def __init__(self, conn: Any) -> None:
+        self._conn = conn
+
+    def execute(self, sql: str, params: Any = ()) -> Any:
+        if (
+            sql.startswith("INSERT INTO kv")
+            and params
+            and str(params[0]).startswith("linked_install:")
+        ):
+            raise OSError("disk full")
+        return self._conn.execute(sql, params)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._conn, name)
+
+
+@pytest.mark.anyio
+async def test_a_rolled_back_install_switch_resets_neither_memory_nor_the_next_poll(
+    tmp_path: Path, github: Any
+) -> None:
+    github.hit(7, title="Add thing")
+    north, client, runtime, app = build(tmp_path, github=github.client())
+    try:
+        runtime.prepare_install("http://127.0.0.1:8765")
+        assert await app.poll_once() >= 1
+        await runtime.deliver_outbox()
+        assert app.first is False
+        before = app.sensor.dump()
+        north.messages.clear()
+
+        conn = runtime._store._conn
+        runtime._store._conn = _FailingSwitch(conn)  # type: ignore[assignment]  # a stand-in whose one write fails
+        try:
+            with pytest.raises(OSError, match="disk full"):
+                runtime.prepare_install("http://127.0.0.1:9999")  # rolls back
+        finally:
+            runtime._store._conn = conn
+
+        assert app.first is False  # memory never saw the reset
+        assert app.sensor.dump() == before
+        assert runtime._store.get_value("linked_install:me") == "http://127.0.0.1:8765"
+        with runtime.transaction() as saved:
+            assert app_module._read(saved, FIRST_KEY) == "false"  # neither did the database
+        assert await app.poll_once() == 0  # the next poll diffs; it does not re-import
+        await runtime.deliver_outbox()
+        assert north.messages == {}
+    finally:
+        await close(runtime, client)
+
+
+@pytest.mark.anyio
+async def test_a_relink_during_observe_starts_the_next_poll_from_empty_cursors(
+    tmp_path: Path, repo: Repo, github: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    github.hit(7, title="Add thing")
+    repo.commit("work: base")
+    north, client, runtime, app = build(tmp_path, repos=[repo.root], github=github.client())
+    try:
+        runtime.prepare_install("http://127.0.0.1:8765")
+        assert await app.poll_once() >= 1
+        await runtime.deliver_outbox()
+        assert app.first is False
+        assert app.sensor.cursors  # the pre-reset world has reflog cursors
+        north.messages.clear()
+
+        started = asyncio.Event()
+        release = asyncio.Event()
+        observe = Sensor.observe
+
+        async def suspended(self: Sensor, first: bool) -> Any:
+            found = await observe(self, first)  # the pre-reset world's result
+            started.set()
+            await release.wait()  # the owner relinks to another PPMA here
+            return found
+
+        monkeypatch.setattr(Sensor, "observe", suspended)
+        task = asyncio.create_task(app.poll_once())
+        await started.wait()
+        assert runtime.prepare_install("http://127.0.0.1:9999") is True
+        release.set()
+        assert await task == 0  # its result predates the reset: discarded
+        monkeypatch.setattr(Sensor, "observe", observe)
+
+        assert app.first is True  # the next poll starts over for the new install
+        assert app.sensor.cursors == {}
+        assert await app.poll_once() >= 1
+        await runtime.deliver_outbox()
+        assert north.types().count("import.started") == 1
     finally:
         await close(runtime, client)
 

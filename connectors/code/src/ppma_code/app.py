@@ -94,6 +94,9 @@ class CodeApp:
         self._later = Snooze()
         self._generation = 0
         """Bumped by every repository edit; a poll that overlapped one is dropped and redone."""
+        self._pending_reset = False
+        """Set by the reset hook; the next poll takes the reset into memory only if the
+        install switch committed, by re-reading the saved state (#630)."""
         self._load()
         self._save_repos()
         runtime.tool(f"{APP}.draft_review_comment")(self.draft_review_comment)
@@ -131,16 +134,39 @@ class CodeApp:
         Runs inside the SDK's install-switch transaction, which also drops the old install's
         commands, outcomes and pending events. The import flag and the sensor's saved state
         both reset — the tracked repositories stay — so the next poll reports history again.
+        The reset is written to the transaction and flagged pending; memory follows only at
+        the start of the next poll, by re-reading the saved state, so a switch that rolls
+        back after the hook (the SDK still writes the linked-install row) leaves memory and
+        the database as they were instead of re-importing history to the old install (#630).
         The generation bump makes a poll that is mid-observe discard its result instead of
-        committing it over the reset (#630), and the new state is written before it reaches
-        memory, so a rolled-back switch leaves memory as the database is.
+        committing it over the reset.
         """
         self._generation += 1
         reset = {"roots": self.sensor.dump().get("roots")}
         _write(conn, FIRST_KEY, "true")
         _write(conn, SENSOR_KEY, json.dumps(reset))
-        self.first = True
-        self.sensor.load(reset)
+        self._pending_reset = True
+
+    def _adopt_pending_reset(self) -> None:
+        """Take a pending install-switch reset into memory once the switch settled (#630)."""
+        if self._pending_reset:
+            self._pending_reset = False
+            self._reload_saved_state()
+
+    def _reload_saved_state(self) -> None:
+        """Re-read the saved sensing state: the store is the truth once a change settled.
+
+        Whether an install switch's transaction committed or rolled back is visible only in
+        the database, so memory re-reads the saved state: the reset when it committed, the
+        previous state when it rolled back. A poll that overlapped a switch or a repository
+        edit also lands here — its own result is discarded, and the sensor must not keep the
+        cursors and items of the world it read before the change (#630).
+        """
+        with self.runtime.transaction() as conn:
+            self.first = _read(conn, FIRST_KEY) != "false"
+            raw = _read(conn, SENSOR_KEY)
+        if raw is not None:
+            self.sensor.load(json.loads(raw))
 
     def _save_repos(self, repos: list[Path] | None = None) -> None:
         """Track ``repos`` (the sensor's own by default) and save its state."""
@@ -215,12 +241,20 @@ class CodeApp:
         A ``GitHubError`` from ``observe`` escapes before any transaction opens, so the previous
         state stands and nothing is queued: the next poll tries again.
         """
+        self._adopt_pending_reset()
         first = self.first
         now = self.clock.now()
         generation = self._generation
         changes, adopt = await self.sensor.observe(first)
         if generation != self._generation:
-            logger.info("The repositories changed during the poll; polling again next time.")
+            logger.info(
+                "The repositories or the linked install changed during the poll; "
+                "polling again next time."
+            )
+            # Unlike the ``_commit`` failure path below, the sensor never adopted this poll's
+            # result — but it may still hold the pre-change world (a reset that has since
+            # committed left the store, not memory, holding the new state), so reload it.
+            self._reload_saved_state()
             return 0
         before = self.sensor.dump()
         try:
