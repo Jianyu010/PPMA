@@ -101,6 +101,13 @@ async def load_manifests(state: StateReader) -> dict[str, AppManifest]:
     return found
 
 
+def _inbox_not_yet_seen(app: str, streams: Mapping[str, str], space: str | None) -> bool:
+    """The inbox in a space it follows, before liveness wrote its first stream record: it runs
+    inside PPMA, so a missing record means the first poll has not run yet, not that it is gone.
+    An explicit ``disconnected`` record still marks it (#646 review F4)."""
+    return app == records.INBOX_APP and _inbox_unmet(space) is None and app not in streams
+
+
 def render_tools(
     manifests: Mapping[str, AppManifest],
     usage: Mapping[str, str],
@@ -143,6 +150,7 @@ def render_tools(
                     if streams is not None
                     and app not in records.NO_USER_APPS
                     and streams.get(app) != "ok"
+                    and not _inbox_not_yet_seen(app, streams, space)
                     else {}
                 ),
                 **(

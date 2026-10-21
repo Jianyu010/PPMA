@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from ppma.core import records
 from ppma.core.commander.tools import check_command, load_manifests, render_tools, user_target
 from ppma.storage.adapters.memory import InMemoryStateStore
 from ppma_contracts.manifest import AppManifest
@@ -283,3 +284,18 @@ def test_a_command_to_the_inbox_in_another_space_names_the_fixable_problem_first
         "the PPMA inbox reads only space `me`, not `s1`; "
         "tell or ask the user through an app the user uses here"
     )
+
+
+def test_the_inbox_is_not_marked_disconnected_before_its_first_stream_record() -> None:
+    """#646 review F4: right after a start ``me`` has no ``streams/inbox`` record yet; the
+    in-process inbox is not ``connected: false`` for that, but a ``disconnected`` record is."""
+    manifests = {
+        records.INBOX_APP: AppManifest(app=records.INBOX_APP, version="0", display_name="PPMA")
+    }
+
+    def connected(streams: dict[str, str]) -> object:
+        block = json.loads(render_tools(manifests, {}, streams, space=records.OWNER_SPACE))
+        return {app["app"]: app.get("connected") for app in block["apps"]}[records.INBOX_APP]
+
+    assert connected({}) is None
+    assert connected({records.INBOX_APP: "disconnected"}) is False
