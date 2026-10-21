@@ -123,22 +123,34 @@ def fingerprint(connection: sqlite3.Connection) -> str:
         is not None
     ):
         present = {
-            str(row[0])
+            (str(row[0]), str(row[1]))
             for row in connection.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'budget_rev_%'"
+                "SELECT name, tbl_name, sql FROM sqlite_master "
+                "WHERE type = 'trigger' AND name LIKE 'budget_rev_%'"
             )
+            # A trigger with a correct name on the wrong table, or a no-op
+            # trigger on the correct table, cannot certify a budget revision.
+            if row[2] is not None
+            and "update budget_revision set revision = revision + 1 where id = 1"
+            in " ".join(str(row[2]).lower().split())
         }
         required = {
-            f"budget_rev_{table}_{event}"
+            (f"budget_rev_{table}_{event}", table)
             for table in tables
             for event in ("insert", "update", "delete")
         }
         if required.issubset(present):
-            row = connection.execute(
-                "SELECT revision, generation FROM budget_revision WHERE id = 1"
-            ).fetchone()
+            try:
+                row = connection.execute(
+                    "SELECT revision, generation FROM budget_revision WHERE id = 1"
+                ).fetchone()
+            except (sqlite3.OperationalError, ValueError, TypeError):
+                row = None
             if row is not None:
-                return f"{base}:g{row[1]!s}:r{int(row[0])}"
+                try:
+                    return f"{base}:g{row[1]!s}:r{int(row[0])}"
+                except (ValueError, TypeError):
+                    pass
     # A reservation can change pending -> unknown -> settled without changing
     # the row count. Hash every persisted obligation and ceiling (not just SUM),
     # streaming rows to avoid materialising the ledger in memory.
