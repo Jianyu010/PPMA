@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import base64
 import binascii
-import re
 import urllib.parse
 from collections.abc import Callable
 from dataclasses import replace
@@ -112,13 +111,35 @@ def _decode_data_uri(name: str, uri: str) -> tuple[str, bytes]:
                         too_big = True
                         break
             if not too_big:
-                valid_escapes = sum(1 for _ in re.finditer(r"%[0-9a-fA-F]{2}", payload))
-                too_big = encoded_len - 2 * valid_escapes > MAX_INLINE_BYTES
+                # This lower bound cheaply rejects obvious oversize input.
+                # A valid %XX may save two bytes; malformed '%' saves none.
+                too_big = encoded_len - 2 * payload.count("%") > MAX_INLINE_BYTES
             if too_big:
                 error = AttachmentError(f"attachment {name!r}: data: URI exceeds inline limit")
                 error.calls = 0
                 raise error
-            data = urllib.parse.unquote_to_bytes(payload)
+            # Decode bounded slices, avoiding an O(millions) regex/Match pass
+            # and never materializing an oversized decoded byte string.
+            chunks: list[bytes] = []
+            decoded_len = 0
+            start = 0
+            while start < len(payload):
+                end = min(start + 64 * 1024, len(payload))
+                if end < len(payload):
+                    # Keep a percent escape whole across chunk boundaries.
+                    if payload[end - 1] == "%":
+                        end -= 1
+                    elif payload[end - 2] == "%":
+                        end -= 2
+                chunk = urllib.parse.unquote_to_bytes(payload[start:end])
+                decoded_len += len(chunk)
+                if decoded_len > MAX_INLINE_BYTES:
+                    error = AttachmentError(f"attachment {name!r}: data: URI exceeds inline limit")
+                    error.calls = 0
+                    raise error
+                chunks.append(chunk)
+                start = end
+            data = b"".join(chunks)
     except (ValueError, binascii.Error) as exc:
         error = AttachmentError(f"attachment {name!r}: malformed data: URI ({type(exc).__name__})")
         error.calls = 0
