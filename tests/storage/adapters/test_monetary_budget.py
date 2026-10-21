@@ -704,6 +704,7 @@ def test_revision_setup_failure_closes_owned_connection_but_not_injected(
     finally:
         external.close()
 
+
 def test_savepoint_begin_failure_closes_owned_budget_connection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
