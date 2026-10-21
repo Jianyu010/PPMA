@@ -583,7 +583,9 @@ def codex_problems(threads: list[dict[str, Any]]) -> list[str]:
     return []
 
 
-def auto_problems(gh: GitHub, pull: dict[str, Any], required: list[str]) -> list[str]:
+def auto_problems(
+    gh: GitHub, pull: dict[str, Any], required: list[str], *, history: Any = None
+) -> list[str]:
     """Why the automatic route may not pass the PR's head (empty when it may)."""
     number, sha = int(pull["number"]), pull["head"]["sha"]
     labels = {label["name"] for label in pull.get("labels", [])}
@@ -593,6 +595,12 @@ def auto_problems(gh: GitHub, pull: dict[str, Any], required: list[str]) -> list
         return ["the PR is a draft"]
     if HOLD_NAMES & set(labels):
         return [f"the PR is on `{HOLD}`"]
+    # Re-evaluate applicability after later merges or changes to linked Issues.
+    from scripts.ci_pr_relevance import relevance_problems
+
+    stale = relevance_problems(gh, pull, history=history)
+    if stale:
+        return stale
     if pull.get("mergeable") is False:
         return ["the PR conflicts with its base"]
     if pull.get("mergeable") is None:
@@ -619,7 +627,15 @@ def auto_problems(gh: GitHub, pull: dict[str, Any], required: list[str]) -> list
     return problems
 
 
-def auto(gh: GitHub, number: int, required: list[str], run_url: str, wait: bool = True) -> None:
+def auto(
+    gh: GitHub,
+    number: int,
+    required: list[str],
+    run_url: str,
+    wait: bool = True,
+    *,
+    history: Any = None,
+) -> None:
     """Post ``merge-gate`` on the PR's head by the automatic route (no label).
 
     With ``wait`` off (the sweep), a PR whose ``mergeable`` GitHub has not computed yet does not
@@ -635,18 +651,28 @@ def auto(gh: GitHub, number: int, required: list[str], run_url: str, wait: bool 
         if attempt:
             print(f"auto: #{number}: mergeability was being recomputed; judging again")
             time.sleep(REJUDGE_DELAY_S)
-        if not _judge(gh, number, required, run_url, wait):
+        if not _judge(gh, number, required, run_url, wait, history=history):
             return
 
 
-def _judge(gh: GitHub, number: int, required: list[str], run_url: str, wait: bool) -> bool:
+def _judge(
+    gh: GitHub,
+    number: int,
+    required: list[str],
+    run_url: str,
+    wait: bool,
+    *,
+    history: Any = None,
+) -> bool:
     """One judgement of ``auto``; True when only GitHub recomputing ``mergeable`` stopped it."""
     pull = gh.pull(number, wait=wait)
     if LABEL in {label["name"] for label in pull.get("labels", [])}:
         print(f"auto: #{number} has `{LABEL}`; the human route posts the gate")
         return False
     unknown = not wait and pull.get("mergeable") is None and pull.get("state", "open") == "open"
-    problems = auto_problems(gh, {**pull, "mergeable": True} if unknown else pull, required)
+    problems = auto_problems(
+        gh, {**pull, "mergeable": True} if unknown else pull, required, history=history
+    )
     if not wait and NO_REVIEW in problems and _only_waiting(problems):
         note = rerun_review(gh, pull["head"]["sha"])
         if note:  # first, since the status shows only the first problem
@@ -660,11 +686,15 @@ def _judge(gh: GitHub, number: int, required: list[str], run_url: str, wait: boo
         if _changed(now, pull):
             print(f"auto: #{number}: the PR changed while it was judged; nothing posted")
             return _recomputing(now, pull)
+        if gh.gate_description(pull["head"]["sha"]) == AUTO_SUCCESS:
+            return False  # identical periodic evaluations are a no-op
         return _post(gh, pull, "success", AUTO_SUCCESS, run_url, required)
     if any("concluded" in p for p in problems):
         print(f"auto: #{number}: {problems[0]} (revoke has failed the gate)")
         return False
-    _post(gh, pull, "pending", f"{AUTO_PENDING}{problems[0]}", run_url, required)
+    description = f"{AUTO_PENDING}{problems[0]}"
+    if gh.gate_description(pull["head"]["sha"]) != description[:140]:
+        _post(gh, pull, "pending", description, run_url, required)
     return False
 
 
@@ -776,6 +806,9 @@ def sweep(gh: GitHub, required: list[str], run_url: str, budget_s: float = SWEEP
     gh.deadline = start + budget_s + SWEEP_GRACE_S  # listing the PRs counts too
     pull: dict[str, Any] = {"number": "none"}
     try:
+        from scripts.ci_pr_relevance import MergeHistory
+
+        history = MergeHistory(gh)
         pulls = sorted(gh.open_pulls(), key=lambda p: int(p["number"]))
         if pulls:
             first = int(time.time() // SWEEP_SLOT_S) % len(pulls)
@@ -788,7 +821,7 @@ def sweep(gh: GitHub, required: list[str], run_url: str, budget_s: float = SWEEP
                 continue
             description = gh.gate_description(pull["head"]["sha"])
             if description == AUTO_SUCCESS or description.startswith(AUTO_PENDING):
-                auto(gh, int(pull["number"]), required, run_url, wait=False)
+                auto(gh, int(pull["number"]), required, run_url, wait=False, history=history)
     except BudgetSpent as spent:
         print(f"auto: sweep time is up before {spent}; #{pull['number']} and later left over")
     finally:
@@ -851,6 +884,14 @@ def guard(gh: GitHub, event: dict[str, Any], required: list[str], run_url: str) 
         auto(gh, number, required, run_url)
         return False
     label = (event.get("label") or {}).get("name")
+    if label == "pr/still-relevant" and action in ("labeled", "unlabeled"):
+        if LABEL in labels:
+            # A renewed human attestation must wake an already-ready PR whose gate
+            # went pending while the maintainer was reviewing new evidence.
+            finish(gh, number, sha, "success", run_url, required)
+        else:
+            auto(gh, number, required, run_url)
+        return False
     if label in HOLD_NAMES and action in ("labeled", "unlabeled") and LABEL not in labels:
         auto(gh, number, required, run_url)
         return False
@@ -862,7 +903,11 @@ def guard(gh: GitHub, event: dict[str, Any], required: list[str], run_url: str) 
     if action != "labeled":
         return False
     sender = event["sender"]["login"]
-    problems = ready_problems(gh.role(sender), gh.pull(number), gh.check_runs(sha), required)
+    current = gh.pull(number)
+    problems = ready_problems(gh.role(sender), current, gh.check_runs(sha), required)
+    from scripts.ci_pr_relevance import relevance_problems
+
+    problems += relevance_problems(gh, current)
     if problems:
         gh.remove_label(number)
         gh.comment(
@@ -898,7 +943,13 @@ def finish(
     elif tier1:
         gh.status(sha, "failure", f"tier 1 is no longer green: {tier1[0]}", run_url)
     elif still_ready:
-        gh.status(sha, "success", "reviewed, tier 1 and scenario gate passed", run_url)
+        from scripts.ci_pr_relevance import relevance_problems
+
+        stale = relevance_problems(gh, pr)
+        if stale:
+            gh.status(sha, "pending", stale[0][:140], run_url)
+        else:
+            gh.status(sha, "success", "reviewed, tier 1 and scenario gate passed", run_url)
     else:
         auto(gh, number, required, run_url)  # `ready` was removed: back to the automatic route
 

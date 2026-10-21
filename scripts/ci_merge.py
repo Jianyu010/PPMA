@@ -154,6 +154,13 @@ def still_mergeable(
         return "a draft now"
     if HOLD_NAMES & set(labels):
         return f"`{HOLD}` added"
+    # Fail closed even when a green gate was posted before another merge or
+    # linked Issue update; the final preflight reads current GitHub evidence.
+    from scripts.ci_pr_relevance import relevance_problems
+
+    stale = relevance_problems(gh, pull)
+    if stale:
+        return stale[0]
     if (pull.get("head") or {}).get("sha", sha) != sha:
         return "pushed since"
     gate = gate_state(gh, sha)
@@ -188,6 +195,9 @@ def facts(gh: GitHub, required: list[str], checks: GitHub | None = None) -> list
     token is not granted the Checks permission); ``gh`` when not given.
     """
     checks = checks or gh
+    from scripts.ci_pr_relevance import MergeHistory
+
+    history = MergeHistory(gh)  # snapshot reused only for queue planning, never for preflight
     pulls: list[Pull] = []
     for item in gh.pages(f"/pulls?state=open&base={BASE}"):
         number, sha = int(item["number"]), str(item["head"]["sha"])
@@ -198,6 +208,14 @@ def facts(gh: GitHub, required: list[str], checks: GitHub | None = None) -> list
         gate = gate_state(gh, sha)
         if gate == "success" and tier1_problems(checks.check_runs(sha), required):
             gate = "pending"
+        if gate == "success":
+            # A green commit status alone does not prove the old PR remains
+            # applicable after newer merges or linked Issue changes.
+            from scripts.ci_pr_relevance import relevance_problems
+
+            current = gh.call("GET", f"/pulls/{number}") or {}
+            if relevance_problems(gh, current, history=history):
+                gate = "pending"
         if gate != "success":
             # One read, no wait: a conflict stops tier 1 itself, so it is reported either way.
             detail = gh.call("GET", f"/pulls/{number}") or {}
