@@ -61,7 +61,12 @@ def _assert_required_parity(workflow: str, makefile: str) -> None:
         assert run_lines == [f"run: {command}"], f"{name}: gate omitted, changed or masked"
         assert "continue-on-error" not in step, f"{name}: fail-open gate"
         if target in {"review-tool-test", "conformance-linking", "conformance-connectors"}:
-            assert "timeout-minutes: 5" in step, f"{name}: unbounded new CI step"
+            timeout_lines = [
+                line.strip()
+                for line in step.splitlines()
+                if line.startswith("        timeout-minutes:")
+            ]
+            assert timeout_lines == ["timeout-minutes: 5"], f"{name}: invalid five-minute step watchdog"
         positions.append(workflow.index(f"      - name: {name}\n"))
     assert positions == sorted(positions), "CI gates differ from local make check order"
     assert "steps.tags.outcome == 'success'" in _step(
@@ -100,6 +105,24 @@ def test_required_ci_matches_full_local_check() -> None:
             "        timeout-minutes: 5",
             "      - name: Connector linking (make conformance-linking)\n"
             "        timeout-minutes: 30",
+        ),
+        (
+            "      - name: Connector linking (make conformance-linking)\n"
+            "        timeout-minutes: 5",
+            "      - name: Connector linking (make conformance-linking)\n"
+            "        timeout-minutes: 50",
+        ),
+        (
+            "      - name: Connector linking (make conformance-linking)\n"
+            "        timeout-minutes: 5",
+            "      - name: Connector linking (make conformance-linking)\n"
+            "        # timeout-minutes: 5",
+        ),
+        (
+            "      - name: Connector linking (make conformance-linking)\n"
+            "        timeout-minutes: 5",
+            "      - name: Connector linking (make conformance-linking)\n"
+            "        # timeout-minutes: 5\n        timeout-minutes: 50",
         ),
     ],
 )
