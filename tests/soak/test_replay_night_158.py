@@ -5,6 +5,7 @@ streamed commands, stand-in outcomes and the inbox. No live network or engine is
 on replay. Compare causal business records, not diagnostic tap cursors or scheduling order.
 """
 
+import hashlib
 import itertools
 import json
 import re
@@ -23,7 +24,9 @@ import ppma.bootstrap.wiring as wiring
 import ppma.runtime.observe.liveness as liveness
 from ppma.bootstrap import build
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
-from ppma.hyper_agent.ports import AskRequest
+from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
+from ppma.hyper_agent.adapters.replay.cassette import ReplayMiss
+from ppma.hyper_agent.ports import AskRequest, ContextBlock, TextShape
 from tests.api import system_helpers as v0
 from tests.soak import driver, scenario
 from tests.soak.checks import run_checks
@@ -116,6 +119,100 @@ def _no_egress(*args: Any, **kwargs: Any) -> Any:
     raise AssertionError("a replay attempted live network, provider, CLI or sandbox egress")
 
 
+
+def _fingerprint(content: str) -> str:
+    """Hash request context; never put raw app or user content in CI logs."""
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def _ask_trace(request: AskRequest, key: str) -> dict[str, Any]:
+    """Capture the *actual* ReplayAgent key and ordered event/burst membership."""
+    blocks = []
+    event_ids: list[str] = []
+    burst_ids: list[str] = []
+    for block in request.context:
+        blocks.append(
+            {"label": block.label, "sha256": _fingerprint(block.content), "bytes": len(block.content.encode("utf-8"))}
+        )
+        if block.label not in {"EVENT", "EVENTS", "CHUNK"}:
+            continue
+        try:
+            parsed = json.loads(block.content)
+        except (TypeError, ValueError):
+            continue
+        members = parsed if isinstance(parsed, list) else [parsed]
+        ids = [
+            member["id"]
+            for member in members
+            if isinstance(member, dict) and isinstance(member.get("id"), str)
+        ]
+        event_ids.extend(ids)
+        if block.label == "EVENTS":
+            burst_ids.extend(ids)
+    return {
+        "task": request.task,
+        "key": key,
+        "instructions_sha256": _fingerprint(request.instructions),
+        "question_sha256": _fingerprint(request.question),
+        "context_sha256": _fingerprint(json.dumps(blocks, sort_keys=True)),
+        "blocks": blocks,
+        "event_ids": event_ids,
+        "burst_ids": burst_ids,
+        "miss": False,
+    }
+
+
+def _trace_diagnosis(traces: dict[str, list[dict[str, Any]]]) -> str:
+    """The first miss and order difference, with neighbouring record/burst evidence."""
+    recorded, replayed = traces["record"], traces["replay"]
+    first_miss = next((row for row in replayed if row["miss"]), None)
+    first_order = next(
+        (
+            {"index": index, "record": recorded[index], "replay": replayed[index]}
+            for index in range(min(len(recorded), len(replayed)))
+            if recorded[index]["key"] != replayed[index]["key"]
+        ),
+        None,
+    )
+    counterpart = (
+        next((row for row in recorded if row["task"] == first_miss["task"]), None)
+        if first_miss is not None
+        else None
+    )
+    report = {
+        "record_count": len(recorded),
+        "replay_count": len(replayed),
+        "first_replay_miss": first_miss,
+        "first_record_same_task": counterpart,
+        "first_order_difference_not_necessarily_causal": first_order,
+        "record_bursts": [row for row in recorded if row["burst_ids"]][:12],
+        "replay_bursts": [row for row in replayed if row["burst_ids"]][:12],
+    }
+    return json.dumps(report, ensure_ascii=False, sort_keys=True)
+
+
+def test_ask_trace_reports_burst_membership_without_context_content() -> None:
+    """Diagnostics keep member order and do not leak private content into CI."""
+    request = AskRequest(
+        task="ingest.burst_jurisdiction",
+        instructions="private instructions",
+        question="private question",
+        shape=TextShape(),
+        context=(
+            ContextBlock(
+                label="EVENTS",
+                content='[{"id":"event-2","summary":"secret"},{"id":"event-1"}]',
+            ),
+        ),
+    )
+    snapshot = _ask_trace(request, "actual-cassette-key")
+    assert snapshot["key"] == "actual-cassette-key"
+    assert snapshot["event_ids"] == ["event-2", "event-1"]
+    assert snapshot["burst_ids"] == ["event-2", "event-1"]
+    assert "secret" not in json.dumps(snapshot)
+    assert "private" not in json.dumps(snapshot)
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("policy", ["s1", "s2"])
 async def test_four_app_soak_history_parallel_dispatch_outcomes_replay_exactly(
@@ -132,6 +229,23 @@ async def test_four_app_soak_history_parallel_dispatch_outcomes_replay_exactly(
     monkeypatch.setattr(bootstrap, "_utcnow", lambda: AT)
     monkeypatch.setattr(imports, "_now", lambda: AT)
     monkeypatch.setattr(driver, "datetime", _FixedDatetime)
+
+    # Observe the real key function immediately before cassette lookup, including misses.
+    # This changes neither the ReplayAgent result nor the strict no-egress replay gate.
+    original_ask = ReplayAgent.ask
+    traces: dict[str, list[dict[str, Any]]] = {"record": [], "replay": []}
+
+    async def traced_ask(self: ReplayAgent, request: AskRequest) -> Any:
+        mode = self._cassette.mode
+        row = _ask_trace(request, self._key(request))
+        traces[mode].append(row)
+        try:
+            return await original_ask(self, request)
+        except ReplayMiss:
+            row["miss"] = True
+            raise
+
+    monkeypatch.setattr(ReplayAgent, "ask", traced_ask)
 
     cassette = tmp_path / "night.cassette.json"
     config: dict[str, Any] = {
@@ -208,11 +322,16 @@ async def test_four_app_soak_history_parallel_dispatch_outcomes_replay_exactly(
     for name in ("create_connection", "getaddrinfo", "gethostbyname", "gethostbyname_ex"):
         monkeypatch.setattr(socket, name, _no_egress)
     monkeypatch.setattr(ssl.SSLContext, "wrap_socket", _no_egress)
-    replayed = await take(
-        "replay", inference="replay", agent="fake" if policy == "s1" else "openai"
-    )
+    try:
+        replayed = await take(
+            "replay", inference="replay", agent="fake" if policy == "s1" else "openai"
+        )
+    except ReplayMiss:
+        pytest.fail("unhandled ReplayMiss; " + _trace_diagnosis(traces))
     replay_observed = replayed[0]
-    assert not [check for check in run_checks(replay_observed) if not check.ok]
+    failed = [check for check in run_checks(replay_observed) if not check.ok]
+    assert not failed, f"{failed!r}; replay trace: {_trace_diagnosis(traces)}"
+    assert not any(row["miss"] for row in traces["replay"]), _trace_diagnosis(traces)
     assert set(replay_observed.phases) == {"history", "operations"}
     assert replayed[5]["live"]["asks"] == 0
     assert replayed[5]["hits"]["asks"] > 0
