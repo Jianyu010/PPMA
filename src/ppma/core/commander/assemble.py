@@ -70,9 +70,9 @@ same question back.
 Suggested answers (#1045): a ``ui.ask`` the model sends with no ``options`` gains the user's past
 answers to similar questions as quick choices (``asked.suggested_answers``: relevance times a
 recency decay, at most three, one prior answer enough) and keeps ``allow_free_text`` true. The
-fill happens after the checks, at issue: the strings are the user's own earlier words, so the
-Core invents no text, and they do not pass the copied-content check. Options the model gave are
-left alone, in their order.
+strings are the user's own earlier words, so the Core invents no text; the fill comes before the
+checks, so they pass the copied-content record and rule 13 like any text, and one an app is not
+cleared for is left out. Options the model gave are left alone, in their order.
 """
 
 import logging
@@ -349,7 +349,7 @@ class _Assembly:
         rule 2 acknowledgement, the rule 12 notice): rule 13 is not applied again.
         """
         meant_for = answered.target
-        answered = self._for_user(answered)
+        answered = self._suggested(self._for_user(answered))
         reason = check_command(answered.target, answered.type, answered.args, self._view.manifests)
         ref = f"{answered.target}.{answered.type}"
         to_user = answered.type.startswith(UI_PREFIX)
@@ -402,7 +402,7 @@ class _Assembly:
             CommandDraft(
                 target=answered.target,
                 type=answered.type,
-                args=self._suggested_args(answered),
+                args=dict(answered.args),
                 confidence=min(1.0, max(0.0, answered.confidence)),
                 calibrated=False,
                 rationale=rationale if rationale is not None else answered.reason,
@@ -461,29 +461,40 @@ class _Assembly:
             "is an answer, do not ask it again"
         )
 
-    def _suggested_args(self, answered: CommandAnswer) -> dict[str, object]:
-        """The command's args; a ``ui.ask`` without ``options`` gains the user's past answers to
-        similar questions as quick choices (#1045).
+    def _suggested(self, answered: CommandAnswer) -> CommandAnswer:
+        """``answered``; a ``ui.ask`` without ``options`` gains the user's past answers to similar
+        questions as quick choices (#1045).
 
-        Called once the command passed every check: the options are the user's own earlier
-        words (never the Core's), so they do not go through the copied-content check, and
-        ``allow_free_text`` is kept true so the user can still answer freely. A command the
-        model gave options keeps them as they are.
+        Filled before the checks, so the final args go through ``check_command``, the
+        copied-content record (provenance, ``relied_on``) and rule 13 like any other text (#1066
+        review F1). A past answer that copies an entry the target is not cleared for is left out
+        rather than withholding the ask. ``allow_free_text`` is kept true; options the model gave
+        are left alone.
         """
-        args: dict[str, object] = dict(answered.args)
-        if answered.type != UI_ASK or args.get("options"):
-            return args
-        suggested = asked.suggested_answers(
-            self._view.asked,
-            str(args.get("question", "")),
-            answered.about,
-            self._settings.now,
-        )
+        if answered.type != UI_ASK or answered.args.get("options"):
+            return answered
+        suggested = [
+            option
+            for option in asked.suggested_answers(
+                self._view.asked,
+                str(answered.args.get("question", "")),
+                answered.about,
+                self._settings.now,
+            )
+            if self._may_carry(answered.target, option)
+        ]
         if not suggested:
-            return args
-        args["options"] = list(suggested)
-        args["allow_free_text"] = True
-        return args
+            return answered
+        args = {**answered.args, "options": suggested, "allow_free_text": True}
+        return answered.model_copy(update={"args": args})
+
+    def _may_carry(self, target: str, text: str) -> bool:
+        """Whether ``text`` copies no entry ``target`` is not cleared for (rule 13)."""
+        if flow_check.to_owner(target, UI_ASK, self._view.space):
+            return True
+        copied = self.content.copied_from({"options": [text]})
+        pairs = self._view.labeller.pairs(entry_sources(self._view.entries, copied))
+        return not copied or not flow_check.holds(target, pairs, self._view.flow)
 
     def _asks_in_row(self) -> int:
         """A new ``ui.ask``'s place in its chain: one more than the longest chain of an answered

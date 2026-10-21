@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from ppma.core.commander.asked import (
+    ANSWER_CHARS,
     ASKED_LIMIT,
     past_asks,
     recent,
@@ -195,3 +196,23 @@ def test_the_same_question_about_different_items_suggests() -> None:
     assert suggested_answers(past, question, (), NOW) == ("me",)
     unrelated = 'Should I close issue #1020 "Calendar sync drops recurring events"?'
     assert suggested_answers(past, unrelated, (), NOW) == ()
+
+
+def test_a_different_verb_or_a_negation_is_not_the_same_shape() -> None:
+    """#1066 review F2: shapes must contain each other, and agree on negation."""
+    past = past_asks([_answered("book", "Should I book the flight to Paris?", "yes")])
+    assert suggested_answers(past, "Should I cancel the flight to Paris?", (), NOW) == ()
+    assert suggested_answers(past, "Should I not book the flight to Paris?", (), NOW) == ()
+    assert suggested_answers(past, "Should I book the flight to Paris on 3 May?", (), NOW) == (
+        "yes",
+    )
+
+
+def test_a_long_answer_is_no_quick_choice_and_asked_shows_it_short() -> None:
+    """#1066 review F3: a pasted paragraph is not offered, and ``ASKED`` clips it."""
+    long = "me, " + "and some reasons why " * 20
+    past = past_asks([_answered("long", WHO, long), _answered("two", WHO, "first\nsecond")])
+    assert suggested_answers(past, WHO_NEXT, (), NOW) == ()
+    shown = past[0].rendered()["answer"]
+    assert "\n" not in shown
+    assert len(shown) <= ANSWER_CHARS
