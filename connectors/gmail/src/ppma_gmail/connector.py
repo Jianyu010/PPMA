@@ -212,12 +212,13 @@ class GmailConnector:
                     cursor = None
             if cursor is None:
                 await self._pages(None)
+            # Before the unreadable check: one bad message must not hold back every close.
+            self._report_holders()
             with self.runtime.transaction() as conn:
                 unresolved = conn.execute("SELECT 1 FROM gmail_pending LIMIT 1").fetchone()
             if unresolved:
                 # Availability remains degraded even though healthy mail can continue.
                 raise IncompleteSync("Gmail has unreadable messages queued for retry.")
-            self._report_holders()
             return True
 
     async def _pages(self, cursor: str | None) -> None:
