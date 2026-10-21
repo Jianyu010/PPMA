@@ -18,7 +18,7 @@ repaired before the verb applies and the repair is named in the rationale (#961)
 """
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
 from ppma.core.ingestor.entry_ids import repair_application
@@ -193,15 +193,13 @@ def apply_all(
             continue
         # Only the model's own ids are repaired (#961): a redirect's target is the Core's.
         application, repairs = repair_application(item.application, verb, before)
-        if repairs:
-            joined = "; ".join(part for part in (application.reason, *repairs) if part)
-            application = application.model_copy(update={"reason": joined})
         if application.verb == "observe" and "reinforce" in verbs:
             redirect = _same_identity_redirect(
                 application, item.actor, item.records, entries, categories
             )
             if redirect is not None:
-                application = redirect
+                # The redirect keeps only the record, so no repaired id reaches the verb.
+                application, repairs = redirect, ()
                 verb = verbs["reinforce"]
         for spec in verb.args:
             if spec.type != "entry_id":
@@ -218,7 +216,9 @@ def apply_all(
             ids=ids,
             categories=categories,
         )
-        if repairs and isinstance(result, Dropped):
+        if repairs and isinstance(result, Applied):
+            result = replace(result, reason="; ".join(p for p in (result.reason, *repairs) if p))
+        elif repairs:
             result = Dropped(result.verb, f"{result.reason} ({'; '.join(repairs)})")
         results.append(result)
     return Applications(tuple(results), tuple(relied))

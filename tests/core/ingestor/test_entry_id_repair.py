@@ -174,3 +174,23 @@ def test_repair_id_matches_a_lowercase_stored_id_within_distance() -> None:
 
 def test_repair_id_two_ids_equal_up_to_case_is_none() -> None:
     assert repair_id(f"{REAL}:1", (REAL.lower(), REAL.title())) is None
+
+
+def test_apply_all_names_no_repair_a_redirect_discarded() -> None:
+    """A redirected observe keeps only its record: its repaired link is named nowhere (#961 F4)."""
+    data = {"subject": "user", "relation": "tennis partner", "object": "Alex"}
+    entries: Entries = {
+        "r1": entry("r1", category="relation", data=data, tier=Tier.PROFILE),
+        REAL: entry(REAL),
+    }
+    records = (ExtractRecord(category="relation", text="Alex is a tennis partner", data=data),)
+    observe = VerbApplication(
+        verb="observe",
+        args={"record": 0, "confidence": 0.9, "links": [{"kind": "about", "to": _near()}]},
+        reason="again",
+    )
+    pending = [Pending(core_actor(), observe, records)]
+    outcome = apply_all(entries, pending, verbs=VERBS, categories=CATEGORIES, ids=counter_ids())
+    assert [applied.verb for applied in outcome.applied] == ["reinforce"]
+    assert outcome.applied[0].changed == ("r1",)
+    assert "repaired" not in " | ".join(outcome.lines())
