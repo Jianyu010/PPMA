@@ -267,3 +267,19 @@ async def test_a_foreign_outage_record_is_skipped_not_fatal() -> None:
         SPACE, stream_event("ok", message_id=EVENT3, since=2), skip_gate=True, decision_id=DECISION
     )
     assert "stream reconnect" not in proposal.rationale
+
+
+async def test_a_naive_stored_since_is_not_later_and_fails_no_run() -> None:
+    """Review F5: a stored ``since`` without a timezone compares as not later, never raises."""
+    ingestor, _, state = build(DISCONNECT_SCRIPT)
+    await seed(state, entry("s1", text="notes command stream disconnected", until=at(24)))
+    naive = at(5).replace(tzinfo=None).isoformat()
+    await write(
+        state,
+        SPACE,
+        (Delta(outage_key("notes"), {"app": "notes", "since": naive, "entries": ["s1"]}),),
+    )
+    proposal = await ingestor.ingest(
+        SPACE, stream_event("ok", message_id=EVENT3, since=2), skip_gate=True, decision_id=DECISION
+    )
+    assert not entries_of(proposal)["s1"].active

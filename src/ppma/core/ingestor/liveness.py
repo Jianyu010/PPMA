@@ -70,7 +70,7 @@ def _stream_back(stream: StateRecord | None, disconnected_at: datetime) -> bool:
         return False
     try:
         return datetime.fromisoformat(since) > disconnected_at
-    except ValueError:
+    except (TypeError, ValueError):  # a malformed or naive stored ``since`` is not later
         return False
 
 
@@ -83,7 +83,7 @@ def _newer_outage(record: Mapping[str, Any], ok_since: datetime) -> bool:
         return False
     try:
         return datetime.fromisoformat(since) > ok_since
-    except ValueError:
+    except (TypeError, ValueError):  # a malformed or naive stored ``since`` is not later
         return False
 
 
