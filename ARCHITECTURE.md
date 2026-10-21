@@ -582,6 +582,10 @@ Core's open decision (#114); storage only executes it.
 
 ### HyperAgent — `src/ppma/hyper_agent/` (ADR-0028; tracker #162)
 
+The existing `Agent.ask` and `Harness.run` ports have one minimal semantic contract:
+`docs/specs/hyperagent-minimal-protocol.md` (#412). It maps command, bounds, context and
+output to existing types; no parallel request/response classes or implicit memory writes.
+
 PPMA's one formatted interface to every AI entity: model vendors (south) and third-party agents
 (east). PPMA does not depend on any inference engine (ADR-0008, amended by ADR-0026); the Core
 calls two ports:
