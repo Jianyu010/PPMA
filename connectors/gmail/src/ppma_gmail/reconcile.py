@@ -110,37 +110,40 @@ async def report(
     """Queue the ``app.holder`` changes of the threads changed since the last report.
 
     A close is confirmed with Gmail's whole thread first: the store holds only the mail the
-    connector read, so an older message may still be in the inbox. A thread Gmail cannot
-    answer for, or that the round has no read left for, is left as last reported until a later
-    sync; silence is never a close. A thread the round already read whole needs no second read."""
+    connector read, so an older message may still be in the inbox. So is a thread first seen
+    closed, which would otherwise never be reported open (F6). A close Gmail cannot answer for,
+    or that the round has no read left for, is left as last reported until a later sync; silence
+    is never a close. A first-seen thread left unconfirmed is queued for a later sync's refresh.
+    A thread the round already read whole needs no second read."""
     with runtime.transaction() as conn:
         changed = state.dirty(conn)
         if not changed:
             return None
         previous = state.reported(conn, changed)
         found = state.current(conn, changed, previous)
-    closing = [
-        thread_id
-        for thread_id, thread in found.items()
-        if not thread.open
-        and thread_id in previous
-        and not previous[thread_id].get("closed")
-        and thread_id not in round_.read
-    ]
-    confirming = round_.take(closing)
-    unconfirmed: set[str] = set(closing[len(confirming) :])
+    closing: list[str] = []
+    first_seen: list[str] = []
+    for thread_id, thread in found.items():
+        if thread.open or thread_id in round_.read:
+            continue
+        if thread_id not in previous:
+            first_seen.append(thread_id)
+        elif not previous[thread_id].get("closed"):
+            closing.append(thread_id)
+    confirming = round_.take([*closing, *first_seen])
+    done: set[str] = set()
     throttled: ProviderError | None = None
     for batch in threads.batches(confirming):
         reads = await threads.read(api, batch)
         round_.read.update([*reads.found, *reads.gone])
+        done.update([*reads.found, *reads.gone])
         with runtime.transaction() as conn:
             for thread_id, listed in reads.found.items():
                 state.replace_thread(conn, thread_id, listed)
-        unconfirmed.update(reads.failed)
         if reads.throttled is not None:
             throttled = reads.throttled
-            unconfirmed.update(confirming[confirming.index(batch[-1]) + 1 :])
             break
+    unconfirmed = {thread_id for thread_id in closing if thread_id not in done}
     with runtime.transaction() as conn:
         found = state.current(conn, changed, previous)
         for thread_id in unconfirmed:
@@ -149,7 +152,9 @@ async def report(
         for change in changes:
             runtime.queue_event(conn, change.type, change.payload, occurred_at=change.occurred_at)
         state.save(conn, {t: body for t, body in held.items() if previous.get(t) != body})
-        # An unconfirmed close stays changed, for the next sync to confirm.
+        # An unconfirmed close stays changed, for the next sync to confirm; an unconfirmed
+        # first-seen thread waits in the refresh queue, which reads it whole.
+        state.queue_refresh(conn, [t for t in first_seen if t not in done])
         state.clean(conn, [t for t in changed if t not in unconfirmed])
     return throttled
 

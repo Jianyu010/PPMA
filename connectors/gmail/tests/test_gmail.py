@@ -884,3 +884,58 @@ async def test_history_expiry_reads_a_bounded_number_of_threads_per_sync_and_eac
     finally:
         runtime.close()
         await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_first_seen_thread_kept_in_the_inbox_by_older_mail_is_reported_open(
+    tmp_path: Path,
+) -> None:
+    """F6: a thread whose window mail is all archived is confirmed with Gmail's whole thread
+    before it is passed over as closed; one that really is closed is still never reported."""
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    holders: list[dict[str, Any]] = []
+    old = upstream.now - timedelta(days=60)
+    upstream.receive("old", "Kept in the inbox", received_at=old, thread="thread-x")
+    upstream.receive("new", "Re: Kept in the inbox", labels=["UNREAD"], thread="thread-x")
+    upstream.receive("gone", "Archived", labels=["UNREAD"])
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages, holders)
+    try:
+        await settle(runtime, connector)
+        assert [p["work"] for p in payloads(holders)] == ["gmail://thread/thread-x"]
+        requests = len(upstream.requests)
+        await settle(runtime, connector)
+        assert threads_read(upstream, requests) == []  # confirmed once, not every sync
+        assert len(holders) == 1
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_first_seen_threads_past_the_cap_are_confirmed_on_later_syncs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F6 within F8's cap: the first-seen threads the sync has no read left for wait, queued."""
+    monkeypatch.setattr(reconcile, "READS", 1)
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    holders: list[dict[str, Any]] = []
+    old = upstream.now - timedelta(days=60)
+    for name in ("x", "y"):
+        upstream.receive(f"{name}-old", "Open", received_at=old, thread=f"thread-{name}")
+        upstream.receive(name, "Re: Open", labels=["UNREAD"], thread=f"thread-{name}")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages, holders)
+    try:
+        await settle(runtime, connector)
+        assert len(holders) == 1
+        assert len(due(runtime)) == 1
+        await settle(runtime, connector)
+        assert sorted(p["work"] for p in payloads(holders)) == [
+            "gmail://thread/thread-x",
+            "gmail://thread/thread-y",
+        ]
+        assert due(runtime) == []
+    finally:
+        runtime.close()
+        await client.aclose()
