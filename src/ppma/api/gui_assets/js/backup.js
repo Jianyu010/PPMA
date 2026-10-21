@@ -198,7 +198,7 @@ function save(blob, name) {
 function when(iso) {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return String(iso);
-  return `${date.toLocaleString(locale(), inZone({ dateStyle: "medium", timeStyle: "short" }))} (${ago(iso)})`;
+  return t("{date} ({ago})", { date: date.toLocaleString(locale(), inZone({ dateStyle: "medium", timeStyle: "short" })), ago: ago(iso) });
 }
 
 function minutes(seconds) {

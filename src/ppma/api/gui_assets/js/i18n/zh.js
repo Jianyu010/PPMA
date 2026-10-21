@@ -530,6 +530,7 @@ export default {
   "Your {slot} works.": "{slot}运行正常。",
   "Your {what} information": "你的{what}信息",
   "{app} didn't say, so PPMA is careful": "{app} 没有说明，PPMA 从严处理",
+  "{date} ({ago})": "{date}（{ago}）",
   "{detail} Settings were not saved.": "{detail} 设置没有保存。",
   "{engine} may not see {labels}, ": "{engine}无权查看{labels}，",
   "{engine} may see only general information, ": "{engine}只能看到一般信息，",
@@ -585,5 +586,5 @@ export default {
   "{tokens} tokens": "{tokens} token",
   "{tokens} tokens · {calls} calls": "{tokens} token · {calls} 次调用",
   "{trust}, general information only": "{trust}，只能查看一般信息",
-  "{trust}, may see {labels}": "{trust}，可以查看{labels}"
+  "{trust}, may see {labels}": "{trust}，可以查看{labels}信息"
 };
