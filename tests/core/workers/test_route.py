@@ -18,6 +18,7 @@ from ppma.core.workers import (
     worker_record_key,
 )
 from ppma.core.workers.route import Routed, partition_for, route
+from ppma.core.workers.stats import STATS_KEY
 from ppma.hyper_agent.ports.harness import Budget
 from ppma.storage.adapters.memory import InMemoryStateStore
 from ppma.storage.ports.read import CommitProvenance
@@ -211,7 +212,10 @@ def test_a_unique_link_routes_and_a_conflict_goes_fresh() -> None:
         assert other.rule == "app_id"
         conflict = await _route(state, _request(work=None, about=("f1",)), entries, "d4")
         assert conflict.rule == "conflict"
-        assert conflict.deltas == ()
+        assert [delta.key for delta in conflict.deltas] == [STATS_KEY], "only its count"
+        stats = await state.get(SPACE, STATS_KEY)
+        assert stats is not None
+        assert stats.value["routing"] == {"app_id": 2, "link": 1, "conflict": 1}
         assert conflict.run
 
     asyncio.run(scenario())
@@ -223,8 +227,11 @@ def test_no_work_and_no_link_is_a_one_shot_mission() -> None:
         routed = await _route(state, _request(work=None, about=("w1",)), _entries())
         assert routed.rule == "fresh"
         assert routed.key is None
-        assert routed.deltas == ()
-        assert await state.list(SPACE, prefix="workers/") == []
+        assert [delta.key for delta in routed.deltas] == [STATS_KEY]
+        assert await state.list(SPACE, prefix="workers/live/") == []
+        stats = await state.get(SPACE, STATS_KEY)
+        assert stats is not None
+        assert stats.value["routing"] == {"fresh": 1}
 
     asyncio.run(scenario())
 

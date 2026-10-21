@@ -49,7 +49,20 @@ from ppma.hyper_agent.ports import (
 RECENT_REFUSALS = 50
 """Engine refusals ``TallyAgent`` keeps, newest last (#530)."""
 
-_TASK_COUNTS = ("live", "hits", "calls", "transient", "permanent", "not_cleared")
+_TASK_COUNTS = (
+    "live",
+    "hits",
+    "calls",
+    "transient",
+    "permanent",
+    "not_cleared",
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "cache_read_unreported",
+    "cache_write_unreported",
+)
+"""Per-task counts; the cache ones as ``_Side`` keeps them (#776), so a task's own prompt-cache
+use is visible (mission calls in the ``workers`` block, #918)."""
 
 
 class CallCap:
@@ -267,6 +280,12 @@ class TallyAgent:
         (self._hits if hit else self._live).add(answer)
         task["hits" if hit else "live"] += 1
         task["calls"] += answer.calls
+        for side in ("read", "write"):
+            tokens = getattr(answer.usage, f"cache_{side}_tokens")
+            if tokens is None:
+                task[f"cache_{side}_unreported"] += 1
+            else:
+                task[f"cache_{side}_tokens"] += tokens
         return answer
 
     def snapshot(self) -> dict[str, Any]:

@@ -53,6 +53,7 @@ from ppma.runtime.observe.export import EXPORT_VERSION, Exporter
 from ppma.runtime.observe.flow import FlowHolds
 from ppma.runtime.observe.surface import SurfaceGrowth
 from ppma.runtime.observe.tap import LedgerTap
+from ppma.runtime.observe.workers import WorkersReport
 from ppma.runtime.service import Runtime
 
 LOCAL_SPACE = OWNER_SPACE
@@ -104,6 +105,7 @@ class LocalState:
     surface: SurfaceGrowth | None = None
     refusals: Callable[[str], Awaitable[Sequence[Mapping[str, Any]]]] | None = None
     engines: Callable[[], list[dict[str, Any]]] | None = None
+    workers: WorkersReport | None = None
 
 
 def _normalize(text: Any) -> str:
@@ -244,6 +246,11 @@ def local_router(dependencies: Sequence[Depends]) -> APIRouter:
             "backup": local.backup() if local.backup is not None else None,
             "calibration": (
                 await local.calibration.snapshot(space) if local.calibration is not None else None
+            ),
+            "workers": (
+                await local.workers.snapshot(space, inference)
+                if local.workers is not None
+                else None
             ),
         }
 

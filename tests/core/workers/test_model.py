@@ -129,12 +129,12 @@ def test_track_keys_sort_in_track_order() -> None:
         track_key(-1)
 
 
-def test_workers_switch_is_off_by_default() -> None:
+def test_workers_are_on_by_default_and_off_turns_them_off() -> None:
     from ppma.bootstrap.wiring import workers_enabled
 
-    assert not workers_enabled({})
-    assert not workers_enabled({"PPMA_WORKERS": "1"})
-    assert workers_enabled({"PPMA_WORKERS": " ON "})
+    assert workers_enabled({})
+    assert workers_enabled({"PPMA_WORKERS": "on"})
+    assert not workers_enabled({"PPMA_WORKERS": " OFF "})
 
 
 def test_appending_rejects_a_naive_time_and_normalises_an_aware_one() -> None:

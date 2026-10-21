@@ -84,6 +84,10 @@ async def test_status_ledger_and_settle_follow_a_request(tmp_path: Path, profile
         assert status["inference"]["live"]["asks"] == 0
         assert status["calibration"]["judged"] == 0  # #821: no judged outcome yet, no score
         assert status["calibration"]["brier"] is None
+        # #918: the workers block is there, all zeros, before any Worker exists.
+        assert status["workers"]["enabled"] is True
+        assert status["workers"]["live"] == {"idle": 0, "running": 0, "pending": 0}
+        assert status["workers"]["mission_cache"]["read_tokens"] == 0
 
         await _register(app)
         await _ingest(

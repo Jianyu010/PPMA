@@ -420,7 +420,7 @@ The space defaults to `me`, the PPMA app's space.
   `first` the oldest one still kept (a space keeps its newest 10 000 entries); `limit` is
   `1..10000`, `after` `>= 0`.
 - `GET /_local/status?space=me` → `{space, now, state, current, waiting_for, failed_dispatches,
-  head, recent, inference, flow}`. `state` is `working` while a lane activity runs, else `waiting` while
+  head, recent, inference, flow, workers, …}`. `state` is `working` while a lane activity runs, else `waiting` while
   a command has no outcome yet (and is unexpired), a dispatch is still in flight, or a lane is
   backing off a transient model-call failure, else `idle`; `current` is the newest running activity
   (or `null`); `recent` is the last 20 activities oldest-first and `head` their newest `seq`. A
@@ -447,7 +447,17 @@ The space defaults to `me`, the PPMA app's space.
   import), `decision_id`, `blocked` (`true`/`false`/`null` when no engine trust is known) and
   `blocked_labels` (the still-missing labels), marked against the current engine trust and read
   from committed state, so it survives a restart. The live `total`/`tasks` counters still reset
-  with the process; the GUI reads `recent`.
+  with the process; the GUI reads `recent`. `inference.tasks` counts per task too, cache tokens
+  included (`cache_read_tokens`, `cache_write_tokens`, `cache_read_unreported`,
+  `cache_write_unreported`; #918). `workers` is the space's mission Workers (ADR-0041 point 10,
+  #918), present with zeros when none exists: `enabled` (`PPMA_WORKERS`), `live`
+  (`{idle, running, pending}`), `pending_inputs`, `retired_today` and `archived_today` (UTC),
+  `compactions` (`{size, revival}`) and `resets` (`{model, trust, clearance, partition, drift}`)
+  since the space began, `routing` (`{app_id, link, fresh, conflict}`), `track` (`{length,
+  tokens}` of the delta track), `oldest_watermark` (`{behind, age_s}`: versions the oldest live
+  watermark trails the space by, and seconds since the oldest track delta was written, `null`
+  with none) and `mission_cache` (`{read_tokens, write_tokens, unreported: {read, write}}` of
+  `mission.run` calls since the server started). Read only.
 - `POST /_local/settle?space=me` (optional body `{timeout}` wall seconds, default 600) →
   `{space, head, issued, now}`. The acknowledge-then-settle barrier: the caller first makes its apps
   deliver what they hold (everything sent is accepted, `202`), then calls this. It returns once the

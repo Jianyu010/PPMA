@@ -116,6 +116,8 @@ def measure(seen: Observation) -> dict[str, Any]:
             "holds": list(holds.get("pairs") or []),
             "refused": dict(refused.get("tasks") or {}),
         },
+        # The mission Workers' status block, as ``/_local/status`` gave it (#918, #910).
+        "workers": dict(seen.status.get("workers") or {}),
     }
 
 

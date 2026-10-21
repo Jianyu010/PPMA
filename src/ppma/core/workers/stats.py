@@ -16,6 +16,8 @@ from ppma.storage.ports.read import StateReader
 STATS_KEY = f"{WORKERS_PREFIX}stats"
 RESETS = "resets"
 COMPACTIONS = "compactions"
+ROUTING = "routing"
+"""Dispatches by routing rule (``app_id``, ``link``, ``fresh``, ``conflict``; #918)."""
 RETIRED = "retired"
 ARCHIVED = "archived"
 """``retired`` and ``archived`` count by UTC date (``YYYY-MM-DD``): the day's exit tally."""
@@ -40,6 +42,7 @@ async def counted(
     compactions: Counter[OwedReason] | None = None,
     retired: Counter[str] | None = None,
     archived: Counter[str] | None = None,
+    routing: Counter[str] | None = None,
     prior: Delta | None = None,
 ) -> Delta | None:
     """The stats record with these counts added; ``None`` when there is nothing to count.
@@ -50,7 +53,8 @@ async def counted(
     compactions = compactions or Counter()
     retired = retired or Counter()
     archived = archived or Counter()
-    if not resets and not compactions and not retired and not archived and prior is None:
+    routing = routing or Counter()
+    if not (resets or compactions or retired or archived or routing) and prior is None:
         return None
     # A prior delta was built on the stored record, so it already holds the stored counts: it is
     # the base, never added to the record a second time.
@@ -69,4 +73,6 @@ async def counted(
         value[RETIRED] = _bumped(value.get(RETIRED), retired)
     if archived:
         value[ARCHIVED] = _bumped(value.get(ARCHIVED), archived)
+    if routing:
+        value[ROUTING] = _bumped(value.get(ROUTING), routing)
     return Delta(key=STATS_KEY, value=value)

@@ -93,6 +93,7 @@ from ppma.runtime.observe.flow import FlowHolds
 from ppma.runtime.observe.owed import OwedAnswers
 from ppma.runtime.observe.surface import SurfaceGrowth
 from ppma.runtime.observe.tap import CursorPool, LedgerTap
+from ppma.runtime.observe.workers import WorkersReport
 from ppma.runtime.service import Runtime
 from ppma.runtime.timers.activation import ParkingSleep, Sleeper, default_sleep
 from ppma.runtime.timers.backup import DEFAULT_INTERVAL, BackupTimer
@@ -240,6 +241,7 @@ class Wired:
     attention: AttentionMetrics
     calibration: CalibrationReport
     surface: SurfaceGrowth
+    workers: WorkersReport
 
 
 def _wire(
@@ -357,6 +359,7 @@ def _wire(
         AttentionMetrics(ledger, state, clock=clock),
         CalibrationReport(state),
         SurfaceGrowth(state, clock=clock, base=wired.trim_threshold),
+        WorkersReport(state, enabled=committer.workers, clock=clock),
     )
 
 
@@ -423,6 +426,7 @@ def _app(
             surface=wired.surface,
             refusals=wired.core.recent_refusals,
             engines=engines,
+            workers=wired.workers,
         ),
         engine_settings=engine_settings,
         setup_token=engine_settings.setup_token if engine_settings is not None else None,
