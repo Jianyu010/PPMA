@@ -80,3 +80,23 @@ def test_queue_jobs_start_only_on_runs_that_can_change_a_gate() -> None:
     assert gate_ran in merge
     main_moved = "workflow_run.name == 'CI' && github.event.workflow_run.event == 'push'"
     assert main_moved in merge
+
+
+def test_relevance_label_provisioning_preserves_both_embedded_scripts() -> None:
+    """Both github-script jobs must have balanced JS blocks (#924 review F6)."""
+    source = (WORKFLOWS / "label-lint.yml").read_text(encoding="utf-8")
+    jobs = source.split("\njobs:\n", 1)[1]
+    lint, sync = jobs.split("\n  sync-relevance-label:\n", 1)
+    for job in (lint, sync):
+        script = job.split("          script: |\n", 1)[1].rstrip()
+        assert script.endswith("}"), "github-script job ended before its closing brace"
+        assert script.count("{") == script.count("}"), "unbalanced github-script block"
+
+
+def test_auto_label_fetch_timeout_covers_three_serial_downloads() -> None:
+    source = (WORKFLOWS / "auto-label.yml").read_text(encoding="utf-8")
+    fetch = source.split("- name: Fetch main's script and the manifest", 1)[1].split(
+        "\n      - name:", 1
+    )[0]
+    assert "scripts/ci_autolabel.py scripts/ci_issue_links.py LABELING.md" in fetch
+    assert "timeout-minutes: 3" in fetch  # 3 x 55 s can exceed the old 2-minute limit

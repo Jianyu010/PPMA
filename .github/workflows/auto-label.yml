@@ -35,7 +35,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Fetch main's script and the manifest (contents API, not git)
-        timeout-minutes: 2
+        # Three serial downloads each allow up to 55 s of retries.
+        timeout-minutes: 3
         env:
           GH_TOKEN: ${{ github.token }}
           REF: ${{ github.sha }}

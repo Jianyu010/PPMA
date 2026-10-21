@@ -70,6 +70,7 @@ jobs:
                   name: 'status/triage'});
               }
               await write(`${marker}\nLabels are complete; \`status/triage\` removed.`);
+            }
 
   sync-relevance-label:
     # Reuse the existing trusted runner workflow (no new runner hook deployment).
@@ -92,5 +93,4 @@ jobs:
                 owner, repo, name, color: '5319E7',
                 description: 'Maintainer reconfirmed relevance after reviewing current main and linked Issues'
               });
-            }
             }
