@@ -9,6 +9,7 @@ import itertools
 import json
 import re
 import socket
+import ssl
 from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
@@ -73,19 +74,10 @@ def _scripted_fake(*, clock: Any) -> FakeAgent:
     }
     return FakeAgent(
         {
-            "ingest.extract": lambda request: v0.extract(
-                v0.record(
-                    str((v0.block(request, "EVENT") or {}).get("type", "activity")),
-                    category="goal",
-                )
-            ),
-            "ingest.intake": lambda request: v0.intake(
-                v0.record(
-                    str((v0.block(request, "EVENT") or {}).get("type", "activity")),
-                    category="goal",
-                ),
-                apply=(v0.observe(),),
-            ),
+            # The imported history seeds the initial opportunity. Concurrent new events must
+            # not create competing surface mutations solely because of this fixture script.
+            "ingest.extract": v0.extract(),
+            "ingest.intake": v0.intake(),
             "command.decide": decide,
             "mission.run": report,
         },
@@ -100,7 +92,10 @@ def _canon(value: Any) -> Any:
     if isinstance(value, list):
         return [_canon(item) for item in value]
     if isinstance(value, str):
-        return re.sub(r"\b(?:record|replay):(?=[A-Za-z0-9_-]+)", "cassette:", value)
+        # Normalize only a complete adapter provenance token, never business prose.
+        return (
+            re.sub(r"^(?:record|replay):(?=[A-Za-z0-9_-]+$)", "cassette:", value)
+        )
     return value
 
 
@@ -206,8 +201,11 @@ async def test_four_app_soak_history_parallel_dispatch_outcomes_replay_exactly(
         "check_agent_sandbox",
     ):
         monkeypatch.setattr(wiring, name, _no_egress)
-    monkeypatch.setattr(socket.socket, "connect", _no_egress)
-    monkeypatch.setattr(socket, "create_connection", _no_egress)
+    for name in ("connect", "connect_ex", "sendto"):
+        monkeypatch.setattr(socket.socket, name, _no_egress)
+    for name in ("create_connection", "getaddrinfo", "gethostbyname", "gethostbyname_ex"):
+        monkeypatch.setattr(socket, name, _no_egress)
+    monkeypatch.setattr(ssl.SSLContext, "wrap_socket", _no_egress)
     replayed = await take(
         "replay", inference="replay", agent="fake" if policy == "s1" else "openai"
     )
