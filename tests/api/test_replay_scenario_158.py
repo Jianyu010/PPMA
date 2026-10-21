@@ -41,12 +41,20 @@ def _no_engine(*args: Any, **kwargs: Any) -> Any:
     raise AssertionError("replay constructed a live provider or launched a CLI")
 
 
+
+
+async def _decisions_after(app: Any, previous: int) -> dict[str, Any] | None:
+    decisions = await v0.records(app, "decisions/")
+    return decisions if len(decisions) > previous else None
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("policy", ["s1", "s2"])
+@pytest.mark.parametrize("multi_app", [False, True])
 async def test_full_api_take_replays_without_engine_and_with_same_domain_ledger(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, policy: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, policy: str, multi_app: bool
 ) -> None:
-    """A fresh SQLite app runs ingestion and Core decisions through the real API twice."""
+    """Fresh SQLite apps replay real API, Core and multi-app ingress without model calls."""
     fixed_wire = bootstrap._wire
 
     def wired(*args: Any, **kwargs: Any) -> Any:
@@ -55,7 +63,26 @@ async def test_full_api_take_replays_without_engine_and_with_same_domain_ledger(
     monkeypatch.setattr(bootstrap, "_wire", wired)
     monkeypatch.setattr(bootstrap, "_utcnow", lambda: AT)
     cassette = tmp_path / "take.json"
-    event = v0.event("notes.page_saved", payload={"title": "Dentist on Friday"}, occurred_at=AT)
+    events = [
+        v0.event("notes.page_saved", payload={"title": "Dentist on Friday"}, occurred_at=AT)
+    ]
+    if multi_app:
+        events.extend(
+            [
+                v0.event(
+                    "diet.meal_logged",
+                    app="diet",
+                    payload={"meal": "lunch", "kcal": 620},
+                    occurred_at=AT,
+                ),
+                v0.event(
+                    "mail.message_sent",
+                    app="mail",
+                    payload={"subject": "Tennis on Saturday"},
+                    occurred_at=AT,
+                ),
+            ]
+        )
     config: dict[str, Any] = {
         "replay_policy": policy,
         "replay_engine_version": "fixture-revision-1" if policy == "s1" else None,
@@ -63,10 +90,16 @@ async def test_full_api_take_replays_without_engine_and_with_same_domain_ledger(
 
     async def exercise(app: Any) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
         async with app.router.lifespan_context(app):
-            await v0.register(app, v0.manifest())
-            await v0.post(app, event)
-            decisions = await v0.wait_for(lambda: v0.records(app, "decisions/"))
-            assert decisions
+            for name in (("notes", "diet", "mail") if multi_app else ("notes",)):
+                await v0.register(app, v0.manifest(name))
+            decisions = await v0.records(app, "decisions/")
+            for event in events:
+                before = len(decisions)
+                await v0.post(app, event)
+                decisions = await v0.wait_for(
+                    lambda: _decisions_after(app, before)
+                )
+                assert len(decisions) > before
             await asyncio.sleep(0.05)
             ledger = [entry.model_dump(mode="json") for entry in await v0.ledger_messages(app)]
             state = await v0.records(app, "surface/entries/")
