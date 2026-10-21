@@ -676,3 +676,59 @@ async def test_a_close_gmail_cannot_confirm_waits_for_a_later_sync(tmp_path: Pat
     finally:
         runtime.close()
         await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_thread_restored_to_the_inbox_while_history_expired_reopens(
+    tmp_path: Path,
+) -> None:
+    """F1: after a history 404 every remembered thread is read again, closed ones included."""
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    holders: list[dict[str, Any]] = []
+    upstream.receive("a", "Back from the archive")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages, holders)
+    try:
+        await settle(runtime, connector)
+        upstream.archive("a")
+        await settle(runtime, connector)
+        upstream.relabel("a", add=("INBOX",))
+        upstream.minimum = upstream.sequence + 1  # the saved cursor expires
+        await settle(runtime, connector)
+        assert [p.get("closed") for p in payloads(holders)] == [None, True, None]
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_one_unreadable_thread_after_expiry_does_not_hold_back_the_others(
+    tmp_path: Path,
+) -> None:
+    """F2: a thread that keeps failing stays queued; the rest refresh and report."""
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    holders: list[dict[str, Any]] = []
+    upstream.receive("a", "Archived offline")
+    upstream.receive("b", "Unreadable for now")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages, holders)
+    try:
+        await settle(runtime, connector)
+        upstream.archive("a")
+        upstream.archive("b")
+        upstream.message_failures["b"] = 503
+        upstream.thread_failures["thread-b"] = 503
+        upstream.minimum = upstream.sequence + 1  # the saved cursor expires
+        with pytest.raises(IncompleteSync):
+            await connector.sync()
+        await runtime.deliver_outbox()
+        closed = [p["work"] for p in payloads(holders) if p.get("closed")]
+        assert closed == ["gmail://thread/thread-a"]
+        del upstream.message_failures["b"]
+        del upstream.thread_failures["thread-b"]
+        await settle(runtime, connector)
+        closed = [p["work"] for p in payloads(holders) if p.get("closed")]
+        assert closed == ["gmail://thread/thread-a", "gmail://thread/thread-b"]
+    finally:
+        runtime.close()
+        await client.aclose()

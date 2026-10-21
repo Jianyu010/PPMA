@@ -17,14 +17,12 @@ from ppma_bridge.google.http import ProviderError
 from ppma_bridge.sdk import AppRuntime, Clock, SystemClock
 from ppma_bridge.sync import read_value, stable_id, write_value
 
-from ppma_gmail import holders, state, threads
+from ppma_gmail import reconcile, state
 from ppma_gmail.api import GmailAPI
 from ppma_gmail.history import History, parse
 from ppma_gmail.models import Mail
 
 SKIPPED = frozenset({"SENT", "DRAFT", "TRASH", "SPAM"})
-REFRESH = "gmail/refresh"
-"""Set when history expired: the open threads' labels must be read again (#1007)."""
 
 
 def _cursor(value: Any) -> str:
@@ -61,6 +59,8 @@ class GmailConnector:
                 "CREATE TABLE IF NOT EXISTS gmail_holder_state "
                 "(thread_id TEXT PRIMARY KEY, payload TEXT NOT NULL)"
             )
+            # Threads to read whole from Gmail again, e.g. after history expired (#1007).
+            conn.execute("CREATE TABLE IF NOT EXISTS gmail_refresh (thread_id TEXT PRIMARY KEY)")
         runtime.resource("gmail://message/{id}")(self.resource)
 
     async def resource(self, uri: str) -> Any:
@@ -175,45 +175,6 @@ class GmailConnector:
             if cursor is not None:
                 write_value(conn, "gmail/cursor", cursor)
 
-    async def _report_holders(self) -> ProviderError | None:
-        """Queue one ``app.holder`` per thread whose open/closed state changed (ADR-0039).
-
-        A close is confirmed with Gmail's whole thread first: the store holds only the mail the
-        connector read, so an older message may still be in the inbox. A thread Gmail cannot
-        answer for is left as last reported until a later sync; silence is never a close.
-        Returns the rate limit that cut the confirmations short, if any."""
-        with self.runtime.transaction() as conn:
-            previous = state.reported(conn)
-            found = state.current(conn, previous)
-        closing = [
-            thread_id
-            for thread_id, thread in found.items()
-            if not thread.open and thread_id in previous and not previous[thread_id].get("closed")
-        ]
-        unconfirmed: set[str] = set()
-        throttled: ProviderError | None = None
-        for batch in threads.batches(closing):
-            reads = await threads.read(self.api, batch)
-            with self.runtime.transaction() as conn:
-                for thread_id, listed in reads.found.items():
-                    state.replace_thread(conn, thread_id, listed)
-            unconfirmed.update(reads.failed)
-            if reads.throttled is not None:
-                throttled = reads.throttled
-                unconfirmed.update(closing[closing.index(batch[-1]) + 1 :])
-                break
-        with self.runtime.transaction() as conn:
-            found = state.current(conn, previous)
-            for thread_id in unconfirmed:
-                found.pop(thread_id, None)
-            changes, held = holders.report(found, previous, now=self.clock.now())
-            for change in changes:
-                self.runtime.queue_event(
-                    conn, change.type, change.payload, occurred_at=change.occurred_at
-                )
-            state.save(conn, {**previous, **held})
-        return throttled
-
     async def sync(self) -> bool:
         async with self._lock:
             with self.runtime.transaction() as conn:
@@ -235,54 +196,26 @@ class GmailConnector:
                     if exc.status != 404:
                         raise
                     # History expiry is not an empty mailbox. Retain seen IDs during resync,
-                    # and read the open threads again: their archives in the gap are lost.
+                    # and read every known thread again: label changes in the gap are lost.
                     with self.runtime.transaction() as conn:
                         write_value(conn, "gmail/cursor", "")
-                        write_value(conn, REFRESH, "1")
+                        state.queue_refresh(conn, state.known_threads(conn))
                     cursor = None
             if cursor is None:
                 await self._pages(None)
-            await self._refresh()
+            throttled = await reconcile.refresh(self.runtime, self.api)
             # Before the unreadable check: one bad message must not hold back every close.
-            throttled = await self._report_holders()
+            throttled = await reconcile.report(self.runtime, self.api, self.clock) or throttled
             if throttled is not None:
                 raise throttled
             with self.runtime.transaction() as conn:
-                unresolved = conn.execute("SELECT 1 FROM gmail_pending LIMIT 1").fetchone()
+                unresolved = conn.execute(
+                    "SELECT 1 FROM gmail_pending UNION ALL SELECT 1 FROM gmail_refresh LIMIT 1"
+                ).fetchone()
             if unresolved:
                 # Availability remains degraded even though healthy mail can continue.
-                raise IncompleteSync("Gmail has unreadable messages queued for retry.")
+                raise IncompleteSync("Gmail has unreadable messages or threads queued for retry.")
             return True
-
-    async def _refresh(self) -> None:
-        """After history expired, re-read the labels of every open thread's messages; a
-        message Gmail no longer has is forgotten. Kept due until it completes."""
-        with self.runtime.transaction() as conn:
-            if not read_value(conn, REFRESH):
-                return
-            identifiers = state.open_messages(conn)
-        limit = asyncio.Semaphore(8)
-
-        async def read(identifier: str) -> Mail | None:
-            async with limit:
-                try:
-                    return await self._mail(identifier)
-                except ProviderError as exc:
-                    if exc.status == 404:
-                        return None
-                    raise
-
-        # Let every read finish before raising, so no request outlives a failed refresh.
-        answers = await asyncio.gather(*(read(id_) for id_ in identifiers), return_exceptions=True)
-        for answer in answers:
-            if isinstance(answer, BaseException):
-                raise answer
-        with self.runtime.transaction() as conn:
-            for mail in answers:
-                if isinstance(mail, Mail):
-                    state.remember(conn, mail)
-            state.forget(conn, [i for i, m in zip(identifiers, answers, strict=True) if m is None])
-            write_value(conn, REFRESH, "")
 
     async def _pages(self, cursor: str | None) -> None:
         # Capture a checkpoint before listing, so mail arriving mid-snapshot is caught

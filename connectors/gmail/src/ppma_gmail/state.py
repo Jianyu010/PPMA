@@ -81,21 +81,6 @@ def current(conn: Any, previous: dict[str, dict[str, Any]]) -> dict[str, holders
     return found
 
 
-def open_messages(conn: Any) -> list[str]:
-    """The stored messages of every thread last reported open, to read again after history
-    expired: the snapshot lists message ids, never the label changes made in the gap."""
-    open_threads = {
-        thread_id for thread_id, body in reported(conn).items() if not body.get("closed")
-    }
-    return [
-        message_id
-        for message_id, thread_id in conn.execute(
-            "SELECT id, thread_id FROM gmail_messages ORDER BY id"
-        ).fetchall()
-        if thread_id in open_threads
-    ]
-
-
 def replace_thread(conn: Any, thread_id: str, messages: list[threads.Message]) -> None:
     """Make the stored thread exactly what Gmail just reported: every message's labels, a
     subject where the store has none yet, and no message Gmail no longer lists."""
@@ -115,9 +100,31 @@ def replace_thread(conn: Any, thread_id: str, messages: list[threads.Message]) -
         )
 
 
-def forget(conn: Any, message_ids: list[str]) -> None:
-    """Drop messages Gmail no longer has."""
-    conn.executemany("DELETE FROM gmail_messages WHERE id=?", ((id_,) for id_ in message_ids))
+def queue_refresh(conn: Any, thread_ids: Any) -> None:
+    """Mark threads to read whole from Gmail again: their labels may have changed unseen."""
+    conn.executemany(
+        "INSERT OR IGNORE INTO gmail_refresh VALUES (?)", ((tid,) for tid in thread_ids)
+    )
+
+
+def known_threads(conn: Any) -> list[str]:
+    """Every thread the connector stores a message of or has reported."""
+    return [
+        row[0]
+        for row in conn.execute(
+            "SELECT thread_id FROM gmail_messages UNION SELECT thread_id FROM gmail_holder_state"
+        ).fetchall()
+    ]
+
+
+def due_refresh(conn: Any) -> list[str]:
+    """The threads still to read again, oldest first."""
+    return [row[0] for row in conn.execute("SELECT thread_id FROM gmail_refresh ORDER BY rowid")]
+
+
+def refreshed(conn: Any, thread_ids: list[str]) -> None:
+    """Threads read again (or gone): no longer due."""
+    conn.executemany("DELETE FROM gmail_refresh WHERE thread_id=?", ((t,) for t in thread_ids))
 
 
 def reported(conn: Any) -> dict[str, dict[str, Any]]:
@@ -159,9 +166,11 @@ def _json(value: Any) -> Any:
 __all__ = [
     "apply",
     "current",
-    "forget",
+    "due_refresh",
+    "known_threads",
     "labels",
-    "open_messages",
+    "queue_refresh",
+    "refreshed",
     "remember",
     "replace_thread",
     "reported",
