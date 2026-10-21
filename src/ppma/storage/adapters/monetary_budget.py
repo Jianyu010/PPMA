@@ -294,9 +294,15 @@ class SqliteMonetaryBudget(SqliteStoreBase):
                     )
                 self._conn.execute("RELEASE SAVEPOINT ppma_budget_revision_setup")
             except BaseException:
-                with contextlib.suppress(sqlite3.OperationalError):
-                    self._conn.execute("ROLLBACK TO SAVEPOINT ppma_budget_revision_setup")
-                    self._conn.execute("RELEASE SAVEPOINT ppma_budget_revision_setup")
+                try:
+                    with contextlib.suppress(sqlite3.OperationalError):
+                        self._conn.execute("ROLLBACK TO SAVEPOINT ppma_budget_revision_setup")
+                        self._conn.execute("RELEASE SAVEPOINT ppma_budget_revision_setup")
+                finally:
+                    # __init__ cannot return an owner to close this connection.
+                    # An injected connection belongs to its caller; preserve it.
+                    if self._owns_connection:
+                        self._conn.close()
                 raise
 
     async def reserve(
