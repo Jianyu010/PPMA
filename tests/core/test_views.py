@@ -20,6 +20,7 @@ from ppma.core.decisions import (
     DecisionKind,
     DispatchRequest,
 )
+from ppma.core.ingestor.proposal import WakeNote
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.entry import Claim, Entry, Evidence, Lifecycle, Origin, Tier, Times
 from ppma.core.views import WAKE_PREFIX, Views
@@ -450,8 +451,12 @@ def test_every_event_of_a_batch_waits_for_the_wake_its_intake_left() -> None:
                 StateChange("skeleton/nodes/req1", {"node_id": "req1"}),
                 StateChange("skeleton/nodes/req2", {"node_id": "req2"}),
                 StateChange(records.decision_key("d1"), {"trigger": "req1"}),
+                # The intake's own writer: the wake names every event its commit recorded.
                 StateChange(
-                    f"{WAKE_PREFIX}d1", {"kinds": ["user_request"], "events": ["req1", "req2"]}
+                    f"{WAKE_PREFIX}d1",
+                    WakeNote(
+                        kinds=("user_request",), refs=(), at=at, events=("req1", "req2")
+                    ).model_dump(mode="json"),
                 ),
             ],
             provenance,
