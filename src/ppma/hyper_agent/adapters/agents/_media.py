@@ -105,9 +105,7 @@ def _decode_data_uri(name: str, uri: str) -> tuple[str, bytes]:
                 raise error
             data = urllib.parse.unquote_to_bytes(payload)
     except (ValueError, binascii.Error) as exc:
-        error = AttachmentError(
-            f"attachment {name!r}: malformed data: URI ({type(exc).__name__})"
-        )
+        error = AttachmentError(f"attachment {name!r}: malformed data: URI ({type(exc).__name__})")
         error.calls = 0
         raise error from None
     if len(data) > MAX_INLINE_BYTES:
