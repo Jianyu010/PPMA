@@ -12,6 +12,7 @@ members = [
     "ppma-conformance",
     "ppma-connector-code",
     "ppma-connector-eventkit",
+    "ppma-connector-outlook",
     "ppma-contracts",
     "ppma-gcal",
     "ppma-gmail",
@@ -855,6 +856,7 @@ dev = [
     { name = "ppma-conformance" },
     { name = "ppma-connector-code" },
     { name = "ppma-connector-eventkit" },
+    { name = "ppma-connector-outlook" },
     { name = "ppma-gcal" },
     { name = "ppma-gmail" },
     { name = "pre-commit" },
@@ -879,6 +881,7 @@ dev = [
     { name = "ppma-conformance", editable = "conformance" },
     { name = "ppma-connector-code", editable = "connectors/code" },
     { name = "ppma-connector-eventkit", editable = "connectors/eventkit" },
+    { name = "ppma-connector-outlook", editable = "connectors/outlook" },
     { name = "ppma-gcal", editable = "connectors/gcal" },
     { name = "ppma-gmail", editable = "connectors/gmail" },
     { name = "pre-commit", specifier = ">=4" },
@@ -991,6 +994,31 @@ requires-dist = [
     { name = "ppma-contracts", editable = "contracts" },
     { name = "pydantic", specifier = ">=2.9" },
     { name = "pyobjc-framework-eventkit", marker = "sys_platform == 'darwin'", specifier = ">=10" },
+    { name = "uvicorn", specifier = ">=0.32" },
+]
+
+[[package]]
+name = "ppma-connector-outlook"
+version = "0.1.0"
+source = { editable = "connectors/outlook" }
+dependencies = [
+    { name = "fastapi" },
+    { name = "httpx" },
+    { name = "keyring" },
+    { name = "ppma-bridge" },
+    { name = "ppma-contracts" },
+    { name = "pydantic" },
+    { name = "uvicorn" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "fastapi", specifier = ">=0.115" },
+    { name = "httpx", specifier = ">=0.27" },
+    { name = "keyring", specifier = ">=25" },
+    { name = "ppma-bridge", editable = "bridge" },
+    { name = "ppma-contracts", editable = "contracts" },
+    { name = "pydantic", specifier = ">=2.9" },
     { name = "uvicorn", specifier = ">=0.32" },
 ]
 
