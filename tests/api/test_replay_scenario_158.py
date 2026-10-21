@@ -96,9 +96,7 @@ async def test_full_api_take_replays_without_engine_and_with_same_domain_ledger(
             for event in events:
                 before = len(decisions)
                 await v0.post(app, event)
-                decisions = await v0.wait_for(
-                    lambda: _decisions_after(app, before)
-                )
+                decisions = await v0.wait_for(lambda: _decisions_after(app, before))
                 assert len(decisions) > before
             await asyncio.sleep(0.05)
             ledger = [entry.model_dump(mode="json") for entry in await v0.ledger_messages(app)]
