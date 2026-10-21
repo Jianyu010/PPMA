@@ -33,14 +33,16 @@ def pull(
     state: str = "closed",
     merged: bool = True,
     sha: str = MERGE_SHA,
+    head_sha: str | None = None,
+    merged_at: str = "2026-10-20T01:00:00Z",
 ) -> dict[str, Any]:
     return {
         "number": number,
         "state": state,
         "body": body,
-        "merged_at": "2026-10-20T01:00:00Z" if merged else None,
+        "merged_at": merged_at if merged else None,
         "merge_commit_sha": sha if merged else None,
-        "head": {"sha": sha},
+        "head": {"sha": head_sha or sha},
     }
 
 
@@ -51,12 +53,13 @@ def snapshot(*, body: str | None = None) -> dict[str, Any]:
         "pulls": [pull()],
         "workflows": [{"name": "CI", "path": ".github/workflows/ci.yml", "state": "active"}],
         "checks": {},
-        "evidence": [],
     }
 
 
-def one(data: dict[str, Any]) -> closure.Result:
-    rows = closure.analyze(data)
+def one(
+    data: dict[str, Any], verified_evidence: list[dict[str, Any]] | None = None
+) -> closure.Result:
+    rows = closure.analyze(data, verified_evidence=verified_evidence)
     assert len(rows) == 1
     return rows[0]
 
@@ -107,11 +110,55 @@ def test_open_or_closed_unmerged_pr_is_not_implementation_complete(
     assert one(data).state == closure.State.IMPLEMENTATION_REMAINING
 
 
+def test_open_partial_pr_does_not_block_a_merged_closing_pr() -> None:
+    data = snapshot()
+    data["pulls"].append(pull(21, body="Part of #7", state="open", merged=False))
+    assert one(data).state == closure.State.E2E_NOT_RUN
+
+
+def test_malformed_partial_pr_is_informational_not_a_gate() -> None:
+    data = snapshot()
+    partial = pull(21, body="Part of #7", state="open", merged=False)
+    partial["head"] = {"sha": "malformed"}
+    data["pulls"].append(partial)
+    assert one(data).state == closure.State.E2E_NOT_RUN
+
+
+def test_latest_closing_pr_tie_breaks_on_pr_number() -> None:
+    data = snapshot()
+    newer_sha = "b" * 40
+    data["pulls"].append(pull(21, sha=newer_sha))
+    result = one(data)
+    assert result.linked_pulls[-1].number == 21
+    evidence = receipt(data, "offline")
+    evidence["sha"] = newer_sha
+    evidence["fingerprint"] = result.fingerprint
+    assert one(data, [evidence]).state == closure.State.VERIFIED_PASSED
+
+
 def test_unchecked_checkbox_is_not_completion_evidence() -> None:
     data = snapshot(body="## Acceptance criteria\n- [ ] run the real scenario\n- [x] green CI")
     result = one(data)
     assert result.state == closure.State.IMPLEMENTATION_REMAINING
     assert "unchecked" in result.reasons[0]
+
+
+def test_only_acceptance_checklists_and_explicit_tracker_children_gate() -> None:
+    data = snapshot(
+        body=(
+            "## Notes\n- [ ] unrelated template task\n"
+            "## Acceptance criteria\n- [x] Fix crash reported in #8\n"
+        )
+    )
+    assert one(data).state == closure.State.E2E_NOT_RUN
+    data["issues"].append(issue(8))
+    root = next(result for result in closure.analyze(data) if result.number == 7)
+    assert root.state == closure.State.E2E_NOT_RUN
+
+
+def test_dash_checkbox_in_acceptance_is_incomplete() -> None:
+    data = snapshot(body="## Acceptance criteria\n- [-] deferred")
+    assert one(data).state == closure.State.IMPLEMENTATION_REMAINING
 
 
 def test_green_generic_ci_is_not_issue_acceptance() -> None:
@@ -136,9 +183,10 @@ def test_route_selection_is_fixed_and_does_not_execute_issue_text() -> None:
 
 def test_every_route_needs_one_current_structured_pass() -> None:
     data = snapshot(body="Acceptance needs a real model live run and soak.")
+    evidence = []
     for route in one(data).routes:
-        data["evidence"].append(receipt(data, route))
-    result = one(data)
+        evidence.append(receipt(data, route))
+    result = one(data, evidence)
     assert result.state == closure.State.VERIFIED_PASSED
     assert "all required routes" in result.reasons[0]
 
@@ -147,11 +195,10 @@ def test_old_sha_or_acceptance_fingerprint_is_stale() -> None:
     data = snapshot()
     old = receipt(data, "offline")
     old["sha"] = "b" * 40
-    data["evidence"] = [old]
-    assert one(data).state == closure.State.STALE
-    data["evidence"][0]["sha"] = MERGE_SHA
-    data["evidence"][0]["fingerprint"] = "0" * 64
-    assert one(data).state == closure.State.STALE
+    assert one(data, [old]).state == closure.State.STALE
+    old["sha"] = MERGE_SHA
+    old["fingerprint"] = "0" * 64
+    assert one(data, [old]).state == closure.State.STALE
 
 
 @pytest.mark.parametrize(
@@ -165,32 +212,41 @@ def test_old_sha_or_acceptance_fingerprint_is_stale() -> None:
 )
 def test_nonpassing_receipt_results_are_distinct(value: str, expected: closure.State) -> None:
     data = snapshot()
-    data["evidence"] = [receipt(data, "offline", value)]
-    assert one(data).state == expected
+    assert one(data, [receipt(data, "offline", value)]).state == expected
 
 
 def test_untrusted_or_malformed_receipt_fails_closed() -> None:
     data = snapshot()
     bad = receipt(data, "offline")
     bad["trusted"] = False
-    data["evidence"] = [bad]
-    assert one(data).state == closure.State.BLOCKED
+    assert one(data, [bad]).state == closure.State.BLOCKED
     bad["trusted"] = True
     bad["workflow_url"] = "https://evil.example/actions/runs/1"
-    assert one(data).state == closure.State.BLOCKED
+    assert one(data, [bad]).state == closure.State.BLOCKED
     bad["workflow_url"] = f"https://github.com/{REPO}/actions/runs/1"
     bad["assertions"] = []
-    assert one(data).state == closure.State.BLOCKED
+    assert one(data, [bad]).state == closure.State.BLOCKED
+
+
+def test_snapshot_cannot_self_declare_verified_evidence() -> None:
+    data = snapshot()
+    data["evidence"] = [receipt(data, "offline")]
+    assert one(data).state == closure.State.E2E_NOT_RUN
 
 
 def test_conflicting_duplicate_receipts_fail_closed_but_exact_duplicates_dedupe() -> None:
     data = snapshot()
     good = receipt(data, "offline")
-    data["evidence"] = [good, dict(good)]
-    assert one(data).state == closure.State.VERIFIED_PASSED
+    assert one(data, [good, dict(good)]).state == closure.State.VERIFIED_PASSED
     bad = {**good, "result": "FAIL"}
-    data["evidence"].append(bad)
-    assert one(data).state == closure.State.BLOCKED
+    assert one(data, [good, dict(good), bad]).state == closure.State.BLOCKED
+
+
+def test_agreeing_receipts_with_incidental_fields_dedupe() -> None:
+    data = snapshot()
+    good = receipt(data, "offline")
+    later = {**good, "timestamp": "2026-10-21T00:00:00Z"}
+    assert one(data, [good, later]).state == closure.State.VERIFIED_PASSED
 
 
 def test_failed_and_skipped_generic_lanes_are_visible_but_success_is_not_pass() -> None:
@@ -208,12 +264,32 @@ def test_failed_and_skipped_generic_lanes_are_visible_but_success_is_not_pass() 
     assert one(data).state == closure.State.E2E_NOT_RUN
 
 
+def test_lane_result_also_reads_latest_pr_head_sha() -> None:
+    data = snapshot(body="Requires real model live acceptance.")
+    head_sha = "c" * 40
+    data["pulls"] = [pull(head_sha=head_sha)]
+    data["checks"] = {head_sha: [{"name": "live", "conclusion": "failure"}]}
+    assert one(data).state == closure.State.E2E_FAILED
+
+
 def test_disabled_matching_workflow_is_reported() -> None:
     data = snapshot(body="Requires real model live acceptance.")
     data["workflows"].append(
         {"name": "Nightly", "path": ".github/workflows/nightly.yml", "state": "disabled_manually"}
     )
     assert one(data).state == closure.State.E2E_DISABLED
+
+
+def test_disabled_workflow_names_use_exact_file_stems() -> None:
+    data = snapshot()
+    data["workflows"] = [
+        {
+            "name": "Circular dependencies",
+            "path": ".github/workflows/circular-deps.yml",
+            "state": "disabled_manually",
+        }
+    ]
+    assert one(data).state == closure.State.E2E_NOT_RUN
 
 
 def test_tracker_child_open_or_absent_never_passes() -> None:
@@ -224,6 +300,19 @@ def test_tracker_child_open_or_absent_never_passes() -> None:
     assert root.state == closure.State.IMPLEMENTATION_REMAINING
     data["issues"][1]["state"] = "closed"
     assert one(data).state == closure.State.E2E_NOT_RUN
+
+
+def test_closing_syntax_in_code_or_quote_is_not_a_link() -> None:
+    data = snapshot()
+    data["pulls"] = [pull(body="Write `Closes #7` in the body.\n> Fixes #7")]
+    assert one(data).state == closure.State.IMPLEMENTATION_REMAINING
+
+
+@pytest.mark.parametrize("state", ["open", "closed"])
+def test_invalid_merged_timestamp_never_counts_as_merged(state: str) -> None:
+    data = snapshot()
+    data["pulls"] = [pull(state=state, merged_at="not-a-timestamp")]
+    assert one(data).state == closure.State.IMPLEMENTATION_REMAINING
 
 
 def test_conflicting_paginated_rows_and_malformed_pr_fail_closed() -> None:
@@ -266,7 +355,17 @@ def test_cli_offline_fixture_is_stable_and_writes_only_requested_outputs(
     source.write_text(json.dumps(snapshot()), encoding="utf-8")
     args = ["--repo", REPO, "--snapshot", str(source), "--json-out", str(first_json)]
     assert closure.main(args) == 0
-    assert closure.main([*args[:-1], str(second_json), "--markdown-out", str(markdown)]) == 0
+    second_args = [
+        "--repo",
+        REPO,
+        "--snapshot",
+        str(source),
+        "--json-out",
+        str(second_json),
+        "--markdown-out",
+        str(markdown),
+    ]
+    assert closure.main(second_args) == 0
     assert first_json.read_bytes() == second_json.read_bytes()
     payload = json.loads(first_json.read_text(encoding="utf-8"))
     assert payload[0]["state"] == "E2E_NOT_RUN"
@@ -304,6 +403,7 @@ def test_live_collection_paginates_and_has_no_write_method() -> None:
     assert len(found["issues"]) == 101
     assert all("page=" in path for path in api.calls if path.startswith(("/issues?", "/pulls?")))
     assert not hasattr(api, "post")
+    assert all("state=open" in path for path in api.calls if path.startswith("/issues?"))
 
 
 def test_live_collection_fails_instead_of_silently_truncating() -> None:
@@ -320,19 +420,42 @@ class FakeLinkedApi:
         if path.startswith("/issues?"):
             return [issue(7), {**issue(8), "state": "closed"}]
         if path.startswith("/pulls?"):
-            return [pull(20), pull(21, body="Closes #8", sha="b" * 40)]
+            return [
+                pull(20, head_sha="c" * 40),
+                pull(21, body="Closes #8", sha="b" * 40),
+            ]
         if path.startswith("/actions/workflows"):
             return {"workflows": []}
-        if path.startswith(f"/commits/{MERGE_SHA}/check-runs?"):
+        if path.startswith(
+            (f"/commits/{MERGE_SHA}/check-runs?", f"/commits/{'c' * 40}/check-runs?")
+        ):
             return {"total_count": 0, "check_runs": []}
         raise AssertionError(path)
 
 
-def test_live_collection_fetches_checks_only_for_pulls_linked_to_open_issues() -> None:
+def test_live_collection_fetches_merge_and_head_checks_for_latest_closing_pr() -> None:
     api = FakeLinkedApi()
     found = closure.collect(api, REPO, max_pages=2)  # type: ignore[arg-type]
-    assert set(found["checks"]) == {MERGE_SHA}
+    assert set(found["checks"]) == {MERGE_SHA, "c" * 40}
     assert not any("b" * 40 in path for path in api.calls)
+
+
+class FakeTrackerApi:
+    def json(self, path: str) -> Any:
+        if path.startswith("/issues?"):
+            return [issue(7, body="## Acceptance criteria\n- [x] #8 child")]
+        if path == "/issues/8":
+            return {**issue(8), "state": "closed"}
+        if path.startswith("/pulls?"):
+            return []
+        if path.startswith("/actions/workflows"):
+            return {"workflows": []}
+        raise AssertionError(path)
+
+
+def test_live_collection_fetches_explicit_tracker_children() -> None:
+    found = closure.collect(FakeTrackerApi(), REPO, max_pages=2)  # type: ignore[arg-type]
+    assert [row["number"] for row in found["issues"]] == [7, 8]
 
 
 def test_invalid_top_level_data_fails_closed() -> None:

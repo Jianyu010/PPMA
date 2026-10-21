@@ -16,8 +16,9 @@ import os
 import re
 import sys
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from enum import StrEnum
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from scripts.ci_api import Api, ApiError
@@ -26,6 +27,7 @@ PER_PAGE = 100
 MAX_PAGES = 20
 MAX_ISSUES = 500
 MAX_PULLS = 2000
+MAX_CHECK_SHAS = 250
 SCHEMA = "ppma-e2e-acceptance-v1"
 SHA = re.compile(r"[0-9a-f]{40}")
 REPO = re.compile(r"[\w.-]+/[\w.-]+")
@@ -35,8 +37,9 @@ PR_LINK = re.compile(
     r"(?:(?P<repo>[\w.-]+/[\w.-]+))?#(?P<number>\d+)",
     re.IGNORECASE,
 )
-CHECKBOX = re.compile(r"(?im)^\s*[-*]\s+\[(?P<done>[ xX])\]\s+(?P<text>[^\n]*)$")
-ISSUE_REF = re.compile(r"(?<![\w/])#(?P<number>\d+)\b")
+CHECKBOX = re.compile(r"(?im)^\s*[-*]\s+\[(?P<done>[ xX-])\]\s+(?P<text>[^\n]*)$")
+TRACKER_CHILD = re.compile(r"^\s*#(?P<number>\d+)\b")
+HEADING = re.compile(r"(?m)^(?P<marks>#{1,6})\s+(?P<title>[^\n]+)$")
 
 
 class State(StrEnum):
@@ -57,6 +60,7 @@ class PullLink:
     state: str
     merged: bool
     sha: str
+    head_sha: str
 
 
 @dataclass(frozen=True)
@@ -128,10 +132,17 @@ def _dedupe(rows: list[dict[str, Any]], key: str) -> tuple[dict[int, dict[str, A
     return found, raced
 
 
+def _markdown_prose(body: str) -> str:
+    """Drop quoted/code examples before treating prose as a PR relationship."""
+    body = re.sub(r"(?ms)^\s*```.*?^\s*```[^\n]*$", "", body)
+    body = re.sub(r"`[^`\n]*`", "", body)
+    return "\n".join(line for line in body.splitlines() if not line.lstrip().startswith(">"))
+
+
 def pr_links(body: str, repo: str) -> dict[int, str]:
     """Explicit same-repository links only; closing beats partial for duplicate mentions."""
     links: dict[int, str] = {}
-    for match in PR_LINK.finditer(body):
+    for match in PR_LINK.finditer(_markdown_prose(body)):
         target = match.group("repo")
         if target and target.casefold() != repo.casefold():
             continue
@@ -163,15 +174,58 @@ def fingerprint(issue: dict[str, Any], links: tuple[PullLink, ...], routes: tupl
     return hashlib.sha256(_stable(material).encode()).hexdigest()
 
 
+def _named_sections(body: str, prefixes: tuple[str, ...]) -> str:
+    matches = list(HEADING.finditer(body))
+    sections: list[str] = []
+    for index, match in enumerate(matches):
+        title = match.group("title").strip().casefold()
+        if not any(title.startswith(prefix) for prefix in prefixes):
+            continue
+        level = len(match.group("marks"))
+        end = len(body)
+        for later in matches[index + 1 :]:
+            if len(later.group("marks")) <= level:
+                end = later.start()
+                break
+        sections.append(body[match.end() : end])
+    return "\n".join(sections)
+
+
+def _acceptance_text(body: str) -> str:
+    """Return explicit acceptance sections; unrelated template checklists are not gates."""
+    return _named_sections(body, ("acceptance", "验收"))
+
+
+def tracker_children(body: str) -> set[int]:
+    """Recognize only a checkbox whose text begins with an Issue reference."""
+    children: set[int] = set()
+    tracker_text = _named_sections(body, ("acceptance", "验收", "tracker", "parent tracker"))
+    for box in CHECKBOX.finditer(tracker_text):
+        match = TRACKER_CHILD.match(box.group("text"))
+        if match:
+            children.add(int(match.group("number")))
+    return children
+
+
+def _merged_at(pull: dict[str, Any]) -> datetime | None:
+    if str(pull.get("state") or "").casefold() != "closed":
+        return None
+    value = pull.get("merged_at")
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
 def _workflow_disabled(route: str, workflows: list[dict[str, Any]]) -> bool:
     needles = ROUTE_WORKFLOWS[route]
     matching = [
         row
         for row in workflows
-        if any(
-            needle in f"{row.get('name', '')} {row.get('path', '')}".casefold()
-            for needle in needles
-        )
+        if PurePosixPath(str(row.get("path") or "")).stem.casefold() in needles
     ]
     return bool(matching) and all(str(row.get("state") or "") != "active" for row in matching)
 
@@ -223,14 +277,18 @@ def _safe_title(value: Any) -> str:
     return html.escape(title, quote=True).replace("|", "&#124;").replace("`", "&#96;")
 
 
-def analyze(snapshot: dict[str, Any]) -> list[Result]:
+def analyze(
+    snapshot: dict[str, Any], *, verified_evidence: list[dict[str, Any]] | None = None
+) -> list[Result]:
     repo = str(snapshot.get("repository") or "")
     if not REPO.fullmatch(repo):
         raise ValueError("snapshot.repository must be owner/repo")
     issue_rows = _rows(snapshot.get("issues"), "issues")
     pull_rows = _rows(snapshot.get("pulls"), "pulls")
     workflows = _rows(snapshot.get("workflows", []), "workflows")
-    receipts = _rows(snapshot.get("evidence", []), "evidence")
+    # Stage A has no receipt producer. Callers cannot promote snapshot prose or a file to
+    # trusted evidence; Stage B will pass only receipts independently verified via Actions.
+    receipts = _rows(verified_evidence or [], "verified_evidence")
     issues, issue_races = _dedupe(issue_rows, "number")
     pulls, pull_races = _dedupe(pull_rows, "number")
     checks_raw = snapshot.get("checks", {})
@@ -258,8 +316,8 @@ def analyze(snapshot: dict[str, Any]) -> list[Result]:
         for pull, relation in sorted(relations.get(number, []), key=lambda row: row[0]["number"]):
             pull_number = pull.get("number")
             state = str(pull.get("state") or "").casefold()
-            merged_at = pull.get("merged_at")
-            is_merged = isinstance(merged_at, str) and bool(merged_at)
+            merged_at = _merged_at(pull)
+            is_merged = merged_at is not None
             head = pull.get("head")
             head_sha = head.get("sha") if isinstance(head, dict) else None
             raw_sha = pull.get("merge_commit_sha") if is_merged else head_sha
@@ -268,12 +326,14 @@ def analyze(snapshot: dict[str, Any]) -> list[Result]:
                 type(pull_number) is not int
                 or state not in {"open", "closed"}
                 or not SHA.fullmatch(sha)
+                or not isinstance(head_sha, str)
+                or not SHA.fullmatch(head_sha)
             ):
-                malformed = True
+                malformed |= relation == "closing"
                 continue
             if pull_number in pull_races:
-                malformed = True
-            links.append(PullLink(pull_number, relation, state, is_merged, sha))
+                malformed |= relation == "closing"
+            links.append(PullLink(pull_number, relation, state, is_merged, sha, head_sha))
         linked = tuple(links)
         wanted = fingerprint(issue, linked, routes)
         if malformed:
@@ -290,25 +350,22 @@ def analyze(snapshot: dict[str, Any]) -> list[Result]:
             )
             continue
 
-        boxes = list(CHECKBOX.finditer(body))
-        child_refs = {
-            int(found.group("number"))
-            for box in boxes
-            for found in ISSUE_REF.finditer(box.group("text"))
-        }
+        boxes = list(CHECKBOX.finditer(_acceptance_text(body)))
+        child_refs = tracker_children(body)
         missing_children = sorted(child_refs - issues.keys())
         open_children = sorted(
             child
             for child in child_refs
-            if child in issues and str(issues[child].get("state") or "") == "open"
+            if child in issues and str(issues[child].get("state") or "").casefold() == "open"
         )
-        incomplete = [box.group("text")[:120] for box in boxes if box.group("done") == " "]
+        incomplete = [box.group("text")[:120] for box in boxes if box.group("done") in {" ", "-"}]
+        closing = tuple(link for link in linked if link.relation == "closing")
         if not linked:
             reasons.append("no explicitly linked implementation PR")
-        if linked and not any(link.relation == "closing" and link.merged for link in linked):
+        if linked and not any(link.merged for link in closing):
             reasons.append("only partial, open, or unmerged PRs are linked")
-        if any(not link.merged for link in linked):
-            reasons.append("a linked PR is still open or closed without merge")
+        if any(not link.merged for link in closing):
+            reasons.append("a closing PR is still open or closed without merge")
         if incomplete:
             reasons.append(f"{len(incomplete)} unchecked Issue checklist item(s) remain")
         if open_children:
@@ -343,27 +400,30 @@ def analyze(snapshot: dict[str, Any]) -> list[Result]:
             )
             continue
 
-        merged_links = [link for link in linked if link.merged]
+        merged_links = [link for link in closing if link.merged and link.number in pulls]
         latest = max(
             merged_links,
-            key=lambda link: str(pulls[link.number].get("merged_at") or ""),
+            key=lambda link: (str(pulls[link.number].get("merged_at") or ""), link.number),
         )
         sha = latest.sha
-        per_route: dict[str, list[dict[str, Any]]] = {route: [] for route in routes}
+        per_route: dict[str, dict[tuple[Any, ...], dict[str, Any]]] = {
+            route: {} for route in routes
+        }
         for receipt in receipts:
             route = receipt.get("route")
-            if (
-                receipt.get("issue") == number
-                and isinstance(route, str)
-                and route in per_route
-                and receipt not in per_route[route]
-            ):
-                per_route[route].append(receipt)
+            if receipt.get("issue") == number and isinstance(route, str) and route in per_route:
+                semantic = (
+                    receipt.get("result"),
+                    receipt.get("sha"),
+                    receipt.get("fingerprint"),
+                    receipt.get("trusted"),
+                )
+                per_route[route].setdefault(semantic, receipt)
 
         passed = True
         stale = failed = skipped = blocked = disabled = False
         for route in routes:
-            candidates = per_route[route]
+            candidates = list(per_route[route].values())
             if len(candidates) > 1:
                 blocked = True
                 reasons.append(f"{route}: conflicting duplicate evidence")
@@ -384,10 +444,16 @@ def analyze(snapshot: dict[str, Any]) -> list[Result]:
                 blocked |= not problem and result == "BLOCKED"
                 if problem or result != "PASS":
                     passed = False
-                    reasons.append(f"{route}: {problem or str(result).lower()}")
+                    detail = (
+                        "receipt explicitly says not run"
+                        if result == "NOT_RUN"
+                        else str(result).lower()
+                    )
+                    reasons.append(f"{route}: {problem or detail}")
                 continue
             passed = False
-            lane = _lane_result(route, checks.get(sha, []))
+            lane_checks = [*checks.get(sha, []), *checks.get(latest.head_sha, [])]
+            lane = _lane_result(route, lane_checks)
             if lane == "FAIL":
                 failed = True
                 reasons.append(f"{route}: existing lane failed without acceptance evidence")
@@ -483,24 +549,54 @@ def _keyed_pages(api: Api, path: str, key: str, max_pages: int) -> list[dict[str
 
 
 def collect(api: Api, repo: str, max_pages: int = MAX_PAGES) -> dict[str, Any]:
-    issues_and_prs = _page(api, "/issues?state=all&sort=created&direction=asc", max_pages)
+    issues_and_prs = _page(api, "/issues?state=open&sort=created&direction=asc", max_pages)
     issues = [row for row in issues_and_prs if "pull_request" not in row]
     pulls = _page(api, "/pulls?state=all&sort=created&direction=asc", max_pages)
     if len(issues) > MAX_ISSUES or len(pulls) > MAX_PULLS:
         raise ValueError("repository exceeds the configured Issue/PR safety bound")
+    known_numbers = {int(issue["number"]) for issue in issues if type(issue.get("number")) is int}
+    child_numbers = {
+        child
+        for issue in issues
+        for child in tracker_children(str(issue.get("body") or ""))
+        if child not in known_numbers
+    }
+    if len(issues) + len(child_numbers) > MAX_ISSUES:
+        raise ValueError("repository exceeds the configured Issue safety bound")
+    for child in sorted(child_numbers):
+        row = api.json(f"/issues/{child}")
+        if not isinstance(row, dict) or row.get("pull_request"):
+            raise ValueError(f"tracker child #{child} is missing or is not an Issue")
+        issues.append(row)
     workflows = _keyed_pages(api, "/actions/workflows", "workflows", max_pages)
     open_numbers = {
         int(issue["number"])
         for issue in issues
-        if type(issue.get("number")) is int and str(issue.get("state") or "") == "open"
+        if type(issue.get("number")) is int and str(issue.get("state") or "").casefold() == "open"
     }
-    shas = {
-        str(pull.get("merge_commit_sha") or "")
-        for pull in pulls
-        if pull.get("merged_at") and set(pr_links(str(pull.get("body") or ""), repo)) & open_numbers
-    }
+    latest: dict[int, tuple[datetime, int, dict[str, Any]]] = {}
+    for pull in pulls:
+        merged_at = _merged_at(pull)
+        number = pull.get("number")
+        if merged_at is None or type(number) is not int:
+            continue
+        for issue_number, relation in pr_links(str(pull.get("body") or ""), repo).items():
+            if relation != "closing" or issue_number not in open_numbers:
+                continue
+            candidate = (merged_at, number, pull)
+            if issue_number not in latest or candidate[:2] > latest[issue_number][:2]:
+                latest[issue_number] = candidate
+    shas: set[str] = set()
+    for _, _, pull in latest.values():
+        shas.add(str(pull.get("merge_commit_sha") or ""))
+        head = pull.get("head")
+        if isinstance(head, dict):
+            shas.add(str(head.get("sha") or ""))
+    valid_shas = sorted(value for value in shas if SHA.fullmatch(value))
+    if len(valid_shas) > MAX_CHECK_SHAS:
+        raise ValueError(f"more than {MAX_CHECK_SHAS} check SHAs are required")
     checks: dict[str, list[dict[str, Any]]] = {}
-    for sha in sorted(value for value in shas if SHA.fullmatch(value)):
+    for sha in valid_shas:
         checks[sha] = _keyed_pages(api, f"/commits/{sha}/check-runs", "check_runs", max_pages)
     return {
         "repository": repo,
@@ -508,7 +604,6 @@ def collect(api: Api, repo: str, max_pages: int = MAX_PAGES) -> dict[str, Any]:
         "pulls": pulls,
         "workflows": workflows,
         "checks": checks,
-        "evidence": [],
     }
 
 
@@ -516,7 +611,6 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
     parser.add_argument("--snapshot", type=Path, help="offline JSON fixture instead of GitHub")
-    parser.add_argument("--evidence", type=Path, help="structured receipt list to add")
     parser.add_argument("--json-out", type=Path)
     parser.add_argument("--markdown-out", type=Path)
     parser.add_argument("--max-pages", type=int, default=MAX_PAGES)
@@ -541,9 +635,6 @@ def main(argv: list[str] | None = None) -> int:
                 args.max_pages,
             )
         snapshot["repository"] = args.repo
-        if args.evidence:
-            raw_evidence = json.loads(args.evidence.read_text(encoding="utf-8"))
-            snapshot["evidence"] = _rows(raw_evidence, "evidence")
         results = analyze(snapshot)
         json_text = json.dumps(
             [{**asdict(result), "state": result.state.value} for result in results],
@@ -557,7 +648,7 @@ def main(argv: list[str] | None = None) -> int:
             args.markdown_out.write_text(markdown, encoding="utf-8")
         if not args.json_out and not args.markdown_out:
             print(markdown)
-    except (ApiError, OSError, ValueError, json.JSONDecodeError) as exc:
+    except (ApiError, KeyError, OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
         print(f"e2e-closure: {exc}", file=sys.stderr)
         return 1
     return 0

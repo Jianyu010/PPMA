@@ -12,8 +12,8 @@ def test_workflow_is_manual_main_only_and_read_only() -> None:
     parsed = yaml.safe_load(source)
     assert parsed[True] == {"workflow_dispatch": None}
     assert "github.ref == 'refs/heads/main'" in source
-    assert set(parsed["permissions"].values()) == {"read"}
-    assert "write" not in source
+    assert parsed["permissions"]
+    assert all(value == "read" for value in parsed["permissions"].values())
     assert "issues: write" not in source
 
 
@@ -23,12 +23,15 @@ def test_workflow_fetches_the_trusted_workflow_sha_without_git() -> None:
     assert "REF: ${{ github.workflow_sha }}" in source
     assert "tarball/$REF" in source
     assert "--connect-timeout 10 --max-time 120 --retry 5" in source
+    assert 'mkdir "$RUNNER_TEMP/source"' in source
+    assert "--no-same-owner --no-same-permissions" in source
 
 
 def test_workflow_publishes_both_bounded_reports() -> None:
     source = WORKFLOW.read_text(encoding="utf-8")
-    assert "timeout-minutes: 10" in source
+    assert "timeout-minutes: 20" in source
     assert "python3 -m scripts.ci_e2e_closure" in source
+    assert "--max-pages 15" in source
     assert "--json-out" in source
     assert "--markdown-out" in source
     assert "actions/upload-artifact@v4" in source

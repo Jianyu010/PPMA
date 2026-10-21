@@ -15,7 +15,7 @@ jobs:
   inventory:
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - name: Fetch trusted main at the workflow commit
         env:
@@ -27,15 +27,18 @@ jobs:
             -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
             -o "$RUNNER_TEMP/tree.tar.gz" \
             "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$REF"
-          tar -xzf "$RUNNER_TEMP/tree.tar.gz" -C "$GITHUB_WORKSPACE" --strip-components=1 \
-            --no-same-owner
+          mkdir "$RUNNER_TEMP/source"
+          tar -xzf "$RUNNER_TEMP/tree.tar.gz" -C "$RUNNER_TEMP/source" \
+            --strip-components=1 --no-same-owner --no-same-permissions
           rm -f "$RUNNER_TEMP/tree.tar.gz"
 
       - name: Inventory open Issues without mutation
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
+          cd "$RUNNER_TEMP/source"
           python3 -m scripts.ci_e2e_closure --repo "$GITHUB_REPOSITORY" \
+            --max-pages 15 \
             --json-out "$RUNNER_TEMP/e2e-closure.json" \
             --markdown-out "$RUNNER_TEMP/e2e-closure.md"
           cat "$RUNNER_TEMP/e2e-closure.md" >> "$GITHUB_STEP_SUMMARY"
