@@ -15,6 +15,8 @@ const STATUS = {
   not_imported: { label: t("Not imported"), tone: "gray" },
 };
 
+// A job's sensitivity as its meta line says it; an unknown value shows as it came.
+const SENSITIVITY_TEXT = { health: t("health"), financial: t("financial"), personal: t("personal"), general: t("general") };
 export function renderImport(root) {
   const state = { formats: [], jobs: [], busy: false, message: null, sensitivity: "" };
   const picker = h("input", { type: "file", multiple: true, hidden: true, onchange: (event) => send(event.target.files) });
@@ -138,7 +140,7 @@ export function renderImport(root) {
           { class: "job-meta" },
           job.events != null ? t("{n} facts · ", { n: job.events }) : "",
           ago(job.finished_at ?? job.created_at),
-          job.sensitivity ? ` · ${job.sensitivity}` : t(" · sensitivity not specified"),
+          job.sensitivity ? ` · ${SENSITIVITY_TEXT[job.sensitivity] ?? job.sensitivity}` : t(" · sensitivity not specified"),
         ),
         job.detail && h("span", { class: "job-detail", title: (job.reasons ?? []).join("\n") }, job.detail),
         // #530: parts that couldn't be read (an engine refused them) can be read again.

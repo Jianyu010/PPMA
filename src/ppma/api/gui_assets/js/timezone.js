@@ -106,7 +106,7 @@ export function renderTimezone(root) {
           "section",
           { class: "slot", "data-timezone": "setting" },
           h("h3", { class: "slot-title" }, t("Timezone")),
-          h("p", { class: "slot-sub", "data-zone-current": "" }, t("Now: {zone}{when}.", { zone: setting.zone, when: nowIn(setting.zone) ? ` (${nowIn(setting.zone)})` : "" })),
+          h("p", { class: "slot-sub", "data-zone-current": "" }, nowIn(setting.zone) ? t("Now: {zone} ({time}).", { zone: setting.zone, time: nowIn(setting.zone) }) : t("Now: {zone}.", { zone: setting.zone })),
           option(
             "auto",
             automatic ? t("Automatic (detected: {zone})", { zone: automatic }) : t("Automatic"),
