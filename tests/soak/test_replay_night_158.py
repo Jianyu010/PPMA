@@ -147,7 +147,9 @@ def _pin_parallel_burst(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]
                 )
             except TimeoutError as exc:
                 missing = sorted(expected - ready.get(self, set()))
-                raise AssertionError(f"parallel operations did not become ready: {missing}") from exc
+                raise AssertionError(
+                    f"parallel operations did not become ready: {missing}"
+                ) from exc
         result = await original_take(self, space, own_event_id)
         if own_event_id in expected and result[0]:
             groups.append(tuple(member.event_id for member in result[0]))
@@ -332,7 +334,8 @@ async def test_four_app_soak_history_parallel_dispatch_outcomes_replay_exactly(
     monkeypatch.setattr(wiring, "FakeAgent", _scripted_fake)
     recorded = await take("record", inference="record", agent="fake")
     record_observed = recorded[0]
-    assert len(groups) == 1 and set(groups[0]) == operation_ids, groups
+    assert len(groups) == 1, groups
+    assert set(groups[0]) == operation_ids, groups
     assert not [check for check in run_checks(record_observed) if not check.ok]
     assert set(record_observed.phases) == {"history", "operations"}
     assert recorded[5]["live"]["asks"] > 0
@@ -378,7 +381,8 @@ async def test_four_app_soak_history_parallel_dispatch_outcomes_replay_exactly(
     except ReplayMiss:
         pytest.fail("unhandled ReplayMiss; " + _trace_diagnosis(traces))
     replay_observed = replayed[0]
-    assert len(groups) == 2 and set(groups[1]) == operation_ids, groups
+    assert len(groups) == 2, groups
+    assert set(groups[1]) == operation_ids, groups
     failed = [check for check in run_checks(replay_observed) if not check.ok]
     assert not failed, f"{failed!r}; replay trace: {_trace_diagnosis(traces)}"
     assert not any(row["miss"] for row in traces["replay"]), _trace_diagnosis(traces)
