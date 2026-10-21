@@ -113,14 +113,17 @@ def fingerprint(connection: sqlite3.Connection) -> str:
     # reservations. Trust it only if *all nine* mutation triggers are installed.
     # On older/unmigrated or partially upgraded SQLite files, retain the full
     # row hash fallback; never silently omit untracked financial liabilities.
-    if len(tables) == 3 and connection.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'budget_revision'"
-    ).fetchone() is not None:
+    if (
+        len(tables) == 3
+        and connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'budget_revision'"
+        ).fetchone()
+        is not None
+    ):
         present = {
             str(row[0])
             for row in connection.execute(
-                "SELECT name FROM sqlite_master "
-                "WHERE type = 'trigger' AND name LIKE 'budget_rev_%'"
+                "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'budget_rev_%'"
             )
         }
         required = {
@@ -129,9 +132,7 @@ def fingerprint(connection: sqlite3.Connection) -> str:
             for event in ("insert", "update", "delete")
         }
         if required.issubset(present):
-            row = connection.execute(
-                "SELECT revision FROM budget_revision WHERE id = 1"
-            ).fetchone()
+            row = connection.execute("SELECT revision FROM budget_revision WHERE id = 1").fetchone()
             if row is not None:
                 return f"{base}:r{int(row[0])}"
     # A reservation can change pending -> unknown -> settled without changing
