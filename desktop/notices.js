@@ -11,9 +11,10 @@
 //   POST /v1/ask     {kind, heading, prompt, choices: [{label, effect}], free_text,
 //                     later: {label, effect}, why: {space, decision_id, rationale},
 //                     app, timeout_s}                                -> 200 {status, answer?}
-//       status: "answered" (answer = a choice's label or the typed text), "later", "closed",
-//       "timeout". The request stays open until the person acts or the question times out; a
-//       connector that gives up (closes the request) closes the window.
+//       status: "answered" (answer = a choice's label or the typed text), "later", "dismissed"
+//       (the person closed the window on purpose: its ×, the Escape key or the OS close button,
+//       #1043), "closed", "timeout". The request stays open until the person acts or the
+//       question times out; a connector that gives up (closes the request) closes the window.
 //
 // Plain node: no Electron here, so it is tested by tests/api/test_desktop_notices.py. main.js
 // passes the functions that show things.

@@ -19,8 +19,11 @@
 // (`answer`, POST /_local/feed/{id}/answer as the owner). A question that stops being open in the
 // feed (answered there, dismissed, expired) closes its window. *Ask me later* closes the window,
 // keeps the item open in the feed, and opens the window again after ten minutes. An answer the
-// feed did not take (PPMA restarting) opens the window again on the next look. Closing the window
-// is silence, as for a connector's question.
+// feed did not take (PPMA restarting) opens the window again on the next look. The window's ×,
+// the Escape key or the OS close button dismisses the question at once (`dismiss`, POST
+// /_local/feed/{id}/dismiss as the owner): PPMA takes it as the person's ignore signal and never
+// asks that question again, and its window never opens again for that id — even when the feed
+// could not be told, in which case the question stays pending there, dismissable in PPMA (#1043).
 //
 // A window nobody touches goes away by itself (#1043): after IDLE_MS it closes — not a dismissal
 // and not *Ask me later* (nothing is posted; the question stays pending in the feed, answerable
@@ -166,7 +169,9 @@ function writeSeen(file, marks) {
  * `claim(id)` is true the first time an id is shown on this computer (shared with notices.js);
  * `ask(question, signal, deliver, activity)` opens the question window and resolves to
  * {status, answer?}, calling `activity()` when the person interacts with it (typed text); `answer(
- * space, id, {answer, option_index})` gives the feed its answer. Without `ask`, no window opens.
+ * space, id, {answer, option_index})` gives the feed its answer; `dismiss(space, id)` dismisses
+ * the question (the person closed its window on purpose: ×, Escape or the OS close button,
+ * #1043). Without `ask`, no window opens.
  * Returns {tick(), stop()}; `tick` is one look at every space (the timer calls it too).
  */
 function watchInbox({
@@ -175,6 +180,7 @@ function watchInbox({
   claim = () => true,
   ask = null,
   answer = async () => false,
+  dismiss = async () => false,
   now = Date.now,
   spaces = ["me"],
   seen = DEFAULT_SEEN,
@@ -185,13 +191,13 @@ function watchInbox({
   const marks = readSeen(seen);
   const windows = new Map(); // `${space}\n${id}` -> {controller, at, expires, touched} of its open question window
   const later = new Map(); // `${space}\n${id}` -> when *Ask me later* shows the window again
-  const idled = new Set(); // `${space}\n${id}` keys whose window closed for idle: never opened again (#1043)
+  const ignored = new Set(); // `${space}\n${id}` keys whose window never opens again: idle-closed or dismissed (#1043)
   let timer = null;
   let running = null;
   let stopped = false;
   const open = (space, item) => {
     const key = `${space}\n${item.id}`;
-    if (idled.has(key)) return; // an ignored window is not opened again
+    if (ignored.has(key)) return; // an idle-closed or dismissed question's window is not opened again
     const question = ask && !windows.has(key) ? questionFor(item, space) : null;
     if (!question) return;
     later.delete(key);
@@ -216,6 +222,19 @@ function watchInbox({
       .then(async (result) => {
         if (windows.get(key)?.controller === controller) windows.delete(key);
         if (result?.status === "later" && !stopped) later.set(key, now() + LATER_MS);
+        // #1043: the person dismissed the question in the window (×, Escape or the OS close
+        // button): tell the feed at once — its immediate ignore signal — and never open this id's
+        // window again. A dismissal the feed did not take (PPMA restarting) stays simple: the
+        // question is pending in the feed, dismissable there, and nothing reopens here.
+        if (result?.status === "dismissed") {
+          ignored.add(key);
+          try {
+            await dismiss(space, item.id);
+          } catch {
+            /* the feed has the question; that is where it can be dismissed */
+          }
+          return;
+        }
         if (result?.delivered || !answerFor(question, result)) return;
         const taken = await deliver(result);
         // Not taken (PPMA restarting, or the feed answered first): while the question is still
@@ -235,7 +254,7 @@ function watchInbox({
       const expired = win.expires !== null && win.expires <= at;
       if (!expired && (win.touched || at - win.at < idleMs)) continue;
       windows.delete(key);
-      if (!expired) idled.add(key);
+      if (!expired) ignored.add(key);
       win.controller.abort();
     }
   };

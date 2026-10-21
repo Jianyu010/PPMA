@@ -852,6 +852,25 @@ async function answerFeed(space, id, body) {
   }
 }
 
+/** Dismiss a feed question as the owner, as the page does; false when the feed refused it (#1043). */
+async function dismissFeed(space, id) {
+  const token = ownerToken(CONFIG_DIR, process.env);
+  if (!token || space !== "me" || !feedTrusted) return false;
+  try {
+    const response = await fetch(`${ORIGIN}/_local/feed/${encodeURIComponent(id)}/dismiss`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "X-PPMA-Setup-Token": token,
+      },
+      signal: AbortSignal.timeout(10000),
+    });
+    return response.ok; // 409: closed in the feed first (answered, dismissed or expired)
+  } catch {
+    return false;
+  }
+}
+
 const asking = new Map(); // webContents id -> { question, submit }
 const RECEIVED_SHOWN_MS = 1200; // how long a window says "Received" before it closes (#739)
 
@@ -862,6 +881,11 @@ const RECEIVED_SHOWN_MS = 1200; // how long a window says "Received" before it c
  * why not, keeping its buttons, when it was not (#739). Without it, an answer closes the window.
  * `activity()` fires when the person interacts with the window (typed text), so an unattended
  * window with an answer being written in is not closed for idle (#1043).
+ * A window the person closes is a dismissal (#1043): the OS close button means the same as the
+ * page's ×, so both settle {status: "dismissed"}. Every other close is not one — the watcher's
+ * abort (answered, dismissed or expired in the feed, idle, expiry), "Received", *Ask me later*
+ * and the app quitting each settle their own status first, so the OS close only ever names an
+ * unsettled window the person closed (or one the quitting app is closing: "closed").
  */
 function showAsk(question, signal, deliver = null, activity = null) {
   return new Promise((resolve) => {
@@ -910,7 +934,9 @@ function showAsk(question, signal, deliver = null, activity = null) {
     };
     asking.set(id, { question, submit, activity });
     signal.addEventListener("abort", () => settle({ status: "closed" }), { once: true });
-    window.on("closed", () => settle({ status: "closed" }));
+    // #1043: this line only ever names a close nothing else settled: the person's (the OS close
+    // button, a dismissal like the page's ×) or the quitting app's (not a dismissal).
+    window.on("closed", () => settle({ status: quitting ? "closed" : "dismissed" }));
     window.webContents.on("will-navigate", (event) => event.preventDefault());
     window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     window.once("ready-to-show", () => {
@@ -927,6 +953,7 @@ ipcMain.handle("ppma-ask:answer", async (event, answer) => {
   if (!open || !answer || typeof answer !== "object") return { ok: false, error: "This question is closed." };
   const { question, submit } = open;
   if (answer.later === true) return submit({ status: "later" });
+  if (answer.dismiss === true) return submit({ status: "dismissed" });
   if (Number.isInteger(answer.choice) && question.choices[answer.choice]) {
     return submit({ status: "answered", answer: question.choices[answer.choice].label });
   }
@@ -1038,6 +1065,7 @@ if (!app.requestSingleInstanceLock()) {
       claim: (id) => Notification.isSupported() && claimOnce(id),
       ask: showAsk,
       answer: answerFeed,
+      dismiss: dismissFeed,
     });
     // Started at login: stay in the tray. (Electron 44 dropped openAsHidden/wasOpenedAsHidden;
     // macOS reports wasOpenedAtLogin, Windows passes the --hidden arg we registered.)

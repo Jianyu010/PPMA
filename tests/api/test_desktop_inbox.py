@@ -274,6 +274,10 @@ def _asking(
               log.push(["answer", space, id, body]);
               return {json.dumps(accepted)};
             }},
+            dismiss: async (space, id) => {{
+              log.push(["dismiss", space, id]);
+              return {json.dumps(accepted)};
+            }},
             now: () => clock[k],
             seen: {json.dumps(str(seen))},
             timers: false,
@@ -340,7 +344,8 @@ def test_ask_me_later_keeps_the_item_open_and_shows_the_window_again(tmp_path: P
         [{"status": "later"}, {"status": "closed"}],
         [0, 0, 1000, later + 1000, later + 2000],
     )
-    # later: nothing answered, the window opens again after ten minutes; closing it is silence
+    # later: nothing answered, the window opens again after ten minutes; a close that is not the
+    # person dismissing (an abort, say) ends that window silently
     assert [entry[0] for entry in log] == ["notice", "open", "open"]
 
 
@@ -391,8 +396,9 @@ def test_a_window_that_delivers_its_answer_says_received_and_answers_once(tmp_pa
 def test_a_window_whose_answer_was_not_taken_says_so_and_is_not_reopened_at_once(
     tmp_path: Path,
 ) -> None:
-    """#739: a refused answer is shown in the window itself; closing it then is silence, so the
-    watcher neither posts again nor pops the window straight back up."""
+    """#739: a refused answer is shown in the window itself; a close that is not the person
+    dismissing (the watcher's abort, the app quitting) posts nothing again and does not pop the
+    window straight back up — the person closing it dismisses the question instead (#1043)."""
     q = _item(2, **QUESTION, options=["Yes"], allow_free_text=False)
     log = _asking(
         tmp_path / "seen.json",
@@ -471,6 +477,66 @@ def test_typed_but_unsent_text_keeps_an_unattended_window_open(tmp_path: Path) -
     assert [entry[0] for entry in log] == ["notice", "open", "closed"]
 
 
+def test_a_dismissed_window_dismisses_the_feed_question_once_and_never_reopens(
+    tmp_path: Path,
+) -> None:
+    """#1043: the window's close mark (Escape and the OS close button land the same result)
+    dismisses the
+    question at once: the feed's dismiss route is called once, and that id's window never opens
+    again — even while the feed cannot be read, and even when the route could not be reached
+    (the question stays pending in the feed, dismissable there)."""
+    q = _item(2, **QUESTION, options=["Yes"], allow_free_text=False)
+    log = _asking(
+        tmp_path / "seen.json",
+        [[_item(1)], [_item(1), q], [_item(1), q | {"status": "dismissed"}]],
+        [{"status": "dismissed"}],
+        [0, 0, 0],
+    )
+    assert [entry[0] for entry in log] == ["notice", "open", "dismiss"]
+    assert log[2] == ["dismiss", "me", q["id"]]
+    # the feed could not be told (PPMA restarting) and still lists the question: no second window
+    log = _asking(
+        tmp_path / "seen-again.json",
+        [[_item(1)], [_item(1), q], None, [_item(1), q], [_item(1), q]],
+        [{"status": "dismissed"}],
+        [0, 0, 0, 0, 0],
+        accepted=False,
+    )
+    assert [entry[0] for entry in log] == ["notice", "open", "dismiss"]
+    assert log[2] == ["dismiss", "me", q["id"]]
+
+
+def test_no_other_close_dismisses_the_question(tmp_path: Path) -> None:
+    """#1043: only the person dismissing in the window calls the dismiss route. The watcher's own
+    closes — the unattended timeout, the question's expiry, a question answered or dismissed in
+    the feed, the app quitting — are aborts ("closed"), and *Ask me later* and an answer are
+    their own results; none of them is a dismissal."""
+    q = _item(2, **QUESTION, options=["Yes"], allow_free_text=False)
+    idle = _asking(
+        tmp_path / "idle.json",
+        [[_item(1)], [_item(1), q], None],
+        [None],
+        [0, 0, IDLE + 1],
+    )
+    later = _asking(
+        tmp_path / "later.json",
+        [[_item(1)], [_item(1), q], [_item(1), q]],
+        [{"status": "later"}],
+        [0, 0, 0],
+    )
+    answered = _asking(
+        tmp_path / "answered.json",
+        [[_item(1)], [_item(1), q], [_item(1), q | {"status": "answered"}]],
+        [{"status": "answered", "answer": "Yes"}],
+        [0, 0, 0],
+    )
+    assert [entry[0] for entry in idle] == ["notice", "open", "closed"]
+    assert [entry[0] for entry in later] == ["notice", "open"]
+    assert [entry[0] for entry in answered] == ["notice", "open", "answer"]
+    for log in (idle, later, answered):
+        assert "dismiss" not in [entry[0] for entry in log]
+
+
 def test_many_new_items_at_once_are_summed_up(tmp_path: Path) -> None:
     seen = tmp_path / "inbox-seen.json"
     many = [_item(n) for n in range(2, 12)]
@@ -515,3 +581,11 @@ def test_main_wires_the_feed_reader_and_opens_the_item() -> None:
     # being written in is never closed for idle
     assert '"ppma-ask:activity"' in main
     assert "activity" in (DESKTOP / "askpreload.js").read_text()
+    # #1043: a window the person closes is a dismissal (the close mark and Escape land the same
+    # IPC), the
+    # app quitting is not, and a dismissal reaches the feed's dismiss route once
+    assert "dismiss: dismissFeed" in main
+    assert "/dismiss`" in main
+    assert 'settle({ status: quitting ? "closed" : "dismissed" })' in main
+    assert "answer.dismiss === true" in main
+    assert "dismiss" in (DESKTOP / "askpreload.js").read_text()
