@@ -161,6 +161,22 @@ async def _stopped(workspace: Path) -> bool:
     return False
 
 
+async def _expire_after_both_processes_start(workspace: Path, _seconds: float) -> None:
+    """Expire the injected mission timer after both processes have actually run.
+
+    The production wall timer is covered in ``tests/missions/test_worker.py``. This test is about
+    cancellation reaching the CLI's process group, so tying its expiry to a fixed wall interval
+    made process startup contend with the whole test suite and occasionally killed the stand-in
+    before it could prove that either process existed (#843).
+    """
+    loop = asyncio.get_running_loop()
+    watchdog = loop.time() + 30
+    while not all((workspace / name).exists() for name in _HEARTBEATS):
+        if loop.time() >= watchdog:
+            raise AssertionError("the stand-in processes did not start within the watchdog")
+        await asyncio.sleep(0.01)
+
+
 @pytest.mark.anyio
 async def test_a_mission_past_its_wall_time_is_killed_with_what_it_started(
     tmp_path: Path,
@@ -184,7 +200,11 @@ async def test_a_mission_past_its_wall_time_is_killed_with_what_it_started(
         )
 
     harness = WorkspaceHarness(agent_for, clock=_clock)
-    result = await run_dispatch(harness, _envelope(workspace, seconds=3))
+    result = await run_dispatch(
+        harness,
+        _envelope(workspace, seconds=3),
+        sleep=lambda seconds: _expire_after_both_processes_start(workspace, seconds),
+    )
 
     assert result.outcome is DispatchOutcome.TIMED_OUT
     missing = [name for name in _HEARTBEATS if not (workspace / name).exists()]
