@@ -1,6 +1,7 @@
 """Offline regression: data URIs cannot exceed the stored-file 20 MiB cap."""
 
 import base64
+from urllib import parse
 
 import pytest
 
@@ -57,7 +58,7 @@ def test_large_ascii_rejected_before_decoding(monkeypatch: pytest.MonkeyPatch) -
     def fail_decode(_value: str) -> bytes:
         raise AssertionError("oversize payload should fail before decoding")
 
-    monkeypatch.setattr(_media.urllib.parse, "unquote_to_bytes", fail_decode)
+    monkeypatch.setattr(parse, "unquote_to_bytes", fail_decode)
     with pytest.raises(AttachmentError, match="inline limit") as info:
         resolve_attachments(_request("data:,123456789"))
     assert info.value.calls == 0
@@ -73,7 +74,7 @@ def test_percent_input_even_with_invalid_escape_is_bounded(
     def fail_decode(_value: str) -> bytes:
         raise AssertionError("oversize payload should fail before decoding")
 
-    monkeypatch.setattr(_media.urllib.parse, "unquote_to_bytes", fail_decode)
+    monkeypatch.setattr(parse, "unquote_to_bytes", fail_decode)
     with pytest.raises(AttachmentError, match="inline limit") as info:
         resolve_attachments(_request("data:," + "%" * 25))
     assert info.value.calls == 0
