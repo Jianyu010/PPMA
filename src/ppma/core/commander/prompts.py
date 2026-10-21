@@ -21,6 +21,10 @@ from ppma.hyper_agent.ports.tasks import Task
 DECIDE_TASK = Task.COMMAND_DECIDE
 EXIT_TASK = Task.COMMAND_EXIT_CHECK
 
+EXIT_BUDGET = AskBudget(max_tokens=4096, effort="low")
+"""``command.exit_check``'s output budget (prompts doc §6): a yes/no on one entry, a runaway bound
+like jurisdiction's. Without an effort it ran at the engine's own default (#677)."""
+
 DECIDE_BUDGET = AskBudget(max_tokens=6144, effort="medium")
 """``command.decide``'s output budget (prompts doc §5). As for jurisdiction, the cap counts hidden
 reasoning and bounds a runaway (a normal answer measured on #688: 800-3,600 output tokens); the

@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 
+from ppma.core.ingestor import prompts
 from ppma.core.surface.chunking import chunk, render_event
 from ppma.core.surface.entry import Origin
 from ppma.hyper_agent.ports.ask import AskRequest
@@ -96,6 +97,9 @@ async def test_two_days_become_two_chunks_through_the_batch_prompts() -> None:
     assert labels == ["CATEGORIES", "CHUNK", "NOW"]
     assert "These are past events" in agent.requests[0].instructions
     assert "history being imported" in agent.requests[1].instructions
+    # #677: both batch asks name their effort, never the engine's default.
+    assert agent.requests[0].budget == prompts.BATCH_BUDGET
+    assert agent.requests[1].budget == prompts.BATCH_BUDGET
     labels = [block.label for block in agent.requests[1].context]
     assert labels == [
         "CATEGORIES",
