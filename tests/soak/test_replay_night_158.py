@@ -136,7 +136,15 @@ def _pin_operation_ingress(monkeypatch: pytest.MonkeyPatch) -> None:
         index = order[messages[0].id]
         stages = accepted.setdefault(self, [asyncio.Event() for _ in order])
         if index:
-            await asyncio.wait_for(stages[index - 1].wait(), timeout=FAST["phase_timeout"])
+            try:
+                await asyncio.wait_for(
+                    stages[index - 1].wait(), timeout=FAST["phase_timeout"]
+                )
+            except TimeoutError as exc:
+                raise AssertionError(
+                    f"operation {messages[0].id} was not preceded by accepted "
+                    f"operation {scenario.operations(AT)[index - 1].id}"
+                ) from exc
         try:
             await original_post(self, phase, *messages)
         finally:
