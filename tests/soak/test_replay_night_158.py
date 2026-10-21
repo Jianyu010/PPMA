@@ -20,6 +20,7 @@ import pytest
 import ppma.api.imports as imports
 import ppma.bootstrap as bootstrap
 import ppma.bootstrap.wiring as wiring
+import ppma.runtime.observe.liveness as liveness
 from ppma.bootstrap import build
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports import AskRequest
@@ -39,8 +40,8 @@ class _FixedDatetime(datetime):
         return cls.fromtimestamp(AT.timestamp(), tz=tz or UTC)
 
 
-def _ids() -> Any:
-    serial = itertools.count(100)
+def _ids(start: int = 100) -> Any:
+    serial = itertools.count(start)
     return lambda: f"01K{next(serial):023d}"
 
 
@@ -143,6 +144,9 @@ async def test_four_app_soak_history_parallel_dispatch_outcomes_replay_exactly(
         ids = _ids()
         monkeypatch.setattr(bootstrap, "new_ulid", ids)
         monkeypatch.setattr(imports, "new_ulid", ids)
+        # Transport observations use their own ULID factory; pin it separately so the
+        # same app stream lifecycle has the same identity without consuming Core IDs.
+        monkeypatch.setattr(liveness, "new_ulid", _ids(10_000))
         app = build(
             "default",
             data_dir=tmp_path / directory,
