@@ -191,7 +191,11 @@ def apply_all(
         if verb is None:
             results.append(Dropped(item.application.verb, "not a registered verb"))
             continue
-        application = item.application
+        # Only the model's own ids are repaired (#961): a redirect's target is the Core's.
+        application, repairs = repair_application(item.application, verb, before)
+        if repairs:
+            joined = "; ".join(part for part in (application.reason, *repairs) if part)
+            application = application.model_copy(update={"reason": joined})
         if application.verb == "observe" and "reinforce" in verbs:
             redirect = _same_identity_redirect(
                 application, item.actor, item.records, entries, categories
@@ -199,10 +203,6 @@ def apply_all(
             if redirect is not None:
                 application = redirect
                 verb = verbs["reinforce"]
-        application, repairs = repair_application(application, verb, before)
-        if repairs:
-            joined = "; ".join(part for part in (application.reason, *repairs) if part)
-            application = application.model_copy(update={"reason": joined})
         for spec in verb.args:
             if spec.type != "entry_id":
                 continue

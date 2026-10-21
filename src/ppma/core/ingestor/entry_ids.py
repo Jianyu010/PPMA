@@ -34,10 +34,14 @@ def _distance(left: str, right: str, *, limit: int) -> int:
 
 
 def _normalise(value: str) -> str:
-    """Strip whitespace, drop a trailing ``:<anything>`` suffix, then uppercase."""
+    """Strip whitespace, drop a trailing ``:<n>`` counter, then uppercase.
+
+    Only a numeric suffix after the last colon is a counter: ``<idA>:<idB>`` is not cut to
+    ``idA``, and a colon inside an id stays one edit away from the real id.
+    """
     text = value.strip()
-    prefix, sep, _suffix = text.partition(":")
-    if sep and prefix:
+    prefix, sep, suffix = text.rpartition(":")
+    if sep and prefix and suffix.isdigit():
         text = prefix
     return text.upper()
 

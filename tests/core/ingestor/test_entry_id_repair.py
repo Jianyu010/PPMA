@@ -8,7 +8,7 @@ dropping the whole application.
 from ppma.core.ingestor.applying import Pending, apply_all
 from ppma.core.ingestor.entry_ids import repair_id
 from ppma.core.surface.categories import BUILTIN_CATEGORIES, by_name
-from ppma.core.surface.entry import Entries, Link, LinkKind
+from ppma.core.surface.entry import Entries, Link, LinkKind, Tier
 from ppma.core.surface.verb_types import ExtractRecord, VerbApplication
 from ppma.core.surface.verbs import BUILTIN_VERBS
 from tests.core.ingestor.helpers import entry
@@ -139,3 +139,26 @@ def test_apply_all_names_a_repair_when_the_application_is_still_dropped() -> Non
 
 def test_repair_id_is_not_confused_by_an_unknown_id() -> None:
     assert repair_id("99ZZZZZZZZZZZZZZZZZZZZZZZZZ", (REAL, OTHER)) is None
+
+
+def test_repair_id_does_not_cut_a_spliced_id_at_its_colon() -> None:
+    assert repair_id(f"{OTHER}:{REAL}", (OTHER,)) is None
+
+
+def test_repair_id_treats_a_colon_inside_an_id_as_one_edit() -> None:
+    assert repair_id(REAL[:5] + ":" + REAL[5:], (REAL,)) == REAL
+
+
+def test_apply_all_leaves_a_redirect_target_from_this_batch_alone() -> None:
+    """A Core-chosen redirect target is not the model's id: it is never repaired (#961 F2)."""
+    data = {"subject": "user", "relation": "tennis partner", "object": "Alex"}
+    entries: Entries = {"e0002": entry("e0002", tier=Tier.PROFILE)}
+    records = (ExtractRecord(category="relation", text="Alex is a tennis partner", data=data),)
+    observe = VerbApplication(
+        verb="observe", args={"record": 0, "confidence": 0.9, "tier": "profile"}, reason="new"
+    )
+    pending = [Pending(core_actor(), observe, records), Pending(core_actor(), observe, records)]
+    outcome = apply_all(entries, pending, verbs=VERBS, categories=CATEGORIES, ids=counter_ids())
+    assert [applied.verb for applied in outcome.applied] == ["observe", "reinforce"]
+    assert outcome.applied[1].changed == ("e0001",)
+    assert "repaired" not in outcome.applied[1].reason
