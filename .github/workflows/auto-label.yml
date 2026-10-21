@@ -55,7 +55,7 @@ jobs:
           ISSUE: ${{ github.event.issue.number || inputs.issue }}
           AUTOLABEL_MODE: ${{ vars.AUTOLABEL_MODE || 'apply' }}
           AUTOLABEL_BASE_URL: ${{ vars.AUTOLABEL_BASE_URL || 'http://127.0.0.1:18081/v1' }}
-          AUTOLABEL_MODEL: ${{ vars.AUTOLABEL_MODEL || 'DeepSeek-V4.1-Flash' }}
+          AUTOLABEL_MODEL: ${{ vars.AUTOLABEL_MODEL || 'DeepSeek-V4.1-Flash-1017' }}
         run: |
           python3 -I "$RUNNER_TEMP/autolabel/scripts/ci_autolabel.py" \
             --issue "$ISSUE" --manifest "$RUNNER_TEMP/autolabel/LABELING.md"
@@ -69,5 +69,5 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           ISSUE: ${{ github.event.issue.number || inputs.issue }}
           AUTOLABEL_BASE_URL: ${{ vars.AUTOLABEL_BASE_URL || 'http://127.0.0.1:18081/v1' }}
-          AUTOLABEL_MODEL: ${{ vars.AUTOLABEL_MODEL || 'DeepSeek-V4.1-Flash' }}
+          AUTOLABEL_MODEL: ${{ vars.AUTOLABEL_MODEL || 'DeepSeek-V4.1-Flash-1017' }}
         run: python3 -m scripts.ci_issue_links --issue "$ISSUE"

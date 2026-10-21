@@ -5,41 +5,46 @@
 
 import { engines, flow, PpmaError, sources } from "./client.js";
 import { ago, fill, h } from "./dom.js";
+import { listOf, t, tn, tx } from "./i18n.js";
 import { busyLabel, spinner } from "./pending.js";
 
 export const LABELS = ["health", "financial", "personal"];
 const ALL_LABELS = [...LABELS, "general"];
 
 const LABEL_TEXT = {
-  health: "health details",
-  financial: "financial details",
-  personal: "personal details",
-  general: "general information",
+  health: t("health details"),
+  financial: t("financial details"),
+  personal: t("personal details"),
+  general: t("general information"),
 };
 
 // A label this page does not know yet (enums are extensible, ADR-0024) shows as its value.
 const labelText = (label) => LABEL_TEXT[label] ?? String(label);
 
-const LEVEL_TEXT = { full: "Allowed", deny: "Never", ask: "Ask me" };
+const LEVEL_TEXT = { full: t("Allowed"), deny: t("Never"), ask: t("Ask me") };
 
 // The options of an event's kind: what PPMA learns from it is this kind of detail.
 const KIND_TEXT = {
-  health: "Health details",
-  financial: "Financial details",
-  personal: "Personal details",
-  general: "Nothing sensitive",
+  health: t("Health details"),
+  financial: t("Financial details"),
+  personal: t("Personal details"),
+  general: t("Nothing sensitive"),
 };
 
 const TRUST_TEXT = {
-  local: "Local: runs on this computer, nothing leaves it",
-  "approved-cloud": "Approved cloud: a vendor with a no-retention agreement",
-  cloud: "Cloud: any other vendor",
+  local: t("Local: runs on this computer, nothing leaves it"),
+  "approved-cloud": t("Approved cloud: a vendor with a no-retention agreement"),
+  cloud: t("Cloud: any other vendor"),
 };
 
-const SLOT_TEXT = { main: "Main agent", system1: "System-1 model" };
+// A trust level in a sentence ("PPMA's default (cloud)"); an unknown one shows as it came.
+const TRUST_NAME = { local: t("local"), "approved-cloud": t("approved-cloud"), cloud: t("cloud") };
+const trustName = (trust) => TRUST_NAME[trust] ?? trust;
+
+const SLOT_TEXT = { main: t("Main agent"), system1: t("System-1 model") };
 
 // The kind of information, as the sentence "your … information" reads it.
-const INFO_TEXT = { health: "health", financial: "financial", personal: "personal", general: "general" };
+const INFO_TEXT = { health: t("health"), financial: t("financial"), personal: t("personal"), general: t("general") };
 const infoText = (label) => INFO_TEXT[label] ?? String(label);
 
 /** The pending flows of one target app, in the label order of the page. */
@@ -56,7 +61,10 @@ export function groupPending(pending) {
 /** "Let PPMA use your health and financial information when acting in Calendar?" — the direction is
  * PPMA's own information going into commands for the app, not the app reading it. */
 export function question(labels, app) {
-  return `Let PPMA use your ${list(labels.map(infoText), "and")} information when acting in ${app}?`;
+  return t("Let PPMA use your {what} information when acting in {app}?", {
+    what: listOf(labels.map(infoText), "and"),
+    app,
+  });
 }
 
 export function renderPrivacy(root) {
@@ -99,7 +107,7 @@ export function renderPrivacy(root) {
 
   const draw = () => {
     if (!state.loaded) {
-      fill(root, h("p", { class: "panel-intro" }, "Reading your privacy settings…"));
+      fill(root, h("p", { class: "panel-intro" }, t("Reading your privacy settings…")));
       return;
     }
     fill(
@@ -107,11 +115,11 @@ export function renderPrivacy(root) {
       h(
         "p",
         { class: "panel-intro" },
-        "PPMA learns from every app you link. What it learns from an event is a kind of detail: health, financial or personal. No other app, and no AI engine, gets those details until you allow it.",
+        t("PPMA learns from every app you link. What it learns from an event is a kind of detail: health, financial or personal. No other app, and no AI engine, gets those details until you allow it."),
       ),
       messageFor("flow"),
       sources.flow.mode === "preview" &&
-        h("div", { class: "note" }, h("strong", {}, "Preview. "), "PPMA isn't connected (", sources.flow.reason, "), so nothing here can be changed."),
+        h("div", { class: "note" }, ...tx("{label}PPMA isn't connected ({reason}), so nothing here can be changed.", { label: h("strong", {}, t("Preview. ")), reason: sources.flow.reason })),
       warningsSection(),
       pendingSection(),
       clearancesSection(),
@@ -130,10 +138,10 @@ export function renderPrivacy(root) {
     return h(
       "section",
       { class: "slot", "data-privacy": "pending" },
-      h("h3", { class: "slot-title" }, "Questions for you"),
+      h("h3", { class: "slot-title" }, t("Questions for you")),
       pending.length === 0
-        ? h("p", { class: "slot-sub" }, "Nothing is waiting. When PPMA holds something back because you haven't decided, it asks here.")
-        : h("p", { class: "slot-sub" }, "PPMA held these back until you decide. Your answer applies from now on."),
+        ? h("p", { class: "slot-sub" }, t("Nothing is waiting. When PPMA holds something back because you haven't decided, it asks here."))
+        : h("p", { class: "slot-sub" }, t("PPMA held these back until you decide. Your answer applies from now on.")),
       groupPending(pending).map((group) => {
         const name = appName(group.target);
         const several = group.items.length > 1;
@@ -141,7 +149,7 @@ export function renderPrivacy(root) {
         const latest = group.items.reduce((a, b) => (a.last_held_at >= b.last_held_at ? a : b));
         const types = [...new Set(group.items.map((item) => item.example))].sort();
         const busy = state.busy !== null;
-        const all = list(group.items.map((item) => infoText(item.label)), "and");
+        const all = listOf(group.items.map((item) => infoText(item.label)), "and");
         return h(
           "div",
           { class: "ask-row", "data-pending": group.target },
@@ -149,23 +157,28 @@ export function renderPrivacy(root) {
           h(
             "p",
             { class: "hint" },
-            `${name} doesn't read your data and nothing is sent to it now. PPMA held back commands for ${name} ${held} ${held === 1 ? "time" : "times"} (latest: ${list(types, "and")}, ${ago(latest.last_held_at)}) because they would draw on this information.`,
+            tn(
+              held,
+              "{name} doesn't read your data and nothing is sent to it now. PPMA held back commands for {name} {n} time (latest: {types}, {when}) because they would draw on this information.",
+              "{name} doesn't read your data and nothing is sent to it now. PPMA held back commands for {name} {n} times (latest: {types}, {when}) because they would draw on this information.",
+              { name, types: listOf(types, "and"), when: ago(latest.last_held_at) },
+            ),
           ),
           several &&
             group.items.map((item) =>
               h(
                 "div",
                 { class: "row", "data-pending": `${item.label}/${item.target}` },
-                h("span", {}, `Your ${infoText(item.label)} information`),
-                h("button", { class: "btn", type: "button", "aria-label": `Allow PPMA to use your ${infoText(item.label)} information in ${name}`, disabled: busy, onclick: () => answer([item], "full") }, "Allow"),
-                h("button", { class: "btn", type: "button", "aria-label": `Never let PPMA use your ${infoText(item.label)} information in ${name}`, disabled: busy, onclick: () => answer([item], "deny") }, "Never"),
+                h("span", {}, t("Your {what} information", { what: infoText(item.label) })),
+                h("button", { class: "btn", type: "button", "aria-label": t("Allow PPMA to use your {what} information in {app}", { what: infoText(item.label), app: name }), disabled: busy, onclick: () => answer([item], "full") }, t("Allow")),
+                h("button", { class: "btn", type: "button", "aria-label": t("Never let PPMA use your {what} information in {app}", { what: infoText(item.label), app: name }), disabled: busy, onclick: () => answer([item], "deny") }, t("Never")),
               ),
             ),
           h(
             "div",
             { class: "row" },
-            h("button", { class: "btn btn-primary", type: "button", "aria-label": `Allow PPMA to use your ${all} information in ${name}`, disabled: busy, onclick: () => answer(group.items, "full") }, several ? "Allow all" : "Allow"),
-            h("button", { class: "btn", type: "button", "aria-label": `Never let PPMA use your ${all} information in ${name}`, disabled: busy, onclick: () => answer(group.items, "deny") }, several ? "Never for all" : "Never"),
+            h("button", { class: "btn btn-primary", type: "button", "aria-label": t("Allow PPMA to use your {what} information in {app}", { what: all, app: name }), disabled: busy, onclick: () => answer(group.items, "full") }, several ? t("Allow all") : t("Allow")),
+            h("button", { class: "btn", type: "button", "aria-label": t("Never let PPMA use your {what} information in {app}", { what: all, app: name }), disabled: busy, onclick: () => answer(group.items, "deny") }, several ? t("Never for all") : t("Never")),
           ),
         );
       }),
@@ -175,7 +188,7 @@ export function renderPrivacy(root) {
 
   const answer = (items, level) => {
     const name = appName(items[0].target);
-    const what = list(items.map((item) => infoText(item.label)), "and");
+    const what = listOf(items.map((item) => infoText(item.label)), "and");
     return run(
       "pending",
       async () => {
@@ -188,8 +201,8 @@ export function renderPrivacy(root) {
       },
       () =>
         level === "full"
-          ? `PPMA may now use your ${what} information when acting in ${name}.`
-          : `PPMA will never use your ${what} information when acting in ${name}.`,
+          ? t("PPMA may now use your {what} information when acting in {app}.", { what, app: name })
+          : t("PPMA will never use your {what} information when acting in {app}.", { what, app: name }),
       { reload: false },
     );
   };
@@ -218,13 +231,19 @@ export function renderPrivacy(root) {
       const blocked = [...byLabel.keys()].filter((label) => !view.cleared.includes(label));
       if (blocked.length === 0) continue;
       const apps = new Set(blocked.flatMap((label) => [...byLabel.get(label)]));
-      const sees = view.cleared.length === 0 ? "may see only general information" : `may not see ${list(blocked.map(labelText), "or")}`;
+      const engine = SLOT_TEXT[view.slot] ?? view.slot;
+      const sees = view.cleared.length === 0
+        ? t("{engine} may see only general information, ", { engine })
+        : t("{engine} may not see {labels}, ", { engine, labels: listOf(blocked.map(labelText), "or") });
       lines.push(
         h(
           "p",
           {},
-          h("strong", {}, `${SLOT_TEXT[view.slot] ?? view.slot} ${sees}, `),
-          `so PPMA can't think about what ${list([...apps].sort(), "and")} ${apps.size === 1 ? "tells" : "tell"} it. Allow more under What your AI engines may see, or mark those events as nothing sensitive.`,
+          h("strong", {}, sees),
+          t("so PPMA can't think about what {apps} {verb} it. Allow more under What your AI engines may see, or mark those events as nothing sensitive.", {
+            apps: listOf([...apps].sort(), "and"),
+            verb: tn(apps.size, "tells", "tell"),
+          }),
         ),
       );
     }
@@ -238,15 +257,19 @@ export function renderPrivacy(root) {
       if (!row.declared && !owned.has(row.type)) tally.unsaid += 1;
       byApp.set(row.app_name, tally);
     }
-    const whole = [...byApp].filter(([, t]) => t.unsaid > 0 && t.unsaid === t.all).map(([name]) => name).sort();
-    const partly = [...byApp].filter(([, t]) => t.unsaid > 0 && t.unsaid < t.all).map(([name]) => `some events of ${name}`).sort();
+    const whole = [...byApp].filter(([, tally]) => tally.unsaid > 0 && tally.unsaid === tally.all).map(([name]) => name).sort();
+    const partly = [...byApp].filter(([, tally]) => tally.unsaid > 0 && tally.unsaid < tally.all).map(([name]) => t("some events of {app}", { app: name })).sort();
     const named = [...whole, ...partly];
+    const singular = named.length === 1 && partly.length === 0;
+    const sentence = singular
+      ? t("{names} doesn't say how sensitive its events are, so PPMA treats those events as health, financial and personal details at once.", { names: listOf(named, "and") })
+      : t("{names} don't say how sensitive they are, so PPMA treats those events as health, financial and personal details at once.", { names: listOf(named, "and") });
     if (named.length > 0)
       lines.push(
         h(
           "p",
           {},
-          capital(`${list(named, "and")} ${named.length === 1 && partly.length === 0 ? "doesn't" : "don't"} say how sensitive ${named.length === 1 && partly.length === 0 ? "its events are" : "they are"}, so PPMA treats those events as health, financial and personal details at once.`),
+          capital(sentence),
         ),
       );
     return lines.length === 0 ? null : h("div", { class: "note warning", "data-privacy": "warnings" }, lines);
@@ -288,18 +311,18 @@ export function renderPrivacy(root) {
     return h(
       "section",
       { class: "slot", "data-privacy": "clearances" },
-      h("h3", { class: "slot-title" }, "What PPMA may use in each app"),
+      h("h3", { class: "slot-title" }, t("What PPMA may use in each app")),
       h(
         "p",
         { class: "slot-sub" },
-        "May PPMA use this kind of information when acting in this app? General information, and anything an app told PPMA itself, always go back to that app.",
+        t("May PPMA use this kind of information when acting in this app? General information, and anything an app told PPMA itself, always go back to that app."),
       ),
       apps.length === 0
-        ? h("p", { class: "hint grid-empty" }, "No app is linked yet.")
+        ? h("p", { class: "hint grid-empty" }, t("No app is linked yet."))
         : grid(
             labels.length,
             h("span", { class: "grid-head" }),
-            labels.map((label) => h("span", { class: "grid-head" }, capital(LABEL_TEXT[label] ? label : labelText(label)))),
+            labels.map((label) => h("span", { class: "grid-head" }, capital(LABEL_TEXT[label] ? infoText(label) : labelText(label)))),
             apps.map((app) => [
               h("strong", { class: "grid-app" }, appName(app)),
               labels.map((label) => {
@@ -307,8 +330,8 @@ export function renderPrivacy(root) {
                 return h(
                   "span",
                   { class: "grid-cell", "data-clearance": key },
-                  levelSelect(level.get(key) ?? "ask", (next) => setClearance(label, app, next), `PPMA using your ${infoText(label)} information in ${appName(app)}`, `clearance:${key}`),
-                  held.has(key) && h("span", { class: "held" }, `${held.get(key)} held`),
+                  levelSelect(level.get(key) ?? "ask", (next) => setClearance(label, app, next), t("PPMA using your {what} information in {app}", { what: infoText(label), app: appName(app) }), `clearance:${key}`),
+                  held.has(key) && h("span", { class: "held" }, t("{n} held", { n: held.get(key) })),
                 );
               }),
             ]),
@@ -320,10 +343,10 @@ export function renderPrivacy(root) {
   const setClearance = (label, target, level) =>
     run("clearances", () => flow.setClearance(label, target, level), () =>
       level === "ask"
-        ? `PPMA will ask before using your ${infoText(label)} information in ${appName(target)}.`
+        ? t("PPMA will ask before using your {what} information in {app}.", { what: infoText(label), app: appName(target) })
         : level === "full"
-          ? `PPMA may use your ${infoText(label)} information when acting in ${appName(target)}.`
-          : `PPMA will never use your ${infoText(label)} information when acting in ${appName(target)}.`,
+          ? t("PPMA may use your {what} information when acting in {app}.", { what: infoText(label), app: appName(target) })
+          : t("PPMA will never use your {what} information when acting in {app}.", { what: infoText(label), app: appName(target) }),
     { choosing: { key: `clearance:${label}/${target}`, value: level } });
 
   // --------------------------------------------------------------- event-type labels
@@ -338,14 +361,14 @@ export function renderPrivacy(root) {
     return h(
       "section",
       { class: "slot", "data-privacy": "labels" },
-      h("h3", { class: "slot-title" }, "What kind of information each event is"),
+      h("h3", { class: "slot-title" }, t("What kind of information each event is")),
       h(
         "p",
         { class: "slot-sub" },
-        "What PPMA learns from an event is that kind of detail, wherever it goes next. Each app says what its events are; change one if you see it differently.",
+        t("What PPMA learns from an event is that kind of detail, wherever it goes next. Each app says what its events are; change one if you see it differently."),
       ),
       state.types.length === 0
-        ? h("p", { class: "hint" }, "No linked app has declared its events yet.")
+        ? h("p", { class: "hint" }, t("No linked app has declared its events yet."))
         : [...byApp].map(([name, rows]) =>
             h(
               "div",
@@ -354,7 +377,7 @@ export function renderPrivacy(root) {
               rows.map((row) => {
                 const choosing = state.choosing?.key === `label:${row.type}`;
                 const current = choosing ? state.choosing.value : owner.get(row.type) ?? row.declared;
-                const why = owner.has(row.type) ? "your choice" : row.declared ? `as ${name} says` : `${name} didn't say, so PPMA is careful`;
+                const why = owner.has(row.type) ? t("your choice") : row.declared ? t("as {app} says", { app: name }) : t("{app} didn't say, so PPMA is careful", { app: name });
                 return h(
                   "div",
                   { class: "rule", "data-label": row.type },
@@ -363,11 +386,11 @@ export function renderPrivacy(root) {
                     "select",
                     {
                       class: "input compact",
-                      "aria-label": `Sensitivity of ${row.type}`,
+                      "aria-label": t("Sensitivity of {type}", { type: row.type }),
                       disabled: state.busy !== null,
                       onchange: (event) => setLabel(row.type, event.target.value),
                     },
-                    current === null && h("option", { value: "", selected: true, disabled: true }, "Not said: all three"),
+                    current === null && h("option", { value: "", selected: true, disabled: true }, t("Not said: all three")),
                     ALL_LABELS.map((label) => h("option", { value: label, selected: label === current }, KIND_TEXT[label])),
                   ),
                   choosing && spinner(),
@@ -381,7 +404,7 @@ export function renderPrivacy(root) {
 
   const setLabel = (type, sensitivity) =>
     run("labels", () => flow.setLabel(type, sensitivity), () =>
-      `PPMA now treats ${type} as ${sensitivity === "general" ? "nothing sensitive" : labelText(sensitivity)}.`,
+      t("PPMA now treats {type} as {kind}.", { type, kind: sensitivity === "general" ? t("nothing sensitive") : labelText(sensitivity) }),
     { choosing: { key: `label:${type}`, value: sensitivity } });
 
   // --------------------------------------------------------------- engine trust
@@ -390,14 +413,14 @@ export function renderPrivacy(root) {
     h(
       "section",
       { class: "slot", "data-privacy": "engines" },
-      h("h3", { class: "slot-title" }, "What your AI engines may see"),
+      h("h3", { class: "slot-title" }, t("What your AI engines may see")),
       h(
         "p",
         { class: "slot-sub" },
-        "PPMA never sends an engine what it isn't cleared for. A new engine counts as cloud and sees only general information. Only you can say an engine is local: PPMA never guesses it from an address. What you choose stays when you change the model, and each backend keeps its own when you switch back.",
+        t("PPMA never sends an engine what it isn't cleared for. A new engine counts as cloud and sees only general information. Only you can say an engine is local: PPMA never guesses it from an address. What you choose stays when you change the model, and each backend keeps its own when you switch back."),
       ),
       state.engines.length === 0
-        ? h("p", { class: "hint" }, sources.engines.mode === "live" ? "No engine is configured yet (Configure your model)." : "HyperAgent isn't connected, so engine trust can't be shown.")
+        ? h("p", { class: "hint" }, sources.engines.mode === "live" ? t("No engine is configured yet (Configure your model).") : t("HyperAgent isn't connected, so engine trust can't be shown."))
         : state.engines.map(engineCard),
       messageFor("engines"),
     );
@@ -416,7 +439,7 @@ export function renderPrivacy(root) {
       h(
         "label",
         { class: "field" },
-        h("span", { class: "field-label" }, "Trust"),
+        h("span", { class: "field-label" }, t("Trust")),
         h(
           "select",
           {
@@ -428,7 +451,7 @@ export function renderPrivacy(root) {
               draw();
             },
           },
-          h("option", { value: "", selected: !level }, view.trust_source === "default" ? `PPMA's default (${view.trust})` : "PPMA's default"),
+          h("option", { value: "", selected: !level }, view.trust_source === "default" ? t("PPMA's default ({trust})", { trust: trustName(view.trust) }) : t("PPMA's default")),
           Object.entries(TRUST_TEXT).map(([value, text]) => h("option", { value, selected: value === level }, text)),
         ),
       ),
@@ -448,14 +471,14 @@ export function renderPrivacy(root) {
                 else draft.cleared.delete(label);
               },
             }),
-            h("span", {}, `May see ${labelText(label)}`),
+            h("span", {}, t("May see {what}", { what: labelText(label) })),
           ),
         ),
       ),
       h(
         "div",
         { class: "row" },
-        h("button", { class: "btn btn-primary", type: "button", disabled: state.busy !== null, onclick: () => saveTrust(view.slot) }, busyLabel(state.busy === "engines", "Save", "Saving…")),
+        h("button", { class: "btn btn-primary", type: "button", disabled: state.busy !== null, onclick: () => saveTrust(view.slot) }, busyLabel(state.busy === "engines", t("Save"), t("Saving…"))),
       ),
     );
   };
@@ -465,12 +488,12 @@ export function renderPrivacy(root) {
     h(
       "div",
       { class: "note", "data-trust-kept": view.slot },
-      h("strong", {}, "Still as before. "),
-      `You switched from ${view.trust_kept_from}, and PPMA kept what it could see for this engine: ${seesText(view)}. Keep that, or change it below and Save.`,
+      h("strong", {}, t("Still as before. ")),
+      t("You switched from {from}, and PPMA kept what it could see for this engine: {sees}. Keep that, or change it below and Save.", { from: view.trust_kept_from, sees: seesText(view) }),
       h(
         "div",
         { class: "row" },
-        h("button", { class: "btn", type: "button", disabled: state.busy !== null, onclick: () => keepTrust(view) }, "Keep"),
+        h("button", { class: "btn", type: "button", disabled: state.busy !== null, onclick: () => keepTrust(view) }, t("Keep")),
       ),
     );
 
@@ -490,7 +513,7 @@ export function renderPrivacy(root) {
         delete state.trust[slot];
         return view;
       },
-      (view) => `${SLOT_TEXT[slot]}: ${seesText(view)}.`,
+      (view) => t("{slot}: {sees}.", { slot: SLOT_TEXT[slot], sees: seesText(view) }),
       { reload: false },
     );
   };
@@ -520,7 +543,9 @@ export function renderPrivacy(root) {
 
 /** "local, may see financial, health, personal". */
 function seesText(view) {
-  return `${view.trust}${view.cleared.length ? `, may see ${view.cleared.join(", ")}` : ", general information only"}`;
+  return view.cleared.length
+    ? t("{trust}, may see {labels}", { trust: trustName(view.trust), labels: view.cleared.map(infoText).join(t(", ")) })
+    : t("{trust}, general information only", { trust: trustName(view.trust) });
 }
 
 /** The cleared labels a trust level starts with (ports.trust.DEFAULT_CLEARED). */
@@ -538,10 +563,6 @@ function grid(count, ...children) {
   return element;
 }
 
-/** "Calendar, Diet and Mail". */
-function list(items, word) {
-  return items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} ${word} ${items.at(-1)}`;
-}
 
 function capital(text) {
   text = String(text ?? "");

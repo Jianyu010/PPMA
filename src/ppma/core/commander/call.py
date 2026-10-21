@@ -211,7 +211,13 @@ def decide_blocks(
         blocks.append(prompts.asked_block(asked))
     blocks += [
         prompts.tools_block(
-            render_tools(space_view.manifests, space_view.usage, space_view.streams, fast=fast)
+            render_tools(
+                space_view.manifests,
+                space_view.usage,
+                space_view.streams,
+                fast=fast,
+                space=space_view.space,
+            )
         ),
     ]
     if space_view.guide:

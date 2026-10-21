@@ -92,6 +92,7 @@ def reviewed(
     version: int,
     at: datetime,
     compact_factor: float,
+    compact_floor: int,
 ) -> WorkerRecord:
     """``worker`` once its running mission is reviewed: no longer running, the review appended."""
     given = worker.current
@@ -132,6 +133,6 @@ def reviewed(
     owed = list(done.owed)
     if result.handoff_applied is False or streak >= DRIFT_REJECTIONS:
         owed.append(Owed(reason=OwedReason.DRIFT, at=at))
-    if over_threshold(done, compact_factor):
+    if over_threshold(done, compact_factor, compact_floor):
         owed.append(Owed(reason=OwedReason.SIZE, at=at))
     return done.model_copy(update={"owed": tuple(owed)})

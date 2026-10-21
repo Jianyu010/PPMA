@@ -131,6 +131,7 @@ async def run_batch_extract(
             prompts.categories_block(categories.values(), full=True),
         ],
         attachments=attachments,
+        budget=prompts.BATCH_BUDGET,
     )
     known_ids = {message.id for message in messages}
     in_chunk: list[BatchRecord] = []

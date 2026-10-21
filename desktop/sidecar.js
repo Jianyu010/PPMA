@@ -15,6 +15,7 @@ const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
+const { t } = require("./i18n");
 
 const AUTH_MODES = ["dev", "strict"];
 
@@ -199,9 +200,9 @@ function staleLockReason(output, port) {
   const match = /another PPMA server(?: \(pid (\d+)\))? is using (.+?); stop it first/.exec(output || "");
   if (!match) return null;
   const [, pid, dir] = match;
-  const who = pid ? `An earlier PPMA (process ${pid})` : "An earlier PPMA";
-  const how = pid ? `Quit it (\`kill ${pid}\`, or Activity Monitor)` : "Quit it";
-  return `${who} is still running and holds PPMA's data in ${dir}, but it no longer answers on port ${port}. ${how}, then reopen PPMA.`;
+  return pid
+    ? t("An earlier PPMA (process {pid}) is still running and holds PPMA's data in {dir}, but it no longer answers on port {port}. Quit it (`kill {pid}`, or Activity Monitor), then reopen PPMA.", { pid, dir, port })
+    : t("An earlier PPMA is still running and holds PPMA's data in {dir}, but it no longer answers on port {port}. Quit it, then reopen PPMA.", { dir, port });
 }
 
 /**

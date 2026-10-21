@@ -33,7 +33,13 @@ from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.layout import PRICE_RATIO, SurfaceLayouts
 from ppma.core.surface.size import DEFAULT_TRIM_THRESHOLD
 from ppma.core.views import Views
-from ppma.core.workers.settings import CAP, COMPACT_FACTOR, IDLE_AFTER, WorkerSettings
+from ppma.core.workers.settings import (
+    CAP,
+    COMPACT_FACTOR,
+    COMPACT_FLOOR,
+    IDLE_AFTER,
+    WorkerSettings,
+)
 from ppma.hyper_agent.adapters.agents._media import FileResolver
 from ppma.hyper_agent.adapters.agents._sandbox import (
     SANDBOX_ENV,
@@ -451,6 +457,9 @@ def workers_enabled(environ: Mapping[str, str]) -> bool:
 WORKERS_COMPACT_ENV = "PPMA_WORKERS_COMPACT_AT"
 """A Worker's transcript is compacted past this many times its base (ADR-0041 point 6; 2)."""
 
+WORKERS_COMPACT_FLOOR_ENV = "PPMA_WORKERS_COMPACT_FLOOR"
+"""The base a compaction threshold is measured from, at least, in tokens (#1010; 2000)."""
+
 WORKERS_IDLE_ENV = "PPMA_WORKERS_IDLE_DAYS"
 """Days without an input before a Worker is archived (ADR-0041 point 8; 7)."""
 
@@ -491,6 +500,13 @@ def worker_settings(environ: Mapping[str, str]) -> WorkerSettings:
             float,
             lambda value: WorkerSettings(compact_factor=value),
             COMPACT_FACTOR,
+        ),
+        compact_floor=_tunable(
+            environ,
+            WORKERS_COMPACT_FLOOR_ENV,
+            int,
+            lambda value: WorkerSettings(compact_floor=value),
+            COMPACT_FLOOR,
         ),
         idle_after=_tunable(
             environ,

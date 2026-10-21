@@ -8,7 +8,11 @@
 // fetched `main`, so it keeps updating from `main`. The copy fetches the new version and hands
 // over to that version's own installer (#659), so new install steps apply on this update.
 
+// Its words go through the shell's language (#1042); channel names, refs and commits stay as they are.
+
 "use strict";
+
+const { t } = require("./i18n");
 
 const CHANNELS = new Set(["stable", "main", "ref", "source"]);
 
@@ -35,15 +39,18 @@ function versionLabel(info) {
   const version = info.version ? `PPMA ${info.version}` : "PPMA";
   switch (info.channel) {
     case "stable":
-      return info.ref === "main"
-        ? `${version} · stable (no release yet: main${commit ? ` @ ${commit}` : ""})`
-        : `${version} · stable`;
+      if (info.ref !== "main") return t("{version} · stable", { version });
+      return commit
+        ? t("{version} · stable (no release yet: main @ {commit})", { version, commit })
+        : t("{version} · stable (no release yet: main)", { version });
     case "main":
       return `${version} · main${commit ? ` @ ${commit}` : ""}`;
     case "ref":
-      return `${version} · ${info.ref ?? "pinned"}${commit ? ` @ ${commit}` : ""}`;
+      return `${version} · ${info.ref ?? t("pinned")}${commit ? ` @ ${commit}` : ""}`;
     default:
-      return `${version} · local checkout${commit ? ` @ ${commit}` : ""}`;
+      return commit
+        ? t("{version} · local checkout @ {commit}", { version, commit })
+        : t("{version} · local checkout", { version });
   }
 }
 
@@ -63,13 +70,13 @@ function updateEnv(info, env) {
 function updateLabel(info) {
   switch (info.channel) {
     case "stable":
-      return "Update to the newest stable version…";
+      return t("Update to the newest stable version…");
     case "main":
-      return "Update to the newest main…";
+      return t("Update to the newest main…");
     case "ref":
-      return `Reinstall ${info.ref ?? "the pinned version"}…`;
+      return info.ref ? t("Reinstall {ref}…", { ref: info.ref }) : t("Reinstall the pinned version…");
     default:
-      return "Reinstall from the local checkout…";
+      return t("Reinstall from the local checkout…");
   }
 }
 

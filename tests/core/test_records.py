@@ -134,3 +134,21 @@ def test_dispatch_request_round_trips_the_work_key_and_old_records_have_none() -
         assert unreadable is not None
         assert unreadable.work is None
     assert records.dispatch_request_fields(_request("easy"))["work"] is None
+
+
+def test_dispatch_request_round_trips_the_preferred_engine_and_old_records_have_none() -> None:
+    """#1006: the opaque engine preference survives a restart; a record without it has none."""
+    engine = "claude-code:sonnet trust=1763445118"
+    fields = records.dispatch_request_fields(replace(_request("easy"), preferred_engine=engine))
+    assert fields["preferred_engine"] == engine
+    restored = records.dispatch_request(fields)
+    assert restored is not None
+    assert restored.preferred_engine == engine
+    old = {key: value for key, value in fields.items() if key != "preferred_engine"}
+    restored = records.dispatch_request(old)
+    assert restored is not None
+    assert restored.preferred_engine is None
+    for bad in (7, "", "   "):
+        unreadable = records.dispatch_request({**fields, "preferred_engine": bad})
+        assert unreadable is not None
+        assert unreadable.preferred_engine is None

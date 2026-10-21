@@ -7,6 +7,7 @@
 
 import { feed } from "./client.js";
 import { fill, h } from "./dom.js";
+import { t } from "./i18n.js";
 import { busyLabel } from "./pending.js";
 
 const POLL_MS = 60_000;
@@ -18,9 +19,9 @@ export function cardShown(status, items) {
 }
 
 const STATUS_TEXT = {
-  ok: "You saw PPMA's test notification, so its notifications reach you.",
-  off: "You didn't see PPMA's test notification. Your computer is probably hiding PPMA's notifications.",
-  unknown: "Not checked yet.",
+  ok: t("You saw PPMA's test notification, so its notifications reach you."),
+  off: t("You didn't see PPMA's test notification. Your computer is probably hiding PPMA's notifications."),
+  unknown: t("Not checked yet."),
 };
 
 /**
@@ -43,7 +44,7 @@ function checkFlow(shell, { onChange = () => {}, redraw }) {
     const result = await shell.notifyTest().catch(() => null);
     state.busy = false;
     if (result?.shown) state.step = "asking";
-    else state.error = "This computer can't show notifications from PPMA.";
+    else state.error = t("This computer can't show notifications from PPMA.");
     redraw();
   };
 
@@ -60,19 +61,19 @@ function checkFlow(shell, { onChange = () => {}, redraw }) {
 
   const settingsButton = () =>
     state.check?.can_open_settings &&
-    h("button", { class: "btn", type: "button", onclick: () => shell.openNotifySettings().catch(() => {}) }, "Open notification settings");
+    h("button", { class: "btn", type: "button", onclick: () => shell.openNotifySettings().catch(() => {}) }, t("Open notification settings"));
 
   const node = () => {
     if (state.step === "asking") {
       return h(
         "div",
         { "data-notify": "asking" },
-        h("p", { class: "card-body" }, "PPMA just sent a test notification. Did you see it?"),
+        h("p", { class: "card-body" }, t("PPMA just sent a test notification. Did you see it?")),
         h(
           "div",
           { class: "card-actions" },
-          h("button", { class: "btn btn-primary", type: "button", disabled: state.busy, onclick: () => answer(true) }, "Yes, I saw it"),
-          h("button", { class: "btn", type: "button", disabled: state.busy, onclick: () => answer(false) }, "No"),
+          h("button", { class: "btn btn-primary", type: "button", disabled: state.busy, onclick: () => answer(true) }, t("Yes, I saw it")),
+          h("button", { class: "btn", type: "button", disabled: state.busy, onclick: () => answer(false) }, t("No")),
         ),
       );
     }
@@ -81,14 +82,14 @@ function checkFlow(shell, { onChange = () => {}, redraw }) {
       "div",
       { "data-notify": fix ? "fix" : "idle" },
       fix &&
-        h("p", { class: "card-body" }, "Turn on notifications for PPMA in your computer's notification settings, then send another test."),
+        h("p", { class: "card-body" }, t("Turn on notifications for PPMA in your computer's notification settings, then send another test.")),
       h(
         "div",
         { class: "card-actions" },
         h(
           "button",
           { class: fix ? "btn" : "btn btn-primary", type: "button", disabled: state.busy, onclick: test },
-          busyLabel(state.busy, "Send a test notification", "Sending…"),
+          busyLabel(state.busy, t("Send a test notification"), t("Sending…")),
         ),
         fix && settingsButton(),
       ),
@@ -108,13 +109,13 @@ export function renderNotifications(root) {
       h(
         "p",
         { class: "panel-intro" },
-        "PPMA tells you what it noticed and asks with your computer's notifications. Your computer can hide them without telling PPMA, so check that they reach you.",
+        t("PPMA tells you what it noticed and asks with your computer's notifications. Your computer can hide them without telling PPMA, so check that they reach you."),
       ),
       h(
         "section",
         { class: "slot", "data-notify": "settings" },
-        h("h3", { class: "slot-title" }, "Notifications"),
-        h("p", { class: "slot-sub" }, flow.state.check ? STATUS_TEXT[flow.state.check.status] ?? STATUS_TEXT.unknown : "Checking…"),
+        h("h3", { class: "slot-title" }, t("Notifications")),
+        h("p", { class: "slot-sub" }, flow.state.check ? STATUS_TEXT[flow.state.check.status] ?? STATUS_TEXT.unknown : t("Checking…")),
         flow.node(),
       ),
     );
@@ -139,11 +140,11 @@ export function renderNotifyCard(root) {
       h(
         "article",
         { class: "card notice-card", "data-notify": "card" },
-        h("h3", { class: "card-title" }, "Can PPMA reach you?"),
+        h("h3", { class: "card-title" }, t("Can PPMA reach you?")),
         h(
           "p",
           { class: "card-body" },
-          "Your computer may be hiding PPMA's notifications, so you could miss what it notices and asks. Send a test to check.",
+          t("Your computer may be hiding PPMA's notifications, so you could miss what it notices and asks. Send a test to check."),
         ),
         flow.node(),
       ),

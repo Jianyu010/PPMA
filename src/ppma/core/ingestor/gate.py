@@ -65,6 +65,7 @@ async def run_gate(
         GateAnswer,
         context=context,
         attachments=attachments,
+        budget=prompts.GATE_BUDGET,
     )
     picked: list[Category] = []
     unknown: list[str] = []
