@@ -5,6 +5,7 @@ streamed commands, stand-in outcomes and the inbox. No live network or engine is
 on replay. Compare causal business records, not diagnostic tap cursors or scheduling order.
 """
 
+import asyncio
 import hashlib
 import itertools
 import json
@@ -23,6 +24,7 @@ import ppma.bootstrap as bootstrap
 import ppma.bootstrap.wiring as wiring
 import ppma.runtime.observe.liveness as liveness
 from ppma.bootstrap import build
+from ppma.core.facade.bursts import Bursts
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
 from ppma.hyper_agent.adapters.replay.cassette import ReplayMiss
@@ -113,6 +115,47 @@ def _bag(rows: list[dict[str, Any]], *, tap: bool = False) -> Counter[str]:
         )
         for row in rows
     )
+
+
+def _pin_parallel_burst(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
+    """Let all three parallel operations finish preparing before one jurisdiction burst.
+
+    Preparing happens outside the ingest lock (#859). Without this test-only barrier,
+    record's cassette writes and replay's faster hits can partition the same three
+    events into different jurisdiction asks, which must (correctly) have different keys.
+    The real scheduler and the cassette's strict matching are left unchanged.
+    """
+    expected = {message.id for message in scenario.operations(AT)}
+    ready: dict[Bursts, set[str]] = {}
+    barriers: dict[Bursts, asyncio.Event] = {}
+    groups: list[tuple[str, ...]] = []
+    original_ready, original_take = Bursts.ready, Bursts.take
+
+    async def pinned_ready(self: Bursts, space: str, event_id: str, prepared: Any) -> None:
+        await original_ready(self, space, event_id, prepared)
+        if event_id in expected:
+            seen = ready.setdefault(self, set())
+            seen.add(event_id)
+            if seen == expected:
+                barriers.setdefault(self, asyncio.Event()).set()
+
+    async def pinned_take(self: Bursts, space: str, own_event_id: str) -> Any:
+        if own_event_id in expected:
+            try:
+                await asyncio.wait_for(
+                    barriers.setdefault(self, asyncio.Event()).wait(), timeout=15
+                )
+            except TimeoutError as exc:
+                missing = sorted(expected - ready.get(self, set()))
+                raise AssertionError(f"parallel operations did not become ready: {missing}") from exc
+        result = await original_take(self, space, own_event_id)
+        if own_event_id in expected and result[0]:
+            groups.append(tuple(member.event_id for member in result[0]))
+        return result
+
+    monkeypatch.setattr(Bursts, "ready", pinned_ready)
+    monkeypatch.setattr(Bursts, "take", pinned_take)
+    return groups
 
 
 def _no_egress(*args: Any, **kwargs: Any) -> Any:
@@ -250,6 +293,8 @@ async def test_four_app_soak_history_parallel_dispatch_outcomes_replay_exactly(
 
     monkeypatch.setattr(ReplayAgent, "ask", traced_ask)
 
+    groups = _pin_parallel_burst(monkeypatch)
+    operation_ids = {message.id for message in scenario.operations(AT)}
     cassette = tmp_path / "night.cassette.json"
     config: dict[str, Any] = {
         "replay_policy": policy,
@@ -287,6 +332,7 @@ async def test_four_app_soak_history_parallel_dispatch_outcomes_replay_exactly(
     monkeypatch.setattr(wiring, "FakeAgent", _scripted_fake)
     recorded = await take("record", inference="record", agent="fake")
     record_observed = recorded[0]
+    assert len(groups) == 1 and set(groups[0]) == operation_ids, groups
     assert not [check for check in run_checks(record_observed) if not check.ok]
     assert set(record_observed.phases) == {"history", "operations"}
     assert recorded[5]["live"]["asks"] > 0
@@ -332,6 +378,7 @@ async def test_four_app_soak_history_parallel_dispatch_outcomes_replay_exactly(
     except ReplayMiss:
         pytest.fail("unhandled ReplayMiss; " + _trace_diagnosis(traces))
     replay_observed = replayed[0]
+    assert len(groups) == 2 and set(groups[1]) == operation_ids, groups
     failed = [check for check in run_checks(replay_observed) if not check.ok]
     assert not failed, f"{failed!r}; replay trace: {_trace_diagnosis(traces)}"
     assert not any(row["miss"] for row in traces["replay"]), _trace_diagnosis(traces)
