@@ -538,3 +538,30 @@ def test_a_reask_follows_the_history_and_the_request() -> None:
     messages = transport.calls[1][2]["messages"]
     assert [m["role"] for m in messages] == ["system", "user", "user", "assistant", "user"]
     assert messages[1]["content"] == "base"
+
+
+@pytest.mark.parametrize("blank", ["", " \t\n"])
+def test_http_text_shape_stopped_blank_gets_one_reask(blank: str) -> None:
+    first = _response(blank)
+    first["choices"][0]["finish_reason"] = "stop"
+    transport = FakeTransport([first, _response("Valid answer")])
+    answer = asyncio.run(_agent(transport).ask(_request(TextShape())))
+    assert answer.text == "Valid answer"
+    assert answer.calls == 2
+    assert len(transport.calls) == 2
+    repair_prompt = transport.calls[1][2]["messages"][3]["content"]
+    assert "non-empty plain text" in repair_prompt
+    assert "JSON" not in repair_prompt
+
+
+def test_http_text_shape_stopped_blank_twice_is_permanent() -> None:
+    first = _response("")
+    first["choices"][0]["finish_reason"] = "stop"
+    second = _response(" \n")
+    second["choices"][0]["finish_reason"] = "stop"
+    transport = FakeTransport([first, second])
+    with pytest.raises(AnswerShapeError, match="answer broke its shape twice") as info:
+        asyncio.run(_agent(transport).ask(_request(TextShape())))
+    assert not is_transient(info.value)
+    assert info.value.calls == 2
+    assert len(transport.calls) == 2

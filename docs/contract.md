@@ -524,6 +524,10 @@ holds everything the model saw, so with no `--cassette` `record` writes
 unless `--synthetic` says the run's data is made up (written in the cassette's `synthetic`
 header; PPMA#463, ADR-0035). `replay` always names its cassette.
 
+At the HyperAgent `Agent.ask` boundary, a `TextShape` answer must contain non-whitespace text:
+blank results are re-asked once in plain text, then fail permanently. JSON arrays are checked
+against `items: false` even when `prefixItems` is absent. This does not change the north wire.
+
 Claude Code execution consumes output incrementally (#388), keeping the final answer and
 attachment-read provenance instead of the full transcript. Individual stdout events are limited
 to 32 MiB; an event past that limit is dropped with a warning and the stream carries on, so it
