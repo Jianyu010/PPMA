@@ -2423,7 +2423,7 @@ def test_usage_layout_docks_warning_above_counters_away_from_greeting() -> None:
     feed_call = main.split("renderFeed(feedRoot", 1)[1].split(");", 1)[0]
     assert "warning: usageWarning" not in feed_call
     assert "renderUsage({ display: usageDisplay, warning: usageWarning });" in main
-    assert 'h("h1", { class: "greeting" }, greeting + ".")' in feed
+    assert 'h("h1", { class: "greeting" }, greeting)' in feed
     assert "greeting-row" not in feed
 
 

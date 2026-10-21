@@ -4,16 +4,19 @@
 
 import { imports, PpmaError, sources } from "./client.js";
 import { ago, fill, h, icon } from "./dom.js";
+import { t, tn, tx } from "./i18n.js";
 import { busyLabel } from "./pending.js";
 
 const STATUS = {
-  queued: { label: "Queued", tone: "orange" },
-  importing: { label: "Importing", tone: "orange" },
-  done: { label: "Done", tone: "green" },
-  failed: { label: "Failed", tone: "red" },
-  not_imported: { label: "Not imported", tone: "gray" },
+  queued: { label: t("Queued"), tone: "orange" },
+  importing: { label: t("Importing"), tone: "orange" },
+  done: { label: t("Done"), tone: "green" },
+  failed: { label: t("Failed"), tone: "red" },
+  not_imported: { label: t("Not imported"), tone: "gray" },
 };
 
+// A job's sensitivity as its meta line says it; an unknown value shows as it came.
+const SENSITIVITY_TEXT = { health: t("health"), financial: t("financial"), personal: t("personal"), general: t("general") };
 export function renderImport(root) {
   const state = { formats: [], jobs: [], busy: false, message: null, sensitivity: "" };
   const picker = h("input", { type: "file", multiple: true, hidden: true, onchange: (event) => send(event.target.files) });
@@ -58,17 +61,17 @@ export function renderImport(root) {
     picker.setAttribute("accept", accept());
     fill(
       root,
-      h("p", { class: "panel-intro" }, "Bring in what you already have, so PPMA starts with your history. Imported facts go through the same door as everything your apps report."),
+      h("p", { class: "panel-intro" }, t("Bring in what you already have, so PPMA starts with your history. Imported facts go through the same door as everything your apps report.")),
       sources.imports.mode === "preview" &&
-        h("div", { class: "note" }, h("strong", {}, "Preview. "), "The importer isn't connected (", sources.imports.reason, "), so files stay in this window."),
+        h("div", { class: "note" }, ...tx("{label}The importer isn't connected ({reason}), so files stay in this window.", { label: h("strong", {}, t("Preview. ")), reason: sources.imports.reason })),
       h("div", { class: "pick-group" },
-        h("label", { for: "import-sensitivity", class: "section-title" }, "What do these files contain?"),
+        h("label", { for: "import-sensitivity", class: "section-title" }, t("What do these files contain?")),
         h("select", { id: "import-sensitivity", disabled: state.busy, "aria-describedby": "import-sensitivity-help",
           onchange: (event) => { state.sensitivity = event.target.value; } },
-          ...[["", "Not specified — treat as sensitive"], ["health", "Health"], ["financial", "Financial"],
-              ["personal", "Personal"], ["general", "General / non-sensitive"]].map(([value, text]) =>
+          ...[["", t("Not specified — treat as sensitive")], ["health", t("Health")], ["financial", t("Financial")],
+              ["personal", t("Personal")], ["general", t("General / non-sensitive")]].map(([value, text]) =>
             h("option", { value, selected: value === state.sensitivity }, text))),
-        h("p", { id: "import-sensitivity-help", class: "muted" }, "Applies to all files in this upload. For mixed or unknown categories, leave this unspecified or import each category separately. Only choose General if every file is non-sensitive.")),
+        h("p", { id: "import-sensitivity-help", class: "muted" }, t("Applies to all files in this upload. For mixed or unknown categories, leave this unspecified or import each category separately. Only choose General if every file is non-sensitive."))),
       dropZone(),
       picker,
       state.message && h("p", { class: "message error" }, state.message),
@@ -77,7 +80,7 @@ export function renderImport(root) {
         h(
           "div",
           { class: "pick-group" },
-          h("p", { class: "section-title" }, "PPMA can read"),
+          h("p", { class: "section-title" }, t("PPMA can read")),
           h(
             "ul",
             { class: "formats" },
@@ -89,9 +92,9 @@ export function renderImport(root) {
       h(
         "div",
         { class: "pick-group" },
-        h("p", { class: "section-title" }, "Your imports"),
+        h("p", { class: "section-title" }, t("Your imports")),
         state.jobs.length === 0
-          ? h("p", { class: "muted" }, "Nothing imported yet.")
+          ? h("p", { class: "muted" }, t("Nothing imported yet."))
           : h("ul", { class: "jobs" }, state.jobs.map(jobRow)),
       ),
     );
@@ -118,8 +121,8 @@ export function renderImport(root) {
         },
       },
       icon("import", 30),
-      h("span", { class: "drop-title busy-line" }, busyLabel(state.busy === "upload", "Drop files here, or choose some", "Sending…")),
-      h("span", { class: "drop-sub" }, state.formats.length ? accept().replaceAll(",", "  ") : "Calendar, notes, spreadsheets, PPMA backups"),
+      h("span", { class: "drop-title busy-line" }, busyLabel(state.busy === "upload", t("Drop files here, or choose some"), t("Sending…"))),
+      h("span", { class: "drop-sub" }, state.formats.length ? accept().replaceAll(",", "  ") : t("Calendar, notes, spreadsheets, PPMA backups")),
     );
 
   const jobRow = (job) => {
@@ -135,9 +138,9 @@ export function renderImport(root) {
         h(
           "span",
           { class: "job-meta" },
-          job.events != null ? `${job.events} facts · ` : "",
+          job.events != null ? t("{n} facts · ", { n: job.events }) : "",
           ago(job.finished_at ?? job.created_at),
-          job.sensitivity ? ` · ${job.sensitivity}` : " · sensitivity not specified",
+          job.sensitivity ? ` · ${SENSITIVITY_TEXT[job.sensitivity] ?? job.sensitivity}` : t(" · sensitivity not specified"),
         ),
         job.detail && h("span", { class: "job-detail", title: (job.reasons ?? []).join("\n") }, job.detail),
         // #530: parts that couldn't be read (an engine refused them) can be read again.
@@ -145,7 +148,7 @@ export function renderImport(root) {
           h(
             "button",
             { class: "link-btn", type: "button", disabled: Boolean(state.busy), onclick: () => readAgain(job) },
-            busyLabel(state.busy === job.import_id, "Read again", "Reading again…"),
+            busyLabel(state.busy === job.import_id, t("Read again"), t("Reading again…")),
           ),
       ),
       h("span", { class: "tile-status" }, h("span", { class: "light" }), status.label),
@@ -178,7 +181,10 @@ export function renderImport(root) {
     draw();
     try {
       await imports.upload(list, null, sensitivity);
-      state.sent = `Sent ${list.length === 1 ? list[0].name : `${list.length} files`}. PPMA is reading ${list.length === 1 ? "it" : "them"}; progress shows below.`;
+      state.sent = t("Sent {what}. PPMA is reading {them}; progress shows below.", {
+        what: list.length === 1 ? list[0].name : tn(list.length, "{n} file", "{n} files"),
+        them: tn(list.length, "it", "them"),
+      });
     } catch (error) {
       state.message = describe(error);
     }

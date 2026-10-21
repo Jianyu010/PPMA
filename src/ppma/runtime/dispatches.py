@@ -130,6 +130,7 @@ class DispatchRunner:
             sensitivity=dispatch.sensitivity,
             difficulty=dispatch.difficulty,
             transcript=await self._transcript(space, dispatch, dispatch_id),
+            preferred_engine=dispatch.preferred_engine,
         )
         result = await run_dispatch(self._harness, envelope, clock=self._clock, sleep=self._sleep)
         await self._core.dispatch_status(space, dispatch_id, DispatchStatus.REVIEWING)

@@ -5,6 +5,7 @@
 
 import { inference } from "./client.js";
 import { fill, h } from "./dom.js";
+import { locale, t } from "./i18n.js";
 
 const THRESHOLD_KEY = "ppma:usage-warning-tokens:v1";
 const SESSION_KEY = "ppma:usage-session:v1";
@@ -18,19 +19,13 @@ let fallback = DEFAULT;
 // unreported_read are null when the backend does not report cache use.
 let lastKnown = null;
 
-// #677: Why cached input is cheap, without dollar figures: a visible line under split rows,
-// since the dock takes no pointer events and a title tooltip would never show (#1051 F1).
-export const CACHE_NOTE =
-  "Cached input is read from the provider's prompt cache, " +
-  "at a small fraction of the price of new input.";
-
 // Quick values that fill the free-form threshold field. 0 disables the warning.
 export const WARNING_LEVELS = [
-  { tokens: 0, label: "Off" },
-  { tokens: 10000, label: "10k" },
-  { tokens: 20000, label: "20k" },
-  { tokens: 50000, label: "50k" },
-  { tokens: 100000, label: "100k" },
+  { tokens: 0, label: t("Off") },
+  { tokens: 10000, label: t("10k") },
+  { tokens: 20000, label: t("20k") },
+  { tokens: 50000, label: t("50k") },
+  { tokens: 100000, label: t("100k") },
 ];
 
 // A non-negative safe-integer count, or null when unknown.
@@ -271,8 +266,8 @@ export function acknowledgedMultipleFor(threshold, sessionBillable) {
 // #779: "20k" for round thousands, else the plain localized number.
 export function formatTokenCount(value) {
   if (!Number.isFinite(value) || value < 0) return String(value);
-  if (value >= 1000 && value % 1000 === 0) return `${value / 1000}k`;
-  return Math.round(value).toLocaleString();
+  if (value >= 1000 && value % 1000 === 0) return t("{n}k", { n: value / 1000 });
+  return Math.round(value).toLocaleString(locale());
 }
 
 // #677: Compact counts for the usage rows: "340k", "1.2M", "990" — one decimal at most.
@@ -383,20 +378,32 @@ export function renderUsage({ display = null, warning = null } = {}) {
   let session = null;
   let stale = false;
 
-  // An unknown call count is left out, never shown as zero (#838 review F4).
-  const callsPart = (calls) =>
-    Number.isSafeInteger(calls) ? ` · ${calls.toLocaleString()} calls` : "";
-  const splitRow = (label, counts) =>
-    h("div", { class: "usage-display-row" },
+  // An unknown call count is left out, never shown as zero (#838 review F4). Whole sentences
+  // with placeholders, so a language can order the words its own way (#946).
+  const splitRow = (label, counts) => {
+    const vars = {
+      uncached: formatCompact(counts.uncached),
+      cached: formatCompact(counts.cache_read),
+      output: formatCompact(counts.output),
+    };
+    return h("div", { class: "usage-display-row" },
       h("span", { class: "usage-display-label" }, label),
       h("span", { class: "usage-display-value" },
-        `${formatCompact(counts.uncached)} new · ${formatCompact(counts.cache_read)} cached` +
-          ` · ${formatCompact(counts.output)} out${callsPart(counts.calls)}`));
+        Number.isSafeInteger(counts.calls)
+          ? t("{uncached} new · {cached} cached · {output} out · {calls} calls",
+            { ...vars, calls: counts.calls.toLocaleString(locale()) })
+          : t("{uncached} new · {cached} cached · {output} out", vars)));
+  };
   const totalRow = (label, counts) =>
     h("div", { class: "usage-display-row" },
       h("span", { class: "usage-display-label" }, label),
       h("span", { class: "usage-display-value" },
-        `${counts.tokens.toLocaleString()} tokens${callsPart(counts.calls)}`));
+        Number.isSafeInteger(counts.calls)
+          ? t("{tokens} tokens · {calls} calls", {
+            tokens: counts.tokens.toLocaleString(locale()),
+            calls: counts.calls.toLocaleString(locale()),
+          })
+          : t("{tokens} tokens", { tokens: counts.tokens.toLocaleString(locale()) })));
   const usageRow = (label, counts) => (counts.split ? splitRow : totalRow)(label, counts);
 
   const dismiss = () => {
@@ -432,28 +439,31 @@ export function renderUsage({ display = null, warning = null } = {}) {
       fill(display, counters === null
         ? null
         : [
-            usageRow("Session", counters.session),
-            usageRow("Total", counters.total),
+            usageRow(t("Session"), counters.session),
+            usageRow(t("Total"), counters.total),
             (counters.session.split || counters.total.split)
-              ? h("div", { class: "usage-display-note" }, CACHE_NOTE)
+              // Why cached input is cheap, as a visible line: the dock takes no pointer events,
+              // so a title tooltip would never show (#1051 F1).
+              ? h("div", { class: "usage-display-note" },
+                  t("Cached input is read from the provider's prompt cache, at a small fraction of the price of new input."))
               : null,
             counters.unreported_read !== null && counters.unreported_read > 0
               ? h("div", { class: "usage-display-note" },
-                  `Cache use not reported for ${counters.unreported_read.toLocaleString()} asks: ` +
-                    "their input is counted as new")
+                  t("Cache use not reported for {count} asks: their input is counted as new",
+                    { count: counters.unreported_read.toLocaleString(locale()) }))
               : null,
-            stale && h("div", { class: "usage-display-note" }, "Not current: PPMA's usage could not be read just now"),
+            stale && h("div", { class: "usage-display-note" }, t("Not current: PPMA's usage could not be read just now")),
           ]);
     }
     if (!warning) return;
     if (counters !== null && shouldWarn(limit, counters.session.billable, readAcknowledged())) {
       fill(warning, h("div", { class: "usage-warning", role: "status", "data-usage-warning": "" },
         h("span", { class: "usage-warning-text" },
-          "Usage warning: billable token usage (uncached input + output, cached excluded) " +
-            `passed threshold of ${formatTokenCount(limit)}`),
+          t("Usage warning: billable token usage (uncached input + output, cached excluded) passed threshold of {limit}",
+            { limit: formatTokenCount(limit) })),
         h("button", {
           class: "usage-warning-dismiss", type: "button",
-          "aria-label": "Dismiss usage warning", onclick: dismiss,
+          "aria-label": t("Dismiss usage warning"), onclick: dismiss,
         }, "×")));
     } else {
       fill(warning);

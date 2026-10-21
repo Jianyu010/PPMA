@@ -5,6 +5,7 @@
 
 import { backup, PpmaError, sources } from "./client.js";
 import { ago, fill, h, inZone } from "./dom.js";
+import { locale, t, tx } from "./i18n.js";
 import { busyLabel } from "./pending.js";
 
 export function renderBackup(root) {
@@ -34,14 +35,14 @@ export function renderBackup(root) {
 
   const draw = () => {
     if (!state.loaded) {
-      fill(root, h("p", { class: "panel-intro" }, "Reading your backup…"));
+      fill(root, h("p", { class: "panel-intro" }, t("Reading your backup…")));
       return;
     }
     fill(
       root,
-      h("p", { class: "panel-intro" }, "Everything PPMA learns stays on this computer. Take a copy with you, and keep a backup that survives a lost disk."),
+      h("p", { class: "panel-intro" }, t("Everything PPMA learns stays on this computer. Take a copy with you, and keep a backup that survives a lost disk.")),
       sources.backup.mode === "preview" &&
-        h("div", { class: "note" }, h("strong", {}, "Preview. "), "PPMA isn't connected (", sources.backup.reason, "), so there is no backup to show and nothing to export."),
+        h("div", { class: "note" }, ...tx("{label}PPMA isn't connected ({reason}), so there is no backup to show and nothing to export.", { label: h("strong", {}, t("Preview. ")), reason: sources.backup.reason })),
       exportSection(),
       backupSection(),
     );
@@ -56,13 +57,13 @@ export function renderBackup(root) {
     h(
       "section",
       { class: "slot", "data-backup": "export" },
-      h("h3", { class: "slot-title" }, "Export"),
-      h("p", { class: "slot-sub" }, "A zip of what PPMA holds about you: what it knows, how it decided, what it asked your apps to do, and the files you imported, as readable JSON."),
+      h("h3", { class: "slot-title" }, t("Export")),
+      h("p", { class: "slot-sub" }, t("A zip of what PPMA holds about you: what it knows, how it decided, what it asked your apps to do, and the files you imported, as readable JSON.")),
       h(
         "div",
         { class: "note", "data-unencrypted": "" },
-        h("strong", {}, "Not encrypted. "),
-        "Anyone who gets the zip can read all of it, including health, financial and personal details. Keep it somewhere private and delete it when you are done.",
+        h("strong", {}, t("Not encrypted. ")),
+        t("Anyone who gets the zip can read all of it, including health, financial and personal details. Keep it somewhere private and delete it when you are done."),
       ),
       h(
         "div",
@@ -70,7 +71,7 @@ export function renderBackup(root) {
         h(
           "button",
           { class: "btn btn-primary", type: "button", disabled: state.busy !== null || sources.backup.mode !== "live", onclick: runExport },
-          busyLabel(state.busy === "export", "Export as zip", "Exporting…"),
+          busyLabel(state.busy === "export", t("Export as zip"), t("Exporting…")),
         ),
       ),
       messageFor("export"),
@@ -83,7 +84,7 @@ export function renderBackup(root) {
     try {
       const { blob, name } = await backup.export();
       save(blob, name);
-      state.message = { area: "export", tone: "ok", text: `Saved ${name} (${size(blob.size)}). It is not encrypted.` };
+      state.message = { area: "export", tone: "ok", text: t("Saved {name} ({size}). It is not encrypted.", { name, size: size(blob.size) }) };
     } catch (error) {
       state.message = { area: "export", tone: "error", text: describe(error) };
     }
@@ -98,35 +99,35 @@ export function renderBackup(root) {
     return h(
       "section",
       { class: "slot", "data-backup": "status" },
-      h("h3", { class: "slot-title" }, "Automatic backup"),
+      h("h3", { class: "slot-title" }, t("Automatic backup")),
       sources.backup.mode !== "live"
-        ? h("p", { class: "slot-sub" }, "Shown when PPMA is connected.")
+        ? h("p", { class: "slot-sub" }, t("Shown when PPMA is connected."))
         : status === null
-          ? h("p", { class: "slot-sub" }, "Automatic backup is off on this PPMA (it runs with --backup-dir none, or keeps nothing on disk).")
+          ? h("p", { class: "slot-sub" }, t("Automatic backup is off on this PPMA (it runs with --backup-dir none, or keeps nothing on disk)."))
           : [
-              h("p", { class: "slot-sub" }, `PPMA copies its data about every ${minutes(status.interval_s)} when something changed, and keeps one copy.`),
+              h("p", { class: "slot-sub" }, t("PPMA copies its data about every {every} when something changed, and keeps one copy.", { every: minutes(status.interval_s) })),
               lastRun(status),
-              h("p", { class: "field-label" }, "Location"),
-              h("p", { class: "hint mono", "data-backup-location": "" }, status.location ?? "unknown"),
+              h("p", { class: "field-label" }, t("Location")),
+              h("p", { class: "hint mono", "data-backup-location": "" }, status.location ?? t("unknown")),
               diskNote(),
             ],
       messageFor("backup"),
       messageFor("move"),
-      h("p", { class: "hint" }, "To restore, quit PPMA and run ", h("span", { class: "mono" }, "ppma restore <backup folder>"), " (it fills an empty data directory)."),
+      h("p", { class: "hint" }, ...tx("To restore, quit PPMA and run {cmd} (it fills an empty data directory).", { cmd: h("span", { class: "mono" }, t("ppma restore <backup folder>")) })),
     );
   };
 
   const lastRun = (status) => {
     const last = status.last;
-    if (!last) return h("p", { class: "message", "data-backup-last": "none" }, "No backup yet. The first one runs within a few minutes of PPMA starting.");
+    if (!last) return h("p", { class: "message", "data-backup-last": "none" }, t("No backup yet. The first one runs within a few minutes of PPMA starting."));
     if (last.outcome === "ok") {
-      return h("p", { class: "message ok", "data-backup-last": "ok" }, `Last backup: ${when(last.at)}. It worked.`);
+      return h("p", { class: "message ok", "data-backup-last": "ok" }, t("Last backup: {when}. It worked.", { when: when(last.at) }));
     }
     return h(
       "p",
       { class: "message error", "data-backup-last": "failed" },
-      `Last backup failed ${when(last.at)}: ${last.error ?? "no reason given"}. `,
-      status.last_ok_at ? `The copy from ${when(status.last_ok_at)} stands.` : "There is no good copy yet.",
+      t("Last backup failed {when}: {reason}. ", { when: when(last.at), reason: last.error ?? t("no reason given") }),
+      status.last_ok_at ? t("The copy from {when} stands.", { when: when(status.last_ok_at) }) : t("There is no good copy yet."),
     );
   };
 
@@ -137,23 +138,23 @@ export function renderBackup(root) {
       ? h(
           "div",
           { class: "row" },
-          h("button", { class: "btn", type: "button", disabled: state.busy !== null, onclick: runMove }, busyLabel(state.busy === "move", "Move to another disk…", "Moving… PPMA restarts")),
+          h("button", { class: "btn", type: "button", disabled: state.busy !== null, onclick: runMove }, busyLabel(state.busy === "move", t("Move to another disk…"), t("Moving… PPMA restarts"))),
         )
       : disk?.reason && h("p", { class: "hint", "data-unmovable": "" }, disk.reason);
     if (disk?.same_disk === true) {
       return [
-        h("div", { class: "note", "data-same-disk": "" }, h("strong", {}, "Same disk. "), "This backup is on the disk that holds PPMA's data. If that disk fails or is lost, the backup goes with it. Move it to another disk, such as an external drive."),
+        h("div", { class: "note", "data-same-disk": "" }, h("strong", {}, t("Same disk. ")), t("This backup is on the disk that holds PPMA's data. If that disk fails or is lost, the backup goes with it. Move it to another disk, such as an external drive.")),
         move,
       ];
     }
     if (disk?.same_disk === false) {
-      return [h("p", { class: "hint", "data-same-disk": "no" }, "On another disk than PPMA's data, so it survives that disk."), move];
+      return [h("p", { class: "hint", "data-same-disk": "no" }, t("On another disk than PPMA's data, so it survives that disk.")), move];
     }
     // Unknown disk. Name the desktop app's move only where it is offered (a browser, or a shell
     // that can move this backup); otherwise the shell's reason says why it can't.
-    const offer = disk === null || disk?.movable ? "the desktop app can move it, or " : "";
+    const offer = disk === null || disk?.movable ? t("the desktop app can move it, or ") : "";
     return [
-      h("p", { class: "hint" }, `A backup on the same disk as PPMA's data does not survive that disk. Keep it on another one: ${offer}start PPMA with `, h("span", { class: "mono" }, "--backup-dir"), "."),
+      h("p", { class: "hint" }, ...tx("A backup on the same disk as PPMA's data does not survive that disk. Keep it on another one: {offer}start PPMA with {flag}.", { offer, flag: h("span", { class: "mono" }, "--backup-dir") })),
       move,
     ];
   };
@@ -170,9 +171,9 @@ export function renderBackup(root) {
     }
     state.busy = null;
     if (result?.ok) {
-      state.message = { area: "move", tone: "ok", text: `PPMA restarted and now backs up to ${result.backup_dir}. The old copy stays where it was; delete it when the new one has run.` };
+      state.message = { area: "move", tone: "ok", text: t("PPMA restarted and now backs up to {dir}. The old copy stays where it was; delete it when the new one has run.", { dir: result.backup_dir }) };
     } else if (result && !result.cancelled) {
-      state.message = { area: "move", tone: "error", text: result.reason ?? "The backup didn't move." };
+      state.message = { area: "move", tone: "error", text: result.reason ?? t("The backup didn't move.") };
     }
     const message = state.message;
     await load();
@@ -197,18 +198,18 @@ function save(blob, name) {
 function when(iso) {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return String(iso);
-  return `${date.toLocaleString(undefined, inZone({ dateStyle: "medium", timeStyle: "short" }))} (${ago(iso)})`;
+  return t("{date} ({ago})", { date: date.toLocaleString(locale(), inZone({ dateStyle: "medium", timeStyle: "short" })), ago: ago(iso) });
 }
 
 function minutes(seconds) {
   const value = Number(seconds);
-  if (!Number.isFinite(value) || value <= 0) return "few minutes";
-  return value < 120 ? `${Math.round(value)} s` : `${Math.round(value / 60)} min`;
+  if (!Number.isFinite(value) || value <= 0) return t("few minutes");
+  return value < 120 ? t("{n} s", { n: Math.round(value) }) : t("{n} min", { n: Math.round(value / 60) });
 }
 
 function size(bytes) {
-  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes < 1024 * 1024) return t("{n} KB", { n: Math.max(1, Math.round(bytes / 1024)) });
+  return t("{n} MB", { n: (bytes / (1024 * 1024)).toFixed(1) });
 }
 
 function describe(error) {

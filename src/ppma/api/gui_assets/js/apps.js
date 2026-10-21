@@ -4,12 +4,13 @@
 
 import { apps, connectors, holding, PpmaError, sources } from "./client.js";
 import { ago, fill, h, icon } from "./dom.js";
+import { t, tx } from "./i18n.js";
 import { activity, busyLabel, clearActivity, setActivity, spinner, track } from "./pending.js";
 
 const STATUS = {
-  connected: { label: "Connected", tone: "green" },
-  disconnected: { label: "Disconnected", tone: "orange" },
-  not_supported: { label: "Not supported", tone: "red" },
+  connected: { label: t("Connected"), tone: "green" },
+  disconnected: { label: t("Disconnected"), tone: "orange" },
+  not_supported: { label: t("Not supported"), tone: "red" },
 };
 
 // Display names for the connectors PPMA ships; another one shows its app id.
@@ -21,36 +22,36 @@ const CONNECTOR_APIS = { gcal: "Google Calendar API", gmail: "Gmail API" };
 // Google refuses any account a Testing app does not list (Error 403: access_denied) and never
 // sends the browser back to PPMA, so this is said where the owner sees it, not only in a hint.
 const TEST_USER_NOTE =
-  "Google lets only listed test users sign in to your OAuth client. If Google says \"Error 403: access_denied\", add the Google address you sign in with under Test users (Google Auth Platform → Audience), then connect again.";
+  t("Google lets only listed test users sign in to your OAuth client. If Google says \"Error 403: access_denied\", add the Google address you sign in with under Test users (Google Auth Platform → Audience), then connect again.");
 
 // Why connectors can't be downloaded from this version's release (#543), in the owner's words.
 const DOWNLOAD_NOTE = {
-  rolling: "This is the rolling version: only the connectors that came with it can be added.",
-  no_release: "This version's release has no connectors to download.",
-  no_access: "Downloading connectors is unavailable: PPMA's releases are private, so sign in with \"gh auth login\" first.",
-  offline: "Downloading connectors is unavailable right now: GitHub can't be reached.",
-  unverified: "Downloads are turned away: this release's connector list did not verify.",
+  rolling: t("This is the rolling version: only the connectors that came with it can be added."),
+  no_release: t("This version's release has no connectors to download."),
+  no_access: t("Downloading connectors is unavailable: PPMA's releases are private, so sign in with \"gh auth login\" first."),
+  offline: t("Downloading connectors is unavailable right now: GitHub can't be reached."),
+  unverified: t("Downloads are turned away: this release's connector list did not verify."),
 };
 
 // How PPMA's writes appear in an app (its manifest's acts_as, ADR-0039 point 7).
 const ACTS_AS = {
-  user: { label: "PPMA acts as you", hint: "What PPMA does there shows under your name." },
-  own_account: { label: "PPMA acts as its own account", hint: "What PPMA does there shows under PPMA's own account, not yours." },
+  user: { label: t("PPMA acts as you"), hint: t("What PPMA does there shows under your name.") },
+  own_account: { label: t("PPMA acts as its own account"), hint: t("What PPMA does there shows under PPMA's own account, not yours.") },
 };
 
 // Whether PPMA may take work nobody holds in an app (take_open, ADR-0039 point 7).
 const TAKE_OPEN = [
-  { value: true, label: "Take open work", hint: "Like a teammate: PPMA may pick up work nobody holds yet.", saved: "PPMA may now take open work in" },
-  { value: false, label: "Only what I hand over", hint: "Like a delegate: PPMA works only on what you hand over to it.", saved: "PPMA now works only on what you hand over in" },
+  { value: true, label: t("Take open work"), hint: t("Like a teammate: PPMA may pick up work nobody holds yet."), saved: (name) => t("PPMA may now take open work in {name}.", { name }) },
+  { value: false, label: t("Only what I hand over"), hint: t("Like a delegate: PPMA works only on what you hand over to it."), saved: (name) => t("PPMA now works only on what you hand over in {name}.", { name }) },
 ];
 
-const SOURCE_LABEL = { this_machine: "On this computer", network: "On your network", bridge: "Bridge connector" };
+const SOURCE_LABEL = { this_machine: t("On this computer"), network: t("On your network"), bridge: t("Bridge connector") };
 
 // The home screen's way back to this panel: main.js opens the sheet named by the URL fragment.
-const OPEN_APPS = { label: "Open", run: () => { window.location.hash = "apps"; } };
+const OPEN_APPS = { label: t("Open"), run: () => { window.location.hash = "apps"; } };
 let pickNext = false; // the next Link your apps opens on the app picker
 const openPickerFrom = (key) => ({
-  label: "Link it",
+  label: t("Link it"),
   run: () => {
     clearActivity(key);
     pickNext = true;
@@ -84,7 +85,7 @@ export function followSignIn(app, status) {
     else clearActivity(key);
   };
   const waiting = () =>
-    setActivity(key, { state: "working", text: `Signing in to ${name}…`, detail: "Finish in your browser. PPMA keeps waiting.", action: OPEN_APPS });
+    setActivity(key, { state: "working", text: t("Signing in to {name}…", { name }), detail: t("Finish in your browser. PPMA keeps waiting."), action: OPEN_APPS });
   waiting();
   let busy = false;
   const timer = setInterval(async () => {
@@ -101,23 +102,23 @@ export function followSignIn(app, status) {
         const state = watch.status?.state;
         if (state === "connected") {
           connectedAt = Date.now();
-          setActivity(key, { state: "working", text: `${name} signed in. Starting it…`, detail: watch.status.account ? `As ${watch.status.account}.` : null });
+          setActivity(key, { state: "working", text: t("{name} signed in. Starting it…", { name }), detail: watch.status.account ? t("As {account}.", { account: watch.status.account }) : null });
         } else if (state === "failed") {
-          stop({ state: "failed", text: `Couldn't sign in to ${name}`, detail: watch.status.detail ?? "Signing in failed; try again.", action: OPEN_APPS });
+          stop({ state: "failed", text: t("Couldn't sign in to {name}", { name }), detail: watch.status.detail ?? t("Signing in failed; try again."), action: OPEN_APPS });
         } else if (state === "unreachable") {
-          stop({ state: "failed", text: `PPMA can't tell how the ${name} sign-in is going`, detail: "It may still finish. Open Link your apps to check again.", action: OPEN_APPS });
+          stop({ state: "failed", text: t("PPMA can't tell how the {name} sign-in is going", { name }), detail: t("It may still finish. Open Link your apps to check again."), action: OPEN_APPS });
         } else if (state !== "waiting") {
           stop(null); // cancelled
         } else if (Date.now() - startedAt > SIGN_IN_WAIT_MS) {
-          stop({ state: "failed", text: `The ${name} sign-in hasn't finished`, detail: "Finish it in your browser, or cancel it in Link your apps.", action: OPEN_APPS });
+          stop({ state: "failed", text: t("The {name} sign-in hasn't finished", { name }), detail: t("Finish it in your browser, or cancel it in Link your apps."), action: OPEN_APPS });
         }
       } else {
         const listed = await apps.available().catch(() => null);
         if (activity(key) === null) return stop(null);
         if (listed?.some((c) => c.candidate_id.split(":").pop() === app)) {
-          stop({ state: "done", text: `${name} is ready to link.`, action: openPickerFrom(key) });
+          stop({ state: "done", text: t("{name} is ready to link.", { name }), action: openPickerFrom(key) });
         } else if (Date.now() - connectedAt > STARTING_WAIT_MS) {
-          stop({ state: "failed", text: `${name} signed in but hasn't started yet`, detail: "Open Link your apps to see it.", action: OPEN_APPS });
+          stop({ state: "failed", text: t("{name} signed in but hasn't started yet", { name }), detail: t("Open Link your apps to see it."), action: OPEN_APPS });
         }
       }
     } finally {
@@ -187,7 +188,7 @@ export function renderApps(root) {
     }
     if (state.view === "detail" && state.selected) {
       const lastSeen = root.querySelector("[data-app-last-seen]");
-      if (lastSeen) lastSeen.textContent = state.selected.last_seen_at ? ago(state.selected.last_seen_at) : "never";
+      if (lastSeen) lastSeen.textContent = state.selected.last_seen_at ? ago(state.selected.last_seen_at) : t("never");
     }
   };
 
@@ -213,7 +214,7 @@ export function renderApps(root) {
       state.view === "pick" ? picker() : state.view === "detail" ? detail() : grid();
     fill(root, 
       sources.apps.mode === "preview" &&
-        h("div", { class: "note" }, h("strong", {}, "Preview. "), "The bridge isn't connected (", sources.apps.reason, "), so links stay in this window."),
+        h("div", { class: "note" }, h("strong", {}, t("Preview. ")), ...tx("The bridge isn't connected ({reason}), so links stay in this window.", { reason: sources.apps.reason })),
       content,
     );
   };
@@ -224,7 +225,7 @@ export function renderApps(root) {
     h(
       "div",
       {},
-      h("p", { class: "panel-intro" }, "Link the apps PPMA should listen to and act through. Each one keeps working on its own; PPMA just joins the dots."),
+      h("p", { class: "panel-intro" }, t("Link the apps PPMA should listen to and act through. Each one keeps working on its own; PPMA just joins the dots.")),
       state.message && h("p", { class: "message error" }, state.message),
       h(
         "div",
@@ -254,11 +255,11 @@ export function renderApps(root) {
         ),
         h(
           "button",
-          { class: "tile add", type: "button", "aria-label": "Link an app", onclick: openPicker },
+          { class: "tile add", type: "button", "aria-label": t("Link an app"), onclick: openPicker },
           icon("plus", 34),
         ),
       ),
-      state.links.length === 0 && h("p", { class: "hint center" }, "No apps linked yet. Click + to link one."),
+      state.links.length === 0 && h("p", { class: "hint center" }, t("No apps linked yet. Click + to link one.")),
     );
 
   // ---------------------------------------------------------------- picker
@@ -360,23 +361,23 @@ export function renderApps(root) {
   const listedApps = () => new Set((state.candidates ?? []).map((c) => c.candidate_id.split(":").pop()));
 
   const picker = () => {
-    const address = h("input", { class: "input", type: "url", placeholder: "http://127.0.0.1:8801", spellcheck: "false", "aria-label": "App address" });
+    const address = h("input", { class: "input", type: "url", placeholder: "http://127.0.0.1:8801", spellcheck: "false", "aria-label": t("App address") });
     const groups = {};
     for (const candidate of state.candidates ?? []) (groups[candidate.source] ??= []).push(candidate);
     return h(
       "div",
       {},
       backLink(),
-      h("h3", { class: "sub-title" }, "Compatible apps"),
-      state.candidates === null && h("p", { class: "muted" }, "Looking for apps…"),
+      h("h3", { class: "sub-title" }, t("Compatible apps")),
+      state.candidates === null && h("p", { class: "muted" }, t("Looking for apps…")),
       state.candidates?.length === 0 &&
         !state.candidatesFailed &&
         h(
           "p",
           { class: "muted" },
           (state.links ?? []).length > 0
-            ? "Every app PPMA found on this computer is already linked."
-            : "No apps found yet. Open an app you want PPMA to know about; it shows up here while it runs.",
+            ? t("Every app PPMA found on this computer is already linked.")
+            : t("No apps found yet. Open an app you want PPMA to know about; it shows up here while it runs."),
         ),
       Object.entries(groups).map(([source, list]) =>
         h(
@@ -401,8 +402,8 @@ export function renderApps(root) {
                 h("span", { class: "pick-desc" }, candidate.compatible ? plainDescription(candidate.description) : candidate.reason),
               ),
               state.working === candidate.candidate_id
-                ? h("span", { class: "busy-line muted" }, spinner(), "Linking…")
-                : candidate.compatible ? icon("plus", 18) : h("span", { class: "status-chip red" }, "Not supported"),
+                ? h("span", { class: "busy-line muted" }, spinner(), t("Linking…"))
+                : candidate.compatible ? icon("plus", 18) : h("span", { class: "status-chip red" }, t("Not supported")),
             ),
           ),
         ),
@@ -412,7 +413,7 @@ export function renderApps(root) {
       h(
         "details",
         { class: "pick-group by-address" },
-        h("summary", {}, "Can't find your app? Link it by address (for developers)"),
+        h("summary", {}, t("Can't find your app? Link it by address (for developers)")),
         h(
           "form",
           {
@@ -422,8 +423,8 @@ export function renderApps(root) {
               if (value) link({ address: value }, "address", value);
             },
           },
-          h("p", { class: "hint" }, "Only PPMA-compatible apps registered in Bridge mode can link here. Start the app with PPMA_LINK_MODE=bridge and enter the local address it prints."),
-          h("div", { class: "row tight" }, address, h("button", { class: "btn", type: "submit", disabled: state.busy }, busyLabel(state.working === "address", "Link", "Linking…"))),
+          h("p", { class: "hint" }, t("Only PPMA-compatible apps registered in Bridge mode can link here. Start the app with PPMA_LINK_MODE=bridge and enter the local address it prints.")),
+          h("div", { class: "row tight" }, address, h("button", { class: "btn", type: "submit", disabled: state.busy }, busyLabel(state.working === "address", t("Link"), t("Linking…")))),
         ),
       ),
       state.message && h("p", { class: "message error" }, state.message),
@@ -443,7 +444,7 @@ export function renderApps(root) {
     return h(
       "div",
       { class: "pick-group" },
-      h("p", { class: "section-title" }, "Add a connector"),
+      h("p", { class: "section-title" }, t("Add a connector")),
       note === null ? null : h("p", { class: "hint", "data-downloads": state.downloads.state }, note),
       toAdd.map((offer) =>
         h(
@@ -454,9 +455,9 @@ export function renderApps(root) {
             disabled: state.busy || !offer.compatible,
             "aria-busy": state.working === `add:${offer.app}` ? "true" : null,
             onclick: () => changeOffer(`add:${offer.app}`, () => track(`add:${offer.app}`, {
-              text: `Adding ${offerName(offer)}…`,
-              done: `${offerName(offer)} added. Connect its account in Link your apps.`,
-              failed: `Couldn't add ${offerName(offer)}`,
+              text: t("Adding {name}…", { name: offerName(offer) }),
+              done: t("{name} added. Connect its account in Link your apps.", { name: offerName(offer) }),
+              failed: t("Couldn't add {name}", { name: offerName(offer) }),
               action: OPEN_APPS,
               visible: () => !disposed,
             }, () => connectors.add(offer.app))),
@@ -468,12 +469,12 @@ export function renderApps(root) {
             h("span", { class: "pick-name" }, offerName(offer)),
             h("span", { class: "pick-desc" }, offer.compatible ? offer.description : offer.reason),
             offer.source === "download"
-              ? h("span", { class: "pick-desc" }, `Downloaded from ${state.downloads?.release ?? "this version's release"} and checked against its signature.`)
+              ? h("span", { class: "pick-desc" }, t("Downloaded from {release} and checked against its signature.", { release: state.downloads?.release ?? t("this version's release") }))
               : null,
           ),
           state.working === `add:${offer.app}`
-            ? h("span", { class: "busy-line muted" }, spinner(), offer.source === "download" ? "Downloading…" : "Adding…")
-            : offer.compatible ? icon(offer.source === "download" ? "import" : "plus", 18) : h("span", { class: "status-chip red" }, "Not supported"),
+            ? h("span", { class: "busy-line muted" }, spinner(), offer.source === "download" ? t("Downloading…") : t("Adding…"))
+            : offer.compatible ? icon(offer.source === "download" ? "import" : "plus", 18) : h("span", { class: "status-chip red" }, t("Not supported")),
         ),
       ),
       waiting.map((offer) => addedRow(offer)),
@@ -493,20 +494,20 @@ export function renderApps(root) {
         class: "link-btn",
         type: "button",
         disabled: state.busy,
-        title: signingIn(account) ? "Cancels the sign-in, then removes the connector" : null,
+        title: signingIn(account) ? t("Cancels the sign-in, then removes the connector") : null,
         onclick: () => changeOffer(`remove:${offer.app}`, async () => {
           await removeConnector(connectors, offer.app, account);
           clearActivity(`signin:${offer.app}`); // the sign-in went with it: stop following (#965 F4)
         }),
       },
-      busyLabel(state.working === `remove:${offer.app}`, "Remove", "Removing…"),
+      busyLabel(state.working === `remove:${offer.app}`, t("Remove"), t("Removing…")),
     );
     const head = (desc, action) =>
       h(
         "div",
         { class: "pick added", "data-connector": offer.app },
         h("span", { class: "tile-mark small", "aria-hidden": "true" }, initials(name)),
-        h("span", { class: "pick-text" }, h("span", { class: "pick-name" }, `${name} added`), h("span", { class: "pick-desc" }, desc)),
+        h("span", { class: "pick-text" }, h("span", { class: "pick-name" }, t("{name} added", { name })), h("span", { class: "pick-desc" }, desc)),
         action,
         remove,
       );
@@ -517,12 +518,12 @@ export function renderApps(root) {
         { class: "connect-step", "data-account-state": "waiting" },
         head(
           [
-            h("span", { class: "busy-line" }, spinner(), "Signing in…"),
-            ` Finish in your browser with the Google address you added as a test user. You can close this panel: PPMA keeps waiting. `,
-            account.url && h("a", { href: account.url, target: "_blank", rel: "noopener noreferrer" }, "Open the sign-in page"),
+            h("span", { class: "busy-line" }, spinner(), t("Signing in…")),
+            t(" Finish in your browser with the Google address you added as a test user. You can close this panel: PPMA keeps waiting. "),
+            account.url && h("a", { href: account.url, target: "_blank", rel: "noopener noreferrer" }, t("Open the sign-in page")),
           ],
           h("button", { class: "btn", type: "button", disabled: state.busy, onclick: () => cancelSignIn(offer.app) },
-            busyLabel(state.working === `cancel:${offer.app}`, "Cancel sign-in", "Cancelling…")),
+            busyLabel(state.working === `cancel:${offer.app}`, t("Cancel sign-in"), t("Cancelling…"))),
         ),
         h("p", { class: "test-user" }, TEST_USER_NOTE),
       );
@@ -533,7 +534,7 @@ export function renderApps(root) {
         "div",
         { class: "connect-step", "data-account-state": "unreachable" },
         head(
-          `PPMA couldn't read how the sign-in as ${account.account} is going.`,
+          t("PPMA couldn't read how the sign-in as {account} is going.", { account: account.account }),
           h(
             "button",
             {
@@ -551,7 +552,7 @@ export function renderApps(root) {
                 watchAccounts();
               },
             },
-            "Check again",
+            t("Check again"),
           ),
         ),
       );
@@ -560,16 +561,16 @@ export function renderApps(root) {
       return h(
         "div",
         { class: "connect-step", "data-account-state": "connected" },
-        head([h("span", { class: "busy-line" }, spinner(), `Signed in as ${account.account}.`), ` Starting ${name}; it shows up above to link in a moment.`], null),
+        head([h("span", { class: "busy-line" }, spinner(), t("Signed in as {account}.", { account: account.account })), t(" Starting {name}; it shows up above to link in a moment.", { name })], null),
       );
     }
-    const failed = account.state === "failed" && h("p", { class: "message error" }, account.detail ?? "Signing in failed; try again.");
+    const failed = account.state === "failed" && h("p", { class: "message error" }, account.detail ?? t("Signing in failed; try again."));
     if (!draft.open) {
       return h(
         "div",
         { class: "connect-step", "data-account-state": account.state },
         head(
-          "Connect its Google account, then it shows up above to link.",
+          t("Connect its Google account, then it shows up above to link."),
           h(
             "button",
             {
@@ -581,7 +582,7 @@ export function renderApps(root) {
                 draw();
               },
             },
-            "Connect account",
+            t("Connect account"),
           ),
         ),
         failed,
@@ -593,7 +594,7 @@ export function renderApps(root) {
       class: "input file",
       type: "file",
       accept: "application/json,.json",
-      "aria-label": "Google OAuth client file",
+      "aria-label": t("Google OAuth client file"),
       onchange: async (event) => {
         const chosen = event.target.files?.[0];
         draft.file = chosen?.name ?? null;
@@ -603,7 +604,7 @@ export function renderApps(root) {
           try {
             draft.client = JSON.parse(await chosen.text());
           } catch {
-            draft.fileError = "That file isn't JSON. Choose the .json file Google offers to download.";
+            draft.fileError = t("That file isn't JSON. Choose the .json file Google offers to download.");
           }
         }
         draw();
@@ -613,7 +614,7 @@ export function renderApps(root) {
     return h(
       "div",
       { class: "connect-step open", "data-account-state": account.state },
-      head("Connect its Google account, then it shows up above to link.", null),
+      head(t("Connect its Google account, then it shows up above to link."), null),
       h(
         "form",
         {
@@ -626,13 +627,13 @@ export function renderApps(root) {
         h(
           "label",
           { class: "field" },
-          h("span", { class: "field-label" }, "Account name"),
+          h("span", { class: "field-label" }, t("Account name")),
           h("input", {
             class: "input",
             value: draft.account,
             spellcheck: "false",
             autocomplete: "off",
-            "aria-label": "Account name",
+            "aria-label": t("Account name"),
             oninput: (event) => {
               draft.account = event.target.value;
               const button = event.target.form?.querySelector("button[type=submit]");
@@ -640,30 +641,33 @@ export function renderApps(root) {
             },
           }),
         ),
-        h("p", { class: "hint" }, "A short name for this account on this computer: lowercase letters, numbers, - or _."),
+        h("p", { class: "hint" }, t("A short name for this account on this computer: lowercase letters, numbers, - or _.")),
         needsFile
           ? [
-              h("label", { class: "field" }, h("span", { class: "field-label" }, "Google OAuth client file"), file),
-              h("p", { class: "hint" }, draft.file ? `Chosen: ${draft.file}. ` : "", "In Google Cloud Console, in one project:"),
+              h("label", { class: "field" }, h("span", { class: "field-label" }, t("Google OAuth client file")), file),
+              h("p", { class: "hint" }, draft.file
+                ? t("Chosen: {file}. In Google Cloud Console, in one project:", { file: draft.file })
+                : t("In Google Cloud Console, in one project:")),
               h("ol", { class: "setup-steps" }, setupSteps(offer.app).map((step) => h("li", {}, step))),
               draft.fileError && h("p", { class: "message error" }, draft.fileError),
             ]
           : h(
               "p",
               { class: "hint" },
-              "Uses the OAuth client file you chose before. ",
-              h(
-                "button",
-                {
-                  class: "link-btn",
-                  type: "button",
-                  onclick: () => {
-                    draft.replace = true;
-                    draw();
+              ...tx("Uses the OAuth client file you chose before. {link}", {
+                link: h(
+                  "button",
+                  {
+                    class: "link-btn",
+                    type: "button",
+                    onclick: () => {
+                      draft.replace = true;
+                      draw();
+                    },
                   },
-                },
-                "Use a different file",
-              ),
+                  t("Use a different file"),
+                ),
+              }),
             ),
         h("p", { class: "test-user" }, TEST_USER_NOTE),
         h(
@@ -680,8 +684,8 @@ export function renderApps(root) {
           h(
             "span",
             {},
-            h("span", { class: "menu-label" }, "This is a test account"),
-            h("span", { class: "muted" }, "The Google address you sign in with is listed under Test users of your OAuth client."),
+            h("span", { class: "menu-label" }, t("This is a test account")),
+            h("span", { class: "muted" }, t("The Google address you sign in with is listed under Test users of your OAuth client.")),
           ),
         ),
         failed,
@@ -689,7 +693,7 @@ export function renderApps(root) {
           "div",
           { class: "row" },
           h("button", { class: "btn btn-primary", type: "submit", disabled: state.busy || !ready },
-            busyLabel(state.working === `connect:${offer.app}`, "Connect", "Connecting…")),
+            busyLabel(state.working === `connect:${offer.app}`, t("Connect"), t("Connecting…"))),
           h(
             "button",
             {
@@ -700,7 +704,7 @@ export function renderApps(root) {
                 draw();
               },
             },
-            "Cancel",
+            t("Cancel"),
           ),
         ),
       ),
@@ -718,10 +722,10 @@ export function renderApps(root) {
     try {
       // Its own key: the sign-in's follower owns `signin:{app}` (#965 review F3).
       state.accounts[app] = await track(`connect:${app}`, {
-        text: `Connecting ${name}…`,
-        detail: "Opening Google's sign-in.",
-        done: `${name} connected.`,
-        failed: `Couldn't connect ${name}`,
+        text: t("Connecting {name}…", { name }),
+        detail: t("Opening Google's sign-in."),
+        done: t("{name} connected.", { name }),
+        failed: t("Couldn't connect {name}", { name }),
         action: OPEN_APPS,
         visible: () => !disposed,
       }, () => connectors.connect(app, {
@@ -791,15 +795,15 @@ export function renderApps(root) {
     draw();
     try {
       const linked = await track(`link:${key}`, {
-        text: `Linking ${name}…`,
-        done: (result) => `${result?.name ?? name} linked.`,
-        failed: `Couldn't link ${name}`,
+        text: t("Linking {name}…", { name }),
+        done: (result) => t("{name} linked.", { name: result?.name ?? name }),
+        failed: t("Couldn't link {name}", { name }),
         action: OPEN_APPS,
         visible: () => !disposed,
       }, () => apps.link(request));
       state.links = await apps.list();
       state.view = "grid";
-      if (linked?.status === "not_supported") state.message = `${linked.name} isn't supported: ${linked.status_detail ?? "incompatible contract"}.`;
+      if (linked?.status === "not_supported") state.message = t("{name} isn't supported: {detail}.", { name: linked.name, detail: linked.status_detail ?? t("incompatible contract") });
     } catch (error) {
       state.message = describe(error);
     } finally {
@@ -828,11 +832,11 @@ export function renderApps(root) {
       h(
         "dl",
         { class: "facts" },
-        fact("Type", link.kind === "connector" ? "Bridge connector" : "PPMA app"),
-        fact("Shares", link.shares?.length ? link.shares.join(", ") : "—"),
-        fact("Contract", link.contract_version ?? "unknown"),
-        fact("Last heard from", link.last_seen_at ? ago(link.last_seen_at) : "never", { dataset: { appLastSeen: "" } }),
-        fact("Linked", link.linked_at ? ago(link.linked_at) : "—"),
+        fact(t("Type"), link.kind === "connector" ? t("Bridge connector") : t("PPMA app")),
+        fact(t("Shares"), link.shares?.length ? link.shares.join(", ") : "—"),
+        fact(t("Contract"), link.contract_version ?? t("unknown")),
+        fact(t("Last heard from"), link.last_seen_at ? ago(link.last_seen_at) : t("never"), { dataset: { appLastSeen: "" } }),
+        fact(t("Linked"), link.linked_at ? ago(link.linked_at) : "—"),
       ),
       holdingSection(link),
       folderSection(link),
@@ -866,7 +870,7 @@ export function renderApps(root) {
               }
             },
           },
-          busyLabel(state.working === "unlink", "Unlink", "Unlinking…"),
+          busyLabel(state.working === "unlink", t("Unlink"), t("Unlinking…")),
         ),
       ),
     );
@@ -916,7 +920,7 @@ export function renderApps(root) {
       const others = (policy.apps ?? []).filter((item) => item.app !== link.app_id);
       state.holding = { ...policy, apps: [...others, row] };
       const chosen = TAKE_OPEN.find((option) => option.value === takeOpen);
-      message = { tone: "ok", text: `${chosen.saved} ${link.name}.` };
+      message = { tone: "ok", text: chosen.saved(link.name) };
     } catch (error) {
       message = { tone: "error", text: describe(error) };
     }
@@ -936,8 +940,8 @@ export function renderApps(root) {
     return h(
       "section",
       { class: "holding", "data-holding": link.app_id },
-      h("h4", { class: "sub-title" }, "Work in this app"),
-      acts && h("p", { class: "detail-line", "data-acts-as": row.acts_as }, h("strong", {}, acts.label), ". ", acts.hint),
+      h("h4", { class: "sub-title" }, t("Work in this app")),
+      acts && h("p", { class: "detail-line", "data-acts-as": row.acts_as }, ...tx("{label}. {hint}", { label: h("strong", {}, acts.label), hint: acts.hint })),
       state.holding &&
         TAKE_OPEN.map((option) =>
           h(
@@ -959,12 +963,14 @@ export function renderApps(root) {
           "p",
           { class: "hint", "data-take-open-source": row.pinned ? "pinned" : "default" },
           row.pinned
-            ? `Your choice${row.set_at ? `, set ${ago(row.set_at)}` : ""}. PPMA never changes it on its own.`
-            : "PPMA's default. Pick one to make it your choice.",
+            ? row.set_at
+              ? t("Your choice, set {when}. PPMA never changes it on its own.", { when: ago(row.set_at) })
+              : t("Your choice. PPMA never changes it on its own.")
+            : t("PPMA's default. Pick one to make it your choice."),
         ),
       state.holding &&
         !live &&
-        h("p", { class: "note" }, h("strong", {}, "Preview. "), "PPMA isn't connected (", sources.holding.reason, "), so this can't be changed."),
+        h("p", { class: "note" }, h("strong", {}, t("Preview. ")), ...tx("PPMA isn't connected ({reason}), so this can't be changed.", { reason: sources.holding.reason })),
       state.holdingMessage && h("p", { class: `message ${state.holdingMessage.tone}`, "data-holding-message": "" }, state.holdingMessage.text),
     );
   };
@@ -1020,7 +1026,7 @@ export function renderApps(root) {
     return h(
       "section",
       { class: "folders" },
-      h("h4", { class: "sub-title" }, state.folders?.label ?? "Folders"),
+      h("h4", { class: "sub-title" }, state.folders?.label ?? t("Folders")),
       folders.length > 0 &&
         h(
           "ul",
@@ -1036,10 +1042,10 @@ export function renderApps(root) {
                   class: "link-btn",
                   type: "button",
                   disabled: state.busy || folders.length < 2,
-                  title: folders.length < 2 ? "Keep at least one; unlink the app to stop watching." : null,
+                  title: folders.length < 2 ? t("Keep at least one; unlink the app to stop watching.") : null,
                   onclick: () => editFolders(link.app_id, () => apps.removeFolder(link.app_id, path)),
                 },
-                "Remove",
+                t("Remove"),
               ),
             ),
           ),
@@ -1056,7 +1062,7 @@ export function renderApps(root) {
                 type: "text",
                 spellcheck: "false",
                 placeholder: "/full/path/to/a/git/repository",
-                "aria-label": "Folder to add",
+                "aria-label": t("Folder to add"),
                 value: state.folderDraft,
                 oninput: (event) => {
                   state.folderDraft = event.target.value;
@@ -1065,10 +1071,10 @@ export function renderApps(root) {
           h(
             "button",
             { class: "btn", type: "button", disabled: state.busy, onclick: add },
-            shell?.pickFolder ? "Add a folder…" : "Add",
+            shell?.pickFolder ? t("Add a folder…") : t("Add"),
           ),
         ),
-      state.folders && h("p", { class: "hint" }, "A new one is watched from now on; its past is not imported."),
+      state.folders && h("p", { class: "hint" }, t("A new one is watched from now on; its past is not imported.")),
     );
   };
 
@@ -1087,7 +1093,7 @@ export function renderApps(root) {
         },
       },
       icon("back", 16),
-      "All apps",
+      t("All apps"),
     );
 
   draw();
@@ -1176,11 +1182,11 @@ export async function removeConnector(connectors, app, status) {
 
 /** The Cloud Console steps for a connector's Desktop OAuth client, in order (#658). */
 export function setupSteps(app) {
-  const api = CONNECTOR_APIS[app] ?? "the connector's Google API";
+  const api = CONNECTOR_APIS[app] ?? t("the connector's Google API");
   return [
-    `APIs & Services → Library: enable the ${api}.`,
-    "Google Auth Platform → Audience: keep the publishing status Testing, and under Test users add the Google address you will sign in with.",
-    "Google Auth Platform → Clients (or APIs & Services → Credentials): create an OAuth client ID of type Desktop app, then download its JSON. PPMA keeps it for the next account.",
+    t("APIs & Services → Library: enable the {api}.", { api }),
+    t("Google Auth Platform → Audience: keep the publishing status Testing, and under Test users add the Google address you will sign in with."),
+    t("Google Auth Platform → Clients (or APIs & Services → Credentials): create an OAuth client ID of type Desktop app, then download its JSON. PPMA keeps it for the next account."),
   ];
 }
 
@@ -1219,5 +1225,5 @@ export function plainDescription(text) {
   const parts = String(text ?? "").split(/,\s*/).filter(Boolean);
   if (parts.length === 0 || !parts.every((part) => /^[a-z0-9_-]+\.[a-z0-9_.]+$/.test(part))) return text;
   const words = parts.map((part) => part.slice(part.indexOf(".") + 1).replaceAll(/[._]/g, " "));
-  return `Tells PPMA when: ${words.join(", ")}.`;
+  return t("Tells PPMA when: {words}.", { words: words.join(t(", ")) });
 }

@@ -63,6 +63,11 @@ class DispatchEnvelope:
     """A Worker's checkpoint, replayed in order before the newest input (ADR-0041 points 2 and
     9): each message verbatim, with its own labels and sources. The mission receives it only
     through the envelope (invariant 4). Empty: a fresh mission, rendered as before."""
+    preferred_engine: str | None = None
+    """The engine string the Worker's last mission ran on, copied from its partition (ADR-0041
+    point 7): an opaque string the roster produced. The roster keeps that engine and model when
+    it still qualifies, so a Worker's transcript keeps its cache; the Core never interprets it.
+    ``None``: no Worker, or none has run yet."""
 
 
 class DispatchOutcome(StrEnum):
@@ -102,8 +107,16 @@ class DispatchResult:
     usage: Usage
     provenance: ModelProvenance
     engine: str | None = None
-    """The engine a roster harness chose and ran (``"<kind>[:<model>] effort=<e>"``, #855);
-    ``None`` when no choice was made. The provenance names the agent that answered."""
+    """The engine a roster harness chose and ran
+    (``"<kind>[@<slot>][:<model>] trust=<generation>"``, #855; the slot only where it is not the
+    kind; effort is deliberately left out so a difficulty change is no engine change). ``None``
+    when no choice was made. The provenance names the agent that answered."""
+    model: str | None = None
+    """The model the chosen engine ran (ADR-0041 point 7), the roster's half of the partition's
+    engine-and-model reset test. ``None``: no choice, or the engine's own default."""
+    trust_generation: int = 0
+    """The chosen engine's trust generation (ADR-0041 point 7): the Core resets the Worker when
+    it changes, since the new trust may not cover the transcript it holds."""
     report_for_worker: str | None = None
     """What the mission did and found, at most about 200 words, for the next mission on the same
     work (ADR-0041 point 2): a proposal the Core reviews before it enters a Worker's transcript.

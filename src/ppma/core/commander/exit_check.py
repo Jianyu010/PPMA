@@ -72,6 +72,7 @@ async def check(
             prompts.EXIT_QUESTION,
             ExitAnswer,
             context=blocks,
+            budget=prompts.EXIT_BUDGET,
         )
     except TransientInferenceError:
         raise

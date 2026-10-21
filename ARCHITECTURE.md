@@ -475,11 +475,18 @@ modules and their record shapes; its §12 lists where the code deviates from the
   did not reject, then applies what is owed in order (retire > one reset > one compaction) and
   starts one next mission for the pending inputs, in ledger order. Compaction
   (`workers/compact.py`) replaces the transcript with a new base and the dated note once it
-  passes `PPMA_WORKERS_COMPACT_AT` (default 2) times its base; a reset does the same into a new
-  partition (clearance, partition; drift on `handoff_applied: false` or two rejections in a row),
-  keeping the note only where rule 13 still covers it. Model and trust resets are coded but
-  cannot fire yet: a partition records no engine, model or trust generation until the roster's
-  `preferred_engine` (ADR-0041 point 7) lands. Operations that
+  passes `PPMA_WORKERS_COMPACT_AT` (default 2) times its base, measured from at least
+  `PPMA_WORKERS_COMPACT_FLOOR` (default 2000 tokens, #1010); a reset does the same into a new
+  partition (clearance, partition, or — from the engine a mission actually ran on — model and
+  trust; drift on `handoff_applied: false` or two rejections in a row),
+  keeping the note only where rule 13 still covers it. A dispatch to a Worker carries that
+  Worker's engine, model and trust generation as an opaque `DispatchRequest.preferred_engine`
+  (`DispatchEnvelope.preferred_engine`, ADR-0041 point 7, #1006): HyperAgent's roster keeps that
+  engine and model when they are checked in, available, trust-cleared, at their old generation
+  and at or above the dispatch's tier, so the transcript keeps its cache. At the review the engine
+  the roster ran — `DispatchResult.engine`, `model` and `trust_generation` — is written onto the
+  partition; a different engine or model resets with reason `model`, a changed generation with
+  `trust`, and the first write-back only fills the placeholder in. Operations that
   fall due while a mission runs wait in `owed`; `workers/stats` counts each by reason. The
   lifecycle (`workers/lifecycle.py`, #917): the commit that closes a Worker's work — a goal or
   commitment entry retired or reached, an `app.holder` report closing the commitment its `work`
