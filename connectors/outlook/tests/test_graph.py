@@ -354,3 +354,52 @@ async def test_a_graph_failure_is_a_safe_error(graph: FakeGraph) -> None:
     with pytest.raises(GraphError, match="Graph refused"):
         await the_store.tasks(NOW - H)
     await the_store.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_write_returns_exactly_what_a_later_read_returns(graph: FakeGraph) -> None:
+    """Graph stores whole seconds: sub-second command times round-trip as the second they
+    truncate to, so the next poll sees no spurious change of PPMA's own item."""
+    the_store = store(graph)
+    half = timedelta(microseconds=500_000)
+    created = await the_store.add_event("Focus", NOW + half, NOW + H + half, None, "CMD")
+    assert (created.start, created.end) == (NOW, NOW + H)
+    assert await the_store.event(created.id) == created
+    task = await the_store.add_task("Call dad", NOW + half, "CMD-2")
+    assert task.due == NOW
+    assert await the_store.find_task_by_command("CMD-2") == task
+    await the_store.aclose()
+
+
+@pytest.mark.anyio
+async def test_refused_task_writes_never_create_the_ppma_list(graph: FakeGraph) -> None:
+    home_task(graph)
+    the_store = store(graph)
+    with pytest.raises(NotFound):
+        await the_store.complete_task("ht1")
+    with pytest.raises(NotFound):
+        await the_store.remove_task("ht1")
+    assert all(raw["displayName"] != PPMA_NAME for raw in graph.lists.values())
+    await the_store.add_task("Call dad", None, "CMD")  # a create is what makes the list
+    assert any(raw["displayName"] == PPMA_NAME for raw in graph.lists.values())
+    await the_store.aclose()
+
+
+@pytest.mark.anyio
+async def test_graph_timestamps_with_seven_fractional_zeros_are_parsed(graph: FakeGraph) -> None:
+    graph.events["cal-home"].append(
+        {
+            "id": "he7",
+            "subject": "Dentist",
+            "start": {"dateTime": "2026-10-20T10:00:00.0000000", "timeZone": "UTC"},
+            "end": {"dateTime": "2026-10-20T11:00:00.0000000", "timeZone": "UTC"},
+            "isAllDay": False,
+            "createdDateTime": "2026-10-19T08:00:00.0000000Z",
+        }
+    )
+    the_store = store(graph)
+    found = await the_store.event("he7")
+    assert found is not None
+    assert found.created_at == datetime(2026, 10, 19, 8, 0, tzinfo=UTC)
+    assert (found.start, found.end) == (NOW + H, NOW + 2 * H)
+    await the_store.aclose()

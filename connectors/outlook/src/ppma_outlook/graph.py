@@ -6,7 +6,8 @@ a marker naming the command that made it — events a single-value extended prop
 the item by that marker (PPMA#411). Reads go wide (every calendar's ``calendarView``, every
 task list), writes only ever address PPMA's own calendar and list, which are found by name and
 created on first write. Every call is one bounded request; listings follow
-``@odata.nextLink`` up to :data:`PAGE_LIMIT` pages.
+``@odata.nextLink`` up to :data:`PAGE_LIMIT` pages. Times are whole UTC seconds — Graph's
+``dateTime`` carries no fraction — so a write returns exactly what a later read yields.
 """
 
 import logging
@@ -48,34 +49,39 @@ class GraphError(Exception):
         self.status = status
 
 
+def _utc_seconds(value: datetime) -> datetime:
+    """The instant as Graph holds it: UTC, whole seconds — its ``dateTime`` format has none."""
+    return value.astimezone(UTC).replace(microsecond=0)
+
+
 def _zone(value: datetime) -> dict[str, str]:
     """A datetime as Graph expects it: UTC, no offset inside the string."""
-    return {
-        "dateTime": value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S"),
-        "timeZone": "UTC",
-    }
+    moment = _utc_seconds(value)
+    return {"dateTime": moment.strftime("%Y-%m-%dT%H:%M:%S"), "timeZone": "UTC"}
+
+
+def _graph_time(text: str) -> datetime | None:
+    """A Graph timestamp as a UTC datetime: whole seconds, because Graph writes seven
+    fractional zeros that ``datetime.fromisoformat`` refuses."""
+    try:
+        parsed = datetime.fromisoformat(text[:19])
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
 def _dtz(value: Any) -> datetime | None:
     """A Graph ``dateTimeTimeZone`` as a UTC datetime; Graph serves UTC unless asked otherwise."""
     if not isinstance(value, dict) or not value.get("dateTime"):
         return None
-    try:
-        parsed = datetime.fromisoformat(str(value["dateTime"])[:19])
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+    return _graph_time(str(value["dateTime"]))
 
 
 def _iso(value: Any) -> datetime | None:
     """A plain Graph timestamp string (``createdDateTime``) as a UTC datetime."""
     if not value:
         return None
-    try:
-        parsed = datetime.fromisoformat(str(value))
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+    return _graph_time(str(value))
 
 
 def _text(value: Any) -> str | None:
@@ -292,6 +298,7 @@ class GraphStore:
         self, title: str, start: datetime, end: datetime, location: str | None, command_id: str
     ) -> Event:
         calendar_id = await self._ppma_calendar()
+        start, end = _utc_seconds(start), _utc_seconds(end)
         body: dict[str, Any] = {
             "subject": title,
             "start": _zone(start),
@@ -320,6 +327,7 @@ class GraphStore:
 
     async def move_event(self, item_id: str, start: datetime, end: datetime) -> Event:
         found = ppma_only(await self.event(item_id))
+        start, end = _utc_seconds(start), _utc_seconds(end)
         raw = await self._call(
             "PATCH",
             f"/me/events/{item_id}",
@@ -352,6 +360,7 @@ class GraphStore:
             ],
         }
         if due is not None:
+            due = _utc_seconds(due)
             body["dueDateTime"] = _zone(due)
         raw = await self._call("POST", f"/me/todo/lists/{list_id}/tasks", body=body, expect=(201,))
         if not raw or "id" not in raw:
@@ -366,8 +375,17 @@ class GraphStore:
             list_id=list_id,
         )
 
+    async def _existing_list(self) -> str:
+        """The PPMA task list's id for a write that must not create it: a refused complete
+        or remove leaves nothing behind, so the list appears only when there is a task to
+        add to it."""
+        list_id = await self._known_list()
+        if list_id is None:
+            raise NotFound("The task is not in PPMA's own task list.")
+        return list_id
+
     async def complete_task(self, item_id: str) -> Task:
-        list_id = await self._ppma_list()
+        list_id = await self._existing_list()
         found = await self._ppma_list_task(item_id, list_id)
         raw = await self._call(
             "PATCH",
@@ -379,7 +397,7 @@ class GraphStore:
         return replace(done, title=found.title, due=found.due)
 
     async def remove_task(self, item_id: str) -> None:
-        list_id = await self._ppma_list()
+        list_id = await self._existing_list()
         await self._ppma_list_task(item_id, list_id)
         try:
             await self._call("DELETE", f"/me/todo/lists/{list_id}/tasks/{item_id}", expect=(204,))

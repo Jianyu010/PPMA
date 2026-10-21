@@ -15,7 +15,7 @@ from ppma_contracts.ids import new_ulid
 from ppma_outlook import local_state
 from ppma_outlook.manifest import APP, MANIFEST
 from ppma_outlook.store import PPMA_NAME, Event, FakeStore
-from ppma_outlook.tools import FreeTime, free_slots, register, seconds_left
+from ppma_outlook.tools import AddBlock, AddReminder, FreeTime, free_slots, register, seconds_left
 
 from .conftest import NOW, FakeAsker
 
@@ -307,6 +307,49 @@ def test_free_slots_skip_all_day_events() -> None:
         {"start": NOW.isoformat(), "end": (NOW + H).isoformat()},
         {"start": (NOW + 2 * H).isoformat(), "end": (NOW + 3 * H).isoformat()},
     ]
+
+
+def test_command_times_are_kept_at_whole_seconds() -> None:
+    half = timedelta(microseconds=500_000)
+    args = AddBlock.model_validate(
+        {
+            "title": "Focus",
+            "start": (NOW + half).isoformat(),
+            "end": (NOW + H + half).isoformat(),
+        }
+    )
+    assert (args.start, args.end) == (NOW, NOW + H)
+    assert (
+        AddReminder.model_validate({"title": "Call mum", "due": (NOW + half).isoformat()}).due
+        == NOW
+    )
+
+
+@pytest.mark.anyio
+async def test_sub_second_command_times_adopt_as_whole_seconds(
+    tmp_path: Path, command: Any
+) -> None:
+    store = FakeStore(clock=lambda: NOW)
+    runtime, client, state = build(tmp_path / "app.db", store)
+    try:
+        half = timedelta(microseconds=500_000)
+        request = command(
+            "add_block",
+            {
+                "title": "Focus",
+                "start": (NOW + 2 * H + half).isoformat(),
+                "end": (NOW + 3 * H + half).isoformat(),
+            },
+        )
+        await runtime._handle_command(request)
+        outcome = runtime.recorded_outcome(request.id)
+        assert outcome is not None
+        item_id = outcome.payload["result"]["id"]
+        assert state.snapshot.events[item_id].start == NOW + 2 * H
+        assert outcome.payload["result"]["start"] == (NOW + 2 * H).isoformat()
+    finally:
+        runtime.close()
+        await client.aclose()
 
 
 def test_seconds_left_caps_and_never_goes_below_one_second() -> None:

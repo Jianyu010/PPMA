@@ -167,7 +167,9 @@ class TokenSource:
 
     ``PPMA_OUTLOOK_TOKEN`` (an access token) short-circuits everything, for tests and the
     owner's live check. A refresh rotates the stored token: Microsoft invalidates a used
-    refresh token, so the new one is saved the moment it arrives.
+    refresh token, so the new one is saved the moment it arrives. Refreshes are serialized
+    (the poll and a command can ask at once): two racing refreshes would spend the same
+    single-use token, and the loser's failure would delete the winner's saved sign-in.
     """
 
     def __init__(
@@ -179,15 +181,17 @@ class TokenSource:
         self._transport = transport
         self._clock = clock
         self._tokens: Tokens | None = None
+        self._refresh_lock = asyncio.Lock()
 
     async def token(self) -> str:
         """A bearer token for Graph, or :class:`AuthError` when there is no sign-in to use."""
         override = os.environ.get(ENV)
         if override:
             return override
-        if self._tokens is None or self._clock() >= self._tokens.expires_at - EXPIRY_MARGIN:
-            self._tokens = await self._refresh()
-        return self._tokens.access
+        async with self._refresh_lock:
+            if self._tokens is None or self._clock() >= self._tokens.expires_at - EXPIRY_MARGIN:
+                self._tokens = await self._refresh()
+            return self._tokens.access
 
     async def _refresh(self) -> Tokens:
         refresh_token = get_refresh_token()
@@ -209,5 +213,11 @@ class TokenSource:
             if tokens.refresh:
                 save_refresh_token(tokens.refresh)
             return tokens
-        forget_refresh_token()
-        raise AuthError("The saved sign-in expired; run `ppma-outlook --login` again.")
+        if str(body.get("error", "")) == "invalid_grant":
+            # Only a refused token means the sign-in is dead. An outage or a busy endpoint
+            # must not delete a token that still works; the next poll retries with it.
+            forget_refresh_token()
+            raise AuthError("The saved sign-in expired; run `ppma-outlook --login` again.")
+        raise AuthError(
+            f"Microsoft sign-in could not refresh ({str(body.get('error', '')) or status})."
+        )

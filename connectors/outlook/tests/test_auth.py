@@ -1,5 +1,6 @@
 """Microsoft sign-in: the device-code flow, and tokens that refresh from the OS keyring."""
 
+import asyncio
 from datetime import UTC, datetime
 from urllib.parse import parse_qsl
 
@@ -20,6 +21,8 @@ class FakeMicrosoft:
         self.pending = pending
         self.error = ""
         """When set, every device-grant poll answers with this OAuth error."""
+        self.refresh_outage = 0
+        """When nonzero, that many refresh requests answer 503 (an identity-endpoint outage)."""
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         body = dict(parse_qsl(request.content.decode())) if request.content else {}
@@ -48,6 +51,9 @@ class FakeMicrosoft:
                     200, json={"access_token": "ACC", "refresh_token": "REF", "expires_in": 3600}
                 )
             if body.get("grant_type") == "refresh_token":
+                if self.refresh_outage > 0:
+                    self.refresh_outage -= 1
+                    return httpx.Response(503)
                 if body.get("refresh_token") not in {"REF", "REF2"}:
                     return httpx.Response(400, json={"error": "invalid_grant"})
                 return httpx.Response(
@@ -65,6 +71,7 @@ def saved(monkeypatch: pytest.MonkeyPatch) -> dict[str, str | None]:
     store: dict[str, str | None] = {"token": None}
     monkeypatch.setattr(auth, "get_refresh_token", lambda: store["token"])
     monkeypatch.setattr(auth, "save_refresh_token", lambda token: store.__setitem__("token", token))
+    monkeypatch.setattr(auth, "forget_refresh_token", lambda: store.__setitem__("token", None))
     monkeypatch.setenv(auth.CLIENT_ID_ENV, "client-1")
     monkeypatch.delenv(auth.ENV, raising=False)
     return store
@@ -146,6 +153,7 @@ async def test_an_expired_refresh_token_says_to_sign_in_again(
     source = auth.TokenSource(transport=FakeMicrosoft().transport())
     with pytest.raises(auth.AuthError, match="--login"):
         await source.token()
+    assert saved["token"] is None  # a refused token is forgotten, not retried forever
 
 
 @pytest.mark.anyio
@@ -155,3 +163,50 @@ async def test_without_any_saved_sign_in_the_token_source_refuses(
     source = auth.TokenSource(transport=FakeMicrosoft().transport())
     with pytest.raises(auth.AuthError, match="--login"):
         await source.token()
+
+
+@pytest.mark.anyio
+async def test_concurrent_calls_share_one_refresh_and_keep_the_rotation(
+    saved: dict[str, str | None],
+) -> None:
+    """The poll and a command can ask together: one serialized refresh, never a race that
+    spends the single-use refresh token twice and deletes the winner's rotation."""
+    saved["token"] = "REF"
+    refreshes: list[dict[str, str]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = dict(parse_qsl(request.content.decode())) if request.content else {}
+        refreshes.append(body)
+        if len(refreshes) > 1:
+            # A refresh token is single-use: the first request already spent it.
+            return httpx.Response(400, json={"error": "invalid_grant"})
+        await asyncio.sleep(0.02)  # the first refresh is still in flight when the second call comes
+        return httpx.Response(
+            200, json={"access_token": "ACC2", "refresh_token": "REF2", "expires_in": 3600}
+        )
+
+    source = auth.TokenSource(
+        transport=httpx.MockTransport(handler),
+        clock=lambda: datetime(2026, 10, 20, 9, 0, tzinfo=UTC),
+    )
+    assert list(await asyncio.gather(source.token(), source.token())) == ["ACC2", "ACC2"]
+    assert len(refreshes) == 1
+    assert saved["token"] == "REF2"
+
+
+@pytest.mark.anyio
+async def test_an_outage_does_not_delete_the_saved_sign_in(
+    saved: dict[str, str | None],
+) -> None:
+    saved["token"] = "REF"
+    microsoft = FakeMicrosoft()
+    microsoft.refresh_outage = 1
+    source = auth.TokenSource(
+        transport=microsoft.transport(),
+        clock=lambda: datetime(2026, 10, 20, 9, 0, tzinfo=UTC),
+    )
+    with pytest.raises(auth.AuthError, match="could not refresh"):
+        await source.token()
+    assert saved["token"] == "REF"  # an outage is not a dead sign-in
+    assert await source.token() == "ACC2"  # the next try refreshes with the same token
+    assert saved["token"] == "REF2"

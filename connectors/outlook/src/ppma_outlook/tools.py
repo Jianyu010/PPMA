@@ -12,11 +12,11 @@ which the SDK reports as ``rejected`` — the assertion that nothing was applied
 
 import sqlite3
 from datetime import datetime, timedelta
-from typing import Any, Self
+from typing import Annotated, Any, Self
 
 from ppma_bridge.sdk import AppRuntime, Refused, ToolCall
 from ppma_bridge.sdk.dialogs import Asker, severity_kind
-from pydantic import Field, model_validator
+from pydantic import AfterValidator, Field, model_validator
 
 from ppma_contracts.base import ContractModel, NonEmptyStr, UtcDatetime
 from ppma_contracts.envelope import Message
@@ -27,9 +27,20 @@ from ppma_outlook.store import Event, NotFound, NotPpmaItem, Store, Task
 from ppma_outlook.sync import event_payload, task_payload
 
 
+def _whole_seconds(value: datetime) -> datetime:
+    """The store keeps whole seconds (Graph's ``dateTime`` has no fraction); a command's
+    sub-second precision would not survive the round trip, so it is dropped here — the
+    args, the adopted snapshot and the reconcile comparison then all agree."""
+    return value.replace(microsecond=0)
+
+
+WholeSeconds = Annotated[UtcDatetime, AfterValidator(_whole_seconds)]
+"""A command time at the whole-second precision the store keeps."""
+
+
 class _Span(ContractModel):
-    start: UtcDatetime
-    end: UtcDatetime
+    start: WholeSeconds
+    end: WholeSeconds
 
     @model_validator(mode="after")
     def _ordered(self) -> Self:
@@ -53,7 +64,7 @@ class ById(ContractModel):
 
 class AddReminder(ContractModel):
     title: NonEmptyStr
-    due: UtcDatetime | None = None
+    due: WholeSeconds | None = None
 
 
 class FreeTime(_Span):
