@@ -5,7 +5,8 @@ execution policy, at-most-once command handling and one durable outcome per comm
 adds only what is EventKit's: a poll that senses the Calendar and Reminders and queues the events
 in the same transaction as the new snapshot, and the dialog loop that answers asked commands
 (``dialogs.py``). History is one import session on first link; later edits of a PPMA-created item
-name the creating command as their cause. Linking to another PPMA install imports history again.
+name the creating command as their cause. The SDK's reset-on-other-PPMA hook senses history again
+when the connector is linked to another PPMA install (#554).
 """
 
 from __future__ import annotations
@@ -13,14 +14,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import sqlite3
-from collections.abc import AsyncIterator, Callable
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-import httpx
-from ppma_bridge.client import ContractClient, StreamFrame
-from ppma_bridge.client.client import STREAM_READ_TIMEOUT
-from ppma_bridge.client.sse import parse_sse
+from ppma_bridge.client import ContractClient
 from ppma_bridge.sdk import AppRuntime, CommandState, ImportItem, accept, reject
 from ppma_bridge.sdk.dialogs import (
     ALLOW,
@@ -32,7 +30,7 @@ from ppma_bridge.sdk.dialogs import (
     Snooze,
     confirm_question,
 )
-from ppma_bridge.sdk.pairing import Connection, NativePairing
+from ppma_bridge.sdk.pairing import NativePairing
 
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_eventkit import tools
@@ -69,53 +67,6 @@ class _Clock:
     def now(self) -> datetime:
         """Return the connector's current instant."""
         return self._now()
-
-
-class EventKitClient(ContractClient):
-    """The SDK client, skipping an unreadable stream frame instead of reconnecting forever."""
-
-    async def stream_frames(
-        self, *, last_event_id: str | None = None
-    ) -> AsyncIterator[StreamFrame]:
-        """Yield this app's command frames; drop a bad frame and any command for another app."""
-        # Remove with #550 (the SDK skips a bad frame itself).
-        headers = {"Last-Event-ID": last_event_id} if last_event_id is not None else {}
-        try:
-            async with self._client.stream(
-                "GET",
-                f"/v0/spaces/{self._space}/stream",
-                params={"app": self._app},
-                headers=headers,
-                timeout=httpx.Timeout(self._timeout, read=STREAM_READ_TIMEOUT),
-            ) as response:
-                response.raise_for_status()
-                self.stream_connected = True
-                self.last_seen_at = datetime.now(UTC)
-                async for event in parse_sse(self._observed_lines(response)):
-                    try:
-                        message = Message.model_validate_json(event.data)
-                    except ValueError as exc:
-                        logger.error("Skipping an unreadable stream frame %s (%s).", event.id, exc)
-                        continue
-                    if message.is_command and message.target != self._app:
-                        continue
-                    yield StreamFrame(id=event.id, message=message)
-        finally:
-            self.stream_connected = False
-
-
-class EventKitPairing(NativePairing):
-    """The SDK's pairing, with this connector's resilient command client."""
-
-    def _client_for(self, body: Connection) -> ContractClient:
-        return EventKitClient(
-            body.ppma_url,
-            body.token.get_secret_value(),
-            space=body.space,
-            app=self.manifest.app,
-            app_version=self.manifest.version,
-            trust_env=False,
-        )
 
 
 class Connector:
@@ -160,13 +111,25 @@ class Connector:
                 len(legacy.outbox),
                 len(legacy.outcomes),
             )
-        self.pairing = EventKitPairing(
+        self.pairing = NativePairing(
             self.runtime, MANIFEST, data_dir / "app.db", address, kind="connector"
         )
+        self.runtime.on_new_install(self._reset_sensing)
         tools.register(self.runtime, store, self.state, self.asker)
         self.lock = asyncio.Lock()
         self.seen: set[str] = set()
         self.later = Snooze()
+
+    def _reset_sensing(self, conn: sqlite3.Connection) -> None:
+        """Linked to another PPMA install: its memory has none of this history (#554).
+
+        Runs inside the SDK's install-switch transaction, which also drops the old install's
+        commands, outcomes and pending events, so the next poll senses history again.
+        """
+        self.state.imported = False
+        self.state.snapshot = Snapshot()
+        self.state.created_by = {}
+        save_state(conn, self.state)
 
     def _requeue(self, conn: sqlite3.Connection, outbox: list[dict[str, object]]) -> None:
         """Queue an earlier install's unsent messages again, with their own ids (PPMA dedupes)."""
@@ -193,7 +156,8 @@ class Connector:
         ran but whose outcome never reached PPMA would run again when PPMA redelivers it. Written
         straight into the SDK's ``commands`` table as terminal rows (the shape ``_replay`` reads:
         a redelivered command re-posts its outcome, same id); the command itself is gone, so its
-        row carries a stand-in command naming it. Until the SDK has a hook for this (#554).
+        row carries a stand-in command naming it. The SDK's #554 hook covers a move to another
+        PPMA install; nothing in it records a foreign outcome, so this stays.
         """
         for raw in legacy.outcomes:
             try:
@@ -254,16 +218,6 @@ class Connector:
         found = self.store.event(item_id) if kind == "event" else self.store.reminder(item_id)
         return found is not None
 
-    def _reimport(self, ppma_url: str) -> None:
-        """Another PPMA install: its memory has none of this history, so import it again."""
-        with self.runtime.transaction() as conn:
-            self.state.linked_to = ppma_url
-            self.state.imported = False
-            self.state.snapshot = Snapshot()
-            self.state.created_by = {}
-            save_state(conn, self.state)
-        logger.info("Linked to another PPMA (%s); importing history again.", ppma_url)
-
     def _queue(self, conn: sqlite3.Connection, changes: list[Change], session: str | None) -> None:
         """Queue the changes in the caller's transaction; history as one SDK import session."""
         if session is not None:
@@ -284,11 +238,9 @@ class Connector:
                 causation_id=change.caused_by,
             )
 
-    async def sync(self, *, ppma_url: str | None = None) -> int:
+    async def sync(self) -> int:
         """Report history (first time) or what changed; return how many changes were queued."""
         async with self.lock:
-            if ppma_url is not None and self.state.linked_to != ppma_url:
-                self._reimport(ppma_url)
             first = not self.state.imported
             now = self.clock()
             writes = self.state.writes
@@ -327,9 +279,8 @@ class Connector:
         client = self.pairing.client
         if client is None or not client.stream_connected:
             return
-        connection = self.pairing.connection
         try:
-            await self.sync(ppma_url=connection.ppma_url if connection is not None else None)
+            await self.sync()
         except Exception:
             logger.exception("Sync with PPMA failed; retrying on the next poll.")
 

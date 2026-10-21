@@ -428,7 +428,7 @@ async def test_a_claim_command_names_itself_on_the_hold_it_made(
         await runtime._handle_command(lost)
         outcome = runtime.recorded_outcome(lost.id)
         assert outcome is not None
-        assert outcome.payload["status"] == "failed"  # rejected once the SDK has it (#551)
+        assert outcome.payload["status"] == "rejected"
         assert "lin" in outcome.payload["detail"]
 
         for number in (8, 9):  # both issues moved on GitHub

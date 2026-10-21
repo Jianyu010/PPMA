@@ -459,8 +459,16 @@ async def test_ui_notify_reaches_the_asker(ppma: FakePpma, tmp_path: Path) -> No
 async def test_another_install_reimports_history(ppma: FakePpma, tmp_path: Path) -> None:
     store = FakeStore(events=[dentist()])
     link = _link(store, tmp_path, ppma)
-    await link.sync()
-    assert ppma.types().count("import.started") == 1
-    await link.sync(ppma_url="http://127.0.0.1:9999")
-    assert ppma.types().count("import.started") == 2
-    assert link.state.linked_to == "http://127.0.0.1:9999"
+    try:
+        link.runtime.prepare_install("http://127.0.0.1:8765")  # the first link: no reset
+        await link.sync()
+        assert ppma.types().count("import.started") == 1
+        assert link.state.imported is True
+        # What NativePairing.connect runs on a move to another install (#554): the SDK
+        # transaction resets the connector's sensing state through its hook.
+        assert link.runtime.prepare_install("http://127.0.0.1:9999") is True
+        assert link.state.imported is False
+        await link.sync()
+        assert ppma.types().count("import.started") == 2
+    finally:
+        link.close()

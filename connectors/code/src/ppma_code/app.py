@@ -6,7 +6,9 @@ shows an asked command once and forwards the answer. :meth:`CodeApp.set_repos` c
 watched repositories while it runs (#663). After each poll it reports who holds each open item
 (``app.holder``, ADR-0039), with PPMA's claim command as ``causation_id`` on the holds its claims
 made. It registers the tools on the App SDK's runtime, which owns policy, expiry, the outbox and
-the single ``command.outcome`` per command.
+the single ``command.outcome`` per command; a domain refusal raises the SDK's ``Refused``, which
+the runtime reports as ``rejected``. The SDK's reset-on-other-PPMA hook makes the next report a
+history import again when the connector is linked to another PPMA install (#554).
 """
 
 import asyncio
@@ -22,6 +24,7 @@ from ppma_bridge.sdk import (
     Clock,
     Confirmation,
     ImportItem,
+    Refused,
     SystemClock,
     ToolCall,
     accept,
@@ -49,15 +52,10 @@ logger = logging.getLogger(__name__)
 SENSOR_KEY = "sensor"
 TOOLS_KEY = "tools"
 FIRST_KEY = "first"
-LINKED_KEY = "linked_to"
 DIALOG_POLL = 2.0
 """Seconds between checks for a new pending confirmation."""
 MAX_DIALOG_TIMEOUT = 3600.0
 """A confirmation dialog waits at most an hour, whatever the command's deadline says."""
-
-
-class Rejected(Exception):
-    """The connector refuses the command; the message says why plainly (#551 stopgap)."""
 
 
 def _read(conn: Any, key: str) -> str | None:
@@ -107,6 +105,7 @@ class CodeApp:
         if tools is not None:
             sensor.claims = lambda: tools.claims
             sensor.acting = tools.acting_login
+        runtime.on_new_install(self._reset_sensing)
         runtime.standard("ui.notify")(self.notify)
 
     # ---------------------------------------------------------------- durable state
@@ -119,13 +118,24 @@ class CodeApp:
             )
             stored_first = _read(conn, FIRST_KEY)
             self.first = stored_first != "false"
-            self.linked_to = _read(conn, LINKED_KEY)
             raw = _read(conn, SENSOR_KEY)
             if raw is not None:
                 self.sensor.load(json.loads(raw))
             tools_raw = _read(conn, TOOLS_KEY)
             if tools_raw is not None and self.tools is not None:
                 self.tools.load(json.loads(tools_raw))
+
+    def _reset_sensing(self, conn: Any) -> None:
+        """Linked to another PPMA install: its memory has none of this history (#554).
+
+        Runs inside the SDK's install-switch transaction, which also drops the old install's
+        commands, outcomes and pending events. The import flag and the sensor's saved state
+        both reset — the tracked repositories stay — so the next poll reports history again.
+        """
+        self.first = True
+        self.sensor.load({"roots": self.sensor.dump().get("roots")})
+        _write(conn, FIRST_KEY, "true")
+        _write(conn, SENSOR_KEY, json.dumps(self.sensor.dump()))
 
     def _save_repos(self, repos: list[Path] | None = None) -> None:
         """Track ``repos`` (the sensor's own by default) and save its state."""
@@ -164,12 +174,11 @@ class CodeApp:
 
     async def _run_tool(self, call: ToolCall) -> Any:
         if self.tools is None:
-            raise Rejected("No GitHub token is set; run `ppma-code --set-token`.")
+            raise Refused("No GitHub token is set; run `ppma-code --set-token`.")
         name = call.tool.removeprefix(f"{APP}.")
         status, result = await self.tools.run(name, call.args, call.command_id)
         if status == "rejected":
-            # TODO(#551): rejected once the SDK supports it
-            raise Rejected(str(result))
+            raise Refused(str(result))
         if name in {"draft_review_comment", "discard_draft_review", "claim_issue", "release_claim"}:
             with self.runtime.transaction() as conn:
                 _write(conn, TOOLS_KEY, json.dumps(self.tools.dump()))
@@ -188,24 +197,11 @@ class CodeApp:
 
     # ---------------------------------------------------------------- sensing
 
-    def _note_install(self, pairing: Any) -> None:
-        """Re-import history when a different PPMA install links this connector."""
-        connection = getattr(pairing, "connection", None)
-        url = getattr(connection, "ppma_url", None)
-        if not isinstance(url, str) or url == self.linked_to:
-            return
-        self.linked_to = url
-        self.first = True
-        with self.runtime.transaction() as conn:
-            _write(conn, LINKED_KEY, url)
-            _write(conn, FIRST_KEY, "true")
-
     async def poll_if_linked(self, pairing: Any) -> int:
         """Poll only while the pairing's client is connected; return the changes reported."""
         client = getattr(pairing, "client", None)
         if client is None or not getattr(client, "stream_connected", False):
             return 0
-        self._note_install(pairing)
         return await self.poll_once()
 
     async def poll_once(self) -> int:

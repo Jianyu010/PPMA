@@ -12,14 +12,12 @@ from keyring.backend import KeyringBackend
 from ppma_bridge.client import ContractClient
 from ppma_bridge.sdk import AppRuntime, ManualClock
 from ppma_bridge.sdk.dialogs import LATER, Choice, NoAnswer, Why
-from ppma_bridge.sdk.pairing import Connection
 
 from ppma_code import app as app_module
 from ppma_code import credentials
 from ppma_code.app import SENSOR_KEY, CodeApp
 from ppma_code.github import GitHub, GitHubError
 from ppma_code.manifest import APP, MANIFEST
-from ppma_code.pairing import Pairing, SkippingClient
 from ppma_code.sensor import Sensor
 from ppma_code.tools import Tools
 from ppma_contracts.envelope import Kind, Message, Source
@@ -459,7 +457,7 @@ async def test_own_reviews_survive_a_restart(tmp_path: Path, github: Any) -> Non
 
 
 @pytest.mark.anyio
-async def test_a_refusal_becomes_failed_with_the_reason(tmp_path: Path, github: Any) -> None:
+async def test_a_refusal_becomes_rejected_with_the_reason(tmp_path: Path, github: Any) -> None:
     github.hit(7)
     github.reviews[7].append(
         {"id": 5, "node_id": "R5", "state": "PENDING", "user": {"login": ME}, "body": "mine"}
@@ -472,7 +470,7 @@ async def test_a_refusal_becomes_failed_with_the_reason(tmp_path: Path, github: 
         await runtime.deliver_outbox()
         outcome = runtime.recorded_outcome(cmd.id)
         assert outcome is not None
-        assert outcome.payload["status"] == "failed"
+        assert outcome.payload["status"] == "rejected"
         assert "your own pending review" in (outcome.payload["detail"] or "")
         assert github.writes == []
     finally:
@@ -529,26 +527,37 @@ async def test_an_unreadable_frame_is_skipped_and_the_stream_moves_on(
             200, headers={"content-type": "text/event-stream"}, content=body.encode()
         )
     )
-    client = SkippingClient(
+    # The SDK's own client skips an unreadable frame itself (#550); the pairing needs no subclass.
+    client = ContractClient(
         "http://127.0.0.1:8765", "app-token", space="me", app=APP, transport=transport
     )
     try:
         frames = [frame async for frame in client.stream_frames()]
         assert [frame.id for frame in frames] == ["1", "3"]
         assert [frame.message.type for frame in frames] == ["code.pr_status", "code.pr_status"]
-
-        _, runtime_client, runtime, _ = build(tmp_path)
-        try:
-            pairing = Pairing(runtime, MANIFEST, tmp_path / "app.db", "http://127.0.0.1:8799")
-            built = pairing._client_for(
-                Connection(ppma_url="http://127.0.0.1:8765", space="me", token="t")
-            )
-            assert isinstance(built, SkippingClient)
-            await built.aclose()
-        finally:
-            await close(runtime, runtime_client)
     finally:
         await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_another_install_reports_history_again(tmp_path: Path, github: Any) -> None:
+    github.hit(7)
+    north, client, runtime, app = build(tmp_path, github=github.client())
+    try:
+        runtime.prepare_install("http://127.0.0.1:8765")  # the first link: no reset
+        assert await app.poll_once() >= 1
+        await runtime.deliver_outbox()
+        assert app.first is False
+        assert north.types().count("import.started") == 1
+        # What NativePairing.connect runs on a move to another install (#554): the SDK
+        # transaction resets the connector's sensing state through its hook.
+        assert runtime.prepare_install("http://127.0.0.1:9999") is True
+        assert app.first is True
+        assert await app.poll_once() >= 1
+        await runtime.deliver_outbox()
+        assert north.types().count("import.started") == 2
+    finally:
+        await close(runtime, client)
 
 
 @pytest.mark.anyio

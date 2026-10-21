@@ -44,7 +44,6 @@ class State:
     snapshot: Snapshot = field(default_factory=Snapshot)
     created_by: dict[str, str] = field(default_factory=dict)
     imported: bool = False
-    linked_to: str | None = None
     writes: int = 0
     """How many command effects were adopted in this process (not saved): a poll that read the
     store before one landed must not overwrite it with its older snapshot."""
@@ -134,7 +133,7 @@ def _set(conn: sqlite3.Connection, key: str, value: str) -> None:
 
 
 def load_state(conn: sqlite3.Connection) -> State:
-    """Read the saved snapshot, ``created_by``, ``imported`` and ``linked_to`` from the tables."""
+    """Read the saved snapshot, ``created_by`` and ``imported`` from the tables."""
     events = {
         row["id"]: _event(row) for row in conn.execute("SELECT * FROM eventkit_events").fetchall()
     }
@@ -146,17 +145,15 @@ def load_state(conn: sqlite3.Connection) -> State:
         row["item_id"]: row["command_id"]
         for row in conn.execute("SELECT item_id, command_id FROM eventkit_created_by").fetchall()
     }
-    linked_to = _get(conn, "linked_to")
     return State(
         snapshot=Snapshot(events, reminders),
         created_by=created_by,
         imported=_get(conn, "imported") == "1",
-        linked_to=linked_to or None,
     )
 
 
 def save_state(conn: sqlite3.Connection, state: State) -> None:
-    """Write the whole state (snapshot, ``created_by``, ``imported``, ``linked_to``) on ``conn``."""
+    """Write the whole state (snapshot, ``created_by``, ``imported``) on ``conn``."""
     conn.execute("DELETE FROM eventkit_events")
     conn.executemany(
         f"INSERT INTO eventkit_events ({_EVENT_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -173,7 +170,6 @@ def save_state(conn: sqlite3.Connection, state: State) -> None:
         list(state.created_by.items()),
     )
     _set(conn, "imported", "1" if state.imported else "0")
-    _set(conn, "linked_to", state.linked_to or "")
 
 
 def put_event(conn: sqlite3.Connection, item: Event) -> None:
@@ -287,7 +283,6 @@ def migrate(data_dir: Path, conn: sqlite3.Connection) -> Legacy | None:
                 snapshot=Snapshot({e.id: e for e in events}, {r.id: r for r in reminders}),
                 created_by=dict(raw.get("created_by", {})),
                 imported=bool(raw.get("imported", False)),
-                linked_to=raw.get("linked_to"),
             ),
         )
         outcomes = raw.get("outcomes", {})

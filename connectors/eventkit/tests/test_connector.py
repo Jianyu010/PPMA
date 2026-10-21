@@ -177,6 +177,31 @@ async def test_a_redelivered_command_runs_once_with_the_same_outcome(
 
 
 @pytest.mark.anyio
+async def test_writes_outside_the_ppma_space_are_refused_not_failed(
+    ppma: FakePpma, tmp_path: Path, command: Callable[..., Message]
+) -> None:
+    store = FakeStore(events=[dentist()])  # the user's own event, not PPMA's
+    link = _link(store, tmp_path, ppma)
+    try:
+        moved = command(
+            "move_block",
+            {"id": "u1", "start": (NOW + 3 * H).isoformat(), "end": (NOW + 4 * H).isoformat()},
+        )
+        await link.runtime._handle_command(moved)
+        missing = command("remove_reminder", {"id": "nope"})
+        await link.runtime._handle_command(missing)
+        await link.runtime.deliver_outbox()
+        outcomes = [m for m in ppma.posted if m["type"] == "command.outcome"]
+        assert [m["causation_id"] for m in outcomes] == [moved.id, missing.id]
+        assert [m["payload"]["status"] for m in outcomes] == ["rejected", "rejected"]
+        assert "PPMA" in str(outcomes[0]["payload"]["detail"])
+        assert "no longer exists" in str(outcomes[1]["payload"]["detail"])
+        assert store.event_items["u1"].start == NOW + H  # untouched by both refusals
+    finally:
+        link.close()
+
+
+@pytest.mark.anyio
 async def test_the_stream_resumes_from_the_saved_cursor(
     ppma: FakePpma, tmp_path: Path, command: Callable[..., Message]
 ) -> None:
@@ -440,11 +465,19 @@ async def test_ui_notify_reaches_the_asker(ppma: FakePpma, tmp_path: Path) -> No
 async def test_another_install_reimports_history(ppma: FakePpma, tmp_path: Path) -> None:
     store = FakeStore(events=[dentist()])
     link = _link(store, tmp_path, ppma)
-    await link.sync()
-    assert ppma.types().count("import.started") == 1
-    await link.sync(ppma_url="http://127.0.0.1:9999")
-    assert ppma.types().count("import.started") == 2
-    assert link.state.linked_to == "http://127.0.0.1:9999"
+    try:
+        link.runtime.prepare_install("http://127.0.0.1:8765")  # the first link: no reset
+        await link.sync()
+        assert ppma.types().count("import.started") == 1
+        assert link.state.imported is True
+        # What NativePairing.connect runs on a move to another install (#554): the SDK
+        # transaction resets the connector's sensing state through its hook.
+        assert link.runtime.prepare_install("http://127.0.0.1:9999") is True
+        assert link.state.imported is False
+        await link.sync()
+        assert ppma.types().count("import.started") == 2
+    finally:
+        link.close()
 
 
 OLD_COMMAND = "01JCCCCCCCCCCCCCCCCCCCCCCC"
@@ -524,7 +557,6 @@ def test_a_previous_install_state_json_is_migrated(tmp_path: Path) -> None:
         assert (tmp_path / "state.json.migrated").exists()
         assert not (tmp_path / "state.json").exists()
         assert link.state.imported is True
-        assert link.state.linked_to == "http://127.0.0.1:8765"
         assert link.state.created_by == {"p1": "CMD"}
         assert set(link.state.snapshot.events) == {"p1"}
         assert set(link.state.snapshot.reminders) == {"r1"}
