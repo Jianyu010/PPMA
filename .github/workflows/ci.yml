@@ -89,6 +89,7 @@ jobs:
         run: make test
 
       - name: Reviewer tool tests (make review-tool-test)
+        timeout-minutes: 5
         if: ${{ success() && steps.sync.outcome == 'success' }}
         run: make review-tool-test
 
@@ -97,10 +98,12 @@ jobs:
         run: make conformance-profiles
 
       - name: Connector linking (make conformance-linking)
+        timeout-minutes: 5
         if: ${{ success() && steps.sync.outcome == 'success' }}
         run: make conformance-linking
 
       - name: Connector upstreams (make conformance-connectors)
+        timeout-minutes: 5
         if: ${{ success() && steps.sync.outcome == 'success' }}
         run: make conformance-connectors
 
