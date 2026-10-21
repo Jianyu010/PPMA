@@ -30,14 +30,14 @@ from ppma.core.facade.commits import Commit, decision, decision_kind, label_delt
 from ppma.core.facade.filtering import gate_tally
 from ppma.core.facade.locks import UrgentFirstLock
 from ppma.core.facade.reads import IntakeReads, complete, held_key, repointed
-from ppma.core.facade.streams import stream_delta, stream_status
+from ppma.core.facade.streams import stream_delta
 from ppma.core.facade.workers import review_worker
 from ppma.core.flow.labels import SENSITIVE
 from ppma.core.ingestor import progress as ingest_progress
 from ppma.core.ingestor.ingestor import Ingestor, Prepared, event_summary
 from ppma.core.ingestor.proposal import SurfaceProposal, WakeNote, event_app_refs
 from ppma.core.ingestor.surfaces import wake_key
-from ppma.core.liveness import StreamStatus
+from ppma.core.liveness import StreamStatus, stream_status
 from ppma.core.records import (
     COULD_NOT_ANSWER,
     INBOX_APP,

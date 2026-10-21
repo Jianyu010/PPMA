@@ -224,14 +224,20 @@ async def build(
     rationale: str,
     used: Sequence[str],
     relied_on: Sequence[str],
+    extra_deltas: tuple[Delta, ...] = (),
 ) -> SurfaceProposal:
-    """The proposal for the working copy as it stands after the applications."""
+    """The proposal for the working copy as it stands after the applications.
+
+    ``extra_deltas`` are record deltas a deterministic rule adds beside the entries (the stream
+    outage record, #603): committed with the proposal, never applied to the working copy.
+    """
     changed = surfaces.changed_ids()
     deltas: list[Delta] = [
         Delta(key=entry_key(entry_id), value=surfaces.entries[entry_id].model_dump(mode="json"))
         for entry_id in changed
     ]
     deltas.extend(await _timer_deltas(state, replay.space, surfaces, changed))
+    deltas.extend(extra_deltas)
     if replay.trim_threshold is not None:
         # #953: what the trim left moves the next trigger, so it is not repeated every commit.
         deltas.append(Delta(key=SIZE_KEY, value={"after": surfaces.size(), "at": now.isoformat()}))

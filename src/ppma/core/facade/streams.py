@@ -12,10 +12,9 @@ its first event and is never scanned.
 import logging
 
 from ppma.core.decisions import Delta
-from ppma.core.liveness import STREAM_STATUS, StreamStatus
+from ppma.core.liveness import StreamStatus, stream_status
 from ppma.core.records import STREAMS_PREFIX, SYSTEM_SPACE, space_key, stream_key
 from ppma.storage.ports.read import EventLedgerReader, StateReader
-from ppma_contracts.envelope import Message
 
 logger = logging.getLogger(__name__)
 
@@ -23,13 +22,6 @@ MIGRATION = "migrations/core-streams-v1"
 """Marker of a space whose stream records were filled from its ledger."""
 
 PAGE = 500
-
-
-def stream_status(message: Message) -> StreamStatus | None:
-    """PPMA's own transport observation carried by ``message``, or ``None``."""
-    if message.source.app != "ppma" or message.type != STREAM_STATUS:
-        return None
-    return StreamStatus.model_validate(message.payload)
 
 
 def stream_delta(status: StreamStatus) -> Delta:
