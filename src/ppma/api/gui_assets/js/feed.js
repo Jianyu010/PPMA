@@ -2,6 +2,7 @@
 
 import { feed, sources } from "./client.js";
 import { ago, fill, h, icon, inZone } from "./dom.js";
+import { locale, t, tn, tx } from "./i18n.js";
 import { busyLabel, busyProps, spinner } from "./pending.js";
 import { modelCopy, onModelChange } from "./readiness.js";
 
@@ -58,21 +59,21 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
   const header = () => {
     const today = new Date();
     const hour = Number(new Intl.DateTimeFormat("en-US", inZone({ hour: "numeric", hourCycle: "h23" })).format(today));
-    const greeting = hour < 5 ? "Good night" : hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+    const greeting = hour < 5 ? t("Good night") : hour < 12 ? t("Good morning") : hour < 18 ? t("Good afternoon") : t("Good evening");
     const pending = items.filter((i) => i.kind === "question" && i.status === "pending").length;
     return h(
       "header",
       { class: "feed-head" },
-      h("p", { class: "eyebrow" }, today.toLocaleDateString(undefined, inZone({ weekday: "long", month: "long", day: "numeric" }))),
+      h("p", { class: "eyebrow" }, today.toLocaleDateString(locale(), inZone({ weekday: "long", month: "long", day: "numeric" }))),
       h("h1", { class: "greeting" }, greeting + "."),
       h(
         "p",
         { class: "lede" },
         items.length === 0
-          ? "Nothing new yet."
+          ? t("Nothing new yet.")
           : pending > 0
-            ? `${pending === 1 ? "One thing needs" : `${pending} things need`} you.`
-            : "You're all caught up.",
+            ? tn(pending, "One thing needs you.", "{n} things need you.")
+            : t("You're all caught up."),
       ),
     );
   };
@@ -85,8 +86,8 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
     const input = h("input", {
       class: "input",
       type: "text",
-      placeholder: "Ask PPMA to do something…",
-      "aria-label": "Ask PPMA",
+      placeholder: t("Ask PPMA to do something…"),
+      "aria-label": t("Ask PPMA"),
       value: asking.draft,
       disabled: asking.sending,
       dataset: { draft: "__request" },
@@ -105,7 +106,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
         },
       },
       h("div", { class: "request-row" }, input,
-        h("button", { class: "btn btn-primary", type: "submit", ...busyProps(asking.sending) }, busyLabel(asking.sending, "Ask", "Sending…"))),
+        h("button", { class: "btn btn-primary", type: "submit", ...busyProps(asking.sending) }, busyLabel(asking.sending, t("Ask"), t("Sending…")))),
       asking.note && h("p", { class: asking.failed ? "message error" : "fineprint" }, asking.note),
     );
   };
@@ -120,7 +121,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
       const sent = await feed.ask(text, { signal: wait.signal });
       if (sent?.preview) {
         asking.failed = true; // nothing left: keep the text, like a failed send
-        asking.note = "Preview: not sent. Open PPMA from its desktop app to ask it.";
+        asking.note = t("Preview: not sent. Open PPMA from its desktop app to ask it.");
       } else {
         asking.draft = "";
         asking.failed = false;
@@ -130,8 +131,8 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
     } catch (error) {
       asking.failed = true;
       asking.note = error?.name === "AbortError"
-        ? "PPMA did not confirm this request in time. Your text is kept: check the feed before asking again."
-        : `Not sent: ${error?.message ?? error}`;
+        ? t("PPMA did not confirm this request in time. Your text is kept: check the feed before asking again.")
+        : t("Not sent: {error}", { error: error?.message ?? error });
     }
     window.clearTimeout(timer);
     asking.sending = false;
@@ -143,7 +144,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
   const showPosted = (id, text) => {
     const item = {
       id, kind: "request", app: "inbox", decision_id: null, created_at: new Date().toISOString(),
-      title: "Received", body: text, status: "working", severity: "info", options: null,
+      title: t("Received"), body: text, status: "working", severity: "info", options: null,
       allow_free_text: false, link: null, answer: null,
     };
     posted.set(id, { item, until: Date.now() + POSTED_KEPT_MS });
@@ -165,8 +166,8 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
       "div",
       { class: "feed-body" },
       notices,
-      needs.length > 0 && section("Needs you", needs),
-      rest.length > 0 && section(needs.length > 0 ? "Earlier" : "Latest", rest),
+      needs.length > 0 && section(t("Needs you"), needs),
+      rest.length > 0 && section(needs.length > 0 ? t("Earlier") : t("Latest"), rest),
     );
   };
 
@@ -180,9 +181,9 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
       ? h(
           "div",
           { class: "empty quiet" },
-          h("p", { class: "empty-title", role: "status" }, modelCopy()?.title ?? "PPMA is listening."),
-          h("p", { class: "empty-text" }, modelCopy()?.detail ?? "When it notices something in your apps, suggests a change or needs an answer, it shows up here."),
-          sources.feed.mode === "preview" && h("p", { class: "fineprint" }, "Feed not connected yet: ", sources.feed.reason, "."),
+          h("p", { class: "empty-title", role: "status" }, modelCopy()?.title ?? t("PPMA is listening.")),
+          h("p", { class: "empty-text" }, modelCopy()?.detail ?? t("When it notices something in your apps, suggests a change or needs an answer, it shows up here.")),
+          sources.feed.mode === "preview" && h("p", { class: "fineprint" }, ...tx("Feed not connected yet: {reason}.", { reason: sources.feed.reason })),
         )
       : h(
       "div",
@@ -195,11 +196,11 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
         h("span", { class: "ring r1" }),
         h("span", { class: "dot" }),
       ),
-      h("p", { class: "empty-title", role: "status" }, modelCopy()?.title ?? "PPMA is listening."),
-      h("p", { class: "empty-text" }, modelCopy()?.detail ?? "Link an app and what PPMA notices, suggests and asks will show up here."),
-      h("button", { class: "btn btn-primary", type: "button", onclick: openApps }, icon("link", 16), "Link your apps"),
+      h("p", { class: "empty-title", role: "status" }, modelCopy()?.title ?? t("PPMA is listening.")),
+      h("p", { class: "empty-text" }, modelCopy()?.detail ?? t("Link an app and what PPMA notices, suggests and asks will show up here.")),
+      h("button", { class: "btn btn-primary", type: "button", onclick: openApps }, icon("link", 16), t("Link your apps")),
       sources.feed.mode === "preview" &&
-        h("p", { class: "fineprint" }, "Feed not connected yet: ", sources.feed.reason, "."),
+        h("p", { class: "fineprint" }, ...tx("Feed not connected yet: {reason}.", { reason: sources.feed.reason })),
     );
 
   const card = (item) => {
@@ -233,19 +234,18 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
               spinner(),
               " ",
               submitting.get(item.id).state === "dismissing"
-                ? "Dismissing this question…"
+                ? t("Dismissing this question…")
                 : submitting.get(item.id).state === "dismissed"
-                  ? "Dismissed. Waiting for PPMA to close it…"
+                  ? t("Dismissed. Waiting for PPMA to close it…")
                   : submitting.get(item.id).state === "sending"
-                    ? "Sending your reply… "
-                    : "Received. PPMA is acting on your reply: ",
-              submitting.get(item.id).answer?.answer ?? "",
+                    ? tx("Sending your reply… {answer}", { answer: submitting.get(item.id).answer?.answer ?? "" })
+                    : tx("Received. PPMA is acting on your reply: {answer}", { answer: submitting.get(item.id).answer?.answer ?? "" }),
             )
           : questionActions(item)),
       item.kind === "request" && requestStatus(item),
       errors.has(item.id) && h("p", { class: "message error" }, errors.get(item.id)),
-      answered && item.answer && h("p", { class: "card-answer" }, icon("check", 14), "You answered: ", item.answer.answer),
-      expired && h("p", { class: "card-answer muted" }, "This question expired."),
+      answered && item.answer && h("p", { class: "card-answer" }, icon("check", 14), ...tx("You answered: {answer}", { answer: item.answer.answer })),
+      expired && h("p", { class: "card-answer muted" }, t("This question expired.")),
       h(
         "div",
         { class: "card-foot" },
@@ -262,7 +262,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
                 draw();
               },
             },
-            "Why?",
+            t("Why?"),
           ),
         longBody && h("button", {
           class: "link-btn",
@@ -274,13 +274,13 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
             else openDetails.add(item.id);
             draw();
           },
-        }, openDetails.has(item.id) ? "Show less" : "Details"),
+        }, openDetails.has(item.id) ? t("Show less") : t("Details")),
         item.kind === "question" &&
           item.status === "pending" && !submitting.has(item.id) &&
-          h("button", { class: "link-btn", type: "button", onclick: () => submitDismiss(item.id) }, "Dismiss"),
+          h("button", { class: "link-btn", type: "button", onclick: () => submitDismiss(item.id) }, t("Dismiss")),
       ),
       longBody && h("span", { id: detailsId, class: "sr-only" },
-        openDetails.has(item.id) ? "Full message is shown above." : "Opens the full message."),
+        openDetails.has(item.id) ? t("Full message is shown above.") : t("Opens the full message.")),
       openWhy.has(item.id) && whyPanel(item),
     );
   };
@@ -296,11 +296,11 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
       working && " ",
       working
         ? answered
-          ? "Answered above. PPMA is still deciding whether to act on it…"
-          : "Received. PPMA is thinking about it; its answer shows up here."
+          ? t("Answered above. PPMA is still deciding whether to act on it…")
+          : t("Received. PPMA is thinking about it; its answer shows up here.")
         : item.status === "failed"
-          ? "PPMA could not take this in. Try again in a moment."
-          : "PPMA has looked at this.",
+          ? t("PPMA could not take this in. Try again in a moment.")
+          : t("PPMA has looked at this."),
     );
   };
 
@@ -309,8 +309,8 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
       ? h("textarea", {
           class: "input",
           rows: "2",
-          placeholder: "Or answer in your own words",
-          "aria-label": "Your answer",
+          placeholder: t("Or answer in your own words"),
+          "aria-label": t("Your answer"),
           dataset: { draft: item.id },
           oninput: (event) => {
             drafts.set(item.id, event.target.value);
@@ -341,7 +341,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
             },
           },
           input,
-          h("button", { class: "btn", type: "submit" }, "Send"),
+          h("button", { class: "btn", type: "submit" }, t("Send")),
         ),
     );
   };
@@ -390,10 +390,10 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
         drafts.set(id, pending.answer.answer);
       }
       errors.set(id, pending.state === "dismissing" || pending.state === "dismissed"
-        ? "Could not confirm dismissal. Check before trying again."
+        ? t("Could not confirm dismissal. Check before trying again.")
         : pending.state === "accepted"
-          ? "PPMA accepted your reply but has not confirmed it. Check before sending again."
-          : "Reply status unknown. Check before sending again.");
+          ? t("PPMA accepted your reply but has not confirmed it. Check before sending again.")
+          : t("Reply status unknown. Check before sending again."));
       draw();
     }, milliseconds);
     answerTimers.set(id, timer);
@@ -424,7 +424,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
       clearSubmitting(id);
       rememberDetached(id); // the server may omit this question on the follow-up read (F14)
       reinserted.delete(id);
-      errors.set(id, `Not sent: ${error?.message ?? error}`);
+      errors.set(id, t("Not sent: {error}", { error: error?.message ?? error }));
     }
     draw();
     await refresh();
@@ -443,14 +443,14 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
       clearSubmitting(id);
       rememberDetached(id); // the server may omit this question on the follow-up read (F14)
       reinserted.delete(id);
-      errors.set(id, `Not sent: ${error?.message ?? error}`);
+      errors.set(id, t("Not sent: {error}", { error: error?.message ?? error }));
     }
     draw();
     await refresh();
   };
 
   const whyPanel = (item) => {
-    const panel = h("div", { class: "why" }, h("p", { class: "muted busy-line", "aria-busy": "true" }, spinner(), "Loading the reasons…"));
+    const panel = h("div", { class: "why" }, h("p", { class: "muted busy-line", "aria-busy": "true" }, spinner(), t("Loading the reasons…")));
     if (!reasons.has(item.id)) {
       reasons.set(item.id, feed.why(item.id));
       // A long-lived desktop session may inspect thousands of items: bound the cache (F18).
@@ -476,7 +476,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
                 h("span", { class: "basis-kind" }, b.kind),
                 b.note ?? b.ref,
                 count.get(JSON.stringify([b.kind, b.note ?? b.ref])) > 1 &&
-                  h("span", { class: "muted" }, ` (ref: ${b.ref ?? "unknown"})`),
+                  h("span", { class: "muted" }, t(" (ref: {ref})", { ref: b.ref ?? t("unknown") })),
               )),
             ),
         );
@@ -568,11 +568,11 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
 }
 
 function labelFor(item) {
-  if (item.kind === "question") return "Question";
-  if (item.kind === "brief") return "Brief";
-  if (item.kind === "request") return "You asked";
-  if (item.kind === "answer") return "Answer";
-  return "Notice";
+  if (item.kind === "question") return t("Question");
+  if (item.kind === "brief") return t("Brief");
+  if (item.kind === "request") return t("You asked");
+  if (item.kind === "answer") return t("Answer");
+  return t("Notice");
 }
 
 /** De-duplicate only identical displayed evidence; never erase provenance or merge distinct refs. */

@@ -9,12 +9,13 @@
 
 import { appEvents, engines, imports, refusals } from "./client.js";
 import { ago, fill, h } from "./dom.js";
+import { t, tn } from "./i18n.js";
 import { busyLabel } from "./pending.js";
 
 const POLL_MS = 15_000;
 const STATUS_MS = 8_000;
-const SLOT_TEXT = { main: "Your main agent", system1: "Your System-1 model" };
-const LABEL_TEXT = { health: "health", financial: "financial", personal: "personal" };
+const SLOT_TEXT = { main: t("Your main agent"), system1: t("Your System-1 model") };
+const LABEL_TEXT = { health: t("health"), financial: t("financial"), personal: t("personal") };
 
 /** Render the card into ``root``; ``openPrivacy()`` opens Privacy at the engines. */
 export function renderBlocks(root, { openPrivacy }) {
@@ -92,23 +93,23 @@ export function renderBlocks(root, { openPrivacy }) {
     return h(
       "article",
       { class: "card notice-card", "data-blocks": "blocked" },
-      h("h3", { class: "card-title" }, "PPMA set some things aside"),
+      h("h3", { class: "card-title" }, t("PPMA set some things aside")),
       [...bySlot].map(([slot, labels]) =>
         h(
           "p",
           { class: "card-body" },
-          `${SLOT_TEXT[slot] ?? slot} may not see ${list([...labels].sort().map((l) => LABEL_TEXT[l] ?? l), "or")} details, so nothing was sent to it.`,
+          t("{slot} may not see {labels} details, so nothing was sent to it.", { slot: SLOT_TEXT[slot] ?? slot, labels: list([...labels].sort().map((l) => LABEL_TEXT[l] ?? l), "or") }),
         ),
       ),
       h(
         "p",
         { class: "card-body muted" },
-        `${blocked.length === 1 ? "Once" : `${blocked.length} times`} recently, latest ${ago(latest)}. Your apps' events and imports are kept; PPMA just couldn't think about them.`,
+        tn(blocked.length, "Once recently, latest {ago}. Your apps' events and imports are kept; PPMA just couldn't think about them.", "{n} times recently, latest {ago}. Your apps' events and imports are kept; PPMA just couldn't think about them.", { ago: ago(latest) }),
       ),
       h(
         "div",
         { class: "card-actions" },
-        h("button", { class: "btn btn-primary", type: "button", onclick: openPrivacy }, "Choose what it may see"),
+        h("button", { class: "btn btn-primary", type: "button", onclick: openPrivacy }, t("Choose what it may see")),
       ),
     );
   };
@@ -117,23 +118,25 @@ export function renderBlocks(root, { openPrivacy }) {
     h(
       "article",
       { class: "card notice-card", "data-blocks": "again" },
-      h("h3", { class: "card-title" }, missed ? "Read missed app events again?" : again.length === 1 ? "Read this import again?" : "Read these imports again?"),
+      h("h3", { class: "card-title" }, missed ? t("Read missed app events again?") : tn(again.length, "Read this import again?", "Read these imports again?")),
       h(
         "p",
         { class: "card-body" },
         missed
-          ? "Some app events were refused before the engine was cleared. PPMA kept the events; reading them again may add what it missed."
-          : "PPMA's agent skipped part of what you imported, so PPMA may have missed what is in it. PPMA still has the files, so nothing needs uploading.",
+          ? t("Some app events were refused before the engine was cleared. PPMA kept the events; reading them again may add what it missed.")
+          : t("PPMA's agent skipped part of what you imported, so PPMA may have missed what is in it. PPMA still has the files, so nothing needs uploading."),
       ),
       missed && h(
         "div", { class: "again-row" },
         h(
           "span",
           { class: "again-name" },
-          `${eventCount} app event(s) from the last 7 days` + (pendingCount ? ` (${pendingCount} more still being re-read)` : ""),
+          pendingCount
+            ? t("{n} app event(s) from the last 7 days ({m} more still being re-read)", { n: eventCount, m: pendingCount })
+            : t("{n} app event(s) from the last 7 days", { n: eventCount }),
         ),
         h("button", { class: "btn", type: "button", disabled: readingEvents, onclick: readEventsAgain },
-          busyLabel(readingEvents, "Read again", "Reading again…")),
+          busyLabel(readingEvents, t("Read again"), t("Reading again…"))),
       ),
       again.map((job) =>
         h(
@@ -145,7 +148,7 @@ export function renderBlocks(root, { openPrivacy }) {
             job.file_name,
             h("span", { class: "rule-sub", title: (job.reasons ?? []).join("\n") }, job.detail),
           ),
-          h("button", { class: "btn", type: "button", onclick: () => readAgain(job) }, "Read again"),
+          h("button", { class: "btn", type: "button", onclick: () => readAgain(job) }, t("Read again")),
         ),
       ),
       status,
@@ -169,9 +172,9 @@ export function renderBlocks(root, { openPrivacy }) {
     draw();
     try {
       const result = await appEvents.again();
-      say("ok", `Queued ${result.queued} app event(s) for re-reading.`);
+      say("ok", t("Queued {n} app event(s) for re-reading.", { n: result.queued }));
     } catch (error) {
-      say("error", `Couldn't read app events again: ${String(error?.message ?? error)}`);
+      say("error", t("Couldn't read app events again: {error}", { error: String(error?.message ?? error) }));
     }
     readingEvents = false;
     shown = null;
@@ -180,14 +183,14 @@ export function renderBlocks(root, { openPrivacy }) {
 
   const readAgain = async (job) => {
     sent.set(job.import_id, null);
-    say("ok", `Reading ${job.file_name} again.`);
+    say("ok", t("Reading {name} again.", { name: job.file_name }));
     draw();
     try {
       const posted = await imports.again(job.import_id);
       if (sent.has(job.import_id)) sent.set(job.import_id, posted?.import_id ?? null);
     } catch (error) {
       sent.delete(job.import_id);
-      say("error", `Couldn't read ${job.file_name} again: ${String(error?.message ?? error)}`);
+      say("error", t("Couldn't read {name} again: {error}", { name: job.file_name, error: String(error?.message ?? error) }));
     }
     shown = null;
     await refresh();

@@ -19,6 +19,7 @@
 // ever sent anywhere. When a backend lands, its area turns live with no GUI change.
 
 import * as preview from "./preview.js";
+import { t } from "./i18n.js";
 
 const SETUP_HEADER = "X-PPMA-Setup-Token";
 
@@ -67,7 +68,7 @@ export function connection(areas = sources) {
   // Not Connected until the areas the home screen always probes have answered (no early green).
   const waiting = CORE_AREAS.some((area) => areas[area]?.reason === UNCHECKED);
   const all = !waiting && checked.length > 0 && live === checked.length;
-  const label = all ? "Connected" : live > 0 && !(waiting && live === checked.length) ? "Partly connected" : "Preview";
+  const label = all ? t("Connected") : live > 0 && !(waiting && live === checked.length) ? t("Partly connected") : t("Preview");
   return { live, checked: checked.length, label, all };
 }
 
@@ -137,18 +138,18 @@ async function call(method, path, body, { signal } = {}) {
     // Intentional cancellation is not a connectivity failure. In particular,
     // read-only usage polling aborts on timeout or when the warning is turned off.
     if (error?.name === "AbortError") throw error;
-    throw new Missing("PPMA is not reachable");
+    throw new Missing(t("PPMA is not reachable"));
   }
   if (response.status === 404 || response.status === 405) {
     const area = path.split("/").slice(0, 3).join("/");
     const detail = await detailOf(response);
-    throw new Missing(`this PPMA does not serve ${area} yet`, response.status, detail);
+    throw new Missing(t("this PPMA does not serve {area} yet", { area }), response.status, detail);
   }
   if (response.status === 401 && !setupToken) {
-    throw new Missing("PPMA desktop app is not ready to configure models", 401);
+    throw new Missing(t("PPMA desktop app is not ready to configure models"), 401);
   }
   if (response.status === 401 && path.startsWith("/_local/engines")) {
-    throw new PpmaError(401, "PPMA needs to reconnect. Restart the desktop app and try again.");
+    throw new PpmaError(401, t("PPMA needs to reconnect. Restart the desktop app and try again."));
   }
   if (!response.ok) throw new PpmaError(response.status, await detailOf(response));
   return response.status === 204 ? null : response.json();
@@ -201,14 +202,14 @@ export const engines = {
     set: async (id, change) => {
       if (sources.engines.mode === "preview") await engines.list();
       if (sources.engines.mode !== "live") {
-        throw new PpmaError(503, "PPMA is not ready. Open or restart its desktop app and try again.");
+        throw new PpmaError(503, t("PPMA is not ready. Open or restart its desktop app and try again."));
       }
       return call("PUT", `/_local/engines/dispatch/${encodeURIComponent(id)}`, change);
     },
   },
   models: (kind) => {
     if (sources.engines.mode !== "live") {
-      throw new PpmaError(503, "Connect PPMA before listing available CLI models.");
+      throw new PpmaError(503, t("Connect PPMA before listing available CLI models."));
     }
     return call("GET", `/_local/engines/models?kind=${encodeURIComponent(kind)}`);
   },
@@ -217,27 +218,27 @@ export const engines = {
   update: async (slot, change) => {
     if (sources.engines.mode === "preview") await engines.list();
     if (sources.engines.mode !== "live") {
-      throw new PpmaError(503, "PPMA is not ready. Open or restart its desktop app and retry Save.");
+      throw new PpmaError(503, t("PPMA is not ready. Open or restart its desktop app and retry Save."));
     }
     return call("PUT", `/_local/engines/${slot}`, change).then(enginesChanged);
   },
   /** Pin what this slot's engine may see: { trust: "local"|"approved-cloud"|"cloud"|null, cleared? }. */
   setTrust: async (slot, change) => {
     if (sources.engines.mode !== "live") {
-      throw new PpmaError(503, "HyperAgent is not connected. Open PPMA from its desktop app and retry.");
+      throw new PpmaError(503, t("HyperAgent is not connected. Open PPMA from its desktop app and retry."));
     }
     return call("PUT", `/_local/engines/${slot}/trust`, change);
   },
   probe: async (slot, change) => {
     if (sources.engines.mode === "preview") await engines.list();
     if (sources.engines.mode !== "live") {
-      throw new PpmaError(503, "PPMA is not connected. Open PPMA before testing the model.");
+      throw new PpmaError(503, t("PPMA is not connected. Open PPMA before testing the model."));
     }
     return call("POST", `/_local/engines/${slot}/probe`, change);
   },
   test: async (slot) => {
     if (sources.engines.mode !== "live") {
-      throw new PpmaError(503, "PPMA is not ready. Save your model in the desktop app before testing.");
+      throw new PpmaError(503, t("PPMA is not ready. Save your model in the desktop app before testing."));
     }
     return call("POST", `/_local/engines/${slot}/test`).then(enginesChanged);
   },
@@ -270,7 +271,7 @@ const flowPath = `/v0/spaces/${FLOW_SPACE}/flow`;
 async function liveFlow() {
   if (sources.flow.mode === "preview") await flow.get();
   if (sources.flow.mode !== "live") {
-    throw new PpmaError(503, "PPMA is not connected. Open PPMA from its desktop app and retry.");
+    throw new PpmaError(503, t("PPMA is not connected. Open PPMA from its desktop app and retry."));
   }
 }
 
@@ -303,7 +304,7 @@ export const holding = {
   setTakeOpen: async (app, takeOpen) => {
     if (sources.holding.mode !== "live") await holding.get();
     if (sources.holding.mode !== "live") {
-      throw new PpmaError(503, "PPMA is not connected, so nothing was saved. Open PPMA from its desktop app and retry.");
+      throw new PpmaError(503, t("PPMA is not connected, so nothing was saved. Open PPMA from its desktop app and retry."));
     }
     return call("PUT", `${holdingPath}/${encodeURIComponent(app)}`, { take_open: takeOpen });
   },
@@ -329,16 +330,16 @@ export const backup = {
   export: async () => {
     if (sources.backup.mode !== "live") await backup.status();
     if (sources.backup.mode !== "live") {
-      throw new PpmaError(503, "PPMA is not connected, so there is nothing to export. Open PPMA from its desktop app and retry.");
+      throw new PpmaError(503, t("PPMA is not connected, so there is nothing to export. Open PPMA from its desktop app and retry."));
     }
     let response;
     try {
       response = await fetch(`/_local/export?space=${FLOW_SPACE}`, { headers: headersFor(), cache: "no-store" });
     } catch {
-      throw new PpmaError(0, "PPMA is not reachable.");
+      throw new PpmaError(0, t("PPMA is not reachable."));
     }
     if (response.status === 404 || response.status === 405) {
-      throw new PpmaError(response.status, "This PPMA can't export yet.");
+      throw new PpmaError(response.status, t("This PPMA can't export yet."));
     }
     if (!response.ok) throw new PpmaError(response.status, await detailOf(response));
     const disposition = response.headers.get("Content-Disposition") ?? "";
@@ -371,7 +372,7 @@ export const timezone = {
   pin: async (zone) => {
     if (sources.timezone.mode !== "live") await timezone.get();
     if (sources.timezone.mode !== "live") {
-      throw new PpmaError(503, "PPMA is not connected, so nothing was saved. Open PPMA from its desktop app and retry.");
+      throw new PpmaError(503, t("PPMA is not connected, so nothing was saved. Open PPMA from its desktop app and retry."));
     }
     return call("PUT", "/_local/timezone", { zone });
   },
@@ -384,11 +385,11 @@ export const timezone = {
 // PUT snaps the value to the nearest stop. Preview shows Balanced and sends nothing.
 
 const PREVIEW_LEVELS = [
-  { value: 0, level: "off", summary: "PPMA only answers what you ask it. It starts nothing on its own." },
-  { value: 0.25, level: "quiet", summary: "PPMA answers you and finishes work already under way, but opens nothing new." },
-  { value: 0.5, level: "balanced", summary: "PPMA acts when acting clearly helps you now." },
-  { value: 0.75, level: "active", summary: "PPMA looks for next steps and takes or suggests them rather than wait." },
-  { value: 1, level: "eager", summary: "PPMA moves every open matter forward, and asks you whenever a choice is yours." },
+  { value: 0, level: "off", summary: t("PPMA only answers what you ask it. It starts nothing on its own.") },
+  { value: 0.25, level: "quiet", summary: t("PPMA answers you and finishes work already under way, but opens nothing new.") },
+  { value: 0.5, level: "balanced", summary: t("PPMA acts when acting clearly helps you now.") },
+  { value: 0.75, level: "active", summary: t("PPMA looks for next steps and takes or suggests them rather than wait.") },
+  { value: 1, level: "eager", summary: t("PPMA moves every open matter forward, and asks you whenever a choice is yours.") },
 ];
 
 const previewProactivity = () => ({
@@ -407,7 +408,7 @@ export const proactivity = {
   set: async (value) => {
     if (sources.proactivity.mode !== "live") await proactivity.get();
     if (sources.proactivity.mode !== "live") {
-      throw new PpmaError(503, "PPMA is not connected, so nothing was saved. Open PPMA from its desktop app and retry.");
+      throw new PpmaError(503, t("PPMA is not connected, so nothing was saved. Open PPMA from its desktop app and retry."));
     }
     return call("PUT", "/_local/proactivity", { value });
   },
