@@ -41,7 +41,6 @@ def _no_engine(*args: Any, **kwargs: Any) -> Any:
     raise AssertionError("replay constructed a live provider or launched a CLI")
 
 
-
 async def _decisions_after(app: Any, previous: int) -> dict[str, Any] | None:
     decisions = await v0.records(app, "decisions/")
     return decisions if len(decisions) > previous else None
