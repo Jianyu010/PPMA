@@ -380,9 +380,7 @@ def test_invalid_options_shape_reasks_in_options_not_json() -> None:
         calls.append(reask)
         return RawAnswer("unknown" if reask is None else "ignore", Usage(), _provenance())
 
-    answer = asyncio.run(
-        answer_with_reask(_request(OptionsShape(("attend", "ignore"))), call)
-    )
+    answer = asyncio.run(answer_with_reask(_request(OptionsShape(("attend", "ignore"))), call))
     assert answer.options == {"attend": 0.0, "ignore": 1.0}
     assert answer.calls == 2
     assert len(calls) == 2
