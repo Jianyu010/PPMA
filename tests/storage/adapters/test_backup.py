@@ -790,7 +790,8 @@ async def test_foreign_budget_revision_trigger_is_never_overwritten(
         connection.execute(f"DROP TRIGGER {name}")
         connection.execute(
             f"CREATE TRIGGER {name} AFTER UPDATE ON budget_reservations BEGIN "
-            + foreign_body + " END"
+            + foreign_body
+            + " END"
         )
         connection.commit()
         ddl = connection.execute(
@@ -805,12 +806,14 @@ async def test_foreign_budget_revision_trigger_is_never_overwritten(
     with pytest.raises(ValueError, match="unknown budget revision trigger"):
         SqliteMonetaryBudget(store)
     with closing(sqlite3.connect(store)) as connection:
-        assert connection.execute(
+        after_ddl = connection.execute(
             "SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?", (name,)
-        ).fetchone() == ddl
-        assert connection.execute(
+        ).fetchone()
+        after_row = connection.execute(
             "SELECT revision, generation FROM budget_revision WHERE id=1"
-        ).fetchone() == row
+        ).fetchone()
+        assert after_ddl == ddl
+        assert after_row == row
         assert ":b" in fingerprint(connection)
 
 
