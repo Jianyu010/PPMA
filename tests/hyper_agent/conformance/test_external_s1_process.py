@@ -11,7 +11,7 @@ import asyncio
 import subprocess
 import sys
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic, sleep
@@ -53,7 +53,10 @@ def _stop_child(child: subprocess.Popen[bytes]) -> None:
         child.wait(timeout=3.0)
     except subprocess.TimeoutExpired:
         child.kill()
-        child.wait(timeout=3.0)
+        # SIGKILL has been requested. A second timeout must not mask the
+        # test's original failure or hang the CI worker indefinitely.
+        with suppress(subprocess.TimeoutExpired):
+            child.wait(timeout=3.0)
 
 
 @contextmanager
@@ -64,6 +67,7 @@ def _external_s1(endpoint_file: Path) -> Iterator[tuple[subprocess.Popen[bytes],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        cwd=Path(__file__).resolve().parents[3],
     )
     try:
         deadline = monotonic() + 10.0
