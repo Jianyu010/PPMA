@@ -255,6 +255,7 @@ connectors/          one dist per existing app (#391 layout); imports only ppma_
 desktop/             Electron shell for PPMA's GUI (ADR-0027); installed by scripts/install.sh
 tools/opencode-review/  the OpenCode PR reviewer run by the hp-laptop runner (stdlib; README)
 tests/               tests for src/ppma (fake adapters only); test_layout.py guards the component list
+  native_app/          a minimal native App on the bridge SDK for linking conformance (#1028)
 .github/             workflows/ci.yml, pull_request_template.md
 ```
 
@@ -460,13 +461,12 @@ failure locally with the same target.
   were in the ThinkFlowLab organisation from 2026-10-12 and are back under `Jianyu010`;
   `ThinkFlowLab/*` only redirects, so links name `Jianyu010/*` (#380). "PR + green `merge-gate`
   before merge" is a convention: a private repo on a personal Free account has no rulesets (ADR-0021).
-- Suite repos (ADR-0012), one per app suite, each app in `apps/<app>/`, no app aware of another:
-  - `ppma-health-suite` (`git@github.com:Jianyu010/ppma-health-suite.git`) — first, for the
-    Route A demo: calendar, diet, workout, health, mail, plus the mega-entrance (`shell/` + the `megaentrance` app; optional unified UI).
-  - Future suites: `education` (Notes + Calendar; later Review Coach, ExplorePal, Opportunity
-    Radar) and `research`.
-  Suites depend on `ppma-contracts` only (pinned git tag) and develop against
-  `ppma serve --profile fake`.
+- Real apps link through the bridge and `connectors/` (#391). The demo suite
+  `ppma-health-suite` is **retired** (#1028): nothing in PPMA's CI or nightly needs it, and
+  `tests/native_app/` (a minimal native App on the bridge SDK) stands in for it in
+  `make conformance-linking` and `scripts/bridge_smoke.py`. Suite repos (ADR-0012) stay
+  possible: one per app suite, depending on `ppma-contracts` only (pinned git tag) and
+  developed against `ppma serve --profile fake`.
 - **Route A** (fast demos on existing harnesses + LLM APIs, possibly on Orbit, our internal
   workspace) and **Route B** (PPMA on engines we own: System-1 + memory-native models) serve the same
   contract. The conformance suite decides whether a backend qualifies.

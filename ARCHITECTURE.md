@@ -967,7 +967,8 @@ Apps are built against the north contract from day one, so the engine can be swa
 fast demos using existing harnesses + LLM APIs, possibly on Orbit (integration postponed until after the
 demo). Route B: PPMA on engines we own: System-1 (JEV-class) models + LLMs + memory-native models. The
 conformance suite is the referee: any backend that passes it can serve the apps. The first Route A target
-is the health suite demo (`docs/plans/2026-10-09-route-a-health-demo.md`).
+was the health suite demo (`docs/plans/2026-10-09-route-a-health-demo.md`); that suite is retired
+(#1028) and real apps link through the bridge and `connectors/`.
 
 ## 11. Invariants (enforced where possible)
 

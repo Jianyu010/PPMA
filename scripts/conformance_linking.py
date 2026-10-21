@@ -1,6 +1,5 @@
-"""Run HTTP-only linking conformance with isolated strict PPMA and optional real suite App."""
+"""Run HTTP-only linking conformance against an isolated strict PPMA and a native SDK App."""
 
-import argparse
 import os
 import secrets
 import socket
@@ -17,8 +16,11 @@ import httpx
 BIND_ATTEMPTS = 3
 """Ports are reserved and released again, so a port lost to another process is retried."""
 
-SUITE_READY_PATH = "/health/summary"
-"""The suite Health App's read route: it answers only once the App has bound its port."""
+ROOT = Path(__file__).resolve().parent.parent
+"""The checkout: ``tests.native_app`` runs from here."""
+
+NATIVE_READY_PATH = "/ready"
+"""The native test App's probe (``tests.native_app``): answers once the App has bound its port."""
 
 
 def free_port() -> int:
@@ -87,7 +89,7 @@ def serving(address: str, child: subprocess.Popen[bytes]) -> bool:
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline and child.poll() is None:
             try:
-                if client.get(address + SUITE_READY_PATH).status_code == 200:
+                if client.get(address + NATIVE_READY_PATH).status_code == 200:
                     return True
             except httpx.HTTPError:
                 pass
@@ -95,10 +97,10 @@ def serving(address: str, child: subprocess.Popen[bytes]) -> bool:
     return False
 
 
-def start_suite_app(
-    suite: Path, env: dict[str, str], root: Path, log: BinaryIO, flags: int
+def start_native_app(
+    env: dict[str, str], root: Path, log: BinaryIO, flags: int
 ) -> tuple[subprocess.Popen[bytes], str] | None:
-    """Start the suite Health App on a port it really bound, retrying one lost to a race.
+    """Start the native test App on a port it really bound, retrying one lost to a race.
 
     ``free_port()`` releases the port as soon as it closes the socket, so another process can
     take it before the App binds; the App then exits instead of serving. Retry on a fresh port
@@ -106,10 +108,6 @@ def start_suite_app(
     when the App cannot serve, with the reason in ``log`` so the runner reports it like any other
     failed start instead of a traceback that hides the App's own output.
     """
-    python = suite / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-    if not python.is_file():
-        log.write(b"The suite needs its installed Python environment.\n")
-        return None
     for _ in range(BIND_ATTEMPTS):
         port = free_port()
         address = f"http://127.0.0.1:{port}"
@@ -117,16 +115,13 @@ def start_suite_app(
             **env,
             "PPMA_LINK_MODE": "bridge",
             "PPMA_SUITE_DATA": str(root / "apps"),
-            "HEALTH_PORT": str(port),
+            "NATIVE_APP_ID": "health",
+            "NATIVE_APP_PORT": str(port),
         }
         app_env.pop("PPMA_OWNER_TOKEN", None)
         child = subprocess.Popen(
-            [
-                str(python),
-                "-m",
-                "health_app.main",
-            ],
-            cwd=suite,
+            [sys.executable, "-m", "tests.native_app"],
+            cwd=ROOT,
             env=app_env,
             stdout=log,
             stderr=log,
@@ -135,11 +130,11 @@ def start_suite_app(
         if serving(address, child):
             return child, address
         stop(child)
-    log.write(b"The suite App did not serve on any free port; see its output above.\n")
+    log.write(b"The native test App did not serve on any free port; see its output above.\n")
     return None
 
 
-def run(root: Path, suite: Path | None, log: BinaryIO) -> int:
+def run(root: Path, log: BinaryIO) -> int:
     """Launch only fake agents and disposable App stores; never use user's Demo config."""
     owner = secrets.token_urlsafe(32)
     discovery = root / "native"
@@ -153,14 +148,14 @@ def run(root: Path, suite: Path | None, log: BinaryIO) -> int:
         "PPMA_CONFORMANCE_AUTH": "strict",
     }
     # Do not let a previous invocation select an unrelated App or credential.
-    env.pop("PPMA_CONFORMANCE_SUITE_HEALTH_URL", None)
+    env.pop("PPMA_CONFORMANCE_NATIVE_APP_URL", None)
     env.pop("PPMA_BRIDGE_URL", None)
     env.pop("PPMA_BRIDGE_TOKEN", None)
     children: list[subprocess.Popen[bytes]] = []
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
         backend = None
-        # The backend takes a reserved-then-released port like the suite App, so it is started
+        # The backend takes a reserved-then-released port like the native App, so it is started
         # the same way: a port another process takes makes it exit instead of serving.
         for _ in range(BIND_ATTEMPTS):
             base = f"http://127.0.0.1:{free_port()}"
@@ -193,13 +188,12 @@ def run(root: Path, suite: Path | None, log: BinaryIO) -> int:
             backend = None
         if backend is None:
             return 1
-        if suite is not None:
-            started = start_suite_app(suite, env, root, log, flags)
-            if started is None:
-                return 1
-            app, address = started
-            children.append(app)
-            env["PPMA_CONFORMANCE_SUITE_HEALTH_URL"] = address
+        started = start_native_app(env, root, log, flags)
+        if started is None:
+            return 1
+        app, address = started
+        children.append(app)
+        env["PPMA_CONFORMANCE_NATIVE_APP_URL"] = address
         return subprocess.call(
             [
                 sys.executable,
@@ -218,15 +212,12 @@ def run(root: Path, suite: Path | None, log: BinaryIO) -> int:
 
 
 def main() -> int:
-    """With --suite, verify the real suite health App as well as the offline connector."""
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--suite", type=Path)
-    args = parser.parse_args()
+    """Verify the offline connector and a native SDK App against one isolated PPMA."""
     with tempfile.TemporaryDirectory(prefix="ppma-link-conformance-") as directory:
         root = Path(directory).resolve()
         log_path = root / "servers.log"
         with log_path.open("wb") as log:
-            result = run(root, args.suite.resolve() if args.suite else None, log)
+            result = run(root, log)
         if result:
             print(log_path.read_text(encoding="utf-8", errors="replace")[-10000:], file=sys.stderr)
         return result
