@@ -117,6 +117,34 @@ def _bag(rows: list[dict[str, Any]], *, tap: bool = False) -> Counter[str]:
     )
 
 
+def _pin_operation_ingress(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Accept concurrently scheduled app posts in the same event order on both takes.
+
+    The soak driver still creates all operation tasks in parallel; only their
+    short HTTP acceptance is sequenced. Background gate/extract continue in
+    parallel, and the burst barrier below synchronizes their completion.
+    An ordered EVENTS block is part of the strict cassette request identity.
+    """
+    order = {message.id: i for i, message in enumerate(scenario.operations(AT))}
+    accepted: dict[driver.Night, list[asyncio.Event]] = {}
+    original_post = driver.Night._post
+
+    async def ordered_post(self: driver.Night, phase: str, *messages: Any) -> None:
+        if phase != "operations" or len(messages) != 1 or messages[0].id not in order:
+            await original_post(self, phase, *messages)
+            return
+        index = order[messages[0].id]
+        stages = accepted.setdefault(self, [asyncio.Event() for _ in order])
+        if index:
+            await asyncio.wait_for(stages[index - 1].wait(), timeout=15)
+        try:
+            await original_post(self, phase, *messages)
+        finally:
+            stages[index].set()
+
+    monkeypatch.setattr(driver.Night, "_post", ordered_post)
+
+
 def _pin_parallel_burst(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
     """Let all three parallel operations finish preparing before one jurisdiction burst.
 
@@ -295,6 +323,7 @@ async def test_four_app_soak_history_parallel_dispatch_outcomes_replay_exactly(
 
     monkeypatch.setattr(ReplayAgent, "ask", traced_ask)
 
+    _pin_operation_ingress(monkeypatch)
     groups = _pin_parallel_burst(monkeypatch)
     operation_ids = {message.id for message in scenario.operations(AT)}
     cassette = tmp_path / "night.cassette.json"
