@@ -67,12 +67,13 @@ def validate_op(
     *,
     now: datetime,
     ids: Callable[[], str],
-    space: str | None = None,
+    space: str | None,
 ) -> tuple[PlanOp | None, tuple[BasisRef, ...]]:
     """The op with its valid steps, or ``None`` with the reason; unmet refs for dropped steps.
 
-    ``space`` is where the plan would run: a step naming an app that answers nowhere in it (the
-    inbox outside the space it follows, #646) is dropped like any other unmet step."""
+    ``space`` is where the plan would run (``None`` only where no space applies, a pure unit
+    test): a step naming an app that answers nowhere in it (the inbox outside the space it
+    follows, #646) is dropped like any other unmet step."""
     plan_id = answered.plan_id.strip() or (ids() if answered.op == "install" else "")
     if not plan_id:
         return None, (BasisRef("unmet", f"plan.{answered.op}", "no plan_id"),)

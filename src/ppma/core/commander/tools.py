@@ -9,8 +9,10 @@ tool passes as declared (arg shape is the app's concern). Any command to an app 
 (``records.NO_USER_APPS``: the importer, which reads no ``/stream``) is unmet too, and TOOLS
 marks that app (#508). An app whose manifest lists ``ui_commands`` takes only those
 ``ui.*``; TOOLS shows the list and any other ``ui.*`` to it is unmet, pointing to ``inbox``
-(#738). The PPMA inbox itself answers only in the space it follows (v0: ``records.OWNER_SPACE``):
-anywhere else it is left out of TOOLS and a command to it is unmet (#646).
+(#738) — but only where the inbox reads, the TOOLS note included. The PPMA inbox itself
+answers only in the space it follows (v0: ``records.OWNER_SPACE``): anywhere else it is left
+out of TOOLS and a command to it is unmet, the type and payload reasons first with the space
+note appended (#646).
 
 Fast mode offers only the early-wake allowlist (#405).
 
@@ -70,6 +72,20 @@ def _inbox_unmet(space: str | None) -> str | None:
     )
 
 
+def _inbox_elsewhere(space: str | None) -> str | None:
+    """The clause ``check_command`` appends to another unmet reason when the target is the
+    inbox in a space it does not read (#646): the other reason names what to fix first, this
+    says the inbox is the wrong place here too."""
+    if space is None or space == records.OWNER_SPACE:
+        return None
+    return f"the PPMA inbox also reads only space `{records.OWNER_SPACE}`, not `{space}`"
+
+
+def _with_space_note(reason: str, elsewhere: str | None) -> str:
+    """``reason``, with the inbox's space clause appended when there is one (#646)."""
+    return f"{reason}; {elsewhere}" if elsewhere is not None else reason
+
+
 async def load_manifests(state: StateReader) -> dict[str, AppManifest]:
     """Every registered manifest, by app id; a record that does not parse is skipped."""
     found: dict[str, AppManifest] = {}
@@ -90,14 +106,16 @@ def render_tools(
     usage: Mapping[str, str],
     streams: Mapping[str, str] | None = None,
     *,
+    space: str | None,
     fast: bool = False,
-    space: str | None = None,
 ) -> str:
     """The ``TOOLS`` block: JSON text, apps by id with their tools and usage, then the standard
     commands every app accepts. With ``streams`` (the space's stream records), an app with a
     user that does not hold its stream now, or never did, is marked ``connected: false``: a
-    ``ui.*`` to it would wait for its expiry (#609). With ``space``, an inbox that follows no
-    stream there is left out entirely: it could take no command of this space (#646)."""
+    ``ui.*`` to it would wait for its expiry (#609). ``space`` is the space the block is
+    rendered for (``None`` only where no space applies, a pure unit test): an inbox that
+    follows no stream there is left out entirely — it could take no command of this space —
+    and the note never points at it (#646)."""
 
     apps: list[dict[str, Any]] = []
     for app in sorted(manifests):
@@ -153,13 +171,20 @@ def render_tools(
         for name, description in STANDARD_COMMANDS.items()
         if not fast or name not in FAST_EXCLUDED_STANDARD
     ]
+    # where a `ui.*` an app that lists `ui_commands` does not take goes: the inbox only in a
+    # space it reads — elsewhere it is not even listed, so the note must not name it (#646)
+    ui_where = (
+        "send any other `ui.*` to `inbox`"
+        if _inbox_unmet(space) is None
+        else "send any other `ui.*` to an app whose TOOLS entry takes it"
+    )
     block = {
         "apps": apps,
         "standard_commands": standard,
         "note": (
             "Every app listed accepts the standard commands, except an app marked `no_user` "
             "(no user sees it; it takes no commands at all) and an app that lists "
-            "`ui_commands` (it takes only those; send any other `ui.*` to `inbox`); an app "
+            f"`ui_commands` (it takes only those; {ui_where}); an app "
             "marked `connected: false` "
             "is not reading its commands now, so a `ui.*` to it waits unseen; `target` is always "
             "the app id, never a command name, and `type` the tool or standard command name."
@@ -189,13 +214,16 @@ def check_command(
     args: Mapping[str, Any],
     manifests: Mapping[str, AppManifest],
     *,
-    space: str | None = None,
+    space: str | None,
 ) -> str | None:
     """Why ``target`` cannot execute ``type_`` with ``args``, or ``None`` when it can.
 
     No manifest for the app, a type that is neither one of its declared tools nor a standard
-    command, or a standard command whose args fail its payload model: an unmet capability. With
-    ``space``, a command to the PPMA inbox outside the space it follows is unmet too (#646).
+    command, or a standard command whose args fail its payload model: an unmet capability. A
+    command to the PPMA inbox outside the space it follows is unmet too (#646), *after* those
+    checks: their reasons name what to fix and carry the space note appended, and a command
+    valid otherwise is unmet with the space reason alone. ``space`` is where the command would
+    run; ``None`` only where no space applies (a pure unit test).
     """
     manifest = manifests.get(target)
     if manifest is None:
@@ -213,11 +241,11 @@ def check_command(
             f"app '{target}' has no user in front of it (it imports files) and takes no "
             "commands; send `ui.*` to an app the user uses"
         )
-    if target == records.INBOX_APP:
-        # it follows no stream in this space: a `ui.*` to it would wait unseen (#646)
-        unfollowed = _inbox_unmet(space)
-        if unfollowed is not None:
-            return unfollowed
+    # The inbox follows no stream in this space (#646): the standard-type, `takes_ui` and
+    # payload reasons come first, with the space clause appended; only a command valid
+    # otherwise is unmet with the space reason alone.
+    unfollowed = _inbox_unmet(space) if target == records.INBOX_APP else None
+    elsewhere = None if unfollowed is None else _inbox_elsewhere(space)
     standard = STANDARD_TYPES.get(type_)
     if (
         standard is not None
@@ -235,20 +263,21 @@ def check_command(
                 and _inbox_unmet(space) is None
                 else f"send '{type_}' to an app whose TOOLS entry takes it"
             )
-            return (
+            return _with_space_note(
                 f"app '{target}' does not take '{type_}' (its `ui_commands` list what it "
-                f"shows); {where}"
+                f"shows); {where}",
+                elsewhere,
             )
         try:
             standard.payload_model.model_validate(dict(args))
         except ValidationError as exc:
-            return f"invalid args for {type_}: {_first_error(exc)}"
-        return None
+            return _with_space_note(f"invalid args for {type_}: {_first_error(exc)}", elsewhere)
+        return unfollowed
     if type_.partition(".")[0] in RESERVED_NAMESPACES:
-        return f"'{type_}' is not a standard command"
+        return _with_space_note(f"'{type_}' is not a standard command", elsewhere)
     if manifest.tool(type_) is None:
-        return f"app '{target}' does not declare tool '{type_}'"
-    return None
+        return _with_space_note(f"app '{target}' does not declare tool '{type_}'", elsewhere)
+    return unfollowed
 
 
 def user_target(target: str, type_: str, manifests: Mapping[str, AppManifest], space: str) -> str:

@@ -244,7 +244,7 @@ def test_validate_op_drops_invalid_steps_with_unmet_refs() -> None:
             ],
         }
     )
-    op, unmet = validate_op(answered, MANIFESTS, now=NOW, ids=ids())
+    op, unmet = validate_op(answered, MANIFESTS, now=NOW, ids=ids(), space=None)
     assert op is not None
     assert [step.step_id for step in op.steps] == ["ecg"]
     assert [(ref.ref, ref.note) for ref in unmet] == [
@@ -271,7 +271,7 @@ def test_validate_op_drops_an_op_with_no_valid_step() -> None:
             ],
         }
     )
-    op, unmet = validate_op(answered, MANIFESTS, now=NOW, ids=ids("plan"))
+    op, unmet = validate_op(answered, MANIFESTS, now=NOW, ids=ids("plan"), space=None)
     assert op is None
     assert [ref.note for ref in unmet] == [
         "no app 'diet' is registered",
@@ -279,12 +279,14 @@ def test_validate_op_drops_an_op_with_no_valid_step() -> None:
     ]
     assert unmet[1].ref == "plan.plan0001"
     stop_op, unmet = validate_op(
-        PlanOpAnswer(op="stop", plan_id="p9"), MANIFESTS, now=NOW, ids=ids()
+        PlanOpAnswer(op="stop", plan_id="p9"), MANIFESTS, now=NOW, ids=ids(), space=None
     )
     assert stop_op is not None
     assert stop_op.op == "stop"
     assert unmet == ()
-    none_op, unmet = validate_op(PlanOpAnswer(op="amend"), MANIFESTS, now=NOW, ids=ids())
+    none_op, unmet = validate_op(
+        PlanOpAnswer(op="amend"), MANIFESTS, now=NOW, ids=ids(), space=None
+    )
     assert none_op is None
     assert unmet[0].note == "no plan_id"
 
@@ -452,7 +454,7 @@ def test_validate_op_rejects_ids_that_would_collide_in_timer_keys() -> None:
             ],
         }
     )
-    op, unmet = validate_op(colliding, MANIFESTS, now=NOW, ids=ids())
+    op, unmet = validate_op(colliding, MANIFESTS, now=NOW, ids=ids(), space=None)
     assert op is None
     assert unmet[0].ref == "plan.install"
     assert "plan_id 'a:b'" in (unmet[0].note or "")
@@ -476,8 +478,20 @@ def test_validate_op_rejects_ids_that_would_collide_in_timer_keys() -> None:
             ],
         }
     )
-    op, unmet = validate_op(bad_step, MANIFESTS, now=NOW, ids=ids())
+    op, unmet = validate_op(bad_step, MANIFESTS, now=NOW, ids=ids(), space=None)
     assert op is not None
     assert [step.step_id for step in op.steps] == ["ok"]
     assert unmet[0].ref == "plan.a.b:c"
     assert "step_id 'b:c'" in (unmet[0].note or "")
+
+
+def test_validate_op_requires_the_space_the_plan_runs_in() -> None:
+    """A caller that forgets ``space`` fails loudly instead of silently skipping the inbox
+    check and failing open (#646)."""
+    with pytest.raises(TypeError):
+        validate_op(
+            PlanOpAnswer(op="stop", plan_id="p9"),
+            MANIFESTS,
+            now=NOW,
+            ids=ids(),
+        )  # type: ignore[call-arg]  # the missing space is exactly what this test asserts

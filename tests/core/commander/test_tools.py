@@ -4,6 +4,8 @@ import asyncio
 import json
 from typing import Any
 
+import pytest
+
 from ppma.core.commander.tools import check_command, load_manifests, render_tools, user_target
 from ppma.storage.adapters.memory import InMemoryStateStore
 from ppma_contracts.manifest import AppManifest
@@ -21,7 +23,9 @@ MANIFESTS = {HEALTH: health_manifest(), SHELL: shell_manifest()}
 
 
 def test_tools_block_names_every_tool_usage_and_the_standard_commands() -> None:
-    rendered = render_tools(MANIFESTS, {HEALTH: "Health logs readings; ask it for an ECG."})
+    rendered = render_tools(
+        MANIFESTS, {HEALTH: "Health logs readings; ask it for an ECG."}, space=None
+    )
     block = json.loads(rendered)
     apps = {app["app"]: app for app in block["apps"]}
     assert set(apps) == {HEALTH, SHELL}
@@ -46,7 +50,7 @@ def test_tools_marks_apps_that_do_not_read_their_commands() -> None:
     manifests = {**MANIFESTS, "files": files}
 
     def flags(streams: dict[str, str] | None) -> dict[str, object]:
-        block = json.loads(render_tools(manifests, {}, streams))
+        block = json.loads(render_tools(manifests, {}, streams, space=None))
         return {app["app"]: app.get("connected") for app in block["apps"]}
 
     assert flags({HEALTH: "ok", SHELL: "disconnected"}) == {
@@ -56,28 +60,40 @@ def test_tools_marks_apps_that_do_not_read_their_commands() -> None:
     }
     assert flags({})[HEALTH] is False
     assert flags(None) == {HEALTH: None, SHELL: None, "files": None}
-    assert "`connected: false`" in json.loads(render_tools(manifests, {}, {}))["note"]
+    assert "`connected: false`" in json.loads(render_tools(manifests, {}, {}, space=None))["note"]
 
 
 def test_check_command_rules() -> None:
-    assert check_command(HEALTH, RECORD_ECG, {"lead": "I"}, MANIFESTS) is None
-    assert check_command(HEALTH, RECORD_ECG, {"anything": 1}, MANIFESTS) is None  # app's concern
-    assert check_command(SHELL, "ui.notify", {"title": "Hi", "body": ""}, MANIFESTS) is None
+    assert check_command(HEALTH, RECORD_ECG, {"lead": "I"}, MANIFESTS, space=None) is None
+    # the args of a declared tool are the app's concern
+    assert check_command(HEALTH, RECORD_ECG, {"anything": 1}, MANIFESTS, space=None) is None
     assert (
-        check_command(SHELL, "ui.deliver_brief", {"title": "B", "body_markdown": "x"}, MANIFESTS)
+        check_command(SHELL, "ui.notify", {"title": "Hi", "body": ""}, MANIFESTS, space=None)
         is None
     )
-    reason = check_command(SHELL, "ui.notify", {"body": "no title"}, MANIFESTS)
+    assert (
+        check_command(
+            SHELL, "ui.deliver_brief", {"title": "B", "body_markdown": "x"}, MANIFESTS, space=None
+        )
+        is None
+    )
+    reason = check_command(SHELL, "ui.notify", {"body": "no title"}, MANIFESTS, space=None)
     assert reason is not None
     assert reason.startswith("invalid args for ui.notify: title")
-    assert check_command("diet", "ui.notify", {}, MANIFESTS) == "no app 'diet' is registered"
     assert (
-        check_command(SHELL, RECORD_ECG, {}, MANIFESTS)
+        check_command("diet", "ui.notify", {}, MANIFESTS, space=None)
+        == "no app 'diet' is registered"
+    )
+    assert (
+        check_command(SHELL, RECORD_ECG, {}, MANIFESTS, space=None)
         == f"app '{SHELL}' does not declare tool '{RECORD_ECG}'"
     )
-    assert check_command(HEALTH, "ui.fly", {}, MANIFESTS) == "'ui.fly' is not a standard command"
+    assert (
+        check_command(HEALTH, "ui.fly", {}, MANIFESTS, space=None)
+        == "'ui.fly' is not a standard command"
+    )
     # An event type in a reserved namespace is not a command either.
-    assert check_command(HEALTH, "user.request", {}, MANIFESTS) is not None
+    assert check_command(HEALTH, "user.request", {}, MANIFESTS, space=None) is not None
 
 
 def test_load_manifests_reads_the_system_space_and_skips_junk() -> None:
@@ -102,14 +118,14 @@ def test_load_manifests_reads_the_system_space_and_skips_junk() -> None:
 
 def test_a_command_name_as_target_says_target_is_an_app() -> None:
     # #428: the model put the command in `target`; the unmet reason tells the next wake why.
-    assert check_command("ui.ask", "ui.ask", {"question": "?"}, MANIFESTS) == (
+    assert check_command("ui.ask", "ui.ask", {"question": "?"}, MANIFESTS, space=None) == (
         "no app 'ui.ask' is registered: `target` is an app id from TOOLS, "
         "and 'ui.ask' is a command (`type`)"
     )
 
 
 def test_an_event_type_as_target_is_not_called_a_command() -> None:
-    assert check_command("user.request", "ui.ask", {"question": "?"}, MANIFESTS) == (
+    assert check_command("user.request", "ui.ask", {"question": "?"}, MANIFESTS, space=None) == (
         "no app 'user.request' is registered: `target` is an app id from TOOLS, "
         "and 'user.request' is a reserved message type"
     )
@@ -123,7 +139,7 @@ def test_an_app_no_user_sees_takes_no_command_at_all() -> None:
         ("ui.ask", {"question": "Which Saturday?"}),
         ("resources.read", {"uri": "files://sha256/ab"}),
     ):
-        reason = check_command("files", type_, args, manifests)
+        reason = check_command("files", type_, args, manifests, space=None)
         assert reason is not None
         assert "no user in front of it" in reason
 
@@ -134,27 +150,30 @@ def test_an_app_that_lists_its_ui_commands_takes_no_other() -> None:
     reason that sends it to ``inbox``. An app that lists none (older apps) takes all of them."""
     code = AppManifest(app="code", version="1", display_name="Code", ui_commands=("ui.notify",))
     manifests = {**MANIFESTS, "code": code}
-    apps = {app["app"]: app for app in json.loads(render_tools(manifests, {}))["apps"]}
+    apps = {app["app"]: app for app in json.loads(render_tools(manifests, {}, space=None))["apps"]}
     assert apps["code"]["ui_commands"] == ["ui.notify"]
     assert "ui_commands" not in apps[SHELL]
-    assert "`ui_commands`" in json.loads(render_tools(manifests, {}))["note"]
+    assert "`ui_commands`" in json.loads(render_tools(manifests, {}, space=None))["note"]
 
-    assert check_command("code", "ui.notify", {"title": "Hi", "body": ""}, manifests) is None
-    reason = check_command("code", "ui.ask", {"question": "Merge it?"}, manifests)
+    assert (
+        check_command("code", "ui.notify", {"title": "Hi", "body": ""}, manifests, space=None)
+        is None
+    )
+    reason = check_command("code", "ui.ask", {"question": "Merge it?"}, manifests, space=None)
     assert reason is not None
     assert "does not take 'ui.ask'" in reason
     assert "`inbox`" not in reason  # no inbox here: never point at an app that is not there
     assert "an app whose TOOLS entry takes it" in reason
-    assert check_command(SHELL, "ui.ask", {"question": "Merge it?"}, manifests) is None
+    assert check_command(SHELL, "ui.ask", {"question": "Merge it?"}, manifests, space=None) is None
 
     inbox = AppManifest(app="inbox", version="1", display_name="PPMA")
     with_inbox = {**manifests, "inbox": inbox}
-    reason = check_command("code", "ui.ask", {"question": "Merge it?"}, with_inbox)
+    reason = check_command("code", "ui.ask", {"question": "Merge it?"}, with_inbox, space=None)
     assert reason is not None
     assert "send 'ui.ask' to `inbox`" in reason
     # an inbox that does not take it is never offered as the way out
     narrow = {**manifests, "inbox": inbox.model_copy(update={"ui_commands": ("ui.notify",)})}
-    reason = check_command("inbox", "ui.ask", {"question": "Merge it?"}, narrow)
+    reason = check_command("inbox", "ui.ask", {"question": "Merge it?"}, narrow, space=None)
     assert reason is not None
     assert "`inbox`" not in reason
 
@@ -193,10 +212,10 @@ def test_the_inbox_answers_only_in_the_space_it_reads() -> None:
     assert "inbox" not in listed(space="s1")
     assert HEALTH in listed(space="s1")
     assert "inbox" in listed(space="me")
-    assert "inbox" in listed()  # no space given: the app stays listed
+    assert "inbox" in listed(space=None)  # no space given: the app stays listed
 
     args = {"title": "Hi", "body": ""}
-    assert check_command("inbox", "ui.notify", args, manifests) is None
+    assert check_command("inbox", "ui.notify", args, manifests, space=None) is None
     assert check_command("inbox", "ui.notify", args, manifests, space="me") is None
     assert check_command("inbox", "ui.notify", args, manifests, space="s1") == (
         "the PPMA inbox reads only space `me`, not `s1`; "
@@ -212,3 +231,55 @@ def test_the_inbox_answers_only_in_the_space_it_reads() -> None:
     pointed = check_command("code", "ui.ask", {"question": "Merge it?"}, with_code, space="me")
     assert pointed is not None
     assert "send 'ui.ask' to `inbox`" in pointed
+
+
+def test_the_tools_note_never_points_at_an_inbox_that_is_not_listed() -> None:
+    """#646: in a space the inbox does not read, TOOLS leaves it out, so the note must not
+    send other apps' ``ui.*`` to it either: it would name an app that is not there."""
+    code = AppManifest(app="code", version="1", display_name="Code", ui_commands=("ui.notify",))
+    inbox = AppManifest(app="inbox", version="1", display_name="PPMA")
+    manifests = {**MANIFESTS, "code": code, "inbox": inbox}
+    rendered = render_tools(manifests, {}, space="s1")
+    assert "inbox" not in rendered
+    assert "an app whose TOOLS entry takes it" in json.loads(rendered)["note"]
+    # where the inbox reads, the note still sends the other `ui.*` to it
+    note = json.loads(render_tools(manifests, {}, space="me"))["note"]
+    assert "send any other `ui.*` to `inbox`" in note
+
+
+def test_space_is_required_not_a_default_that_skips_the_inbox_check() -> None:
+    """A caller that forgets ``space`` fails loudly instead of silently skipping the inbox
+    check and failing open (#646)."""
+    with pytest.raises(TypeError):
+        # the missing space is exactly what this test asserts
+        check_command(HEALTH, RECORD_ECG, {"lead": "I"}, MANIFESTS)  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        render_tools(MANIFESTS, {})  # type: ignore[call-arg]  # the missing space is the point
+
+
+def test_a_command_to_the_inbox_in_another_space_names_the_fixable_problem_first() -> None:
+    """#646: a command to the inbox in a space it does not read reports its type or payload
+    problem first — that is what to fix — with the space note appended, instead of the space
+    hiding it."""
+    inbox = AppManifest(app="inbox", version="1", display_name="PPMA")
+    manifests = {**MANIFESTS, "inbox": inbox}
+    reason = check_command("inbox", "ui.fly", {}, manifests, space="s1")
+    assert reason is not None
+    assert reason.startswith("'ui.fly' is not a standard command")
+    assert reason.endswith("the PPMA inbox also reads only space `me`, not `s1`")
+    reason = check_command("inbox", "ui.notify", {"body": "no title"}, manifests, space="s1")
+    assert reason is not None
+    assert reason.startswith("invalid args for ui.notify: title")
+    assert reason.endswith("the PPMA inbox also reads only space `me`, not `s1`")
+    # an app that lists `ui_commands` and does not take the type says that first, too
+    narrow = {**manifests, "inbox": inbox.model_copy(update={"ui_commands": ("ui.notify",)})}
+    reason = check_command("inbox", "ui.ask", {"question": "Merge it?"}, narrow, space="s1")
+    assert reason is not None
+    assert reason.startswith("app 'inbox' does not take 'ui.ask'")
+    assert reason.endswith("the PPMA inbox also reads only space `me`, not `s1`")
+    # a command that is valid except for the space still says only the space
+    valid = check_command("inbox", "ui.notify", {"title": "Hi", "body": ""}, manifests, space="s1")
+    assert valid == (
+        "the PPMA inbox reads only space `me`, not `s1`; "
+        "tell or ask the user through an app the user uses here"
+    )
