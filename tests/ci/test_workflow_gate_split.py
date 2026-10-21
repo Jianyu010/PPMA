@@ -141,9 +141,7 @@ def test_merger_owner_token_comment_negative_cases() -> None:
         )[0]
         assert "github.event.issue.pull_request" in clause
         assert "github.event.comment.user.type != 'Bot'" in clause
-        exclusions = re.findall(
-            r"!contains\(github\.event\.comment\.body, '([^']+)'\)", clause
-        )
+        exclusions = re.findall(r"!contains\(github\.event\.comment\.body, '([^']+)'\)", clause)
         assert exclusions == ["<!-- ci-merge:"]
         for body, author_type, expected in [
             ("F5: addressed by the author", "User", True),
@@ -152,7 +150,5 @@ def test_merger_owner_token_comment_negative_cases() -> None:
             ("conflict\n<!-- ci-merge:conflict sha=abc -->", "User", False),
             ("refused\n<!-- ci-merge:refused-merge sha=abc -->", "User", False),
         ]:
-            accepted = author_type != "Bot" and all(
-                excluded not in body for excluded in exclusions
-            )
+            accepted = author_type != "Bot" and all(excluded not in body for excluded in exclusions)
             assert accepted is expected, (body, author_type)
