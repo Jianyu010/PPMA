@@ -274,6 +274,8 @@ def parse_shape(request: AskRequest, raw_text: str, *, structured: Any | None = 
     """
     shape = request.shape
     if isinstance(shape, TextShape):
+        if not re.sub(r"[\s\u200b\u200c\u200d\ufeff]", "", raw_text):
+            raise AnswerShapeError("$: text answer is empty or whitespace")
         return Parsed(text=raw_text)
     if isinstance(shape, JsonShape):
         if structured is not None:
@@ -370,7 +372,20 @@ async def answer_with_reask(request: AskRequest, call: Call) -> AskAnswer:
     try:
         parsed = _parse(request, first)
     except AnswerShapeError as exc:
-        text = reask_truncated_text(request.shape) if first.truncated else reask_text(str(exc))
+        if first.truncated:
+            text = reask_truncated_text(request.shape)
+        elif isinstance(request.shape, TextShape):
+            text = (
+                f"Your previous answer did not match the required shape: {exc}. "
+                "Answer again in non-empty plain text."
+            )
+        elif isinstance(request.shape, OptionsShape):
+            text = (
+                f"Your previous answer did not match the required shape: {exc}. "
+                "Answer again with exactly one of the listed options."
+            )
+        else:
+            text = reask_text(str(exc))
         try:
             second = await call(ReAsk(previous=first.text, text=text))
         except InferenceError as failed:

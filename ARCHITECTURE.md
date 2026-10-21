@@ -612,7 +612,9 @@ runner kills an agent's whole process group on a timeout or cancellation.
 A closed-option ask is the System-1 shape (a JEV-class model answers it with a calibrated
 probability, `calibrated=True`); an LLM answers `calibrated=False` and the Core's calibration
 layer maps it (invariant 10). Validation and the one re-ask on a malformed answer live behind
-`ask`; the Core never puts CLI flags, chat roles or model names in a request.
+`ask`; the Core never puts CLI flags, chat roles or model names in a request. In particular,
+`TextShape` requires visible non-blank text (one plain-text re-ask if blank), and the JSON Schema
+checker applies `items: false` without requiring a `prefixItems` declaration (#155).
 
 Routing (which agent answers which task, and which one reads which media class) is configuration
 in `bootstrap`, and the task names are one registry: `hyper_agent/ports/tasks.py` holds `Task`

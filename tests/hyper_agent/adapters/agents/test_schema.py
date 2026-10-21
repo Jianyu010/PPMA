@@ -166,3 +166,42 @@ def test_boolean_subschemas_validate_without_crashing() -> None:
     assert validate({"type": "array", "prefixItems": [False]}, [0]) == [
         "$[0]: rejected by false JSON Schema"
     ]
+
+
+@pytest.mark.parametrize("value", [[1], [1, 2], (1,)])
+def test_items_false_rejects_nonempty_array_without_prefix(
+    value: list[int] | tuple[int, ...],
+) -> None:
+    schema = {"type": "array", "items": False}
+    assert validate(schema, value) == [
+        f"$[{index}]: unexpected extra item" for index in range(len(value))
+    ]
+
+
+def test_items_false_allows_empty_arrays_with_or_without_prefix() -> None:
+    assert validate({"type": "array", "items": False}, []) == []
+    assert validate({"type": "array", "prefixItems": [], "items": False}, []) == []
+    assert validate({"type": "array", "prefixItems": [], "items": False}, [1]) == [
+        "$[0]: unexpected extra item"
+    ]
+
+
+def test_items_false_allows_declared_prefix_only() -> None:
+    schema = {"type": "array", "prefixItems": [{"type": "integer"}], "items": False}
+    assert validate(schema, [7]) == []
+    assert validate(schema, [7, "extra"]) == ["$[1]: unexpected extra item"]
+    assert validate(schema, ["bad"]) == ["$[0]: expected integer, got 'bad'"]
+
+
+def test_items_false_preserves_unspecified_and_schema_items() -> None:
+    assert validate({"type": "array"}, [1]) == []
+    assert validate({"type": "array", "items": True}, [1]) == []
+    assert validate({"type": "array", "items": {"type": "integer"}}, [1]) == []
+    assert validate({"type": "array", "items": {"type": "integer"}}, ["bad"]) == [
+        "$[0]: expected integer, got 'bad'"
+    ]
+
+
+def test_items_false_propagates_nested_array_path() -> None:
+    schema = {"type": "object", "properties": {"events": {"type": "array", "items": False}}}
+    assert validate(schema, {"events": [1]}) == ["$.events[0]: unexpected extra item"]

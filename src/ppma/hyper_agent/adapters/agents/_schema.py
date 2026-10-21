@@ -230,7 +230,7 @@ def _check_array(
             _check(prefix[index], item, child, root, out)
         elif isinstance(items, Mapping):
             _check(items, item, child, root, out)
-        elif items is False and prefix:
+        elif items is False:
             out.append(f"{child}: unexpected extra item")
 
 
