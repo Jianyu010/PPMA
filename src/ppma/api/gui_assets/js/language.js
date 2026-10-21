@@ -16,7 +16,9 @@ export function renderLanguage(root) {
       history.replaceState(null, "", `${window.location.pathname}${window.location.search}#token=${encodeURIComponent(token)}`);
     }
     // Tell the desktop shell before the reload, so its tray changes now (#1042); boot says it again.
-    Promise.resolve(window.ppmaShell?.setLanguage?.(code)).catch(() => {}).finally(() => window.location.reload());
+    const told = window.ppmaShell?.setLanguage?.(code);
+    if (told) Promise.resolve(told).catch(() => {}).finally(() => window.location.reload());
+    else window.location.reload();
   };
   const option = (code, label, sub) =>
     h(
