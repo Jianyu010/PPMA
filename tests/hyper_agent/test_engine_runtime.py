@@ -3,6 +3,7 @@
 import asyncio
 import io
 import json
+import logging
 import shutil
 import subprocess
 import threading
@@ -1685,6 +1686,221 @@ def test_a_plain_remembered_key_is_bound_to_the_remembered_url_once(
         "key": "legacy-plain-key",
     }
     assert manager._saved_probe_key("main", "https://api.example/v1") == "legacy-plain-key"
+
+
+def test_a_plain_entry_no_load_can_bind_is_dropped_on_load(tmp_path: Path) -> None:
+    """#936: a plain entry is dropped when no openai URL can ever bind it."""
+    path = tmp_path / "engines.json"
+    keychain = MemorySecrets()
+    keychain.data["main"] = "legacy-plain-key"
+    keychain.data["system1"] = json.dumps(
+        {"base_url": "https://kept.example/v1", "key": "bound-key"}
+    )
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "slots": {"main": {"kind": "codex"}, "system1": {"kind": None}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    manager = EngineManager(path=path, secrets=keychain)
+    # The CLI slot names no openai URL, current or remembered, so no load can ever
+    # bind its plain entry: it is dropped instead of waiting in the vault for
+    # whatever URL a later save names.
+    assert "main" not in keychain.data
+    assert not manager.views()[0].has_api_key
+    # A bound entry stays the owner's, as on every other load.
+    assert json.loads(keychain.data["system1"]) == {
+        "base_url": "https://kept.example/v1",
+        "key": "bound-key",
+    }
+
+
+def test_a_blank_key_save_deletes_a_plain_entry_instead_of_binding_it_later(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#936: a plain entry no load has bound must not reach a newly saved URL."""
+    path = tmp_path / "engines.json"
+    keychain = MemorySecrets()
+    manager = EngineManager(path=path, secrets=keychain)
+    manager.update("main", EngineUpdate(kind="codex"))
+    keychain.data["main"] = "legacy-plain-key"
+    saved = manager.update(
+        "main", EngineUpdate(kind="openai", base_url="https://new.example/v1", model="m")
+    )
+    assert not saved.has_api_key
+    assert "main" not in keychain.data
+    built: list[str | None] = []
+
+    def build(self: EngineManager, value: dict[str, object], secret: str | None) -> Agent | None:
+        built.append(secret)
+        return ReplyAgent("stub") if value["kind"] else None
+
+    monkeypatch.setattr(EngineManager, "_build", build)
+    reopened = EngineManager(path=path, secrets=keychain)
+    assert built == [None]
+    assert not reopened.views()[0].has_api_key
+
+
+def test_a_disconnect_without_an_openai_backend_deletes_a_plain_entry(
+    tmp_path: Path,
+) -> None:
+    """#936: a Disconnect must not leave a plain entry in the vault."""
+    keychain = MemorySecrets()
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=keychain)
+    manager.update("main", EngineUpdate(kind="codex"))
+    keychain.data["main"] = "legacy-plain-key"
+    manager.update("main", EngineUpdate(kind=None))
+    assert "main" not in keychain.data
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        '{"base_url": "https://api.example/v1"}',
+        '{"base_url": "https://api.example/v1", "key": ""}',
+        '{"base_url": "https://api.example/v1", "key": 5}',
+        '{"key": "private-key"}',
+        '{"base_url": "", "key": "private-key"}',
+        '{"base_url": 7, "key": "private-key"}',
+    ],
+)
+def test_a_malformed_bound_entry_is_no_key_and_is_left_as_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry: str
+) -> None:
+    """#936: a JSON object that is not the bound shape is malformed, never a legacy key."""
+    path = tmp_path / "engines.json"
+    keychain = MemorySecrets()
+    keychain.data["main"] = entry
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "slots": {
+                    "main": {
+                        "kind": "openai",
+                        "base_url": "https://api.example/v1",
+                        "model": "m",
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    built: list[str | None] = []
+
+    def build(self: EngineManager, value: dict[str, object], secret: str | None) -> Agent | None:
+        built.append(secret)
+        return ReplyAgent("stub") if value["kind"] else None
+
+    monkeypatch.setattr(EngineManager, "_build", build)
+    manager = EngineManager(path=path, secrets=keychain)
+    # The JSON text is never handed out as a bearer token, and is never bound
+    # and rewritten: the entry fails closed and stays as the owner left it.
+    assert built == [None]
+    assert not manager.views()[0].has_api_key
+    assert keychain.data["main"] == entry
+    assert manager._saved_probe_key("main", "https://api.example/v1") is None
+
+
+def test_a_json_non_object_entry_is_still_a_plain_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#936: only a JSON object that fails the shape check is malformed, not any JSON."""
+    path = tmp_path / "engines.json"
+    keychain = MemorySecrets()
+    keychain.data["main"] = "12345"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "slots": {
+                    "main": {
+                        "kind": "openai",
+                        "base_url": "https://api.example/v1",
+                        "model": "m",
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    built: list[str | None] = []
+
+    def build(self: EngineManager, value: dict[str, object], secret: str | None) -> Agent | None:
+        built.append(secret)
+        return ReplyAgent("stub") if value["kind"] else None
+
+    monkeypatch.setattr(EngineManager, "_build", build)
+    manager = EngineManager(path=path, secrets=keychain)
+    assert built == ["12345"]
+    assert manager.views()[0].has_api_key
+    assert json.loads(keychain.data["main"]) == {
+        "base_url": "https://api.example/v1",
+        "key": "12345",
+    }
+
+
+def test_a_refused_migration_rewrite_still_hands_out_the_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#936: the once-only binding rewrite is best-effort; a refused write fails no slot."""
+
+    class RefusingRewrites(MemorySecrets):
+        """Reads work; the first bound-form rewrite is refused, later ones succeed."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.refused = False
+
+        def set(self, slot: str, secret: str) -> None:
+            if not self.refused:
+                self.refused = True
+                raise RuntimeError("OS keychain refused the credential")
+            super().set(slot, secret)
+
+    path = tmp_path / "engines.json"
+    keychain = RefusingRewrites()
+    keychain.data["main"] = "legacy-plain-key"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "slots": {
+                    "main": {
+                        "kind": "openai",
+                        "base_url": "https://api.example/v1",
+                        "model": "m",
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    built: list[str | None] = []
+
+    def build(self: EngineManager, value: dict[str, object], secret: str | None) -> Agent | None:
+        built.append(secret)
+        return ReplyAgent("stub") if value["kind"] else None
+
+    monkeypatch.setattr(EngineManager, "_build", build)
+    with caplog.at_level(logging.WARNING, logger="ppma.bootstrap.engine_runtime"):
+        manager = EngineManager(path=path, secrets=keychain)
+    # The key was read: the engine is built with it and the slot is not failed.
+    assert built == ["legacy-plain-key"]
+    assert manager.views()[0].has_api_key
+    assert manager.views()[0].status == "untested"
+    assert "retrying on the next load" in caplog.text
+    # The entry is still plain; the next load retries the rewrite, same URL.
+    assert keychain.data["main"] == "legacy-plain-key"
+    EngineManager(path=path, secrets=keychain)
+    assert built[-1] == "legacy-plain-key"
+    assert json.loads(keychain.data["main"]) == {
+        "base_url": "https://api.example/v1",
+        "key": "legacy-plain-key",
+    }
 
 
 def test_removing_the_model_forgets_every_backend_and_the_key(tmp_path: Path) -> None:

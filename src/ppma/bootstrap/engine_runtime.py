@@ -24,7 +24,11 @@ cleared key or removing the slot's model (kind ``None``) deletes it, as before. 
 stores that URL beside the key (``{"base_url": …, "key": …}``), and the key is handed out — on
 load, for draft probes, for the health probe and for ``has_api_key`` — only when the entry was
 saved for the URL the request targets (#936); a pre-#936 plain entry is bound, once, to the URL
-the settings file names for its slot and rewritten in the bound form right away.
+the settings file names for its slot (its current or remembered openai backend) and rewritten in
+the bound form right away — a best-effort rewrite, retried on the next load. A plain entry no
+load can bind, because the slot names no openai URL, is deleted: on load, on a save that supplies
+no key and on Disconnect, never left in the vault for a later save to bind. A JSON object that is
+not the exact bound shape is malformed, not a key: it fails closed, never handed out or rewritten.
 """
 
 from __future__ import annotations
@@ -34,6 +38,7 @@ import contextlib
 import hashlib
 import importlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -74,6 +79,8 @@ from ppma.hyper_agent.ports.settings import (
     TrustUpdate,
 )
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
+
+logger = logging.getLogger(__name__)
 
 SLOTS: tuple[Slot, ...] = ("main", "system1")
 KEYCHAIN_SERVICE = "PPMA HyperAgent"
@@ -365,9 +372,12 @@ def _pack_key(base_url: str, key: str) -> str:
 def _unpack_key(value: str | None) -> tuple[str | None, str | None]:
     """A keychain entry as ``(bound base URL, key)`` (#936).
 
-    A value that is not the bound form is a pre-#936 plain key: it carries no URL of
-    its own, so only the first load may bind it, to the URL the settings file names
-    for its slot; every other reader hands it out for no URL at all.
+    A value that is not the bound form and not a JSON object — plain text, or a
+    JSON scalar or array — is a pre-#936 plain key: it carries no URL of its own,
+    so only the first load may bind it, to the URL the settings file names for its
+    slot; every other reader hands it out for no URL at all. A JSON object that is
+    not the exact bound shape is malformed, not a key: it fails closed, and the
+    entry is left as the owner left it, never handed out or rewritten.
     """
     if not isinstance(value, str) or not value:
         return None, None
@@ -375,15 +385,16 @@ def _unpack_key(value: str | None) -> tuple[str | None, str | None]:
         entry = json.loads(value)
     except ValueError:
         return None, value
+    if not isinstance(entry, dict):
+        return None, value
     if (
-        isinstance(entry, dict)
-        and isinstance(entry.get("base_url"), str)
+        isinstance(entry.get("base_url"), str)
         and entry["base_url"]
         and isinstance(entry.get("key"), str)
         and entry["key"]
     ):
         return entry["base_url"], entry["key"]
-    return None, value
+    return None, None
 
 
 def _url(value: str, *, allow_insecure_http: bool) -> str:
@@ -653,6 +664,13 @@ class EngineManager:
                             self._has_key[slot] = bool(self._load_key(slot, remembered_url))
                         except RuntimeError:
                             self._has_key[slot] = False
+                if config["kind"] != "openai" and (
+                    config["kind"] is None or "openai" not in self._remembered[slot]
+                ):
+                    # The slot names no openai URL, current or remembered, so no load
+                    # can ever bind a plain pre-#936 entry: drop it rather than leave
+                    # it in the vault for whatever URL a later save names (#936).
+                    self._drop_unbindable_key(slot)
             # The dispatch roster's check-ins (#855): a file without the key (before #855)
             # loads with nothing checked in; a value that is not a boolean is dropped.
             roster = data.get("dispatch", {})
@@ -673,7 +691,9 @@ class EngineManager:
 
         The key is handed out only when the keychain entry says it was saved for this
         URL. A pre-#936 plain entry is bound, once, to the URL the settings file names
-        for the slot and rewritten in the bound form right away.
+        for the slot and rewritten in the bound form right away; that rewrite is
+        best-effort — a keychain that refuses it still gets the key for this session,
+        and the next load retries it, still bound to the file's URL.
         """
         bound, key = _unpack_key(self._secrets.get(slot))
         if key is None:
@@ -681,9 +701,31 @@ class EngineManager:
         if bound is None:
             if not isinstance(base_url, str) or not base_url:
                 return None
-            self._secrets.set(slot, _pack_key(base_url, key))
+            try:
+                self._secrets.set(slot, _pack_key(base_url, key))
+            except RuntimeError:
+                logger.warning(
+                    "Keychain refused the bound-form rewrite of %s's API key; "
+                    "keeping the plain entry and retrying on the next load",
+                    slot,
+                )
             return key
         return key if bound == base_url else None
+
+    def _drop_unbindable_key(self, slot: Slot) -> None:
+        """Delete a slot's plain keychain entry when no openai URL can ever bind it (#936).
+
+        The slot names no openai URL, current or remembered, so a plain pre-#936 entry
+        can never be bound: left alone it would wait in the vault until some later save
+        bound it to whatever URL that save named. A bound entry is the owner's to
+        re-save; cleanup never fails the slot.
+        """
+        try:
+            bound, key = _unpack_key(self._secrets.get(slot))
+            if bound is None and key is not None:
+                self._secrets.delete(slot)
+        except RuntimeError:
+            pass  # An unavailable keychain is retried on the next load.
 
     @staticmethod
     def _load_remembered(
@@ -964,7 +1006,10 @@ class EngineManager:
                 api_key = None
                 changed_key = False
             else:
-                old_entry = self._secrets.get(slot) if keyed is not None else None
+                # The vault is read even when no openai backend is remembered, so a
+                # plain pre-#936 entry cannot survive this save to be bound to the
+                # URL it names later (#936); it counts as no key and is deleted.
+                old_entry = self._secrets.get(slot)
                 bound, saved_key = _unpack_key(old_entry)
                 # The key is kept only when the keychain entry itself was saved for the
                 # URL being configured (#936); the file's word alone is not enough.
