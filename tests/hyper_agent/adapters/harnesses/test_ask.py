@@ -333,6 +333,15 @@ def test_a_failure_after_the_request_keeps_the_sent_input(tmp_path: Path) -> Non
     assert result.sent_input == render_body(request)
 
 
+def test_a_budget_refusal_before_egress_has_no_sent_input(tmp_path: Path) -> None:
+    error = BudgetExhaustedError("preflight: nothing was sent")
+    error.calls = 0
+    agent = FakeAgent({"mission.run": error}, clock=_clock)
+    result = asyncio.run(AskHarness(agent, clock=_clock).run(_envelope(tmp_path)))
+    assert result.outcome is DispatchOutcome.BUDGET_EXCEEDED
+    assert result.sent_input is None
+
+
 def test_a_transcript_the_engine_is_not_cleared_for_fails_unsent(tmp_path: Path) -> None:
     engine = FakeAgent()
     agent = ClearedAgent(engine, EngineTrust.of(TrustLevel.APPROVED_CLOUD))
@@ -345,6 +354,7 @@ def test_a_transcript_the_engine_is_not_cleared_for_fails_unsent(tmp_path: Path)
     assert result.outcome is DispatchOutcome.FAILED
     assert "NotClearedError" in result.log
     assert engine.requests == []
+    assert result.sent_input is None, "a refused request was never sent (#1020 F1)"
 
 
 def test_the_worker_fields_reach_the_result(tmp_path: Path) -> None:

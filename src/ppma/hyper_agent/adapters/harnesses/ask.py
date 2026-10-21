@@ -178,11 +178,14 @@ class MissionHarness:
                 envelope,
                 DispatchOutcome.BUDGET_EXCEEDED,
                 f"{type(exc).__name__}: {exc}",
-                sent_input=sent,
+                sent_input=_if_sent(sent, exc),
             )
         except InferenceError as exc:
             return self._failed(
-                envelope, DispatchOutcome.FAILED, f"{type(exc).__name__}: {exc}", sent_input=sent
+                envelope,
+                DispatchOutcome.FAILED,
+                f"{type(exc).__name__}: {exc}",
+                sent_input=_if_sent(sent, exc),
             )
         try:
             parsed = self.answer_shape.model_validate(answer.json)
@@ -336,6 +339,13 @@ def _sent_input(request: AskRequest) -> str | None:
     user message (no attachments; #1009): the text a Worker keeps verbatim, so the next
     mission's request extends this one. Otherwise ``None``: not known."""
     return None if request.attachments else render_body(request)
+
+
+def _if_sent(sent: str | None, error: InferenceError) -> str | None:
+    """``sent`` when the failed ask reached the engine; ``None`` for a refusal made before
+    anything was sent (a trust refusal, a budget preflight: ``calls == 0``), since a body the
+    engine never saw has no request to extend (#1009, #1020 F1)."""
+    return sent if error.calls > 0 else None
 
 
 class AskHarness(MissionHarness):
