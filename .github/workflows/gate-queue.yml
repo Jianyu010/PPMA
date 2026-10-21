@@ -14,9 +14,10 @@
 #   the OpenCode review finishes, `merge-gate` goes green with no label if tier 1 passed and main's
 #   review of that head is clean, every open OpenCode finding is answered or resolved, and
 #   no Codex P0/P1 is open; otherwise it stays pending (#670). gate.yml
-#   re-evaluates it on a `pr/hold` change or a draft conversion; a manual dispatch from main with the
-#   PR number does too, and a 15-minute sweep re-checks the PRs it posted (late Codex threads). A
-#   newer auto run for the same head replaces an older one.
+#   re-evaluates it on a `pr/hold` change or a draft conversion. A PR conversation reply wakes it
+#   directly; a manual dispatch from main does too. The scheduled sweep remains a fallback for
+#   inline review replies and thread resolution, whose Actions events do not run trusted main code.
+#   A newer auto run for the same head replaces an older one.
 # - merge: the merger (ADR-0021 Amendment 5, #523; scripts/ci_merge.py). After any run that can
 #   turn a gate green (a successful tier-1 run or a finished review of a PR, a Gate run such as a
 #   `ready` label), after CI on a push to main, and on the 15-minute sweep, it merges every open PR
@@ -41,8 +42,10 @@ on:
         description: The merger only prints what it would do
         type: boolean
         default: false
+  issue_comment:
+    types: [created, edited, deleted]
   schedule:
-    - cron: "*/15 * * * *" # the automatic route's sweep: Codex threads opened or resolved later
+    - cron: "*/15 * * * *" # fallback: review threads opened or resolved without an Actions event
 
 permissions: {}
 
@@ -65,7 +68,7 @@ jobs:
         timeout-minutes: 2
         env:
           GH_TOKEN: ${{ github.token }}
-          REF: ${{ github.sha }} # main's commit this run belongs to: one tree for every file
+          REF: ${{ github.workflow_sha }} # trusted commit containing this workflow: one tree per run
         run: |
           mkdir -p "$RUNNER_TEMP/gate/scripts"
           for f in ci_gate.py ci_pr_relevance.py; do
@@ -85,6 +88,9 @@ jobs:
   auto:
     if: >-
       ${{ github.event_name == 'schedule'
+      || (github.event_name == 'issue_comment' && github.event.issue.pull_request
+          && github.event.comment.user.type != 'Bot'
+          && !contains(github.event.comment.body, '<!-- ci-merge:'))
       || (github.event_name == 'workflow_dispatch'
           && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
       || (github.event_name == 'workflow_run'
@@ -100,7 +106,7 @@ jobs:
     # and the review finish within minutes of each other) replaces an older one, and so does a
     # newer sweep or dispatch.
     concurrency:
-      group: gate-auto-${{ github.event.workflow_run.head_sha || inputs.pr || 'sweep' }}
+      group: gate-auto-${{ github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_sha || inputs.pr || github.event.issue.number || 'sweep' }}
       cancel-in-progress: true
     permissions:
       actions: write # the sweep re-runs a review run that ended without a review (#927)
@@ -117,7 +123,7 @@ jobs:
         timeout-minutes: 2
         env:
           GH_TOKEN: ${{ github.token }}
-          REF: ${{ github.sha }} # main's commit this run belongs to (dispatches run from main only)
+          REF: ${{ github.workflow_sha }} # trusted workflow commit, not an event-dependent SHA
         run: |
           mkdir -p "$RUNNER_TEMP/gate/scripts"
           for f in ci_gate.py ci_pr_relevance.py; do
@@ -130,7 +136,7 @@ jobs:
       - env:
           GITHUB_TOKEN: ${{ github.token }}
           REQUIRED_CHECKS: check,hygiene
-          PR: ${{ inputs.pr }}
+          PR: ${{ inputs.pr || github.event.issue.number }}
           SHA: ${{ github.event.workflow_run.head_sha }}
           SWEEP: ${{ github.event_name == 'schedule' }}
         run: |
@@ -147,6 +153,9 @@ jobs:
     needs: [revoke, auto]
     if: >-
       ${{ !cancelled() && (github.event_name == 'schedule'
+      || (github.event_name == 'issue_comment' && github.event.issue.pull_request
+          && github.event.comment.user.type != 'Bot'
+          && !contains(github.event.comment.body, '<!-- ci-merge:'))
       || (github.event_name == 'workflow_dispatch'
           && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
       || (github.event_name == 'workflow_run' && github.event.action == 'completed'
@@ -176,7 +185,7 @@ jobs:
         timeout-minutes: 3
         env:
           GH_TOKEN: ${{ github.token }}
-          REF: ${{ github.sha }} # main's commit this run belongs to (dispatches run from main only)
+          REF: ${{ github.workflow_sha }} # trusted workflow commit, not an event-dependent SHA
         run: |
           mkdir -p "$RUNNER_TEMP/gate/scripts"
           for f in ci_gate.py ci_merge.py ci_pr_relevance.py; do

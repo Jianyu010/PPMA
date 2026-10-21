@@ -39,15 +39,17 @@ only when ``github-actions[bot]`` posted it with the head's marker while a succe
 ``pull_request_target`` run of main's ``opencode-review.yml`` for that head was running. Anything
 missing keeps the gate pending (fail closed); ``ready`` stays the route a person can always take.
 It runs when a tier-1 run or the review finishes (``workflow_run``), when ``pr/hold`` changes or the
-PR becomes or stops being a draft, on a manual dispatch from ``main``, and every 15 minutes over
-the PRs it posted (``--all``), which is how a Codex thread opened or resolved later is seen. A base
-change makes the earlier tier 1 and review stale until a new push, so ``guard`` sets the gate of a
-retargeted PR the automatic route made green to pending at once, and ``auto`` posts success only
-when a fresh read shows the head and base it judged. The sweep does not wait for ``mergeable``
-(an unknown one still gets every other check, and never success), rotates where it starts, and
-stops after ``SWEEP_BUDGET_S``, so it ends inside its job's timeout. When the head has no review
-because its review run ended without one (the reviewer could not run, #927), the sweep re-runs that
-run, at most until its ``REVIEW_RERUNS``-th attempt (``rerun_review``).
+PR becomes or stops being a draft, when a PR conversation comment changes, on a manual dispatch
+from ``main``, and periodically over the PRs it posted (``--all``). The sweep is still needed for
+inline review replies and thread resolution because their Actions events do not run trusted main
+code.
+A base change makes the earlier tier 1 and review stale until a new push, so ``guard`` sets the
+gate of a retargeted PR the automatic route made green to pending at once, and ``auto`` posts
+success only when a fresh read shows the head and base it judged. The sweep does not wait for
+``mergeable`` (an unknown one still gets every other check, and never success), rotates where it
+starts, and stops after ``SWEEP_BUDGET_S``, so it ends inside its job's timeout. When the head has
+no review because its review run ended without one (the reviewer could not run, #927), the sweep
+re-runs that run, at most until its ``REVIEW_RERUNS``-th attempt (``rerun_review``).
 
 ``merge-gate`` is a commit status. Because a status belongs to one commit, a new push leaves the
 new head without a green ``merge-gate``, which is what makes it safe to require. For the same
@@ -795,9 +797,10 @@ SWEEP_SLOT_S = 900  # the schedule's interval; the starting PR moves on by one e
 def sweep(gh: GitHub, required: list[str], run_url: str, budget_s: float = SWEEP_BUDGET_S) -> None:
     """Re-evaluate every open PR whose ``merge-gate`` the automatic route posted.
 
-    A review reply or Codex thread change wakes no trusted workflow (review events run the PR's
-    own workflow file), so a scheduled sweep on main's code catches it. The sweep never waits
-    for ``mergeable``, starts no PR after ``budget_s`` seconds and makes no API
+    PR conversation comment changes wake the trusted main workflow directly. Inline review replies
+    and thread resolution do not run trusted main code, so the scheduled sweep catches them. The
+    sweep never waits for ``mergeable``, starts no PR after
+    ``budget_s`` seconds and makes no API
     call after ``SWEEP_GRACE_S`` more, so it ends inside its job's timeout. It starts one PR
     further along each 15-minute slot, so when the budget runs out the same PRs are not the ones
     left over every time.

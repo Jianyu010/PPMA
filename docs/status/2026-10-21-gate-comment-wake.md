@@ -1,0 +1,1 @@
+- 2026-10-21 — **Gate replies wake immediately (#943)**: PR conversation comment changes now re-evaluate the automatic `merge-gate` directly; the scheduled sweep remains a fallback for inline review replies and thread resolutions, whose Actions events do not run trusted main code.

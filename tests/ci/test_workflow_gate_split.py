@@ -27,14 +27,23 @@ def test_the_pr_gate_run_has_no_job_that_can_be_skipped() -> None:
     assert """'["opened","reopened","synchronize","edited"]'""" in jobs
 
 
-def test_the_queue_never_runs_on_a_pr_event_and_keeps_its_jobs() -> None:
+def test_the_queue_uses_main_for_comment_events_and_keeps_its_jobs() -> None:
     triggers, jobs = _parts("gate-queue.yml")
-    assert triggers == {"workflow_run", "workflow_dispatch", "schedule"}
+    assert triggers == {
+        "workflow_run",
+        "workflow_dispatch",
+        "issue_comment",
+        "schedule",
+    }
     assert re.findall(r"(?m)^  (\w+):", jobs) == ["revoke", "auto", "merge"]
     source = (WORKFLOWS / "gate-queue.yml").read_text(encoding="utf-8")
     assert "workflows: [CI, PR hygiene, OpenCode Review, Gate]" in source
+    assert source.count("types: [created, edited, deleted]") == 1
     assert "workflow_run.name != 'Gate'" in jobs  # the automatic route ignores the Gate run
     assert "types: [completed]" in source  # a tier-1 run that starts wakes nothing (#500)
+    assert "github.event.issue.pull_request" in jobs
+    assert "inputs.pr || github.event.issue.number" in jobs
+    assert "pull_request_review_comment" not in source
     merge = jobs.split("  merge:", 1)[1]
     assert "REQUIRED_CHECKS: check,hygiene" in merge
     assert "CHECKS_TOKEN: ${{ github.token }}" in merge  # the merge token has no Checks access
@@ -46,13 +55,15 @@ def test_gate_jobs_fetch_main_scripts_without_git() -> None:
         source = (WORKFLOWS / name).read_text(encoding="utf-8")
         assert "actions/checkout" not in source
         assert source.count("Fetch main's gate scripts (contents API, not git)") == jobs
-        # at most 55 s a file (#513 review F2), so the merger's two files fit its 2-minute step
+        # At most 55 s a file (#513 review F2); each fetch step covers its serial downloads.
         fetch = "curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 "
         assert source.count(fetch + "--retry-max-time 55") == jobs
         assert "/contents/scripts/$f?ref=$REF" in source
     queue = (WORKFLOWS / "gate-queue.yml").read_text(encoding="utf-8")
-    # main's rules, at one commit: gate, merge and relevance modules from one tree.
-    assert queue.count("REF: ${{ github.sha }}") == 3
+    # Trusted main rules, at the commit that supplied this workflow. This must never be
+    # github.sha: review-comment events set that to the PR merge commit (#986 review F1).
+    assert queue.count("REF: ${{ github.workflow_sha }}") == 3
+    assert "REF: ${{ github.sha }}" not in queue
     assert "for f in ci_gate.py ci_merge.py ci_pr_relevance.py; do" in queue
     assert "three requests can take 165 s" in queue
     assert "working-directory: ${{ runner.temp }}/gate" in queue
@@ -69,7 +80,11 @@ def test_queue_jobs_start_only_on_runs_that_can_change_a_gate() -> None:
     assert skipped_review in auto
     assert skipped_review in merge
     # a newer auto run for the same head replaces an older one; the merger never cancels
-    group = "gate-auto-${{ github.event.workflow_run.head_sha || inputs.pr || 'sweep' }}"
+    group = (
+        "gate-auto-${{ github.event.workflow_run.pull_requests[0].number || "
+        "github.event.workflow_run.head_sha || inputs.pr || "
+        "github.event.issue.number || 'sweep' }}"
+    )
     assert f"group: {group}" in auto
     assert "cancel-in-progress: true" in auto
     assert "group: merge-queue\n      cancel-in-progress: false" in merge
@@ -80,6 +95,15 @@ def test_queue_jobs_start_only_on_runs_that_can_change_a_gate() -> None:
     assert gate_ran in merge
     main_moved = "workflow_run.name == 'CI' && github.event.workflow_run.event == 'push'"
     assert main_moved in merge
+    # Human PR conversation replies wake both re-evaluation and the merger directly.
+    comment = "github.event_name == 'issue_comment' && github.event.issue.pull_request"
+    assert comment in auto
+    assert comment in merge
+    assert "github.event.comment.user.type != 'Bot'" in auto
+    assert "github.event.comment.user.type != 'Bot'" in merge
+    merger_mark = "!contains(github.event.comment.body, '<!-- ci-merge:')"
+    assert merger_mark in auto
+    assert merger_mark in merge
 
 
 def test_relevance_label_provisioning_preserves_both_embedded_scripts() -> None:
@@ -100,3 +124,31 @@ def test_auto_label_fetch_timeout_covers_three_serial_downloads() -> None:
     )[0]
     assert "scripts/ci_autolabel.py scripts/ci_issue_links.py LABELING.md" in fetch
     assert "timeout-minutes: 3" in fetch  # 3 x 55 s can exceed the old 2-minute limit
+
+
+def test_merger_owner_token_comment_negative_cases() -> None:
+    """A merger notice by a User must not start auto/merge again (PR #986 F5)."""
+    _, jobs = _parts("gate-queue.yml")
+    auto, merge = jobs.split("  auto:", 1)[1].split("  merge:", 1)
+    merger = (Path(__file__).resolve().parents[2] / "scripts/ci_merge.py").read_text(
+        encoding="utf-8"
+    )
+    assert 'CONFLICT_MARK = "<!-- ci-merge:conflict sha={sha} -->"' in merger
+    assert 'REFUSED_MARK = "<!-- ci-merge:refused-{action} sha={sha} -->"' in merger
+    for section in (auto, merge):
+        clause = section.split("github.event_name == 'issue_comment'", 1)[1].split(
+            "|| (github.event_name == 'workflow_dispatch'", 1
+        )[0]
+        assert "github.event.issue.pull_request" in clause
+        assert "github.event.comment.user.type != 'Bot'" in clause
+        exclusions = re.findall(r"!contains\(github\.event\.comment\.body, '([^']+)'\)", clause)
+        assert exclusions == ["<!-- ci-merge:"]
+        for body, author_type, expected in [
+            ("F5: addressed by the author", "User", True),
+            ("ordinary conversation reply", "User", True),
+            ("bot status", "Bot", False),
+            ("conflict\n<!-- ci-merge:conflict sha=abc -->", "User", False),
+            ("refused\n<!-- ci-merge:refused-merge sha=abc -->", "User", False),
+        ]:
+            accepted = author_type != "Bot" and all(excluded not in body for excluded in exclusions)
+            assert accepted is expected, (body, author_type)
