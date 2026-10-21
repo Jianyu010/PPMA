@@ -88,7 +88,8 @@ jobs:
   auto:
     if: >-
       ${{ github.event_name == 'schedule'
-      || (github.event_name == 'issue_comment' && github.event.issue.pull_request)
+      || (github.event_name == 'issue_comment' && github.event.issue.pull_request
+          && github.event.comment.user.type != 'Bot')
       || (github.event_name == 'workflow_dispatch'
           && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
       || (github.event_name == 'workflow_run'
@@ -104,7 +105,7 @@ jobs:
     # and the review finish within minutes of each other) replaces an older one, and so does a
     # newer sweep or dispatch.
     concurrency:
-      group: gate-auto-${{ github.event.workflow_run.head_sha || inputs.pr || github.event.issue.number || 'sweep' }}
+      group: gate-auto-${{ github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_sha || inputs.pr || github.event.issue.number || 'sweep' }}
       cancel-in-progress: true
     permissions:
       actions: write # the sweep re-runs a review run that ended without a review (#927)
@@ -150,7 +151,8 @@ jobs:
     needs: [revoke, auto]
     if: >-
       ${{ !cancelled() && (github.event_name == 'schedule'
-      || (github.event_name == 'issue_comment' && github.event.issue.pull_request)
+      || (github.event_name == 'issue_comment' && github.event.issue.pull_request
+          && github.event.comment.user.type != 'Bot')
       || (github.event_name == 'workflow_dispatch'
           && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
       || (github.event_name == 'workflow_run' && github.event.action == 'completed'

@@ -80,7 +80,8 @@ def test_queue_jobs_start_only_on_runs_that_can_change_a_gate() -> None:
     assert skipped_review in merge
     # a newer auto run for the same head replaces an older one; the merger never cancels
     group = (
-        "gate-auto-${{ github.event.workflow_run.head_sha || inputs.pr || "
+        "gate-auto-${{ github.event.workflow_run.pull_requests[0].number || "
+        "github.event.workflow_run.head_sha || inputs.pr || "
         "github.event.issue.number || 'sweep' }}"
     )
     assert f"group: {group}" in auto
@@ -97,3 +98,5 @@ def test_queue_jobs_start_only_on_runs_that_can_change_a_gate() -> None:
     comment = "github.event_name == 'issue_comment' && github.event.issue.pull_request"
     assert comment in auto
     assert comment in merge
+    assert "github.event.comment.user.type != 'Bot'" in auto
+    assert "github.event.comment.user.type != 'Bot'" in merge
