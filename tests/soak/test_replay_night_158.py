@@ -193,9 +193,12 @@ def _rekey_outcomes(value: Any, mapping: dict[str, str], *, field: str = "") -> 
                 return f"decisions/{mapping[identifier]}"
             return key
 
-        return {
-            state_key(key): _rekey_outcomes(item, mapping, field=key) for key, item in value.items()
-        }
+        aligned: dict[str, Any] = {}
+        for key, item in value.items():
+            mapped_key = state_key(key)
+            assert mapped_key not in aligned, f"decision state key collision: {mapped_key}"
+            aligned[mapped_key] = _rekey_outcomes(item, mapping, field=key)
+        return aligned
     if isinstance(value, list):
         return [_rekey_outcomes(item, mapping, field=field) for item in value]
     if isinstance(value, str) and field == "decision_id":
@@ -281,6 +284,62 @@ def test_outcome_id_mapping_does_not_rewrite_business_prose() -> None:
         **original,
         "decision_id": "decision-a",
     }
+
+
+@pytest.mark.parametrize(
+    "broken",
+    (
+        "wrong_valid_timer_link",
+        "changed_timer_deadline",
+        "changed_timer_status",
+        "missing_timer",
+        "unrelated_event_id",
+        "wrong_valid_dispatch_link",
+    ),
+)
+def test_outcome_mapping_rejects_crosslinks_and_drift(broken: str) -> None:
+    """Even valid alternative decision IDs must not be substituted for a causal parent."""
+    record = [
+        _outcome_example("d1", "e1"),
+        _outcome_example("d2", "e2"),
+        {
+            "kind": "timer",
+            "timer_id": "expiry:c1",
+            "name": "command_expiry",
+            "status": "discarded",
+            "due_at": "2026-10-21T13:01:00+00:00",
+            "decision_id": "d1",
+        },
+        {"kind": "outcome", "command_id": "c1", "message_id": "m1"},
+    ]
+    replay: list[dict[str, Any]] = json.loads(json.dumps(record))
+    replay[0]["decision_id"] = "r1"
+    replay[1]["decision_id"] = "r2"
+    replay[2]["decision_id"] = "r1"
+    if broken == "wrong_valid_timer_link":
+        replay[2]["decision_id"] = "r2"
+    elif broken == "changed_timer_deadline":
+        replay[2]["due_at"] = "2026-10-21T13:02:00+00:00"
+    elif broken == "changed_timer_status":
+        replay[2]["status"] = "pending"
+    elif broken == "missing_timer":
+        replay.pop(2)
+    elif broken == "unrelated_event_id":
+        replay[-1]["message_id"] = "m2"
+    elif broken == "wrong_valid_dispatch_link":
+        record.append({"kind": "dispatch", "dispatch_id": "x1", "decision_id": "d1"})
+        replay.append({"kind": "dispatch", "dispatch_id": "x1", "decision_id": "r2"})
+    mapping = _outcome_id_mapping(record, replay)
+    assert _bag(record) != _bag(_rekey_outcomes(replay, mapping))
+
+
+def test_outcome_mapping_rejects_decision_state_key_collision() -> None:
+    """A replay rename must not silently overwrite another persisted decision."""
+    with pytest.raises(AssertionError, match="decision state key collision"):
+        _rekey_outcomes(
+            {"decisions/d1": {}, "decisions/r1": {}},
+            {"r1": "d1"},
+        )
 
 
 def _pin_operation_ingress(monkeypatch: pytest.MonkeyPatch) -> None:
