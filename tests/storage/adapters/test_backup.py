@@ -849,6 +849,7 @@ async def test_foreign_revision_schema_refuses_budget_writes_but_allows_safe_bac
             ("physical-1",),
         ).fetchone() == ("pending",)
 
+
 @pytest.mark.anyio
 async def test_nonfinite_budget_revision_falls_back_to_liability_hash(data: Path) -> None:
     """F14: a corrupt SQLite REAL infinity must not abort periodic backup checks."""
