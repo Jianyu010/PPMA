@@ -219,26 +219,46 @@ class SqliteMonetaryBudget(SqliteStoreBase):
                     "revision INTEGER NOT NULL CHECK (revision >= 0), "
                     "generation TEXT NOT NULL)"
                 )
-                # A previously backed-up :rN marker could be stale if a
-                # trigger was missing during a budget write. Detect the gap
-                # while the migration savepoint holds the schema writer lock.
-                # A newly created table gets an independent random generation.
-                old = self._conn.execute(
-                    "SELECT revision FROM budget_revision WHERE id = 1"
-                ).fetchone()
-                present = {
-                    str(row[0])
-                    for row in self._conn.execute(
-                        "SELECT name FROM sqlite_master "
-                        "WHERE type = 'trigger' AND name LIKE 'budget_rev_%'"
-                    )
+                # A foreign/partial revision table must not be silently repaired:
+                # a write-cap ledger refuses an incompatible schema, while the
+                # read-only backup fingerprint may hash its budget rows safely.
+                columns = {
+                    str(row[1])
+                    for row in self._conn.execute("PRAGMA table_info(budget_revision)")
                 }
-                names = {
-                    f"budget_rev_{table}_{event}"
+                if not {"id", "revision", "generation"}.issubset(columns):
+                    raise ValueError("incompatible budget_revision schema; budget writes refused")
+                # Compare complete canonical DDL, not just trigger names.
+                # SQLite removes IF NOT EXISTS when storing CREATE TRIGGER SQL.
+                expected = {
+                    f"budget_rev_{table}_{event}": (
+                        table,
+                        f"create trigger budget_rev_{table}_{event} "
+                        f"after {event} on {table} begin "
+                        "update budget_revision set revision = revision + 1 where id = 1; end",
+                    )
                     for table in ("budget_days", "budget_dispatches", "budget_reservations")
                     for event in ("insert", "update", "delete")
                 }
-                repair = old is not None and not names.issubset(present)
+                installed = {
+                    str(row[0]): (str(row[1]), " ".join(str(row[2]).lower().split()))
+                    for row in self._conn.execute(
+                        "SELECT name, tbl_name, sql FROM sqlite_master "
+                        "WHERE type = 'trigger' AND name LIKE 'budget_rev_%'"
+                    )
+                    if row[2] is not None
+                }
+                invalid = [
+                    name for name, definition in expected.items() if installed.get(name) != definition
+                ]
+                # Rotating generation on any repair preserves backups made
+                # before a malformed/no-op trigger allowed untracked writes.
+                old = self._conn.execute(
+                    "SELECT revision FROM budget_revision WHERE id = 1"
+                ).fetchone()
+                repair = old is not None and bool(invalid)
+                for name in invalid:
+                    self._conn.execute(f"DROP TRIGGER IF EXISTS {name}")
                 self._conn.execute(
                     "INSERT OR IGNORE INTO budget_revision (id, revision, generation) "
                     "VALUES (1, 0, lower(hex(randomblob(16))))"
