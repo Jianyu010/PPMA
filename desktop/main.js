@@ -367,7 +367,7 @@ h1{font:400 22px ui-serif,Georgia,serif;margin:0 0 10px}p{margin:0 0 10px}
 code{font:12px ui-monospace,Menlo,monospace;color:#6f6a60;word-break:break-all}
 @media (prefers-color-scheme:dark){body{background:#141512;color:#ece8de}code{color:#a19c90}}</style>
 <h1>${escapeHtml(t("PPMA couldn't start."))}</h1><p>${escapeHtml(started.reason)}</p>
-<p>${escapeHtml(t("Log: {path}")).replace("{path}", log)}</p><p>${escapeHtml(t("Close this window to quit."))}</p>`;
+<p>${escapeHtml(t("Log: {path}")).replace("{path}", () => log)}</p><p>${escapeHtml(t("Close this window to quit."))}</p>`;
   errorWindow.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html));
   errorWindow.webContents.on("will-navigate", (event) => event.preventDefault());
   errorWindow.on("closed", () => app.quit());
