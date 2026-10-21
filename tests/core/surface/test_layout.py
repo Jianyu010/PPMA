@@ -235,6 +235,8 @@ def test_the_base_rebases_once_resending_the_log_has_cost_one_rebase() -> None:
     # Rent or buy: every ask re-sends the log at the cached price; a rebase sends everything
     # once at the uncached price, ``price_ratio`` times dearer per token.
     entries = _entries()
+    # Both layouts take their base from the surface before the change, then every later render
+    # of either sees the changed ``entries``: the same inputs, two price ratios.
     original = dict(entries)
     layout = StableSurface(price_ratio=2.0)
     patient = StableSurface(price_ratio=10.0)
