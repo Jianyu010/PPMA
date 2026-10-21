@@ -60,8 +60,10 @@ def test_gate_jobs_fetch_main_scripts_without_git() -> None:
         assert source.count(fetch + "--retry-max-time 55") == jobs
         assert "/contents/scripts/$f?ref=$REF" in source
     queue = (WORKFLOWS / "gate-queue.yml").read_text(encoding="utf-8")
-    # main's rules, at one commit: ci_gate.py and ci_merge.py from one tree (#513 review)
-    assert queue.count("REF: ${{ github.sha }}") == 3
+    # Trusted main rules, at the commit that supplied this workflow. This must never be
+    # github.sha: review-comment events set that to the PR merge commit (#986 review F1).
+    assert queue.count("REF: ${{ github.workflow_sha }}") == 3
+    assert "REF: ${{ github.sha }}" not in queue
     assert "for f in ci_gate.py ci_merge.py; do" in queue
     assert "working-directory: ${{ runner.temp }}/gate" in queue
 
