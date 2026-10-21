@@ -5,7 +5,6 @@ and deterministic Core identities. Cassette replay changes only the explicit
 model-provenance adapter prefix, not the domain trace.
 """
 
-import asyncio
 import itertools
 from datetime import UTC, datetime
 from functools import partial
@@ -57,7 +56,8 @@ async def test_full_api_take_replays_without_engine_and_with_same_domain_ledger(
     fixed_wire = bootstrap._wire
 
     def wired(*args: Any, **kwargs: Any) -> Any:
-        return fixed_wire(*args, clock=lambda: AT, **kwargs)
+        kwargs.setdefault("clock", lambda: AT)
+        return fixed_wire(*args, **kwargs)
 
     monkeypatch.setattr(bootstrap, "_wire", wired)
     monkeypatch.setattr(bootstrap, "_utcnow", lambda: AT)
@@ -89,13 +89,15 @@ async def test_full_api_take_replays_without_engine_and_with_same_domain_ledger(
         async with app.router.lifespan_context(app):
             for name in ("notes", "diet", "mail") if multi_app else ("notes",):
                 await v0.register(app, v0.manifest(name))
+            assert await app.state.runtime.settle(10.0), "registration work did not settle"
             decisions = await v0.records(app, "decisions/")
             for event in events:
                 before = len(decisions)
                 await v0.post(app, event)
                 decisions = await v0.wait_for(partial(_decisions_after, app, before))
                 assert len(decisions) > before
-            await asyncio.sleep(0.05)
+                assert await app.state.runtime.settle(10.0), "event work did not settle"
+            assert await app.state.runtime.settle(10.0), "final work did not settle"
             ledger = [entry.model_dump(mode="json") for entry in await v0.ledger_messages(app)]
             state = await v0.records(app, "surface/entries/")
             tally: dict[str, Any] = app.state.local.inference.__self__.snapshot()
@@ -132,5 +134,6 @@ async def test_full_api_take_replays_without_engine_and_with_same_domain_ledger(
     )
     assert replayed[2]["live"]["asks"] == 0, "no replay may use a live agent"
     assert replayed[2]["hits"]["asks"] > 0, "this must exercise actual cassette hits"
+    assert not any(m["type"] == "ppma.trigger_failed" for m in replayed[0])
     assert _canonical(replayed[0]) == _canonical(recorded[0])
     assert _canonical(replayed[1]) == _canonical(recorded[1])
