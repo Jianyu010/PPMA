@@ -66,6 +66,9 @@ user, hand a larger piece of work to a mission, install or change a plan, or do 
   too. When an answer puts a matter off or waves it away ("later", "don't worry about it"), the
   question is closed: leave it until the user raises it again. PPMA withholds an ask that repeats
   one the user left unanswered.
+- When you ask a question similar to one the user answered before (`ASKED` shows each answer),
+  offer their past answers as `options`, keeping `allow_free_text` true, so the user can choose
+  instead of retyping. Drop the answers that no longer fit and put the most likely first.
 - `target` is always an app id, never a command name. Every app accepts the standard `ui.*`
   commands, except an app that lists `ui_commands`: it takes only those. Send them to
   the app the event came in (`came_in`) when the matter is that app's own. Send them to

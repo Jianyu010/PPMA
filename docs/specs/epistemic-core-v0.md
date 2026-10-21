@@ -447,6 +447,17 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
   repeats one of those (its question shares three content words, most of the shorter one's; on an
   entry that ask served, two and half), with the earlier ask named. Sharing an entry alone is not
   a repeat.
+- **Suggested answers** (#1045): an answered ask keeps the user's answer text too (`ASKED` shows
+  it), and a `ui.ask` whose question is similar to one answered before — the same repeat measure,
+  or the looser overlap on a shared `about` entry — offers those past answers as quick-choice
+  `options` (at most three, `allow_free_text` kept true). Each past answer scores per ask: its
+  question's word overlap times an exponential recency decay (half-life 30 days), summed per
+  answer over its asks and grouped case- and whitespace-insensitively (the latest original
+  wording kept), so an answer used often long ago loses to a rarer one from this year; one prior
+  similar answer is enough. The framing tells the model to offer them itself — it may drop ones
+  that no longer fit and reorder — and the Core fills them in when the model sends none: the
+  strings are the user's own earlier words, never the Core's, and options the model gave are
+  left alone.
 
 ### 8.3 Tool choice
 

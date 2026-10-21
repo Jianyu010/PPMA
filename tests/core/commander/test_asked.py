@@ -1,13 +1,24 @@
-"""``asked``: how a ``ui.ask`` ended and which new ask repeats one left unanswered (#690)."""
+"""``asked``: how a ``ui.ask`` ended, which new ask repeats one left unanswered (#690), and
+which past answers a similar question offers as quick choices (#1045)."""
 
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from ppma.core.commander.asked import ASKED_LIMIT, past_asks, recent, repeated, similar
+from ppma.core.commander.asked import (
+    ASKED_LIMIT,
+    past_asks,
+    recent,
+    repeated,
+    similar,
+    suggested_answers,
+)
 from ppma.core.commander.work import WorkRecord
 from ppma_contracts.standard import UI_ASK, UI_NOTIFY
 
 NOW = datetime(2026, 10, 18, 12, tzinfo=UTC)
+
+WHO = "Who should I assign to review issue 685?"
+WHO_NEXT = "Who should I assign to review issue 701?"
 
 
 def _ask(work_id: str, status: str, answer: Any = None, **fields: Any) -> WorkRecord:
@@ -21,6 +32,20 @@ def _ask(work_id: str, status: str, answer: Any = None, **fields: Any) -> WorkRe
         answer=answer,
         question=fields.pop("question", "Which dispatch did issue 685 mean?"),
         **fields,
+    )
+
+
+def _answered(
+    work_id: str, question: str, answer: str, *, days: float = 1.0, about: tuple[str, ...] = ()
+) -> WorkRecord:
+    """A settled, answered ``ui.ask`` of ``days`` ago."""
+    return _ask(
+        work_id,
+        "settled",
+        {"status": "executed", "result": {"answer": answer}},
+        question=question,
+        issued_at=NOW - timedelta(days=days),
+        about=about,
     )
 
 
@@ -42,6 +67,14 @@ def test_how_an_ask_ended() -> None:
         "d": "dismissed",
         "e": "expired",
         "f": "answered",
+    }
+    # the answer text is kept only on an ask that ended answered (#1045)
+    assert {ask.id: ask.answer for ask in asks} == {
+        "b": None,
+        "c": None,
+        "d": None,
+        "e": None,
+        "f": "later",
     }
 
 
@@ -86,3 +119,66 @@ def test_short_different_questions_are_not_repeats() -> None:
         "Which dispatch does issue 685 refer to? I have no record of it.",
     )
     assert not similar("", "anything")
+
+
+def test_suggested_answers_rank_recency_over_old_frequency() -> None:
+    """#1045: an answer used once this week beats one used often half a year ago, and one prior
+    similar answer is enough."""
+    older = [
+        _answered(
+            f"old{i}",
+            f"Who should I assign to review issue {issue}?",
+            "Sam",
+            days=181 - i,
+        )
+        for i, issue in enumerate((600, 601, 602))
+    ]
+    past = past_asks([_answered("new", WHO, "me", days=2), *older])
+    assert suggested_answers(past, WHO_NEXT, (), NOW) == ("me", "Sam")
+
+
+def test_only_a_similar_answered_ask_suggests() -> None:
+    past = past_asks(
+        [
+            _answered("elsewhere", "What heart rate is too high?", "92 bpm", days=1),
+            _ask(
+                "dismissed",
+                "settled",
+                {"status": "dismissed", "result": None},
+                question=WHO,
+            ),
+            _ask("silent", "silent", question=WHO),
+        ]
+    )
+    assert suggested_answers(past, WHO_NEXT, (), NOW) == ()
+
+
+def test_a_shared_entry_loosens_the_similarity_a_suggested_answer_needs() -> None:
+    on_entry = _answered("on_entry", "Who should take over issue 685?", "me", about=("e1",))
+    past = past_asks([on_entry])
+    looser = "Who should take issue 701?"  # two shared content words: not similar on its own
+    assert suggested_answers(past, looser, (), NOW) == ()
+    assert suggested_answers(past, looser, ("e1",), NOW) == ("me",)
+
+
+def test_suggested_answers_group_by_wording_and_keep_the_latest() -> None:
+    past = past_asks(
+        [
+            _answered("lower", WHO, "me", days=10),
+            _answered("upper", WHO, "Me", days=1),
+            _answered("other", WHO, " Sam ", days=5),
+        ]
+    )
+    # "me" twice sums above "Sam" once, and the latest original wording is the one shown
+    assert suggested_answers(past, WHO_NEXT, (), NOW) == ("Me", "Sam")
+
+
+def test_suggested_answers_stop_at_the_limit_and_drop_decayed_away_ones() -> None:
+    past = past_asks(
+        [
+            _answered(f"l{i}", WHO, answer, days=i + 1)
+            for i, answer in enumerate(("me", "Sam", "Alex", "Kim"))
+        ]
+        + [_answered("ancient", WHO, "Robin", days=730)]
+    )
+    assert suggested_answers(past, WHO, (), NOW) == ("me", "Sam", "Alex")

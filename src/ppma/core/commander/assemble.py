@@ -66,6 +66,13 @@ Asked before (#690): a ``ui.ask`` that repeats a recent ask the user left unansw
 expired or silent; ``asked.repeated``: it serves an entry that ask served, or asks nearly the
 same) is withheld as unmet with the earlier ask named. Silence is an answer: it never brings the
 same question back.
+
+Suggested answers (#1045): a ``ui.ask`` the model sends with no ``options`` gains the user's past
+answers to similar questions as quick choices (``asked.suggested_answers``: relevance times a
+recency decay, at most three, one prior answer enough) and keeps ``allow_free_text`` true. The
+fill happens after the checks, at issue: the strings are the user's own earlier words, so the
+Core invents no text, and they do not pass the copied-content check. Options the model gave are
+left alone, in their order.
 """
 
 import logging
@@ -395,7 +402,7 @@ class _Assembly:
             CommandDraft(
                 target=answered.target,
                 type=answered.type,
-                args=dict(answered.args),
+                args=self._suggested_args(answered),
                 confidence=min(1.0, max(0.0, answered.confidence)),
                 calibrated=False,
                 rationale=rationale if rationale is not None else answered.reason,
@@ -453,6 +460,30 @@ class _Assembly:
             f"{earlier.ended} on {earlier.asked_at.date().isoformat()}; silence or a dismissal "
             "is an answer, do not ask it again"
         )
+
+    def _suggested_args(self, answered: CommandAnswer) -> dict[str, object]:
+        """The command's args; a ``ui.ask`` without ``options`` gains the user's past answers to
+        similar questions as quick choices (#1045).
+
+        Called once the command passed every check: the options are the user's own earlier
+        words (never the Core's), so they do not go through the copied-content check, and
+        ``allow_free_text`` is kept true so the user can still answer freely. A command the
+        model gave options keeps them as they are.
+        """
+        args: dict[str, object] = dict(answered.args)
+        if answered.type != UI_ASK or args.get("options"):
+            return args
+        suggested = asked.suggested_answers(
+            self._view.asked,
+            str(args.get("question", "")),
+            answered.about,
+            self._settings.now,
+        )
+        if not suggested:
+            return args
+        args["options"] = list(suggested)
+        args["allow_free_text"] = True
+        return args
 
     def _asks_in_row(self) -> int:
         """A new ``ui.ask``'s place in its chain: one more than the longest chain of an answered
