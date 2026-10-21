@@ -12,9 +12,10 @@ envelope's ``tool_scope`` (app commands) is shown as ``EFFECTS`` to propose, nev
 ``MissionHarness`` is the shared part (the request, the answer parsing, the result); a subclass
 names the agent for an envelope. ``WorkspaceHarness`` (``workspace``) is the other one: a fresh
 tool-using agent per dispatch, confined to the workspace (#164). Every result carries the
-request's rendered body as ``sent_input`` (``None`` when it is not exactly what the agent was
-sent, #1009): the text the Core keeps on a Worker, so the next mission's request extends this
-one verbatim.
+request's rendered body as ``sent_input`` (``None`` when it is not exactly the body the agent
+was given, #1009): the text the Core keeps on a Worker. A message-based agent sends it as the
+request's last user message, so the next mission's request extends this one verbatim; an agent
+that takes one prompt saw it as that prompt's body, so the Worker still keeps what it was asked.
 """
 
 import json
@@ -335,9 +336,9 @@ def _text(value: str | None) -> str | None:
 
 
 def _sent_input(request: AskRequest) -> str | None:
-    """The body the request ends with, when that is exactly what the agent is sent as its last
-    user message (no attachments; #1009): the text a Worker keeps verbatim, so the next
-    mission's request extends this one. Otherwise ``None``: not known."""
+    """The body the request ends with, when that is exactly the body every agent renders for it
+    (no attachments, whose rendering depends on the agent; #1009): a message-based agent's last
+    user message, a single-prompt agent's closing section. Otherwise ``None``: not known."""
     return None if request.attachments else render_body(request)
 
 
