@@ -35,7 +35,7 @@ from tests.core.ingestor.helpers import (
 pytestmark = pytest.mark.anyio
 
 
-def stream_event(state: str, *, message_id: str = EVENT) -> Any:
+def stream_event(state: str, *, message_id: str = EVENT, since: int = 0) -> Any:
     """A trusted ``ppma.app_stream_status`` observation of the notes command stream."""
     return message(
         message_id=message_id,
@@ -45,7 +45,7 @@ def stream_event(state: str, *, message_id: str = EVENT) -> Any:
             "app": "notes",
             "state": state,
             "reason": "No command stream after the disconnect grace period.",
-            "since": at(0).isoformat(),
+            "since": at(since).isoformat(),
         },
     )
 
@@ -56,11 +56,11 @@ DISCONNECT_SCRIPT = {
 }
 
 
-async def outage(app: str, *entries: str) -> Delta:
+async def outage(app: str, *entries: str, since: int = 0) -> Delta:
     """The stored outage record naming ``entries``."""
     return Delta(
         outage_key(app),
-        {"app": app, "event": EVENT2, "since": at(0).isoformat(), "entries": list(entries)},
+        {"app": app, "event": EVENT2, "since": at(since).isoformat(), "entries": list(entries)},
     )
 
 
@@ -226,3 +226,15 @@ async def test_a_repeat_disconnect_keeps_the_still_active_entries_it_inherits() 
     )
     assert delta(proposal, outage_key("notes"))["entries"] == ["e0001", "s1"]
     assert "stream outage: e0001 holds notes's disconnect" in proposal.rationale
+
+
+async def test_an_ok_handled_after_a_later_disconnect_leaves_that_outage_up() -> None:
+    """Review F1: an ``ok`` from before the recorded disconnect (re-read or retried late) must
+    not retire the newer outage's entries; no later ``ok`` would bring them back."""
+    ingestor, _, state = build(DISCONNECT_SCRIPT)
+    await seed(state, entry("s1", text="notes command stream disconnected", until=at(24)))
+    await write(state, SPACE, (await outage("notes", "s1", since=5),))
+    proposal = await ingestor.ingest(
+        SPACE, stream_event("ok", message_id=EVENT3, since=2), skip_gate=True, decision_id=DECISION
+    )
+    assert "s1" not in entries_of(proposal) or entries_of(proposal)["s1"].active

@@ -73,6 +73,19 @@ def _stream_back(stream: StateRecord | None, disconnected_at: datetime) -> bool:
         return False
 
 
+def _newer_outage(record: Mapping[str, Any], ok_since: datetime) -> bool:
+    """True when the outage ``record`` began after this ``ok``: the ``ok`` is handled late (a
+    refused event re-read, a lane retry) and must not retire a newer outage's entries. A record
+    without a readable ``since`` is not newer (#603 review F1)."""
+    since = record.get("since")
+    if not isinstance(since, str):
+        return False
+    try:
+        return datetime.fromisoformat(since) > ok_since
+    except ValueError:
+        return False
+
+
 def _retire_entries(
     surfaces: Surfaces,
     actor: Actor,
@@ -157,7 +170,7 @@ async def apply_stream_liveness(
         if record is None:
             stored = await state.get(space, outage_key(status.app))
             record = stored.value if stored is not None else None
-        if record is None:
+        if record is None or _newer_outage(record, status.since):
             continue
         _retire_entries(
             surfaces,
