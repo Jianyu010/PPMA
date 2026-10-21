@@ -18,10 +18,11 @@ let fallback = DEFAULT;
 // unreported_read are null when the backend does not report cache use.
 let lastKnown = null;
 
-// #677: The tooltip on a split row: why cached input is cheap, without dollar figures.
-const CACHE_TOOLTIP =
-  "cached input is read from the provider's prompt cache, " +
-  "at a small fraction of the price of new input";
+// #677: Why cached input is cheap, without dollar figures: a visible line under split rows,
+// since the dock takes no pointer events and a title tooltip would never show (#1051 F1).
+export const CACHE_NOTE =
+  "Cached input is read from the provider's prompt cache, " +
+  "at a small fraction of the price of new input.";
 
 // Quick values that fill the free-form threshold field. 0 disables the warning.
 export const WARNING_LEVELS = [
@@ -278,10 +279,12 @@ export function formatTokenCount(value) {
 // Locale-independent (no grouping), unlike the full totals the fallback rows show.
 export function formatCompact(value) {
   if (!Number.isFinite(value) || value < 0) return String(value);
+  if (value < 1000) return String(Math.round(value));
+  // The largest suffix whose rounded value is at least 1, so 999,950 is "1M", never "1000k"
+  // or the raw digits (#1051 F2).
   for (const [suffix, scale] of [["B", 1e9], ["M", 1e6], ["k", 1e3]]) {
-    if (value < scale) continue;
     const scaled = Math.round((value / scale) * 10) / 10;
-    if (scaled < 1000) return `${scaled % 1 === 0 ? scaled : scaled.toFixed(1)}${suffix}`;
+    if (scaled >= 1) return `${scaled % 1 === 0 ? scaled : scaled.toFixed(1)}${suffix}`;
   }
   return String(Math.round(value));
 }
@@ -384,7 +387,7 @@ export function renderUsage({ display = null, warning = null } = {}) {
   const callsPart = (calls) =>
     Number.isSafeInteger(calls) ? ` · ${calls.toLocaleString()} calls` : "";
   const splitRow = (label, counts) =>
-    h("div", { class: "usage-display-row", title: CACHE_TOOLTIP },
+    h("div", { class: "usage-display-row" },
       h("span", { class: "usage-display-label" }, label),
       h("span", { class: "usage-display-value" },
         `${formatCompact(counts.uncached)} new · ${formatCompact(counts.cache_read)} cached` +
@@ -431,6 +434,9 @@ export function renderUsage({ display = null, warning = null } = {}) {
         : [
             usageRow("Session", counters.session),
             usageRow("Total", counters.total),
+            (counters.session.split || counters.total.split)
+              ? h("div", { class: "usage-display-note" }, CACHE_NOTE)
+              : null,
             counters.unreported_read !== null && counters.unreported_read > 0
               ? h("div", { class: "usage-display-note" },
                   `Cache use not reported for ${counters.unreported_read.toLocaleString()} asks: ` +

@@ -1049,7 +1049,8 @@ def test_usage_cache_split_parsing_clamp_and_billable_warning_are_pure() -> None
       observed.unknownCache = uncachedInput(5000, null);
       observed.billable = billableTokens(30000, 5000, 25000);
       observed.compact = [formatCompact(340000), formatCompact(1200000),
-        formatCompact(20000), formatCompact(1500), formatCompact(990), formatCompact(0)];
+        formatCompact(20000), formatCompact(1500), formatCompact(990), formatCompact(0),
+        formatCompact(999950), formatCompact(999), formatCompact(999999999)];
       // A session with per-field counts on both sides splits; the warning sees only the
       // billable-equivalent part.
       const counters = usageCounters(
@@ -1100,7 +1101,7 @@ def test_usage_cache_split_parsing_clamp_and_billable_warning_are_pure() -> None
         "clamped": 0,
         "unknownCache": 5000,
         "billable": 10000,
-        "compact": ["340k", "1.2M", "20k", "1.5k", "990", "0"],
+        "compact": ["340k", "1.2M", "20k", "1.5k", "990", "0", "1M", "999", "1B"],
         "session": {
             "tokens": 5000,
             "calls": 2,
@@ -1455,10 +1456,10 @@ def test_usage_display_splits_cached_input_and_warns_on_billable_only() -> None:
         `10k new · 340k cached · 2k out · ${loc(4)} calls`);
       const noteShown = display.textContent.includes(
         `Cache use not reported for ${loc(3)} asks: their input is counted as new`);
-      const tooltipShown = display.flatten().some(node =>
-        node.attrs.title ===
-        "cached input is read from the provider's prompt cache, "
-          + "at a small fraction of the price of new input");
+      // The dock takes no pointer events, so the explanation is a visible line (#1051 F1).
+      const cacheNoteShown = display.textContent.includes(
+        "Cached input is read from the provider's prompt cache")
+        && !display.flatten().some(node => node.attrs.title !== undefined);
       // 352,000 tokens but only 12,000 billable: no warning at the 20k threshold.
       const silentWhileCached = warning.children.length === 0;
       // Billable input crosses the threshold: output grows past it.
@@ -1505,10 +1506,10 @@ def test_usage_display_splits_cached_input_and_warns_on_billable_only() -> None:
         && display.textContent.includes(`${loc(450000)} tokens · ${loc(7)} calls`)
         && !display.textContent.includes("new ·")
         && !display.textContent.includes("Cache use not reported")
-        && !display.flatten().some(node => node.attrs.title !== undefined)
+        && !display.textContent.includes("Cached input is read")
         && warning.children.length === 0;
       stop();
-      console.log(JSON.stringify({splitShown, noteShown, tooltipShown, silentWhileCached,
+      console.log(JSON.stringify({splitShown, noteShown, cacheNoteShown, silentWhileCached,
         warnedOnBillable, storedFull, sessionFromBaseline, legacySession, fellBack, reads}));
     """.replace("__CLIENT__", json.dumps(client)).replace("__USAGE__", json.dumps(usage))
     result = subprocess.run(
@@ -1523,7 +1524,7 @@ def test_usage_display_splits_cached_input_and_warns_on_billable_only() -> None:
     assert json.loads(result.stdout) == {
         "splitShown": True,
         "noteShown": True,
-        "tooltipShown": True,
+        "cacheNoteShown": True,
         "silentWhileCached": True,
         "warnedOnBillable": True,
         "storedFull": '{"tokens":375000,"calls":4,"input":350000,"output":25000,'

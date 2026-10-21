@@ -1,7 +1,8 @@
 - 2026-10-21 — **The usage panel splits cached and uncached tokens (#677)**: each row of the
   GUI's usage dock reads `<uncached> new · <cached> cached · <output> out · <calls> calls` in
   compact numbers (`/_local/status`'s `input_tokens` includes the cached part; the uncached
-  part is `input_tokens - cache_read_tokens`, clamped at zero), with a tooltip on the row and
+  part is `input_tokens - cache_read_tokens`, clamped at zero), with a line saying why cached
+  input is cheap and
   a note line for asks whose engine did not report cache use. The warning threshold now
   applies to billable-equivalent tokens — uncached input plus output; cached input is
   excluded — and the threshold setting in the GUI says so. A session baseline stores the
