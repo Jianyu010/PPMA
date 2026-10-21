@@ -3,6 +3,7 @@
 
 import { inference } from "./client.js";
 import { fill, h } from "./dom.js";
+import { locale, t } from "./i18n.js";
 
 const THRESHOLD_KEY = "ppma:usage-warning-tokens:v1";
 const SESSION_KEY = "ppma:usage-session:v1";
@@ -17,11 +18,11 @@ let lastKnownCalls = null;
 
 // Quick values that fill the free-form threshold field. 0 disables the warning.
 export const WARNING_LEVELS = [
-  { tokens: 0, label: "Off" },
-  { tokens: 10000, label: "10k" },
-  { tokens: 20000, label: "20k" },
-  { tokens: 50000, label: "50k" },
-  { tokens: 100000, label: "100k" },
+  { tokens: 0, label: t("Off") },
+  { tokens: 10000, label: t("10k") },
+  { tokens: 20000, label: t("20k") },
+  { tokens: 50000, label: t("50k") },
+  { tokens: 100000, label: t("100k") },
 ];
 
 // Any non-negative integer is a valid threshold; floats round to the nearest whole number.
@@ -144,8 +145,8 @@ export function acknowledgedMultipleFor(threshold, sessionTokens) {
 // #779: "20k" for round thousands, else the plain localized number.
 export function formatTokenCount(value) {
   if (!Number.isFinite(value) || value < 0) return String(value);
-  if (value >= 1000 && value % 1000 === 0) return `${value / 1000}k`;
-  return Math.round(value).toLocaleString();
+  if (value >= 1000 && value % 1000 === 0) return t("{n}k", { n: value / 1000 });
+  return Math.round(value).toLocaleString(locale());
 }
 
 // #779: Whether a *saved* Backend change differs from the previously saved one: the backend
@@ -230,8 +231,11 @@ export function renderUsage({ display = null, warning = null } = {}) {
     h("div", { class: "usage-display-row" },
       h("span", { class: "usage-display-label" }, label),
       h("span", { class: "usage-display-value" },
-        `${tokens.toLocaleString()} tokens` +
-          (Number.isSafeInteger(calls) ? ` · ${calls.toLocaleString()} calls` : "")));
+        Number.isSafeInteger(calls)
+          ? t("{tokens} tokens · {calls} calls", {
+            tokens: tokens.toLocaleString(locale()), calls: calls.toLocaleString(locale()),
+          })
+          : t("{tokens} tokens", { tokens: tokens.toLocaleString(locale()) })));
 
   const dismiss = () => {
     if (stopped || session === null) return;
@@ -269,19 +273,19 @@ export function renderUsage({ display = null, warning = null } = {}) {
       fill(display, counters === null
         ? null
         : [
-            counterRow("Session", counters.session.tokens, counters.session.calls),
-            counterRow("Total", counters.total.tokens, counters.total.calls),
-            stale && h("div", { class: "usage-display-note" }, "Not current: PPMA's usage could not be read just now"),
+            counterRow(t("Session"), counters.session.tokens, counters.session.calls),
+            counterRow(t("Total"), counters.total.tokens, counters.total.calls),
+            stale && h("div", { class: "usage-display-note" }, t("Not current: PPMA's usage could not be read just now")),
           ]);
     }
     if (!warning) return;
     if (counters !== null && shouldWarn(limit, counters.session.tokens, readAcknowledged())) {
       fill(warning, h("div", { class: "usage-warning", role: "status", "data-usage-warning": "" },
         h("span", { class: "usage-warning-text" },
-          `Usage warning: token usage passed threshold of ${formatTokenCount(limit)}`),
+          t("Usage warning: token usage passed threshold of {limit}", { limit: formatTokenCount(limit) })),
         h("button", {
           class: "usage-warning-dismiss", type: "button",
-          "aria-label": "Dismiss usage warning", onclick: dismiss,
+          "aria-label": t("Dismiss usage warning"), onclick: dismiss,
         }, "×")));
     } else {
       fill(warning);
