@@ -87,17 +87,51 @@ async def smoke(root: Path) -> None:
     # App processes never inherit the owner credential.
     env.pop("PPMA_OWNER_TOKEN", None)
 
-    def start(name: str) -> None:
-        child_env = {**env, "NATIVE_APP_ID": name, "NATIVE_APP_PORT": str(ports[name])}
-        with (root / f"{name}.log").open("ab") as log:
-            children[name] = subprocess.Popen(
-                [sys.executable, "-m", "tests.native_app"],
-                cwd=ROOT,
-                env=child_env,
-                stdout=log,
-                stderr=log,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
+    async def ready(name: str, nonce: str) -> bool:
+        """Whether this App (its own nonce, not a process on a raced port) became ready."""
+        child = children[name]
+        async with httpx.AsyncClient(trust_env=False, timeout=1) as probe:
+            for _ in range(200):
+                if child.poll() is not None:
+                    return False
+                try:
+                    answer = await probe.get(f"http://127.0.0.1:{ports[name]}/ready")
+                    body = answer.json()
+                    if answer.status_code == 200 and body.get("nonce") == nonce:
+                        return True
+                except (httpx.HTTPError, ValueError, AttributeError):
+                    pass
+                await asyncio.sleep(0.1)
+        return False
+
+    async def start(name: str, *, fresh_port: bool) -> None:
+        """Start ``name`` and wait until it is ready; a first start retries a port lost to a race.
+
+        A restart keeps its port: the saved pairing points at that address.
+        """
+        for _ in range(3 if fresh_port else 1):
+            nonce = secrets.token_urlsafe(16)
+            child_env = {
+                **env,
+                "NATIVE_APP_ID": name,
+                "NATIVE_APP_PORT": str(ports[name]),
+                "NATIVE_APP_NONCE": nonce,
+            }
+            with (root / f"{name}.log").open("ab") as log:
+                children[name] = subprocess.Popen(
+                    [sys.executable, "-m", "tests.native_app"],
+                    cwd=ROOT,
+                    env=child_env,
+                    stdout=log,
+                    stderr=log,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            if await ready(name, nonce):
+                return
+            stop(name)
+            if fresh_port:
+                ports[name] = free_port()
+        raise RuntimeError(f"The {name} App never became ready; see {root / f'{name}.log'}")
 
     def stop(name: str) -> None:
         process = children.pop(name)
@@ -109,8 +143,8 @@ async def smoke(root: Path) -> None:
             base_url=base, headers={"Authorization": f"Bearer {owner}"}, trust_env=False, timeout=10
         ) as http:
             await wait_for(http, "/_local/apps", lambda value: value == [])
-            for name in ports:
-                start(name)
+            for name in list(ports):
+                await start(name, fresh_port=True)
             await wait_for(http, "/_local/apps/available", lambda value: len(value) == 3)
             for name in ports:
                 selection = (
@@ -154,7 +188,7 @@ async def smoke(root: Path) -> None:
                     for item in value
                 ),
             )
-            start("health")
+            await start("health", fresh_port=False)
             await wait_for(
                 http,
                 "/_local/apps",
