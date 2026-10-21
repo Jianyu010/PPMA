@@ -104,7 +104,7 @@ def test_all_agent_kinds_replay_without_engine_egress(
 
 
 @pytest.mark.parametrize("kind", wiring.AGENTS)
-@pytest.mark.parametrize("policy", ("s1", "s2"))
+@pytest.mark.parametrize("policy", ["s1", "s2"])
 def test_runtime_replay_policy_never_constructs_live_engine(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, policy: str
 ) -> None:
@@ -157,3 +157,79 @@ def test_s1_requires_pinned_version_before_engine_setup(tmp_path: Path) -> None:
         )
     with pytest.raises(ValueError, match="replay_policy must"):
         wiring.build_agent("fake", clock=lambda: RECORDED_AT, replay_policy="unknown")
+
+
+@pytest.mark.parametrize("policy", ["s1", "s2"])
+def test_empty_cassette_records_under_selected_policy_and_replays(
+    tmp_path: Path, policy: str
+) -> None:
+    """F1: empty CassetteStore is falsy, but S1 recording must remain S1."""
+    path = tmp_path / "roundtrip.json"
+    request = _request()
+    store = CassetteStore.open(path, mode="record")
+    assert len(store) == 0
+    version = "pinned-revision-1" if policy == "s1" else None
+    recorder = wiring.build_agent(
+        "fake",
+        clock=lambda: RECORDED_AT,
+        cassette=store,
+        inference_mode="record",
+        replay_policy=policy,
+        replay_engine_version=version,
+    )
+    recorded = asyncio.run(recorder.ask(request))
+    assert recorded.provenance.adapter == "record:fake"
+    if policy == "s1":
+        assert version is not None
+        assert store.get("ask", s1_request_key(request, engine="fake", version=version))
+        assert store.get("ask", ask_request_key(request)) is None
+    replayer = wiring.build_agent(
+        "fake",
+        clock=lambda: RECORDED_AT,
+        cassette=CassetteStore.open(path, mode="replay"),
+        inference_mode="replay",
+        replay_policy=policy,
+        replay_engine_version=version,
+    )
+    assert isinstance(replayer, ReplayAgent)
+    assert replayer._inner is None
+    replayed = asyncio.run(replayer.ask(request))
+    assert replayed.text == recorded.text
+    assert replayed.provenance.adapter == "replay:fake"
+    assert replayed.provenance.at == recorded.provenance.at
+
+
+@pytest.mark.parametrize("agent_kind", ["configured", "handed-in"])
+def test_build_rejects_unstable_s1_agent_identity(
+    tmp_path: Path, agent_kind: str
+) -> None:
+    """F2: configured or injected engines must not silently take an S2 key."""
+    from ppma.bootstrap import build
+    from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+
+    with pytest.raises(ValueError, match="statically selected agent"):
+        build(
+            "default",
+            agent="configured" if agent_kind == "configured" else "fake",
+            agent_instance=FakeAgent() if agent_kind == "handed-in" else None,
+            inference="replay",
+            cassette=tmp_path / "unused.json",
+            replay_policy="s1",
+            replay_engine_version="pinned-revision-1",
+        )
+
+
+def test_build_rejects_invalid_or_inert_s1_policy(tmp_path: Path) -> None:
+    from ppma.bootstrap import build
+
+    with pytest.raises(ValueError, match="replay_policy must"):
+        build("fake", replay_policy="invalid")
+    with pytest.raises(ValueError, match="record or replay"):
+        build("fake", replay_policy="s1", replay_engine_version="pinned")
+    with pytest.raises(ValueError, match="pinned replay_engine_version"):
+        build(
+            "fake",
+            inference="replay",
+            cassette=tmp_path / "unused.json",
+            replay_policy="s1",
+        )
