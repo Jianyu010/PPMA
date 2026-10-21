@@ -113,7 +113,7 @@ export function renderBackup(root) {
             ],
       messageFor("backup"),
       messageFor("move"),
-      h("p", { class: "hint" }, ...tx("To restore, quit PPMA and run {cmd} (it fills an empty data directory).", { cmd: h("span", { class: "mono" }, "ppma restore <backup folder>") })),
+      h("p", { class: "hint" }, ...tx("To restore, quit PPMA and run {cmd} (it fills an empty data directory).", { cmd: h("span", { class: "mono" }, t("ppma restore <backup folder>")) })),
     );
   };
 

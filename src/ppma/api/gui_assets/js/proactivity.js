@@ -152,9 +152,10 @@ export function renderProactivity(root) {
       button.classList.toggle("is-current", index === state.index);
     });
     const label = root.querySelector("[data-summary-name]");
-    if (label) label.textContent = shown ? `${name}. ` : "";
+    if (label) label.textContent = shown ? t("{level}. ", { level: name }) : "";
     const text = root.querySelector("[data-summary-text]");
-    if (text) text.textContent = shown?.summary ?? "";
+    // PPMA's five summaries are the fixed sentences client.js lists, so the catalog has them.
+    if (text) text.textContent = shown?.summary ? t(shown.summary) : "";
   };
 
   draw();
