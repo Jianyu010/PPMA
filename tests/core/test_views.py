@@ -8,7 +8,7 @@ manifests round-trip, and unknown views, dispatches, decisions and manifests are
 
 import asyncio
 import itertools
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -364,6 +364,44 @@ def test_a_pending_wake_is_traced_to_its_event_once() -> None:
     done, read = asyncio.run(run())
     assert done == set()  # its wake is still pending
     assert read.count("decisions/d1") == 1
+
+
+def test_an_intake_commit_landing_between_the_reads_leaves_the_request_undone() -> None:
+    """#1040: a node and its wake land in one commit, but ``decided_on`` read the wake records
+    first and the node second, so a poll whose reads straddled that commit saw the node with no
+    wake and called the request ``done`` before the Commander had even been asked. The nodes are
+    read first: a node the poll saw was already committed when the poll read the wakes after it,
+    so an absent wake means the Commander consumed it, never that it was not written yet."""
+
+    async def run() -> set[str]:
+        state = InMemoryStateStore()
+        at = datetime(2026, 10, 21, tzinfo=UTC)
+        event, made = "req1", "d1"
+        provenance = CommitProvenance(actor="t", trigger="t", decision_id=None, basis=(), at=at)
+        listed = state.list
+
+        async def straddled(space: str, *, prefix: str = "") -> Sequence[StateRecord]:
+            found = await listed(space, prefix=prefix)
+            if prefix == "surface/wake/":
+                # The intake commit lands right after the poll read the wake records.
+                await state.commit(
+                    "me",
+                    [
+                        StateChange(f"skeleton/nodes/{event}", {"node_id": event}),
+                        StateChange(records.decision_key(made), {"trigger": event}),
+                        StateChange(f"surface/wake/{made}", {"kinds": ["user_request"]}),
+                    ],
+                    provenance,
+                )
+            return found
+
+        state.list = straddled  # type: ignore[method-assign]  # land the commit between the reads
+        done = await Views(state).decided_on("me", ["req1"])
+        # The wake is pending now: the next poll, on the committed state, still says undone.
+        plain = await Views(state).decided_on("me", ["req1"])
+        return done | plain
+
+    assert asyncio.run(run()) == set()
 
 
 def test_the_latest_requests_are_read_back_from_near_the_head() -> None:
