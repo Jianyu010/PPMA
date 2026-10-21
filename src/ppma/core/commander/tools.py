@@ -146,6 +146,19 @@ def render_tools(
     return json.dumps(block, ensure_ascii=False, sort_keys=True)
 
 
+def qualified_type(target: str, type_: str, manifests: Mapping[str, AppManifest]) -> str:
+    """``type_`` with its app's namespace when the model left it off, else ``type_`` unchanged.
+
+    Every app tool is named ``<app>.<name>``, so a bare ``suggest_meal`` to ``diet`` can only mean
+    ``diet.suggest_meal`` when diet declares it. The live model wrote it that way in three of five
+    answers to a request, and the request then went unanswered (#1008).
+    """
+    manifest = manifests.get(target)
+    if manifest is None or "." in type_ or manifest.tool(f"{target}.{type_}") is None:
+        return type_
+    return f"{target}.{type_}"
+
+
 def check_command(
     target: str, type_: str, args: Mapping[str, Any], manifests: Mapping[str, AppManifest]
 ) -> str | None:

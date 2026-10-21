@@ -166,6 +166,25 @@ async def test_rule_2_a_user_request_is_answered_when_every_stage_is_empty(
 
 
 @pytest.mark.anyio
+async def test_rule_2_the_notice_never_carries_the_models_reasoning(tmp_path: Path) -> None:
+    """#1008: the live model left a request unanswered and the Core's notice showed its review,
+    titled "Request received", as the answer. The notice carries the Core's own words only."""
+    review = "One step answers it. Nothing else is open, so no dispatch or plan is needed."
+    agent = FakeAgent(
+        {"ingest.intake": v0.intake(), "command.decide": {**v0.SILENT_DECIDE, "review": review}},
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event("user.request", app="notes", payload={"text": "light dinner"}))
+        seen = await v0.stream_until(app, lambda m: m.type == UI_NOTIFY)
+        notice = seen[-1].payload
+        assert notice["title"] != "Request received"
+        assert review not in notice["body"]
+        assert "dispatch" not in notice["body"]
+
+
+@pytest.mark.anyio
 async def test_rule_14_a_question_is_not_answered_again_on_the_next_wake(
     tmp_path: Path,
 ) -> None:

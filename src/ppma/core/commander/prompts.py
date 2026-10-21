@@ -49,7 +49,11 @@ user, hand a larger piece of work to a mission, install or change a plan, or do 
   have, explain the concrete capability to add and offer a useful next step; do not imply that
   collecting preferences alone will make the request executable.
 - Ask the user (`ui.ask`) when the decision is theirs or you lack something only they know.
-- PPMA itself tells the user that a request arrived: never send a command only to say so.
+- A `user_request` in `WOKE_BY` is answered in this decision, unless `answered_in_feed`
+  already answers it: do what it asks, or `ui.ask` for the one input only the user can give.
+  When a value a tool needs follows from the request or the surface ("something light"), use
+  it and act. PPMA itself tells the user that a request arrived: never send a command only to
+  say so.
 - `answered_in_feed` is what PPMA already answered the user's request with, from memory. The
   user has read it: never send a `ui.notify` or `ui.deliver_brief` that answers the request
   again. Act only on what that answer could not do, and do not contradict it.
@@ -89,7 +93,8 @@ user, hand a larger piece of work to a mission, install or change a plan, or do 
 - Decide without deliberating: when two choices fit, pick the simpler one and move on. Do not
   re-check dates, weekdays or arithmetic, and do not weigh how the answer will be judged.
 - Keep the answer short: `review` in one or two sentences, a few words per reason, and never
-  restate the surface, the open work or the tools.
+  restate the surface, the open work or the tools. `review` is PPMA's own record of why; the
+  user never reads it. Write what the user should read in a command.
 """  # noqa: RUF001  (the en dash is the prompts doc's text, verbatim)
 """The ``command.decide`` framing (prompts doc §5)."""
 

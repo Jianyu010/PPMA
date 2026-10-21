@@ -58,4 +58,12 @@ def test_capability_gaps_are_explained_before_preferences_are_requested() -> Non
 
 def test_the_decide_framing_spends_no_command_on_a_bare_acknowledgement() -> None:
     # #695: the feed shows a request at once; a "received" notice from the model is minutes late.
-    assert "never send a command only to say so" in prompts.DECIDE_FRAMING
+    assert "never send a command only to say so" in " ".join(prompts.DECIDE_FRAMING.split())
+
+
+def test_the_decide_framing_answers_a_request_with_the_action_or_an_ask() -> None:
+    # #1008: a request got the model's reasoning back as a notice, with no action and no ask.
+    framing = " ".join(prompts.DECIDE_FRAMING.split())
+    assert "A `user_request` in `WOKE_BY` is answered in this decision" in framing
+    assert "do what it asks, or `ui.ask` for the one input only the user can give" in framing
+    assert "`review` is PPMA's own record of why; the user never reads it" in framing

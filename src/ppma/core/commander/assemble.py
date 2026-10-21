@@ -6,8 +6,10 @@ capability cited in the basis, and the others still issue (rule 9). The dispatch
 derives from its deadline (plan §12 deviation 8). A dispatch decided together with a query or
 a ``ui.ask`` that will be issued is held as unmet: the mission would start before the answer it
 may need (#252); the answer wakes the Commander, which dispatches with it in ``OPEN_WORK``. Plan
-ops are validated step by step. The rule 2 fallback adds a core ``ui.notify`` acknowledgement to the
-app a ``user_request`` came from when no ``ui.*`` command targets it. The PPMA inbox in the owner's
+ops are validated step by step. A bare tool name (``suggest_meal`` to ``diet``) is read as the
+target's own tool when it declares one (#1008). The rule 2 fallback adds a Core ``ui.notify`` in its
+own words, never the review, to the app a ``user_request`` came from when neither a ``ui.*`` command
+nor one of that app's tools targets it (#1008). The PPMA inbox in the owner's
 space showed the request at once (#695) and answered it from what PPMA holds while it was taken in
 (a converse turn, ADR-0040), so there the Core adds nothing. ``about`` ids that name no
 entry of the space are dropped from the binding (nothing dangles); the kept ones are cited as
@@ -95,7 +97,13 @@ from ppma.core.commander.holding import (
 from ppma.core.commander.plan_ops import validate_op
 from ppma.core.commander.plans import PlanOp
 from ppma.core.commander.proposal import CommandProposal
-from ppma.core.commander.tools import awaits_answer, check_command, holding_tool, user_target
+from ppma.core.commander.tools import (
+    awaits_answer,
+    check_command,
+    holding_tool,
+    qualified_type,
+    user_target,
+)
 from ppma.core.commander.wakes import WokeBy
 from ppma.core.commander.work import WorkRecord, answer_sources
 from ppma.core.decisions import BasisRef, CommandDraft, DispatchRequest
@@ -127,7 +135,14 @@ MAX_ASKS_IN_ROW = 3
 the default proactivity; each level sets its own (``proactivity.Level.asks_in_row``, #820)."""
 
 ACKNOWLEDGEMENT = "PPMA has noted your request and is looking into it."
-"""The rule 2 acknowledgement's body when the review may not reach the app (rule 13)."""
+"""The rule 2 notice's body when the decision moved something (a command, a mission or a plan)."""
+
+NOT_ACTED = "PPMA could not act on your request with your apps yet."
+"""The rule 2 notice's body when the decision moved nothing. Never the model's review: that is
+PPMA's own record of why, written over the whole surface, not an answer for the user (#1008)."""
+
+RULE_2_TITLE = "About your request"
+"""The rule 2 notice's title."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -397,7 +412,12 @@ class _Assembly:
         return True
 
     def _for_user(self, answered: CommandAnswer) -> CommandAnswer:
-        """A ``ui.*`` in the owner's space goes where the user can see and answer it (#738)."""
+        """A bare tool name gets its app's namespace (#1008); a ``ui.*`` in the owner's space goes
+        where the user can see and answer it (#738)."""
+        type_ = qualified_type(answered.target, answered.type, self._view.manifests)
+        if type_ != answered.type:
+            self.notes.append(f"'{answered.type}' read as {type_}")
+            answered = answered.model_copy(update={"type": type_})
         target = user_target(answered.target, answered.type, self._view.manifests, self._view.space)
         if target == answered.target:
             return answered
@@ -405,17 +425,18 @@ class _Assembly:
         return answered.model_copy(update={"target": target})
 
     def _steps_for_user(self, item: PlanOpAnswer) -> PlanOpAnswer:
-        """The plan's effect steps routed like a command (``_for_user``, #738)."""
+        """The plan's effect steps named and routed like a command (``_for_user``)."""
         steps = []
         for step in item.steps:
             command = step.command
             if command is not None:
-                target = user_target(
-                    command.target, command.type, self._view.manifests, self._view.space
-                )
-                if target != command.target:
+                type_ = qualified_type(command.target, command.type, self._view.manifests)
+                target = user_target(command.target, type_, self._view.manifests, self._view.space)
+                if (target, type_) != (command.target, command.type):
                     step = step.model_copy(
-                        update={"command": command.model_copy(update={"target": target})}
+                        update={
+                            "command": command.model_copy(update={"target": target, "type": type_})
+                        }
                     )
             steps.append(step)
         return item.model_copy(update={"steps": steps})
@@ -678,34 +699,39 @@ class _Assembly:
             fixed_text=True,
         )
 
-    def fallback(self, review: str) -> None:
-        """Rule 2: an acknowledgement to each requesting app no ``ui.*`` command answered."""
+    def fallback(self, *, acted: bool) -> None:
+        """Rule 2: a notice to each requesting app the decision sent nothing user-facing.
+
+        A ``ui.*`` command answers the request, and so does an effect tool of the requesting app
+        itself (``diet.suggest_meal`` when the user asked in diet): the app shows its own result.
+        A query (``effect: none``) or a claim answers PPMA, not the user. The notice carries the
+        Core's own words, never the model's review (#1008).
+        """
         if USER_REQUEST_KIND not in self._woke_by.kinds:
             return
         apps = self._woke_by.requesting_apps
         if not apps:
             self.miss(UI_NOTIFY, f"rule 2: the {USER_REQUEST} wake names no requesting app")
             return
+        # Fixed before the loop: a notice issued here must not change what the next one says.
+        moved = acted or bool(self.commands)
         for app in apps:
-            if app in self.told_for or any(
-                d.target == app and d.type.startswith("ui.") for d in self.commands
-            ):
+            if app in self.told_for or any(self._answers_in(app, d) for d in self.commands):
                 continue
             if flow_check.to_owner(app, UI_NOTIFY, self._view.space):
                 # The inbox showed the request when it came (#695) and answered it from memory
                 # beside its intake (ADR-0040): the user has their answer already.
                 self.notes.append("rule 2: the PPMA inbox answered the request when it came")
                 continue
-            # The review was written over the whole surface; it reaches the app only when all
-            # of that (wake included) may (rule 13). Otherwise the acknowledgement carries no
-            # content of its own. Either way the check is done here, so rule 2 always holds.
-            whole = flow_check.holds(app, self.flow(self.external_ids), self._view.flow)
-            body = (not whole and review.strip()) or ACKNOWLEDGEMENT
             self.command(
                 CommandAnswer(
                     target=app,
                     type=UI_NOTIFY,
-                    args={"title": "Request received", "body": body, "severity": "info"},
+                    args={
+                        "title": RULE_2_TITLE,
+                        "body": ACKNOWLEDGEMENT if moved else NOT_ACTED,
+                        "severity": "info",
+                    },
                     # Never the unplaced ones: naming them would read as rule 12's notice.
                     about=[e for e in self.woke_entries if e not in self.unplaced],
                     confidence=1.0,
@@ -713,6 +739,20 @@ class _Assembly:
                 rationale=RULE_2_RATIONALE,
                 fixed_text=True,
             )
+
+    def _answers_in(self, app: str, draft: CommandDraft) -> bool:
+        """Whether ``draft`` shows the user something in ``app``: a ``ui.*`` command, or one of
+        the app's own tools that is neither a query nor a claim (rule 2)."""
+        if draft.target != app:
+            return False
+        if draft.type.startswith(UI_PREFIX):
+            return True
+        manifests = self._view.manifests
+        return (
+            draft.type.startswith(f"{app}.")
+            and not awaits_answer(app, draft.type, manifests)
+            and holding_tool(app, draft.type, manifests) is None
+        )
 
     def tell_unplaced(self) -> None:
         """Rule 12: a ``ui.notify`` for each entry that became unplaced in the commit that woke us
@@ -837,7 +877,7 @@ def assemble(
     plans = work.plans(answer)
     filter_ops = work.filters(answer)
     work.holding()
-    work.fallback(answer.review)
+    work.fallback(acted=bool(dispatch is not None or plans or filter_ops))
     work.tell_unplaced()
     if _repeats_feed_answer(work.commands, issued_by_model, woke_by, dispatch, plans):
         # Recorded as unmet, so the decision's explanation shows what was not sent and why.

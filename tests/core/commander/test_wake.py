@@ -5,7 +5,12 @@ from typing import Any
 
 import pytest
 
-from ppma.core.commander.assemble import ACKNOWLEDGEMENT, RULE_2_RATIONALE
+from ppma.core.commander.assemble import (
+    ACKNOWLEDGEMENT,
+    NOT_ACTED,
+    RULE_2_RATIONALE,
+    RULE_2_TITLE,
+)
 from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.wakes import APP_REF_PREFIX
 from ppma.core.records import INBOX_APP, OWNER_SPACE
@@ -195,12 +200,14 @@ def _with_query_tool() -> AppManifest:
     return manifest.model_copy(update={"tools": (*manifest.tools, query)})
 
 
-async def _wake_with_query(answer: Any) -> CommandProposal:
+async def _wake_with_query(
+    answer: Any, kinds: tuple[str, ...] = ("surface_change",), refs: tuple[str, ...] = ("s1",)
+) -> CommandProposal:
     state = InMemoryStateStore(clock=clock)
     await seed_system(state, (_with_query_tool(), shell_manifest()))
     await seed(state, SPACE, [entry_delta(entry("s1")), *cleared(SHELL)])
     agent = FakeAgent({"command.decide": answer}, clock=clock)
-    return await commander(state, agent).wake(SPACE, woke())
+    return await commander(state, agent).wake(SPACE, woke(kinds, refs))
 
 
 MISSION = {"goal": "Using the projection, plan recovery runs", "about": ["s1"]}
@@ -278,11 +285,58 @@ def test_rule_2_fallback_notifies_the_requesting_app() -> None:
     assert len(proposal.commands) == 1
     draft = proposal.commands[0]
     assert (draft.target, draft.type) == (SHELL, "ui.notify")
-    assert draft.args["title"] == "Request received"
-    assert draft.args["body"] == "Noted."
+    assert draft.args["title"] == RULE_2_TITLE
+    assert draft.args["body"] == NOT_ACTED
     assert draft.rationale == RULE_2_RATIONALE
     assert draft.calibrated is False
     assert proposal.silence is None
+
+
+def test_rule_2_never_shows_the_model_review_to_the_user() -> None:
+    """#1008: the notice's body was the review, the model's own reasoning ("Nothing else is open,
+    so no dispatch or plan is needed"), even where rule 13 let it reach the app."""
+    review = "One step answers it. Nothing else is open, so no dispatch or plan is needed."
+    proposal, _ = asyncio.run(
+        _wake(
+            decide(review=review, silence="no input"),
+            kinds=("user_request",),
+            refs=("s1", f"{APP_REF_PREFIX}{SHELL}"),
+            clear_shell=True,
+        )
+    )
+    (draft,) = proposal.commands
+    assert draft.args["title"] != "Request received"
+    assert "dispatch" not in draft.args["body"]
+    assert review in proposal.review  # kept on PPMA's own record
+
+
+def test_rule_2_says_work_started_when_the_decision_moved_something() -> None:
+    mission = {"goal": "Look into it", "about": ["s1"], "deadline": at(1).isoformat()}
+    proposal, _ = asyncio.run(
+        _wake(
+            decide(review="Dispatching.", dispatch=mission),
+            kinds=("user_request",),
+            refs=("s1", f"{APP_REF_PREFIX}{SHELL}"),
+            clear_shell=True,
+        )
+    )
+    assert proposal.dispatch is not None
+    (draft,) = proposal.commands
+    assert (draft.target, draft.type) == (SHELL, "ui.notify")
+    assert draft.args["body"] == ACKNOWLEDGEMENT
+
+
+def test_rule_2_the_requesting_apps_own_tool_answers_the_request() -> None:
+    """#1008: a request made in an app is answered by that app's tool (``diet.suggest_meal`` in
+    diet); the Core adds no notice beside it."""
+    proposal, _ = asyncio.run(
+        _wake(
+            decide(commands=[command()]),
+            kinds=("user_request",),
+            refs=("s1", f"{APP_REF_PREFIX}{HEALTH}"),
+        )
+    )
+    assert [(d.target, d.type) for d in proposal.commands] == [(HEALTH, RECORD_ECG)]
 
 
 async def _inbox_wake(review: str) -> CommandProposal:
@@ -324,7 +378,7 @@ def test_rule_2_holds_when_the_surface_may_not_reach_the_app() -> None:
     )
     (draft,) = proposal.commands
     assert (draft.target, draft.type) == (SHELL, "ui.notify")
-    assert draft.args["body"] == ACKNOWLEDGEMENT
+    assert draft.args["body"] == NOT_ACTED
     ((ref, note),) = _unmet_refs(proposal)
     assert ref == f"{SHELL}.ui.ask"
     assert note is not None
@@ -578,3 +632,53 @@ def test_decide_label_failure_is_contained_as_skipped(
     assert proposal.skipped is not None
     assert "labels unavailable" in proposal.skipped
     assert agent.requests == []
+
+
+def test_a_bare_tool_name_is_read_as_the_target_apps_tool() -> None:
+    """#1008: the live model wrote ``suggest_meal`` to ``diet`` for ``diet.suggest_meal``; it was
+    unmet as an unknown tool and the user's request went unanswered."""
+    bare = command(HEALTH, "record_ecg", {}, about=("s1",))
+    proposal, _ = asyncio.run(
+        _wake(
+            decide(commands=[bare]),
+            kinds=("user_request",),
+            refs=("s1", f"{APP_REF_PREFIX}{HEALTH}"),
+        )
+    )
+    assert [(d.target, d.type) for d in proposal.commands] == [(HEALTH, RECORD_ECG)]
+    assert _unmet_refs(proposal) == []
+    assert "'record_ecg' read as health.record_ecg" in proposal.review
+
+
+def test_a_bare_name_the_app_does_not_declare_stays_unmet() -> None:
+    proposal, _ = asyncio.run(_wake(decide(commands=[command(HEALTH, "fly_to_moon", {})])))
+    assert proposal.commands == ()
+    assert _unmet_refs(proposal) == [
+        ("health.fly_to_moon", "app 'health' does not declare tool 'fly_to_moon'")
+    ]
+
+
+def test_rule_2_a_query_to_the_requesting_app_does_not_answer_the_request() -> None:
+    """#1012 review F1: a query (``effect: none``) answers PPMA, not the user."""
+    query = command(type_="health.project_weight", args={})
+    proposal = asyncio.run(
+        _wake_with_query(
+            decide(commands=[query]), ("user_request",), ("s1", f"{APP_REF_PREFIX}{HEALTH}")
+        )
+    )
+    assert [(d.target, d.type) for d in proposal.commands] == [
+        (HEALTH, "health.project_weight"),
+        (HEALTH, "ui.notify"),
+    ]
+    assert proposal.commands[1].args["body"] == ACKNOWLEDGEMENT
+
+
+def test_rule_2_tells_every_requesting_app_the_same() -> None:
+    """#1012 review F2: the first app's notice must not make the second one say "looking into
+    it" when nothing moved."""
+    refs = ("s1", f"{APP_REF_PREFIX}{HEALTH}", f"{APP_REF_PREFIX}{SHELL}")
+    proposal, _ = asyncio.run(
+        _wake(decide(silence="no input"), kinds=("user_request",), refs=refs, clear_shell=True)
+    )
+    assert sorted(d.target for d in proposal.commands) == [HEALTH, SHELL]
+    assert {d.args["body"] for d in proposal.commands} == {NOT_ACTED}

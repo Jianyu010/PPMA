@@ -845,10 +845,12 @@ an ingestion commit is two calls, one commit each, and never a second commit per
   continuation.
 - **Per-command validation, never a whole-decision gate.** An unknown `(target, type)`, or a
   standard command whose args fail its payload model, is an **unmet capability**: recorded in the
-  basis, visible, and the other commands still issue (rule 9). A user request whose wake issued
-  nothing user-facing gets a Core `ui.notify` acknowledgement (rule 2); in the PPMA inbox, which
-  showed the request when it came (#695) and answered it from memory beside its intake (a converse
-  turn, ADR-0040), the Core adds nothing. An effect bound to an
+  basis, visible, and the other commands still issue (rule 9); a bare tool name (`suggest_meal`
+  to `diet`) is first read as the target's own declared tool (#1008). A user request whose wake
+  issued nothing user-facing (no `ui.*` command, no effect tool of the requesting app) gets a Core
+  `ui.notify` in the Core's own words, never the model's review (rule 2, #1008); in the PPMA inbox,
+  which showed the request when it came (#695) and answered it from memory beside its intake (a
+  converse turn, ADR-0040), the Core adds nothing. An effect bound to an
   `unplaced` entry, or whose declared `premises` resolve to nothing on record, is withheld as
   unmet (a `ui.*` command may name an unplaced entry as its premise); an unplaced entry no `ui.*` command names gets a Core `ui.notify` (rule 12, ADR-0032).
 - **Confidence** (invariant 10): every command passes the calibrator before it is emitted; the

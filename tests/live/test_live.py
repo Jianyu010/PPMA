@@ -36,7 +36,7 @@ from ppma_contracts.explain import Explanation
 from ppma_contracts.ingest import MessageBatch
 from ppma_contracts.manifest import AppManifest, ToolDecl
 from ppma_contracts.memory import MemoryView
-from ppma_contracts.standard import PPMA_MEMORY_UPDATED
+from ppma_contracts.standard import PPMA_MEMORY_UPDATED, UI_ASK
 from tests.api import helpers
 
 pytestmark = pytest.mark.live
@@ -317,8 +317,14 @@ async def test_a_user_request_is_answered(tmp_path: Path) -> None:
         )
         command = Message.model_validate_json(events[-1].data)
         print("\n[live] answer:", command.type, json.dumps(command.payload)[:200])
+        for request, answer in zip(agent.requests, agent.answers, strict=True):
+            if request.task == "command.decide":  # what the model decided, for a red night
+                print("[live] decide:", json.dumps(answer.json)[:600])
         assert command.target == "diet"
-        assert command.type.startswith("ui.") or command.type.startswith("diet.")
+        # #1008: the action, or a question for the missing input; never a notice standing in
+        # for an answer (the Core's rule 2 fallback), which once carried the model's reasoning.
+        assert command.type in ("diet.suggest_meal", UI_ASK), command.payload
+        assert command.payload.get("title") != "Request received"
         assert "ingest.gate" not in [request.task for request in agent.requests]
     print(agent.report("user_request", time.monotonic() - started))
 
