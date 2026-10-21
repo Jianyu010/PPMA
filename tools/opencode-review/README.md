@@ -328,7 +328,6 @@ on `Rate limit exceeded`, failing correct PRs. Now:
 |---|---|
 | Jianyu010/gpu_daemon | `hp-laptop-gpu-daemon` |
 | Jianyu010/PPMA | `hp-laptop-ppma`, `-ppma-2` … `-ppma-5` (5 jobs at once) |
-| Jianyu010/ppma-health-suite | `hp-laptop-health-suite`, `-health-suite-2` … `-5`: retired with the suite (#1028); remove them |
 
 Each runner takes one job at a time, so add runners for parallelism:
 `gh api -X POST repos/OWNER/REPO/actions/runners/registration-token --jq .token | ssh jump@hp-laptop '~/opencode-review/runner/install-runner <name> OWNER/REPO'`.
