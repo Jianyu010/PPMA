@@ -69,14 +69,17 @@ async def refresh(runtime: AppRuntime, api: GmailAPI) -> ProviderError | None:
 
 
 async def report(runtime: AppRuntime, api: GmailAPI, clock: Clock) -> ProviderError | None:
-    """Queue the ``app.holder`` changes since the last report.
+    """Queue the ``app.holder`` changes of the threads changed since the last report.
 
     A close is confirmed with Gmail's whole thread first: the store holds only the mail the
     connector read, so an older message may still be in the inbox. A thread Gmail cannot
     answer for is left as last reported until a later sync; silence is never a close."""
     with runtime.transaction() as conn:
-        previous = state.reported(conn)
-        found = state.current(conn, previous)
+        changed = state.dirty(conn)
+        if not changed:
+            return None
+        previous = state.reported(conn, changed)
+        found = state.current(conn, changed, previous)
     closing = [
         thread_id
         for thread_id, thread in found.items()
@@ -95,13 +98,15 @@ async def report(runtime: AppRuntime, api: GmailAPI, clock: Clock) -> ProviderEr
             unconfirmed.update(closing[closing.index(batch[-1]) + 1 :])
             break
     with runtime.transaction() as conn:
-        found = state.current(conn, previous)
+        found = state.current(conn, changed, previous)
         for thread_id in unconfirmed:
             found.pop(thread_id, None)
         changes, held = holders.report(found, previous, now=clock.now())
         for change in changes:
             runtime.queue_event(conn, change.type, change.payload, occurred_at=change.occurred_at)
-        state.save(conn, {**previous, **held})
+        state.save(conn, {t: body for t, body in held.items() if previous.get(t) != body})
+        # An unconfirmed close stays changed, for the next sync to confirm.
+        state.clean(conn, [t for t in changed if t not in unconfirmed])
     return throttled
 
 

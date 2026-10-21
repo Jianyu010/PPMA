@@ -775,3 +775,37 @@ async def test_an_upgraded_install_reports_the_threads_already_in_its_inbox(
     finally:
         runtime.close()
         await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_steady_poll_neither_scans_nor_rewrites_the_thread_state(tmp_path: Path) -> None:
+    """F5: holder work follows the threads that changed, not the whole mailbox."""
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    holders: list[dict[str, Any]] = []
+    for name in ("a", "b", "c"):
+        upstream.receive(name, f"Thread {name}")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages, holders)
+    statements: list[str] = []
+    try:
+        await settle(runtime, connector)
+        with runtime.transaction() as conn:
+            conn.set_trace_callback(statements.append)
+        await settle(runtime, connector)
+        upstream.receive("d", "Re: Thread c", thread="thread-c")
+        await settle(runtime, connector)
+        thread_state = [s for s in statements if "gmail_holder_state" in s or "gmail_messages" in s]
+        assert thread_state
+        reads = [s for s in thread_state if s.lstrip().upper().startswith(("SELECT", "DELETE"))]
+        assert not [s for s in reads if "WHERE" not in s.upper()]
+        assert not [
+            s
+            for s in thread_state
+            if "gmail_holder_state" in s and not s.lstrip().upper().startswith("SELECT")
+        ]
+        assert len(holders) == 3
+    finally:
+        with runtime.transaction() as conn:
+            conn.set_trace_callback(None)
+        runtime.close()
+        await client.aclose()

@@ -69,8 +69,13 @@ class GmailConnector:
                 "CREATE TABLE IF NOT EXISTS gmail_holder_state "
                 "(thread_id TEXT PRIMARY KEY, payload TEXT NOT NULL)"
             )
-            # Threads to read whole from Gmail again, e.g. after history expired (#1007).
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS gmail_messages_thread ON gmail_messages (thread_id)"
+            )
+            # Threads to read whole from Gmail again, e.g. after history expired (#1007), and
+            # threads changed since the last holder report.
             conn.execute("CREATE TABLE IF NOT EXISTS gmail_refresh (thread_id TEXT PRIMARY KEY)")
+            conn.execute("CREATE TABLE IF NOT EXISTS gmail_dirty (thread_id TEXT PRIMARY KEY)")
         runtime.resource("gmail://message/{id}")(self.resource)
 
     async def resource(self, uri: str) -> Any:
