@@ -1,0 +1,63 @@
+"""Which GUI strings have no translation (#946): ``uv run python -m scripts.i18n_report [code]``.
+
+Every string the GUI writes itself goes through ``t("…")`` or ``tn(n, "…", "…")`` in
+``src/ppma/api/gui_assets/js``, keyed by its English text. A catalog ``js/i18n/<code>.js`` maps
+those keys to the language. This lists keys with no translation (they show in English) and
+catalog entries no code uses any more (an English text changed: move the translation over).
+It only reports; a missing translation never fails a build.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+JS = Path(__file__).resolve().parents[1] / "src" / "ppma" / "api" / "gui_assets" / "js"
+_STRING = r'"((?:[^"\\]|\\.)*)"'
+_T = re.compile(r"\bt\(\s*" + _STRING)
+_TN = re.compile(r"\btn\([^,]+,\s*" + _STRING + r"\s*,\s*" + _STRING)
+
+
+def _decode(literal: str) -> str:
+    return str(json.loads(f'"{literal}"'))
+
+
+def keys() -> set[str]:
+    """Every English key the GUI's code passes to ``t`` or ``tn``."""
+    found: set[str] = set()
+    for path in sorted(JS.rglob("*.js")):
+        if path.parent.name == "i18n":
+            continue
+        text = path.read_text(encoding="utf-8")
+        found.update(_decode(m.group(1)) for m in _T.finditer(text))
+        for m in _TN.finditer(text):
+            found.update((_decode(m.group(1)), _decode(m.group(2))))
+    return found
+
+
+def catalog(code: str) -> dict[str, str]:
+    """The catalog ``js/i18n/<code>.js``: strict JSON between ``export default`` and ``;``."""
+    text = (JS / "i18n" / f"{code}.js").read_text(encoding="utf-8")
+    body = text[text.index("export default") + len("export default") : text.rindex(";")]
+    data = json.loads(body)
+    assert isinstance(data, dict)
+    return {str(k): str(v) for k, v in data.items()}
+
+
+def main(argv: list[str]) -> int:
+    code = argv[0] if argv else "zh"
+    used, translated = keys(), catalog(code)
+    missing = sorted(used - translated.keys())
+    stale = sorted(translated.keys() - used)
+    print(f"{code}: {len(used) - len(missing)} of {len(used)} strings translated")
+    for key in missing:
+        print(f"  untranslated: {key}")
+    for key in stale:
+        print(f"  unused: {key}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

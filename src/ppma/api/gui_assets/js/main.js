@@ -8,7 +8,9 @@ import { renderBackup } from "./backup.js";
 import { fill, h, icon } from "./dom.js";
 import { renderFeed } from "./feed.js";
 import { renderImport } from "./imports.js";
+import { language, locale, t } from "./i18n.js";
 import { renderKnows } from "./knows.js";
+import { renderLanguage } from "./language.js";
 import { renderModel } from "./model.js";
 import { renderNotifications, renderNotifyCard } from "./notifications.js";
 import { renderOrbit } from "./orbit.js";
@@ -21,20 +23,23 @@ import { modelState, onModelChange, watchModel } from "./readiness.js";
 
 const FIRST_LIST_WAIT_MS = 3000;
 const ZONE_WAIT_MS = 1500;
+const LANGUAGES_SUB = "English · 简体中文";
 
 const PAGES = {
-  knows: { title: "What PPMA knows", eyebrow: "About you", render: renderKnows },
-  model: { title: "Configure your model", render: renderModel },
-  apps: { title: "Link your apps", render: renderApps },
-  privacy: { title: "Privacy", render: renderPrivacy },
-  import: { title: "Import", render: renderImport },
-  backup: { title: "Backup and export", render: renderBackup },
-  timezone: { title: "Timezone", render: renderTimezone },
-  proactivity: { title: "Proactivity", render: renderProactivity },
-  notifications: { title: "Notifications", render: renderNotifications, shellOnly: true },
+  knows: { title: t("What PPMA knows"), eyebrow: t("About you"), render: renderKnows },
+  model: { title: t("Configure your model"), render: renderModel },
+  apps: { title: t("Link your apps"), render: renderApps },
+  privacy: { title: t("Privacy"), render: renderPrivacy },
+  import: { title: t("Import"), render: renderImport },
+  backup: { title: t("Backup and export"), render: renderBackup },
+  timezone: { title: t("Timezone"), render: renderTimezone },
+  proactivity: { title: t("Proactivity"), render: renderProactivity },
+  language: { title: t("Language"), render: renderLanguage },
+  notifications: { title: t("Notifications"), render: renderNotifications, shellOnly: true },
 };
 
 async function boot() {
+  document.documentElement.lang = locale() ?? language();
   // The desktop shell (desktop/preload.js) hands over the local setup token; never in a URL query.
   // A browser during development may pass it in the fragment (#token=…), which never leaves the page.
   const shell = window.ppmaShell;
@@ -66,11 +71,11 @@ async function boot() {
   const usageDock = h("div", { class: "usage-dock" }, usageWarning, usageDisplay);
   const status = h("div", { class: "conn", role: "status" });
   const menu = h("div", { class: "menu", role: "menu", hidden: true });
-  const gear = h("button", { class: "gear", type: "button", "aria-label": "Settings", "aria-haspopup": "menu", "aria-expanded": "false" }, icon("gear", 20));
+  const gear = h("button", { class: "gear", type: "button", "aria-label": t("Settings"), "aria-haspopup": "menu", "aria-expanded": "false" }, icon("gear", 20));
   const scrim = h("div", { class: "scrim", hidden: true });
   const knowsButton = h(
     "button",
-    { class: "knows-btn", type: "button", "aria-label": "What PPMA knows", title: "What PPMA knows", onclick: () => openSheet("knows") },
+    { class: "knows-btn", type: "button", "aria-label": t("What PPMA knows"), title: t("What PPMA knows"), onclick: () => openSheet("knows") },
     icon("menu", 20),
   );
   const sheet = h("aside", { class: "sheet", role: "dialog", "aria-modal": "true", "aria-labelledby": "sheet-title", hidden: true });
@@ -93,16 +98,18 @@ async function boot() {
   };
 
   menu.append(
-    menuItem("cpu", "Configure your model", "Main agent and System-1", () => openSheet("model")),
-    menuItem("link", "Link your apps", "Connect apps through the bridge", () => openSheet("apps")),
-    menuItem("shield", "Privacy", "What apps and engines may see", () => openSheet("privacy")),
-    menuItem("import", "Import", "Bring in what you already have", () => openSheet("import")),
-    menuItem("archive", "Backup and export", "Keep a copy, take your data out", () => openSheet("backup")),
-    menuItem("clock", "Timezone", "The time PPMA writes in", () => openSheet("timezone")),
-    menuItem("gauge", "Proactivity", "How readily PPMA acts on its own", () => openSheet("proactivity")),
+    menuItem("cpu", t("Configure your model"), t("Main agent and System-1"), () => openSheet("model")),
+    menuItem("link", t("Link your apps"), t("Connect apps through the bridge"), () => openSheet("apps")),
+    menuItem("shield", t("Privacy"), t("What apps and engines may see"), () => openSheet("privacy")),
+    menuItem("import", t("Import"), t("Bring in what you already have"), () => openSheet("import")),
+    menuItem("archive", t("Backup and export"), t("Keep a copy, take your data out"), () => openSheet("backup")),
+    menuItem("clock", t("Timezone"), t("The time PPMA writes in"), () => openSheet("timezone")),
+    menuItem("gauge", t("Proactivity"), t("How readily PPMA acts on its own"), () => openSheet("proactivity")),
+    // Named in both languages, so whoever lands in the wrong one can still find the way back.
+    menuItem("globe", language() === "en" ? "Language · 语言" : `${t("Language")} · Language`, LANGUAGES_SUB, () => openSheet("language")),
   );
   if (shell?.notifyCheck) {
-    menu.append(menuItem("bell", "Notifications", "Check that PPMA can reach you", () => openSheet("notifications")));
+    menu.append(menuItem("bell", t("Notifications"), t("Check that PPMA can reach you"), () => openSheet("notifications")));
   }
 
   function menuItem(iconName, label, sub, onclick) {
@@ -134,8 +141,8 @@ async function boot() {
       h(
         "header",
         { class: "sheet-head" },
-        h("div", {}, h("p", { class: "eyebrow" }, PAGES[page].eyebrow ?? "Settings"), h("h2", { id: "sheet-title" }, PAGES[page].title)),
-        h("button", { class: "icon-btn", type: "button", "aria-label": "Close settings", onclick: closeSheet }, icon("close", 18)),
+        h("div", {}, h("p", { class: "eyebrow" }, PAGES[page].eyebrow ?? t("Settings")), h("h2", { id: "sheet-title" }, PAGES[page].title)),
+        h("button", { class: "icon-btn", type: "button", "aria-label": t("Close settings"), onclick: closeSheet }, icon("close", 18)),
       ),
       body,
     );
@@ -179,8 +186,11 @@ async function boot() {
     fill(
       status,
       h("span", { class: `light ${modelState() === "waiting" ? "orange" : all && modelState() === "ready" ? "green" : "gray"}` }),
-      label +
-        (modelState() === "waiting" ? " · Model disconnected" : modelState() === "unknown" ? " · Model status unavailable" : ""),
+      modelState() === "waiting"
+        ? t("{status} · Model disconnected", { status: label })
+        : modelState() === "unknown"
+          ? t("{status} · Model status unavailable", { status: label })
+          : label,
     );
     status.title = Object.entries(sources)
       .map(([area, s]) => `${area}: ${s.mode}${s.reason ? ` (${s.reason})` : ""}`)
