@@ -323,7 +323,9 @@ def test_history_is_joined_between_the_instructions_and_the_body() -> None:
     )
 
 
-@pytest.mark.parametrize("raw", ["", "   ", "\t\r\n", "\u2003"])
+@pytest.mark.parametrize(
+    "raw", ["", "   ", "\t\r\n", "\u2003", "\u200b", "\ufeff", "\u200c\u200d", "\u200b \ufeff"]
+)
 def test_parse_text_shape_rejects_blank_without_trimming_content(raw: str) -> None:
     with pytest.raises(AnswerShapeError, match="text answer is empty or whitespace"):
         parse_shape(_request(TextShape()), raw)
@@ -369,3 +371,21 @@ def test_json_items_false_rejected_through_shape_parser(structured: object) -> N
     with pytest.raises(AnswerShapeError, match=r"\$\[0\]: unexpected extra item"):
         parse_shape(request, "[1]", structured=structured)
     assert parse_shape(request, "[]").json == []
+
+
+def test_invalid_options_shape_reasks_in_options_not_json() -> None:
+    calls: list[ReAsk | None] = []
+
+    async def call(reask: ReAsk | None) -> RawAnswer:
+        calls.append(reask)
+        return RawAnswer("unknown" if reask is None else "ignore", Usage(), _provenance())
+
+    answer = asyncio.run(
+        answer_with_reask(_request(OptionsShape(("attend", "ignore"))), call)
+    )
+    assert answer.options == {"attend": 0.0, "ignore": 1.0}
+    assert answer.calls == 2
+    assert len(calls) == 2
+    assert calls[1] is not None
+    assert "exactly one of the listed options" in calls[1].text
+    assert "JSON" not in calls[1].text

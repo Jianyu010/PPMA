@@ -540,7 +540,7 @@ def test_a_reask_follows_the_history_and_the_request() -> None:
     assert messages[1]["content"] == "base"
 
 
-@pytest.mark.parametrize("blank", ["", " \t\n"])
+@pytest.mark.parametrize("blank", ["", " \t\n", "\u200b", "\ufeff"])
 def test_http_text_shape_stopped_blank_gets_one_reask(blank: str) -> None:
     first = _response(blank)
     first["choices"][0]["finish_reason"] = "stop"
