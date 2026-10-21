@@ -1017,6 +1017,130 @@ def test_usage_session_total_and_retrigger_multiple_are_pure() -> None:
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_usage_cache_split_parsing_clamp_and_billable_warning_are_pure() -> None:
+    """#677: cached input splits off; the threshold applies to billable-equivalent tokens."""
+    usage = (ASSETS / "js" / "usage.js").as_uri()
+    client = (ASSETS / "js" / "client.js").as_uri()
+    script = """
+      const stored = new Map();
+      globalThis.window = { location: { search: "" },
+        localStorage: {
+          getItem: (k) => stored.get(k) ?? null, setItem: (k, v) => stored.set(k, v) },
+        dispatchEvent: () => {} };
+      const {completedLiveTokenSplit, completedLiveCacheRead, completedLiveCacheUnreportedRead,
+        completedLiveTokens, uncachedInput, billableTokens, formatCompact, usageCounters,
+        shouldWarn, beginUsageSession} = await import(__USAGE__);
+      const observed = {};
+      const tally = {live: {calls: 12, input_tokens: 30000, output_tokens: 5000,
+        cache_read_tokens: 25000, cache_write_tokens: 400,
+        cache_unreported: {read: 2, write: 0}}};
+      observed.split = completedLiveTokenSplit(tally);
+      observed.cacheRead = completedLiveCacheRead(tally);
+      observed.unreported = completedLiveCacheUnreportedRead(tally);
+      observed.tokens = completedLiveTokens(tally);
+      // An older backend without the cache fields: everything it can report still parses.
+      observed.olderBackend = [
+        completedLiveCacheRead({live: {calls: 1, input_tokens: 10, output_tokens: 0}}),
+        completedLiveCacheUnreportedRead({live: {calls: 1}}),
+        completedLiveTokenSplit(null)];
+      // The clamp: cache reads above the input (a session baseline's difference) never go
+      // negative; an unknown cache count counts the whole input as new (conservative).
+      observed.clamped = uncachedInput(5000, 9000);
+      observed.unknownCache = uncachedInput(5000, null);
+      observed.billable = billableTokens(30000, 5000, 25000);
+      observed.compact = [formatCompact(340000), formatCompact(1200000),
+        formatCompact(20000), formatCompact(1500), formatCompact(990), formatCompact(0)];
+      // A session with per-field counts on both sides splits; the warning sees only the
+      // billable-equivalent part.
+      const counters = usageCounters(
+        {tokens: 35000, calls: 12, input: 30000, output: 5000, cache_read: 25000,
+         unreported_read: 2},
+        {tokens: 30000, calls: 10, input: 26000, output: 4000, cache_read: 22000});
+      observed.session = counters.session;
+      observed.totalUncached = counters.total.uncached;
+      observed.totalSplit = counters.total.split;
+      observed.noWarnOnCachedGrowth = shouldWarn(20000, counters.session.billable, 0);
+      // An old tokens-only baseline: the session's split is unknown, so its billable count
+      // falls back to the session's tokens (conservative); the total still splits.
+      const legacy = usageCounters(
+        {tokens: 35000, calls: 12, input: 30000, output: 5000, cache_read: 25000},
+        {tokens: 30000, calls: 10});
+      observed.legacySession = legacy.session;
+      observed.legacyTotalSplit = legacy.total.split;
+      // #838 F1 on the new fields: a regressed cache count is a restart; the session counts
+      // from the restart and splits again.
+      const restart = usageCounters(
+        {tokens: 40000, calls: 12, input: 30000, output: 10000, cache_read: 5000},
+        {tokens: 30000, calls: 10, input: 25000, output: 5000, cache_read: 20000});
+      observed.restartSession = restart.session;
+      // beginUsageSession() with the counts object stores the per-field baseline; a bare
+      // number keeps a tokens-only baseline (its split stays unknown).
+      beginUsageSession({tokens: 35000, calls: 12, input: 30000, output: 5000,
+        cache_read: 25000, unreported_read: 2});
+      observed.storedFull = stored.get("ppma:usage-session:v1");
+      beginUsageSession(35000, 12);
+      observed.storedTokensOnly = stored.get("ppma:usage-session:v1");
+      console.log(JSON.stringify(observed));
+    """.replace("__CLIENT__", json.dumps(client)).replace("__USAGE__", json.dumps(usage))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "split": {"input": 30000, "output": 5000},
+        "cacheRead": 25000,
+        "unreported": 2,
+        "tokens": 35000,
+        "olderBackend": [None, None, None],
+        "clamped": 0,
+        "unknownCache": 5000,
+        "billable": 10000,
+        "compact": ["340k", "1.2M", "20k", "1.5k", "990", "0"],
+        "session": {
+            "tokens": 5000,
+            "calls": 2,
+            "input": 4000,
+            "output": 1000,
+            "cache_read": 3000,
+            "uncached": 1000,
+            "billable": 2000,
+            "split": True,
+        },
+        "totalUncached": 5000,
+        "totalSplit": True,
+        "noWarnOnCachedGrowth": False,
+        "legacySession": {
+            "tokens": 5000,
+            "calls": 2,
+            "input": None,
+            "output": None,
+            "cache_read": None,
+            "uncached": None,
+            "billable": 5000,
+            "split": False,
+        },
+        "legacyTotalSplit": True,
+        "restartSession": {
+            "tokens": 40000,
+            "calls": 12,
+            "input": 30000,
+            "output": 10000,
+            "cache_read": 5000,
+            "uncached": 25000,
+            "billable": 35000,
+            "split": True,
+        },
+        "storedFull": '{"tokens":35000,"calls":12,"input":30000,"output":5000,"cache_read":25000}',
+        "storedTokensOnly": '{"tokens":35000,"calls":12}',
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
 def test_model_draft_survives_actual_settings_refresh() -> None:
     """#682/#684: a real reload must keep a locally edited CLI model."""
     model = (ASSETS / "js" / "model.js").as_uri()
@@ -1173,7 +1297,8 @@ def test_usage_display_and_dismissible_warning_track_the_session() -> None:
       const stop = renderUsage({display, warning});
       await settle();
       const shown = warning.textContent.includes(
-        "Usage warning: token usage passed threshold of 20k");
+        "Usage warning: billable token usage (uncached input + output, cached excluded) " +
+        "passed threshold of 20k");
       const showsDisplay = display.textContent.includes("Session") &&
         display.textContent.includes("Total") &&
         display.textContent.includes((25000).toLocaleString());
@@ -1202,7 +1327,8 @@ def test_usage_display_and_dismissible_warning_track_the_session() -> None:
       await tick(30000);
       await settle();
       const warnAgain = warning.textContent.includes(
-        "Usage warning: token usage passed threshold of 20k");
+        "Usage warning: billable token usage (uncached input + output, cached excluded) " +
+        "passed threshold of 20k");
       // #838 F1: dismissed, then PPMA restarts (counters below the baseline): the new session's
       // first threshold warns again.
       warning.flatten().find(n =>
@@ -1251,6 +1377,160 @@ def test_usage_display_and_dismissible_warning_track_the_session() -> None:
         "keptOnFailure": True,
         "noCalls": True,
         "reads": 8,
+    }
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node for GUI interactions")
+def test_usage_display_splits_cached_input_and_warns_on_billable_only() -> None:
+    """#677: rows split new/cached/out; unreported asks get a note; the warning is billable."""
+    usage = (ASSETS / "js" / "usage.js").as_uri()
+    client = (ASSETS / "js" / "client.js").as_uri()
+    script = """
+      class TestNode {
+        constructor(tag, text = null) {
+          this.tag = tag; this.text = text; this.children = [];
+          this.events = {}; this.attrs = {};
+        }
+        setAttribute(key, value) { this.attrs[key] = value; }
+        get className() { return this.attrs.class ?? ""; }
+        set className(value) { this.attrs.class = value; }
+        addEventListener(name, callback) { this.events[name] = callback; }
+        append(node) { this.children.push(node); }
+        replaceChildren() { this.children = []; }
+        flatten() { return [this, ...this.children.flatMap(node =>
+          typeof node.flatten === "function" ? node.flatten() : [])]; }
+        set textContent(value) { this.text = value; this.children = []; }
+        get textContent() { return (this.text ?? "") +
+          this.children.map(child => child.textContent).join(""); }
+      }
+      globalThis.Node = TestNode;
+      globalThis.document = { createElement: tag => new TestNode(tag),
+        createTextNode: text => new TestNode("text", text) };
+      const stored = new Map();
+      const listeners = new Map();
+      const timers = new Map();
+      let nextTimer = 1;
+      globalThis.window = {
+        location: { search: "" },
+        localStorage: {
+          getItem: key => stored.get(key) ?? null,
+          setItem: (key, value) => stored.set(key, value),
+        },
+        addEventListener: (name, callback) => listeners.set(name, callback),
+        removeEventListener: name => listeners.delete(name),
+        dispatchEvent: event => listeners.get(event.type)?.(),
+        setTimeout: (fn, ms) => { const id = nextTimer++; timers.set(id, {fn, ms}); return id; },
+        clearTimeout: id => timers.delete(id),
+      };
+      // Cache-heavy tallies: most of the input is cached, so the old single total scared
+      // the owner (#677) while the billable part stays small.
+      let live = {calls: 4, input_tokens: 350000, output_tokens: 2000,
+        cache_read_tokens: 340000, cache_unreported: {read: 3, write: 0}};
+      let reads = 0;
+      globalThis.fetch = async (url, options) => {
+        if (url !== "/_local/status?space=me" || options.method !== "GET" ||
+            options.headers["X-PPMA-Setup-Token"] !== "owner")
+          throw new Error("unexpected request: " + url);
+        reads++;
+        return new Response(JSON.stringify({inference: {live}}), {status: 200});
+      };
+      const tick = ms => {
+        const found = [...timers].find(([, entry]) => entry.ms === ms);
+        if (!found) throw new Error("missing timeout " + ms);
+        timers.delete(found[0]);
+        return found[1].fn();
+      };
+      const {setSetupToken} = await import(__CLIENT__);
+      setSetupToken("owner");
+      const {renderUsage, beginUsageSession, setUsageThreshold} = await import(__USAGE__);
+      const display = new TestNode("div");
+      const warning = new TestNode("div");
+      const settle = async () => {
+        for (let i = 0; i < 3; i++) await new Promise(r => setImmediate(r));
+      };
+      const loc = (n) => n.toLocaleString();
+      const stop = renderUsage({display, warning});
+      await settle();
+      const splitShown = display.textContent.includes(
+        `10k new · 340k cached · 2k out · ${loc(4)} calls`);
+      const noteShown = display.textContent.includes(
+        `Cache use not reported for ${loc(3)} asks: their input is counted as new`);
+      const tooltipShown = display.flatten().some(node =>
+        node.attrs.title ===
+        "cached input is read from the provider's prompt cache at ~10% of the price");
+      // 352,000 tokens but only 12,000 billable: no warning at the 20k threshold.
+      const silentWhileCached = warning.children.length === 0;
+      // Billable input crosses the threshold: output grows past it.
+      live = {...live, output_tokens: 25000};
+      await tick(30000);
+      await settle();
+      const warnedOnBillable = warning.textContent.includes(
+        "Usage warning: billable token usage (uncached input + output, cached excluded) " +
+        "passed threshold of 20k");
+      warning.flatten().find(n =>
+        n.attrs["aria-label"] === "Dismiss usage warning").events.click();
+      // A saved Backend change begins the session at the current per-field counts, so the
+      // session row splits from there (the production path: model.js calls this bare).
+      beginUsageSession();
+      const storedFull = stored.get("ppma:usage-session:v1");
+      live = {calls: 5, input_tokens: 360000, output_tokens: 25000,
+        cache_read_tokens: 350000, cache_unreported: {read: 3, write: 0}};
+      await tick(30000);
+      await settle();
+      const sessionFromBaseline =
+        display.textContent.includes(`0 new · 10k cached · 0 out · ${loc(1)} calls`)
+        && display.textContent.includes(`10k new · 350k cached · 25k out · ${loc(5)} calls`)
+        && warning.children.length === 0;
+      // An old tokens-only baseline (an older browser): the session keeps the single total
+      // until the next session begins; the total still splits. The unknown split counts the
+      // whole session as uncached, so the warning fires on the session's tokens.
+      beginUsageSession(385000);
+      live = {calls: 6, input_tokens: 390000, output_tokens: 25000,
+        cache_read_tokens: 380000, cache_unreported: {read: 3, write: 0}};
+      await tick(30000);
+      await settle();
+      const legacySession =
+        display.textContent.includes(`${loc(30000)} tokens · ${loc(1)} calls`)
+        && display.textContent.includes(`10k new · 380k cached · 25k out · ${loc(6)} calls`)
+        && warning.textContent.includes("Usage warning: billable token usage");
+      setUsageThreshold(0);
+      // An older backend without the cache fields: both rows fall back to today's single
+      // total, the note and the tooltip go, and nothing crashes.
+      live = {calls: 7, input_tokens: 420000, output_tokens: 30000};
+      await tick(30000);
+      await settle();
+      const fellBack =
+        display.textContent.includes(`${loc(65000)} tokens · ${loc(2)} calls`)
+        && display.textContent.includes(`${loc(450000)} tokens · ${loc(7)} calls`)
+        && !display.textContent.includes("new ·")
+        && !display.textContent.includes("Cache use not reported")
+        && !display.flatten().some(node => node.attrs.title !== undefined)
+        && warning.children.length === 0;
+      stop();
+      console.log(JSON.stringify({splitShown, noteShown, tooltipShown, silentWhileCached,
+        warnedOnBillable, storedFull, sessionFromBaseline, legacySession, fellBack, reads}));
+    """.replace("__CLIENT__", json.dumps(client)).replace("__USAGE__", json.dumps(usage))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {
+        "splitShown": True,
+        "noteShown": True,
+        "tooltipShown": True,
+        "silentWhileCached": True,
+        "warnedOnBillable": True,
+        "storedFull": '{"tokens":375000,"calls":4,"input":350000,"output":25000,'
+        '"cache_read":340000}',
+        "sessionFromBaseline": True,
+        "legacySession": True,
+        "fellBack": True,
+        "reads": 5,
     }
 
 
