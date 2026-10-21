@@ -82,17 +82,38 @@ def media_class(request: AskRequest) -> str | None:
 
 
 def _decode_data_uri(name: str, uri: str) -> tuple[str, bytes]:
-    """Decode a ``data:`` URI into ``(media type, bytes)``; a malformed one is permanent."""
+    """Decode a ``data:`` URI; reject oversized data before model egress."""
     try:
         media_type, is_base64, payload = _split_data_uri(uri)
         if is_base64:
-            data = base64.b64decode("".join(payload.split()), validate=True)
+            compact = "".join(payload.split())
+            # At most this many Base64 characters can encode MAX_INLINE_BYTES.
+            if len(compact) > 4 * ((MAX_INLINE_BYTES + 2) // 3):
+                error = AttachmentError(f"attachment {name!r}: data: URI exceeds inline limit")
+                error.calls = 0
+                raise error
+            data = base64.b64decode(compact, validate=True)
         else:
+            # Even fully percent-escaped input needs <= 3 characters per byte.
+            # Count every '%' as an escape for a conservative lower bound.
+            if (
+                len(payload) > 3 * MAX_INLINE_BYTES
+                or len(payload) - 2 * payload.count("%") > MAX_INLINE_BYTES
+            ):
+                error = AttachmentError(f"attachment {name!r}: data: URI exceeds inline limit")
+                error.calls = 0
+                raise error
             data = urllib.parse.unquote_to_bytes(payload)
     except (ValueError, binascii.Error) as exc:
-        raise AttachmentError(
+        error = AttachmentError(
             f"attachment {name!r}: malformed data: URI ({type(exc).__name__})"
-        ) from None
+        )
+        error.calls = 0
+        raise error from None
+    if len(data) > MAX_INLINE_BYTES:
+        error = AttachmentError(f"attachment {name!r}: data: URI exceeds inline limit")
+        error.calls = 0
+        raise error
     return media_type, data
 
 
