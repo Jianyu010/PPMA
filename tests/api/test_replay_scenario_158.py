@@ -16,7 +16,6 @@ import pytest
 import ppma.bootstrap as bootstrap
 import ppma.bootstrap.wiring as wiring
 from ppma.bootstrap import build
-from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
 from tests.api import system_helpers as v0
 
 AT = datetime(2026, 10, 20, 12, 0, tzinfo=UTC)
