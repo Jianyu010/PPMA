@@ -162,3 +162,15 @@ def test_apply_all_leaves_a_redirect_target_from_this_batch_alone() -> None:
     assert [applied.verb for applied in outcome.applied] == ["observe", "reinforce"]
     assert outcome.applied[1].changed == ("e0001",)
     assert "repaired" not in outcome.applied[1].reason
+
+
+def test_repair_id_matches_a_lowercase_stored_id_by_case() -> None:
+    assert repair_id(f" {REAL}:2 ", (REAL.lower(),)) == REAL.lower()
+
+
+def test_repair_id_matches_a_lowercase_stored_id_within_distance() -> None:
+    assert repair_id(_near(), (REAL.lower(),)) == REAL.lower()
+
+
+def test_repair_id_two_ids_equal_up_to_case_is_none() -> None:
+    assert repair_id(f"{REAL}:1", (REAL.lower(), REAL.title())) is None

@@ -50,20 +50,22 @@ def repair_id(value: str, known: Collection[str]) -> str | None:
     """The single known id ``value`` is a near miss of, or ``None``.
 
     ``None`` when ``value`` is already known (nothing to repair) or when zero or two or more
-    known ids are within ``MAX_DISTANCE`` edits. A normalised form (whitespace trimmed, a trailing
-    ``:n`` dropped, uppercased) that is known is returned directly.
+    known ids are within ``MAX_DISTANCE`` edits. Both sides are compared uppercased, so a stored id
+    of any case matches; the known id that equals the normalised form (whitespace trimmed, a
+    trailing ``:n`` dropped) up to case is returned directly, if it is the only one.
     """
     if value in known:
         return None
     normalised = _normalise(value)
     if not normalised:
         return None
-    if normalised in known:
-        return normalised
+    same = [candidate for candidate in known if candidate.upper() == normalised]
+    if same:
+        return same[0] if len(same) == 1 else None
     matches = [
         candidate
         for candidate in known
-        if _distance(normalised, candidate, limit=MAX_DISTANCE) <= MAX_DISTANCE
+        if _distance(normalised, candidate.upper(), limit=MAX_DISTANCE) <= MAX_DISTANCE
     ]
     return matches[0] if len(matches) == 1 else None
 
