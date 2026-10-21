@@ -92,7 +92,7 @@ def test_nonascii_percent_input_rejected_before_decoding(
         raise AssertionError("UTF-8-expanded oversize data should fail preflight")
 
     monkeypatch.setattr(parse, "unquote_to_bytes", fail_decode)
-    uri = "data:," + "%" * 8 + "\U0001d11e" * 16
+    uri = "data:," + "%" * 8 + "\U0001d11e" * 4
     with pytest.raises(AttachmentError, match="inline limit") as info:
         resolve_attachments(_request(uri))
     assert info.value.calls == 0
@@ -114,3 +114,24 @@ def test_raw_base64_input_rejected_before_normalization(
     with pytest.raises(AttachmentError, match="inline limit") as info:
         resolve_attachments(_request(uri))
     assert info.value.calls == 0
+
+
+def test_valid_percent_triplets_fit_exactly(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ppma.hyper_agent.adapters.agents import _media
+
+    monkeypatch.setattr(_media, "MAX_INLINE_BYTES", 8)
+    resolved = resolve_attachments(_request("data:,%41%41%41%41%41%41%41%41"))
+    assert resolved.attachments[0].data == b"A" * 8
+
+
+def test_wrapped_base64_inside_cap_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Typical 76-column MIME wrapping must not be refused as oversized."""
+    from ppma.hyper_agent.adapters.agents import _media
+
+    monkeypatch.setattr(_media, "MAX_INLINE_BYTES", 76)
+    raw = b"x" * 76
+    wrapped = base64.encodebytes(raw).decode("ascii")
+    resolved = resolve_attachments(
+        _request("data:application/octet-stream;base64," + wrapped)
+    )
+    assert resolved.attachments[0].data == raw
