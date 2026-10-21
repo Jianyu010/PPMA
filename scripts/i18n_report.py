@@ -1,6 +1,7 @@
 """Which GUI strings have no translation (#946): ``uv run python -m scripts.i18n_report [code]``.
 
-Every string the GUI writes itself goes through ``t("…")`` or ``tn(n, "…", "…")`` in
+Every string the GUI writes itself goes through ``t("…")``, ``tx("…", parts)`` or
+``tn(n, "…", "…")`` in
 ``src/ppma/api/gui_assets/js``, keyed by its English text. A catalog ``js/i18n/<code>.js`` maps
 those keys to the language. This lists keys with no translation (they show in English) and
 catalog entries no code uses any more (an English text changed: move the translation over).
@@ -16,7 +17,7 @@ from pathlib import Path
 
 JS = Path(__file__).resolve().parents[1] / "src" / "ppma" / "api" / "gui_assets" / "js"
 _STRING = r'"((?:[^"\\]|\\.)*)"'
-_T = re.compile(r"\bt\(\s*" + _STRING)
+_T = re.compile(r"\btx?\(\s*" + _STRING)
 _TN = re.compile(r"\btn\([^,]+,\s*" + _STRING + r"\s*,\s*" + _STRING)
 
 
@@ -25,7 +26,7 @@ def _decode(literal: str) -> str:
 
 
 def keys() -> set[str]:
-    """Every English key the GUI's code passes to ``t`` or ``tn``."""
+    """Every English key the GUI's code passes to ``t``, ``tx`` or ``tn``."""
     found: set[str] = set()
     for path in sorted(JS.rglob("*.js")):
         if path.parent.name == "i18n":

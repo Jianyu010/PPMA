@@ -80,3 +80,18 @@ export function t(text, vars) {
 export function tn(n, one, other, vars = {}) {
   return t(n === 1 ? one : other, { n, ...vars });
 }
+
+/**
+ * `t` for a sentence with elements inside it: returns the pieces to pass to `h`, with each
+ * {name} replaced by `parts[name]` (a node or text), e.g.
+ * `h("p", {}, ...tx("Open {link} to fix it.", { link: h("a", {}, t("Privacy")) }))`.
+ */
+export function tx(text, parts) {
+  return t(text)
+    .split(/(\{\w+\})/)
+    .filter((piece) => piece !== "")
+    .map((piece) => {
+      const name = /^\{(\w+)\}$/.exec(piece)?.[1];
+      return name && name in parts ? parts[name] : piece;
+    });
+}
