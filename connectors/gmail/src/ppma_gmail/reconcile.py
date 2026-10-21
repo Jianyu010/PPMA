@@ -10,6 +10,7 @@ work is done.
 """
 
 import logging
+from dataclasses import dataclass, field
 
 from ppma_bridge.google.http import ProviderError
 from ppma_bridge.sdk import AppRuntime, Clock
@@ -24,7 +25,25 @@ ATTEMPTS = 5
 """Failed reads after which a thread's refresh is given up: the thread stays as last reported,
 and a later change to it (history, new mail) is still seen."""
 
+READS = 200
+"""Whole-thread reads per sync (``threads.get``, 10 quota units each: 2,000 units a sync, well
+under Gmail's 15,000 per user per minute). Threads past it wait, queued, for the next syncs."""
+
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class Round:
+    """One sync's thread reads: how many more it may make, and the threads it read whole."""
+
+    left: int = field(default_factory=lambda: READS)
+    read: set[str] = field(default_factory=set)
+
+    def take(self, thread_ids: list[str]) -> list[str]:
+        """The first of ``thread_ids`` this sync may still read; the rest wait."""
+        taken = thread_ids[: max(self.left, 0)]
+        self.left -= len(taken)
+        return taken
 
 
 async def backfill(runtime: AppRuntime, api: GmailAPI) -> None:
@@ -57,14 +76,16 @@ async def backfill(runtime: AppRuntime, api: GmailAPI) -> None:
         write_value(conn, BACKFILL, "")
 
 
-async def refresh(runtime: AppRuntime, api: GmailAPI) -> ProviderError | None:
+async def refresh(runtime: AppRuntime, api: GmailAPI, round_: Round) -> ProviderError | None:
     """Read every thread due for a refresh. A thread Gmail no longer has loses its messages; a
     thread that fails stays due, and the others go on, until it failed ``ATTEMPTS`` times. A
-    rate limit counts no attempt: it is the mailbox's, not the thread's."""
+    rate limit counts no attempt: it is the mailbox's, not the thread's. At most the round's
+    reads are made; the threads past them stay due for a later sync."""
     with runtime.transaction() as conn:
-        due = state.due_refresh(conn)
+        due = round_.take(state.due_refresh(conn))
     for batch in threads.batches(due):
         reads = await threads.read(api, batch)
+        round_.read.update([*reads.found, *reads.gone])
         with runtime.transaction() as conn:
             for thread_id, listed in reads.found.items():
                 state.replace_thread(conn, thread_id, listed)
@@ -83,12 +104,15 @@ async def refresh(runtime: AppRuntime, api: GmailAPI) -> ProviderError | None:
     return None
 
 
-async def report(runtime: AppRuntime, api: GmailAPI, clock: Clock) -> ProviderError | None:
+async def report(
+    runtime: AppRuntime, api: GmailAPI, clock: Clock, round_: Round
+) -> ProviderError | None:
     """Queue the ``app.holder`` changes of the threads changed since the last report.
 
     A close is confirmed with Gmail's whole thread first: the store holds only the mail the
     connector read, so an older message may still be in the inbox. A thread Gmail cannot
-    answer for is left as last reported until a later sync; silence is never a close."""
+    answer for, or that the round has no read left for, is left as last reported until a later
+    sync; silence is never a close. A thread the round already read whole needs no second read."""
     with runtime.transaction() as conn:
         changed = state.dirty(conn)
         if not changed:
@@ -98,19 +122,24 @@ async def report(runtime: AppRuntime, api: GmailAPI, clock: Clock) -> ProviderEr
     closing = [
         thread_id
         for thread_id, thread in found.items()
-        if not thread.open and thread_id in previous and not previous[thread_id].get("closed")
+        if not thread.open
+        and thread_id in previous
+        and not previous[thread_id].get("closed")
+        and thread_id not in round_.read
     ]
-    unconfirmed: set[str] = set()
+    confirming = round_.take(closing)
+    unconfirmed: set[str] = set(closing[len(confirming) :])
     throttled: ProviderError | None = None
-    for batch in threads.batches(closing):
+    for batch in threads.batches(confirming):
         reads = await threads.read(api, batch)
+        round_.read.update([*reads.found, *reads.gone])
         with runtime.transaction() as conn:
             for thread_id, listed in reads.found.items():
                 state.replace_thread(conn, thread_id, listed)
         unconfirmed.update(reads.failed)
         if reads.throttled is not None:
             throttled = reads.throttled
-            unconfirmed.update(closing[closing.index(batch[-1]) + 1 :])
+            unconfirmed.update(confirming[confirming.index(batch[-1]) + 1 :])
             break
     with runtime.transaction() as conn:
         found = state.current(conn, changed, previous)
@@ -125,4 +154,4 @@ async def report(runtime: AppRuntime, api: GmailAPI, clock: Clock) -> ProviderEr
     return throttled
 
 
-__all__ = ["ATTEMPTS", "BACKFILL", "backfill", "refresh", "report"]
+__all__ = ["ATTEMPTS", "BACKFILL", "READS", "Round", "backfill", "refresh", "report"]

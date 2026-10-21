@@ -850,3 +850,37 @@ async def test_a_thread_that_never_reads_leaves_the_refresh_queue_after_its_atte
     finally:
         runtime.close()
         await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_history_expiry_reads_a_bounded_number_of_threads_per_sync_and_each_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F8: the re-read after expiry is capped per sync, the rest waits without degrading the
+    sync, and a thread the refresh read whole is not read again to confirm its close."""
+    monkeypatch.setattr(reconcile, "READS", 2)
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    holders: list[dict[str, Any]] = []
+    for name in ("a", "b", "c", "d", "e"):
+        upstream.receive(name, f"Thread {name}")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages, holders)
+    try:
+        await settle(runtime, connector)
+        upstream.archive("a")
+        upstream.minimum = upstream.sequence + 1  # the saved cursor expires
+        requests = len(upstream.requests)
+        await settle(runtime, connector)  # deferred work is not a degraded sync
+        upstream.minimum = 1
+        assert len(threads_read(upstream, requests)) == 2
+        assert len(due(runtime)) == 3
+        for _ in range(3):
+            await settle(runtime, connector)
+        assert due(runtime) == []
+        read = threads_read(upstream, requests)
+        assert sorted(read) == [f"thread-{name}" for name in "abcde"]  # each exactly once
+        closed = [p["work"] for p in payloads(holders) if p.get("closed")]
+        assert closed == ["gmail://thread/thread-a"]
+    finally:
+        runtime.close()
+        await client.aclose()

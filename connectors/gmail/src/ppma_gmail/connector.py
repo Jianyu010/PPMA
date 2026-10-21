@@ -235,8 +235,9 @@ class GmailConnector:
                 await reconcile.backfill(self.runtime, self.api)
             except ProviderError as exc:
                 failure = exc
-            failure = await reconcile.refresh(self.runtime, self.api) or failure
-            failure = await reconcile.report(self.runtime, self.api, self.clock) or failure
+            round_ = reconcile.Round()
+            failure = await reconcile.refresh(self.runtime, self.api, round_) or failure
+            failure = await reconcile.report(self.runtime, self.api, self.clock, round_) or failure
             if failure is not None:
                 raise failure
             with self.runtime.transaction() as conn:
