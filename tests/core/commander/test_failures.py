@@ -5,7 +5,6 @@ from typing import Any
 
 from ppma.core.commander.failures import (
     FAILURES_LIMIT,
-    OUTCOMES_LIMIT,
     overcome,
     past_outcomes,
     recent,
@@ -135,12 +134,11 @@ def test_finished_commands_and_dispatches_are_read_how_they_ended() -> None:
     assert outcomes[4].app is None
 
 
-def test_asks_notices_silence_and_expiry_are_not_outcomes() -> None:
+def test_asks_silence_and_expiry_are_not_outcomes() -> None:
     assert (
         past_outcomes(
             [
                 _command("ask", "executed", type_=UI_ASK, question="Who takes it?"),
-                _command("notice", "executed", type_=UI_NOTIFY),
                 _record("silent", status="silent"),
                 _record("open", status="open"),
                 _record("settled-none", status="settled"),
@@ -153,11 +151,31 @@ def test_asks_notices_silence_and_expiry_are_not_outcomes() -> None:
     )
 
 
-def test_recent_keeps_the_window_and_the_limit_newest_first() -> None:
+def test_recent_keeps_the_window_newest_first() -> None:
     old = _command("old", "executed", at=NOW - timedelta(days=15))
     many = [_command(f"n{i:02d}", "executed", at=NOW - timedelta(minutes=i)) for i in range(40)]
     kept = recent(past_outcomes([old, *many]), NOW)
-    assert [o.id for o in kept] == [f"n{i:02d}" for i in range(OUTCOMES_LIMIT)]
+    assert [o.id for o in kept] == [f"n{i:02d}" for i in range(40)]
+
+
+def test_newer_successes_never_crowd_a_failure_out() -> None:
+    """#1067 review F1: the window first, then the cap on failures only."""
+    failed = _command("failed", "failed", at=NOW - timedelta(days=3))
+    many = [_command(f"n{i:02d}", "executed", at=NOW - timedelta(hours=i)) for i in range(40)]
+    outcomes = past_outcomes([failed, *many])
+    assert [o.id for o in recent_failures(outcomes, NOW)] == ["failed"]
+    assert "failed" in [o.id for o in recent(outcomes, NOW)]
+
+
+def test_a_failed_notice_is_listed_an_ask_is_not() -> None:
+    """#1067 review F4: a failed ``ui.notify`` means the user was not told."""
+    found = past_outcomes(
+        [
+            _command("notice", "failed", type_=UI_NOTIFY, result={"error": "no window"}),
+            _command("ask", "failed", type_=UI_ASK, question="Who takes it?"),
+        ]
+    )
+    assert [(o.id, o.tool, o.ok) for o in found] == [("notice", UI_NOTIFY, False)]
 
 
 def test_recent_failures_lists_only_failures_bounded() -> None:

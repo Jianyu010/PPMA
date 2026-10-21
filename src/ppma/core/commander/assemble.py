@@ -369,10 +369,10 @@ class _Assembly:
                 f"withheld: the user has answered {asks_in_row - 1} asks in a row on this "
                 "question; do not ask again, decide with what the answers say or leave it open"
             )
-        if reason is None and answered.type == UI_ASK:
-            reason = self._asked_before(answered)
-        if reason is None and answered.type == UI_ASK:
-            reason = self._cannot_act_on(answered)
+        # A Core-composed ask (rule 15) is tracked per hold, once per hand-over: the question
+        # repeat checks would match two pieces of work by its fixed wording (#1067 review F2).
+        if reason is None and answered.type == UI_ASK and not fixed_text:
+            reason = self._asked_before(answered) or self._cannot_act_on(answered)
         if reason is None and not fixed_text and not self._skips_rule_13(answered):
             reason = self._flow_note(
                 answered.target, answered.type, (*answered.about, *answered.premises)
@@ -475,15 +475,17 @@ class _Assembly:
         serves = set(answered.about)
         outcomes = failures.recent(self._view.outcomes, self._settings.now)
         for ask in asked.recent(self._view.asked, self._settings.now):
-            if ask.ended != "answered" or not serves & set(ask.about):
+            if ask.ended != "answered":
                 continue
-            if not (
-                asked.similar(question, ask.question)
-                or asked.similar(question, ask.question, shared=asked.ENTRY_WORDS, overlap=0.5)
-            ):
+            same_on_entry = bool(serves & set(ask.about)) and asked.similar(
+                question, ask.question, shared=asked.ENTRY_WORDS, overlap=0.5
+            )
+            if not (same_on_entry or asked.similar(question, ask.question)):
                 continue
             answered_at = ask.answered_at or ask.asked_at
-            for failure in (outcome for outcome in outcomes if not outcome.ok):
+            # telling or asking the user is not acting on an answer (#1067 review F4)
+            acts = (o for o in outcomes if not o.ok and not o.tool.startswith(UI_PREFIX))
+            for failure in acts:
                 if not set(failure.about) & set(ask.about) or failure.at <= answered_at:
                     continue
                 if failures.overcome(failure, outcomes):

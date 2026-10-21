@@ -2,14 +2,15 @@
 
 A work record stays in state after it is settled, so the Commander can see, across wakes, what
 PPMA already tried. :func:`past_outcomes` reads the finished command and dispatch records (a
-``ui.*`` command is not one of them: ``ASKED`` shows the asks) and keeps both the ones that
-succeeded and the ones that did not: the ``RECENT_FAILURES`` block shows the failures (the tool
-or mission goal, when, the entries served, a short reason; the last ``FAILURES_WINDOW`` days, at
-most ``FAILURES_LIMIT``, newest first), and rule 17's backstop reads the same records to hold
-back a ``ui.ask`` whose answer PPMA could not act on — unless a newer successful outcome of the
-same tool served one of the same entries (:func:`overcome`). An expired or dismissed command is
-not a failure (it never ran), and neither is a silent one (no answer ever came). Pure functions
-over work records; the facade writes the records.
+``ui.ask`` is not one of them: ``ASKED`` shows the asks; a failed notice is, the user was not
+told) and keeps both the ones that succeeded and the ones that did not: the
+``RECENT_FAILURES`` block shows the failures (the tool or mission goal, when, the entries served,
+a short reason; the last ``FAILURES_WINDOW`` days, at most ``FAILURES_LIMIT``, newest first), and
+rule 17's backstop reads the same records to hold back a ``ui.ask`` whose answer PPMA could not
+act on (a failed ``ui.*`` is not acting) — unless a newer successful outcome of the same tool
+served one of the same entries (:func:`overcome`). An expired or dismissed command is not a
+failure (it never ran), and neither is a silent one (no answer ever came). Pure functions over
+work records; the facade writes the records.
 """
 
 import json
@@ -19,16 +20,13 @@ from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from ppma.core.commander.work import WorkRecord
+from ppma_contracts.standard import UI_ASK
 
 FAILURES_WINDOW = timedelta(days=14)
 """How far back the Commander sees its finished commands and dispatches (#1046)."""
 
 FAILURES_LIMIT = 8
 """The most failures the ``RECENT_FAILURES`` block lists."""
-
-OUTCOMES_LIMIT = 30
-"""The most finished outcomes of the window kept in view, successes included: rule 17's escape
-(:func:`overcome`) reads them beside the failures."""
 
 COMMAND_FAILED = frozenset({"failed", "rejected"})
 """How a command ends that did not run as issued: the block lists it, and rule 17 reads it."""
@@ -144,13 +142,13 @@ def _dispatch(record: WorkRecord, answer: dict[str, Any]) -> PastOutcome | None:
 
 def past_outcomes(records: Iterable[WorkRecord]) -> tuple[PastOutcome, ...]:
     """The finished command and dispatch records among ``records`` that ended as issued or
-    badly (not silent, expired or dismissed, and no ``ui.*`` command), newest first."""
+    badly (not silent, expired or dismissed, and no ``ui.ask``), newest first."""
     found: list[PastOutcome] = []
     for record in records:
         if not isinstance(record.answer, dict):
             continue
         if record.kind == "command":
-            if record.target is None or record.type is None or record.type.startswith("ui."):
+            if record.target is None or record.type is None or record.type == UI_ASK:
                 continue
             outcome = _command(record, record.answer)
         elif record.kind == "dispatch":
@@ -163,9 +161,10 @@ def past_outcomes(records: Iterable[WorkRecord]) -> tuple[PastOutcome, ...]:
 
 
 def recent(outcomes: Sequence[PastOutcome], now: datetime) -> tuple[PastOutcome, ...]:
-    """The outcomes of the last ``FAILURES_WINDOW``, at most ``OUTCOMES_LIMIT``, newest first."""
+    """The outcomes of the last ``FAILURES_WINDOW``, newest first. Not capped: newer successes
+    must never crowd an older failure of the window out (#1067 review F1)."""
     since = now - FAILURES_WINDOW
-    return tuple(outcome for outcome in outcomes if outcome.at >= since)[:OUTCOMES_LIMIT]
+    return tuple(outcome for outcome in outcomes if outcome.at >= since)
 
 
 def recent_failures(outcomes: Sequence[PastOutcome], now: datetime) -> tuple[PastOutcome, ...]:
@@ -191,7 +190,6 @@ __all__ = [
     "FAILURES_LIMIT",
     "FAILURES_WINDOW",
     "MISSION",
-    "OUTCOMES_LIMIT",
     "PastOutcome",
     "overcome",
     "past_outcomes",
