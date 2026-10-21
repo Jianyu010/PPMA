@@ -417,16 +417,17 @@ def fast_events_enabled(environ: Mapping[str, str]) -> bool:
 
 
 WORKERS_ENV = "PPMA_WORKERS"
-"""Set to ``on`` to keep mission Workers (ADR-0041, #910).
+"""Mission Workers (ADR-0041, #910): on by default since #918; ``off`` turns them off, and a
+mission then runs fresh, with no transcript, as before #915."""
 
-Off by default while the Workers are built step by step; nothing reads it until the routing step
-(#915), and the last step (#918) turns it on.
-"""
+
+WORKERS_OFF = frozenset({"off", "false", "0", "no", "disabled"})
+"""The values that turn Workers off: every way an operator plausibly writes it (#990 F1)."""
 
 
 def workers_enabled(environ: Mapping[str, str]) -> bool:
-    """Whether the environment opted into mission Workers (default: off, ADR-0041)."""
-    return environ.get(WORKERS_ENV, "").strip().lower() == "on"
+    """Whether mission Workers are on (default: on; ``PPMA_WORKERS=off`` turns them off)."""
+    return environ.get(WORKERS_ENV, "").strip().lower() not in WORKERS_OFF
 
 
 WORKERS_COMPACT_ENV = "PPMA_WORKERS_COMPACT_AT"
