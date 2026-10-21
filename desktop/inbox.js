@@ -23,7 +23,8 @@
 // is silence, as for a connector's question.
 //
 // Plain node: no Electron here, so it is tested by tests/api/test_desktop_inbox.py. main.js
-// passes the function that reads the feed and the one that shows a notification.
+// passes the function that reads the feed and the one that shows a notification. The shell's own
+// words are in its language (#1042); an item's title, body and options are as PPMA wrote them.
 
 "use strict";
 
@@ -31,6 +32,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { parseAsk } = require("./notices");
+const { t } = require("./i18n");
 
 const DEFAULT_SEEN = process.env.PPMA_INBOX_SEEN_PATH || path.join(os.homedir(), ".local", "share", "ppma-desktop", "inbox-seen.json");
 const POLL_MS = 5000; // the page's own fallback poll (ppma-app.md §3.3)
@@ -77,8 +79,8 @@ const clip = (value, max) => (typeof value === "string" ? value.slice(0, max) : 
 function noticeFor(item) {
   const question = item.kind === "question";
   return {
-    title: clip(item.title, 300).trim() || (question ? "PPMA has a question" : "PPMA update"),
-    subtitle: question ? "Answer in PPMA" : undefined,
+    title: clip(item.title, 300).trim() || (question ? t("PPMA has a question") : t("PPMA update")),
+    subtitle: question ? t("Answer in PPMA") : undefined,
     body: clip(item.body, 4000),
     kind: question ? "question" : item.severity === "warning" || item.severity === "critical" ? "attention" : "update",
     itemId: item.id,
@@ -91,7 +93,12 @@ function noticesFor(fresh) {
   const shown = fresh.slice(-(MAX_ANNOUNCED - 1)); // the newest ones
   const more = fresh.length - shown.length;
   return [
-    { title: `${more} more in PPMA`, body: "Open PPMA to see what it noticed and asked.", kind: "update", itemId: null },
+    {
+      title: t("{n} more in PPMA", { n: more }),
+      body: t("Open PPMA to see what it noticed and asked."),
+      kind: "update",
+      itemId: null,
+    },
     ...shown.map(noticeFor),
   ];
 }
@@ -105,11 +112,11 @@ function questionFor(item, space) {
   const options = Array.isArray(item.options) ? item.options.map(String) : [];
   const kept = options.map((label, index) => ({ label, index })).filter((option) => option.label.trim());
   const question = parseAsk({
-    heading: clip(item.title, 4000).trim() || "PPMA has a question",
+    heading: clip(item.title, 4000).trim() || t("PPMA has a question"),
     prompt: clip(item.body, 20000),
-    choices: kept.map(({ label }) => ({ label, effect: `Answers PPMA: ${label.trim().slice(0, 200)}` })),
+    choices: kept.map(({ label }) => ({ label, effect: t("Answers PPMA: {answer}", { answer: label.trim().slice(0, 200) }) })),
     free_text: item.allow_free_text === true,
-    later: { label: "Ask me later", effect: "It stays open in PPMA. The window comes back in 10 minutes." },
+    later: { label: t("Ask me later"), effect: t("It stays open in PPMA. The window comes back in 10 minutes.") },
     why: { space, decision_id: item.decision_id ?? null },
   });
   return question && { ...question, options, optionIndexes: kept.map(({ index }) => index) };

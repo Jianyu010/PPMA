@@ -8,7 +8,8 @@ export function renderLanguage(root) {
   const pick = (code) => {
     if (code === (languagePinned() ? language() : null)) return;
     setLanguage(code);
-    window.location.reload();
+    // Tell the desktop shell before the reload, so its tray changes now (#1042); boot says it again.
+    Promise.resolve(window.ppmaShell?.setLanguage?.(code)).catch(() => {}).finally(() => window.location.reload());
   };
   const option = (code, label, sub) =>
     h(

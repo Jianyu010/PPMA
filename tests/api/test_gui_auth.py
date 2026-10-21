@@ -16,6 +16,8 @@ import pytest
 from ppma.api.gui import ASSETS
 
 DESKTOP = Path(__file__).resolve().parents[2] / "desktop"
+# The shell's t(), for slices of main.js run in a vm (#1042).
+I18N = json.dumps(str(DESKTOP / "i18n.js"))
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
 
@@ -182,6 +184,7 @@ def test_windows_cli_isolation_recovers_after_thrown_restart(recovery_throws: bo
         const calls = [];
         const dialogs = [];
         const sandbox = {{
+          t: require({I18N}).t, // main.js's words (#1042)
           process: {{ platform: "win32", env: {{}} }},
           moving: false,
           sidecar: {{ pid: 1 }},
@@ -245,6 +248,7 @@ def test_sidecar_restart_serializes_competing_backup_and_cli_operations() -> Non
         let stopped = 0;
         let started = 0;
         const sandbox = {{
+          t: require({I18N}).t, // main.js's words (#1042)
           sidecar: {{ pid: 1 }},
           stopSidecar: async () => {{ stopped += 1; await waiting; }},
           portAnswers: async () => false,
@@ -297,6 +301,7 @@ def test_backup_move_refreshes_tray_on_every_exit(outcome: str) -> None:
         const states = [];
         const handlers = {{}};
         const sandbox = {{
+          t: require({I18N}).t, // main.js's words (#1042)
           ipcMain: {{ handle: (name, callback) => {{ handlers[name] = callback; }} }},
           fromPage: () => true,
           updating: false,
@@ -365,6 +370,7 @@ def test_windows_cli_isolation_does_not_leak_ui_rejections(failure: str) -> None
         const errors = [];
         const failure = {json.dumps(failure)};
         const sandbox = {{
+          t: require({I18N}).t, // main.js's words (#1042)
           process: {{ platform: "win32", env: {{}} }},
           moving: false,
           sidecar: {{ pid: 1 }},
@@ -528,7 +534,7 @@ def test_desktop_authenticates_attached_server_before_loading_gui() -> None:
         if (start < 0 || end < 0) throw new Error('Missing desktop startup function');
         const build = new Function(
           'ppmaIsUp', 'ownerToken', 'verifyAttachedOwner',
-          'process', 'CONFIG_DIR', 'ORIGIN', 'PORT',
+          'process', 'CONFIG_DIR', 'ORIGIN', 'PORT', 't',
           main.slice(start, end) + '; return ensurePpma;'
         );
         const checks = [];
@@ -540,7 +546,7 @@ def test_desktop_authenticates_attached_server_before_loading_gui() -> None:
               checks.push({{origin, token}});
               return valid;
             }},
-            {{env: {{}}}}, '/test-config', 'http://127.0.0.1:8765', 8765
+            {{env: {{}}}}, '/test-config', 'http://127.0.0.1:8765', 8765, require({I18N}).t
           );
           const result = await ensure();
           return {{ok: result.ok, explainsFailure: Boolean(result.reason)}};
