@@ -86,8 +86,9 @@ def fingerprint(connection: sqlite3.Connection) -> str:
     """Snapshot identity for Core commits *and* standalone S2 budget liabilities.
 
     Budget reservations and settlements do not bump Core space_versions/events.
-    Include their persisted rows, or a timer may skip the only copy of an
-    unknown-cost liability. No budget tables on an older store keeps its old marker.
+    Prefer the transactionally maintained budget revision for O(1) reads.
+    Without complete revision triggers, hash the rows to protect legacy and
+    partially migrated stores from missing new/unknown liabilities.
     """
     try:
         versions = connection.execute("SELECT COALESCE(SUM(version), 0) FROM space_versions")
@@ -108,6 +109,31 @@ def fingerprint(connection: sqlite3.Connection) -> str:
     }
     if not tables:
         return base
+    # A transactionally maintained revision is constant-time even with years of
+    # reservations. Trust it only if *all nine* mutation triggers are installed.
+    # On older/unmigrated or partially upgraded SQLite files, retain the full
+    # row hash fallback; never silently omit untracked financial liabilities.
+    if len(tables) == 3 and connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'budget_revision'"
+    ).fetchone() is not None:
+        present = {
+            str(row[0])
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master "
+                "WHERE type = 'trigger' AND name LIKE 'budget_rev_%'"
+            )
+        }
+        required = {
+            f"budget_rev_{table}_{event}"
+            for table in tables
+            for event in ("insert", "update", "delete")
+        }
+        if required.issubset(present):
+            row = connection.execute(
+                "SELECT revision FROM budget_revision WHERE id = 1"
+            ).fetchone()
+            if row is not None:
+                return f"{base}:r{int(row[0])}"
     # A reservation can change pending -> unknown -> settled without changing
     # the row count. Hash every persisted obligation and ceiling (not just SUM),
     # streaming rows to avoid materialising the ledger in memory.

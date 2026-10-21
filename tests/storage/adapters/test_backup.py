@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from ppma.storage.adapters import backup as backup_module
+from ppma.storage.adapters._backup_copy import fingerprint
 from ppma.storage.adapters.backup import BackupError, BackupRoot, find_copy, restore
 from ppma.storage.adapters.monetary_budget import SqliteMonetaryBudget
 from ppma.storage.adapters.sqlite import SqliteStateStore
@@ -405,3 +406,107 @@ async def test_due_backup_captures_budget_only_liability_changes(
         attempt = await restored.get("physical-1")
         assert attempt is not None
         assert (attempt.status, attempt.actual, attempt.reserved) == ("settled", 20, 60)
+
+
+@pytest.mark.anyio
+async def test_budget_revision_fast_path_survives_backup_and_atomic_rollback(
+    tmp_path: Path, data: Path
+) -> None:
+    """#157 B4: no full table scan, and rolled-back liabilities never advance a copy."""
+    store = data / "ppma.sqlite"
+    await _schema(store)
+    async with SqliteMonetaryBudget(store) as budget:
+        await budget.reserve(
+            "me",
+            "dispatch-1",
+            "physical-1",
+            at=T0,
+            daily_ceiling=100,
+            dispatch_ceiling=100,
+            amount=60,
+        )
+        check = sqlite3.connect(store, isolation_level=None)
+        try:
+            statements: list[str] = []
+            check.set_trace_callback(statements.append)
+            marker = fingerprint(check)
+            assert marker.endswith(":r3")  # day + dispatch + reservation.
+            assert not any("FROM budget_reservations ORDER BY" in sql for sql in statements)
+            check.set_trace_callback(None)
+            check.execute("BEGIN IMMEDIATE")
+            check.execute(
+                "UPDATE budget_reservations SET status = 'unknown' WHERE attempt_id = ?",
+                ("physical-1",),
+            )
+            assert fingerprint(check).endswith(":r4")
+            check.execute("ROLLBACK")
+            assert fingerprint(check) == marker
+        finally:
+            check.close()
+
+        clock = Clock()
+        root = _root(tmp_path, data, clock)
+        initial = await root.run_if_due()
+        assert initial is not None
+        assert initial.outcome == "ok"
+        assert await root.run_if_due() is None
+        await budget.mark_unknown("physical-1")
+        clock.now += timedelta(minutes=5)
+        changed = await root.run_if_due()
+        assert changed is not None
+        assert changed.outcome == "ok"
+        assert changed.copy is not None
+        with sqlite3.connect(root.root / changed.copy / "ppma.sqlite") as copied:
+            assert fingerprint(copied).endswith(":r4")
+        assert await root.run_if_due() is None
+
+
+@pytest.mark.anyio
+async def test_legacy_budget_without_revision_triggers_upgrades_without_losing_changes(
+    tmp_path: Path, data: Path
+) -> None:
+    """#157 B4: legacy fallback works until adapter initialization installs triggers."""
+    store = data / "ppma.sqlite"
+    await _schema(store)
+    async with SqliteMonetaryBudget(store) as ledger:
+        await ledger.reserve(
+            "me",
+            "dispatch-1",
+            "legacy",
+            at=T0,
+            daily_ceiling=100,
+            dispatch_ceiling=100,
+            amount=60,
+        )
+    connection = sqlite3.connect(store)
+    try:
+        for table in ("budget_days", "budget_dispatches", "budget_reservations"):
+            for event in ("insert", "update", "delete"):
+                connection.execute(f"DROP TRIGGER budget_rev_{table}_{event}")
+        connection.execute("DROP TABLE budget_revision")
+        connection.commit()
+        assert ":b" in fingerprint(connection)
+    finally:
+        connection.close()
+
+    clock = Clock()
+    root = _root(tmp_path, data, clock)
+    first = await root.run_if_due()
+    assert first is not None
+    assert first.outcome == "ok"
+    async with SqliteMonetaryBudget(store) as migrated:
+        # A migration changes the fingerprint even when no budget row changes.
+        clock.now += timedelta(minutes=5)
+        upgraded = await root.run_if_due()
+        assert upgraded is not None
+        assert upgraded.outcome == "ok"
+        assert upgraded.copy != first.copy
+        assert await root.run_if_due() is None
+        await migrated.mark_unknown("legacy")
+        clock.now += timedelta(minutes=5)
+        changed = await root.run_if_due()
+        assert changed is not None
+        assert changed.outcome == "ok"
+        assert changed.copy is not None
+        with sqlite3.connect(root.root / changed.copy / "ppma.sqlite") as copied:
+            assert fingerprint(copied).endswith(":r1")

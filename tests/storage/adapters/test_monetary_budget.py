@@ -633,3 +633,37 @@ def test_sqlite_implicit_rollback_preserves_original_error(tmp_path: Path) -> No
         asyncio.run(scenario())
     finally:
         connection.close()
+
+
+def test_revision_does_not_change_on_idempotent_or_refused_admission(tmp_path: Path) -> None:
+    """An uncommitted/refused request does not cause spurious periodic backups."""
+    import sqlite3
+
+    path = tmp_path / "ppma.sqlite"
+
+    async def scenario() -> None:
+        async with SqliteMonetaryBudget(path) as budget:
+            first = await _reserve(budget, "a")
+            with sqlite3.connect(path) as reader:
+                initial = reader.execute(
+                    "SELECT revision FROM budget_revision WHERE id = 1"
+                ).fetchone()
+                assert initial is not None
+                assert initial[0] == 3
+            assert await _reserve(budget, "a") == first
+            with pytest.raises(MonetaryBudgetExhausted):
+                await _reserve(budget, "rejected", amount=101)
+            with sqlite3.connect(path) as reader:
+                unchanged = reader.execute(
+                    "SELECT revision FROM budget_revision WHERE id = 1"
+                ).fetchone()
+                assert unchanged == initial
+            await budget.mark_unknown("a")
+            with sqlite3.connect(path) as reader:
+                changed = reader.execute(
+                    "SELECT revision FROM budget_revision WHERE id = 1"
+                ).fetchone()
+                assert changed is not None
+                assert changed[0] == initial[0] + 1
+
+    asyncio.run(scenario())

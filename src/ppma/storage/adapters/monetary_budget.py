@@ -11,6 +11,7 @@ or explicitly released as known-unsent. All reads
 and writes use SQLite's BEGIN IMMEDIATE / independent connections, not process locks.
 """
 
+import contextlib
 import os
 import sqlite3
 from dataclasses import dataclass
@@ -52,6 +53,17 @@ CREATE INDEX IF NOT EXISTS budget_reservations_day
 CREATE INDEX IF NOT EXISTS budget_reservations_dispatch
     ON budget_reservations(dispatch_id)
 """
+
+
+# Stable names are checked by _backup_copy.fingerprint before trusting O(1) revision reads.
+# Each trigger writes in the SAME transaction as the budget row it tracks.
+_REVISION_TRIGGERS = tuple(
+    f"CREATE TRIGGER IF NOT EXISTS budget_rev_{table}_{event.lower()} "
+    f"AFTER {event} ON {table} BEGIN "
+    "UPDATE budget_revision SET revision = revision + 1 WHERE id = 1; END"
+    for table in ("budget_days", "budget_dispatches", "budget_reservations")
+    for event in ("INSERT", "UPDATE", "DELETE")
+)
 
 
 class MonetaryBudgetExhausted(RuntimeError):
@@ -180,8 +192,9 @@ class SqliteMonetaryBudget(SqliteStoreBase):
     """Atomic reservation/settlement ledger, compatible with PPMA's SQLite file.
 
     Passing the existing PPMA SQLite path gives durability and transactions across processes.
-    The schema and backup-version migration/wiring belong to the subsequent integration PR;
-    this unconnected adapter makes **no** live budget enforcement claim.
+    Budget-table revision tracking is migrated transactionally on connection; full
+    application schema versioning/wiring remains a separate integration step.
+    This unconnected adapter makes **no** live budget enforcement claim.
     """
 
     _SCHEMA_SQL = _SCHEMA
@@ -194,6 +207,28 @@ class SqliteMonetaryBudget(SqliteStoreBase):
         busy_timeout: float = 5.0,
     ) -> None:
         super().__init__(path, connection=connection, busy_timeout=busy_timeout)
+        # The shared SQL initializer splits on ';', which would break trigger
+        # bodies. Register the revision table/triggers in one atomic savepoint
+        # instead; this also upgrades stores created before revision tracking.
+        with self._db_lock:
+            self._conn.execute("SAVEPOINT ppma_budget_revision_setup")
+            try:
+                self._conn.execute(
+                    "CREATE TABLE IF NOT EXISTS budget_revision ("
+                    "id INTEGER PRIMARY KEY CHECK (id = 1), "
+                    "revision INTEGER NOT NULL CHECK (revision >= 0))"
+                )
+                self._conn.execute(
+                    "INSERT OR IGNORE INTO budget_revision (id, revision) VALUES (1, 0)"
+                )
+                for statement in _REVISION_TRIGGERS:
+                    self._conn.execute(statement)
+                self._conn.execute("RELEASE SAVEPOINT ppma_budget_revision_setup")
+            except BaseException:
+                with contextlib.suppress(sqlite3.OperationalError):
+                    self._conn.execute("ROLLBACK TO SAVEPOINT ppma_budget_revision_setup")
+                    self._conn.execute("RELEASE SAVEPOINT ppma_budget_revision_setup")
+                raise
 
     async def reserve(
         self,
