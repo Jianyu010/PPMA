@@ -187,11 +187,21 @@ def test_tier1_treats_a_queued_rerun_as_the_newest_run() -> None:
     assert tier1_problems([*GREEN, queued], REQUIRED) == ["`hygiene` is still queued"]
 
 
-def test_tier1_never_lets_a_completed_run_without_start_time_win() -> None:
-    stray = {"name": "hygiene", "status": "completed", "conclusion": "success", "started_at": None}
-    failed = {"name": "hygiene", "status": "completed", "conclusion": "failure", "started_at": "2"}
-    assert tier1_problems([stray, *GREEN, failed], REQUIRED) == ["`hygiene` concluded failure"]
-    assert tier1_problems([*GREEN, failed, stray], REQUIRED) == ["`hygiene` concluded failure"]
+def test_tier1_orders_runs_by_id_when_started_at_is_null() -> None:
+    green = {"name": "hygiene", "status": "completed", "conclusion": "success", "started_at": "1"}
+    stray = {**green, "id": 1, "started_at": None}
+    failed = {**green, "id": 2, "conclusion": "failure"}
+    cancelled = {**green, "id": 3, "conclusion": "cancelled", "started_at": None}
+    assert tier1_problems([failed, stray, GREEN[0]], REQUIRED) == ["`hygiene` concluded failure"]
+    assert tier1_problems([{**green, "id": 1}, cancelled, GREEN[0]], REQUIRED) == [
+        "`hygiene` concluded cancelled"
+    ]
+
+
+def test_tier1_without_ids_a_run_with_no_start_time_is_the_newest() -> None:
+    cancelled = {"name": "hygiene", "status": "completed", "conclusion": "cancelled"}
+    assert tier1_problems([*GREEN, cancelled], REQUIRED) == ["`hygiene` concluded cancelled"]
+    assert tier1_problems([cancelled, *GREEN], REQUIRED) == ["`hygiene` concluded cancelled"]
 
 
 def test_finish_posts_success_only_for_the_current_head_with_ready(autos: list[int]) -> None:

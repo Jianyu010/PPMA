@@ -307,15 +307,14 @@ class GitHub:
         self.call("POST", f"/statuses/{sha}", body)
 
 
-def _started(run: dict[str, Any]) -> str:
-    """Sort key for check runs of one name: a run that has not started yet is the newest.
+def _started(run: dict[str, Any]) -> tuple[int, str]:
+    """Sort key for check runs of one name: the newest run sorts last.
 
-    GitHub sends ``started_at`` null for a queued run. A completed run without one sorts oldest, so
-    it can never hide a newer run that has a real start time.
+    GitHub's check run ``id`` grows with every new run, so it orders runs even when ``started_at``
+    is null (a queued run, a re-run cancelled before it started). Without an ``id`` the start time
+    decides, and a run without one is the newest, so a missing time never hides a newer result.
     """
-    if run.get("started_at"):
-        return str(run["started_at"])
-    return "" if run.get("status") == "completed" else "\uffff"
+    return int(run.get("id") or 0), str(run.get("started_at") or "\uffff")
 
 
 def tier1_problems(runs: list[dict[str, Any]], required: list[str]) -> list[str]:
@@ -626,7 +625,8 @@ def auto_problems(
     since = gh.base_changed_at(number)
     runs = gh.check_runs(sha)
     if since and any(
-        r.get("name") in required and str(r.get("started_at") or "") < since for r in runs
+        r.get("name") in required and r.get("started_at") and str(r["started_at"]) < since
+        for r in runs
     ):
         return ["tier 1 ran before the PR's base changed; push to run it again"]
     problems = tier1_problems(runs, required)
