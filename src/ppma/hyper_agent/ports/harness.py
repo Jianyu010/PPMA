@@ -114,6 +114,11 @@ class DispatchResult:
     handoff_applied: bool | None = None
     """Whether the earlier work the mission was given (a handoff note or a Worker's transcript)
     applied to its task; ``False`` is topic drift (ADR-0041 point 8). ``None``: none was given."""
+    sent_input: str | None = None
+    """The exact body the mission's request ended with (``NOW`` included): an agent that speaks
+    in messages sends it as the last user message, so a Worker keeps it verbatim and the next
+    mission's request extends this one (ADR-0041 Amendment 1, #1009); a single-prompt agent saw
+    it as its prompt's body. ``None``: not known, or nothing was sent."""
 
 
 class Harness(Protocol):

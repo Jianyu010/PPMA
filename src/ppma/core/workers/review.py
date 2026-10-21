@@ -75,6 +75,15 @@ def report_text(result: DispatchResult) -> str:
     return (result.report_for_worker or _bounded(result.report)).strip() or "(no report)"
 
 
+def _input_kept(given: TranscriptMessage, result: DispatchResult) -> TranscriptMessage:
+    """The mission's input as appended: the exact body the harness sent when it reported one
+    (ADR-0041 Amendment 1, #1009), else the rendered ``Mission:`` text — same kind, labels
+    and sources either way."""
+    if result.sent_input:
+        return given.model_copy(update={"text": result.sent_input})
+    return given
+
+
 def reviewed(
     worker: WorkerRecord,
     result: DispatchResult,
@@ -104,7 +113,7 @@ def reviewed(
     elif result.handoff_note:
         verdict = f"{verdict} Its handoff note was not; the previous one stays."
     messages = (
-        *((given,) if given is not None else ()),
+        *((_input_kept(given, result),) if given is not None else ()),
         TranscriptMessage(
             kind=MessageKind.REPORT, text=report_text(result), sources=sources, labels=labels
         ),

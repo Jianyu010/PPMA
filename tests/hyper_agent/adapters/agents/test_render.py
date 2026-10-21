@@ -91,6 +91,24 @@ def test_shape_instruction_per_shape() -> None:
     )
 
 
+def test_shape_in_instructions_closes_the_body_with_a_pointer() -> None:
+    """#1009: when the caller put the schema in the instructions, the body ends with a short
+    pointer to it, not the schema itself."""
+    body = render_body(_request(JsonShape(SCHEMA), shape_in_instructions=True))
+    assert body.endswith(
+        "### QUESTION\nIs this worth digesting?\n\n"
+        "Answer with JSON matching the schema in the instructions, and nothing else."
+    )
+    schema_text = shape_instruction(_request(JsonShape(SCHEMA)))
+    assert schema_text not in body
+    # Without the flag, and for a non-JSON shape with it, the close is byte for byte as before.
+    assert render_body(_request(JsonShape(SCHEMA))).endswith(schema_text)
+    assert render_body(_request(shape_in_instructions=True)).endswith("Answer in plain text.")
+    assert render_body(
+        _request(OptionsShape(("attend", "ignore")), shape_in_instructions=True)
+    ).endswith('Answer with exactly one of these options, and nothing else: "attend", "ignore"')
+
+
 def test_render_attachments_text_inline_binary_described() -> None:
     request = _request(
         attachments=(

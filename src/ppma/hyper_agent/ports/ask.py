@@ -165,6 +165,10 @@ class AskRequest:
     them. ``None``: not stamped, which counts as every sensitive label (``trust.request_labels``).
     """
     history: tuple[HistoryMessage, ...] = ()
+    shape_in_instructions: bool = False
+    """The caller has already put the shape instruction (``shape_instruction`` of ``shape``) in
+    ``instructions``, so the rendered body closes with a short pointer to it instead of repeating
+    it (ADR-0041 Amendment 1, #1009)."""
 
 
 @dataclass(frozen=True, slots=True)

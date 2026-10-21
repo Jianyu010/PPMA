@@ -41,6 +41,46 @@ def test_an_accepted_mission_appends_input_report_and_verdict_and_takes_its_note
     asyncio.run(scenario())
 
 
+def test_the_appended_input_is_the_exact_body_the_harness_sent() -> None:
+    """#1009: the INPUT a Worker keeps is the body the mission's request ended with (ADR-0041
+    Amendment 1), so the next mission's request extends the previous one verbatim."""
+
+    async def scenario() -> None:
+        state = h.store()
+        await h.dispatch(state, "d1")
+        before = await h.worker(state)
+        assert before.current is not None
+        body = (
+            '### GOAL\n"Fix the bug in issue 916"\n\n### QUESTION\nCarry out the goal and '
+            "report.\n\nAnswer with JSON matching this schema, and nothing else:"
+        )
+        await h.review(state, "d1", h.result("d1", sent_input=body))
+        after = await h.worker(state)
+        added = after.transcript[len(before.transcript) :]
+        assert added[0].kind is MessageKind.INPUT
+        assert added[0].text == body
+        assert added[0].labels == before.current.labels, "same labels as the kept input"
+        assert added[0].sources == before.current.sources, "same sources as the kept input"
+
+    asyncio.run(scenario())
+
+
+def test_without_a_sent_input_the_rendered_mission_text_is_kept() -> None:
+    """A result that does not know what was sent (an older harness, a recovery) appends the
+    rendered ``Mission:`` text, as before (#1009)."""
+
+    async def scenario() -> None:
+        state = h.store()
+        await h.dispatch(state, "d1")
+        before = await h.worker(state)
+        await h.review(state, "d1", h.result("d1", sent_input=None))
+        after = await h.worker(state)
+        added = after.transcript[len(before.transcript) :]
+        assert added[0] == before.current
+
+    asyncio.run(scenario())
+
+
 def test_a_rejected_mission_keeps_the_previous_note() -> None:
     async def scenario() -> None:
         state = h.store()

@@ -81,6 +81,7 @@ def result(
     note: str | None = "Next: make the test pass.",
     applied: bool | None = True,
     proposed: dict[str, Any] | None = None,
+    sent_input: str | None = None,
 ) -> DispatchResult:
     return DispatchResult(
         dispatch_id=dispatch_id,
@@ -95,6 +96,7 @@ def result(
         report_for_worker=report,
         handoff_note=note,
         handoff_applied=applied,
+        sent_input=sent_input,
     )
 
 

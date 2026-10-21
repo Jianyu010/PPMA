@@ -5,8 +5,9 @@ In ``record`` mode a request whose key is already recorded is answered from the 
 inner agent is never called and a request with no recorded answer raises ``ReplayMiss``
 (permanent) after an ERROR log. The key is the sha256 of the canonical request: task,
 instructions, question, shape, context blocks, tools, attachment digests, optional history,
-and source/sensitivity metadata. The latter prevents otherwise identical content from being
-reused across distinct trust contexts (#158). Budget and deadline are excluded so replay
+an answer schema moved into the instructions (``shape_in_instructions``), and source/sensitivity
+metadata. The latter prevents otherwise identical content from being reused across distinct trust
+contexts (#158). Budget and deadline are excluded so replay
 can use a different clock. Legacy recordings made with different labels/source metadata
 need re-recording; there is deliberately no unsafe fallback to the old key.
 
@@ -123,6 +124,9 @@ def ask_request_key(request: AskRequest) -> str:
     _key_metadata(payload, request.sensitivity)
     if request.history:
         payload["history"] = [_history_identity(message) for message in request.history]
+    if request.shape_in_instructions:
+        # Off (the default) the key is unchanged, so old cassettes still match (#1009).
+        payload["shape_in_instructions"] = True
     return request_key(payload)
 
 

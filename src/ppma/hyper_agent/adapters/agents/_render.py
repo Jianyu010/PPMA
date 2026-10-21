@@ -113,7 +113,7 @@ def render_body(
         ]
         parts.append("### TOOLS\n" + json.dumps(tools, sort_keys=True, ensure_ascii=False))
     parts.append(f"### QUESTION\n{request.question.rstrip()}")
-    parts.append(shape_instruction(request))
+    parts.append(closing_instruction(request))
     return "\n\n".join(parts)
 
 
@@ -135,9 +135,8 @@ def _render_attachment(
     return f"{head}, {len(data)} bytes: binary, not readable by this agent"
 
 
-def shape_instruction(request: AskRequest) -> str:
-    """The closing instruction telling the agent what shape to answer in."""
-    shape = request.shape
+def shape_text(shape: AnswerShape) -> str:
+    """The instruction naming the shape the agent must answer in."""
     if isinstance(shape, JsonShape):
         schema = json.dumps(dict(shape.schema), sort_keys=True, ensure_ascii=False)
         return f"Answer with JSON matching this schema, and nothing else:\n{schema}"
@@ -145,6 +144,23 @@ def shape_instruction(request: AskRequest) -> str:
         options = ", ".join(json.dumps(option) for option in shape.options)
         return f"Answer with exactly one of these options, and nothing else: {options}"
     return "Answer in plain text."
+
+
+def shape_instruction(request: AskRequest) -> str:
+    """The closing instruction telling the agent what shape to answer in."""
+    return shape_text(request.shape)
+
+
+SHAPE_POINTER = "Answer with JSON matching the schema in the instructions, and nothing else."
+"""The body's close when the answer schema already rides in the instructions (#1009)."""
+
+
+def closing_instruction(request: AskRequest) -> str:
+    """The body's closing instruction: ``SHAPE_POINTER`` when the caller put the JSON schema in
+    the instructions (``AskRequest.shape_in_instructions``), else the full shape instruction."""
+    if request.shape_in_instructions and isinstance(request.shape, JsonShape):
+        return SHAPE_POINTER
+    return shape_instruction(request)
 
 
 def reask_text(error: str) -> str:

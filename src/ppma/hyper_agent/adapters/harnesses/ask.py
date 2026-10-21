@@ -11,7 +11,11 @@ envelope's ``tool_scope`` (app commands) is shown as ``EFFECTS`` to propose, nev
 
 ``MissionHarness`` is the shared part (the request, the answer parsing, the result); a subclass
 names the agent for an envelope. ``WorkspaceHarness`` (``workspace``) is the other one: a fresh
-tool-using agent per dispatch, confined to the workspace (#164).
+tool-using agent per dispatch, confined to the workspace (#164). Every result carries the
+request's rendered body as ``sent_input`` (``None`` when it is not exactly the body the agent
+was given, #1009): the text the Core keeps on a Worker. A message-based agent sends it as the
+request's last user message, so the next mission's request extends this one verbatim; an agent
+that takes one prompt saw it as that prompt's body, so the Worker still keeps what it was asked.
 """
 
 import json
@@ -28,6 +32,7 @@ from pydantic import (
     field_validator,
 )
 
+from ppma.hyper_agent.adapters.agents._render import render_body, shape_text
 from ppma.hyper_agent.ports import (
     Artifact,
     DispatchEnvelope,
@@ -164,21 +169,34 @@ class MissionHarness:
         if envelope.budget.max_wall_seconds <= 0:
             return self._failed(envelope, DispatchOutcome.TIMED_OUT, "dispatch budget is spent")
         request = self._request(envelope)
+        sent = _sent_input(request)
         try:
             answer = await self._agent_for(envelope).ask(request)
         except TransientInferenceError:
             raise
         except BudgetExhaustedError as exc:
             return self._failed(
-                envelope, DispatchOutcome.BUDGET_EXCEEDED, f"{type(exc).__name__}: {exc}"
+                envelope,
+                DispatchOutcome.BUDGET_EXCEEDED,
+                f"{type(exc).__name__}: {exc}",
+                sent_input=_if_sent(sent, exc),
             )
         except InferenceError as exc:
-            return self._failed(envelope, DispatchOutcome.FAILED, f"{type(exc).__name__}: {exc}")
+            return self._failed(
+                envelope,
+                DispatchOutcome.FAILED,
+                f"{type(exc).__name__}: {exc}",
+                sent_input=_if_sent(sent, exc),
+            )
         try:
             parsed = self.answer_shape.model_validate(answer.json)
         except ValidationError as exc:
             return self._failed(
-                envelope, DispatchOutcome.FAILED, f"mission answer did not fit: {exc}", answer
+                envelope,
+                DispatchOutcome.FAILED,
+                f"mission answer did not fit: {exc}",
+                answer,
+                sent_input=sent,
             )
         return DispatchResult(
             dispatch_id=envelope.dispatch_id,
@@ -193,14 +211,18 @@ class MissionHarness:
             report_for_worker=_text(parsed.report_for_worker),
             handoff_note=_text(parsed.handoff_note),
             handoff_applied=parsed.handoff_applied,
+            sent_input=sent,
         )
 
     def _request(self, envelope: DispatchEnvelope) -> AskRequest:
         """The ``mission.run`` ask. Without a transcript it is the fresh mission's request.
 
         With one (ADR-0041 point 9) the stable parts come first, so a prefix cache that matches
-        whole messages hits on them: the framing and the effects in the instructions, then each
-        transcript message as its own history message, then the newest input with ``NOW`` last.
+        whole messages hits on them: the framing, the effects and the answer schema in the
+        instructions, then each transcript message as its own history message, then the newest
+        input with ``NOW`` last. The schema is identical for every mission, so with a transcript
+        it rides in the instructions and the body closes with a pointer to it (#1009): the kept
+        input is only the mission's own sections.
         """
         labels = envelope.sensitivity
         now = ContextBlock("NOW", json.dumps(self._clock().isoformat()), sensitivity=labels)
@@ -230,10 +252,12 @@ class MissionHarness:
                     "DEADLINE", json.dumps(envelope.deadline.isoformat()), sensitivity=labels
                 )
             )
+        shape = JsonShape(schema=self.answer_shape.model_json_schema())
         instructions = self.framing
         if envelope.transcript:
             if effects is not None:
                 instructions = f"{instructions}\n\n### {effects.label}\n{effects.content}"
+            instructions = f"{instructions}\n\n{shape_text(shape)}"
             context.append(now)
         else:
             context.insert(0, now)
@@ -243,7 +267,7 @@ class MissionHarness:
             task=Task.MISSION_RUN,
             instructions=instructions,
             question="Carry out the goal and report.",
-            shape=JsonShape(schema=self.answer_shape.model_json_schema()),
+            shape=shape,
             context=tuple(context),
             budget=AskBudget(
                 max_seconds=float(envelope.budget.max_wall_seconds),
@@ -253,6 +277,7 @@ class MissionHarness:
             deadline=envelope.deadline,
             history=envelope.transcript,
             sensitivity=labels,
+            shape_in_instructions=bool(envelope.transcript),
         )
 
     def _provenance(self, answer: AskAnswer | None) -> ModelProvenance:
@@ -271,6 +296,7 @@ class MissionHarness:
         outcome: DispatchOutcome,
         log: str,
         answer: AskAnswer | None = None,
+        sent_input: str | None = None,
     ) -> DispatchResult:
         return DispatchResult(
             dispatch_id=envelope.dispatch_id,
@@ -282,6 +308,7 @@ class MissionHarness:
             proposed_delta=None,
             usage=answer.usage if answer is not None else Usage(),
             provenance=self._provenance(answer),
+            sent_input=sent_input,
         )
 
 
@@ -306,6 +333,20 @@ def _text(value: str | None) -> str | None:
     if cut:
         return f"{text} …"
     return text or None
+
+
+def _sent_input(request: AskRequest) -> str | None:
+    """The body the request ends with, when that is exactly the body every agent renders for it
+    (no attachments, whose rendering depends on the agent; #1009): a message-based agent's last
+    user message, a single-prompt agent's closing section. Otherwise ``None``: not known."""
+    return None if request.attachments else render_body(request)
+
+
+def _if_sent(sent: str | None, error: InferenceError) -> str | None:
+    """``sent`` when the failed ask reached the engine; ``None`` for a refusal made before
+    anything was sent (a trust refusal, a budget preflight: ``calls == 0``), since a body the
+    engine never saw has no request to extend (#1009, #1020 F1)."""
+    return sent if error.calls > 0 else None
 
 
 class AskHarness(MissionHarness):
