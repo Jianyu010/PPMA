@@ -102,6 +102,48 @@ def test_a_trust_generation_change_at_review_resets_with_reason_trust() -> None:
     asyncio.run(scenario())
 
 
+def test_a_pending_input_starts_on_the_engine_just_written_back_without_a_reset() -> None:
+    """The next mission after a review prefers what the review wrote back (point 7)."""
+
+    async def scenario() -> None:
+        state = h.store()
+        await h.dispatch(state, "d1")
+        await h.dispatch(state, "d2", minutes=1)
+        engine = "codex:cfg trust=5"
+        settled = await h.review(
+            state,
+            "d1",
+            h.result("d1", engine=engine, model="cfg", trust_generation=5),
+            next_id="d3",
+        )
+        assert settled is not None
+        assert settled.applied == ()
+        assert settled.request is not None
+        assert settled.request.preferred_engine == engine
+        assert await _resets(state) is None
+        # A later model change, after the first fill, is a real reset.
+        changed = h.result("d3", engine="codex:other trust=5", model="other", trust_generation=5)
+        later = await h.review(state, "d3", changed)
+        assert later is not None
+        assert later.applied == ("reset (model)",)
+        assert await _resets(state) == {"model": 1}
+
+    asyncio.run(scenario())
+
+
+def test_a_fallback_run_without_an_engine_leaves_the_partition() -> None:
+    async def scenario() -> None:
+        state = h.store()
+        await _fill(state, "d1", "claude-code:sonnet trust=3", "sonnet", 3)
+        await h.dispatch(state, "d2")
+        settled = await h.review(state, "d2", h.result("d2"))
+        assert settled is not None
+        assert settled.applied == ()
+        assert (await h.worker(state)).partition.engine == "claude-code:sonnet trust=3"
+
+    asyncio.run(scenario())
+
+
 def test_handoff_not_applied_is_drift_and_drops_the_note() -> None:
     async def scenario() -> None:
         state = h.store()
