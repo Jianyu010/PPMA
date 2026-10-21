@@ -131,7 +131,5 @@ def test_wrapped_base64_inside_cap_is_accepted(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(_media, "MAX_INLINE_BYTES", 76)
     raw = b"x" * 76
     wrapped = base64.encodebytes(raw).decode("ascii")
-    resolved = resolve_attachments(
-        _request("data:application/octet-stream;base64," + wrapped)
-    )
+    resolved = resolve_attachments(_request("data:application/octet-stream;base64," + wrapped))
     assert resolved.attachments[0].data == raw
