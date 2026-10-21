@@ -7,6 +7,7 @@ domain: that reaches the model through the plug-ins' descriptions.
 """
 
 from collections.abc import Iterable, Mapping, Sequence
+from datetime import datetime
 
 from pydantic import ValidationError
 
@@ -20,6 +21,11 @@ from ppma.core.surface.chunking import (
     render_event,
 )
 from ppma.core.surface.entry import Entry, JsonValue
+from ppma.core.surface.layout import (
+    SURFACE_EXTERNAL,
+    SURFACE_INTERNAL,
+    SurfaceLayouts,
+)
 from ppma.core.surface.render import OpenWorkItem, render_surface
 from ppma.core.surface.verb_types import ExtractRecord, Verb
 from ppma.core.surface.verbs import render_verbs
@@ -394,8 +400,32 @@ def surface_blocks(
 ) -> tuple[ContextBlock, ContextBlock]:
     """``SURFACE_EXTERNAL`` and ``SURFACE_INTERNAL``: the rendered entries, never the evidence."""
     return (
-        ContextBlock(label="SURFACE_EXTERNAL", content=render_surface(external, open_work)),
-        ContextBlock(label="SURFACE_INTERNAL", content=render_surface(internal, open_work)),
+        ContextBlock(label=SURFACE_EXTERNAL, content=render_surface(external, open_work)),
+        ContextBlock(label=SURFACE_INTERNAL, content=render_surface(internal, open_work)),
+    )
+
+
+def stable_surface_blocks(
+    space: str,
+    external: Sequence[Entry],
+    internal: Sequence[Entry],
+    open_work: Mapping[str, Sequence[OpenWorkItem]],
+    layouts: SurfaceLayouts,
+    now: datetime,
+) -> tuple[ContextBlock, ContextBlock]:
+    """The same two blocks through the stable, append-only layout (#677): the base as rendered
+    at base time, then the lines that changed since, so a provider's prompt cache holds across
+    asks. Only a task that shows a **full** surface renders this way; the gate's slice and a
+    trim slice keep :func:`surface_blocks`."""
+    return (
+        ContextBlock(
+            label=SURFACE_EXTERNAL,
+            content=layouts.render(space, SURFACE_EXTERNAL, external, open_work, now),
+        ),
+        ContextBlock(
+            label=SURFACE_INTERNAL,
+            content=layouts.render(space, SURFACE_INTERNAL, internal, open_work, now),
+        ),
     )
 
 

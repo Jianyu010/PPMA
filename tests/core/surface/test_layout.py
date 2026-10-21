@@ -1,0 +1,264 @@
+"""The stable, append-only surface layout (#677): the base holds, the changes append.
+
+``render_surface`` rewrote an OLD entry's line in place, so every token after it was a cache
+miss. ``StableSurface`` instead keeps the last base verbatim and appends what changed since
+under a fixed separator; only an idle gap or an over-large changes section rebases. These tests
+pin the byte-level contract: a rebase is ``render_surface`` exactly, an extension is the base
+plus a separator plus a second list, and nothing already sent ever moves.
+"""
+
+import json
+from datetime import datetime, timedelta
+
+import pytest
+
+from ppma.core.surface.entry import Entries, Entry
+from ppma.core.surface.layout import (
+    IDLE_REBASE,
+    SEPARATOR,
+    SURFACE_EXTERNAL,
+    SURFACE_INTERNAL,
+    StableSurface,
+    SurfaceLayouts,
+)
+from ppma.core.surface.primitives import retire, set_confidence
+from ppma.core.surface.render import entry_line, render_surface, split
+from tests.core.ingestor.helpers import (
+    DECISION,
+    EVENT2,
+    SPACE,
+    build,
+    entry,
+    extract,
+    gate,
+    jurisdiction,
+    message,
+    observe,
+    record,
+    seed,
+    write,
+)
+from tests.core.surface.helpers import add, at, core_actor
+
+pytestmark = pytest.mark.anyio
+
+LONG = (
+    "a steady week of morning runs, team lunches, evening reading and the odd errand, "
+    "all of it worth a line on the surface"
+)
+"""Entry text long enough that one changed line stays well under a base of many entries."""
+
+IDS = tuple(f"e{number:02d}" for number in range(1, 17))
+
+
+def _entries(ids: tuple[str, ...] = IDS, confidence: float = 0.9, text: str = LONG) -> Entries:
+    """Entries in a fixed creation order, one hour apart, all on one side of the split."""
+    entries: Entries = {}
+    for index, entry_id in enumerate(ids, 1):
+        add(
+            entries,
+            core_actor(when=at(index)),
+            entry_id=entry_id,
+            text=f"{entry_id}: {text}",
+            confidence=confidence,
+        )
+    return entries
+
+
+def _at(minute: float) -> datetime:
+    """A render time after every entry was first seen, minutes apart."""
+    return at(len(IDS) + 8) + timedelta(minutes=minute)
+
+
+def _sides(entries: Entries) -> tuple[list[Entry], list[Entry]]:
+    """The entries by surface side, as ``Surfaces.split`` divides them."""
+    return split(entries.values(), {})
+
+
+def _render(layout: StableSurface, entries: Entries, *, minute: float) -> str:
+    """The external side through the layout, as a full-surface ask renders it."""
+    return layout.render(_sides(entries)[0], {}, _at(minute))
+
+
+def _changes_of(rendered: str) -> tuple[str, str]:
+    """``(base, changes)``: the text before the separator and the second list after it."""
+    base, separator, changes = rendered.partition(f"\n{SEPARATOR}\n")
+    assert separator, f"no changes section in:\n{rendered}"
+    return base, changes
+
+
+def test_first_render_is_the_plain_one_and_an_unchanged_second_is_byte_identical() -> None:
+    entries = _entries()
+    layout = StableSurface()
+    first = _render(layout, entries, minute=0)
+    assert first == render_surface(_sides(entries)[0], {})
+    assert _render(layout, entries, minute=1) == first
+    empty = StableSurface()
+    assert empty.render([], {}, _at(0)) == "[]" == render_surface([], {})
+
+
+def test_a_changed_old_entry_appears_once_after_the_separator_on_top_of_the_base() -> None:
+    entries = _entries()
+    layout = StableSurface()
+    first = _render(layout, entries, minute=0)
+    old = entry_line(entries["e02"])
+    set_confidence(entries, core_actor(when=_at(1)), "e02", 0.95)
+
+    second = _render(layout, entries, minute=1)
+
+    base, changes = _changes_of(second)
+    assert base == first, "the base is byte-identical to the first render"
+    changed = entry_line(entries["e02"])
+    assert changes.count(changed) == 1, "the changed line appears once, after the separator"
+    assert changed not in base
+    assert old in base, "the base keeps the line as it was at base time"
+
+
+def test_a_new_entry_appends_after_the_separator_without_touching_the_base() -> None:
+    entries = _entries()
+    layout = StableSurface()
+    first = _render(layout, entries, minute=0)
+
+    add(
+        entries,
+        core_actor(when=at(len(IDS) + 1)),
+        entry_id="e99",
+        text=f"e99: {LONG}",
+        confidence=0.9,
+    )
+    second = _render(layout, entries, minute=1)
+
+    base, changes = _changes_of(second)
+    assert base == first
+    assert entry_line(entries["e99"]) in changes
+
+
+def test_an_entry_that_left_the_surface_is_marked_inside_the_changes_section() -> None:
+    entries = _entries()
+    layout = StableSurface()
+    first = _render(layout, entries, minute=0)
+
+    retire(entries, core_actor(when=_at(1)), "e03", "settled")
+    second = _render(layout, entries, minute=1)
+
+    base, changes = _changes_of(second)
+    assert base == first, "a departed entry's base line stays in the base"
+    assert json.dumps({"id": "e03", "left_surface": True}, ensure_ascii=False) in changes
+
+
+def test_successive_changes_to_different_entries_only_append() -> None:
+    entries = _entries()
+    layout = StableSurface()
+    _render(layout, entries, minute=0)
+    set_confidence(entries, core_actor(when=_at(1)), "e02", 0.95)
+    second = _render(layout, entries, minute=1)
+    set_confidence(entries, core_actor(when=_at(2)), "e07", 0.95)
+
+    third = _render(layout, entries, minute=2)
+
+    # Everything up to and including e02's changed line survives; e07's line is appended after
+    # it. Only the closing bracket of the second render's changes list is rewritten.
+    assert third.startswith(second[:-2])
+    assert entry_line(entries["e07"]) in third
+    assert third.index(entry_line(entries["e02"])) < third.index(entry_line(entries["e07"]))
+
+
+def test_an_entry_back_at_exactly_its_base_line_leaves_the_changes_section() -> None:
+    entries = _entries()
+    layout = StableSurface()
+    first = _render(layout, entries, minute=0)
+    # A copy, not a primitive: a real change moves ``last_changed``, and only a line that is
+    # byte-identical to its base line returns to the base.
+    entries["e02"] = entries["e02"].model_copy(update={"confidence": 0.95})
+    assert SEPARATOR in _render(layout, entries, minute=1)
+
+    entries["e02"] = entries["e02"].model_copy(update={"confidence": 0.9})
+    third = _render(layout, entries, minute=2)
+
+    assert third == first, "nothing differs any more, so there is no section at all"
+
+
+def test_an_idle_gap_rebases_to_the_plain_rendering() -> None:
+    entries = _entries()
+    layout = StableSurface()
+    _render(layout, entries, minute=0)
+    set_confidence(entries, core_actor(when=_at(1)), "e02", 0.95)
+
+    late = layout.render(_sides(entries)[0], {}, _at(0) + IDLE_REBASE + timedelta(minutes=1))
+
+    assert late == render_surface(_sides(entries)[0], {})
+    assert SEPARATOR not in late
+
+    # The boundary itself is not idle: exactly ``idle_rebase`` later the base still extends.
+    edge = StableSurface()
+    edge.render(_sides(entries)[0], {}, _at(0))
+    set_confidence(entries, core_actor(when=_at(1)), "e05", 0.95)
+    assert SEPARATOR in edge.render(_sides(entries)[0], {}, _at(0) + IDLE_REBASE)
+
+
+def test_changes_outgrowing_their_share_of_the_base_rebase() -> None:
+    entries = _entries(("e1", "e2"))
+    layout = StableSurface()
+    layout.render(_sides(entries)[0], {}, _at(0))
+    entries["e1"] = entries["e1"].model_copy(
+        update={"claim": entries["e1"].claim.model_copy(update={"text": "noise " * 400})}
+    )
+
+    second = layout.render(_sides(entries)[0], {}, _at(1))
+
+    assert second == render_surface(_sides(entries)[0], {})
+    assert SEPARATOR not in second
+
+
+def test_each_space_and_label_keeps_its_own_layout() -> None:
+    layouts = SurfaceLayouts()
+    entries = _entries()
+    low = _entries(confidence=0.2)
+    external_a = layouts.render("s1", SURFACE_EXTERNAL, _sides(entries)[0], {}, _at(0))
+    assert external_a == render_surface(_sides(entries)[0], {})
+    internal_a = layouts.render("s1", SURFACE_INTERNAL, _sides(low)[1], {}, _at(0))
+    assert internal_a == render_surface(_sides(low)[1], {})
+    other = _entries(("z1", "z2"))
+    external_b = layouts.render("s2", SURFACE_EXTERNAL, _sides(other)[0], {}, _at(0))
+    assert external_b == render_surface(_sides(other)[0], {})
+
+    set_confidence(entries, core_actor(when=_at(1)), "e02", 0.95)
+    again_external_a = layouts.render("s1", SURFACE_EXTERNAL, _sides(entries)[0], {}, _at(1))
+    assert SEPARATOR in again_external_a
+    assert again_external_a.startswith(external_a)
+    # Neither the internal surface of the same space nor another space saw any of it.
+    assert layouts.render("s1", SURFACE_INTERNAL, _sides(low)[1], {}, _at(1)) == internal_a
+    assert layouts.render("s2", SURFACE_EXTERNAL, _sides(other)[0], {}, _at(1)) == external_b
+
+
+async def test_two_events_in_a_row_the_second_jurisdiction_ask_extends_the_firsts_base() -> None:
+    """Through the Ingestor with a FakeAgent: the second ``ingest.jurisdiction`` ask's
+    ``SURFACE_EXTERNAL`` starts with the first ask's whole base text, and the entry the first
+    event created rides in the changes section."""
+    script = {
+        "ingest.gate": gate("digest", ("fact",), "worth digesting"),
+        "ingest.extract": extract(record("fact", "Lunch of 1200 kcal")),
+        "ingest.jurisdiction": jurisdiction(observe(0, confidence=0.8)),
+    }
+    layouts = SurfaceLayouts()
+    ingestor, agent, state = build(script, layouts=layouts)
+    await seed(state, *[entry(f"s{n:02d}", text=f"Seeded note {n}: {LONG}") for n in range(1, 17)])
+
+    def surface_of(task: str, seen: int) -> str:
+        asks = [r for r in agent.requests[seen:] if r.task == task]
+        return next(b.content for b in asks[0].context if b.label == SURFACE_EXTERNAL)
+
+    seen = len(agent.requests)
+    proposal = await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
+    first = surface_of("ingest.jurisdiction", seen)
+    # The facade commits the proposal; mirror it so the second event sees the first's entry.
+    await write(state, SPACE, proposal.deltas)
+
+    seen = len(agent.requests)
+    await ingestor.ingest(SPACE, message(message_id=EVENT2), skip_gate=False, decision_id=DECISION)
+    second = surface_of("ingest.jurisdiction", seen)
+
+    assert second.startswith(first), "the first ask's base is the second ask's prefix"
+    base, changes = _changes_of(second)
+    assert base == first
+    assert "Lunch of 1200 kcal" in changes, "the first event's entry rides in the section"

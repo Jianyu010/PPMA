@@ -38,6 +38,7 @@ from ppma.core.ingestor.user_words import merge_restatements, supersede_contradi
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.categories import Category
 from ppma.core.surface.entry import Entries, EventSource
+from ppma.core.surface.layout import SurfaceLayouts
 from ppma.core.surface.primitives import Actor
 from ppma.core.surface.verb_types import Verb
 from ppma.hyper_agent.ports.ask import Agent
@@ -71,6 +72,7 @@ class Runner:
         ids: Callable[[], str],
         threshold: float,
         size_base: int,
+        layouts: SurfaceLayouts | None = None,
     ) -> None:
         self.state = state
         self.asks = Asks(agent, clock=clock)
@@ -79,6 +81,7 @@ class Runner:
         self.ids = ids
         self.threshold = threshold
         self.size_base = size_base
+        self.layouts = layouts
 
     async def snapshot(self) -> Registered:
         """The registry as it stands now (plug-ins are read fresh on every run)."""
@@ -125,6 +128,7 @@ class Runner:
             thresholds=registered.thresholds,
             default=self.threshold,
             size_base=self.size_base,
+            layouts=self.layouts,
         )
 
     async def fresh_surfaces(self, space: str, registered: Registered, fresh: Entries) -> Surfaces:

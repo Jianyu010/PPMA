@@ -29,6 +29,7 @@ from ppma.core.expiry import ExpiryPolicy
 from ppma.core.facade import EpistemicCore, PluginSeed
 from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.plugins.registry import PluginRegistry
+from ppma.core.surface.layout import SurfaceLayouts
 from ppma.core.surface.size import DEFAULT_TRIM_THRESHOLD
 from ppma.core.views import Views
 from ppma.core.workers.settings import CAP, COMPACT_FACTOR, IDLE_AFTER, WorkerSettings
@@ -516,12 +517,22 @@ def wire_core(
     ``harness`` runs missions (default: ``AskHarness`` over ``agent``); ``fast_events`` turns on
     the early Commander wake :func:`fast_events_enabled` reads from the environment (#405, off).
     ``harness`` runs missions (default: ``AskHarness`` over ``agent``); ``default_zone`` is the
-    user's timezone until the PPMA app reports one (#668).
-
+    user's timezone until the PPMA app reports one (#668). One ``SurfaceLayouts`` registry is
+    shared by the Ingestor and the Commander, so every full-surface ask of a Core extends the
+    same stable base (#677).
     """
     registry = PluginRegistry(state)
     policy = expiry or ExpiryPolicy()
-    ingestor = Ingestor(state, agent, registry, clock=clock, ids=ids, size_base=trim_threshold)
+    layouts = SurfaceLayouts()
+    ingestor = Ingestor(
+        state,
+        agent,
+        registry,
+        clock=clock,
+        ids=ids,
+        size_base=trim_threshold,
+        layouts=layouts,
+    )
     commander = Commander(
         state,
         agent,
@@ -530,6 +541,7 @@ def wire_core(
         ids=ids,
         expiry=policy,
         dispatch_capabilities=dispatch_capabilities,
+        layouts=layouts,
     )
     core = EpistemicCore(
         committer,

@@ -762,6 +762,11 @@ held as hypotheses. The split is a view, not state. The external surface is what
 acts on and the only thing an outsider sees (missions, chat agents, `about_me`); the Ingestor's
 gate and jurisdiction see both. Rendering shows id, category, claim, key data, origin, confidence,
 tier, `until`, links, open work, evidence count and times, **never the replicas** (spec §14 rule 6).
+A task that reads a full surface renders it through the stable, append-only layout
+(`core/surface/layout.py`, #677): the remembered base verbatim, then the lines that changed since
+under a fixed separator, rebasing to the plain rendering when idle or when the changes outgrow a
+quarter of the base — so a provider's token-prefix cache holds across asks. The gate's slice and a
+sliced trim are partial views and always render plain.
 
 **The only memory rules** are nine primitives in pure code (`core/surface/primitives.py`):
 `create_entry`, `set_claim`, `set_confidence`, `set_tier`, `set_until`, `add_evidence`,

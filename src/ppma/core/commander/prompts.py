@@ -1,12 +1,14 @@
 """The Commander's task framings (prompts doc §5 and §6, verbatim) and its context blocks.
 
 Blocks: ``SURFACE_EXTERNAL`` (``render.split`` + ``render_surface`` with each entry's open
-work), ``WOKE_BY``, ``OPEN_WORK`` (the open ``surface/work/*`` records plus the active plans),
-``ASKED`` (the asks of the last two weeks and how each ended, #690), ``TOOLS``, ``GUIDE`` and,
-for the exit check, ``ENTRY``. ``NOW`` comes from ``core.asking``.
+work; through the stable, append-only layout when a registry is wired, #677), ``WOKE_BY``,
+``OPEN_WORK`` (the open ``surface/work/*`` records plus the active plans), ``ASKED`` (the asks
+of the last two weeks and how each ended, #690), ``TOOLS``, ``GUIDE`` and, for the exit check,
+``ENTRY``. ``NOW`` comes from ``core.asking``.
 """
 
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 
 from ppma.core.asking import json_block, text_block
 from ppma.core.commander.asked import PastAsk
@@ -14,6 +16,7 @@ from ppma.core.commander.plans import Plan
 from ppma.core.commander.wakes import WokeBy, render_woke_by
 from ppma.core.commander.work import WorkRecord, render_work
 from ppma.core.surface.entry import Entry
+from ppma.core.surface.layout import SURFACE_EXTERNAL, SurfaceLayouts
 from ppma.core.surface.render import OpenWorkItem, render_entry, render_surface
 from ppma.hyper_agent.ports.ask import AskBudget, ContextBlock
 from ppma.hyper_agent.ports.tasks import Task
@@ -146,7 +149,22 @@ def surface_block(
     external: Sequence[Entry], open_work: Mapping[str, Sequence[OpenWorkItem]]
 ) -> ContextBlock:
     """``SURFACE_EXTERNAL``: the external surface with each entry's open work."""
-    return ContextBlock(label="SURFACE_EXTERNAL", content=render_surface(external, open_work))
+    return ContextBlock(label=SURFACE_EXTERNAL, content=render_surface(external, open_work))
+
+
+def stable_surface_block(
+    space: str,
+    external: Sequence[Entry],
+    open_work: Mapping[str, Sequence[OpenWorkItem]],
+    layouts: SurfaceLayouts,
+    now: datetime,
+) -> ContextBlock:
+    """The same block through the stable, append-only layout (#677), keyed by the space, so the
+    base an ingestor ask built is the base this wake's ask extends."""
+    return ContextBlock(
+        label=SURFACE_EXTERNAL,
+        content=layouts.render(space, SURFACE_EXTERNAL, external, open_work, now),
+    )
 
 
 def woke_by_block(

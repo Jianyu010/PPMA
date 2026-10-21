@@ -37,6 +37,7 @@ from ppma.core.proactivity import Level
 from ppma.core.proactivity import load as load_proactivity
 from ppma.core.records import STREAMS_PREFIX
 from ppma.core.surface.entry import Entry, EventSource
+from ppma.core.surface.layout import SurfaceLayouts
 from ppma.core.surface.render import OpenWorkItem, split
 from ppma.hyper_agent.ports.ask import ContextBlock
 from ppma.storage.ports.read import StateReader, StateRecord
@@ -169,16 +170,29 @@ async def load_take_open(state: StateReader, space: str) -> dict[str, bool]:
 
 
 def decide_blocks(
-    space_view: SpaceView, woke_by: WokeBy, *, now: datetime, fast: bool = False
+    space_view: SpaceView,
+    woke_by: WokeBy,
+    *,
+    now: datetime,
+    fast: bool = False,
+    layouts: SurfaceLayouts | None = None,
 ) -> tuple[ContextBlock, ...]:
     """The ``command.decide`` context in the prompts doc's order.
 
     ``fast`` renders the early wake's restricted ``TOOLS`` block (#405 §4): the ask offers only
-    what the Core would let the early wake issue.
+    what the Core would let the early wake issue. ``layouts``, when wired, renders the surface
+    through the stable, append-only layout (#677).
     """
+    surface = (
+        prompts.stable_surface_block(
+            space_view.space, space_view.external, space_view.open_work, layouts, now
+        )
+        if layouts is not None
+        else prompts.surface_block(space_view.external, space_view.open_work)
+    )
     blocks = [
         now_block(now),
-        prompts.surface_block(space_view.external, space_view.open_work),
+        surface,
         prompts.woke_by_block(
             woke_by,
             entries=space_view.entries,
