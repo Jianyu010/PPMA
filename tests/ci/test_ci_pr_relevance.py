@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import urllib.error
+from email.message import Message
 from typing import Any, cast
 
 import pytest
@@ -72,7 +73,7 @@ def merge(date: str) -> dict[str, str]:
     return {"merged_at": date, "updated_at": date}
 
 
-def issue_event(name: str, date: str) -> dict[str, str]:
+def issue_event(name: str, date: str) -> dict[str, Any]:
     return {"event": name, "created_at": date, "label": {"name": "type/enhancement"}}
 
 
@@ -311,7 +312,7 @@ def test_missing_merge_data_is_blocking_only_for_affected_pr() -> None:
     class Missing(FakeGitHub):
         def call(self, method: str, path: str, body: Any = None) -> Any:
             if path.startswith("/pulls?"):
-                raise urllib.error.HTTPError("url", 403, "rate limit", None, None)
+                raise urllib.error.HTTPError("url", 403, "rate limit", Message(), None)
             return super().call(method, path, body)
 
     gh = Missing()
