@@ -152,6 +152,10 @@ class DispatchRequest:
     work: str | None = None
     """The exact Worker key the dispatch serves (ADR-0041 point 1): derived by the Core from its
     bound entries (``core.workers.bound``), never by a model. ``None``: no single work."""
+    preferred_engine: str | None = None
+    """The engine string the Worker's last mission ran on (ADR-0041 point 7): opaque to the Core,
+    copied from the Worker's partition when the dispatch is routed to it, so HyperAgent's roster
+    can keep that engine and model. ``None``: no Worker, or none has run yet."""
 
 
 @dataclass(frozen=True, slots=True)

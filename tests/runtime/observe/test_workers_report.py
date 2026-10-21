@@ -85,7 +85,7 @@ def test_the_block_counts_workers_stats_the_track_and_mission_cache_tokens() -> 
         values[track_key(3)] = {"text": "x" * 40, "sources": []}
         values[STATS_KEY] = {
             "routing": {"app_id": 2, "fresh": 1},
-            "resets": {"drift": 1},
+            "resets": {"drift": 1, "model": 4, "trust": 2},
             "compactions": {"size": 2},
             "retired": {NOW.date().isoformat(): 1, "2026-10-01": 4},
             "archived": {NOW.date().isoformat(): 3},
@@ -112,6 +112,8 @@ def test_the_block_counts_workers_stats_the_track_and_mission_cache_tokens() -> 
         assert block["pending_inputs"] == 2
         assert block["routing"] == {"app_id": 2, "link": 0, "fresh": 1, "conflict": 0}
         assert block["resets"]["drift"] == 1
+        assert block["resets"]["model"] == 4, "a model reset is counted (#1006)"
+        assert block["resets"]["trust"] == 2, "a trust reset is counted (#1006)"
         assert block["compactions"]["size"] == 2
         assert (block["retired_today"], block["archived_today"]) == (1, 3)
         assert block["track"] == {"length": 1, "tokens": 10}

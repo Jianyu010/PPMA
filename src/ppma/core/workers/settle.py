@@ -19,7 +19,7 @@ from ppma.core import records
 from ppma.core.decisions import Delta, DispatchRequest
 from ppma.core.flow.labels import Labeller
 from ppma.core.surface import Entries
-from ppma.core.workers.compact import compacted, due, reset, reset_reason
+from ppma.core.workers.compact import ENGINE, compacted, due, repartition, reset, reset_reason
 from ppma.core.workers.keys import parse_worker, worker_delta, worker_record_key
 from ppma.core.workers.lifecycle import retire
 from ppma.core.workers.model import OwedReason, PendingInput, WorkerStatus
@@ -123,6 +123,16 @@ async def settle(
         compact_factor=compact_factor,
         compact_floor=compact_floor,
     )
+    # What the roster actually ran is written back to the partition (ADR-0041 point 7): a
+    # different engine, model or trust generation than the stored one resets the Worker. The
+    # partition's first real engine is filled in, never a reset.
+    rebuilt, repartition_reason = repartition(
+        worker.partition,
+        engine=result.engine,
+        model=result.model,
+        trust_generation=result.trust_generation,
+    )
+    worker = worker.model_copy(update={"partition": rebuilt})
     owed = due(worker.owed)
     if owed.retire:
         # The retirement that fell due while the mission ran: the Worker leaves the live set in
@@ -137,8 +147,14 @@ async def settle(
     run: DispatchRequest | None = None
     if pending:
         requests, run = merged(pending)
-    partition = partition_for(space, run) if run is not None else worker.partition
+    partition = (
+        partition_for(space, run, preferred=worker.partition)
+        if run is not None
+        else worker.partition
+    )
     resets = list(owed.resets)
+    if repartition_reason is not None:
+        resets.append(repartition_reason)
     if partition != worker.partition:
         resets.append(reset_reason(worker.partition, partition))
     bound = [e for e in run.sources if e in entries] if run is not None else bound_of(entries, key)
@@ -192,7 +208,11 @@ async def settle(
         key=key,
         deltas=(worker_delta(started), *((stats,) if stats is not None else ())),
         applied=tuple(applied),
-        request=replace(run, work=key),
+        request=replace(
+            run,
+            work=key,
+            preferred_engine=None if partition.engine == ENGINE else partition.engine,
+        ),
         decisions=tuple(
             dict.fromkeys(item.decision_id for item in sorted(pending, key=lambda p: p.at))
         ),

@@ -40,7 +40,14 @@ from ppma.core.surface import Entries
 from ppma.core.surface.entry import Entry, EventSource
 from ppma.core.surface.identity import WORK_FIELD
 from ppma.core.surface.render import estimate_tokens, render_surface, split
-from ppma.core.workers.compact import compacted, covered, over_threshold, reset, reset_reason
+from ppma.core.workers.compact import (
+    ENGINE,
+    compacted,
+    covered,
+    over_threshold,
+    reset,
+    reset_reason,
+)
 from ppma.core.workers.keys import (
     LIVE_PREFIX,
     TRACK_PREFIX,
@@ -65,10 +72,6 @@ from ppma.core.workers.stats import STATS_KEY, counted
 from ppma.storage.ports.read import StateReader
 from ppma_contracts.flow import Sensitivity
 
-ENGINE = "roster"
-"""The partition's engine: the Core never picks one, HyperAgent's roster does (#855). Pinning the
-engine and model a Worker ran on comes with the roster's preference (ADR-0041 point 7)."""
-
 SCOPE_FACTOR = 2
 """The whole external surface is the base when it is within this factor of the scoped set."""
 
@@ -92,14 +95,42 @@ class Routed:
     """The dispatch as it runs, its ``work`` set to the Worker it runs on."""
 
 
-def partition_for(space: str, request: DispatchRequest) -> Partition:
-    """The partition a dispatch runs in: its space, labels and tool scope."""
+def partition_for(
+    space: str, request: DispatchRequest, preferred: Partition | None = None
+) -> Partition:
+    """The partition a dispatch runs in: its space, labels and tool scope.
+
+    ``preferred`` is the Worker's own partition when the dispatch is routed to one: its engine,
+    model and trust generation carry over as the preference the roster may keep, so an unchanged
+    engine compares equal and does not reset (ADR-0041 point 7, #1006). A new Worker gets the
+    placeholder engine, filled in by its first mission's review.
+    """
     return Partition(
         space=space,
         labels=_request_labels(request),
-        engine=ENGINE,
+        engine=preferred.engine if preferred is not None else ENGINE,
+        model=preferred.model if preferred is not None else None,
         tool_scope=tuple(sorted(request.tool_scope)),
+        trust_generation=preferred.trust_generation if preferred is not None else 0,
     )
+
+
+def same_scope(one: Partition, other: Partition) -> bool:
+    """Whether two partitions name the same space, labels and tool scope, ignoring the engine.
+
+    Routing matches a Worker to a dispatch before the roster has picked an engine: the engine,
+    model and trust generation are a preference, not part of what the dispatch asks for.
+    """
+    return (one.space, one.labels, one.tool_scope) == (
+        other.space,
+        other.labels,
+        other.tool_scope,
+    )
+
+
+def _preferred_engine(partition: Partition) -> str | None:
+    """The opaque engine string to hand the roster, or ``None`` for the placeholder (point 7)."""
+    return None if partition.engine == ENGINE else partition.engine
 
 
 def _labels(labeller: Labeller, sources: Iterable[EventSource]) -> tuple[Sensitivity, ...]:
@@ -377,7 +408,7 @@ async def _route(
     cap: int = CAP,
 ) -> Routed:
     """Route one dispatch at the decision's ``version`` (module docstring)."""
-    partition = partition_for(space, request)
+    scope = partition_for(space, request)
     live = await _live(state, space)
     bound = [entry_id for entry_id in request.sources if entry_id in entries]
     worker: WorkerRecord | None = None
@@ -388,23 +419,26 @@ async def _route(
         key = request.work
     else:
         reached = _keys_of(entries, _neighbours(entries, (*bound, *woke))) & live.keys()
-        same = [key for key in reached if live[key].partition == partition]
+        same = [key for key in reached if same_scope(live[key].partition, scope)]
         if len(reached) == 1 and len(same) == 1:
             rule, key, worker = "link", same[0], live[same[0]]
         else:
             return Routed(rule="conflict" if reached else "fresh", key=None, request=request)
-    running = replace(request, work=key)
     revived = False
     if worker is None:
         # An archived Worker with the exact key revives (ADR-0041 point 8): compacted into this
         # partition, or reset into it; a retired one never revives. The node stays as history.
         worker = await revive(state, space, key)
         revived = worker is not None
+    # The Worker's engine, model and trust generation carry over as the roster's preference
+    # (point 7): a dispatch to a new Worker keeps the placeholder, filled in by its first review.
+    target = scope if worker is None else partition_for(space, request, preferred=worker.partition)
+    running = replace(request, work=key, preferred_engine=_preferred_engine(target))
     if worker is not None and worker.status is not WorkerStatus.IDLE:
         owed = worker.owed
-        if worker.partition != partition:
+        if worker.partition != target:
             # Nothing changes a running Worker's transcript: the reset waits for its review.
-            owed = (*owed, Owed(reason=reset_reason(worker.partition, partition), at=at))
+            owed = (*owed, Owed(reason=reset_reason(worker.partition, target), at=at))
         waiting = worker.model_copy(
             update={
                 "status": WorkerStatus.PENDING,
@@ -424,16 +458,16 @@ async def _route(
     stats: Delta | None = None
     created = False
     if worker is None:
-        base = render_base(entries, thresholds, labeller, partition, bound, version=version)
-        worker = _create(key, partition, base, version=version, at=at)
+        base = render_base(entries, thresholds, labeller, target, bound, version=version)
+        worker = _create(key, target, base, version=version, at=at)
         created = True
     elif revived:
         # A revival is compacted before its next input (ADR-0041 point 6), or reset into this
         # partition when it differs (point 7): its old deltas may already be pruned.
-        base = render_base(entries, thresholds, labeller, partition, bound, version=version)
-        if worker.partition != partition:
-            reason = reset_reason(worker.partition, partition)
-            worker = reset(worker, partition, base, (reason,), version=version)
+        base = render_base(entries, thresholds, labeller, target, bound, version=version)
+        if worker.partition != target:
+            reason = reset_reason(worker.partition, target)
+            worker = reset(worker, target, base, (reason,), version=version)
             stats = await counted(state, space, resets=Counter((reason,)))
         else:
             worker = compacted(worker, base, version=version)
@@ -443,7 +477,7 @@ async def _route(
             state,
             space,
             worker,
-            partition,
+            target,
             version=version,
             entries=entries,
             thresholds=thresholds,

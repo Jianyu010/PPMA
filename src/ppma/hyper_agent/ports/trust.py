@@ -10,6 +10,7 @@ fails closed.
 from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
+from hashlib import sha256
 
 from ppma.hyper_agent.ports.ask import AskRequest
 
@@ -58,6 +59,17 @@ class EngineTrust:
     def missing(self, labels: Iterable[str]) -> frozenset[str]:
         """The labels of ``labels`` this engine may not see."""
         return frozenset(labels) - {GENERAL} - self.cleared
+
+    @property
+    def generation(self) -> int:
+        """A stable fingerprint of the pinned trust, recomputed from it, never persisted.
+
+        It changes exactly when the level or the cleared labels do, so a Worker can reset when
+        its engine's trust generation changed (ADR-0041 point 7): the same pin always yields the
+        same number, across restarts and processes.
+        """
+        pin = f"{self.level.value}:{','.join(sorted(self.cleared))}"
+        return int.from_bytes(sha256(pin.encode()).digest()[:4], "big")
 
 
 def _labels(stamped: frozenset[str] | None) -> frozenset[str]:

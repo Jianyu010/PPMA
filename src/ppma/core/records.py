@@ -197,6 +197,7 @@ def dispatch_request_fields(request: DispatchRequest) -> dict[str, Any]:
         "sensitivity": (sorted(request.sensitivity) if request.sensitivity is not None else None),
         "difficulty": request.difficulty,
         "work": request.work,
+        "preferred_engine": request.preferred_engine,
     }
 
 
@@ -209,6 +210,7 @@ def dispatch_request(value: Mapping[str, Any]) -> DispatchRequest | None:
     deadline = value.get("deadline")
     difficulty = value.get("difficulty")
     work = value.get("work")
+    preferred = value.get("preferred_engine")
     try:
         return DispatchRequest(
             title=str(value.get("title", "")),
@@ -235,6 +237,9 @@ def dispatch_request(value: Mapping[str, Any]) -> DispatchRequest | None:
                 else "medium"
             ),
             work=work if isinstance(work, str) and is_work_key(work) else None,
+            preferred_engine=(
+                preferred if isinstance(preferred, str) and preferred.strip() else None
+            ),
         )
     except (KeyError, TypeError, ValueError, ValidationError):
         return None
