@@ -213,6 +213,16 @@ def test_a_long_answer_is_no_quick_choice_and_asked_shows_it_short() -> None:
     long = "me, " + "and some reasons why " * 20
     past = past_asks([_answered("long", WHO, long), _answered("two", WHO, "first\nsecond")])
     assert suggested_answers(past, WHO_NEXT, (), NOW) == ()
-    shown = past[0].rendered()["answer"]
+    shown = next(ask for ask in past if ask.id == "long").rendered()["answer"]
+    assert shown.endswith("…"), "the long answer itself is clipped (#1066 F6)"
     assert "\n" not in shown
     assert len(shown) <= ANSWER_CHARS
+
+
+def test_a_negation_inside_an_items_title_is_not_a_negated_question() -> None:
+    """#1066 review F4: negation is read on the shape, not the item's title."""
+    past = past_asks(
+        [_answered("n", 'Who should I assign issue #1012 "Notifications not delivered" to?', "me")]
+    )
+    question = 'Who should I assign issue #1020 "Calendar sync drops" to?'
+    assert suggested_answers(past, question, (), NOW) == ("me",)

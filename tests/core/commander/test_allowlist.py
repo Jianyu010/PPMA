@@ -94,7 +94,7 @@ def test_withheld_splits_the_drafts_and_names_every_drop_in_order() -> None:
 
 def test_the_fast_tools_block_offers_only_what_the_allowlist_would_keep() -> None:
     manifests = {NOTES: _manifest(), "diet": _bare()}
-    block = json.loads(render_tools(manifests, {}, fast=True))
+    block = json.loads(render_tools(manifests, {}, space=None, fast=True))
     apps = {app["app"]: app for app in block["apps"]}
     # ``diet`` declares no ``effect: none`` tool but the standard commands still reach it, so it
     # stays listed with an empty ``tools``: dropping it would be a strict subset of what the
@@ -110,7 +110,7 @@ def test_the_fast_tools_block_matches_what_the_allowlist_would_keep_for_a_bare_a
     """#405 F3: every app the block lists must be able to take what ``fast_withheld`` accepts,
     and the app the event came in — with no ``effect: none`` tool at all — must be listed."""
     manifests = {NOTES: _manifest(), "diet": _bare()}
-    block = json.loads(render_tools(manifests, {}, fast=True))
+    block = json.loads(render_tools(manifests, {}, space=None, fast=True))
     listed = [app["app"] for app in block["apps"]]
     assert "diet" in listed
     for app in listed:
@@ -123,13 +123,15 @@ def test_the_fast_tools_block_drops_an_app_no_user_sees() -> None:
     """A no-user app takes no command at all, so the Core withholds anything aimed at it: TOOLS
     never names it to the model (#508)."""
     files = AppManifest(app="files", version="1", display_name="Files you import")
-    block = json.loads(render_tools({NOTES: _manifest(), "files": files}, {}, fast=True))
+    block = json.loads(
+        render_tools({NOTES: _manifest(), "files": files}, {}, space=None, fast=True)
+    )
     assert "files" not in [app["app"] for app in block["apps"]]
 
 
 def test_the_normal_tools_block_is_unchanged() -> None:
     manifests = {NOTES: _manifest(), "diet": _bare()}
-    block = json.loads(render_tools(manifests, {}))
+    block = json.loads(render_tools(manifests, {}, space=None))
     assert [app["app"] for app in block["apps"]] == ["diet", NOTES]
     assert [tool["name"] for tool in block["apps"][1]["tools"]] == [
         "notes.search",

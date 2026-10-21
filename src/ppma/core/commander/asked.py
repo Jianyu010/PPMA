@@ -208,7 +208,7 @@ def _shape(text: str) -> str:
 def _fits(question: str, ask: PastAsk, serves: set[str]) -> bool:
     """Whether ``ask``'s answer may fit ``question``: :func:`repeated`'s similarity, or the same
     question shape about another item (:func:`_shape`); never across a negation (#1066 F2)."""
-    if _negated(question) != _negated(ask.question):
+    if _negated(_shape(question)) != _negated(_shape(ask.question)):
         return False
     if similar(question, ask.question):
         return True
@@ -226,7 +226,8 @@ def _same_shape(one: str, other: str) -> bool:
 
 
 def _negated(question: str) -> bool:
-    """Whether ``question`` asks the negative ("should I not …", "don't you …")."""
+    """Whether ``question`` asks the negative ("should I not …", "don't you …"). Read on the
+    question's shape: a title "Notifications not delivered" negates nothing (#1066 F4)."""
     return _NEGATION.search(question.lower()) is not None
 
 
