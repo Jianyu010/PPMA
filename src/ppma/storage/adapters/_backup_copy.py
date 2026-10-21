@@ -122,20 +122,26 @@ def fingerprint(connection: sqlite3.Connection) -> str:
         ).fetchone()
         is not None
     ):
+        # Only the exact trigger DDL installed by SqliteMonetaryBudget
+        # certifies this marker. Substrings can be hidden in WHEN 0 clauses,
+        # UPDATE OF restrictions, comments or inert SELECT string literals.
+        # An unfamiliar trigger is safe but slower: fall back to hashing.
         present = {
-            (str(row[0]), str(row[1]))
+            (str(row[0]), str(row[1]), " ".join(str(row[2]).lower().split()))
             for row in connection.execute(
                 "SELECT name, tbl_name, sql FROM sqlite_master "
                 "WHERE type = 'trigger' AND name LIKE 'budget_rev_%'"
             )
-            # A trigger with a correct name on the wrong table, or a no-op
-            # trigger on the correct table, cannot certify a budget revision.
             if row[2] is not None
-            and "update budget_revision set revision = revision + 1 where id = 1"
-            in " ".join(str(row[2]).lower().split())
         }
         required = {
-            (f"budget_rev_{table}_{event}", table)
+            (
+                f"budget_rev_{table}_{event}",
+                table,
+                f"create trigger if not exists budget_rev_{table}_{event} "
+                f"after {event} on {table} begin "
+                "update budget_revision set revision = revision + 1 where id = 1; end",
+            )
             for table in tables
             for event in ("insert", "update", "delete")
         }
