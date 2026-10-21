@@ -125,7 +125,7 @@ def _ai_attestation(gh: Reader, pull: dict[str, Any]) -> tuple[str, str, str] | 
         return None
     candidates: list[tuple[str, str, str]] = []
     for review in reviews:
-        if (review.get("user") or {}).get("login") != AI_AUTHOR:
+        if not isinstance(review, dict) or (review.get("user") or {}).get("login") != AI_AUTHOR:
             continue
         body = str(review.get("body") or "")
         found = RELEVANCE.findall(body)
@@ -177,6 +177,8 @@ def is_recheckable(problem: str) -> bool:
     Only merge volume, linked Issue changes and linked Issue requirement edits qualify; evidence,
     verification and head-change failures do not.
     """
+    if is_stale_verdict(problem):  # its reason is model text and may quote either pattern
+        return False
     return bool(MERGE_PROBLEM.search(problem) or ISSUE_PROBLEM.search(problem))
 
 
@@ -361,41 +363,27 @@ def relevance_problems(
 ) -> list[str]:
     """Missing/fresh confirmation on an old PR, fail closed on missing evidence.
 
-    A bad link or missing read blocks this PR, without aborting unrelated PRs. The AI review is
-    read only when the PR is otherwise stale, so a fresh PR costs no extra calls.
+    A bad link or missing read blocks this PR, without aborting unrelated PRs. The newest AI
+    relevance verdict on the head is read for every PR: one that says stale fails the PR whatever
+    the merge count, unless a maintainer label newer than it overrides it.
     """
     created = str(pull.get("created_at") or "")
     if not created:
         return ["PR creation time could not be verified"]
     try:
+        # A label without a maintainer's `labeled` event neither attests nor blocks (#1027).
         review_at = attestation_at(gh, pull)
     except (urllib.error.HTTPError, ValueError, KeyError, TypeError) as exc:
         return [f"relevance attestation evidence unavailable: {type(exc).__name__}"]
-    if ATTEST in {x.get("name") for x in pull.get("labels", [])} and not review_at:
-        return [f"`{ATTEST}` has no maintainer attestation event"]
-    ai: tuple[str, str, str] | None = None
-    base = max(created, review_at)
+    ai = _ai_attestation(gh, pull)
+    current = ai[1] if ai and ai[0] == "current" else ""
+    if ai and ai[0] == "stale" and ai[1] > max(created, review_at):
+        return [_stale_problem(ai[2])]
     if review_at:
         # A label from a previous head is not a reusable authorization for new code. An AI
         # attestation is bound to the head by its own marker, so this check is for the label.
         head = _head_problem(gh, pull, review_at)
-        if head:
-            ai = _ai_attestation(gh, pull)
-            if not (ai and ai[0] == "current" and ai[1] > review_at):
-                return [head]
-            base = max(base, ai[1])
-    problem = _staleness(gh, pull, base, history)
-    if not problem:
-        return []
-    if not is_recheckable(problem):
-        return [problem]
-    if ai is None:
-        ai = _ai_attestation(gh, pull)
-    current = ai[1] if ai and ai[0] == "current" else ""
-    if current > base:
-        base = current
-        problem = _staleness(gh, pull, base, history)
-        if not problem:
-            return []
-    stale = ai if ai and ai[0] == "stale" and ai[1] > max(created, review_at, current) else None
-    return [_stale_problem(stale[2]) if stale else problem]
+        if head and not current > review_at:
+            return [head]
+    problem = _staleness(gh, pull, max(created, review_at, current), history)
+    return [problem] if problem else []

@@ -45,6 +45,14 @@ class Body(unittest.TestCase):
     def test_stale_without_a_reason_still_reads(self):
         self.assertIn("may be stale: no reason given", review_body("stale"))
 
+    def test_an_unreviewable_head_gets_no_clean_verdict(self):
+        # F2: the no-textual-changes body has no verdict line, so the gate never reads it as clean.
+        body = rp.review_body(SHA, "This PR has no textual changes that can be reviewed.", [], [],
+                              "m", [])
+        lines = [line for line in body.splitlines() if line.strip()]
+        self.assertFalse(lines[1].startswith("**Verdict:"))
+        self.assertEqual(rp.RELEVANCE_RE.findall(body), [])
+
 
 class Validation(unittest.TestCase):
     def test_only_current_and_stale_are_accepted(self):
@@ -176,6 +184,18 @@ class Context(unittest.TestCase):
         self.assertIn(f"PRs merged into main since the checkpoint: {rp.MAX_MERGED_PRS}", bundle)
         self.assertIn("### #5 Issue 5 (state: open)", bundle)
 
+    def test_a_failed_read_marks_the_context_incomplete(self):
+        # F4: a `current` verdict on partial evidence must not attest (review_pr downgrades it).
+        gh = self.GH()
+        self.assertTrue(rp.relevance_context(gh, {"body": "Closes #1"}, [], SINCE)["complete"])
+
+        class Failing(self.GH):
+            def get(self, path):
+                raise rp.ReviewError("rate limited")
+
+        ctx = rp.relevance_context(Failing(), {"body": "Closes #1"}, [], SINCE)
+        self.assertFalse(ctx["complete"])
+        self.assertEqual(ctx["issues"], [])
 
 class E2E(unittest.TestCase):
     """A request comment makes review_pr post again for an already-reviewed head."""

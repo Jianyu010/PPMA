@@ -80,7 +80,10 @@ person, though the owner wants no human step on the automatic route. Changed:
   step: the PR was deemed not related to current main and does not merge until it is updated
   and pushed (the new head's review judges again) or closed. A red check is what a monitoring
   agent acts on; a pending one triggers nothing (#1063). Three re-checks without a verdict fail
-  the gate the same way.
+  the gate the same way. Since every review judges relevance, a `stale` verdict on the current
+  head fails the PR even below the merge threshold; a maintainer label newer than the verdict
+  overrides it. A label without a maintainer's `labeled` event neither attests nor blocks.
+  A verdict made on incomplete evidence (a read failed) is never `current`.
 - The maintainer `pr/still-relevant` label stays as an optional override with the same rules; it
   is never required. "Agents and CI must not self-approve" still holds for PR authors: the
   attestation comes from main's review workflow, proved the same way as the review verdict, never

@@ -357,6 +357,7 @@ def relevance_context(gh: GitHub, pr: dict, files: list[dict], since: str) -> di
     """Bounded data about newer merged work and the linked Issues, for the relevance judgement."""
     pr_files = {f.get("filename") for f in files if f.get("filename")}
     merged: list[dict] = []
+    complete = True  # False when any read failed: a verdict on partial evidence is not `current`
     try:
         url, calls = (f"/repos/{gh.repo}/pulls?state=closed&base=main&sort=updated&direction=desc"
                       "&per_page=100"), 1
@@ -377,12 +378,14 @@ def relevance_context(gh: GitHub, pr: dict, files: list[dict], since: str) -> di
                          for f in (changed or [])[:MAX_MERGED_PATHS]]
             except ReviewError as exc:
                 log(f"  merged PR #{pull['number']} files not read: {exc}")
+                complete = False
             merged.append({"number": pull["number"], "title": pull.get("title") or "",
                            "merged_at": pull.get("merged_at") or "", "paths": paths})
             if len(merged) >= MAX_MERGED_FILE_CALLS:
                 break
     except ReviewError as exc:
         log(f"  merged PRs since {since} not read: {exc}")
+        complete = False
 
     issues: list[dict] = []
     for number in linked_issue_numbers(pr.get("body") or "")[:MAX_LINKED_ISSUES]:
@@ -390,11 +393,12 @@ def relevance_context(gh: GitHub, pr: dict, files: list[dict], since: str) -> di
             issue = gh.get(f"/repos/{gh.repo}/issues/{number}")
         except ReviewError as exc:
             log(f"  linked Issue #{number} not read: {exc}")
+            complete = False
             continue
         issues.append({"number": number, "title": issue.get("title") or "",
                        "state": issue.get("state") or "unknown",
                        "body": (issue.get("body") or "")[:MAX_ISSUE_BODY]})
-    return {"since": since, "merged": merged, "issues": issues}
+    return {"since": since, "merged": merged, "issues": issues, "complete": complete}
 
 
 LINKED_ISSUE_RE = re.compile(r"(?i)(?<![\w/])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|part\s+of|refs?)"
@@ -1520,9 +1524,9 @@ def review_pr(gh: GitHub, pr_num: int, force: bool, home: Path, model: str, base
         if followup["delta"] == {} and not force and request is None:
             return carry_forward(gh, pr_num, sha, state, model, followup["resolved"], since)
     if not batches:
-        relevance = {"verdict": "unknown", "reason": "", "since": since}
+        # No verdict line: the gate must not read an unexamined head as clean.
         body = review_body(sha, "This PR has no textual changes that can be reviewed.", [], [],
-                           model, skipped, outcome={"blocking": []}, relevance=relevance)
+                           model, skipped)
         post_review(gh, pr_num, {"commit_id": sha, "event": "COMMENT", "body": body})
         return 0
     try:
@@ -1540,6 +1544,9 @@ def review_pr(gh: GitHub, pr_num: int, force: bool, home: Path, model: str, base
     inline, unanchored = outcome["inline"], outcome["unanchored"]
     relevance = validate_relevance(data)
     relevance["since"] = since
+    if relevance["verdict"] == "current" and not relevance_context_data.get("complete"):
+        # Missing evidence is no attestation: the gate reads only `current` as one.
+        relevance = {"verdict": "unknown", "reason": "", "since": since}
     log(f"relevance: {relevance['verdict']}" + (f" ({relevance['reason']})" if relevance["reason"] else ""))
 
     # Do not publish for a commit that is no longer the PR head, or twice for one commit.

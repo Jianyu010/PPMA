@@ -17,6 +17,7 @@ from scripts.ci_pr_relevance import (
     MergeHistory,
     checkpoint,
     is_recheckable,
+    is_stale_verdict,
     linked_issues,
     relevance_problems,
 )
@@ -204,7 +205,7 @@ def test_old_label_without_new_human_approval_cannot_clear_issue_update() -> Non
     assert relevance_problems(gh, pr(attested=True))
 
 
-def test_bot_or_nonmaintainer_label_is_not_attestation() -> None:
+def test_bot_or_nonmaintainer_label_neither_attests_nor_blocks() -> None:
     gh = FakeGitHub()
     gh.issues[17] = {"created_at": "2026-10-01T00:00:00Z"}
     gh.events[23] = [
@@ -215,10 +216,12 @@ def test_bot_or_nonmaintainer_label_is_not_attestation() -> None:
             "actor": {"login": "github-actions[bot]"},
         }
     ]
-    assert "no maintainer" in relevance_problems(gh, pr(attested=True))[0]
+    # The label is optional (#1027): unattested, the PR is judged as if it had none.
+    assert relevance_problems(gh, pr(attested=True)) == relevance_problems(gh, pr())
+    assert checkpoint(gh, pr(attested=True)) == OPENED
     gh.events[23][0]["actor"]["login"] = "user"
     gh.permission = "write"
-    assert "no maintainer" in relevance_problems(gh, pr(attested=True))[0]
+    assert relevance_problems(gh, pr(attested=True)) == relevance_problems(gh, pr())
 
 
 def test_missing_linked_issue_fails_closed() -> None:
@@ -485,3 +488,35 @@ def test_only_merge_and_issue_staleness_are_recheckable() -> None:
     assert not is_recheckable("the OpenCode relevance re-check judged this PR stale: x")
     assert not is_recheckable(f"PR head changed after the last `{ATTEST}` confirmation")
     assert not is_recheckable("merge history could not be verified (HTTPError)")
+
+
+def test_ai_stale_review_fails_a_pr_below_the_threshold() -> None:
+    # F1: the reviewer deeming the head not related fails it, however few merges landed.
+    gh = FakeGitHub()
+    gh.issues[17] = {"created_at": OPENED}
+    gh.reviews[23] = [ai_review("stale", reason="#55 already does this")]
+    gh.review_runs["a" * 40] = [ai_run()]
+    assert "judged this PR stale: #55 already does this" in relevance_problems(gh, pr())[0]
+    # A maintainer label newer than the verdict overrides it.
+    gh.events[23] = [
+        {
+            "event": "labeled",
+            "created_at": "2026-10-19T12:00:00Z",
+            "label": {"name": ATTEST},
+            "actor": {"login": "maintainer"},
+        }
+    ]
+    gh.committed = "2026-10-18T00:00:00Z"
+    assert relevance_problems(gh, pr(attested=True)) == []
+
+
+def test_a_stale_reason_quoting_a_recheckable_problem_is_still_a_stale_verdict() -> None:
+    # F3: the reason is model text; it cannot turn the failure into a re-check request.
+    gh = FakeGitHub()
+    gh.issues[17] = {"created_at": OPENED}
+    quoted = f"{MERGE_THRESHOLD}+ PRs merged since the last relevance review"
+    gh.reviews[23] = [ai_review("stale", reason=quoted)]
+    gh.review_runs["a" * 40] = [ai_run()]
+    problem = relevance_problems(gh, pr())[0]
+    assert is_stale_verdict(problem)
+    assert not is_recheckable(problem)

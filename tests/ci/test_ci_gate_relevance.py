@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import urllib.error
 from datetime import UTC, datetime
 from typing import Any, cast
 
@@ -36,6 +37,8 @@ class Fake:
         self.runs: list[dict[str, Any]] = []
         self.posts: list[tuple[int, str]] = []
         self.reruns: list[str] = []
+        self.deleted: list[str] = []
+        self.rerun_fails = False
 
     def pages(self, path: str, key: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
         if path.endswith("/comments"):
@@ -49,7 +52,15 @@ class Fake:
         self.posts.append((number, body))
 
     def call(self, method: str, path: str, body: Any = None) -> Any:
+        if method == "POST" and path.endswith("/comments"):
+            self.posts.append((int(path.split("/")[2]), body["body"]))
+            return {"id": 900 + len(self.posts)}
+        if method == "DELETE":
+            self.deleted.append(path)
+            return None
         if path.endswith("/rerun"):
+            if self.rerun_fails:
+                raise urllib.error.URLError("down")
             self.reruns.append(path)
         return None
 
@@ -172,3 +183,29 @@ def test_an_event_driven_judgement_never_asks(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(ci_gate, "_post", lambda *a, **k: False)
     ci_gate.auto(cast(GitHub, Judge()), 23, [], "run", wait=True)
     assert asked == []
+
+
+def test_a_failed_re_run_deletes_its_request_so_the_next_sweep_retries() -> None:
+    # F5: a request without a started review neither blocks retries nor spends the budget.
+    gh = Fake()
+    gh.runs = [run(7)]
+    gh.rerun_fails = True
+    assert request_relevance(cast(GitHub, gh), PULL, [PROBLEM], now=NOW) == ""
+    assert len(gh.posts) == 1
+    assert gh.deleted == ["/issues/comments/901"]
+
+
+def test_requests_against_an_earlier_checkpoint_do_not_spend_this_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # F6: three requests that ended in `current` moved the checkpoint; a new episode asks again.
+    later = "2026-10-19T06:00:00Z"
+    monkeypatch.setattr("scripts.ci_pr_relevance.checkpoint", lambda gh, pull: later)
+    gh = Fake()
+    gh.comments = [request_comment(created="2026-10-18T00:00:00Z") for _ in range(3)]
+    gh.runs = [run(7)]
+    assert request_relevance(cast(GitHub, gh), PULL, [PROBLEM], now=NOW) == (
+        "relevance re-check requested"
+    )
+    assert len(gh.posts) == 1
+    assert "since=2026-10-19T06:00:00Z" in gh.posts[0][1]

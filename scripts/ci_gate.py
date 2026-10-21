@@ -473,8 +473,11 @@ def request_relevance(
             for marked, created in requests
         ):
             return "relevance re-check requested"
-        if len(requests) >= RELEVANCE_REQUESTS:
-            return f"{RELEVANCE_EXHAUSTED} ({len(requests)} requests)"
+        # Only requests made against this checkpoint count: an earlier episode that ended in a
+        # `current` verdict moved the checkpoint and does not spend this one's budget.
+        episode = [r for r in requests if r[0] >= since]
+        if len(episode) >= RELEVANCE_REQUESTS:
+            return f"{RELEVANCE_EXHAUSTED} ({len(episode)} requests)"
         runs = [
             run
             for run in gh.review_runs(sha)
@@ -486,13 +489,23 @@ def request_relevance(
         if not runs:
             return ""
         run = max(runs, key=lambda r: str(r.get("run_started_at") or r.get("created_at") or ""))
-        gh.comment(
-            number,
-            f"<!-- opencode-relevance:request sha={sha} since={since} -->\n"
-            "Asking the OpenCode reviewer to re-check this PR against current main and its "
-            f"linked Issues: {problems[0]}.",
+        # The comment goes first, since the re-run reads it when it starts; a failed re-run
+        # deletes it again, so it neither blocks the next sweep's retry nor spends the budget.
+        posted = gh.call(
+            "POST",
+            f"/issues/{number}/comments",
+            {
+                "body": f"<!-- opencode-relevance:request sha={sha} since={since} -->\n"
+                "Asking the OpenCode reviewer to re-check this PR against current main and its "
+                f"linked Issues: {problems[0]}."
+            },
         )
-        gh.call("POST", f"/actions/runs/{run['id']}/rerun")
+        try:
+            gh.call("POST", f"/actions/runs/{run['id']}/rerun")
+        except BaseException:
+            if isinstance(posted, dict) and posted.get("id"):
+                gh.call("DELETE", f"/issues/comments/{posted['id']}")
+            raise
     except (urllib.error.URLError, TimeoutError, ValueError, KeyError, TypeError) as exc:
         print(f"auto: relevance re-check for {sha[:7]} failed: {exc}")
         return ""
