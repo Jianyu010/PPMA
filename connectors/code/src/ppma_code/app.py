@@ -131,11 +131,16 @@ class CodeApp:
         Runs inside the SDK's install-switch transaction, which also drops the old install's
         commands, outcomes and pending events. The import flag and the sensor's saved state
         both reset — the tracked repositories stay — so the next poll reports history again.
+        The generation bump makes a poll that is mid-observe discard its result instead of
+        committing it over the reset (#630), and the new state is written before it reaches
+        memory, so a rolled-back switch leaves memory as the database is.
         """
-        self.first = True
-        self.sensor.load({"roots": self.sensor.dump().get("roots")})
+        self._generation += 1
+        reset = {"roots": self.sensor.dump().get("roots")}
         _write(conn, FIRST_KEY, "true")
-        _write(conn, SENSOR_KEY, json.dumps(self.sensor.dump()))
+        _write(conn, SENSOR_KEY, json.dumps(reset))
+        self.first = True
+        self.sensor.load(reset)
 
     def _save_repos(self, repos: list[Path] | None = None) -> None:
         """Track ``repos`` (the sensor's own by default) and save its state."""

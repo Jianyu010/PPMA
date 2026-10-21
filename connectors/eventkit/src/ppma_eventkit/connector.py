@@ -119,17 +119,25 @@ class Connector:
         self.lock = asyncio.Lock()
         self.seen: set[str] = set()
         self.later = Snooze()
+        self._generation = 0
+        """Bumped by a move to another PPMA install; a poll that overlapped one is dropped and
+        redone (#630)."""
 
     def _reset_sensing(self, conn: sqlite3.Connection) -> None:
         """Linked to another PPMA install: its memory has none of this history (#554).
 
         Runs inside the SDK's install-switch transaction, which also drops the old install's
-        commands, outcomes and pending events, so the next poll senses history again.
+        commands, outcomes and pending events, so the next poll senses history again. The
+        generation bump makes a poll that is mid-read discard its result instead of committing
+        it over the reset (#630), and the new state is written before it reaches memory, so a
+        rolled-back switch leaves memory as the database is.
         """
-        self.state.imported = False
-        self.state.snapshot = Snapshot()
-        self.state.created_by = {}
-        save_state(conn, self.state)
+        self._generation += 1
+        reset = State()  # no snapshot, no created items: the new install knows none of it
+        save_state(conn, reset)
+        self.state.snapshot = reset.snapshot
+        self.state.created_by = reset.created_by
+        self.state.imported = reset.imported
 
     def _requeue(self, conn: sqlite3.Connection, outbox: list[dict[str, object]]) -> None:
         """Queue an earlier install's unsent messages again, with their own ids (PPMA dedupes)."""
@@ -244,6 +252,7 @@ class Connector:
             first = not self.state.imported
             now = self.clock()
             writes = self.state.writes
+            generation = self._generation
             previous = Snapshot(
                 dict(self.state.snapshot.events), dict(self.state.snapshot.reminders)
             )
@@ -264,6 +273,12 @@ class Connector:
                 # A command changed the store while this pass read it: its snapshot may predate
                 # that change, and saving it would report PPMA's own item as news next time.
                 logger.info("A command ran during this poll; sensing again next time.")
+                return 0
+            if self._generation != generation:
+                # A move to another PPMA install reset the sensing state while this pass read
+                # the store: committing now would overwrite the reset (and its snapshot) and
+                # lose the new install's history import.
+                logger.info("The linked install changed during this poll; sensing again next time.")
                 return 0
             session = self.runtime.new_id(now) if first else None
             with self.runtime.transaction() as conn:

@@ -15,7 +15,7 @@ from ppma_bridge.sdk.dialogs import LATER, Choice, NoAnswer, Why
 
 from ppma_code import app as app_module
 from ppma_code import credentials
-from ppma_code.app import SENSOR_KEY, CodeApp
+from ppma_code.app import FIRST_KEY, SENSOR_KEY, CodeApp
 from ppma_code.github import GitHub, GitHubError
 from ppma_code.manifest import APP, MANIFEST
 from ppma_code.sensor import Sensor
@@ -556,6 +556,71 @@ async def test_another_install_reports_history_again(tmp_path: Path, github: Any
         assert await app.poll_once() >= 1
         await runtime.deliver_outbox()
         assert north.types().count("import.started") == 2
+    finally:
+        await close(runtime, client)
+
+
+@pytest.mark.anyio
+async def test_a_relink_during_a_poll_still_reimports(
+    tmp_path: Path, github: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    github.hit(7, title="Add thing")
+    north, client, runtime, app = build(tmp_path, github=github.client())
+    try:
+        runtime.prepare_install("http://127.0.0.1:8765")
+        assert await app.poll_once() >= 1
+        await runtime.deliver_outbox()
+        assert app.first is False
+        north.messages.clear()
+        observe = Sensor.observe
+
+        async def relinked_meanwhile(self: Sensor, first: bool) -> Any:
+            found = await observe(self, first)
+            monkeypatch.setattr(Sensor, "observe", observe)
+            # The owner unlinks and relinks to another PPMA while the poll is mid-observe;
+            # the old _note_install could not interleave with a poll, the hook can (#630).
+            assert runtime.prepare_install("http://127.0.0.1:9999") is True
+            return found
+
+        monkeypatch.setattr(Sensor, "observe", relinked_meanwhile)
+        assert await app.poll_once() == 0  # its result predates the reset: discarded
+        assert app.first is True  # the reset stands, not the poll's first=False
+        assert await app.poll_once() >= 1
+        await runtime.deliver_outbox()
+        assert north.types().count("import.started") == 1  # history again for the new install
+    finally:
+        await close(runtime, client)
+
+
+@pytest.mark.anyio
+async def test_a_failed_reset_write_leaves_memory_as_the_database(
+    tmp_path: Path, github: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    github.hit(7, title="Add thing")
+    _, client, runtime, app = build(tmp_path, github=github.client())
+    try:
+        runtime.prepare_install("http://127.0.0.1:8765")
+        assert await app.poll_once() >= 1
+        await runtime.deliver_outbox()
+        assert app.first is False
+        before = app.sensor.dump()
+        write = app_module._write
+
+        def failing(conn: Any, key: str, value: str) -> None:
+            if key == SENSOR_KEY:
+                raise OSError("disk full")
+            write(conn, key, value)
+
+        monkeypatch.setattr(app_module, "_write", failing)
+        with pytest.raises(OSError, match="disk full"):
+            runtime.prepare_install("http://127.0.0.1:9999")  # the switch rolls back
+        monkeypatch.setattr(app_module, "_write", write)
+        assert app.first is False  # memory never saw the reset
+        assert app.sensor.dump() == before
+        with app.runtime.transaction() as conn:
+            assert app_module._read(conn, FIRST_KEY) == "false"  # neither did the database
+        assert runtime.prepare_install("http://127.0.0.1:9999") is True  # a retry switches
+        assert app.first is True
     finally:
         await close(runtime, client)
 

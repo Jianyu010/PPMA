@@ -472,3 +472,61 @@ async def test_another_install_reimports_history(ppma: FakePpma, tmp_path: Path)
         assert ppma.types().count("import.started") == 2
     finally:
         link.close()
+
+
+@pytest.mark.anyio
+async def test_a_relink_during_a_poll_still_reimports(ppma: FakePpma, tmp_path: Path) -> None:
+    store = FakeStore(events=[dentist()])
+    link = _link(store, tmp_path, ppma)
+    try:
+        link.runtime.prepare_install("http://127.0.0.1:8765")  # the first link: no reset
+        await link.sync()
+        assert link.state.imported is True
+        ppma.posted.clear()
+        read = link._read
+
+        async def read_then_relink() -> Any:
+            snapshot = await read()  # the poll read the store before the relink reset it
+            # The owner unlinks and relinks to another PPMA while the poll is mid-read; the
+            # old linked_to check ran under the poll lock, the hook does not (#630).
+            assert link.runtime.prepare_install("http://127.0.0.1:9999") is True
+            return snapshot
+
+        link._read = read_then_relink  # type: ignore[method-assign]
+        assert await link.sync() == 0  # its snapshot predates the reset: discarded
+        link._read = read  # type: ignore[method-assign]
+        assert link.state.imported is False  # the reset stands, not the poll's imported=True
+        await link.sync()
+        assert ppma.types().count("import.started") == 1  # history again for the new install
+    finally:
+        link.close()
+
+
+@pytest.mark.anyio
+async def test_a_failed_reset_write_leaves_memory_as_the_database(
+    ppma: FakePpma, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ppma_outlook.local_state import load_state, save_state
+
+    store = FakeStore(events=[dentist()])
+    link = _link(store, tmp_path, ppma)
+    try:
+        link.runtime.prepare_install("http://127.0.0.1:8765")
+        await link.sync()
+        assert link.state.imported is True
+
+        def failing(conn: Any, state: Any) -> None:
+            raise OSError("disk full")
+
+        monkeypatch.setattr("ppma_outlook.connector.save_state", failing)
+        with pytest.raises(OSError, match="disk full"):
+            link.runtime.prepare_install("http://127.0.0.1:9999")  # the switch rolls back
+        monkeypatch.setattr("ppma_outlook.connector.save_state", save_state)
+        assert link.state.imported is True  # memory never saw the reset
+        assert set(link.state.snapshot.events) == {"u1"}
+        with link.runtime.transaction() as conn:
+            assert load_state(conn).imported is True  # neither did the database
+        assert link.runtime.prepare_install("http://127.0.0.1:9999") is True  # a retry switches
+        assert link.state.imported is False
+    finally:
+        link.close()
