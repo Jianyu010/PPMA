@@ -52,7 +52,7 @@ BRANCH = "status-summary/nightly"
 ISSUE = "#731"
 TITLE = "docs: fold the day's AGENTS.md status entries into one summary"
 SUMMARY_LABEL = "Since the last nightly"
-MODEL = "DeepSeek-V4.1-Flash"
+MODEL = "DeepSeek-V4.1-Flash-1017"
 BASE_URL = "http://127.0.0.1:18081/v1"
 WIDTH = 100
 

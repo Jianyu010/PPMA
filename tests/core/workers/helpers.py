@@ -11,7 +11,7 @@ from ppma.core.surface.identity import WORK_FIELD
 from ppma.core.workers import WorkerRecord, parse_worker, worker_record_key
 from ppma.core.workers.review import Review, judge
 from ppma.core.workers.route import Routed, route
-from ppma.core.workers.settings import COMPACT_FACTOR
+from ppma.core.workers.settings import COMPACT_FACTOR, COMPACT_FLOOR
 from ppma.core.workers.settle import Settled, settle
 from ppma.hyper_agent.ports.harness import (
     Budget,
@@ -122,6 +122,7 @@ async def dispatch(
     *,
     minutes: int = 0,
     compact_factor: float = COMPACT_FACTOR,
+    compact_floor: int = COMPACT_FLOOR,
 ) -> Routed:
     routed = await route(
         state,
@@ -137,6 +138,7 @@ async def dispatch(
         dispatch_id=dispatch_id,
         at=NOW + timedelta(minutes=minutes),
         compact_factor=compact_factor,
+        compact_floor=compact_floor,
     )
     if routed.deltas:
         await commit(state, {delta.key: delta.value for delta in routed.deltas})
@@ -151,6 +153,7 @@ async def review(
     verdict: Review | None = None,
     next_id: str = "next",
     compact_factor: float = COMPACT_FACTOR,
+    compact_floor: int = COMPACT_FLOOR,
 ) -> Settled | None:
     done = outcome or result(dispatch_id)
     settled = await settle(
@@ -168,6 +171,7 @@ async def review(
         next_dispatch_id=next_id,
         at=NOW + timedelta(minutes=30),
         compact_factor=compact_factor,
+        compact_floor=compact_floor,
     )
     if settled is not None:
         await commit(state, {delta.key: delta.value for delta in settled.deltas})

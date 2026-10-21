@@ -225,7 +225,7 @@ def test_a_reset_with_a_compaction_also_owed_counts_both() -> None:
         await h.dispatch(state, "d1")
         await h.dispatch(state, "d2", h.wider(), minutes=1)
         long = " ".join(["finding"] * 600)
-        settled = await h.review(state, "d1", h.result("d1", report=long))
+        settled = await h.review(state, "d1", h.result("d1", report=long), compact_floor=0)
         assert settled is not None
         assert settled.applied == ("reset (partition)", "compaction folded in (size)")
         stats = await state.get(h.SPACE, STATS_KEY)

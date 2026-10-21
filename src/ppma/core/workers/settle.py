@@ -101,6 +101,7 @@ async def settle(
     next_dispatch_id: str,
     at: datetime,
     compact_factor: float,
+    compact_floor: int,
 ) -> Settled | None:
     """The Worker changes of ``dispatch_id``'s review; ``None`` if no Worker runs it.
 
@@ -113,7 +114,15 @@ async def settle(
     if worker.running != dispatch_id:
         return None
     pending = worker.pending
-    worker = reviewed(worker, result, review, version=version, at=at, compact_factor=compact_factor)
+    worker = reviewed(
+        worker,
+        result,
+        review,
+        version=version,
+        at=at,
+        compact_factor=compact_factor,
+        compact_floor=compact_floor,
+    )
     # What the roster actually ran is written back to the partition (ADR-0041 point 7): a
     # different engine, model or trust generation than the stored one resets the Worker. The
     # partition's first real engine is filled in, never a reset.
@@ -181,6 +190,7 @@ async def settle(
         labeller=labeller,
         bound=bound,
         compact_factor=compact_factor,
+        compact_floor=compact_floor,
     )
     if grown is not None:
         # A reset or compaction already applied above leaves nothing for ``prepared`` to do.
