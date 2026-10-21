@@ -162,10 +162,12 @@ def _preferred(
     change is no keep, so the usual pick decides."""
     if not preferred_engine:
         return None
-    kind, model, generation = _parse_engine(preferred_engine)
+    kind, slot, model, generation = _parse_engine(preferred_engine)
     for candidate in usable:
         if candidate.kind != kind or _kept_model(candidate, model) != model:
             continue
+        if slot is not None and candidate.id != slot:
+            continue  # another slot of that kind: its endpoint shares no cache with the Worker
         if generation is not None and generation != candidate.trust.generation:
             continue  # the engine's trust changed: its transcript must be re-checked, so reset
         if not _at_or_above(candidate, model, usable, level):
@@ -180,16 +182,18 @@ def _preferred(
     return None
 
 
-def _parse_engine(engine: str) -> tuple[str, str | None, int | None]:
-    """Split the roster's own engine string back into kind, model and trust generation.
+def _parse_engine(engine: str) -> tuple[str, str | None, str | None, int | None]:
+    """Split the roster's own engine string back into kind, slot, model and trust generation.
 
-    A string without a ``trust=`` suffix (or an earlier form) yields ``None``: the caller then
-    keeps only on kind, model and tier, in the spirit of a tolerant reader.
+    The slot is named only where it is not the kind (an ``openai`` slot). A string without a
+    ``trust=`` suffix or a slot (an earlier form) yields ``None`` there: the caller then keeps on
+    what it names, in the spirit of a tolerant reader.
     """
     head, sep, tail = engine.rpartition(" trust=")
     generation = int(tail) if sep and tail.isdigit() else None
-    kind, _, model = (head if sep else engine).partition(":")
-    return kind, (model or None), generation
+    named, _, model = (head if sep else engine).partition(":")
+    kind, _, slot = named.partition("@")
+    return kind, (slot or None), (model or None), generation
 
 
 def _at_or_above(
@@ -258,10 +262,12 @@ def _opencode_model(models: tuple[str, ...], level: str) -> str | None:
 
 
 def engine_of(choice: Choice) -> str:
-    """The engine string a dispatch result records and a partition keeps: kind, model and trust
-    generation, without effort (effort follows each dispatch, ADR-0041 point 7)."""
+    """The engine string a dispatch result records and a partition keeps: kind, the slot where it
+    is not the kind (two ``openai`` slots may run one model), model and trust generation, without
+    effort (effort follows each dispatch, ADR-0041 point 7)."""
+    slot = f"@{choice.id}" if choice.id != choice.kind else ""
     model = f":{choice.model}" if choice.model else ""
-    return f"{choice.kind}{model} trust={choice.trust_generation}"
+    return f"{choice.kind}{slot}{model} trust={choice.trust_generation}"
 
 
 class EffortAgent:

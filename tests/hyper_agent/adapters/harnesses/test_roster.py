@@ -267,7 +267,7 @@ def test_choose_keeps_the_configured_model_for_codex_and_openai() -> None:
     assert engine_of(choice) == f"codex:cfg-model trust={LOCAL.generation}"
     choice = choose([_openai(model="slot-model")], "hard", frozenset({"general"}))
     assert choice is not None
-    assert engine_of(choice) == f"openai:slot-model trust={CLOUD.generation}"
+    assert engine_of(choice) == f"openai@main:slot-model trust={CLOUD.generation}"
 
 
 @pytest.mark.parametrize(
@@ -398,6 +398,18 @@ def test_choose_keeps_the_slot_that_runs_the_preferred_model() -> None:
     assert (choice.id, choice.model) == ("b", "m2")
 
 
+def test_choose_keeps_the_slot_a_worker_ran_on_when_two_slots_share_a_model() -> None:
+    """Two openai slots with one model: the engine string names the slot, so the kept one is the
+    slot the Worker ran on, not the first listed (#1052 F1)."""
+    candidates = [_openai("a", model="m"), _openai("b", model="m")]
+    ran = choose([candidates[1]], "easy", frozenset({"general"}))
+    assert ran is not None
+    assert engine_of(ran) == f"openai@b:m trust={CLOUD.generation}"
+    choice = choose(candidates, "easy", frozenset({"general"}), engine_of(ran))
+    assert choice is not None
+    assert (choice.id, choice.model) == ("b", "m")
+
+
 def test_choose_does_not_keep_an_engine_that_cannot_run_the_preferred_model() -> None:
     """A model the engine no longer lists is no preference: the roster picks as usual."""
     candidates = [_cli("claude-code"), _cli("opencode", models=("vendor/other",))]
@@ -480,7 +492,7 @@ async def test_roster_runs_an_openai_slot_as_one_ask_of_its_agent() -> None:
     source = FixedSource([_openai(agent=agent, model="slot-model")])
     harness, fallback = _harness(source)
     result = await harness.run(_envelope(difficulty="medium"))
-    assert result.engine == f"openai:slot-model trust={CLOUD.generation}"
+    assert result.engine == f"openai@main:slot-model trust={CLOUD.generation}"
     assert result.report == "ran on slot-engine"
     assert result.provenance.adapter == "ask:slot-engine"
     assert not fallback.ran
@@ -545,7 +557,7 @@ def test_engine_of_formats_kind_model_and_effort() -> None:
     choice = Choice(id="codex", kind="codex", model=None, effort="medium")
     assert engine_of(choice) == "codex trust=0"
     choice = Choice(id="x", kind="openai", model="m", effort="high", trust_generation=7)
-    assert engine_of(choice) == "openai:m trust=7"
+    assert engine_of(choice) == "openai@x:m trust=7"
 
 
 def test_a_pinned_claude_code_model_wins_over_the_difficulty_alias() -> None:

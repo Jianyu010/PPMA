@@ -107,8 +107,9 @@ class DispatchResult:
     usage: Usage
     provenance: ModelProvenance
     engine: str | None = None
-    """The engine a roster harness chose and ran (``"<kind>[:<model>] trust=<generation>"``,
-    #855; effort is deliberately left out so a difficulty change is no engine change). ``None``
+    """The engine a roster harness chose and ran
+    (``"<kind>[@<slot>][:<model>] trust=<generation>"``, #855; the slot only where it is not the
+    kind; effort is deliberately left out so a difficulty change is no engine change). ``None``
     when no choice was made. The provenance names the agent that answered."""
     model: str | None = None
     """The model the chosen engine ran (ADR-0041 point 7), the roster's half of the partition's
