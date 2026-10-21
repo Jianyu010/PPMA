@@ -31,7 +31,9 @@ def keys() -> set[str]:
     for path in sorted(JS.rglob("*.js")):
         if path.parent.name == "i18n":
             continue
-        text = path.read_text(encoding="utf-8")
+        # Comment lines may show t("…") as an example; only code counts as a use.
+        lines = path.read_text(encoding="utf-8").splitlines()
+        text = "\n".join(line for line in lines if not line.lstrip().startswith(("//", "*", "/*")))
         found.update(_decode(m.group(1)) for m in _T.finditer(text))
         for m in _TN.finditer(text):
             found.update((_decode(m.group(1)), _decode(m.group(2))))

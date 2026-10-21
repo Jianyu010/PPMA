@@ -1,6 +1,7 @@
 // Settings → Language (#946): the language of PPMA's own words on this page. What PPMA, its models
 // and apps write keeps the language it was written in.
 
+import { heldSetupToken } from "./client.js";
 import { fill, h } from "./dom.js";
 import { LANGUAGES, language, languagePinned, setLanguage, t } from "./i18n.js";
 
@@ -8,6 +9,12 @@ export function renderLanguage(root) {
   const pick = (code) => {
     if (code === (languagePinned() ? language() : null)) return;
     setLanguage(code);
+    // A browser holds the setup token only in memory (main.js took it from #token=…): hand it to
+    // the reloaded page the same way. The desktop shell gives it again on every load.
+    const token = heldSetupToken();
+    if (token && !window.ppmaShell) {
+      history.replaceState(null, "", `${window.location.pathname}${window.location.search}#token=${encodeURIComponent(token)}`);
+    }
     window.location.reload();
   };
   const option = (code, label, sub) =>

@@ -7,7 +7,7 @@
 
 import { apps } from "./client.js";
 import { fill, h } from "./dom.js";
-import { t, tn } from "./i18n.js";
+import { listOf, t, tn } from "./i18n.js";
 import { modelCopy, onModelChange } from "./readiness.js";
 
 const SVG = "http://www.w3.org/2000/svg";
@@ -267,7 +267,7 @@ function summary(links) {
   const ok = links.length - bad.length;
   const linked = tn(links.length, "{n} app linked", "{n} apps linked");
   if (bad.length === 0) return t("{linked}. PPMA is listening to all of them.", { linked });
-  const names = bad.map((l) => l.name).join(" and ");
+  const names = listOf(bad.map((l) => l.name));
   if (bad.length === 1 && ok) return t("{linked}. {apps} isn't reaching PPMA.", { linked, apps: names });
   if (bad.length === 1) return t("{linked}. {apps} isn't reaching PPMA yet.", { linked, apps: names });
   if (ok) return t("{linked}. {apps} aren't reaching PPMA.", { linked, apps: names });

@@ -63,10 +63,14 @@ export function setLanguage(code) {
   current = code ?? fromBrowser();
 }
 
-/** The BCP 47 tag for `Intl` and `lang=`: undefined keeps the browser's own English locale. */
+/**
+ * The BCP 47 tag for `Intl` and `lang=`: undefined keeps the browser's own locale, only when its
+ * first language is the chosen one's (en-GB keeps its date order); "en" otherwise, since Intl
+ * follows the first language, not any English further down the list.
+ */
 export function locale() {
   if (current === "zh") return "zh-CN";
-  return browserLanguages().some((tag) => /^en\b/i.test(tag)) ? undefined : "en";
+  return /^en\b/i.test(browserLanguages()[0] ?? "") ? undefined : "en";
 }
 
 // Chinese sets a space between Han characters and Latin letters or digits ("连接 Gmail"). The
