@@ -138,7 +138,7 @@ def fingerprint(connection: sqlite3.Connection) -> str:
             (
                 f"budget_rev_{table}_{event}",
                 table,
-                f"create trigger if not exists budget_rev_{table}_{event} "
+                f"create trigger budget_rev_{table}_{event} "
                 f"after {event} on {table} begin "
                 "update budget_revision set revision = revision + 1 where id = 1; end",
             )
