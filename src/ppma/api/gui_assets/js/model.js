@@ -6,6 +6,7 @@
 
 import { engines, PpmaError, sources } from "./client.js";
 import { fill, h } from "./dom.js";
+import { t } from "./i18n.js";
 import { busyLabel, spinner, track } from "./pending.js";
 import {
   usageThreshold, setUsageThreshold, normalizeThreshold, WARNING_LEVELS,
@@ -16,31 +17,31 @@ export const MAIN_KINDS = [
   {
     kind: "claude-code",
     label: "Claude Code",
-    hint: "Uses the claude CLI you're logged in to on this computer. No key needed.",
+    hint: t("Uses the claude CLI you're logged in to on this computer. No key needed."),
     cli: "claude",
   },
   {
     kind: "codex",
     label: "Codex",
-    hint: "Uses the codex CLI you're logged in to on this computer. No key needed.",
+    hint: t("Uses the codex CLI you're logged in to on this computer. No key needed."),
     cli: "codex",
   },
   {
     kind: "opencode",
     label: "opencode",
-    hint: "Uses the opencode CLI and the providers you set up in it.",
+    hint: t("Uses the opencode CLI and the providers you set up in it."),
     cli: "opencode",
   },
   {
     kind: "openai",
     label: "API",
-    hint: "Any OpenAI-compatible endpoint. The key goes to your system keychain, never to a file.",
+    hint: t("Any OpenAI-compatible endpoint. The key goes to your system keychain, never to a file."),
     cli: null,
   },
   {
     kind: null,
-    label: "Not configured (remove saved model)",
-    hint: "Press Save to remove this model and its saved API key from PPMA.",
+    label: t("Not configured (remove saved model)"),
+    hint: t("Press Save to remove this model and its saved API key from PPMA."),
     cli: null,
   },
 ];
@@ -48,10 +49,10 @@ export const MAIN_KINDS = [
 const isHttpUrl = (value) => typeof value === "string" && value.trim().toLowerCase().startsWith("http://");
 
 const STATUS_TEXT = {
-  not_configured: "Not configured",
-  untested: "Checking…",
-  works: "Connected",
-  failing: "Disconnected",
+  not_configured: t("Not configured"),
+  untested: t("Checking…"),
+  works: t("Connected"),
+  failing: t("Disconnected"),
 };
 
 const DISPATCH_KIND_LABELS = {
@@ -200,7 +201,7 @@ export function renderModel(root) {
             if (pill && !isDirty(slot)) {
               pill.className = "status status-failing";
               const label = pill.querySelector(".engine-status-label");
-              if (label) label.textContent = "Disconnected";
+              if (label) label.textContent = t("Disconnected");
             }
           }
         } finally {
@@ -250,17 +251,17 @@ export function renderModel(root) {
   const draw = () => {
     const main = state.main ?? { kind: null };
     if (!state.loaded) {
-      fill(root, h("p", { class: "panel-intro" }, "Reading your model settings…"));
+      fill(root, h("p", { class: "panel-intro" }, t("Reading your model settings…")));
       return;
     }
     fill(root,
-      h("p", { class: "panel-intro" }, "Choose the AI that PPMA thinks with. You can change it any time; PPMA picks it up without a restart."),
+      h("p", { class: "panel-intro" }, t("Choose the AI that PPMA thinks with. You can change it any time; PPMA picks it up without a restart.")),
       sources.engines.mode === "preview" && previewNote(),
       h("button", {
         class: "btn", type: "button", disabled: state.busy !== null || loading,
         "data-engine-refresh": "", onclick: () => load(),
-      }, "Refresh saved settings"),
-      slotCard("main", "Main agent", "Answers every question PPMA asks today.", main),
+      }, t("Refresh saved settings")),
+      slotCard("main", t("Main agent"), t("Answers every question PPMA asks today."), main),
       dispatchCard(),
       s1Card(),
       usageSettings(),
@@ -278,13 +279,13 @@ export function renderModel(root) {
         "div",
         { class: "slot-head" },
         h("div", {},
-          h("h3", { class: "slot-title" }, "Dispatch agents"),
-          h("p", { class: "slot-sub" }, "Agents PPMA can hand a larger piece of work to.")),
+          h("h3", { class: "slot-title" }, t("Dispatch agents")),
+          h("p", { class: "slot-sub" }, t("Agents PPMA can hand a larger piece of work to."))),
       ),
-      h("p", { class: "hint" }, "PPMA chooses the model and reasoning effort for each task."),
+      h("p", { class: "hint" }, t("PPMA chooses the model and reasoning effort for each task.")),
       agents.every((agent) => !agent.checked_in)
         ? h("p", { class: "hint" },
-            "No dispatch agent checked in: tasks PPMA hands off get a text-only answer from the main agent.")
+            t("No dispatch agent checked in: tasks PPMA hands off get a text-only answer from the main agent."))
         : null,
       agents.map(dispatchRow),
       messageFor("dispatch"),
@@ -293,12 +294,12 @@ export function renderModel(root) {
 
   const dispatchRow = (view) => {
     const label = view.kind === "openai"
-      ? `API engine (${view.id})`
+      ? t("API engine ({id})", { id: view.id })
       : DISPATCH_KIND_LABELS[view.kind] ?? view.id;
     const sub = view.detail
       ?? (view.available
-        ? (view.workspace ? "Can edit files in the task's workspace." : "Answers in text; it cannot edit files.")
-        : "Not available");
+        ? (view.workspace ? t("Can edit files in the task's workspace.") : t("Answers in text; it cannot edit files."))
+        : t("Not available"));
     return h(
       "label",
       { class: "check" },
@@ -342,8 +343,8 @@ export function renderModel(root) {
           slot: "dispatch",
           tone: "error",
           text: outcome === "failed"
-            ? "That engine can no longer run tasks."
-            : "That engine can no longer run tasks; the list was refreshed.",
+            ? t("That engine can no longer run tasks.")
+            : t("That engine can no longer run tasks; the list was refreshed."),
         };
       }
     }
@@ -373,12 +374,11 @@ export function renderModel(root) {
     return h(
       "section",
       { class: "slot" },
-      h("h3", { class: "slot-title" }, "Usage warning"),
+      h("h3", { class: "slot-title" }, t("Usage warning")),
       h("p", { class: "slot-sub" },
-        "Warn on the home screen when this session's completed live model calls use this many " +
-        "tokens. A session starts when you save a change to the main Backend."),
+        t("Warn on the home screen when this session's completed live model calls use this many tokens. A session starts when you save a change to the main Backend.")),
       h("label", { class: "field" },
-        h("span", { class: "field-label" }, "Tokens this session"),
+        h("span", { class: "field-label" }, t("Tokens this session")),
         input,
       ),
       h("div", { class: "usage-presets" },
@@ -391,10 +391,9 @@ export function renderModel(root) {
             },
           }, label))),
       h("p", { class: "hint" },
-        "Enter any number of tokens; decimals are rounded. 0 turns the warning off."),
+        t("Enter any number of tokens; decimals are rounded. 0 turns the warning off.")),
       h("p", { class: "hint" },
-        "An advisory only: no model call limit, dollar estimate, or usage history. " +
-        "Failed calls may be missing; totals reset on PPMA restart."),
+        t("An advisory only: no model call limit, dollar estimate, or usage history. Failed calls may be missing; totals reset on PPMA restart.")),
     );
   };
 
@@ -414,7 +413,7 @@ export function renderModel(root) {
     } catch {
       if (requestId !== modelRequest || form.main.kind !== kind) return;
       modelLookup = {
-        kind, models: [], detail: "Model listing unavailable; enter a model ID manually.",
+        kind, models: [], detail: t("Model listing unavailable; enter a model ID manually."),
         loading: false,
       };
     } finally {
@@ -433,10 +432,10 @@ export function renderModel(root) {
         type: "button", class: "btn", "data-model-discovery": "",
         disabled: state.busy !== null || Boolean(current?.loading) || sources.engines.mode !== "live",
         onclick: () => discoverCliModels(kind),
-      }, busyLabel(Boolean(current?.loading), "Find available models", "Finding models…")),
+      }, busyLabel(Boolean(current?.loading), t("Find available models"), t("Finding models…"))),
       current?.models.length
         ? h("label", { class: "field" },
-          h("span", { class: "field-label" }, "Select a CLI-reported model"),
+          h("span", { class: "field-label" }, t("Select a CLI-reported model")),
           h("select", {
             class: "input", "data-detected-models": "",
             onchange: (event) => {
@@ -446,13 +445,12 @@ export function renderModel(root) {
               form.main.editedModel = true;
               draw();
             },
-          }, h("option", { value: "" }, "Choose from detected models…"),
+          }, h("option", { value: "" }, t("Choose from detected models…")),
           current.models.map((name) => h("option", { value: name }, name))))
         : null,
       current?.detail ? h("p", { class: "hint", role: "status" }, current.detail) : null,
       h("p", { class: "hint" },
-        "Listing uses the installed CLI without a model prompt. " +
-        "It does not confirm subscription access or price; manual model entry remains available."),
+        t("Listing uses the installed CLI without a model prompt. It does not confirm subscription access or price; manual model entry remains available.")),
     );
   };
 
@@ -460,7 +458,7 @@ export function renderModel(root) {
     h(
       "p",
       { class: "hint", role: "status" },
-      "PPMA is not ready to save model settings. Open or restart the PPMA desktop app, then retry Save.",
+      t("PPMA is not ready to save model settings. Open or restart the PPMA desktop app, then retry Save."),
     );
 
   // A saved slot with no unsaved edits and no open editor is shown read-only until Update.
@@ -479,13 +477,13 @@ export function renderModel(root) {
     JSON.stringify([view?.kind, view?.base_url, view?.model, Boolean(view?.has_api_key)]);
 
   const modelSummary = (slot, view, meta) => {
-    const rows = [summaryRow("Backend", meta?.label ?? "Not configured")];
+    const rows = [summaryRow(t("Backend"), meta?.label ?? t("Not configured"))];
     if (view.kind === "openai") {
-      rows.push(summaryRow("Base URL", view.base_url ?? ""));
-      rows.push(summaryRow("Model", view.model ?? ""));
-      rows.push(summaryRow("API key", view.has_api_key ? "Saved in keychain" : "Not set"));
+      rows.push(summaryRow(t("Base URL"), view.base_url ?? ""));
+      rows.push(summaryRow(t("Model"), view.model ?? ""));
+      rows.push(summaryRow(t("API key"), view.has_api_key ? t("Saved in keychain") : t("Not set")));
     } else if (view.kind) {
-      rows.push(summaryRow("Model", String(view.model ?? "").trim() || "CLI default"));
+      rows.push(summaryRow(t("Model"), String(view.model ?? "").trim() || t("CLI default")));
     }
     return h("div", { class: "model-summary", "data-engine-summary": slot }, rows);
   };
@@ -539,9 +537,9 @@ export function renderModel(root) {
 
     const fields = isApi
       ? [
-          field(slot, "base_url", "Base URL", "url", "https://api.example.com/v1", saved.base_url),
-          field(slot, "api_key", "API key", "password", keyHint(slot), ""),
-          field(slot, "model", "Model", "text", "model name", saved.model),
+          field(slot, "base_url", t("Base URL"), "url", "https://api.example.com/v1", saved.base_url),
+          field(slot, "api_key", t("API key"), "password", keyHint(slot), ""),
+          field(slot, "model", t("Model"), "text", t("model name"), saved.model),
           h("label", { class: "check" },
             h("input", {
               type: "checkbox",
@@ -554,15 +552,15 @@ export function renderModel(root) {
                 refreshTestAvailability(slot);
               },
             }),
-            h("span", {}, "Allow a remote HTTP endpoint (API key is sent without encryption)"),
+            h("span", {}, t("Allow a remote HTTP endpoint (API key is sent without encryption)")),
           ),
         ]
       : meta.cli
         ? [
-            field(slot, "model", "CLI model (optional)", "text", "Enter a model name", saved.model),
+            field(slot, "model", t("CLI model (optional)"), "text", t("Enter a model name"), saved.model),
             cliModelDiscovery(slot, kind),
             h("p", { class: "hint" },
-              "Choose an explicit model to control cost. Leaving this blank uses the CLI's default, which may be expensive."),
+              t("Choose an explicit model to control cost. Leaving this blank uses the CLI's default, which may be expensive.")),
           ]
         : [];
 
@@ -598,13 +596,13 @@ export function renderModel(root) {
               state.message = null;
               draw();
             },
-          }, "Update"),
+          }, t("Update")),
           h("button", {
             class: "btn", type: "button",
             disabled: state.busy !== null || !isTestable(slot),
             "data-engine-test": slot,
             onclick: () => test(slot),
-          }, busyLabel(state.busy === `test-${slot}`, "Test connection", "Testing…")),
+          }, busyLabel(state.busy === `test-${slot}`, t("Test connection"), t("Testing…"))),
         ),
       );
     }
@@ -613,10 +611,10 @@ export function renderModel(root) {
       "section",
       { class: title ? "slot" : "slot nested" },
       head,
-      select && h("label", { class: "field" }, h("span", { class: "field-label" }, "Backend"), select),
+      select && h("label", { class: "field" }, h("span", { class: "field-label" }, t("Backend")), select),
       select && h("p", { class: "hint" }, meta.hint),
       ...fields,
-      !isApi && meta.cli && h("p", { class: "hint mono" }, `$ ${meta.cli}  ·  login checked when you test`),
+      !isApi && meta.cli && h("p", { class: "hint mono" }, t("$ {cli}  ·  login checked when you test", { cli: meta.cli })),
       // Keep the saved diagnostic in the DOM even when a test repeats it: typing edits the
       // existing nodes in place, so it must be possible to restore this detail on edit/revert.
       // Keep one dormant detail node for configured engines even before their first error:
@@ -626,7 +624,7 @@ export function renderModel(root) {
       h(
         "div",
         { class: "row" },
-        h("button", { class: "btn btn-primary", type: "button", disabled: state.busy !== null, onclick: () => save(slot) }, busyLabel(state.busy === `save-${slot}`, "Save", "Saving…")),
+        h("button", { class: "btn btn-primary", type: "button", disabled: state.busy !== null, onclick: () => save(slot) }, busyLabel(state.busy === `save-${slot}`, t("Save"), t("Saving…"))),
         // Update opened this editor over a saved slot: Cancel drops the edits and goes back to
         // the read-only summary without saving (#818 F1).
         editing[slot] && editingSaved[slot] && h("button", {
@@ -643,16 +641,16 @@ export function renderModel(root) {
             state.message = null;
             draw();
           },
-        }, "Cancel"),
+        }, t("Cancel")),
         h("button", {
           class: "btn", type: "button",
           disabled: state.busy !== null || !isTestable(slot),
           "data-engine-test": slot,
           onclick: () => test(slot),
-        }, busyLabel(state.busy === `test-${slot}`, "Test connection", "Testing…")),
+        }, busyLabel(state.busy === `test-${slot}`, t("Test connection"), t("Testing…"))),
       ),
       isDirty(slot) && isTestable(slot)
-        ? h("p", { class: "hint" }, "You can test these settings before saving them.")
+        ? h("p", { class: "hint" }, t("You can test these settings before saving them."))
         : null,
     );
   };
@@ -680,18 +678,18 @@ export function renderModel(root) {
         h(
           "span",
           {},
-          h("span", { class: "slot-title" }, "Include a System-1 model"),
+          h("span", { class: "slot-title" }, t("Include a System-1 model")),
           h(
             "span",
             { class: "slot-sub block" },
-            "A fast model for quick typed choices (triage, scoring). Off: the main agent answers them.",
+            t("A fast model for quick typed choices (triage, scoring). Off: the main agent answers them."),
           ),
         ),
       ),
       state.s1Enabled && slotCard("system1", null, null, view),
       // Turning it off hides the card: say here that it is on its way, then how it went.
       !state.s1Enabled && state.busy === "save-system1" &&
-        h("p", { class: "message busy-line", "aria-busy": "true" }, spinner(), "Turning System-1 off…"),
+        h("p", { class: "message busy-line", "aria-busy": "true" }, spinner(), t("Turning System-1 off…")),
       !state.s1Enabled && state.busy === null && state.message?.slot === "system1" &&
         h("p", { class: `message ${state.message.tone}` }, state.message.text),
     );
@@ -734,7 +732,7 @@ export function renderModel(root) {
           const status = draft ? "untested" : (state[slot]?.status ?? "not_configured");
           pill.className = `status status-${status}`;
           const label = pill.querySelector(".engine-status-label");
-          if (label) label.textContent = draft ? "Not saved" : (STATUS_TEXT[status] ?? status);
+          if (label) label.textContent = draft ? t("Not saved") : (STATUS_TEXT[status] ?? status);
         }
         refreshTestAvailability(slot);
       },
@@ -745,7 +743,7 @@ export function renderModel(root) {
   const statusPill = (view, slot) => {
     const draft = isDirty(slot);
     const status = draft ? "untested" : (view?.status ?? "not_configured");
-    return h("span", { class: `status status-${status}`, "data-engine-status": slot }, h("span", { class: "light" }), h("span", { class: "engine-status-label" }, draft ? "Not saved" : (STATUS_TEXT[status] ?? status)));
+    return h("span", { class: `status status-${status}`, "data-engine-status": slot }, h("span", { class: "light" }), h("span", { class: "engine-status-label" }, draft ? t("Not saved") : (STATUS_TEXT[status] ?? status)));
   };
 
   const messageFor = (slot) =>
@@ -759,7 +757,7 @@ export function renderModel(root) {
   };
 
   const keyHint = (slot) =>
-    hasSavedKey(slot) ? "Saved in keychain (leave blank to keep)" : "sk-…";
+    hasSavedKey(slot) ? t("Saved in keychain (leave blank to keep)") : "sk-…";
 
   const changeFor = (slot) => {
     const values = form[slot];
@@ -805,7 +803,7 @@ export function renderModel(root) {
     const button = root.querySelector(`[data-engine-test="${slot}"]`);
     if (button) {
       button.disabled = state.busy !== null || !isTestable(slot);
-      button.title = !isTestable(slot) ? "Enter a model URL and model name to test." : "";
+      button.title = !isTestable(slot) ? t("Enter a model URL and model name to test.") : "";
     }
     const draft = isDirty(slot);
     const view = state[slot] ?? { kind: null, status: "not_configured" };
@@ -814,7 +812,7 @@ export function renderModel(root) {
     if (pill) {
       pill.className = `status status-${status}`;
       const label = pill.querySelector(".engine-status-label");
-      if (label) label.textContent = draft ? "Not saved" : (STATUS_TEXT[status] ?? status);
+      if (label) label.textContent = draft ? t("Not saved") : (STATUS_TEXT[status] ?? status);
     }
     // The old saved engine's diagnostic must not be presented as draft health.
     const detail = root.querySelector(`[data-engine-detail="${slot}"]`);
@@ -830,8 +828,8 @@ export function renderModel(root) {
   };
 
   // A test or save outlives the panel (#739): closed mid-way, its outcome shows on the home screen.
-  const SLOT_NAME = { main: "main agent", system1: "System-1 model" };
-  const OPEN_MODEL = { label: "Open", run: () => { window.location.hash = "model"; } };
+  const SLOT_NAME = { main: t("main agent"), system1: t("System-1 model") };
+  const OPEN_MODEL = { label: t("Open"), run: () => { window.location.hash = "model"; } };
   const outlive = (key, text, done, failed, action) =>
     track(key, { text, done, failed, action: OPEN_MODEL, visible: () => !disposed }, action);
 
@@ -842,13 +840,13 @@ export function renderModel(root) {
     try {
       const view = await outlive(
         `engine-${busy}:${slot}`,
-        busy === "test" ? `Testing your ${SLOT_NAME[slot]}…` : `Saving your ${SLOT_NAME[slot]}…`,
+        busy === "test" ? t("Testing your {slot}…", { slot: SLOT_NAME[slot] }) : t("Saving your {slot}…", { slot: SLOT_NAME[slot] }),
         (result) => busy !== "test"
-          ? `Your ${SLOT_NAME[slot]} is saved.`
+          ? t("Your {slot} is saved.", { slot: SLOT_NAME[slot] })
           : result?.status === "works"
-            ? `Your ${SLOT_NAME[slot]} works.`
-            : { state: "failed", text: `Your ${SLOT_NAME[slot]} test failed`, detail: result?.detail ?? null },
-        busy === "test" ? `Couldn't test your ${SLOT_NAME[slot]}` : `Couldn't save your ${SLOT_NAME[slot]}`,
+            ? t("Your {slot} works.", { slot: SLOT_NAME[slot] })
+            : { state: "failed", text: t("Your {slot} test failed", { slot: SLOT_NAME[slot] }), detail: result?.detail ?? null },
+        busy === "test" ? t("Couldn't test your {slot}", { slot: SLOT_NAME[slot] }) : t("Couldn't save your {slot}", { slot: SLOT_NAME[slot] }),
         action,
       );
       state[slot] = view;
@@ -865,7 +863,7 @@ export function renderModel(root) {
   const save = (slot) => {
     const change = changeFor(slot);
     if (change.kind === "openai" && (!change.base_url || !change.model)) {
-      state.message = { slot, tone: "error", text: "Base URL and model are both needed." };
+      state.message = { slot, tone: "error", text: t("Base URL and model are both needed.") };
       draw();
       return;
     }
@@ -882,10 +880,10 @@ export function renderModel(root) {
         beginUsageSession();
       }
       // #789: another provider kept the previous one's privacy choice; say so, default kept.
-      const kept = view.trust_kept_from
-        ? ` What it may see is kept from ${view.trust_kept_from}; review it under Privacy.`
-        : "";
-      return { slot, tone: "ok", text: `Saved. Test the connection to be sure it works.${kept}` };
+      const text = view.trust_kept_from
+        ? t("Saved. Test the connection to be sure it works. What it may see is kept from {previous}; review it under Privacy.", { previous: view.trust_kept_from })
+        : t("Saved. Test the connection to be sure it works.");
+      return { slot, tone: "ok", text };
     });
   };
 
@@ -901,18 +899,18 @@ export function renderModel(root) {
       try {
         const result = await outlive(
           `engine-test:${slot}`,
-          `Testing your ${SLOT_NAME[slot]}…`,
+          t("Testing your {slot}…", { slot: SLOT_NAME[slot] }),
           (probe) => probe?.status === "works"
-            ? `The new ${SLOT_NAME[slot]} settings work. Open Configure your model to save them.`
-            : { state: "failed", text: `The new ${SLOT_NAME[slot]} settings failed`, detail: probe?.detail ?? null },
-          `Couldn't test your ${SLOT_NAME[slot]}`,
+            ? t("The new {slot} settings work. Open Configure your model to save them.", { slot: SLOT_NAME[slot] })
+            : { state: "failed", text: t("The new {slot} settings failed", { slot: SLOT_NAME[slot] }), detail: probe?.detail ?? null },
+          t("Couldn't test your {slot}", { slot: SLOT_NAME[slot] }),
           () => engines.probe(slot, change),
         );
         state.message = {
           slot, probe: true, tone: result.status === "works" ? "ok" : "error",
           text: result.status === "works"
-            ? "Connection works. Click Save to use these settings."
-            : (result.detail ?? "Connection test failed.") + " Settings were not saved.",
+            ? t("Connection works. Click Save to use these settings.")
+            : t("{detail} Settings were not saved.", { detail: result.detail ?? t("Connection test failed.") }),
         };
       } catch (error) {
         state.message = { slot, probe: true, tone: "error", text: describe(error, change.kind) };
@@ -924,9 +922,9 @@ export function renderModel(root) {
     }
     return run(slot, "test", () => engines.test(slot), (view) =>
       view.status === "works"
-        ? { slot, tone: "ok", text: "Connected. PPMA can think with this model." }
+        ? { slot, tone: "ok", text: t("Connected. PPMA can think with this model.") }
         : view.status === "failing"
-          ? { slot, tone: "error", text: view.detail ?? "The test failed." }
+          ? { slot, tone: "error", text: view.detail ?? t("The test failed.") }
           : null,
     );
   };
@@ -937,7 +935,7 @@ export function renderModel(root) {
       // Nothing saved any more: an editor opened by Update has nothing to go back to (#818 F9).
       editing[slot] = false;
       editingSaved[slot] = false;
-      return { slot, tone: "ok", text: "System-1 disabled." };
+      return { slot, tone: "ok", text: t("System-1 disabled.") };
     });
     state.s1Enabled = Boolean(state.system1?.kind);
     draw();
@@ -967,10 +965,10 @@ export function renderModel(root) {
 function describe(error, kind) {
   if (error instanceof PpmaError) {
     if (error.status === 401 || error.status === 403) {
-      return "PPMA cannot access its model settings. Restart the PPMA desktop app and try again.";
+      return t("PPMA cannot access its model settings. Restart the PPMA desktop app and try again.");
     }
     if (error.status === 503 && error.message.includes("Unable to save engine settings or OS keychain")) {
-      return "PPMA couldn't save your model settings. Check your system credential store and retry.";
+      return t("PPMA couldn't save your model settings. Check your system credential store and retry.");
     }
     return error.message;
   }

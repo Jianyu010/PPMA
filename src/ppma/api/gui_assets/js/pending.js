@@ -4,6 +4,7 @@
 // here, outside any panel, and shown on the home screen until it ends.
 
 import { fill, h, icon } from "./dom.js";
+import { t } from "./i18n.js";
 
 const DONE_SHOWN_MS = 8000;
 
@@ -93,7 +94,7 @@ export function renderActivity(root) {
           h("span", { class: "activity-text" }, h("span", {}, entry.text), entry.detail && h("span", { class: "activity-detail" }, entry.detail)),
           entry.action && h("button", { class: "btn", type: "button", onclick: () => entry.action.run() }, entry.action.label),
           // Closing a working entry only hides it here: the work itself goes on (#965 review F2).
-          h("button", { class: "icon-btn", type: "button", "aria-label": "Close", onclick: () => clearActivity(entry.key) }, icon("close", 14)),
+          h("button", { class: "icon-btn", type: "button", "aria-label": t("Close"), onclick: () => clearActivity(entry.key) }, icon("close", 14)),
         ),
       ),
     );
