@@ -571,3 +571,90 @@ async def test_missing_budget_trigger_repair_cannot_hide_uncopied_liability(
             ).fetchone()
             assert status is not None
             assert status[0] == "unknown"
+
+
+@pytest.mark.parametrize("wrong_table", [True, False])
+@pytest.mark.anyio
+async def test_budget_revision_rejects_wrong_table_or_noop_triggers(
+    data: Path, wrong_table: bool
+) -> None:
+    """F5: same-named triggers must not mask an untracked budget liability."""
+    store = data / "ppma.sqlite"
+    await _schema(store)
+    async with SqliteMonetaryBudget(store) as budget:
+        await budget.reserve(
+            "me",
+            "dispatch-1",
+            "physical-1",
+            at=T0,
+            daily_ceiling=100,
+            dispatch_ceiling=100,
+            amount=60,
+        )
+    with closing(sqlite3.connect(store)) as connection:
+        before = fingerprint(connection)
+        assert ":r" in before
+        connection.execute("DROP TRIGGER budget_rev_budget_reservations_update")
+        if wrong_table:
+            connection.execute("CREATE TABLE budget_shadow (id INTEGER)")
+            connection.execute(
+                "CREATE TRIGGER budget_rev_budget_reservations_update "
+                "AFTER UPDATE ON budget_shadow BEGIN "
+                "UPDATE budget_revision SET revision = revision + 1 WHERE id = 1; END"
+            )
+        else:
+            connection.execute(
+                "CREATE TRIGGER budget_rev_budget_reservations_update "
+                "AFTER UPDATE ON budget_reservations BEGIN SELECT 1; END"
+            )
+        connection.execute(
+            "UPDATE budget_reservations SET status = 'unknown' WHERE attempt_id = ?",
+            ("physical-1",),
+        )
+        connection.commit()
+        after = fingerprint(connection)
+        assert ":b" in after, "untrusted revision triggers must use full-row hashing"
+        assert after != before
+
+
+@pytest.mark.parametrize("missing_column", ["revision", "generation"])
+@pytest.mark.anyio
+async def test_budget_revision_schema_drift_falls_back_to_hash(
+    data: Path, missing_column: str
+) -> None:
+    """F4: a foreign revision table must not disable budget backups."""
+    store = data / "ppma.sqlite"
+    await _schema(store)
+    async with SqliteMonetaryBudget(store) as budget:
+        await budget.reserve(
+            "me",
+            "dispatch-1",
+            "physical-1",
+            at=T0,
+            daily_ceiling=100,
+            dispatch_ceiling=100,
+            amount=60,
+        )
+    with closing(sqlite3.connect(store)) as connection:
+        connection.execute("DROP TABLE budget_revision")
+        if missing_column == "revision":
+            connection.execute(
+                "CREATE TABLE budget_revision (id INTEGER PRIMARY KEY, generation TEXT)"
+            )
+        else:
+            connection.execute(
+                "CREATE TABLE budget_revision (id INTEGER PRIMARY KEY, revision INTEGER)"
+            )
+        connection.execute("INSERT INTO budget_revision (id) VALUES (1)")
+        connection.commit()
+        before = fingerprint(connection)
+        assert ":b" in before
+        # With a foreign table the adapter triggers cannot update its counter;
+        # remove the update trigger to simulate external untracked mutation.
+        connection.execute("DROP TRIGGER budget_rev_budget_reservations_update")
+        connection.execute(
+            "UPDATE budget_reservations SET status = 'unknown' WHERE attempt_id = ?",
+            ("physical-1",),
+        )
+        connection.commit()
+        assert fingerprint(connection) != before
