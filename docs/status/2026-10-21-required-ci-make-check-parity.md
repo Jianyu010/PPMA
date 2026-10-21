@@ -1,0 +1,1 @@
+- 2026-10-21 — **Required CI parity (#163)**: Tier-1 `check` now executes the reviewer-tool, connector-linking, and offline connector-upstream gates already required by local `make check`; structural negative tests reject omitted or nonblocking steps.

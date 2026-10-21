@@ -88,9 +88,24 @@ jobs:
           PYTEST_ADDOPTS: "--capture=tee-sys"
         run: make test
 
+      - name: Reviewer tool tests (make review-tool-test)
+        timeout-minutes: 5
+        if: ${{ success() && steps.sync.outcome == 'success' }}
+        run: make review-tool-test
+
       - name: Conformance profiles (make conformance-profiles)
         if: ${{ success() && steps.sync.outcome == 'success' }}
         run: make conformance-profiles
+
+      - name: Connector linking (make conformance-linking)
+        timeout-minutes: 5
+        if: ${{ success() && steps.sync.outcome == 'success' }}
+        run: make conformance-linking
+
+      - name: Connector upstreams (make conformance-connectors)
+        timeout-minutes: 5
+        if: ${{ success() && steps.sync.outcome == 'success' }}
+        run: make conformance-connectors
 
       - name: Contract drift (make contracts-check)
         if: ${{ success() && steps.sync.outcome == 'success' }}
