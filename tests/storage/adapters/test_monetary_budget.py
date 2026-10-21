@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Coroutine
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -644,7 +645,7 @@ def test_revision_does_not_change_on_idempotent_or_refused_admission(tmp_path: P
     async def scenario() -> None:
         async with SqliteMonetaryBudget(path) as budget:
             first = await _reserve(budget, "a")
-            with sqlite3.connect(path) as reader:
+            with closing(sqlite3.connect(path)) as reader:
                 initial = reader.execute(
                     "SELECT revision FROM budget_revision WHERE id = 1"
                 ).fetchone()
@@ -653,13 +654,13 @@ def test_revision_does_not_change_on_idempotent_or_refused_admission(tmp_path: P
             assert await _reserve(budget, "a") == first
             with pytest.raises(MonetaryBudgetExhausted):
                 await _reserve(budget, "rejected", amount=101)
-            with sqlite3.connect(path) as reader:
+            with closing(sqlite3.connect(path)) as reader:
                 unchanged = reader.execute(
                     "SELECT revision FROM budget_revision WHERE id = 1"
                 ).fetchone()
                 assert unchanged == initial
             await budget.mark_unknown("a")
-            with sqlite3.connect(path) as reader:
+            with closing(sqlite3.connect(path)) as reader:
                 changed = reader.execute(
                     "SELECT revision FROM budget_revision WHERE id = 1"
                 ).fetchone()

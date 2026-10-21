@@ -86,8 +86,9 @@ def fingerprint(connection: sqlite3.Connection) -> str:
     """Snapshot identity for Core commits *and* standalone S2 budget liabilities.
 
     Budget reservations and settlements do not bump Core space_versions/events.
-    Prefer the transactionally maintained budget revision for O(1) reads.
-    Without complete revision triggers, hash the rows to protect legacy and
+    Prefer O(1) revision reads for the budget portion; the existing Core
+    SUM(space_versions) and COUNT(events) remain unchanged. Without complete
+    revision triggers, hash the rows to protect legacy and
     partially migrated stores from missing new/unknown liabilities.
     """
     try:

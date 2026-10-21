@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -456,7 +457,7 @@ async def test_budget_revision_fast_path_survives_backup_and_atomic_rollback(
         assert changed is not None
         assert changed.outcome == "ok"
         assert changed.copy is not None
-        with sqlite3.connect(root.root / changed.copy / "ppma.sqlite") as copied:
+        with closing(sqlite3.connect(root.root / changed.copy / "ppma.sqlite")) as copied:
             assert fingerprint(copied).endswith(":r4")
         assert await root.run_if_due() is None
 
@@ -508,5 +509,5 @@ async def test_legacy_budget_without_revision_triggers_upgrades_without_losing_c
         assert changed is not None
         assert changed.outcome == "ok"
         assert changed.copy is not None
-        with sqlite3.connect(root.root / changed.copy / "ppma.sqlite") as copied:
+        with closing(sqlite3.connect(root.root / changed.copy / "ppma.sqlite")) as copied:
             assert fingerprint(copied).endswith(":r1")

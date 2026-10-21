@@ -8,3 +8,6 @@
   silently dropped. This is storage/backup work only: real B2 provider cost
   admission, end-to-end money caps, and full application schema versioning
   remain open.
+  The budget portion of the fingerprint is now O(1), but the existing Core
+  event COUNT(*) and space_version SUM remain O(events + spaces), tracked
+  separately rather than making an incorrect end-to-end O(1) claim.
