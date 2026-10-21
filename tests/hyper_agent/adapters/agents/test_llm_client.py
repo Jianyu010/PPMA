@@ -102,9 +102,7 @@ def _offline_http(monkeypatch: pytest.MonkeyPatch, transport: _OfflineHTTP) -> N
 
     def old_urlopen(request: urllib.request.Request, *, timeout: float) -> Any:
         # If code regresses to urlopen, its original redirects hit our second-request guard.
-        return real_build(urllib.request.ProxyHandler({}), transport).open(
-            request, timeout=timeout
-        )
+        return real_build(urllib.request.ProxyHandler({}), transport).open(request, timeout=timeout)
 
     monkeypatch.setattr(urllib.request, "build_opener", builder)
     monkeypatch.setattr(urllib.request, "urlopen", old_urlopen)
@@ -293,8 +291,9 @@ class ChunkedHTTPResponse(FakeHTTPResponse):
 def test_chunked_response_without_content_length_obeys_actual_byte_limit() -> None:
     response = ChunkedHTTPResponse(b"{" + b"x" * (MAX_RESPONSE_BYTES + 100))
     opener = Mock(return_value=response)
-    with patch("urllib.request.build_opener", return_value=Mock(open=opener)), pytest.raises(
-        LLMError, match="exceeds 8 MiB"
+    with (
+        patch("urllib.request.build_opener", return_value=Mock(open=opener)),
+        pytest.raises(LLMError, match="exceeds 8 MiB"),
     ):
         post_json("https://example.invalid/v1/chat/completions", {}, {}, 3.0)
     assert response.bytes_read == MAX_RESPONSE_BYTES + 1
