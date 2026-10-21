@@ -360,8 +360,9 @@ failure locally with the same target.
      cannot grant an unattended merge (#670). Closed only to drafts and the `pr/hold` label:
      CI files, ADRs, AGENTS.md §4 and the release PR take it too
      (Amendment 6, #545).
-     Re-evaluated when tier 1 or the review finishes, on `pr/hold` and draft changes, and every 15
-     minutes for the PRs it posted (late replies and Codex threads); re-run by hand with the Gate queue
+     Re-evaluated when tier 1 or the review finishes, on `pr/hold` and draft changes, on PR
+     conversation and inline-review comment changes, and periodically for the PRs it posted
+     (review-thread resolutions have no Actions trigger); re-run by hand with the Gate queue
      workflow's dispatch from `main` (`gh workflow run gate-queue.yml -f pr=<n>`). A base change needs a new push.
    - **human** (optional, never required): a maintainer adds `ready`. Only admins/maintainers;
      only on a green, non-draft, conflict-free head; new commits and title/body/base edits remove it.
@@ -388,7 +389,7 @@ failure locally with the same target.
 | hygiene: generated | `contracts/generated/` changed without `contracts/src/` | change the models, `make contracts` |
 | hygiene: secrets | gitleaks finds a secret in the PR's commits | remove it from history, rotate the secret |
 | `ready` removed | not a maintainer / draft / conflicts (or not computed yet) / tier 1 not green / new commits / title, body or base edited | nothing to do: the automatic route judges the PR; fix what it names and push |
-| `merge-gate` pending: "automatic route: …" | the reason named: no review of this head yet, blocking or unanswered OpenCode findings, an open Codex P0/P1, or `pr/hold` | fix must-fix findings and push; answer every suggestion in its inline thread, or for body-only findings post a PR conversation comment starting `F2: <fix or reason>`; resolving an inline thread also counts. The 15-minute gate sweep picks up replies. For Codex, fix or resolve the blocking thread. |
+| `merge-gate` pending: "automatic route: …" | the reason named: no review of this head yet, blocking or unanswered OpenCode findings, an open Codex P0/P1, or `pr/hold` | fix must-fix findings and push; answer every suggestion in its inline thread, or for body-only findings post a PR conversation comment starting `F2: <fix or reason>`; resolving an inline thread also counts. Comment changes wake the gate directly; the periodic sweep picks up thread resolutions. For Codex, fix or resolve the blocking thread. |
 
 | Step | Fails when | Fix |
 |---|---|---|
@@ -438,7 +439,8 @@ failure locally with the same target.
      listed only in the review body needs a PR conversation comment starting with its ID,
      e.g. `F2: not applicable because …`. The author/owner's response is recorded, even for
      suggestions that the reviewer considers non-blocking. An unanswered finding keeps the
-     automatic `merge-gate` pending; re-evaluate via the periodic sweep or Gate queue dispatch.
+     automatic `merge-gate` pending; a reply re-evaluates directly, while a thread resolution uses
+     the periodic sweep (or Gate queue dispatch).
   4. Never merges by hand: no `gh pr merge`, no web merge button, no `--admin`, no merging on a
      red or missing `merge-gate`. The merger merges a green PR on its own. When it is stuck, the
      agent reads the Gate queue run's `merge` job and tells the owner; only a person merges by

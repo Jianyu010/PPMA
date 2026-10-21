@@ -27,14 +27,23 @@ def test_the_pr_gate_run_has_no_job_that_can_be_skipped() -> None:
     assert """'["opened","reopened","synchronize","edited"]'""" in jobs
 
 
-def test_the_queue_never_runs_on_a_pr_event_and_keeps_its_jobs() -> None:
+def test_the_queue_uses_main_for_comment_events_and_keeps_its_jobs() -> None:
     triggers, jobs = _parts("gate-queue.yml")
-    assert triggers == {"workflow_run", "workflow_dispatch", "schedule"}
+    assert triggers == {
+        "workflow_run",
+        "workflow_dispatch",
+        "issue_comment",
+        "pull_request_review_comment",
+        "schedule",
+    }
     assert re.findall(r"(?m)^  (\w+):", jobs) == ["revoke", "auto", "merge"]
     source = (WORKFLOWS / "gate-queue.yml").read_text(encoding="utf-8")
     assert "workflows: [CI, PR hygiene, OpenCode Review, Gate]" in source
+    assert source.count("types: [created, edited, deleted]") == 2
     assert "workflow_run.name != 'Gate'" in jobs  # the automatic route ignores the Gate run
     assert "types: [completed]" in source  # a tier-1 run that starts wakes nothing (#500)
+    assert "github.event.issue.pull_request" in jobs
+    assert "github.event.issue.number || github.event.pull_request.number" in jobs
     merge = jobs.split("  merge:", 1)[1]
     assert "REQUIRED_CHECKS: check,hygiene" in merge
     assert "CHECKS_TOKEN: ${{ github.token }}" in merge  # the merge token has no Checks access
@@ -68,7 +77,10 @@ def test_queue_jobs_start_only_on_runs_that_can_change_a_gate() -> None:
     assert skipped_review in auto
     assert skipped_review in merge
     # a newer auto run for the same head replaces an older one; the merger never cancels
-    group = "gate-auto-${{ github.event.workflow_run.head_sha || inputs.pr || 'sweep' }}"
+    group = (
+        "gate-auto-${{ github.event.workflow_run.head_sha || inputs.pr || "
+        "github.event.issue.number || github.event.pull_request.number || 'sweep' }}"
+    )
     assert f"group: {group}" in auto
     assert "cancel-in-progress: true" in auto
     assert "group: merge-queue\n      cancel-in-progress: false" in merge
@@ -79,3 +91,10 @@ def test_queue_jobs_start_only_on_runs_that_can_change_a_gate() -> None:
     assert gate_ran in merge
     main_moved = "workflow_run.name == 'CI' && github.event.workflow_run.event == 'push'"
     assert main_moved in merge
+    # PR conversation and inline-review replies wake both re-evaluation and the merger directly.
+    comment = "github.event_name == 'issue_comment' && github.event.issue.pull_request"
+    review_comment = "github.event_name == 'pull_request_review_comment'"
+    assert comment in auto
+    assert comment in merge
+    assert review_comment in auto
+    assert review_comment in merge

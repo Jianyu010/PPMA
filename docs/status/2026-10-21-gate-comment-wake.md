@@ -1,0 +1,1 @@
+- 2026-10-21 — **Gate replies wake immediately (#943)**: PR conversation and inline-review comment changes now re-evaluate the automatic `merge-gate` directly; the scheduled sweep remains a fallback for review-thread resolutions, which GitHub Actions does not expose as a workflow trigger.
