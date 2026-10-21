@@ -363,7 +363,7 @@ async def test_due_backup_captures_budget_only_liability_changes(
     root = _root(tmp_path, data, clock)
     first = await root.run_if_due()
     assert first is not None
-assert first.outcome == "ok"
+    assert first.outcome == "ok"
     assert await root.run_if_due() is None
 
     async with SqliteMonetaryBudget(store) as budget:
@@ -378,21 +378,21 @@ assert first.outcome == "ok"
         )
         reserved = await root.run_if_due()
         assert reserved is not None
-assert reserved.outcome == "ok"
+        assert reserved.outcome == "ok"
         assert reserved.copy != first.copy
         assert await root.run_if_due() is None
 
         await budget.mark_unknown("physical-1")
         unknown = await root.run_if_due()
         assert unknown is not None
-assert unknown.outcome == "ok"
+        assert unknown.outcome == "ok"
         assert unknown.copy != reserved.copy
         assert await root.run_if_due() is None
 
         await budget.settle("physical-1", actual=20)
         settled = await root.run_if_due()
         assert settled is not None
-assert settled.outcome == "ok"
+        assert settled.outcome == "ok"
         assert settled.copy != unknown.copy
         assert await root.run_if_due() is None
 
