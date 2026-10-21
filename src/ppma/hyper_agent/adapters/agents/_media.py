@@ -36,6 +36,14 @@ MAX_INLINE_BYTES = 20 * 1024 * 1024
 _FILES_SCHEME = "files://"
 _DATA_SCHEME = "data:"
 _BASE64 = "base64"
+_BASE64_WS_DELETE = str.maketrans(
+    "",
+    "",
+    # Preserve split()'s Unicode whitespace handling without millions of tokens.
+    "\t\n\v\f\r\x1c\x1d\x1e\x1f \x85\xa0\u1680"
+    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000",
+)
 _DEFAULT_DATA_MEDIA_TYPE = "text/plain"  # RFC 2397: the media type when the URI omits it
 
 
@@ -93,7 +101,7 @@ def _decode_data_uri(name: str, uri: str) -> tuple[str, bytes]:
                 error = AttachmentError(f"attachment {name!r}: data: URI exceeds inline limit")
                 error.calls = 0
                 raise error
-            compact = "".join(payload.split())
+            compact = payload.translate(_BASE64_WS_DELETE)
             if len(compact) > encoded_cap:
                 error = AttachmentError(f"attachment {name!r}: data: URI exceeds inline limit")
                 error.calls = 0

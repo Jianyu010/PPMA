@@ -2,6 +2,7 @@
 
 import base64
 import re
+import tracemalloc
 from urllib import parse
 
 import pytest
@@ -140,6 +141,32 @@ def test_wrapped_base64_inside_cap_is_accepted(monkeypatch: pytest.MonkeyPatch) 
     wrapped = base64.encodebytes(raw).decode("ascii")
     resolved = resolve_attachments(_request("data:application/octet-stream;base64," + wrapped))
     assert resolved.attachments[0].data == raw
+
+
+@pytest.mark.parametrize("whitespace", ["\t", "\x1c", "\xa0", "\u2003", "\u3000"])
+def test_base64_whitespace_normalization_preserves_legacy_inputs(whitespace: str) -> None:
+    resolved = resolve_attachments(_request("data:;base64,Q" + whitespace + "Q=="))
+    assert resolved.attachments[0].data == b"A"
+
+
+def test_base64_dense_whitespace_has_bounded_normalization_memory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Alternating short tokens must not create tens of thousands of str objects."""
+    from ppma.hyper_agent.adapters.agents import _media
+
+    monkeypatch.setattr(_media, "MAX_INLINE_BYTES", 256 * 1024)
+    raw = b"x" * (128 * 1024)
+    encoded = base64.b64encode(raw).decode("ascii")
+    spaced = " ".join(encoded[index : index + 2] for index in range(0, len(encoded), 2))
+    tracemalloc.start()
+    try:
+        result = resolve_attachments(_request("data:;base64," + spaced))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert result.attachments[0].data == raw
+    assert peak < 3 * 1024 * 1024
 
 
 def test_percent_preflight_avoids_regex_match_churn(monkeypatch: pytest.MonkeyPatch) -> None:
