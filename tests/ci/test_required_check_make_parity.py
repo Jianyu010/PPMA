@@ -60,6 +60,8 @@ def _assert_required_parity(workflow: str, makefile: str) -> None:
         run_lines = [line.strip() for line in step.splitlines() if line.lstrip().startswith("run:")]
         assert run_lines == [f"run: {command}"], f"{name}: gate omitted, changed or masked"
         assert "continue-on-error" not in step, f"{name}: fail-open gate"
+        if target in {"review-tool-test", "conformance-linking", "conformance-connectors"}:
+            assert "timeout-minutes: 5" in step, f"{name}: unbounded new CI step"
         positions.append(workflow.index(f"      - name: {name}\n"))
     assert positions == sorted(positions), "CI gates differ from local make check order"
     assert "steps.tags.outcome == 'success'" in _step(
@@ -93,6 +95,12 @@ def test_required_ci_matches_full_local_check() -> None:
             "run: make conformance-connectors",
             "continue-on-error: true\n        run: make conformance-connectors",
         ),
+        (
+            "      - name: Connector linking (make conformance-linking)\n"
+            "        timeout-minutes: 5",
+            "      - name: Connector linking (make conformance-linking)\n"
+            "        timeout-minutes: 30",
+        ),
     ],
 )
 def test_missing_or_nonblocking_ci_gates_fail_closed(original: str, mutated: str) -> None:
@@ -107,8 +115,10 @@ def test_missing_or_nonblocking_ci_gates_fail_closed(original: str, mutated: str
 def test_makefile_prerequisite_reorder_fails_parity() -> None:
     """The CI step order must track Makefile ordering, not only its target set."""
     makefile = MAKEFILE.read_text(encoding="utf-8")
+    check_line = next(line for line in makefile.splitlines() if line.startswith("check:"))
     original = "review-tool-test conformance-profiles"
-    assert original in makefile
-    reordered = makefile.replace(original, "conformance-profiles review-tool-test", 1)
+    assert original in check_line
+    swapped = check_line.replace(original, "conformance-profiles review-tool-test", 1)
+    reordered = makefile.replace(check_line, swapped, 1)
     with pytest.raises(AssertionError):
         _assert_required_parity(WORKFLOW.read_text(encoding="utf-8"), reordered)
