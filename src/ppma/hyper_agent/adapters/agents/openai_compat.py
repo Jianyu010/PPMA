@@ -91,8 +91,8 @@ def _is_pdf(attachment: Attachment) -> bool:
     """Detect PDFs even when an importer used a generic or missing MIME type."""
     return (
         _mime(attachment) == "application/pdf"
-        or attachment.name.lower().endswith(".pdf")
-        or (attachment.data or b"").startswith(b"%PDF-")
+        or b"%PDF-" in (attachment.data or b"")[:1024]
+        or (attachment.data is None and attachment.name.lower().endswith(".pdf"))
     )
 
 
