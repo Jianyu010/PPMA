@@ -703,3 +703,69 @@ def test_revision_setup_failure_closes_owned_connection_but_not_injected(
         assert external.execute("SELECT 1").fetchone() == (1,)
     finally:
         external.close()
+
+def test_savepoint_begin_failure_closes_owned_budget_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F12: the initial SAVEPOINT failure must not leak the owned SQLite handle."""
+    import sqlite3
+
+    original = sqlite3.connect
+    opened: list[sqlite3.Connection] = []
+
+    def deny_begin(
+        action: int,
+        operation: str | None,
+        _name: str | None,
+        _database: str | None,
+        _source: str | None,
+    ) -> int:
+        if action == sqlite3.SQLITE_SAVEPOINT and operation == "BEGIN":
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    def tracked_connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        connection = cast(sqlite3.Connection, original(*args, **kwargs))
+        connection.set_authorizer(deny_begin)
+        opened.append(connection)
+        return connection
+
+    monkeypatch.setattr(sqlite3, "connect", tracked_connect)
+    with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+        SqliteMonetaryBudget(tmp_path / "savepoint_denied.sqlite")
+    assert len(opened) == 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        opened[0].execute("SELECT 1")
+
+
+def test_rollback_failure_keeps_original_migration_error_on_injected_connection(
+    tmp_path: Path,
+) -> None:
+    """F13: failed cleanup cannot obscure schema rejection or close an injected handle."""
+    import sqlite3
+
+    path = tmp_path / "incompatible.sqlite"
+    with closing(sqlite3.connect(path)) as setup:
+        setup.execute("CREATE TABLE budget_revision (id INTEGER PRIMARY KEY)")
+        setup.commit()
+
+    connection = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+
+    def deny_rollback(
+        action: int,
+        operation: str | None,
+        _name: str | None,
+        _database: str | None,
+        _source: str | None,
+    ) -> int:
+        if action == sqlite3.SQLITE_SAVEPOINT and operation == "ROLLBACK":
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    connection.set_authorizer(deny_rollback)
+    try:
+        with pytest.raises(ValueError, match="incompatible budget_revision schema"):
+            SqliteMonetaryBudget(connection=connection)
+        assert connection.execute("SELECT 1").fetchone() == (1,)
+    finally:
+        connection.close()
