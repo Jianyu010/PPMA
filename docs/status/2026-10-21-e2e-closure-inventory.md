@@ -1,0 +1,1 @@
+- 2026-10-21 — **E2E closure inventory is read-only (#988)**: a manual main-only workflow reports open Issues as implementation remaining, not run, disabled, skipped, failed, blocked, stale or verified; only trusted Issue/SHA/fingerprint/route-bound receipts can verify acceptance, and the inventory never mutates Issues.

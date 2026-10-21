@@ -1,0 +1,51 @@
+# Read-only Stage-A inventory for #988. It recommends; it never closes or edits an Issue.
+name: E2E closure inventory
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  checks: read
+  contents: read
+  issues: read
+  pull-requests: read
+
+jobs:
+  inventory:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Fetch trusted main at the workflow commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          curl -sSfL --connect-timeout 10 --max-time 120 --retry 5 --retry-all-errors \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            -o "$RUNNER_TEMP/tree.tar.gz" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$REF"
+          tar -xzf "$RUNNER_TEMP/tree.tar.gz" -C "$GITHUB_WORKSPACE" --strip-components=1 \
+            --no-same-owner
+          rm -f "$RUNNER_TEMP/tree.tar.gz"
+
+      - name: Inventory open Issues without mutation
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          python3 -m scripts.ci_e2e_closure --repo "$GITHUB_REPOSITORY" \
+            --json-out "$RUNNER_TEMP/e2e-closure.json" \
+            --markdown-out "$RUNNER_TEMP/e2e-closure.md"
+          cat "$RUNNER_TEMP/e2e-closure.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the bounded read-only report
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-closure-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/e2e-closure.json
+            ${{ runner.temp }}/e2e-closure.md
+          retention-days: 30
+          if-no-files-found: error
