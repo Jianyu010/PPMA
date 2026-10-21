@@ -630,3 +630,27 @@ def test_decide_label_failure_is_contained_as_skipped(
     assert proposal.skipped is not None
     assert "labels unavailable" in proposal.skipped
     assert agent.requests == []
+
+
+def test_a_bare_tool_name_is_read_as_the_target_apps_tool() -> None:
+    """#1008: the live model wrote ``suggest_meal`` to ``diet`` for ``diet.suggest_meal``; it was
+    unmet as an unknown tool and the user's request went unanswered."""
+    bare = command(HEALTH, "record_ecg", {}, about=("s1",))
+    proposal, _ = asyncio.run(
+        _wake(
+            decide(commands=[bare]),
+            kinds=("user_request",),
+            refs=("s1", f"{APP_REF_PREFIX}{HEALTH}"),
+        )
+    )
+    assert [(d.target, d.type) for d in proposal.commands] == [(HEALTH, RECORD_ECG)]
+    assert _unmet_refs(proposal) == []
+    assert "'record_ecg' read as health.record_ecg" in proposal.review
+
+
+def test_a_bare_name_the_app_does_not_declare_stays_unmet() -> None:
+    proposal, _ = asyncio.run(_wake(decide(commands=[command(HEALTH, "fly_to_moon", {})])))
+    assert proposal.commands == ()
+    assert _unmet_refs(proposal) == [
+        ("health.fly_to_moon", "app 'health' does not declare tool 'fly_to_moon'")
+    ]

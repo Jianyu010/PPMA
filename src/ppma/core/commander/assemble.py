@@ -6,8 +6,10 @@ capability cited in the basis, and the others still issue (rule 9). The dispatch
 derives from its deadline (plan §12 deviation 8). A dispatch decided together with a query or
 a ``ui.ask`` that will be issued is held as unmet: the mission would start before the answer it
 may need (#252); the answer wakes the Commander, which dispatches with it in ``OPEN_WORK``. Plan
-ops are validated step by step. The rule 2 fallback adds a core ``ui.notify`` acknowledgement to the
-app a ``user_request`` came from when no ``ui.*`` command targets it. The PPMA inbox in the owner's
+ops are validated step by step. A bare tool name (``suggest_meal`` to ``diet``) is read as the
+target's own tool when it declares one (#1008). The rule 2 fallback adds a Core ``ui.notify`` in its
+own words, never the review, to the app a ``user_request`` came from when neither a ``ui.*`` command
+nor one of that app's tools targets it (#1008). The PPMA inbox in the owner's
 space showed the request at once (#695) and answered it from what PPMA holds while it was taken in
 (a converse turn, ADR-0040), so there the Core adds nothing. ``about`` ids that name no
 entry of the space are dropped from the binding (nothing dangles); the kept ones are cited as
@@ -95,7 +97,13 @@ from ppma.core.commander.holding import (
 from ppma.core.commander.plan_ops import validate_op
 from ppma.core.commander.plans import PlanOp
 from ppma.core.commander.proposal import CommandProposal
-from ppma.core.commander.tools import awaits_answer, check_command, holding_tool, user_target
+from ppma.core.commander.tools import (
+    awaits_answer,
+    check_command,
+    holding_tool,
+    qualified_type,
+    user_target,
+)
 from ppma.core.commander.wakes import WokeBy
 from ppma.core.commander.work import WorkRecord, answer_sources
 from ppma.core.decisions import BasisRef, CommandDraft, DispatchRequest
@@ -404,7 +412,12 @@ class _Assembly:
         return True
 
     def _for_user(self, answered: CommandAnswer) -> CommandAnswer:
-        """A ``ui.*`` in the owner's space goes where the user can see and answer it (#738)."""
+        """A bare tool name gets its app's namespace (#1008); a ``ui.*`` in the owner's space goes
+        where the user can see and answer it (#738)."""
+        type_ = qualified_type(answered.target, answered.type, self._view.manifests)
+        if type_ != answered.type:
+            self.notes.append(f"'{answered.type}' read as {type_}")
+            answered = answered.model_copy(update={"type": type_})
         target = user_target(answered.target, answered.type, self._view.manifests, self._view.space)
         if target == answered.target:
             return answered
@@ -412,17 +425,18 @@ class _Assembly:
         return answered.model_copy(update={"target": target})
 
     def _steps_for_user(self, item: PlanOpAnswer) -> PlanOpAnswer:
-        """The plan's effect steps routed like a command (``_for_user``, #738)."""
+        """The plan's effect steps named and routed like a command (``_for_user``)."""
         steps = []
         for step in item.steps:
             command = step.command
             if command is not None:
-                target = user_target(
-                    command.target, command.type, self._view.manifests, self._view.space
-                )
-                if target != command.target:
+                type_ = qualified_type(command.target, command.type, self._view.manifests)
+                target = user_target(command.target, type_, self._view.manifests, self._view.space)
+                if (target, type_) != (command.target, command.type):
                     step = step.model_copy(
-                        update={"command": command.model_copy(update={"target": target})}
+                        update={
+                            "command": command.model_copy(update={"target": target, "type": type_})
+                        }
                     )
             steps.append(step)
         return item.model_copy(update={"steps": steps})
