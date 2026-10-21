@@ -475,7 +475,8 @@ modules and their record shapes; its §12 lists where the code deviates from the
   did not reject, then applies what is owed in order (retire > one reset > one compaction) and
   starts one next mission for the pending inputs, in ledger order. Compaction
   (`workers/compact.py`) replaces the transcript with a new base and the dated note once it
-  passes `PPMA_WORKERS_COMPACT_AT` (default 2) times its base; a reset does the same into a new
+  passes `PPMA_WORKERS_COMPACT_AT` (default 2) times its base, measured from at least
+  `PPMA_WORKERS_COMPACT_FLOOR` (default 2000 tokens, #1010); a reset does the same into a new
   partition (clearance, partition; drift on `handoff_applied: false` or two rejections in a row),
   keeping the note only where rule 13 still covers it. Model and trust resets are coded but
   cannot fire yet: a partition records no engine, model or trust generation until the roster's

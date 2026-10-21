@@ -5,8 +5,9 @@ import asyncio
 import pytest
 
 from ppma.bootstrap.wiring import worker_settings
-from ppma.core.workers import MessageKind, track_key
-from ppma.core.workers.settings import COMPACT_FACTOR, WorkerSettings
+from ppma.core.workers import MessageKind, TranscriptMessage, track_key
+from ppma.core.workers.compact import over_threshold
+from ppma.core.workers.settings import COMPACT_FACTOR, COMPACT_FLOOR, WorkerSettings
 from ppma.core.workers.stats import STATS_KEY
 from tests.core.workers import helpers as h
 
@@ -17,7 +18,7 @@ def test_a_review_past_twice_the_base_compacts_onto_a_new_base_and_the_note() ->
     async def scenario() -> None:
         state = h.store()
         await h.dispatch(state, "d1")
-        settled = await h.review(state, "d1", h.result("d1", report=LONG))
+        settled = await h.review(state, "d1", h.result("d1", report=LONG), compact_floor=0)
         assert settled is not None
         assert settled.applied == ("compacted (size)",)
         after = await h.worker(state)
@@ -47,11 +48,58 @@ def test_the_threshold_is_configurable() -> None:
     asyncio.run(scenario())
 
 
-def test_deltas_that_pass_the_threshold_compact_before_the_next_mission() -> None:
+def test_a_small_base_keeps_its_transcript_across_two_missions() -> None:
     async def scenario() -> None:
         state = h.store()
         await h.dispatch(state, "d1")
         await h.review(state, "d1")
+        before = await h.worker(state)
+        assert before.base_tokens < COMPACT_FLOOR, "a one-entry base is well under the floor"
+        await h.dispatch(state, "d2")
+        await h.review(state, "d2")
+        after = await h.worker(state)
+        assert len(after.transcript) > 1, "the second mission reused the transcript"
+        stats = await state.get(h.SPACE, STATS_KEY)
+        assert stats is not None
+        assert stats.value.get("compactions", {}).get("size", 0) == 0, (
+            "the floor kept a small base from compacting after every mission"
+        )
+
+    asyncio.run(scenario())
+
+
+def test_a_large_base_still_compacts_at_twice_its_size() -> None:
+    async def scenario() -> None:
+        state = h.store()
+        await h.dispatch(state, "d1")
+        worker = (await h.worker(state)).model_copy(update={"base_tokens": 5000})
+        assert not over_threshold(worker, COMPACT_FACTOR, COMPACT_FLOOR), "the floor does not bind"
+        grown = worker.appended(
+            TranscriptMessage(kind=MessageKind.DELTA, text="x" * (2 * 5000 * 4), sequence=1)
+        )
+        assert over_threshold(grown, COMPACT_FACTOR, COMPACT_FLOOR)
+
+    asyncio.run(scenario())
+
+
+def test_settings_reject_a_negative_floor() -> None:
+    with pytest.raises(ValueError, match="compaction floor"):
+        WorkerSettings(compact_floor=-1)
+    assert WorkerSettings().compact_floor == COMPACT_FLOOR
+
+
+def test_the_compact_floor_is_read_from_the_environment() -> None:
+    assert worker_settings({}).compact_floor == COMPACT_FLOOR
+    assert worker_settings({"PPMA_WORKERS_COMPACT_FLOOR": "500"}).compact_floor == 500
+    assert worker_settings({"PPMA_WORKERS_COMPACT_FLOOR": "soon"}).compact_floor == COMPACT_FLOOR
+    assert worker_settings({"PPMA_WORKERS_COMPACT_FLOOR": "-5"}).compact_floor == COMPACT_FLOOR
+
+
+def test_deltas_that_pass_the_threshold_compact_before_the_next_mission() -> None:
+    async def scenario() -> None:
+        state = h.store()
+        await h.dispatch(state, "d1", compact_floor=0)
+        await h.review(state, "d1", compact_floor=0)
         idle = await h.worker(state)
         await h.commit(
             state,
@@ -62,7 +110,7 @@ def test_deltas_that_pass_the_threshold_compact_before_the_next_mission() -> Non
                 }
             },
         )
-        routed = await h.dispatch(state, "d2")
+        routed = await h.dispatch(state, "d2", compact_floor=0)
         assert routed.run
         after = await h.worker(state)
         assert len(after.transcript) == 1, "the next input pays one full prefix"

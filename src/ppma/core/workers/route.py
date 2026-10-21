@@ -60,7 +60,7 @@ from ppma.core.workers.model import (
     WorkerRecord,
     WorkerStatus,
 )
-from ppma.core.workers.settings import CAP, COMPACT_FACTOR
+from ppma.core.workers.settings import CAP, COMPACT_FACTOR, COMPACT_FLOOR
 from ppma.core.workers.stats import STATS_KEY, counted
 from ppma.storage.ports.read import StateReader
 from ppma_contracts.flow import Sensitivity
@@ -294,6 +294,7 @@ async def prepared(
     labeller: Labeller,
     bound: Iterable[str],
     compact_factor: float,
+    compact_floor: int,
 ) -> tuple[WorkerRecord, Delta | None]:
     """An idle ``worker`` ready for an input in ``partition``: reset into it if it differs, else
     every covered delta since its watermark appended, then compacted if that passes the size
@@ -306,7 +307,7 @@ async def prepared(
         return reset(worker, partition, base, (reason,), version=version), stats
     added = await deltas_since(state, space, worker.watermark, version, labeller, partition)
     grown = worker.appended(*added).model_copy(update={"watermark": max(worker.watermark, version)})
-    if over_threshold(grown, compact_factor):
+    if over_threshold(grown, compact_factor, compact_floor):
         base = render_base(entries, thresholds, labeller, partition, bound, version=version)
         stats = await counted(state, space, compactions=Counter((OwedReason.SIZE,)))
         return compacted(grown, base, version=version), stats
@@ -328,6 +329,7 @@ async def route(
     dispatch_id: str,
     at: datetime,
     compact_factor: float = COMPACT_FACTOR,
+    compact_floor: int = COMPACT_FLOOR,
     cap: int = CAP,
 ) -> Routed:
     """Route one dispatch at the decision's ``version`` (module docstring), and count its rule
@@ -346,6 +348,7 @@ async def route(
         dispatch_id=dispatch_id,
         at=at,
         compact_factor=compact_factor,
+        compact_floor=compact_floor,
         cap=cap,
     )
     prior = next((delta for delta in routed.deltas if delta.key == STATS_KEY), None)
@@ -370,6 +373,7 @@ async def _route(
     dispatch_id: str,
     at: datetime,
     compact_factor: float = COMPACT_FACTOR,
+    compact_floor: int = COMPACT_FLOOR,
     cap: int = CAP,
 ) -> Routed:
     """Route one dispatch at the decision's ``version`` (module docstring)."""
@@ -446,6 +450,7 @@ async def _route(
             labeller=labeller,
             bound=bound,
             compact_factor=compact_factor,
+            compact_floor=compact_floor,
         )
     archived: list[Delta] = []
     if created or revived:
