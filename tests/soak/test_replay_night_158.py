@@ -136,7 +136,7 @@ def _pin_operation_ingress(monkeypatch: pytest.MonkeyPatch) -> None:
         index = order[messages[0].id]
         stages = accepted.setdefault(self, [asyncio.Event() for _ in order])
         if index:
-            await asyncio.wait_for(stages[index - 1].wait(), timeout=15)
+            await asyncio.wait_for(stages[index - 1].wait(), timeout=FAST["phase_timeout"])
         try:
             await original_post(self, phase, *messages)
         finally:
@@ -171,7 +171,7 @@ def _pin_parallel_burst(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]
         if own_event_id in expected:
             try:
                 await asyncio.wait_for(
-                    barriers.setdefault(self, asyncio.Event()).wait(), timeout=15
+                    barriers.setdefault(self, asyncio.Event()).wait(), timeout=FAST["phase_timeout"]
                 )
             except TimeoutError as exc:
                 missing = sorted(expected - ready.get(self, set()))
