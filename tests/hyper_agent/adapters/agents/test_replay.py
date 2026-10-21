@@ -269,7 +269,6 @@ def test_replay_returns_the_recorded_answer_and_marks_provenance(tmp_path: Path)
     assert answer.provenance.at == FIXED_TIME
 
 
-
 @pytest.mark.parametrize(
     ("read", "write"),
     ((60, 20), (0, 0), (None, 7), (9, None), (None, None)),
@@ -278,6 +277,7 @@ def test_record_replay_preserves_cache_usage_and_hit_tally(
     tmp_path: Path, read: int | None, write: int | None
 ) -> None:
     """Replay must not contact the agent or misclassify reported zero as unknown."""
+
     class CachedAgent(_Counting):
         async def ask(self, request: AskRequest) -> AskAnswer:
             answer = await super().ask(request)
@@ -293,7 +293,9 @@ def test_record_replay_preserves_cache_usage_and_hit_tally(
 
     path = tmp_path / "cache.json"
     writer_store = _store(path, "record")
-    writer = TallyAgent(ReplayAgent(writer_store, CachedAgent()), mode="record", cassette=writer_store)
+    writer = TallyAgent(
+        ReplayAgent(writer_store, CachedAgent()), mode="record", cassette=writer_store
+    )
     request = _request()
     recorded = asyncio.run(writer.ask(request))
     raw = json.loads(path.read_text(encoding="utf-8"))
@@ -303,7 +305,9 @@ def test_record_replay_preserves_cache_usage_and_hit_tally(
     assert usage["cache_write_tokens"] == write
 
     reader_store = _store(path, "replay")
-    reader = TallyAgent(ReplayAgent(reader_store, _Sentinel()), mode="replay", cassette=reader_store)
+    reader = TallyAgent(
+        ReplayAgent(reader_store, _Sentinel()), mode="replay", cassette=reader_store
+    )
     replayed = asyncio.run(reader.ask(request))
     assert replayed.usage == recorded.usage
     assert replayed.json == recorded.json
@@ -318,7 +322,8 @@ def test_record_replay_preserves_cache_usage_and_hit_tally(
         assert counts["cache_read_tokens"] == (read if read is not None else 0)
         assert counts["cache_write_tokens"] == (write if write is not None else 0)
         assert counts["cache_unreported"] == {
-            "read": int(read is None), "write": int(write is None),
+            "read": int(read is None),
+            "write": int(write is None),
         }
         task = snapshot["tasks"][request.task]
         assert task["cache_read_unreported"] == int(read is None)
