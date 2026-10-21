@@ -11,3 +11,7 @@
   The budget portion of the fingerprint is now O(1), but the existing Core
   event COUNT(*) and space_version SUM remain O(events + spaces), tracked
   separately rather than making an incorrect end-to-end O(1) claim.
+  Repairing absent budget revision triggers rotates a durable generation and
+  advances the revision before enabling the fast path; recreating a missing
+  tracking table assigns a fresh generation. Both cases prevent a stale
+  pre-gap backup marker from hiding writes made while tracking was disabled.

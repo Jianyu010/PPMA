@@ -87,8 +87,9 @@ def fingerprint(connection: sqlite3.Connection) -> str:
 
     Budget reservations and settlements do not bump Core space_versions/events.
     Prefer O(1) revision reads for the budget portion; the existing Core
-    SUM(space_versions) and COUNT(events) remain unchanged. Without complete
-    revision triggers, hash the rows to protect legacy and
+    SUM(space_versions) and COUNT(events) remain unchanged. The revision's
+    durable generation changes on trigger repair, preventing old counters from
+    matching a stale backed-up marker. Without complete triggers, hash rows to protect legacy and
     partially migrated stores from missing new/unknown liabilities.
     """
     try:
@@ -133,9 +134,11 @@ def fingerprint(connection: sqlite3.Connection) -> str:
             for event in ("insert", "update", "delete")
         }
         if required.issubset(present):
-            row = connection.execute("SELECT revision FROM budget_revision WHERE id = 1").fetchone()
+            row = connection.execute(
+                "SELECT revision, generation FROM budget_revision WHERE id = 1"
+            ).fetchone()
             if row is not None:
-                return f"{base}:r{int(row[0])}"
+                return f"{base}:g{str(row[1])}:r{int(row[0])}"
     # A reservation can change pending -> unknown -> settled without changing
     # the row count. Hash every persisted obligation and ceiling (not just SUM),
     # streaming rows to avoid materialising the ledger in memory.

@@ -511,3 +511,63 @@ async def test_legacy_budget_without_revision_triggers_upgrades_without_losing_c
         assert changed.copy is not None
         with closing(sqlite3.connect(root.root / changed.copy / "ppma.sqlite")) as copied:
             assert fingerprint(copied).endswith(":r1")
+
+
+@pytest.mark.parametrize("drop_revision", [False, True])
+@pytest.mark.anyio
+async def test_missing_budget_trigger_repair_cannot_hide_uncopied_liability(
+    tmp_path: Path, data: Path, drop_revision: bool
+) -> None:
+    """#157 B4: a trigger gap cannot restore an old backup fingerprint."""
+    store = data / "ppma.sqlite"
+    await _schema(store)
+    async with SqliteMonetaryBudget(store) as budget:
+        await budget.reserve(
+            "me",
+            "dispatch-1",
+            "physical-1",
+            at=T0,
+            daily_ceiling=100,
+            dispatch_ceiling=100,
+            amount=60,
+        )
+    clock = Clock()
+    root = _root(tmp_path, data, clock)
+    first = await root.run_if_due()
+    assert first is not None
+    assert first.outcome == "ok"
+
+    # Simulate a partially migrated / externally repaired store. The status
+    # write happens with its UPDATE trigger absent, so the revision stays old.
+    with closing(sqlite3.connect(store)) as connection:
+        previous = fingerprint(connection)
+        connection.execute("DROP TRIGGER budget_rev_budget_reservations_update")
+        if drop_revision:
+            connection.execute("DROP TABLE budget_revision")
+        connection.execute(
+            "UPDATE budget_reservations SET status = 'unknown' WHERE attempt_id = ?",
+            ("physical-1",),
+        )
+        connection.commit()
+        assert ":b" in fingerprint(connection)
+
+    # The adapter repair must change the marker even without a further
+    # budget mutation. A recreated tracking table gets a fresh generation.
+    async with SqliteMonetaryBudget(store) as repaired:
+        attempt = await repaired.get("physical-1")
+        assert attempt is not None
+        assert attempt.status == "unknown"
+        clock.now += timedelta(minutes=5)
+        restored = await root.run_if_due()
+        assert restored is not None
+        assert restored.outcome == "ok"
+        assert restored.copy != first.copy
+        assert restored.copy is not None
+        with closing(sqlite3.connect(root.root / restored.copy / "ppma.sqlite")) as copied:
+            assert fingerprint(copied) != previous
+            status = copied.execute(
+                "SELECT status FROM budget_reservations WHERE attempt_id = ?",
+                ("physical-1",),
+            ).fetchone()
+            assert status is not None
+            assert status[0] == "unknown"

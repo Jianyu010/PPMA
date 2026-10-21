@@ -216,13 +216,40 @@ class SqliteMonetaryBudget(SqliteStoreBase):
                 self._conn.execute(
                     "CREATE TABLE IF NOT EXISTS budget_revision ("
                     "id INTEGER PRIMARY KEY CHECK (id = 1), "
-                    "revision INTEGER NOT NULL CHECK (revision >= 0))"
+                    "revision INTEGER NOT NULL CHECK (revision >= 0), "
+                    "generation TEXT NOT NULL)"
                 )
+                # A previously backed-up :rN marker could be stale if a
+                # trigger was missing during a budget write. Detect the gap
+                # while the migration savepoint holds the schema writer lock.
+                # A newly created table gets an independent random generation.
+                old = self._conn.execute(
+                    "SELECT revision FROM budget_revision WHERE id = 1"
+                ).fetchone()
+                present = {
+                    str(row[0])
+                    for row in self._conn.execute(
+                        "SELECT name FROM sqlite_master "
+                        "WHERE type = 'trigger' AND name LIKE 'budget_rev_%'"
+                    )
+                }
+                names = {
+                    f"budget_rev_{table}_{event}"
+                    for table in ("budget_days", "budget_dispatches", "budget_reservations")
+                    for event in ("insert", "update", "delete")
+                }
+                repair = old is not None and not names.issubset(present)
                 self._conn.execute(
-                    "INSERT OR IGNORE INTO budget_revision (id, revision) VALUES (1, 0)"
+                    "INSERT OR IGNORE INTO budget_revision (id, revision, generation) "
+                    "VALUES (1, 0, lower(hex(randomblob(16))))"
                 )
                 for statement in _REVISION_TRIGGERS:
                     self._conn.execute(statement)
+                if repair:
+                    self._conn.execute(
+                        "UPDATE budget_revision SET revision = revision + 1, "
+                        "generation = lower(hex(randomblob(16))) WHERE id = 1"
+                    )
                 self._conn.execute("RELEASE SAVEPOINT ppma_budget_revision_setup")
             except BaseException:
                 with contextlib.suppress(sqlite3.OperationalError):
