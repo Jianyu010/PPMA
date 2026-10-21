@@ -134,6 +134,7 @@ def _dedupe(rows: list[dict[str, Any]], key: str) -> tuple[dict[int, dict[str, A
 
 def _markdown_prose(body: str) -> str:
     """Drop quoted/code examples before treating prose as a PR relationship."""
+    body = re.sub(r"(?s)<!--.*?-->", "", body)
     body = re.sub(r"(?ms)^\s*```.*?^\s*```[^\n]*$", "", body)
     body = re.sub(r"`[^`\n]*`", "", body)
     return "\n".join(line for line in body.splitlines() if not line.lstrip().startswith(">"))
@@ -235,7 +236,13 @@ def _lane_result(route: str, checks: list[dict[str, Any]]) -> str:
     matching = [
         str(row.get("conclusion") or "").casefold()
         for row in checks
-        if any(needle in str(row.get("name") or "").casefold() for needle in needles)
+        if any(
+            re.search(
+                rf"(?:^|[^a-z0-9]){re.escape(needle)}(?:$|[^a-z0-9])",
+                str(row.get("name") or "").casefold(),
+            )
+            for needle in needles
+        )
     ]
     if any(value in {"failure", "timed_out", "action_required"} for value in matching):
         return "FAIL"
@@ -265,7 +272,13 @@ def _receipt_problem(
     if not all(isinstance(item, str) and ASSERTION.fullmatch(item) for item in assertions):
         return "malformed assertions"
     result = receipt.get("result")
-    if result not in {"PASS", "FAIL", "BLOCKED", "NOT_RUN", "SKIPPED"}:
+    if not isinstance(result, str) or result not in {
+        "PASS",
+        "FAIL",
+        "BLOCKED",
+        "NOT_RUN",
+        "SKIPPED",
+    }:
         return "malformed result"
     return ""
 
@@ -406,39 +419,58 @@ def analyze(
             key=lambda link: (str(pulls[link.number].get("merged_at") or ""), link.number),
         )
         sha = latest.sha
-        per_route: dict[str, dict[tuple[Any, ...], dict[str, Any]]] = {
-            route: {} for route in routes
-        }
+        per_route: dict[str, list[dict[str, Any]]] = {route: [] for route in routes}
         for receipt in receipts:
             route = receipt.get("route")
             if receipt.get("issue") == number and isinstance(route, str) and route in per_route:
-                semantic = (
-                    receipt.get("result"),
-                    receipt.get("sha"),
-                    receipt.get("fingerprint"),
-                    receipt.get("trusted"),
-                )
-                per_route[route].setdefault(semantic, receipt)
+                per_route[route].append(receipt)
 
         passed = True
         stale = failed = skipped = blocked = disabled = False
         for route in routes:
-            candidates = list(per_route[route].values())
-            if len(candidates) > 1:
+            candidates = per_route[route]
+            evaluated = [
+                (
+                    receipt,
+                    _receipt_problem(
+                        receipt, number=number, route=route, sha=sha, wanted=wanted, repo=repo
+                    ),
+                )
+                for receipt in candidates
+            ]
+            valid = [receipt for receipt, problem in evaluated if not problem]
+            semantic = {
+                _stable(
+                    {
+                        "result": receipt.get("result"),
+                        "sha": receipt.get("sha"),
+                        "fingerprint": receipt.get("fingerprint"),
+                    }
+                )
+                for receipt in valid
+            }
+            if len(semantic) > 1:
                 blocked = True
                 reasons.append(f"{route}: conflicting duplicate evidence")
                 passed = False
                 continue
-            if candidates:
-                receipt = candidates[0]
-                problem = _receipt_problem(
-                    receipt, number=number, route=route, sha=sha, wanted=wanted, repo=repo
-                )
+            selected: dict[str, Any] | None
+            if valid:
+                selected = min(valid, key=_stable)
+                problem = ""
+            elif candidates:
+                selected = candidates[0]
+                problems = sorted({problem for _, problem in evaluated})
+                problem = "stale" if problems == ["stale"] else ", ".join(problems)
+            else:
+                selected = None
+                problem = ""
+            if selected is not None:
                 if problem == "stale":
                     stale = True
                 elif problem:
                     blocked = True
-                result = receipt.get("result")
+                result = selected.get("result")
                 failed |= not problem and result == "FAIL"
                 skipped |= not problem and result == "SKIPPED"
                 blocked |= not problem and result == "BLOCKED"
@@ -519,33 +551,41 @@ def render_markdown(results: list[Result], repo: str) -> str:
 
 def _page(api: Api, path: str, max_pages: int) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
-    for page in range(1, max_pages + 1):
+    for page in range(1, max_pages + 2):
         separator = "&" if "?" in path else "?"
         value = api.json(f"{path}{separator}per_page={PER_PAGE}&page={page}")
         batch = _rows(value, path)
+        if page > max_pages:
+            if batch:
+                raise ValueError(f"{path} exceeds the {max_pages * PER_PAGE}-row safety bound")
+            return rows
         rows.extend(batch)
         if len(batch) < PER_PAGE:
             return rows
-    raise ValueError(f"{path} exceeds the {max_pages * PER_PAGE}-row safety bound")
+    raise AssertionError("unreachable")
 
 
 def _keyed_pages(api: Api, path: str, key: str, max_pages: int) -> list[dict[str, Any]]:
     """Paginate a GitHub object whose rows live under ``key`` and fail on truncation."""
     rows: list[dict[str, Any]] = []
     total: int | None = None
-    for page in range(1, max_pages + 1):
+    for page in range(1, max_pages + 2):
         separator = "&" if "?" in path else "?"
         value = api.json(f"{path}{separator}per_page={PER_PAGE}&page={page}")
         if not isinstance(value, dict):
             raise ValueError(f"{path} is malformed")
         batch = _rows(value.get(key, []), key)
+        if page > max_pages:
+            if batch:
+                raise ValueError(f"{path} exceeds the {max_pages * PER_PAGE}-row safety bound")
+            return rows
         raw_total = value.get("total_count")
         if type(raw_total) is int and raw_total >= 0:
             total = raw_total
         rows.extend(batch)
         if (total is not None and len(rows) >= total) or len(batch) < PER_PAGE:
             return rows
-    raise ValueError(f"{path} exceeds the {max_pages * PER_PAGE}-row safety bound")
+    raise AssertionError("unreachable")
 
 
 def collect(api: Api, repo: str, max_pages: int = MAX_PAGES) -> dict[str, Any]:
@@ -564,16 +604,41 @@ def collect(api: Api, repo: str, max_pages: int = MAX_PAGES) -> dict[str, Any]:
     if len(issues) + len(child_numbers) > MAX_ISSUES:
         raise ValueError("repository exceeds the configured Issue safety bound")
     for child in sorted(child_numbers):
-        row = api.json(f"/issues/{child}")
-        if not isinstance(row, dict) or row.get("pull_request"):
-            raise ValueError(f"tracker child #{child} is missing or is not an Issue")
-        issues.append(row)
+        try:
+            row = api.json(f"/issues/{child}")
+        except ApiError as exc:
+            if exc.status != 404:
+                raise
+            continue
+        if isinstance(row, dict) and not row.get("pull_request"):
+            issues.append(row)
     workflows = _keyed_pages(api, "/actions/workflows", "workflows", max_pages)
-    open_numbers = {
-        int(issue["number"])
+    issue_states = {
+        int(issue["number"]): str(issue.get("state") or "").casefold()
         for issue in issues
-        if type(issue.get("number")) is int and str(issue.get("state") or "").casefold() == "open"
+        if type(issue.get("number")) is int
     }
+    closing_by_issue: dict[int, list[dict[str, Any]]] = {}
+    for pull in pulls:
+        for issue_number, relation in pr_links(str(pull.get("body") or ""), repo).items():
+            if relation == "closing":
+                closing_by_issue.setdefault(issue_number, []).append(pull)
+    open_numbers: set[int] = set()
+    for issue in issues:
+        number = issue.get("number")
+        if type(number) is not int or issue_states.get(number) != "open":
+            continue
+        body = str(issue.get("body") or "")
+        boxes = CHECKBOX.finditer(_acceptance_text(body))
+        if any(box.group("done") in {" ", "-"} for box in boxes):
+            continue
+        children = tracker_children(body)
+        if any(issue_states.get(child) != "closed" for child in children):
+            continue
+        closing = closing_by_issue.get(number, [])
+        if not closing or any(_merged_at(pull) is None for pull in closing):
+            continue
+        open_numbers.add(number)
     latest: dict[int, tuple[datetime, int, dict[str, Any]]] = {}
     for pull in pulls:
         merged_at = _merged_at(pull)

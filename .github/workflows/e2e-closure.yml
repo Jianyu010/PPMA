@@ -17,20 +17,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Fetch trusted main at the workflow commit
+      - name: Fetch the two trusted scripts at the workflow commit
         env:
           GH_TOKEN: ${{ github.token }}
           REF: ${{ github.workflow_sha }}
         run: |
           set -euo pipefail
-          curl -sSfL --connect-timeout 10 --max-time 120 --retry 5 --retry-all-errors \
-            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
-            -o "$RUNNER_TEMP/tree.tar.gz" \
-            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$REF"
-          mkdir "$RUNNER_TEMP/source"
-          tar -xzf "$RUNNER_TEMP/tree.tar.gz" -C "$RUNNER_TEMP/source" \
-            --strip-components=1 --no-same-owner --no-same-permissions
-          rm -f "$RUNNER_TEMP/tree.tar.gz"
+          mkdir -p "$RUNNER_TEMP/source/scripts"
+          for file in ci_api.py ci_e2e_closure.py; do
+            curl -sSfL --connect-timeout 10 --max-time 120 --retry 5 --retry-all-errors \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github.raw+json" \
+              -o "$RUNNER_TEMP/source/scripts/$file" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/$file?ref=$REF"
+          done
 
       - name: Inventory open Issues without mutation
         env:

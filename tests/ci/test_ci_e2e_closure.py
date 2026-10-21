@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from scripts import ci_e2e_closure as closure
+from scripts.ci_api import ApiError
 
 REPO = "Jianyu010/PPMA"
 MERGE_SHA = "a" * 40
@@ -249,6 +250,14 @@ def test_agreeing_receipts_with_incidental_fields_dedupe() -> None:
     assert one(data, [good, later]).state == closure.State.VERIFIED_PASSED
 
 
+def test_valid_receipt_wins_over_malformed_rerun_without_order_dependence() -> None:
+    data = snapshot()
+    good = receipt(data, "offline")
+    malformed = {**good, "result": ["PASS"], "runner": ""}
+    assert one(data, [malformed, good]).state == closure.State.VERIFIED_PASSED
+    assert one(data, [good, malformed]).state == closure.State.VERIFIED_PASSED
+
+
 def test_failed_and_skipped_generic_lanes_are_visible_but_success_is_not_pass() -> None:
     data = snapshot(body="Requires real model live acceptance.")
     data["checks"] = {
@@ -270,6 +279,13 @@ def test_lane_result_also_reads_latest_pr_head_sha() -> None:
     data["pulls"] = [pull(head_sha=head_sha)]
     data["checks"] = {head_sha: [{"name": "live", "conclusion": "failure"}]}
     assert one(data).state == closure.State.E2E_FAILED
+
+
+@pytest.mark.parametrize("name", ["Deliver docs", "Guidelines", "Checkout source"])
+def test_unrelated_check_name_substrings_do_not_select_a_lane(name: str) -> None:
+    data = snapshot(body="Requires real model live and GUI acceptance.")
+    data["checks"] = {MERGE_SHA: [{"name": name, "conclusion": "failure"}]}
+    assert one(data).state == closure.State.E2E_NOT_RUN
 
 
 def test_disabled_matching_workflow_is_reported() -> None:
@@ -305,6 +321,12 @@ def test_tracker_child_open_or_absent_never_passes() -> None:
 def test_closing_syntax_in_code_or_quote_is_not_a_link() -> None:
     data = snapshot()
     data["pulls"] = [pull(body="Write `Closes #7` in the body.\n> Fixes #7")]
+    assert one(data).state == closure.State.IMPLEMENTATION_REMAINING
+
+
+def test_closing_syntax_in_html_comment_is_not_a_link() -> None:
+    data = snapshot()
+    data["pulls"] = [pull(body="<!-- Closes #7 -->")]
     assert one(data).state == closure.State.IMPLEMENTATION_REMAINING
 
 
@@ -411,6 +433,11 @@ def test_live_collection_fails_instead_of_silently_truncating() -> None:
         closure.collect(FakeApi(), REPO, max_pages=1)  # type: ignore[arg-type]
 
 
+def test_exact_full_page_at_bound_is_not_reported_as_truncated() -> None:
+    found = closure.collect(FakeApi(second_page=False), REPO, max_pages=1)  # type: ignore[arg-type]
+    assert len(found["issues"]) == 100
+
+
 class FakeLinkedApi:
     def __init__(self) -> None:
         self.calls: list[str] = []
@@ -440,6 +467,28 @@ def test_live_collection_fetches_merge_and_head_checks_for_latest_closing_pr() -
     assert not any("b" * 40 in path for path in api.calls)
 
 
+class FakeIncompleteApi:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def json(self, path: str) -> Any:
+        self.calls.append(path)
+        if path.startswith("/issues?"):
+            return [issue(7, body="## Acceptance criteria\n- [ ] still pending")]
+        if path.startswith("/pulls?"):
+            return [pull(20)]
+        if path.startswith("/actions/workflows"):
+            return {"workflows": []}
+        raise AssertionError(path)
+
+
+def test_live_collection_skips_checks_for_incomplete_issues() -> None:
+    api = FakeIncompleteApi()
+    found = closure.collect(api, REPO, max_pages=2)  # type: ignore[arg-type]
+    assert found["checks"] == {}
+    assert not any("check-runs" in path for path in api.calls)
+
+
 class FakeTrackerApi:
     def json(self, path: str) -> Any:
         if path.startswith("/issues?"):
@@ -456,6 +505,20 @@ class FakeTrackerApi:
 def test_live_collection_fetches_explicit_tracker_children() -> None:
     found = closure.collect(FakeTrackerApi(), REPO, max_pages=2)  # type: ignore[arg-type]
     assert [row["number"] for row in found["issues"]] == [7, 8]
+
+
+class FakeMissingTrackerApi(FakeTrackerApi):
+    def json(self, path: str) -> Any:
+        if path == "/issues/8":
+            raise ApiError("missing", 404)
+        return super().json(path)
+
+
+def test_missing_tracker_child_blocks_only_its_parent_instead_of_aborting() -> None:
+    found = closure.collect(FakeMissingTrackerApi(), REPO, max_pages=2)  # type: ignore[arg-type]
+    result = one(found)
+    assert result.state == closure.State.BLOCKED
+    assert "tracker child data is absent: #8" in result.reasons
 
 
 def test_invalid_top_level_data_fails_closed() -> None:
