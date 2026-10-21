@@ -22,8 +22,8 @@ from ppma_gmail.api import GmailAPI
 BACKFILL = "gmail/backfill"
 """Set once on an install upgraded from before thread state (#1007)."""
 ATTEMPTS = 5
-"""Failed reads after which a thread's refresh is given up: the thread stays as last reported,
-and a later change to it (history, new mail) is still seen."""
+"""Failed reads after which a thread's refresh, or the confirmation of its close, is given up:
+the thread stays as last reported, and a later change to it (history, new mail) is still seen."""
 
 READS = 200
 """Whole-thread reads per sync (``threads.get``, 10 quota units each: 2,000 units a sync, well
@@ -96,15 +96,19 @@ async def refresh(runtime: AppRuntime, api: GmailAPI, round_: Round) -> Provider
                 state.replace_thread(conn, thread_id, [])
             state.refreshed(conn, [*reads.found, *reads.gone])
             given_up = [] if reads.throttled else state.failed_refresh(conn, reads.failed, ATTEMPTS)
-        for thread_id in given_up:
-            logger.warning(
-                "Gmail thread %s could not be read %d times; left as last reported.",
-                thread_id,
-                ATTEMPTS,
-            )
+        _warn(given_up)
         if reads.throttled is not None:
             return reads.throttled
     return None
+
+
+def _warn(given_up: list[str]) -> None:
+    for thread_id in given_up:
+        logger.warning(
+            "Gmail thread %s could not be read %d times; left as last reported.",
+            thread_id,
+            ATTEMPTS,
+        )
 
 
 async def report(
@@ -117,6 +121,8 @@ async def report(
     closed, which would otherwise never be reported open (F6). A close Gmail cannot answer for,
     or that the round has no read left for, is left as last reported until a later sync; silence
     is never a close. A first-seen thread left unconfirmed is queued for a later sync's refresh.
+    A failed read (not a rate limit) counts an attempt in the refresh queue, as a refresh's does
+    (F10): the thread waits there, the sync is degraded, and after ``ATTEMPTS`` it is given up.
     A thread the round already tried needs no second read: one it read whole is confirmed, and
     one whose read failed waits in the refresh queue."""
     with runtime.transaction() as conn:
@@ -140,6 +146,7 @@ async def report(
             closing.append(thread_id)
     confirming = round_.take([*closing, *first_seen])
     done: set[str] = set()
+    failed: list[str] = []
     throttled: ProviderError | None = None
     for batch in threads.batches(confirming):
         reads = await threads.read(api, batch)
@@ -153,19 +160,22 @@ async def report(
         if reads.throttled is not None:
             throttled = reads.throttled
             break
-    unconfirmed = {thread_id for thread_id in closing if thread_id not in done}
+        failed.extend(reads.failed)
+    unconfirmed = {t for t in closing if t not in done and t not in failed}
     with runtime.transaction() as conn:
+        given_up = state.failed_refresh(conn, failed, ATTEMPTS)
         found = state.current(conn, changed, previous)
-        for thread_id in unconfirmed | unread:
+        for thread_id in unconfirmed | unread | set(failed):
             found.pop(thread_id, None)
         changes, held = holders.report(found, previous, now=clock.now())
         for change in changes:
             runtime.queue_event(conn, change.type, change.payload, occurred_at=change.occurred_at)
         state.save(conn, {t: body for t, body in held.items() if previous.get(t) != body})
-        # An unconfirmed close stays changed, for the next sync to confirm; an unconfirmed
-        # first-seen thread waits in the refresh queue, which reads it whole.
-        state.queue_refresh(conn, [t for t in first_seen if t not in done])
+        # A close not yet tried stays changed, for the next sync to confirm; a first-seen thread
+        # not yet tried, and every failed read, wait in the refresh queue, which reads it whole.
+        state.queue_refresh(conn, [t for t in first_seen if t not in done and t not in failed])
         state.clean(conn, [t for t in changed if t not in unconfirmed])
+    _warn(given_up)
     return throttled
 
 

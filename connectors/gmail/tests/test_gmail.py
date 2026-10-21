@@ -654,7 +654,8 @@ async def test_an_older_inbox_message_never_stored_keeps_its_thread_open(tmp_pat
 
 @pytest.mark.anyio
 async def test_a_close_gmail_cannot_confirm_waits_for_a_later_sync(tmp_path: Path) -> None:
-    """Silence is never a close: a failed thread read holds the close back, not the sync."""
+    """Silence is never a close: a failed thread read holds the close back, not the others'
+    (the sync reports degraded while it waits, F10)."""
     upstream = FakeGmail()
     messages: dict[str, Any] = {}
     holders: list[dict[str, Any]] = []
@@ -666,7 +667,9 @@ async def test_a_close_gmail_cannot_confirm_waits_for_a_later_sync(tmp_path: Pat
         upstream.archive("a")
         upstream.archive("b")
         upstream.thread_failures["thread-a"] = 503
-        await settle(runtime, connector)
+        with pytest.raises(IncompleteSync):
+            await connector.sync()
+        await runtime.deliver_outbox()
         closed = [p["work"] for p in payloads(holders) if p.get("closed")]
         assert closed == ["gmail://thread/thread-b"]
         del upstream.thread_failures["thread-a"]
@@ -985,6 +988,41 @@ async def test_a_message_stored_without_a_subject_gets_it_once_read(tmp_path: Pa
             state.remember(conn, Mail.model_validate(upstream.records["a"]))
             row = conn.execute("SELECT title FROM gmail_messages WHERE id='a'").fetchone()
         assert row[0] == "Named later"
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_close_that_never_confirms_is_given_up_visibly_and_a_later_change_retries_it(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """F10: a closing thread whose read keeps failing is counted like a refresh: the sync is
+    degraded until ``ATTEMPTS`` failures, then it is given up with a warning and left as last
+    reported. F12: a later label change on that thread confirms it again."""
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    holders: list[dict[str, Any]] = []
+    upstream.receive("a", "Archived but unreadable")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages, holders)
+    try:
+        await settle(runtime, connector)
+        upstream.archive("a")
+        upstream.thread_failures["thread-a"] = 400
+        for _ in range(reconcile.ATTEMPTS - 1):
+            with pytest.raises(IncompleteSync):
+                await connector.sync()
+        await settle(runtime, connector)  # the last attempt gives it up: no longer degraded
+        assert "thread-a" in caplog.text
+        assert due(runtime) == []
+        requests = len(upstream.requests)
+        await settle(runtime, connector)
+        assert threads_read(upstream, requests) == []  # not retried again
+        assert [p.get("closed") for p in payloads(holders)] == [None]  # left as reported
+        del upstream.thread_failures["thread-a"]
+        upstream.relabel("a", add=("STARRED",))
+        await settle(runtime, connector)
+        assert [p.get("closed") for p in payloads(holders)] == [None, True]
     finally:
         runtime.close()
         await client.aclose()
