@@ -848,3 +848,37 @@ async def test_foreign_revision_schema_refuses_budget_writes_but_allows_safe_bac
             "SELECT status FROM budget_reservations WHERE attempt_id = ?",
             ("physical-1",),
         ).fetchone() == ("pending",)
+
+@pytest.mark.anyio
+async def test_nonfinite_budget_revision_falls_back_to_liability_hash(data: Path) -> None:
+    """F14: a corrupt SQLite REAL infinity must not abort periodic backup checks."""
+    store = data / "ppma.sqlite"
+    await _schema(store)
+    async with SqliteMonetaryBudget(store) as budget:
+        await budget.reserve(
+            "me",
+            "dispatch-1",
+            "physical-1",
+            at=T0,
+            daily_ceiling=100,
+            dispatch_ceiling=100,
+            amount=60,
+        )
+    with closing(sqlite3.connect(store)) as connection:
+        # SQLite accepts Inf in an INTEGER-affinity column (REAL storage class)
+        # and int(float("inf")) raises OverflowError.
+        connection.execute("UPDATE budget_revision SET revision = ? WHERE id = 1", (float("inf"),))
+        connection.commit()
+        row = connection.execute("SELECT revision FROM budget_revision WHERE id = 1").fetchone()
+        assert row is not None
+        assert row[0] == float("inf")
+        before = fingerprint(connection)
+        assert ":b" in before, "corrupt marker must fall back to complete budget-row hashing"
+        connection.execute(
+            "UPDATE budget_reservations SET status = 'unknown' WHERE attempt_id = ?",
+            ("physical-1",),
+        )
+        connection.commit()
+        after = fingerprint(connection)
+        assert ":b" in after
+        assert after != before, "unknown-cost liability must still trigger a backup"

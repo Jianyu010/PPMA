@@ -155,7 +155,8 @@ def fingerprint(connection: sqlite3.Connection) -> str:
             if row is not None:
                 try:
                     return f"{base}:g{row[1]!s}:r{int(row[0])}"
-                except (ValueError, TypeError):
+                except (ValueError, TypeError, OverflowError):
+                    # A corrupt non-finite REAL revision is not a trusted marker.
                     pass
     # A reservation can change pending -> unknown -> settled without changing
     # the row count. Hash every persisted obligation and ceiling (not just SUM),
