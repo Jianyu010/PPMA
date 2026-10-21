@@ -1,13 +1,15 @@
 """The deterministic stream rule: a disconnect's entries are recorded, a reconnect retires them
-(#603, ``core/ingestor/liveness.py``)."""
+(#603, ``core/ingestor/liveness.py``) — in the same run as the disconnect, after it, or never
+recorded at all when the reconnect was ingested first."""
 
 from typing import Any
 
 import pytest
 
 from ppma.core.decisions import Delta
+from ppma.core.ingestor.ingestor import Prepared
 from ppma.core.liveness import STREAM_STATUS
-from ppma.core.records import outage_key
+from ppma.core.records import outage_key, stream_key
 from ppma.core.surface.entry import Lifecycle, Origin, Tier
 from tests.core.ingestor.helpers import (
     DECISION,
@@ -88,7 +90,7 @@ async def test_an_entry_the_disconnect_only_reinforced_is_not_recorded() -> None
     proposal = await ingestor.ingest(
         SPACE, stream_event("disconnected"), skip_gate=True, decision_id=DECISION
     )
-    assert keys(proposal, "streams/outages/") == []
+    assert keys(proposal, "outages/") == []
     assert "stream outage" not in proposal.rationale
 
 
@@ -148,3 +150,79 @@ async def test_a_reconnect_without_retirable_entries_changes_nothing() -> None:
     )
     assert "s1" not in proposal.changed
     assert "stream reconnect" not in proposal.rationale
+
+
+async def test_a_reconnect_in_the_same_burst_retires_what_the_disconnect_shaped() -> None:
+    """One run can hold a disconnect and its reconnect (#859 burst): the disconnect's record
+    is not committed yet when the ok is handled, so the ok must retire what it shaped from
+    what this run built, not from committed state."""
+    ingestor, _, _ = build(
+        {
+            "ingest.extract": extract(record("fact", "notes command stream disconnected")),
+            "ingest.burst_jurisdiction": jurisdiction(observe(0, 0.6)),
+        }
+    )
+    disconnect = await ingestor.prepare(SPACE, stream_event("disconnected"), decision_id=DECISION)
+    reconnect = await ingestor.prepare(
+        SPACE, stream_event("ok", message_id=EVENT3), decision_id=DECISION
+    )
+    assert isinstance(disconnect, Prepared)
+    assert isinstance(reconnect, Prepared)
+    proposal = await ingestor.judge(SPACE, (disconnect, reconnect), decision_id=DECISION)
+
+    shaped = entries_of(proposal)["e0001"]
+    assert not shaped.active
+    assert shaped.lifecycle.reason == "notes's command stream reconnected"
+    assert delta(proposal, outage_key("notes"))["entries"] == ["e0001"]
+    assert "stream outage: e0001 holds notes's disconnect" in proposal.rationale
+    assert "stream reconnect: retired e0001" in proposal.rationale
+
+
+async def test_a_disconnect_ingested_after_its_reconnect_never_records() -> None:
+    """A disconnect handled after its reconnect (a fast wake's continuation, a refusal
+    re-read) would record entries no later ok can retire: the stream record PPMA committed
+    with the ok already says the stream is back, so the Core retires them at once."""
+    ingestor, _, state = build(DISCONNECT_SCRIPT)
+    await write(
+        state,
+        SPACE,
+        (Delta(stream_key("notes"), {"state": "ok", "since": at(1).isoformat()}),),
+    )
+    proposal = await ingestor.ingest(
+        SPACE, stream_event("disconnected"), skip_gate=True, decision_id=DECISION
+    )
+    shaped = entries_of(proposal)["e0001"]
+    assert not shaped.active
+    assert shaped.lifecycle.reason == "notes's command stream reconnected"
+    assert keys(proposal, "outages/") == []
+    assert "stream outage" not in proposal.rationale
+    assert "stream already ok: retired e0001" in proposal.rationale
+
+
+async def test_the_outage_record_lives_outside_the_streams_prefix() -> None:
+    """``streams/`` is app -> stream state the Commander reads (``core/commander/call.py``):
+    an outage record under it would read as a fake app ``outages/<app>``."""
+    ingestor, _, _ = build(DISCONNECT_SCRIPT)
+    proposal = await ingestor.ingest(
+        SPACE, stream_event("disconnected"), skip_gate=True, decision_id=DECISION
+    )
+    assert keys(proposal, "outages/") == ["outages/notes"]
+    assert keys(proposal, "streams/") == []
+
+
+async def test_a_repeat_disconnect_keeps_the_still_active_entries_it_inherits() -> None:
+    """A repeat disconnect (e.g. after a restart) replaced the record, so the entries the
+    previous outage surfaced were never retired by a later ok: the new record merges what
+    the old one named and is still active."""
+    ingestor, _, state = build(DISCONNECT_SCRIPT)
+    await seed(state, entry("s1", text="notes command stream disconnected", until=at(24)))
+    retired = entry("gone", text="notes command stream disconnected").model_copy(
+        update={"lifecycle": Lifecycle(state="retired", reason="already gone")}
+    )
+    await seed(state, retired)
+    await write(state, SPACE, (await outage("notes", "s1", "gone"),))
+    proposal = await ingestor.ingest(
+        SPACE, stream_event("disconnected"), skip_gate=True, decision_id=DECISION
+    )
+    assert delta(proposal, outage_key("notes"))["entries"] == ["e0001", "s1"]
+    assert "stream outage: e0001 holds notes's disconnect" in proposal.rationale

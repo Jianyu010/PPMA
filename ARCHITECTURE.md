@@ -825,8 +825,9 @@ an ingestion commit is two calls, one commit each, and never a second commit per
   that holds it, and wakes the Commander (rule 12). A confirmed command-stream outage and its
   recovery also go through ordinary intake, but whether the outage's entry still holds is not the
   model's to judge: the Core records the entries a disconnect event created under
-  `streams/outages/<app>` and retires them when an `ok` status of the same app is ingested
-  (`core/ingestor/liveness.py`, #603). **Batch
+  `outages/<app>` and retires them when an `ok` status of the same app is ingested — in the
+  same run, a later one, or at once when the ok was ingested first (`core/ingestor/liveness.py`,
+  #603). **Batch
   intake**: an import session (`import.started` … `import.finished`) is held record-only by the
   router and ingested on close in chunks of whole days, extract and jurisdiction per chunk, each
   chunk a resumable commit.
