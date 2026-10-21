@@ -22,6 +22,7 @@ from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
 from ppma.hyper_agent.adapters.agents.runtime import RuntimeAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.ports import (
+    AskAnswer,
     AskBudget,
     AskRequest,
     EngineTrust,
@@ -35,10 +36,24 @@ from time import sleep
 import sys
 from tests.hyper_agent.conformance.fake_http_engine import EngineReply, fake_http_engine
 with fake_http_engine([EngineReply(content='yes')]) as engine:
-    Path(sys.argv[1]).write_text(engine.base_url, encoding='utf-8')
+    endpoint = Path(sys.argv[1])
+    staged = endpoint.with_suffix(".tmp")
+    staged.write_text(engine.base_url, encoding="utf-8")
+    staged.replace(endpoint)
     while True:
         sleep(1)
 """
+
+
+def _stop_child(child: subprocess.Popen[bytes]) -> None:
+    """Bounded stop with kill-and-reap if graceful termination does not finish."""
+    if child.poll() is None:
+        child.terminate()
+    try:
+        child.wait(timeout=3.0)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.wait(timeout=3.0)
 
 
 @contextmanager
@@ -53,20 +68,16 @@ def _external_s1(endpoint_file: Path) -> Iterator[tuple[subprocess.Popen[bytes],
     try:
         deadline = monotonic() + 10.0
         while not endpoint_file.exists():
-            assert child.poll() is None, "the fake local S1 process exited during startup"
-            assert monotonic() < deadline, "the fake local S1 process did not become ready"
+            if child.poll() is not None:
+                raise RuntimeError("the fake local S1 process exited during startup")
+            if monotonic() >= deadline:
+                raise TimeoutError("the fake local S1 process did not become ready")
             sleep(0.025)
         address = endpoint_file.read_text(encoding="utf-8")
         assert address.startswith("http://127.0.0.1:"), "fake server must bind loopback"
         yield child, address
     finally:
-        if child.poll() is None:
-            child.terminate()
-        try:
-            child.wait(timeout=3.0)
-        except subprocess.TimeoutExpired:
-            child.kill()
-            child.wait(timeout=3.0)
+        _stop_child(child)
 
 
 def _request() -> AskRequest:
@@ -98,14 +109,16 @@ def test_killed_external_s1_falls_back_and_manual_reattach_recovers(tmp_path: Pa
 
     with _external_s1(tmp_path / "first-endpoint") as (child, address):
         runtime.replace("system1", _local_s1(address))
-        first = asyncio.run(runtime.ask(_request()))
+        async def fail_over() -> tuple[AskAnswer, AskAnswer]:
+            first_answer = await runtime.ask(_request())
+            await asyncio.to_thread(_stop_child, child)
+            fallback_answer = await runtime.ask(_request())
+            return first_answer, fallback_answer
+
+        first, fallback = asyncio.run(fail_over())
         assert first.options == {"yes": 1.0, "no": 0.0}
         assert first.provenance.adapter == "openai"
         assert first.calls == 1
-
-        child.terminate()
-        child.wait(timeout=3.0)
-        fallback = asyncio.run(runtime.ask(_request()))
         assert fallback.options == {"yes": 0.0, "no": 1.0}
         assert fallback.provenance.adapter == "fake"
         assert fallback.calls == 2, "one failed HTTP attempt and one Main answer"
