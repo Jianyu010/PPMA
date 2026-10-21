@@ -181,6 +181,12 @@ def test_tier1_uses_the_latest_run_of_each_check() -> None:
     assert tier1_problems([GREEN[0]], REQUIRED) == ["`hygiene` has not run on this commit"]
 
 
+def test_tier1_treats_a_queued_rerun_as_the_newest_run() -> None:
+    queued = {"name": "hygiene", "status": "queued", "conclusion": None, "started_at": None}
+    assert tier1_problems([queued, *GREEN], REQUIRED) == ["`hygiene` is still queued"]
+    assert tier1_problems([*GREEN, queued], REQUIRED) == ["`hygiene` is still queued"]
+
+
 def test_finish_posts_success_only_for_the_current_head_with_ready(autos: list[int]) -> None:
     pr = {"head": {"sha": "abc1234def"}, "labels": [{"name": LABEL}]}
     gh = FakeGitHub(pull=pr)

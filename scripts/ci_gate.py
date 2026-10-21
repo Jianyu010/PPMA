@@ -307,12 +307,17 @@ class GitHub:
         self.call("POST", f"/statuses/{sha}", body)
 
 
+def _started(run: dict[str, Any]) -> str:
+    """Sort key for check runs of one name: a queued run (``started_at`` null) is the newest."""
+    return str(run.get("started_at") or "\uffff")
+
+
 def tier1_problems(runs: list[dict[str, Any]], required: list[str]) -> list[str]:
     """Which required tier-1 checks have not passed (missing, running, or not successful)."""
     latest: dict[str, dict[str, Any]] = {}
     for run in runs:
         name = run.get("name", "")
-        if name not in latest or run.get("started_at", "") > latest[name].get("started_at", ""):
+        if name not in latest or _started(run) > _started(latest[name]):
             latest[name] = run
     problems = []
     for name in required:
