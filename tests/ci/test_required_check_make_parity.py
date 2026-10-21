@@ -56,7 +56,7 @@ def _assert_required_parity(workflow: str, makefile: str) -> None:
         assert "|| true" not in step, f"{name}: masked gate failure"
         positions.append(workflow.index(f"      - name: {name}\n"))
     assert positions == sorted(positions), "CI gates differ from local make check order"
-    assert 'steps.tags.outcome == \'success\'' in _step(
+    assert "steps.tags.outcome == 'success'" in _step(
         workflow, "Contract breaking change (make contracts-breaking)"
     ), "breaking checks must fail closed if the tags lookup fails"
 
