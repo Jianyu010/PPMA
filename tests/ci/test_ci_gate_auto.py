@@ -480,6 +480,16 @@ def test_a_base_change_makes_earlier_evidence_stale() -> None:
     assert _state(gh) == "success"
 
 
+def test_a_queued_run_after_a_base_change_is_not_stale_evidence() -> None:
+    gh = FakeGitHub()
+    gh.base_changed = "2"
+    queued: dict[str, Any] = {**GREEN[0], "status": "queued", "conclusion": None}
+    queued["started_at"] = None
+    gh.runs = [GREEN[0], queued, {**GREEN[1], "started_at": "3"}]  # the queued run supersedes
+    assert "before the PR's base changed" not in _reason(gh)
+    assert "`check` is still queued" in _reason(gh)
+
+
 def test_draft_conversions_re_evaluate_the_route() -> None:
     gh = FakeGitHub()
     gh.pr["draft"] = True
