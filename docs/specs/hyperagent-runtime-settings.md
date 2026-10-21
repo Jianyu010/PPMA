@@ -42,10 +42,15 @@ credentials travel through subprocess pipes, never argv, environment or files.
 The Windows helper is bounded to 15 seconds and its stderr is not exposed.
 
 Only non-secret settings are written to JSON atomically with owner-only modes.
-API responses return `has_api_key`, never the key. A blank key keeps the existing
-credential at the same endpoint; changing the endpoint clears it unless a new
-key is supplied. Disconnect removes the credential. Remote HTTP endpoints require
-the GUI's explicit insecure-HTTP checkbox; HTTPS is the default requirement.
+API responses return `has_api_key`, never the key. The keychain entry stores the
+base URL beside the key (`{"base_url": …, "key": …}`), and the key is handed out —
+to the saved engine, draft tests, health probes and `has_api_key` — only when the
+entry was saved for the URL the request targets (#936); a plain pre-#936 entry is
+bound once, on first load, to the URL `engines.json` names for its slot, and
+rewritten bound right away. A blank key keeps the existing credential at the same
+endpoint; changing the endpoint clears it unless a new key is supplied. Disconnect
+removes the credential. Remote HTTP endpoints require the GUI's explicit
+insecure-HTTP checkbox; HTTPS is the default requirement.
 
 Each slot remembers every backend's last saved settings (#904), under `remembered` in
 `engines.json` (never a credential; never a trust pin) and in `EngineView.remembered` with

@@ -20,7 +20,11 @@ are persisted, under ``"dispatch"`` in engines.json.
 Each slot also remembers every backend's last saved settings (#904), under ``"remembered"``:
 switching the slot to another backend and back offers them again. A slot's API key stays in the
 keychain while the slot uses a CLI backend, for the base URL it was saved with; another URL, a
-cleared key or removing the slot's model (kind ``None``) deletes it, as before.
+cleared key or removing the slot's model (kind ``None``) deletes it, as before. The keychain entry
+stores that URL beside the key (``{"base_url": …, "key": …}``), and the key is handed out — on
+load, for draft probes, for the health probe and for ``has_api_key`` — only when the entry was
+saved for the URL the request targets (#936); a pre-#936 plain entry is bound, once, to the URL
+the settings file names for its slot and rewritten in the bound form right away.
 """
 
 from __future__ import annotations
@@ -353,6 +357,35 @@ class OSKeychain:
             raise RuntimeError("OS keychain could not remove the credential") from exc
 
 
+def _pack_key(base_url: str, key: str) -> str:
+    """The keychain value for a slot's API key: the key and the URL it is for (#936)."""
+    return json.dumps({"base_url": base_url, "key": key})
+
+
+def _unpack_key(value: str | None) -> tuple[str | None, str | None]:
+    """A keychain entry as ``(bound base URL, key)`` (#936).
+
+    A value that is not the bound form is a pre-#936 plain key: it carries no URL of
+    its own, so only the first load may bind it, to the URL the settings file names
+    for its slot; every other reader hands it out for no URL at all.
+    """
+    if not isinstance(value, str) or not value:
+        return None, None
+    try:
+        entry = json.loads(value)
+    except ValueError:
+        return None, value
+    if (
+        isinstance(entry, dict)
+        and isinstance(entry.get("base_url"), str)
+        and entry["base_url"]
+        and isinstance(entry.get("key"), str)
+        and entry["key"]
+    ):
+        return entry["base_url"], entry["key"]
+    return None, value
+
+
 def _url(value: str, *, allow_insecure_http: bool) -> str:
     """Reject credentials in URLs and insecure remote endpoints for API keys."""
     url = value.strip().rstrip("/")
@@ -526,7 +559,7 @@ class EngineManager:
         self._remembered: dict[str, dict[str, dict[str, Any]]] = {slot: {} for slot in SLOTS}
         # Per slot, per provider (``_provider_key``): the owner's own pin for it (#789).
         self._pins: dict[str, dict[str, dict[str, Any]]] = {slot: {} for slot in SLOTS}
-        # The slot's API key is in the keychain, for its current or remembered openai URL.
+        # The slot's API key is in the keychain, bound to its current or remembered openai URL.
         self._has_key: dict[str, bool] = {slot: False for slot in SLOTS}
         self._status: dict[str, Literal["not_configured", "untested", "works", "failing"]] = {
             slot: "not_configured" for slot in SLOTS
@@ -602,7 +635,11 @@ class EngineManager:
                 self._pins[slot] = _with_pin(self._load_pins(slot, data.get("pins", {})), config)
                 if config["kind"] is not None:
                     try:
-                        secret = self._secrets.get(slot) if config["kind"] == "openai" else None
+                        secret = (
+                            self._load_key(slot, config["base_url"])
+                            if config["kind"] == "openai"
+                            else None
+                        )
                         self._has_key[slot] = bool(secret)
                         self.agent.replace(slot, self._guarded(config, self._build(config, secret)))
                         self._status[slot] = "untested"
@@ -612,7 +649,8 @@ class EngineManager:
                     if config["kind"] != "openai" and "openai" in self._remembered[slot]:
                         # Only what the summary says of a remembered key: never fails the slot.
                         try:
-                            self._has_key[slot] = bool(self._secrets.get(slot))
+                            remembered_url = self._remembered[slot]["openai"].get("base_url")
+                            self._has_key[slot] = bool(self._load_key(slot, remembered_url))
                         except RuntimeError:
                             self._has_key[slot] = False
             # The dispatch roster's check-ins (#855): a file without the key (before #855)
@@ -629,6 +667,23 @@ class EngineManager:
             # Do not mask malformed local configuration by silently using fake inference.
             self._status["main"] = "failing"
             self._detail["main"] = f"Cannot load engine settings: {type(exc).__name__}"
+
+    def _load_key(self, slot: Slot, base_url: str | None) -> str | None:
+        """The slot's keychain key for ``base_url``, binding a plain entry once (#936).
+
+        The key is handed out only when the keychain entry says it was saved for this
+        URL. A pre-#936 plain entry is bound, once, to the URL the settings file names
+        for the slot and rewritten in the bound form right away.
+        """
+        bound, key = _unpack_key(self._secrets.get(slot))
+        if key is None:
+            return None
+        if bound is None:
+            if not isinstance(base_url, str) or not base_url:
+                return None
+            self._secrets.set(slot, _pack_key(base_url, key))
+            return key
+        return key if bound == base_url else None
 
     @staticmethod
     def _load_remembered(
@@ -905,36 +960,47 @@ class EngineManager:
             cli = config["kind"] is not None and config["kind"] != "openai"
             if cli and not change.clear_api_key:
                 # A CLI backend leaves the API key where it is: no keychain access at all.
-                old_secret = new_secret = None
+                old_entry = new_entry = None
+                api_key = None
                 changed_key = False
             else:
-                old_secret = self._secrets.get(slot) if keyed is not None else None
+                old_entry = self._secrets.get(slot) if keyed is not None else None
+                bound, saved_key = _unpack_key(old_entry)
+                # The key is kept only when the keychain entry itself was saved for the
+                # URL being configured (#936); the file's word alone is not enough.
                 keep_key = (
                     config["kind"] == "openai"
                     and keyed is not None
                     and change.api_key is None
                     and not change.clear_api_key
                     and keyed.get("base_url") == config.get("base_url")
+                    and bound == config.get("base_url")
                 )
-                new_secret = (
-                    (old_secret if keep_key else change.api_key)
-                    if config["kind"] == "openai" and not change.clear_api_key
-                    else None
-                )
-                changed_key = old_secret != new_secret
-            replacement = self._guarded(config, self._build(config, new_secret))
+                if config["kind"] == "openai" and not change.clear_api_key:
+                    if keep_key:
+                        new_entry, api_key = old_entry, saved_key
+                    elif change.api_key:
+                        # A newly saved key is stored bound to its URL (#936).
+                        new_entry = _pack_key(config["base_url"], change.api_key)
+                        api_key = change.api_key
+                    else:
+                        new_entry = api_key = None
+                else:
+                    new_entry = api_key = None
+                changed_key = old_entry != new_entry
+            replacement = self._guarded(config, self._build(config, api_key))
             try:
                 if changed_key:
-                    if new_secret:
-                        self._secrets.set(slot, new_secret)
+                    if new_entry:
+                        self._secrets.set(slot, new_entry)
                     else:
                         self._secrets.delete(slot)
                 self._persist(next_config, dispatch, remembered, pins)
             except Exception:
                 if changed_key:
                     try:
-                        if old_secret:
-                            self._secrets.set(slot, old_secret)
+                        if old_entry:
+                            self._secrets.set(slot, old_entry)
                         else:
                             self._secrets.delete(slot)
                     except Exception:
@@ -946,7 +1012,7 @@ class EngineManager:
                 self._remembered = remembered
                 self._pins = pins
                 if not cli or change.clear_api_key:
-                    self._has_key[slot] = bool(new_secret)
+                    self._has_key[slot] = bool(api_key)
                 self._status[slot] = "untested" if replacement is not None else "not_configured"
                 self._detail[slot] = None
                 self._last_health[slot] = 0.0
@@ -1009,12 +1075,17 @@ class EngineManager:
         try:
             if config["kind"] == "openai":
                 try:
-                    key = await asyncio.to_thread(self._secrets.get, slot)
+                    entry = await asyncio.to_thread(self._secrets.get, slot)
                 except RuntimeError:
                     result = (False, "OS keychain is unavailable")
                 else:
+                    # The probe dials the configured URL: only a key bound to it (#936).
+                    bound, key = _unpack_key(entry)
                     result = await asyncio.to_thread(
-                        _model_ready, config["base_url"], config["model"], key
+                        _model_ready,
+                        config["base_url"],
+                        config["model"],
+                        key if bound == config["base_url"] else None,
                     )
             else:
                 result = await asyncio.to_thread(_cli_ready, config["kind"], self.path.parent)
@@ -1107,9 +1178,13 @@ class EngineManager:
                 keyed = (
                     current if current["kind"] == "openai" else self._remembered[slot].get("openai")
                 )
-                # The key of the slot's current or remembered openai backend (#904).
+                # The key of the slot's current or remembered openai backend (#904) ...
                 matches = keyed is not None and keyed.get("base_url") == base_url
-            return self._secrets.get(slot) if matches else None
+            if not matches:
+                return None
+            # ... and only when the keychain entry itself is bound to that URL (#936).
+            bound, key = _unpack_key(self._secrets.get(slot))
+            return key if bound == base_url else None
 
     async def probe(self, slot: Slot, change: EngineUpdate) -> EngineView:
         """Test unsaved editor values without persisting, swapping engines or changing health.
