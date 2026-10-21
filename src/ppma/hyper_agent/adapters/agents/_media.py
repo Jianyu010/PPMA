@@ -86,20 +86,33 @@ def _decode_data_uri(name: str, uri: str) -> tuple[str, bytes]:
     try:
         media_type, is_base64, payload = _split_data_uri(uri)
         if is_base64:
+            # Bound the raw input *before* split/join allocates another copy.
+            # Keep a small allowance for transport whitespace.
+            encoded_cap = 4 * ((MAX_INLINE_BYTES + 2) // 3)
+            if len(payload) > encoded_cap + 4096:
+                error = AttachmentError(f"attachment {name!r}: data: URI exceeds inline limit")
+                error.calls = 0
+                raise error
             compact = "".join(payload.split())
-            # At most this many Base64 characters can encode MAX_INLINE_BYTES.
-            if len(compact) > 4 * ((MAX_INLINE_BYTES + 2) // 3):
+            if len(compact) > encoded_cap:
                 error = AttachmentError(f"attachment {name!r}: data: URI exceeds inline limit")
                 error.calls = 0
                 raise error
             data = base64.b64decode(compact, validate=True)
         else:
-            # Even fully percent-escaped input needs <= 3 characters per byte.
-            # Count every '%' as an escape for a conservative lower bound.
-            if (
-                len(payload) > 3 * MAX_INLINE_BYTES
-                or len(payload) - 2 * payload.count("%") > MAX_INLINE_BYTES
-            ):
+            # Each valid %XX escape saves at most two bytes. Work in UTF-8
+            # byte lengths, not Python characters: non-ASCII can expand 4x.
+            # Scan fixed-size chunks so preflight itself stays memory bounded.
+            too_big = len(payload) > 3 * MAX_INLINE_BYTES
+            if not too_big:
+                encoded_len = 0
+                discount = 2 * payload.count("%")
+                for start in range(0, len(payload), 64 * 1024):
+                    encoded_len += len(payload[start : start + 64 * 1024].encode("utf-8"))
+                    if encoded_len - discount > MAX_INLINE_BYTES:
+                        too_big = True
+                        break
+            if too_big:
                 error = AttachmentError(f"attachment {name!r}: data: URI exceeds inline limit")
                 error.calls = 0
                 raise error
