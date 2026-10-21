@@ -1,0 +1,1 @@
+- 2026-10-21 — **HyperAgent physical re-ask conformance (#161)**: Offline OpenAI HTTP and Claude Code runner probes independently assert exactly two physical invocations on repaired and terminal double-invalid answers, so a misleading `AskAnswer.calls` cannot conceal extra engine work.
