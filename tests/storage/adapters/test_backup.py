@@ -9,6 +9,7 @@ import pytest
 
 from ppma.storage.adapters import backup as backup_module
 from ppma.storage.adapters.backup import BackupError, BackupRoot, find_copy, restore
+from ppma.storage.adapters.monetary_budget import SqliteMonetaryBudget
 from ppma.storage.adapters.sqlite import SqliteStateStore
 
 T0 = datetime(2026, 10, 17, 9, 0, tzinfo=UTC)
@@ -349,3 +350,46 @@ async def test_a_state_file_a_cut_off_write_left_is_swept(tmp_path: Path, data: 
     assert await root.run_if_due() is None
     assert not orphan.exists()
     assert unrelated.exists()  # never ours: never removed
+
+
+@pytest.mark.anyio
+async def test_due_backup_captures_budget_only_liability_changes(
+    tmp_path: Path, data: Path
+) -> None:
+    """#157 B4: reserve/unknown/settle must trigger a backup without a Core commit."""
+    store = data / "ppma.sqlite"
+    await _schema(store)
+    clock = Clock()
+    root = _root(tmp_path, data, clock)
+    first = await root.run_if_due()
+    assert first is not None and first.outcome == "ok"
+    assert await root.run_if_due() is None
+
+    async with SqliteMonetaryBudget(store) as budget:
+        await budget.reserve(
+            "me", "dispatch-1", "physical-1", at=T0,
+            daily_ceiling=100, dispatch_ceiling=100, amount=60,
+        )
+        reserved = await root.run_if_due()
+        assert reserved is not None and reserved.outcome == "ok"
+        assert reserved.copy != first.copy
+        assert await root.run_if_due() is None
+
+        await budget.mark_unknown("physical-1")
+        unknown = await root.run_if_due()
+        assert unknown is not None and unknown.outcome == "ok"
+        assert unknown.copy != reserved.copy
+        assert await root.run_if_due() is None
+
+        await budget.settle("physical-1", actual=20)
+        settled = await root.run_if_due()
+        assert settled is not None and settled.outcome == "ok"
+        assert settled.copy != unknown.copy
+        assert await root.run_if_due() is None
+
+    # The snapshot, not just the live file, must hold the final obligation.
+    assert settled.copy is not None
+    async with SqliteMonetaryBudget(root.root / settled.copy / "ppma.sqlite") as restored:
+        attempt = await restored.get("physical-1")
+        assert attempt is not None
+        assert (attempt.status, attempt.actual, attempt.reserved) == ("settled", 20, 60)

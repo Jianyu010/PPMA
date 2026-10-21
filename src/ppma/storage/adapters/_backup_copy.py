@@ -83,10 +83,11 @@ def fsync(path: Path) -> None:
 
 
 def fingerprint(connection: sqlite3.Connection) -> str:
-    """What changes with every commit: the summed space versions and the ledger's size.
+    """Snapshot identity for Core commits *and* standalone S2 budget liabilities.
 
-    A state commit bumps its space's version and the ledger only grows, so two equal
-    fingerprints mean nothing was committed in between.
+    Budget reservations and settlements do not bump Core space_versions/events.
+    Include their persisted rows, or a timer may skip the only copy of an
+    unknown-cost liability. No budget tables on an older store keeps its old marker.
     """
     try:
         versions = connection.execute("SELECT COALESCE(SUM(version), 0) FROM space_versions")
@@ -97,7 +98,33 @@ def fingerprint(connection: sqlite3.Connection) -> str:
         events = int(connection.execute("SELECT COUNT(*) FROM events").fetchone()[0])
     except sqlite3.OperationalError:
         events = 0
-    return f"v{version_sum}:e{events}"
+    base = f"v{version_sum}:e{events}"
+    tables = {
+        str(row[0])
+        for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' "
+            "AND name IN ('budget_days', 'budget_dispatches', 'budget_reservations')"
+        )
+    }
+    if not tables:
+        return base
+    # A reservation can change pending -> unknown -> settled without changing
+    # the row count. Hash every persisted obligation and ceiling (not just SUM),
+    # streaming rows to avoid materialising the ledger in memory.
+    budget = hashlib.sha256()
+    for table, order in (
+        ("budget_days", "space, utc_day"),
+        ("budget_dispatches", "dispatch_id"),
+        ("budget_reservations", "attempt_id"),
+    ):
+        if table not in tables:
+            continue
+        budget.update(table.encode("ascii"))
+        budget.update(b"\0")
+        for row in connection.execute(f"SELECT * FROM {table} ORDER BY {order}"):
+            budget.update(repr(row).encode("utf-8"))
+            budget.update(b"\0")
+    return f"{base}:b{budget.hexdigest()}"
 
 
 def live_fingerprint(store: Path) -> str | None:
