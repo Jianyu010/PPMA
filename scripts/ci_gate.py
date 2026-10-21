@@ -317,13 +317,19 @@ def _started(run: dict[str, Any]) -> tuple[int, str]:
     return int(run.get("id") or 0), str(run.get("started_at") or "\uffff")
 
 
-def tier1_problems(runs: list[dict[str, Any]], required: list[str]) -> list[str]:
-    """Which required tier-1 checks have not passed (missing, running, or not successful)."""
+def latest_runs(runs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """The newest check run of each name; an older run of the same name is superseded."""
     latest: dict[str, dict[str, Any]] = {}
     for run in runs:
         name = run.get("name", "")
         if name not in latest or _started(run) > _started(latest[name]):
             latest[name] = run
+    return latest
+
+
+def tier1_problems(runs: list[dict[str, Any]], required: list[str]) -> list[str]:
+    """Which required tier-1 checks have not passed (missing, running, or not successful)."""
+    latest = latest_runs(runs)
     problems = []
     for name in required:
         found = latest.get(name)
@@ -625,8 +631,8 @@ def auto_problems(
     since = gh.base_changed_at(number)
     runs = gh.check_runs(sha)
     if since and any(
-        r.get("name") in required and r.get("started_at") and str(r["started_at"]) < since
-        for r in runs
+        name in required and r.get("started_at") and str(r["started_at"]) < since
+        for name, r in latest_runs(runs).items()
     ):
         return ["tier 1 ran before the PR's base changed; push to run it again"]
     problems = tier1_problems(runs, required)
