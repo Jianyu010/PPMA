@@ -1,0 +1,174 @@
+"""The sweep's request for an AI relevance re-check (scripts/ci_gate.py, #1027)."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any, cast
+
+import pytest
+
+from scripts import ci_gate
+from scripts.ci_gate import GitHub, request_relevance
+from scripts.ci_pr_relevance import MERGE_THRESHOLD
+
+SHA = "a" * 40
+CREATED = "2026-10-15T00:00:00Z"
+NOW = datetime(2026, 10, 20, tzinfo=UTC).timestamp()
+PROBLEM = (
+    f"{MERGE_THRESHOLD}+ PRs merged since the last relevance review;"
+    " a maintainer must renew `pr/still-relevant`"
+)
+PULL: dict[str, Any] = {
+    "number": 23,
+    "created_at": CREATED,
+    "labels": [],
+    "head": {"sha": SHA},
+}
+
+
+class Fake:
+    """Comments, review runs and the writes the request makes."""
+
+    repo = "owner/project"
+
+    def __init__(self) -> None:
+        self.comments: list[dict[str, Any]] = []
+        self.runs: list[dict[str, Any]] = []
+        self.posts: list[tuple[int, str]] = []
+        self.reruns: list[str] = []
+
+    def pages(self, path: str, key: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
+        if path.endswith("/comments"):
+            return self.comments
+        return []
+
+    def review_runs(self, sha: str) -> list[dict[str, Any]]:
+        return self.runs
+
+    def comment(self, number: int, body: str) -> None:
+        self.posts.append((number, body))
+
+    def call(self, method: str, path: str, body: Any = None) -> Any:
+        if path.endswith("/rerun"):
+            self.reruns.append(path)
+        return None
+
+
+def run(number: int, **over: Any) -> dict[str, Any]:
+    return {
+        "id": number,
+        "event": "pull_request_target",
+        "head_sha": SHA,
+        "status": "completed",
+        "conclusion": "success",
+        "run_started_at": f"2026-10-1{number}T00:00:00Z",
+        "updated_at": f"2026-10-1{number}T01:00:00Z",
+        **over,
+    }
+
+
+def request_comment(since: str = CREATED, created: str = "2026-10-19T00:00:00Z") -> dict[str, Any]:
+    return {
+        "user": {"login": ci_gate.REVIEW_AUTHOR},
+        "created_at": created,
+        "body": f"<!-- opencode-relevance:request sha={SHA} since={since} -->\nplease re-check",
+    }
+
+
+def test_a_new_request_posts_once_and_re_runs_the_newest_completed_review() -> None:
+    gh = Fake()
+    gh.runs = [run(7), run(9), run(8)]
+    note = request_relevance(cast(GitHub, gh), PULL, [PROBLEM], now=NOW)
+    assert note == "relevance re-check requested"
+    assert len(gh.posts) == 1
+    number, body = gh.posts[0]
+    assert number == 23
+    marker = f"<!-- opencode-relevance:request sha={SHA} since={CREATED} -->"
+    assert body.splitlines()[0] == marker
+    assert "Asking the OpenCode reviewer to re-check" in body
+    assert gh.reruns == ["/actions/runs/9/rerun"]
+
+
+def test_a_recent_request_for_the_same_checkpoint_is_not_reposted() -> None:
+    gh = Fake()
+    gh.comments = [request_comment(created="2026-10-19T23:00:00Z")]
+    gh.runs = [run(7)]
+    note = request_relevance(cast(GitHub, gh), PULL, [PROBLEM], now=NOW)
+    assert note == "relevance re-check requested"
+    assert gh.posts == []
+    assert gh.reruns == []
+
+
+def test_three_requests_per_head_is_the_limit() -> None:
+    gh = Fake()
+    gh.comments = [request_comment() for _ in range(3)]
+    gh.runs = [run(7)]
+    note = request_relevance(cast(GitHub, gh), PULL, [PROBLEM], now=NOW)
+    assert "maintainer must add `pr/still-relevant`" in note
+    assert gh.posts == []
+    assert gh.reruns == []
+
+
+@pytest.mark.parametrize(
+    ("runs", "expected"),
+    [
+        ([run(7, status="in_progress", conclusion=None)], []),
+        (
+            [run(7, status="in_progress", conclusion=None), run(6)],
+            ["/actions/runs/6/rerun"],
+        ),
+    ],
+)
+def test_an_in_progress_run_is_never_re_run(
+    runs: list[dict[str, Any]], expected: list[str]
+) -> None:
+    gh = Fake()
+    gh.runs = runs
+    request_relevance(cast(GitHub, gh), PULL, [PROBLEM], now=NOW)
+    assert gh.reruns == expected
+
+
+class Judge:
+    """The reads ``_judge`` makes before it asks."""
+
+    repo = "owner/project"
+
+    def __init__(self) -> None:
+        self._pull = {**PULL, "state": "open", "draft": False, "mergeable": True}
+
+    def pull(self, number: int, wait: bool = True) -> dict[str, Any]:
+        return self._pull
+
+    def gate_description(self, sha: str) -> str:
+        return ""
+
+
+def _judge(monkeypatch: pytest.MonkeyPatch, problems: list[str]) -> list[list[str]]:
+    asked: list[list[str]] = []
+    monkeypatch.setattr(ci_gate, "auto_problems", lambda *a, **k: list(problems))
+    monkeypatch.setattr(ci_gate, "request_relevance", lambda gh, pull, found: asked.append(found))
+    monkeypatch.setattr(ci_gate, "_post", lambda *a, **k: False)
+    ci_gate._judge(cast(GitHub, Judge()), 23, [], "run", False)
+    return asked
+
+
+def test_the_sweep_asks_when_every_problem_is_recheckable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert _judge(monkeypatch, [PROBLEM]) == [[PROBLEM]]
+
+
+def test_the_sweep_never_asks_with_a_non_recheckable_problem(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    problems = [PROBLEM, "`check` concluded failure"]
+    assert _judge(monkeypatch, problems) == []
+
+
+def test_an_event_driven_judgement_never_asks(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[list[str]] = []
+    monkeypatch.setattr(ci_gate, "auto_problems", lambda *a, **k: [PROBLEM])
+    monkeypatch.setattr(ci_gate, "request_relevance", lambda gh, pull, found: asked.append(found))
+    monkeypatch.setattr(ci_gate, "_post", lambda *a, **k: False)
+    ci_gate.auto(cast(GitHub, Judge()), 23, [], "run", wait=True)
+    assert asked == []

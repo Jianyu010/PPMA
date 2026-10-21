@@ -87,6 +87,12 @@ REVIEW_FINDING = re.compile(r"<!--\s*opencode-review:finding=(F[1-9][0-9]*)\s*--
 FINDING_REPLY = re.compile(r"(?m)^\s*(?:Re:\s*)?(F[1-9][0-9]*)\s*[:-]\s*\S", re.I)
 REVIEW_HEADING = "### OpenCode review"
 REVIEW_CLEAN = "**Verdict: ✅ no blocking findings.**"
+RELEVANCE_REQUEST = re.compile(
+    r"<!--\s*opencode-relevance:request sha=([0-9a-f]{40})"
+    r" since=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\s*-->"
+)
+RELEVANCE_REQUESTS = 3
+RELEVANCE_WINDOW_S = 2 * 60 * 60
 CODEX = "chatgpt-codex-connector"
 CODEX_BLOCKING = re.compile(r"!\[P[01] Badge\]")
 MAINTAINER_ROLES = frozenset({"admin", "maintain"})
@@ -429,6 +435,70 @@ def rerun_review(gh: GitHub, sha: str, now: float | None = None) -> str:
     return f"review re-run ({attempt + 1}/{REVIEW_RERUNS})"
 
 
+def request_relevance(
+    gh: GitHub, pull: dict[str, Any], problems: list[str], now: float | None = None
+) -> str:
+    """Ask the reviewer to re-check this head against current main; a note if it did.
+
+    Called by the sweep only, for a PR whose problems an AI relevance re-check can clear. It
+    posts one request comment per head and re-runs the head's newest completed review run, at
+    most ``RELEVANCE_REQUESTS`` times, and never twice within ``RELEVANCE_WINDOW_S``.
+    """
+    number = int(pull["number"])
+    sha = str((pull.get("head") or {}).get("sha") or "")
+    if not problems or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        return ""
+    try:
+        from scripts.ci_pr_relevance import checkpoint
+
+        since = checkpoint(gh, pull)
+        if not since:
+            return ""
+        requests: list[tuple[str, str]] = []
+        for comment in gh.pages(f"/issues/{number}/comments"):
+            if (comment.get("user") or {}).get("login") != REVIEW_AUTHOR:
+                continue
+            found = RELEVANCE_REQUEST.search(str(comment.get("body") or ""))
+            if found and found.group(1) == sha:
+                requests.append((found.group(2), str(comment.get("created_at") or "")))
+        current = time.time() if now is None else now
+        if any(
+            marked >= since
+            and (stamp := _epoch(created)) is not None
+            and current - stamp <= RELEVANCE_WINDOW_S
+            for marked, created in requests
+        ):
+            return "relevance re-check requested"
+        if len(requests) >= RELEVANCE_REQUESTS:
+            return (
+                f"relevance re-check requested {len(requests)} times;"
+                " a maintainer must add `pr/still-relevant`"
+            )
+        runs = [
+            run
+            for run in gh.review_runs(sha)
+            if run.get("event") == "pull_request_target"
+            and run.get("head_sha") == sha
+            and run.get("status") == "completed"
+            and run.get("conclusion") != "skipped"
+        ]
+        if not runs:
+            return ""
+        run = max(runs, key=lambda r: str(r.get("run_started_at") or r.get("created_at") or ""))
+        gh.comment(
+            number,
+            f"<!-- opencode-relevance:request sha={sha} since={since} -->\n"
+            "Asking the OpenCode reviewer to re-check this PR against current main and its "
+            f"linked Issues: {problems[0]}.",
+        )
+        gh.call("POST", f"/actions/runs/{run['id']}/rerun")
+    except (urllib.error.URLError, TimeoutError, ValueError, KeyError, TypeError) as exc:
+        print(f"auto: relevance re-check for {sha[:7]} failed: {exc}")
+        return ""
+    print(f"auto: {sha[:7]} asked for a relevance re-check")
+    return "relevance re-check requested"
+
+
 def review_problems(
     sha: str, reviews: list[dict[str, Any]], runs: list[dict[str, Any]], since: str = ""
 ) -> list[str]:
@@ -697,6 +767,13 @@ def _judge(
         if note:  # first, since the status shows only the first problem
             problems.remove(NO_REVIEW)
             problems.insert(0, f"{NO_REVIEW}; {note}")
+    if not wait and problems:
+        from scripts.ci_pr_relevance import is_recheckable
+
+        if all(is_recheckable(p) for p in problems):
+            note = request_relevance(gh, pull, problems)
+            if note:  # first, since the status shows only the first problem
+                problems[0] = f"{note}; {problems[0]}"
     if not problems:
         if unknown:
             print(f"auto: #{number}: mergeable not computed yet; left for the next sweep")
