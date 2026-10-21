@@ -1,6 +1,6 @@
 # ADR-0042: Intake filters PPMA sets and lifts from what it knows
 
-- Status: Proposed
+- Status: Accepted (owner, 2026-10-21, #952)
 - Date: 2026-10-21
 
 ## Context
