@@ -5,7 +5,7 @@ from collections.abc import Coroutine
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -685,7 +685,7 @@ def test_revision_setup_failure_closes_owned_connection_but_not_injected(
     opened: list[sqlite3.Connection] = []
 
     def tracked_connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
-        connection = original(*args, **kwargs)
+        connection = cast(sqlite3.Connection, original(*args, **kwargs))
         opened.append(connection)
         return connection
 
