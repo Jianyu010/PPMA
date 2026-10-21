@@ -1005,3 +1005,64 @@ def test_a_failed_re_run_call_does_not_stop_the_sweep(monkeypatch: pytest.Monkey
     sweep(gh, REQUIRED, "run")
     assert gh.posted == []  # unchanged pending reason; the failed re-run is not a new verdict
     assert gh.gates[SHA] == "automatic route: no OpenCode review of this commit yet"
+
+
+class _Commenting(FakeGitHub):
+    """Also records PR comments and serves them back, like the conversation on GitHub."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.comments: list[dict[str, Any]] = []
+
+    def call(self, method: str, path: str, body: Any = None) -> Any:
+        if method == "POST" and path == "/issues/7/comments":
+            self.comments.append({"user": {"login": REVIEW_AUTHOR}, "body": body["body"]})
+            return None
+        return super().call(method, path, body)
+
+    def pages(self, path: str, key: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
+        return list(self.comments) if path == "/issues/7/comments" else []
+
+
+def _stale(monkeypatch: pytest.MonkeyPatch, problem: str) -> None:
+    monkeypatch.setattr(
+        "scripts.ci_pr_relevance.relevance_problems", lambda gh, pull, **k: [problem]
+    )
+
+
+def test_a_stale_relevance_verdict_fails_the_gate_and_says_why_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts.ci_pr_relevance import STALE_VERDICT
+
+    _stale(monkeypatch, f"{STALE_VERDICT}: #990 already does this; update the PR or close it")
+    gh = _Commenting()
+    assert _state(gh) == "failure"
+    assert "#990 already does this" in gh.posted[0][2]
+    assert len(gh.comments) == 1
+    assert f"ppma-gate:relevance-failed sha={SHA}" in gh.comments[0]["body"]
+    # The next sweep sees its own failure: neither the status nor the comment is repeated.
+    gh.gates[SHA] = gh.posted[0][2]
+    auto(gh, 7, REQUIRED, "run", wait=False)
+    assert len(gh.posted) == 1
+    assert len(gh.comments) == 1
+
+
+def test_no_relevance_verdict_after_every_re_check_fails_the_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stale(monkeypatch, f"{ci_gate.RELEVANCE_EXHAUSTED} (3 requests)")
+    gh = _Commenting()
+    assert _state(gh) == "failure"
+    assert len(gh.comments) == 1
+
+
+def test_a_stale_pr_waiting_for_its_re_check_stays_pending(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts.ci_pr_relevance import MERGE_THRESHOLD, RECHECK
+
+    _stale(monkeypatch, f"{MERGE_THRESHOLD}+ PRs merged since the last relevance review; {RECHECK}")
+    gh = _Commenting()
+    assert _state(gh) == "pending"
+    assert gh.comments == []

@@ -60,3 +60,28 @@ The old `pr/still-relevant` attestation can expire without its label
 disappearing; the gate evaluates its GitHub event timestamp rather than
 assuming any present label is fresh. As with every GitHub API-dependent gate,
 an outage keeps the PR blocked rather than silently bypassing the review.
+
+## Amendment 1 (2026-10-22, owner, #1027): the re-check is automated
+
+The maintainer label became a speed bump: after five merges nearly every open PR waited for a
+person, though the owner wants no human step on the automatic route. Changed:
+
+- The merge threshold is **twenty** merged PRs, not five. Linked Issue changes still count.
+- The applicability review is done by **main's OpenCode review**, not by a maintainer. Every
+  review now also judges relevance: given the PRs merged since the checkpoint (titles and changed
+  paths, overlaps marked) and the linked Issues' current text, is the PR still needed and
+  consistent with newer work? It writes a `Relevance:` line and an
+  `opencode-review:relevance=current|stale|unknown` marker under the verdict.
+- When the sweep finds a PR blocked only by staleness, the gate posts an
+  `opencode-relevance:request` comment and re-runs the head's `pull_request_target` review run
+  (at most three times per head). A review of the **current head**, produced by main's review
+  workflow, that says `current` is the new checkpoint. One that says `stale` **fails**
+  `merge-gate` (not pending) with its reason, and the gate comments once per head with the next
+  step: the PR was deemed not related to current main and does not merge until it is updated
+  and pushed (the new head's review judges again) or closed. A red check is what a monitoring
+  agent acts on; a pending one triggers nothing (#1063). Three re-checks without a verdict fail
+  the gate the same way.
+- The maintainer `pr/still-relevant` label stays as an optional override with the same rules; it
+  is never required. "Agents and CI must not self-approve" still holds for PR authors: the
+  attestation comes from main's review workflow, proved the same way as the review verdict, never
+  from the PR's own agent.

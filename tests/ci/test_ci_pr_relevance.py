@@ -475,11 +475,11 @@ def test_a_maintainer_label_still_clears_the_threshold_merges() -> None:
 def test_only_merge_and_issue_staleness_are_recheckable() -> None:
     assert is_recheckable(
         f"{MERGE_THRESHOLD}+ PRs merged since the last relevance review; "
-        f"a maintainer must renew `{ATTEST}`"
+        "the OpenCode review re-checks it automatically"
     )
     assert is_recheckable(
-        f"linked Issue #17 changed since the last relevance review; "
-        f"a maintainer must renew `{ATTEST}`"
+        "linked Issue #17 changed since the last relevance review; "
+        "the OpenCode review re-checks it automatically"
     )
     assert is_recheckable("linked Issue #17 requirements edited since the last relevance review")
     assert not is_recheckable("the OpenCode relevance re-check judged this PR stale: x")

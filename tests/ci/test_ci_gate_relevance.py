@@ -16,7 +16,7 @@ CREATED = "2026-10-15T00:00:00Z"
 NOW = datetime(2026, 10, 20, tzinfo=UTC).timestamp()
 PROBLEM = (
     f"{MERGE_THRESHOLD}+ PRs merged since the last relevance review;"
-    " a maintainer must renew `pr/still-relevant`"
+    " the OpenCode review re-checks it automatically"
 )
 PULL: dict[str, Any] = {
     "number": 23,
@@ -104,7 +104,7 @@ def test_three_requests_per_head_is_the_limit() -> None:
     gh.comments = [request_comment() for _ in range(3)]
     gh.runs = [run(7)]
     note = request_relevance(cast(GitHub, gh), PULL, [PROBLEM], now=NOW)
-    assert "maintainer must add `pr/still-relevant`" in note
+    assert note.startswith(ci_gate.RELEVANCE_EXHAUSTED)
     assert gh.posts == []
     assert gh.reruns == []
 

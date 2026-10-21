@@ -21,6 +21,9 @@ RELEVANCE = re.compile(
     r"<!--\s*opencode-review:relevance=(current|stale|unknown)"
     r" since=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\s*-->"
 )
+# Said by every problem an AI re-check can clear: the sweep asks for it, nobody adds a label.
+RECHECK = "the OpenCode review re-checks it automatically"
+STALE_VERDICT = "the OpenCode relevance re-check judged this PR stale"
 MERGE_PROBLEM = re.compile(r"\d+\+ PRs merged since the last relevance review")
 ISSUE_PROBLEM = re.compile(
     r"linked Issue #\d+ (?:changed|requirements edited) since the last relevance review"
@@ -156,11 +159,16 @@ def checkpoint(gh: Reader, pull: dict[str, Any], history: MergeHistory | None = 
 
 
 def _stale_problem(reason: str) -> str:
-    """The blocking text naming the reviewer's own stale judgement."""
+    """The failing text naming the reviewer's own stale judgement."""
     return (
-        f"the OpenCode relevance re-check judged this PR stale: {reason or 'no reason given'};"
-        f" update the PR (or a maintainer adds `{ATTEST}`)"
+        f"{STALE_VERDICT}: {reason or 'no reason given'};"
+        " update the PR to fit current main and push, or close it"
     )
+
+
+def is_stale_verdict(problem: str) -> bool:
+    """Whether the problem is the reviewer judging the PR stale: the gate fails, not waits."""
+    return problem.startswith(STALE_VERDICT)
 
 
 def is_recheckable(problem: str) -> bool:
@@ -317,10 +325,7 @@ def _staleness(gh: Reader, pull: dict[str, Any], since: str, history: MergeHisto
         except (urllib.error.HTTPError, KeyError, ValueError, TypeError) as exc:
             return f"linked Issue #{number} cannot be verified ({type(exc).__name__})"
         if any(_material(e) and str(e.get("created_at") or "") > since for e in events):
-            return (
-                f"linked Issue #{number} changed since the last relevance review;"
-                f" a maintainer must renew `{ATTEST}`"
-            )
+            return f"linked Issue #{number} changed since the last relevance review; {RECHECK}"
         # GitHub's timeline does not expose every Issue body edit.  An Issue's
         # updated_at also moves on routine comments, so use lastEditedAt to avoid
         # repeatedly invalidating sibling PRs for mechanical progress reports.
@@ -347,10 +352,7 @@ def _staleness(gh: Reader, pull: dict[str, Any], since: str, history: MergeHisto
     except (urllib.error.HTTPError, KeyError, ValueError, TypeError) as exc:
         return f"merge history could not be verified ({type(exc).__name__})"
     if count >= MERGE_THRESHOLD:
-        return (
-            f"{count}+ PRs merged since the last relevance review;"
-            f" a maintainer must renew `{ATTEST}`"
-        )
+        return f"{count}+ PRs merged since the last relevance review; {RECHECK}"
     return ""
 
 

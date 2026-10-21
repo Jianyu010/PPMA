@@ -1516,7 +1516,8 @@ def review_pr(gh: GitHub, pr_num: int, force: bool, home: Path, model: str, base
             f"{len(followup['closed'])} closed earlier finding(s), delta="
             + ("unknown" if followup["delta"] is None else
                f"{sum(len(v) for v in followup['delta'].values())} line(s)"))
-        if followup["delta"] == {} and not force:
+        # A gate re-check request needs a fresh relevance verdict, which a carried verdict lacks.
+        if followup["delta"] == {} and not force and request is None:
             return carry_forward(gh, pr_num, sha, state, model, followup["resolved"], since)
     if not batches:
         relevance = {"verdict": "unknown", "reason": "", "since": since}

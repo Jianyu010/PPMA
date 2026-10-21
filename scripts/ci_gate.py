@@ -93,6 +93,10 @@ RELEVANCE_REQUEST = re.compile(
 )
 RELEVANCE_REQUESTS = 3
 RELEVANCE_WINDOW_S = 2 * 60 * 60
+RELEVANCE_EXHAUSTED = (
+    "the OpenCode relevance re-check gave no verdict for this head; push to have it reviewed again"
+)
+RELEVANCE_FAILED = "<!-- ppma-gate:relevance-failed sha={sha} -->"
 CODEX = "chatgpt-codex-connector"
 CODEX_BLOCKING = re.compile(r"!\[P[01] Badge\]")
 MAINTAINER_ROLES = frozenset({"admin", "maintain"})
@@ -470,10 +474,7 @@ def request_relevance(
         ):
             return "relevance re-check requested"
         if len(requests) >= RELEVANCE_REQUESTS:
-            return (
-                f"relevance re-check requested {len(requests)} times;"
-                " a maintainer must add `pr/still-relevant`"
-            )
+            return f"{RELEVANCE_EXHAUSTED} ({len(requests)} requests)"
         runs = [
             run
             for run in gh.review_runs(sha)
@@ -788,10 +789,43 @@ def _judge(
     if any("concluded" in p for p in problems):
         print(f"auto: #{number}: {problems[0]} (revoke has failed the gate)")
         return False
+    from scripts.ci_pr_relevance import is_stale_verdict
+
+    # A stale verdict (or no verdict after every re-check) fails the gate outright, so the PR's
+    # author or agent sees a red check to act on (#1063); everything else waits as pending.
+    failed = is_stale_verdict(problems[0]) or problems[0].startswith(RELEVANCE_EXHAUSTED)
     description = f"{AUTO_PENDING}{problems[0]}"
     if gh.gate_description(pull["head"]["sha"]) != description[:140]:
-        _post(gh, pull, "pending", description, run_url, required)
+        _post(gh, pull, "failure" if failed else "pending", description, run_url, required)
+        if failed:
+            relevance_failed(gh, pull, problems[0])
     return False
+
+
+def relevance_failed(gh: GitHub, pull: dict[str, Any], problem: str) -> None:
+    """Tell the PR, once per head, why the relevance check failed and what to do next."""
+    number, sha = int(pull["number"]), pull["head"]["sha"]
+    marker = RELEVANCE_FAILED.format(sha=sha)
+    try:
+        if any(
+            (c.get("user") or {}).get("login") == REVIEW_AUTHOR
+            and marker in str(c.get("body") or "")
+            for c in gh.pages(f"/issues/{number}/comments")
+        ):
+            return
+        gh.comment(
+            number,
+            f"{marker}\n**`merge-gate` failed: this PR may no longer be relevant.** {problem}.\n\n"
+            "Next step for the PR's author or agent:\n"
+            "- If newer work on main already does this, or the linked Issue no longer asks for "
+            "it, close the PR.\n"
+            "- Otherwise update it to fit current main and the Issue (merge or rebase main, adapt "
+            "the change, say in the PR body how it still applies) and push. The new head's "
+            "OpenCode review judges relevance again; after a body-only edit, push an empty "
+            "commit.",
+        )
+    except (urllib.error.URLError, TimeoutError, ValueError, KeyError, TypeError) as exc:
+        print(f"auto: relevance failure comment on #{number} failed: {exc}")
 
 
 CHANGED = "the PR changed while it was judged; the next event or sweep judges it again"
