@@ -93,9 +93,7 @@ def _canon(value: Any) -> Any:
         return [_canon(item) for item in value]
     if isinstance(value, str):
         # Normalize only a complete adapter provenance token, never business prose.
-        return (
-            re.sub(r"^(?:record|replay):(?=[A-Za-z0-9_-]+$)", "cassette:", value)
-        )
+        return re.sub(r"^(?:record|replay):(?=[A-Za-z0-9_-]+$)", "cassette:", value)
     return value
 
 
