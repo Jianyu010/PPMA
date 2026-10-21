@@ -288,14 +288,14 @@ def test_outcome_id_mapping_does_not_rewrite_business_prose() -> None:
 
 @pytest.mark.parametrize(
     "broken",
-    (
+    [
         "wrong_valid_timer_link",
         "changed_timer_deadline",
         "changed_timer_status",
         "missing_timer",
         "unrelated_event_id",
         "wrong_valid_dispatch_link",
-    ),
+    ],
 )
 def test_outcome_mapping_rejects_crosslinks_and_drift(broken: str) -> None:
     """Even valid alternative decision IDs must not be substituted for a causal parent."""
