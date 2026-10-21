@@ -5,7 +5,7 @@
 
 import { engines, flow, PpmaError, sources } from "./client.js";
 import { ago, fill, h } from "./dom.js";
-import { language, locale, t, tn, tx } from "./i18n.js";
+import { listOf, t, tn, tx } from "./i18n.js";
 import { busyLabel, spinner } from "./pending.js";
 
 export const LABELS = ["health", "financial", "personal"];
@@ -58,7 +58,7 @@ export function groupPending(pending) {
  * PPMA's own information going into commands for the app, not the app reading it. */
 export function question(labels, app) {
   return t("Let PPMA use your {what} information when acting in {app}?", {
-    what: list(labels.map(infoText), t("and")),
+    what: listOf(labels.map(infoText), "and"),
     app,
   });
 }
@@ -145,7 +145,7 @@ export function renderPrivacy(root) {
         const latest = group.items.reduce((a, b) => (a.last_held_at >= b.last_held_at ? a : b));
         const types = [...new Set(group.items.map((item) => item.example))].sort();
         const busy = state.busy !== null;
-        const all = list(group.items.map((item) => infoText(item.label)), t("and"));
+        const all = listOf(group.items.map((item) => infoText(item.label)), "and");
         return h(
           "div",
           { class: "ask-row", "data-pending": group.target },
@@ -157,7 +157,7 @@ export function renderPrivacy(root) {
               held,
               "{name} doesn't read your data and nothing is sent to it now. PPMA held back commands for {name} {n} time (latest: {types}, {when}) because they would draw on this information.",
               "{name} doesn't read your data and nothing is sent to it now. PPMA held back commands for {name} {n} times (latest: {types}, {when}) because they would draw on this information.",
-              { name, types: list(types, t("and")), when: ago(latest.last_held_at) },
+              { name, types: listOf(types, "and"), when: ago(latest.last_held_at) },
             ),
           ),
           several &&
@@ -184,7 +184,7 @@ export function renderPrivacy(root) {
 
   const answer = (items, level) => {
     const name = appName(items[0].target);
-    const what = list(items.map((item) => infoText(item.label)), t("and"));
+    const what = listOf(items.map((item) => infoText(item.label)), "and");
     return run(
       "pending",
       async () => {
@@ -230,14 +230,14 @@ export function renderPrivacy(root) {
       const engine = SLOT_TEXT[view.slot] ?? view.slot;
       const sees = view.cleared.length === 0
         ? t("{engine} may see only general information, ", { engine })
-        : t("{engine} may not see {labels}, ", { engine, labels: list(blocked.map(labelText), t("or")) });
+        : t("{engine} may not see {labels}, ", { engine, labels: listOf(blocked.map(labelText), "or") });
       lines.push(
         h(
           "p",
           {},
           h("strong", {}, sees),
           t("so PPMA can't think about what {apps} {verb} it. Allow more under What your AI engines may see, or mark those events as nothing sensitive.", {
-            apps: list([...apps].sort(), t("and")),
+            apps: listOf([...apps].sort(), "and"),
             verb: tn(apps.size, "tells", "tell"),
           }),
         ),
@@ -258,8 +258,8 @@ export function renderPrivacy(root) {
     const named = [...whole, ...partly];
     const singular = named.length === 1 && partly.length === 0;
     const sentence = singular
-      ? t("{names} doesn't say how sensitive its events are, so PPMA treats those events as health, financial and personal details at once.", { names: list(named, t("and")) })
-      : t("{names} don't say how sensitive they are, so PPMA treats those events as health, financial and personal details at once.", { names: list(named, t("and")) });
+      ? t("{names} doesn't say how sensitive its events are, so PPMA treats those events as health, financial and personal details at once.", { names: listOf(named, "and") })
+      : t("{names} don't say how sensitive they are, so PPMA treats those events as health, financial and personal details at once.", { names: listOf(named, "and") });
     if (named.length > 0)
       lines.push(
         h(
@@ -559,19 +559,6 @@ function grid(count, ...children) {
   return element;
 }
 
-/** "Calendar, Diet and Mail"; other languages join as their own grammar does ("日历、饮食和邮件"). */
-function list(items, word) {
-  if (items.length <= 1) return items.join("");
-  if (language() !== "en") {
-    try {
-      const type = word === t("or") ? "disjunction" : "conjunction";
-      return new Intl.ListFormat(locale(), { type }).format(items);
-    } catch {
-      // An old engine without ListFormat: the English shape below still reads.
-    }
-  }
-  return `${items.slice(0, -1).join(", ")} ${word} ${items.at(-1)}`;
-}
 
 function capital(text) {
   text = String(text ?? "");

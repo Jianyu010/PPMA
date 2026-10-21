@@ -95,3 +95,19 @@ export function tx(text, parts) {
       return name && name in parts ? parts[name] : piece;
     });
 }
+
+/**
+ * "Calendar, Diet and Mail" (`word` "and" or "or"); other languages join as their grammar does
+ * ("日历、饮食和邮件").
+ */
+export function listOf(items, word = "and") {
+  if (items.length <= 1) return items.join("");
+  if (current !== "en") {
+    try {
+      return new Intl.ListFormat(locale(), { type: word === "or" ? "disjunction" : "conjunction" }).format(items);
+    } catch {
+      // An engine without ListFormat: the English shape below still reads.
+    }
+  }
+  return `${items.slice(0, -1).join(", ")} ${word} ${items.at(-1)}`;
+}

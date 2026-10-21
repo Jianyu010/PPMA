@@ -9,7 +9,7 @@
 
 import { appEvents, engines, imports, refusals } from "./client.js";
 import { ago, fill, h } from "./dom.js";
-import { t, tn } from "./i18n.js";
+import { listOf, t, tn } from "./i18n.js";
 import { busyLabel } from "./pending.js";
 
 const POLL_MS = 15_000;
@@ -98,7 +98,7 @@ export function renderBlocks(root, { openPrivacy }) {
         h(
           "p",
           { class: "card-body" },
-          t("{slot} may not see {labels} details, so nothing was sent to it.", { slot: SLOT_TEXT[slot] ?? slot, labels: list([...labels].sort().map((l) => LABEL_TEXT[l] ?? l), "or") }),
+          t("{slot} may not see {labels} details, so nothing was sent to it.", { slot: SLOT_TEXT[slot] ?? slot, labels: listOf([...labels].sort().map((l) => LABEL_TEXT[l] ?? l), "or") }),
         ),
       ),
       h(
@@ -210,6 +210,3 @@ function sameEngine(view, engine) {
   return Boolean(engine) && norm(view.kind) === norm(engine);
 }
 
-function list(items, word) {
-  return items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} ${word} ${items.at(-1)}`;
-}
