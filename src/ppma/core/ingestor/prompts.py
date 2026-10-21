@@ -66,6 +66,11 @@ TRIM_BUDGET = AskBudget(effort="low")
 long by design (about 9k output tokens per ask live), so a cap would cut it off and re-ask. Without
 an effort it ran at the engine's own default, ``xhigh`` on the owner's Codex install (#677)."""
 
+BATCH_BUDGET = AskBudget(effort="low")
+"""``ingest.batch_extract`` and ``ingest.batch_jurisdiction``'s effort, with no output cap: one
+answer covers a whole history chunk (6k output tokens on one live chunk), so a cap sized for one
+event would cut it off and re-ask. Without an effort both ran at the engine's own default (#677)."""
+
 INTAKE_BUDGET = AskBudget(max_tokens=8192, effort="low")
 """``ingest.intake``'s output budget (prompts doc §2a), a runaway bound: extract's and
 jurisdiction's caps together, since the one answer does both jobs (#858)."""

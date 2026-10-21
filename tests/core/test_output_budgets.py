@@ -85,6 +85,8 @@ def test_every_core_budget_names_an_effort() -> None:
     assert ingestor_prompts.TRIM_BUDGET.max_tokens is None  # a trim's answer is long by design
     assert commander_prompts.EXIT_BUDGET.effort == "low"
     assert commander_prompts.EXIT_BUDGET.max_tokens is not None
+    assert ingestor_prompts.BATCH_BUDGET.effort == "low"
+    assert ingestor_prompts.BATCH_BUDGET.max_tokens is None  # one answer covers a whole chunk
 
 
 async def test_gate_and_trim_ask_with_their_budgets() -> None:

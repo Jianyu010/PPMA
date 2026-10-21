@@ -145,8 +145,9 @@ Budget (#688): `max_tokens` 4096 and effort `low` (`EXTRACT_BUDGET`, both passes
 bound as for jurisdiction. On #688 extract's reasoning weighed `asserted` and whether "my
 mother" is also a relation; the "extract without deliberating" paragraph shortened it with the
 same records. It leaves `asserted` to its rule above, and says "include it" because a bare "pick
-the plainer reading" dropped such relations. `ingest.batch_extract` shares the framing and keeps
-the default budget.
+the plainer reading" dropped such relations. `ingest.batch_extract` shares the framing; it and
+`ingest.batch_jurisdiction` ask with effort `low` and no output cap (`BATCH_BUDGET`, #677): one
+answer covers a whole chunk.
 
 For a `command.outcome` that reaches extract (spec §6.1, #297), the framing adds:
 

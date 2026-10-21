@@ -151,6 +151,7 @@ async def run_batch_jurisdiction(
             prompts.verbs_block(verbs.values()),
             prompts.categories_block(categories.values(), full=True),
         ],
+        budget=prompts.BATCH_BUDGET,
     )
     return answer, Cost().plus(raw)
 
