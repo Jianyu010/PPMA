@@ -42,6 +42,9 @@ def _assert_required_parity(workflow: str, makefile: str) -> None:
     targets = line.split("##", 1)[0].split(":", 1)[1].split()
     expected = {target for target, _ in REQUIRED} | {"security-suppressions"}
     assert set(targets) == expected, "make check targets changed without CI parity review"
+    assert [t for t in targets if t != "security-suppressions"] == [
+        target for target, _ in REQUIRED
+    ], "CI gates must follow Makefile prerequisite order"
     assert "lint: security-suppressions" in makefile
     assert "run: make lint" in workflow, "suppression scan must run through lint"
     positions: list[int] = []
@@ -51,9 +54,12 @@ def _assert_required_parity(workflow: str, makefile: str) -> None:
             assert "success() && steps.sync.outcome == 'success'" in step
         else:
             assert GUARD in step, f"{name}: a previous failure must stop this gate"
-        assert f"run: make {target}" in step, f"{name}: target omitted or replaced"
+        command = f"make {target}"
+        if target == "contracts-breaking":
+            command += ' BREAKING_ARGS="--tags-dir $RUNNER_TEMP/contract-tags"'
+        run_lines = [line.strip() for line in step.splitlines() if line.lstrip().startswith("run:")]
+        assert run_lines == [f"run: {command}"], f"{name}: gate omitted, changed or masked"
         assert "continue-on-error" not in step, f"{name}: fail-open gate"
-        assert "|| true" not in step, f"{name}: masked gate failure"
         positions.append(workflow.index(f"      - name: {name}\n"))
     assert positions == sorted(positions), "CI gates differ from local make check order"
     assert "steps.tags.outcome == 'success'" in _step(
@@ -75,6 +81,9 @@ def test_required_ci_matches_full_local_check() -> None:
         ("run: make review-tool-test", "run: echo skipped-review-tests"),
         ("run: make conformance-linking", "run: echo skipped-linking"),
         ("run: make conformance-connectors", "run: echo skipped-upstreams"),
+        ("run: make conformance-linking", "run: make conformance-linking || exit 0"),
+        ("run: make conformance-linking", "run: make conformance-linking-disabled"),
+        ("run: make conformance-connectors", "run: make conformance-connectors; exit 0"),
         (
             "if: ${{ success() && steps.sync.outcome == 'success' }}\n"
             "        run: make conformance-linking",
@@ -93,3 +102,13 @@ def test_missing_or_nonblocking_ci_gates_fail_closed(original: str, mutated: str
     broken = workflow.replace(original, mutated, 1)
     with pytest.raises(AssertionError):
         _assert_required_parity(broken, MAKEFILE.read_text(encoding="utf-8"))
+
+
+def test_makefile_prerequisite_reorder_fails_parity() -> None:
+    """The CI step order must track Makefile ordering, not only its target set."""
+    makefile = MAKEFILE.read_text(encoding="utf-8")
+    original = "review-tool-test conformance-profiles"
+    assert original in makefile
+    reordered = makefile.replace(original, "conformance-profiles review-tool-test", 1)
+    with pytest.raises(AssertionError):
+        _assert_required_parity(WORKFLOW.read_text(encoding="utf-8"), reordered)
