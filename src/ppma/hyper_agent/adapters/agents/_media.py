@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import re
 import urllib.parse
 from collections.abc import Callable
 from dataclasses import replace
@@ -89,7 +90,7 @@ def _decode_data_uri(name: str, uri: str) -> tuple[str, bytes]:
             # Bound the raw input *before* split/join allocates another copy.
             # Keep a small allowance for transport whitespace.
             encoded_cap = 4 * ((MAX_INLINE_BYTES + 2) // 3)
-            if len(payload) > encoded_cap + 4096:
+            if len(payload) > encoded_cap + max(4, encoded_cap // 20):
                 error = AttachmentError(f"attachment {name!r}: data: URI exceeds inline limit")
                 error.calls = 0
                 raise error
@@ -100,18 +101,19 @@ def _decode_data_uri(name: str, uri: str) -> tuple[str, bytes]:
                 raise error
             data = base64.b64decode(compact, validate=True)
         else:
-            # Each valid %XX escape saves at most two bytes. Work in UTF-8
-            # byte lengths, not Python characters: non-ASCII can expand 4x.
-            # Scan fixed-size chunks so preflight itself stays memory bounded.
+            # Only a valid %XX triplet saves two bytes after unquoting.
+            # Scan UTF-8 sizes in bounded chunks (no full encoded copy).
             too_big = len(payload) > 3 * MAX_INLINE_BYTES
             if not too_big:
                 encoded_len = 0
-                discount = 2 * payload.count("%")
                 for start in range(0, len(payload), 64 * 1024):
                     encoded_len += len(payload[start : start + 64 * 1024].encode("utf-8"))
-                    if encoded_len - discount > MAX_INLINE_BYTES:
+                    if encoded_len > 3 * MAX_INLINE_BYTES:
                         too_big = True
                         break
+            if not too_big:
+                valid_escapes = sum(1 for _ in re.finditer(r"%[0-9a-fA-F]{2}", payload))
+                too_big = encoded_len - 2 * valid_escapes > MAX_INLINE_BYTES
             if too_big:
                 error = AttachmentError(f"attachment {name!r}: data: URI exceeds inline limit")
                 error.calls = 0
