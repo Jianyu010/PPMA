@@ -16,11 +16,12 @@ from scripts import i18n_report
 PLACEHOLDER = re.compile(r"\{\w+\}")
 
 
-def test_zh_catalog_is_strict_json_with_the_same_placeholders() -> None:
+def test_zh_catalog_is_strict_json_and_invents_no_placeholder() -> None:
     zh = i18n_report.catalog("zh")
     assert zh["Language"] == "语言"
     for english, chinese in zh.items():
-        assert sorted(PLACEHOLDER.findall(chinese)) == sorted(PLACEHOLDER.findall(english)), english
+        # Chinese may drop one (no "it/them", no verb agreement), never add one.
+        assert set(PLACEHOLDER.findall(chinese)) <= set(PLACEHOLDER.findall(english)), english
         assert chinese.strip(), english
 
 

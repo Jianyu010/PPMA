@@ -5,7 +5,7 @@
 
 import { engines, flow, PpmaError, sources } from "./client.js";
 import { ago, fill, h } from "./dom.js";
-import { t, tn, tx } from "./i18n.js";
+import { language, locale, t, tn, tx } from "./i18n.js";
 import { busyLabel, spinner } from "./pending.js";
 
 export const LABELS = ["health", "financial", "personal"];
@@ -153,13 +153,12 @@ export function renderPrivacy(root) {
           h(
             "p",
             { class: "hint" },
-            t("{name} doesn't read your data and nothing is sent to it now. PPMA held back commands for {name} {held} {times} (latest: {types}, {when}) because they would draw on this information.", {
-              name,
+            tn(
               held,
-              times: tn(held, "time", "times"),
-              types: list(types, t("and")),
-              when: ago(latest.last_held_at),
-            }),
+              "{name} doesn't read your data and nothing is sent to it now. PPMA held back commands for {name} {n} time (latest: {types}, {when}) because they would draw on this information.",
+              "{name} doesn't read your data and nothing is sent to it now. PPMA held back commands for {name} {n} times (latest: {types}, {when}) because they would draw on this information.",
+              { name, types: list(types, t("and")), when: ago(latest.last_held_at) },
+            ),
           ),
           several &&
             group.items.map((item) =>
@@ -254,8 +253,8 @@ export function renderPrivacy(root) {
       if (!row.declared && !owned.has(row.type)) tally.unsaid += 1;
       byApp.set(row.app_name, tally);
     }
-    const whole = [...byApp].filter(([, t]) => t.unsaid > 0 && t.unsaid === t.all).map(([name]) => name).sort();
-    const partly = [...byApp].filter(([, t]) => t.unsaid > 0 && t.unsaid < t.all).map(([name]) => t("some events of {app}", { app: name })).sort();
+    const whole = [...byApp].filter(([, tally]) => tally.unsaid > 0 && tally.unsaid === tally.all).map(([name]) => name).sort();
+    const partly = [...byApp].filter(([, tally]) => tally.unsaid > 0 && tally.unsaid < tally.all).map(([name]) => t("some events of {app}", { app: name })).sort();
     const named = [...whole, ...partly];
     const singular = named.length === 1 && partly.length === 0;
     const sentence = singular
@@ -560,9 +559,18 @@ function grid(count, ...children) {
   return element;
 }
 
-/** "Calendar, Diet and Mail". */
+/** "Calendar, Diet and Mail"; other languages join as their own grammar does ("日历、饮食和邮件"). */
 function list(items, word) {
-  return items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} ${word} ${items.at(-1)}`;
+  if (items.length <= 1) return items.join("");
+  if (language() !== "en") {
+    try {
+      const type = word === t("or") ? "disjunction" : "conjunction";
+      return new Intl.ListFormat(locale(), { type }).format(items);
+    } catch {
+      // An old engine without ListFormat: the English shape below still reads.
+    }
+  }
+  return `${items.slice(0, -1).join(", ")} ${word} ${items.at(-1)}`;
 }
 
 function capital(text) {
