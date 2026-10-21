@@ -1457,7 +1457,8 @@ def test_usage_display_splits_cached_input_and_warns_on_billable_only() -> None:
         `Cache use not reported for ${loc(3)} asks: their input is counted as new`);
       const tooltipShown = display.flatten().some(node =>
         node.attrs.title ===
-        "cached input is read from the provider's prompt cache at ~10% of the price");
+        "cached input is read from the provider's prompt cache, "
+          + "at a small fraction of the price of new input");
       // 352,000 tokens but only 12,000 billable: no warning at the 20k threshold.
       const silentWhileCached = warning.children.length === 0;
       // Billable input crosses the threshold: output grows past it.

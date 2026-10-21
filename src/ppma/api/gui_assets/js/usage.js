@@ -20,7 +20,8 @@ let lastKnown = null;
 
 // #677: The tooltip on a split row: why cached input is cheap, without dollar figures.
 const CACHE_TOOLTIP =
-  "cached input is read from the provider's prompt cache at ~10% of the price";
+  "cached input is read from the provider's prompt cache, " +
+  "at a small fraction of the price of new input";
 
 // Quick values that fill the free-form threshold field. 0 disables the warning.
 export const WARNING_LEVELS = [
