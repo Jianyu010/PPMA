@@ -35,6 +35,8 @@ from tests.soak.checks import run_checks
 
 AT = datetime(2026, 10, 21, 12, 0, tzinfo=UTC)
 FAST = {"stall_seconds": 5.0, "phase_timeout": 90.0, "drain_timeout": 30.0}
+# Keep barrier failures actionable before the driver cancels its enclosing phase.
+BARRIER_TIMEOUT = 30.0
 
 
 class _FixedDatetime(datetime):
@@ -137,7 +139,7 @@ def _pin_operation_ingress(monkeypatch: pytest.MonkeyPatch) -> None:
         stages = accepted.setdefault(self, [asyncio.Event() for _ in order])
         if index:
             try:
-                await asyncio.wait_for(stages[index - 1].wait(), timeout=FAST["phase_timeout"])
+                await asyncio.wait_for(stages[index - 1].wait(), timeout=BARRIER_TIMEOUT)
             except TimeoutError as exc:
                 raise AssertionError(
                     f"operation {messages[0].id} was not preceded by accepted "
@@ -177,7 +179,7 @@ def _pin_parallel_burst(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]
         if own_event_id in expected:
             try:
                 await asyncio.wait_for(
-                    barriers.setdefault(self, asyncio.Event()).wait(), timeout=FAST["phase_timeout"]
+                    barriers.setdefault(self, asyncio.Event()).wait(), timeout=BARRIER_TIMEOUT
                 )
             except TimeoutError as exc:
                 missing = sorted(expected - ready.get(self, set()))
@@ -192,6 +194,11 @@ def _pin_parallel_burst(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]
     monkeypatch.setattr(Bursts, "ready", pinned_ready)
     monkeypatch.setattr(Bursts, "take", pinned_take)
     return groups
+
+
+def test_barrier_timeout_precedes_driver_phase_deadline() -> None:
+    """A stalled barrier must diagnose failure before the driver cancels the phase."""
+    assert 0 < BARRIER_TIMEOUT < FAST["phase_timeout"]
 
 
 def _no_egress(*args: Any, **kwargs: Any) -> Any:
