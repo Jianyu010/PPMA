@@ -415,6 +415,10 @@ async def test_four_app_soak_history_parallel_dispatch_outcomes_replay_exactly(
         )
     except ReplayMiss:
         pytest.fail("unhandled ReplayMiss; " + _trace_diagnosis(traces))
+    except ExceptionGroup:
+        if any(row["miss"] for row in traces["replay"]):
+            pytest.fail("wrapped ReplayMiss; " + _trace_diagnosis(traces))
+        raise
     replay_observed = replayed[0]
     assert len(groups) == 2, groups
     assert set(groups[1]) == operation_ids, groups
