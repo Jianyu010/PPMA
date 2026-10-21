@@ -367,8 +367,13 @@ async def test_due_backup_captures_budget_only_liability_changes(
 
     async with SqliteMonetaryBudget(store) as budget:
         await budget.reserve(
-            "me", "dispatch-1", "physical-1", at=T0,
-            daily_ceiling=100, dispatch_ceiling=100, amount=60,
+            "me",
+            "dispatch-1",
+            "physical-1",
+            at=T0,
+            daily_ceiling=100,
+            dispatch_ceiling=100,
+            amount=60,
         )
         reserved = await root.run_if_due()
         assert reserved is not None and reserved.outcome == "ok"
