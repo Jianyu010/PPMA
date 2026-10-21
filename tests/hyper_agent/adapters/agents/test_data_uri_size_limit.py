@@ -78,3 +78,38 @@ def test_percent_input_even_with_invalid_escape_is_bounded(
     with pytest.raises(AttachmentError, match="inline limit") as info:
         resolve_attachments(_request("data:," + "%" * 25))
     assert info.value.calls == 0
+
+def test_nonascii_percent_input_rejected_before_decoding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """UTF-8 codepoints count by encoded bytes, not string length."""
+    from ppma.hyper_agent.adapters.agents import _media
+
+    monkeypatch.setattr(_media, "MAX_INLINE_BYTES", 8)
+
+    def fail_decode(_value: str) -> bytes:
+        raise AssertionError("UTF-8-expanded oversize data should fail preflight")
+
+    monkeypatch.setattr(parse, "unquote_to_bytes", fail_decode)
+    uri = "data:," + "%" * 8 + "\U0001d11e" * 16
+    with pytest.raises(AttachmentError, match="inline limit") as info:
+        resolve_attachments(_request(uri))
+    assert info.value.calls == 0
+
+
+def test_raw_base64_input_rejected_before_normalization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Thousands of whitespace bytes cannot force unbounded Base64 normalization."""
+    from ppma.hyper_agent.adapters.agents import _media
+
+    monkeypatch.setattr(_media, "MAX_INLINE_BYTES", 8)
+
+    def fail_decode(_value: str, *, validate: bool = False) -> bytes:
+        raise AssertionError("oversize Base64 should fail preflight")
+
+    monkeypatch.setattr(base64, "b64decode", fail_decode)
+    uri = "data:application/octet-stream;base64," + " " * 5000 + "WA=="
+    with pytest.raises(AttachmentError, match="inline limit") as info:
+        resolve_attachments(_request(uri))
+    assert info.value.calls == 0
