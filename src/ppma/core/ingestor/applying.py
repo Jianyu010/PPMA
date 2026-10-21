@@ -12,13 +12,16 @@ The pending applications are kept so the facade can replay them on fresh entries
 commit, without a new model call (``Ingestor.reapply``). One deterministic rule runs before a verb
 is applied: an ``observe`` whose record names an existing entry's identity is redirected to
 ``reinforce`` (#389), so the same thing is never observed twice; one naming held work (ADR-0039)
-always is, so the work keeps one entry and its holder (#792).
+always is, so the work keeps one entry and its holder (#792). An entry id that is a near miss of
+exactly one existing entry (a stripped ``:n`` suffix, case, or edit distance at most two) is
+repaired before the verb applies and the repair is named in the rationale (#961).
 """
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from ppma.core.ingestor.entry_ids import repair_application
 from ppma.core.ingestor.user_words import REQUEST_FIELD
 from ppma.core.surface.categories import Category
 from ppma.core.surface.entry import (
@@ -196,23 +199,28 @@ def apply_all(
             if redirect is not None:
                 application = redirect
                 verb = verbs["reinforce"]
+        application, repairs = repair_application(application, verb, before)
+        if repairs:
+            joined = "; ".join(part for part in (application.reason, *repairs) if part)
+            application = application.model_copy(update={"reason": joined})
         for spec in verb.args:
             if spec.type != "entry_id":
                 continue
             value = application.args.get(spec.name)
             if isinstance(value, str) and value in before and value not in relied:
                 relied.append(value)
-        results.append(
-            apply_verb(
-                entries,
-                item.actor,
-                verb,
-                application,
-                records=item.records,
-                ids=ids,
-                categories=categories,
-            )
+        result = apply_verb(
+            entries,
+            item.actor,
+            verb,
+            application,
+            records=item.records,
+            ids=ids,
+            categories=categories,
         )
+        if repairs and isinstance(result, Dropped):
+            result = Dropped(result.verb, f"{result.reason} ({'; '.join(repairs)})")
+        results.append(result)
     return Applications(tuple(results), tuple(relied))
 
 
