@@ -42,7 +42,6 @@ def _no_engine(*args: Any, **kwargs: Any) -> Any:
 
 
 
-
 async def _decisions_after(app: Any, previous: int) -> dict[str, Any] | None:
     decisions = await v0.records(app, "decisions/")
     return decisions if len(decisions) > previous else None
@@ -63,9 +62,7 @@ async def test_full_api_take_replays_without_engine_and_with_same_domain_ledger(
     monkeypatch.setattr(bootstrap, "_wire", wired)
     monkeypatch.setattr(bootstrap, "_utcnow", lambda: AT)
     cassette = tmp_path / "take.json"
-    events = [
-        v0.event("notes.page_saved", payload={"title": "Dentist on Friday"}, occurred_at=AT)
-    ]
+    events = [v0.event("notes.page_saved", payload={"title": "Dentist on Friday"}, occurred_at=AT)]
     if multi_app:
         events.extend(
             [
@@ -90,7 +87,7 @@ async def test_full_api_take_replays_without_engine_and_with_same_domain_ledger(
 
     async def exercise(app: Any) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
         async with app.router.lifespan_context(app):
-            for name in (("notes", "diet", "mail") if multi_app else ("notes",)):
+            for name in ("notes", "diet", "mail") if multi_app else ("notes",):
                 await v0.register(app, v0.manifest(name))
             decisions = await v0.records(app, "decisions/")
             for event in events:
