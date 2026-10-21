@@ -283,7 +283,7 @@ and runners read that file only at start.
 | `REVIEW_DEADLINE` | 1800 | whole review; past it a "timed out" review comment is posted (no dedupe marker, so the label retries) and the job **succeeds** |
 | `OPENCODE_REVIEW_TIMEOUT` | 1800 | per attempt; also capped by the deadline. A retry starts only if ≥60 s remain |
 | workflow `timeout-minutes` | 35 | deadline plus setup |
-| `OPENCODE_REVIEW_MODEL` | `csi/DeepSeek-V4.1-Flash` | must also be declared in `config/opencode.json` |
+| `OPENCODE_REVIEW_MODEL` | `csi/DeepSeek-V4.1-Flash-1017` | must also be declared in `config/opencode.json` |
 | `REVIEW_MAX_FINDINGS` | 50 | findings kept per review; 15 cut one-pass reviews short (#394) |
 | `REVIEW_SLOTS` | 6 | `opencode run`s at once across all reviews on the box; leaves 4 of the key's 10 parallel requests (#927) |
 | `REVIEW_RATE_LIMIT_WAIT` | 900 | seconds a review retries gateway 429s before it is reported as not run yet (#927) |

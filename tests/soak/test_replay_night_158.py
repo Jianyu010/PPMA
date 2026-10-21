@@ -1,0 +1,829 @@
+"""#158: replay a complete four-app soak night against a second, isolated SQLite Core.
+
+Reuse the production-path soak driver, including file history import, parallel app events,
+streamed commands, stand-in outcomes and the inbox. No live network or engine is available
+on replay. Compare causal business records, not diagnostic tap cursors or scheduling order.
+"""
+
+import asyncio
+import hashlib
+import itertools
+import json
+import re
+import socket
+import ssl
+from collections import Counter
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import ppma.api.imports as imports
+import ppma.bootstrap as bootstrap
+import ppma.bootstrap.wiring as wiring
+import ppma.runtime.observe.liveness as liveness
+from ppma.bootstrap import build
+from ppma.core.facade.bursts import Bursts
+from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
+from ppma.hyper_agent.adapters.replay.cassette import ReplayMiss
+from ppma.hyper_agent.ports import AskRequest, ContextBlock, TextShape
+from tests.api import system_helpers as v0
+from tests.soak import driver, scenario
+from tests.soak.checks import run_checks
+
+AT = datetime(2026, 10, 21, 12, 0, tzinfo=UTC)
+FAST = {"stall_seconds": 5.0, "phase_timeout": 90.0, "drain_timeout": 30.0}
+# Keep barrier failures actionable before the driver cancels its enclosing phase.
+BARRIER_TIMEOUT = 30.0
+
+
+class _FixedDatetime(datetime):
+    """Pin only the soak's event times, not asyncio's monotonic timers."""
+
+    @classmethod
+    def now(cls, tz: Any = None) -> "_FixedDatetime":
+        return cls.fromtimestamp(AT.timestamp(), tz=tz or UTC)
+
+
+def _ids(start: int = 100) -> Any:
+    serial = itertools.count(start)
+    return lambda: f"01K{next(serial):023d}"
+
+
+def _scripted_fake(*, clock: Any) -> FakeAgent:
+    """Produce a real command/outcome and dispatch without relying on model text."""
+    dispatched = False
+
+    def decide(request: AskRequest) -> dict[str, Any]:
+        nonlocal dispatched
+        about = v0.external_ids(request)[:1]
+        if about and not dispatched:
+            dispatched = True
+            mission = {
+                "goal": "Plan a safe follow-up after the logged activities",
+                "context": "Use the imported history and current activity",
+                "tools": [],
+                "about": about,
+                "deadline": None,
+            }
+            return v0.decide([v0.notify(about, target="diet")], dispatch=mission)
+        return v0.SILENT_DECIDE
+
+    report = {
+        "outcome": "completed",
+        "report": "The follow-up is outlined.",
+        "evidence": [],
+        "proposed": {"commands": [], "plan": None},
+        "report_for_worker": "The follow-up is outlined.",
+        "handoff_note": "No outstanding action.",
+        "handoff_applied": True,
+    }
+    return FakeAgent(
+        {
+            # The imported history seeds the initial opportunity. Concurrent new events must
+            # not create competing surface mutations solely because of this fixture script.
+            "ingest.extract": v0.extract(),
+            "ingest.intake": v0.intake(),
+            "command.decide": decide,
+            "mission.run": report,
+        },
+        clock=clock,
+    )
+
+
+def _canon(value: Any) -> Any:
+    """Only recorded/replayed engine provenance differs by contract (#987)."""
+    if isinstance(value, dict):
+        return {key: _canon(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_canon(item) for item in value]
+    if isinstance(value, str):
+        # Normalize only a complete adapter provenance token, never business prose.
+        return re.sub(r"^(?:record|replay):(?=[A-Za-z0-9_-]+$)", "cassette:", value)
+    return value
+
+
+def _bag(rows: list[dict[str, Any]], *, tap: bool = False) -> Counter[str]:
+    """Concurrent siblings may reorder; preserve their IDs and all causal references."""
+    return Counter(
+        json.dumps(
+            _canon(
+                {key: value for key, value in row.items() if not tap or key not in {"cursor", "at"}}
+            ),
+            sort_keys=True,
+            ensure_ascii=False,
+        )
+        for row in rows
+    )
+
+
+def _outcome_id_mapping(
+    recorded: list[dict[str, Any]], replayed: list[dict[str, Any]]
+) -> dict[str, str]:
+    """Map only outcome decision IDs anchored by the *same* incoming outcome event.
+
+    ULID serial allocation is sensitive to concurrent, otherwise independent lane
+    tasks. Never discard the identifiers: rename their references consistently,
+    after proving that their originating decisions have identical other fields.
+    """
+
+    def outcomes(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        found: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            trigger = row.get("trigger")
+            if row.get("kind") != "decision" or not isinstance(trigger, dict):
+                continue
+            if trigger.get("kind") != "outcome":
+                continue
+            ref = trigger.get("ref")
+            assert isinstance(ref, str), "outcome trigger must be a string"
+            assert ref, "missing outcome trigger"
+            assert ref not in found, "duplicate outcome trigger"
+            assert isinstance(row.get("decision_id"), str), "missing outcome decision ID"
+            found[ref] = row
+        return found
+
+    rec, rep = outcomes(recorded), outcomes(replayed)
+    assert rec.keys() == rep.keys(), "record/replay outcomes have different causes"
+    mapping: dict[str, str] = {}
+    for ref, before in rec.items():
+        after = rep[ref]
+
+        def without_id(row: dict[str, Any]) -> dict[str, Any]:
+            # Same diagnostic-only exclusion as _bag(..., tap=True).
+            return {
+                key: value
+                for key, value in row.items()
+                if key not in {"decision_id", "cursor", "at"}
+            }
+
+        assert _canon(without_id(before)) == _canon(without_id(after)), (
+            f"outcome decision changed semantically: {ref}"
+        )
+        source, target = after["decision_id"], before["decision_id"]
+        if source != target:
+            assert source not in mapping, "duplicate replay outcome ID"
+            assert target not in mapping.values(), "duplicate recorded outcome ID"
+            mapping[source] = target
+
+    def decision_ids(rows: list[dict[str, Any]]) -> list[str]:
+        return [
+            row["decision_id"]
+            for row in rows
+            if row.get("kind") == "decision" and isinstance(row.get("decision_id"), str)
+        ]
+
+    # A rename cannot capture another decision, or hide duplicated IDs.
+    recorded_ids, replayed_ids = decision_ids(recorded), decision_ids(replayed)
+    assert len(recorded_ids) == len(set(recorded_ids)), "duplicate record decision ID"
+    assert len(replayed_ids) == len(set(replayed_ids)), "duplicate replay decision ID"
+    # This fixture pins the ingress/surface/dispatch IDs. Any drift beyond the
+    # independently scheduled outcome decisions is unexpected and remains a failure.
+    rec_set = set(recorded_ids)
+    rep_set = {mapping.get(value, value) for value in replayed_ids}
+    assert rec_set == rep_set, (
+        f"non-outcome decision IDs diverged: record_only={sorted(rec_set - rep_set)} "
+        f"replay_only={sorted(rep_set - rec_set)}"
+    )
+    return mapping
+
+
+def _rekey_outcomes(value: Any, mapping: dict[str, str], *, field: str = "") -> Any:
+    """Rename only typed decision-id fields and exact `decisions/<id>` state keys.
+
+    Business prose containing a bare ID is not necessarily an identifier reference.
+    """
+    if isinstance(value, dict):
+
+        def state_key(key: str) -> str:
+            prefix, sep, identifier = key.rpartition("/")
+            if sep and prefix == "decisions" and identifier in mapping:
+                return f"decisions/{mapping[identifier]}"
+            return key
+
+        aligned: dict[str, Any] = {}
+        for key, item in value.items():
+            mapped_key = state_key(key)
+            assert mapped_key not in aligned, f"decision state key collision: {mapped_key}"
+            aligned[mapped_key] = _rekey_outcomes(item, mapping, field=key)
+        return aligned
+    if isinstance(value, list):
+        return [_rekey_outcomes(item, mapping, field=field) for item in value]
+    if isinstance(value, str) and field == "decision_id":
+        return mapping.get(value, value)
+    return value
+
+
+def _outcome_example(decision_id: str, ref: str = "outcome-1") -> dict[str, Any]:
+    return {
+        "kind": "decision",
+        "decision_id": decision_id,
+        "trigger": {"kind": "outcome", "ref": ref},
+        "activation": "update_state",
+        "rationale": "outcome: no records beyond the command having run",
+        "basis": [{"kind": "event", "ref": ref}],
+        "command_ids": [],
+    }
+
+
+def test_outcome_id_mapping_preserves_timer_causality() -> None:
+    before, after = _outcome_example("decision-a"), _outcome_example("decision-b")
+    timer = {
+        "kind": "timer",
+        "timer_id": "expiry:command-1",
+        "name": "command_expiry",
+        "status": "discarded",
+        "decision_id": "decision-a",
+    }
+    remapped_timer = {**timer, "decision_id": "decision-b"}
+    old, new = [before, timer], [after, remapped_timer]
+    assert _bag(old) != _bag(new)
+    mapping = _outcome_id_mapping(old, new)
+    assert mapping == {"decision-b": "decision-a"}
+    assert _bag(old) == _bag(_rekey_outcomes(new, mapping))
+    assert _rekey_outcomes({"decisions/decision-b": after}, mapping) == {
+        "decisions/decision-a": before
+    }
+
+
+def test_outcome_id_mapping_rejects_semantic_change() -> None:
+    before, after = _outcome_example("decision-a"), _outcome_example("decision-b")
+    after["rationale"] = "a different decision"
+    with pytest.raises(AssertionError, match="changed semantically"):
+        _outcome_id_mapping([before], [after])
+
+
+def test_outcome_id_mapping_ignores_only_tap_diagnostics() -> None:
+    before, after = _outcome_example("decision-a"), _outcome_example("decision-b")
+    before.update({"cursor": 12, "at": "2026-10-21T12:00:00Z"})
+    after.update({"cursor": 18, "at": "2026-10-21T12:00:01Z"})
+    assert _outcome_id_mapping([before], [after]) == {"decision-b": "decision-a"}
+    after["basis"] = [{"kind": "event", "ref": "unrelated"}]
+    with pytest.raises(AssertionError, match="changed semantically"):
+        _outcome_id_mapping([before], [after])
+
+
+def test_outcome_id_mapping_rejects_missing_or_duplicate_causes() -> None:
+    before, after = _outcome_example("decision-a"), _outcome_example("decision-b")
+    with pytest.raises(AssertionError, match="different causes"):
+        _outcome_id_mapping([before], [_outcome_example("decision-b", "other-outcome")])
+    with pytest.raises(AssertionError, match="duplicate outcome trigger"):
+        _outcome_id_mapping([before], [after, _outcome_example("decision-c")])
+
+
+def test_outcome_id_mapping_does_not_hide_broken_timer_reference() -> None:
+    before, after = _outcome_example("decision-a"), _outcome_example("decision-b")
+    old = [before, {"kind": "timer", "decision_id": "decision-a", "status": "discarded"}]
+    broken = [after, {"kind": "timer", "decision_id": "unrelated", "status": "discarded"}]
+    mapping = _outcome_id_mapping(old, broken)
+    assert _bag(old) != _bag(_rekey_outcomes(broken, mapping))
+
+
+def test_outcome_id_mapping_rejects_other_decision_id_drift() -> None:
+    before, after = _outcome_example("decision-a"), _outcome_example("decision-b")
+    ordinary = {
+        "kind": "decision",
+        "decision_id": "ordinary-a",
+        "trigger": {"kind": "surface", "ref": "surface:3"},
+    }
+    changed = {**ordinary, "decision_id": "ordinary-b"}
+    with pytest.raises(AssertionError, match="non-outcome decision"):
+        _outcome_id_mapping([before, ordinary], [after, changed])
+
+
+def test_outcome_id_mapping_does_not_rewrite_business_prose() -> None:
+    original = {
+        "decision_id": "decision-b",
+        "rationale": "decision-b",
+        "text": "decision-b",
+        "other_id": "decision-b",
+    }
+    assert _rekey_outcomes(original, {"decision-b": "decision-a"}) == {
+        **original,
+        "decision_id": "decision-a",
+    }
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        "wrong_valid_timer_link",
+        "changed_timer_deadline",
+        "changed_timer_status",
+        "missing_timer",
+        "unrelated_event_id",
+        "wrong_valid_dispatch_link",
+    ],
+)
+def test_outcome_mapping_rejects_crosslinks_and_drift(broken: str) -> None:
+    """Even valid alternative decision IDs must not be substituted for a causal parent."""
+    record = [
+        _outcome_example("d1", "e1"),
+        _outcome_example("d2", "e2"),
+        {
+            "kind": "timer",
+            "timer_id": "expiry:c1",
+            "name": "command_expiry",
+            "status": "discarded",
+            "due_at": "2026-10-21T13:01:00+00:00",
+            "decision_id": "d1",
+        },
+        {"kind": "outcome", "command_id": "c1", "message_id": "m1"},
+    ]
+    replay: list[dict[str, Any]] = json.loads(json.dumps(record))
+    replay[0]["decision_id"] = "r1"
+    replay[1]["decision_id"] = "r2"
+    replay[2]["decision_id"] = "r1"
+    if broken == "wrong_valid_timer_link":
+        replay[2]["decision_id"] = "r2"
+    elif broken == "changed_timer_deadline":
+        replay[2]["due_at"] = "2026-10-21T13:02:00+00:00"
+    elif broken == "changed_timer_status":
+        replay[2]["status"] = "pending"
+    elif broken == "missing_timer":
+        replay.pop(2)
+    elif broken == "unrelated_event_id":
+        replay[-1]["message_id"] = "m2"
+    elif broken == "wrong_valid_dispatch_link":
+        record.append({"kind": "dispatch", "dispatch_id": "x1", "decision_id": "d1"})
+        replay.append({"kind": "dispatch", "dispatch_id": "x1", "decision_id": "r2"})
+    mapping = _outcome_id_mapping(record, replay)
+    assert _bag(record) != _bag(_rekey_outcomes(replay, mapping))
+
+
+def test_outcome_mapping_rejects_decision_state_key_collision() -> None:
+    """A replay rename must not silently overwrite another persisted decision."""
+    with pytest.raises(AssertionError, match="decision state key collision"):
+        _rekey_outcomes(
+            {"decisions/d1": {}, "decisions/r1": {}},
+            {"r1": "d1"},
+        )
+
+
+def _dispatch_status_id_mapping(
+    recorded: list[dict[str, Any]], replayed: list[dict[str, Any]]
+) -> dict[str, str]:
+    """Map only identical, uniquely identified dispatch status message causes.
+
+    Status events have transport-generated message IDs, not outcome decision IDs.
+    Compare complete payloads and metadata before mapping those IDs alone.
+    """
+
+    def statuses(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        found: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            if row.get("type") != "ppma.dispatch_updated":
+                continue
+            payload = row.get("payload")
+            assert isinstance(payload, dict), "malformed dispatch status payload"
+            dispatch_id = payload.get("dispatch_id")
+            status = payload.get("status")
+            assert isinstance(dispatch_id, str), "missing dispatch status parent"
+            assert isinstance(status, str), "missing dispatch status kind"
+            key = json.dumps(payload, sort_keys=True, ensure_ascii=False)
+            assert key not in found, "ambiguous duplicate dispatch status"
+            assert isinstance(row.get("id"), str), "missing dispatch status message ID"
+            found[key] = row
+        return found
+
+    before, after = statuses(recorded), statuses(replayed)
+    assert before.keys() == after.keys(), "dispatch statuses or parents diverged"
+    mapping: dict[str, str] = {}
+    for key, rec in before.items():
+        rep = after[key]
+        record_fields = {name: value for name, value in rec.items() if name != "id"}
+        replay_fields = {name: value for name, value in rep.items() if name != "id"}
+        assert _canon(record_fields) == _canon(replay_fields), (
+            "dispatch status message content diverged"
+        )
+        source, target = rep["id"], rec["id"]
+        if source != target:
+            assert source not in mapping, "duplicate replay status message ID"
+            assert target not in mapping.values(), "duplicate recorded status message ID"
+            mapping[source] = target
+
+    def all_ids(rows: list[dict[str, Any]]) -> list[str]:
+        return [row["id"] for row in rows if isinstance(row.get("id"), str)]
+
+    a, b = all_ids(recorded), all_ids(replayed)
+    assert len(a) == len(set(a)), "duplicate recorded message ID"
+    assert len(b) == len(set(b)), "duplicate replay message ID"
+    aligned = [
+        mapping.get(row["id"], row["id"])
+        if row.get("type") == "ppma.dispatch_updated"
+        else row["id"]
+        for row in replayed
+    ]
+    assert set(a) == set(aligned), "unrelated message IDs differ, or status IDs collide"
+    return mapping
+
+
+def _rekey_dispatch_status_messages(
+    rows: list[dict[str, Any]], mapping: dict[str, str]
+) -> list[dict[str, Any]]:
+    """Change only the message ID of an already proven dispatch status pair."""
+    updated: list[dict[str, Any]] = []
+    for row in rows:
+        if row.get("type") == "ppma.dispatch_updated":
+            updated.append({**row, "id": mapping.get(row["id"], row["id"])})
+        else:
+            updated.append(row)
+    return updated
+
+
+def _dispatch_message(
+    message_id: str, *, dispatch_id: str = "dispatch-1", status: str = "reviewing"
+) -> dict[str, Any]:
+    return {
+        "id": message_id,
+        "type": "ppma.dispatch_updated",
+        "payload": {"dispatch_id": dispatch_id, "status": status, "progress": None},
+        "occurred_at": "2026-10-21T12:00:00Z",
+        "source": {"app": "ppma"},
+    }
+
+
+def test_dispatch_status_message_id_causal_mapping() -> None:
+    recorded = [_dispatch_message("status-167")]
+    replayed = [_dispatch_message("status-166")]
+    mapping = _dispatch_status_id_mapping(recorded, replayed)
+    assert mapping == {"status-166": "status-167"}
+    assert _rekey_dispatch_status_messages(replayed, mapping) == recorded
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        "wrong_parent",
+        "wrong_status",
+        "wrong_progress",
+        "wrong_timestamp",
+        "missing_status",
+        "duplicate_status",
+        "unrelated_id",
+        "id_collision",
+    ],
+)
+def test_dispatch_status_message_id_mapping_rejects_drift(changed: str) -> None:
+    recorded = [
+        _dispatch_message("status-167"),
+        {"id": "external-id", "type": "diet.meal_logged", "payload": {"meal": "lunch"}},
+    ]
+    replayed = json.loads(json.dumps(recorded))
+    replayed[0]["id"] = "status-166"
+    if changed == "wrong_parent":
+        replayed[0]["payload"]["dispatch_id"] = "other-dispatch"
+    elif changed == "wrong_status":
+        replayed[0]["payload"]["status"] = "completed"
+    elif changed == "wrong_progress":
+        replayed[0]["payload"]["progress"] = 0.5
+    elif changed == "wrong_timestamp":
+        replayed[0]["occurred_at"] = "2026-10-21T12:01:00Z"
+    elif changed == "missing_status":
+        replayed.pop(0)
+    elif changed == "duplicate_status":
+        replayed.append(_dispatch_message("other-status"))
+    elif changed == "unrelated_id":
+        replayed[-1]["id"] = "different-event"
+    elif changed == "id_collision":
+        replayed[-1]["id"] = "status-167"
+    with pytest.raises(AssertionError):
+        _dispatch_status_id_mapping(recorded, replayed)
+
+
+def _pin_operation_ingress(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Accept concurrently scheduled app posts in the same event order on both takes.
+
+    The soak driver still creates all operation tasks in parallel; only their
+    short HTTP acceptance is sequenced. Background gate/extract continue in
+    parallel, and the burst barrier below synchronizes their completion.
+    An ordered EVENTS block is part of the strict cassette request identity.
+    """
+    order = {message.id: i for i, message in enumerate(scenario.operations(AT))}
+    accepted: dict[driver.Night, list[asyncio.Event]] = {}
+    original_post = driver.Night._post
+
+    async def ordered_post(self: driver.Night, phase: str, *messages: Any) -> None:
+        if phase != "operations" or len(messages) != 1 or messages[0].id not in order:
+            await original_post(self, phase, *messages)
+            return
+        index = order[messages[0].id]
+        stages = accepted.setdefault(self, [asyncio.Event() for _ in order])
+        if index:
+            try:
+                await asyncio.wait_for(stages[index - 1].wait(), timeout=BARRIER_TIMEOUT)
+            except TimeoutError as exc:
+                raise AssertionError(
+                    f"operation {messages[0].id} was not preceded by accepted "
+                    f"operation {scenario.operations(AT)[index - 1].id}"
+                ) from exc
+        try:
+            await original_post(self, phase, *messages)
+        finally:
+            stages[index].set()
+
+    monkeypatch.setattr(driver.Night, "_post", ordered_post)
+
+
+def _pin_parallel_burst(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
+    """Let all three parallel operations finish preparing before one jurisdiction burst.
+
+    Preparing happens outside the ingest lock (#859). Without this test-only barrier,
+    record's cassette writes and replay's faster hits can partition the same three
+    events into different jurisdiction asks, which must (correctly) have different keys.
+    The real scheduler and the cassette's strict matching are left unchanged.
+    """
+    expected = {message.id for message in scenario.operations(AT)}
+    ready: dict[Bursts, set[str]] = {}
+    barriers: dict[Bursts, asyncio.Event] = {}
+    groups: list[tuple[str, ...]] = []
+    original_ready, original_take = Bursts.ready, Bursts.take
+
+    async def pinned_ready(self: Bursts, space: str, event_id: str, prepared: Any) -> None:
+        await original_ready(self, space, event_id, prepared)
+        if event_id in expected:
+            seen = ready.setdefault(self, set())
+            seen.add(event_id)
+            if seen == expected:
+                barriers.setdefault(self, asyncio.Event()).set()
+
+    async def pinned_take(self: Bursts, space: str, own_event_id: str) -> Any:
+        if own_event_id in expected:
+            try:
+                await asyncio.wait_for(
+                    barriers.setdefault(self, asyncio.Event()).wait(), timeout=BARRIER_TIMEOUT
+                )
+            except TimeoutError as exc:
+                missing = sorted(expected - ready.get(self, set()))
+                raise AssertionError(
+                    f"parallel operations did not become ready: {missing}"
+                ) from exc
+        result = await original_take(self, space, own_event_id)
+        if own_event_id in expected and result[0]:
+            groups.append(tuple(member.event_id for member in result[0]))
+        return result
+
+    monkeypatch.setattr(Bursts, "ready", pinned_ready)
+    monkeypatch.setattr(Bursts, "take", pinned_take)
+    return groups
+
+
+def test_barrier_timeout_precedes_driver_phase_deadline() -> None:
+    """A stalled barrier must diagnose failure before the driver cancels the phase."""
+    assert 0 < BARRIER_TIMEOUT < FAST["phase_timeout"]
+
+
+def _no_egress(*args: Any, **kwargs: Any) -> Any:
+    raise AssertionError("a replay attempted live network, provider, CLI or sandbox egress")
+
+
+def _fingerprint(content: str) -> str:
+    """Hash request context; never put raw app or user content in CI logs."""
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def _ask_trace(request: AskRequest, key: str) -> dict[str, Any]:
+    """Capture the *actual* ReplayAgent key and ordered event/burst membership."""
+    blocks = []
+    event_ids: list[str] = []
+    burst_ids: list[str] = []
+    for block in request.context:
+        blocks.append(
+            {
+                "label": block.label,
+                "sha256": _fingerprint(block.content),
+                "bytes": len(block.content.encode("utf-8")),
+            }
+        )
+        if block.label not in {"EVENT", "EVENTS", "CHUNK"}:
+            continue
+        try:
+            parsed = json.loads(block.content)
+        except (TypeError, ValueError):
+            continue
+        members = parsed if isinstance(parsed, list) else [parsed]
+        ids = [
+            member["id"]
+            for member in members
+            if isinstance(member, dict) and isinstance(member.get("id"), str)
+        ]
+        event_ids.extend(ids)
+        if block.label == "EVENTS":
+            burst_ids.extend(ids)
+    return {
+        "task": request.task,
+        "key": key,
+        "instructions_sha256": _fingerprint(request.instructions),
+        "question_sha256": _fingerprint(request.question),
+        "context_sha256": _fingerprint(json.dumps(blocks, sort_keys=True)),
+        "blocks": blocks,
+        "event_ids": event_ids,
+        "burst_ids": burst_ids,
+        "miss": False,
+    }
+
+
+def _trace_diagnosis(traces: dict[str, list[dict[str, Any]]]) -> str:
+    """The first miss and order difference, with neighbouring record/burst evidence."""
+    recorded, replayed = traces["record"], traces["replay"]
+    first_miss = next((row for row in replayed if row["miss"]), None)
+    first_order = next(
+        (
+            {"index": index, "record": recorded[index], "replay": replayed[index]}
+            for index in range(min(len(recorded), len(replayed)))
+            if recorded[index]["key"] != replayed[index]["key"]
+        ),
+        None,
+    )
+    counterpart = (
+        next((row for row in recorded if row["task"] == first_miss["task"]), None)
+        if first_miss is not None
+        else None
+    )
+    report = {
+        "record_count": len(recorded),
+        "replay_count": len(replayed),
+        "first_replay_miss": first_miss,
+        "first_record_same_task": counterpart,
+        "first_order_difference_not_necessarily_causal": first_order,
+        "record_bursts": [row for row in recorded if row["burst_ids"]][:12],
+        "replay_bursts": [row for row in replayed if row["burst_ids"]][:12],
+    }
+    return json.dumps(report, ensure_ascii=False, sort_keys=True)
+
+
+def test_ask_trace_reports_burst_membership_without_context_content() -> None:
+    """Diagnostics keep member order and do not leak private content into CI."""
+    request = AskRequest(
+        task="ingest.burst_jurisdiction",
+        instructions="private instructions",
+        question="private question",
+        shape=TextShape(),
+        context=(
+            ContextBlock(
+                label="EVENTS",
+                content='[{"id":"event-2","summary":"secret"},{"id":"event-1"}]',
+            ),
+        ),
+    )
+    snapshot = _ask_trace(request, "actual-cassette-key")
+    assert snapshot["key"] == "actual-cassette-key"
+    assert snapshot["event_ids"] == ["event-2", "event-1"]
+    assert snapshot["burst_ids"] == ["event-2", "event-1"]
+    assert "secret" not in json.dumps(snapshot)
+    assert "private" not in json.dumps(snapshot)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("policy", ["s1", "s2"])
+async def test_four_app_soak_history_parallel_dispatch_outcomes_replay_exactly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, policy: str
+) -> None:
+    """Two independent default-path SQLite takes reproduce the entire nightly story."""
+    original_wire = bootstrap._wire
+
+    def wire(*args: Any, **kwargs: Any) -> Any:
+        kwargs.setdefault("clock", lambda: AT)
+        return original_wire(*args, **kwargs)
+
+    monkeypatch.setattr(bootstrap, "_wire", wire)
+    monkeypatch.setattr(bootstrap, "_utcnow", lambda: AT)
+    monkeypatch.setattr(imports, "_now", lambda: AT)
+    monkeypatch.setattr(driver, "datetime", _FixedDatetime)
+
+    # Observe the real key function immediately before cassette lookup, including misses.
+    # This changes neither the ReplayAgent result nor the strict no-egress replay gate.
+    original_ask = ReplayAgent.ask
+    traces: dict[str, list[dict[str, Any]]] = {"record": [], "replay": []}
+
+    async def traced_ask(self: ReplayAgent, request: AskRequest) -> Any:
+        mode = self._cassette.mode
+        row = _ask_trace(request, self._key(request))
+        traces[mode].append(row)
+        try:
+            return await original_ask(self, request)
+        except ReplayMiss:
+            row["miss"] = True
+            raise
+
+    monkeypatch.setattr(ReplayAgent, "ask", traced_ask)
+
+    _pin_operation_ingress(monkeypatch)
+    groups = _pin_parallel_burst(monkeypatch)
+    operation_ids = {message.id for message in scenario.operations(AT)}
+    cassette = tmp_path / "night.cassette.json"
+    config: dict[str, Any] = {
+        "replay_policy": policy,
+        "replay_engine_version": "soak-fake-engine-v1" if policy == "s1" else None,
+        "agent_clear": ("health", "financial", "personal"),
+    }
+
+    async def take(directory: str, *, inference: str, agent: str) -> tuple[Any, ...]:
+        ids = _ids()
+        monkeypatch.setattr(bootstrap, "new_ulid", ids)
+        monkeypatch.setattr(imports, "new_ulid", ids)
+        # Transport observations use their own ULID factory; pin it separately so the
+        # same app stream lifecycle has the same identity without consuming Core IDs.
+        monkeypatch.setattr(liveness, "new_ulid", _ids(10_000))
+        app = build(
+            "default",
+            data_dir=tmp_path / directory,
+            agent=agent,
+            inference=inference,
+            cassette=cassette,
+            synthetic=inference == "record",
+            **config,
+        )
+        async with app.router.lifespan_context(app):
+            observed = await driver.play(app, **FAST)
+            messages = [
+                m.model_dump(mode="json") for m in await v0.ledger_messages(app, scenario.SPACE)
+            ]
+            surface = await v0.records(app, "surface/entries/", scenario.SPACE)
+            decisions = await v0.records(app, "decisions/", scenario.SPACE)
+            dispatches = await v0.records(app, "dispatches/", scenario.SPACE)
+            tally: dict[str, Any] = app.state.local.inference.__self__.snapshot()
+        return observed, messages, surface, decisions, dispatches, tally
+
+    monkeypatch.setattr(wiring, "FakeAgent", _scripted_fake)
+    recorded = await take("record", inference="record", agent="fake")
+    record_observed = recorded[0]
+    assert len(groups) == 1, groups
+    assert set(groups[0]) == operation_ids, groups
+    assert not [check for check in run_checks(record_observed) if not check.ok]
+    assert set(record_observed.phases) == {"history", "operations"}
+    assert recorded[5]["live"]["asks"] > 0
+    assert cassette.is_file()
+    kinds = [entry.get("kind") for entry in record_observed.ledger]
+    types = [entry.get("type") for entry in record_observed.ledger]
+    assert {
+        "import.started",
+        "import.finished",
+        "diet.meal_logged",
+        "mail.message_sent",
+        "workout.session_logged",
+    } <= set(types)
+    assert "dispatch" in kinds, "the night must exercise real mission dispatch and its result"
+    commands = {
+        entry["command_id"] for entry in record_observed.ledger if entry["kind"] == "command"
+    }
+    outcomes = {
+        entry["command_id"] for entry in record_observed.ledger if entry["kind"] == "outcome"
+    }
+    assert commands, "the night must issue streamed commands"
+    assert commands <= outcomes, "all streamed commands must receive outcomes"
+    assert recorded[4], "dispatch state must be committed, not just proposed"
+
+    # The replay has neither a live agent nor any path to a real network socket.
+    for name in (
+        "FakeAgent",
+        "OpenAIAgent",
+        "ClaudeCodeAgent",
+        "CliAgent",
+        "check_agent_sandbox",
+    ):
+        monkeypatch.setattr(wiring, name, _no_egress)
+    for name in ("connect", "connect_ex", "sendto"):
+        monkeypatch.setattr(socket.socket, name, _no_egress)
+    for name in ("create_connection", "getaddrinfo", "gethostbyname", "gethostbyname_ex"):
+        monkeypatch.setattr(socket, name, _no_egress)
+    monkeypatch.setattr(ssl.SSLContext, "wrap_socket", _no_egress)
+    try:
+        replayed = await take(
+            "replay", inference="replay", agent="fake" if policy == "s1" else "openai"
+        )
+    except ReplayMiss:
+        pytest.fail("unhandled ReplayMiss; " + _trace_diagnosis(traces))
+    except ExceptionGroup:
+        if any(row["miss"] for row in traces["replay"]):
+            pytest.fail("wrapped ReplayMiss; " + _trace_diagnosis(traces))
+        raise
+    replay_observed = replayed[0]
+    assert len(groups) == 2, groups
+    assert set(groups[1]) == operation_ids, groups
+    failed = [check for check in run_checks(replay_observed) if not check.ok]
+    assert not failed, f"{failed!r}; replay trace: {_trace_diagnosis(traces)}"
+    assert not any(row["miss"] for row in traces["replay"]), _trace_diagnosis(traces)
+    assert set(replay_observed.phases) == {"history", "operations"}
+    assert replayed[5]["live"]["asks"] == 0
+    assert replayed[5]["hits"]["asks"] > 0
+    # Production IDs may be allocated in a different order by independent lanes.
+    # Prove one-to-one equivalence of the outcome's cause and full decision first,
+    # then preserve every reference through all three strict comparisons.
+    id_map = _outcome_id_mapping(record_observed.ledger, replay_observed.ledger)
+    assert _bag(record_observed.ledger, tap=True) == _bag(
+        _rekey_outcomes(replay_observed.ledger, id_map), tap=True
+    )
+    replayed_messages = _rekey_outcomes(replayed[1], id_map)
+    status_map = _dispatch_status_id_mapping(recorded[1], replayed_messages)
+    assert _bag(recorded[1]) == _bag(
+        _rekey_dispatch_status_messages(replayed_messages, status_map)
+    ), "durable message ledger diverged"
+    for label, rec, rep in zip(
+        ("surface", "decisions", "dispatches"), recorded[2:5], replayed[2:5], strict=True
+    ):
+        assert _canon(rec) == _canon(_rekey_outcomes(rep, id_map)), (
+            f"{label} state diverged between isolated cores"
+        )
