@@ -58,8 +58,11 @@ def _list(lines: Sequence[str]) -> str:
 
 
 def _work_keys(items: Sequence[OpenWorkItem]) -> frozenset[tuple[str, str]]:
-    """The open work a line shows, by kind and id: what an ask's labels must keep covering."""
-    return frozenset((item.kind, item.id) for item in items)
+    """The answered open work a line shows, by kind and id: an answer is the answering app's own
+    information, which an ask's labels must keep covering. A plan or a command not yet answered
+    carries none, so its settling changes no label and does not rebase (#1056 F8); one answered
+    later is appended with its answer and tracked from then on."""
+    return frozenset((item.kind, item.id) for item in items if item.answer is not None)
 
 
 class StableSurface:

@@ -441,3 +441,21 @@ def test_open_work_that_settled_rebases_so_its_answer_is_never_resent() -> None:
 
     assert settled == render_surface(_sides(entries)[0], {})
     assert "the clinic's reply" not in settled
+
+
+def test_answerless_open_work_settling_keeps_the_base() -> None:
+    # #1056 F8: only an answer carries another app's information; a plan or an unanswered
+    # command ending changes no label, so the line's change appends like any other.
+    from ppma.core.surface.render import OpenWorkItem
+
+    entries = _entries()
+    sides = _sides(entries)[0]
+    plan = OpenWorkItem(kind="plan", id="p1", title="Run", status="active", since=_at(0))
+    layout = StableSurface()
+    first = layout.render(sides, {"e02": [plan]}, _at(0))
+
+    ended = layout.render(sides, {}, _at(1))
+
+    base, changes = _changes_of(ended)
+    assert base == first
+    assert entry_line(entries["e02"]) in changes
