@@ -100,7 +100,7 @@ def _canon(value: Any) -> Any:
     if isinstance(value, list):
         return [_canon(item) for item in value]
     if isinstance(value, str):
-        return re.sub(r"\\b(?:record|replay):(?=[A-Za-z0-9_-]+)", "cassette:", value)
+        return re.sub(r"\b(?:record|replay):(?=[A-Za-z0-9_-]+)", "cassette:", value)
     return value
 
 
