@@ -1,0 +1,251 @@
+"""The language of a user-facing reply (#931): selection, explicit overrides, the fallback.
+
+The policy every reply PPMA writes for the user follows (the converse turn and the request
+box's answer, #653/ADR-0040; the Commander's ``ui.*`` commands are a separate follow-up):
+
+1. **An explicit instruction wins.** ``请用英文回答`` or ``Please respond in Chinese`` picks that
+   language however the rest of the turn reads; the latest non-negated request wins when there
+   are two. A negated request (``不要用英文回答``, ``Don't answer in English``) is not one.
+2. **Else the turn's own language.** Han characters carry the sentence: a turn with at least as
+   many Han characters as Latin words is Chinese, embedded technical English (``GitHub PR``,
+   ``CI failure``) included; a turn of two or more Latin words is English. Code spans, URLs,
+   numbers and punctuation are stripped first, so a turn that is only those shows no language.
+3. **Else the most recent clear earlier turn** of the same space (``recent``, oldest first),
+   so ``OK`` after a Chinese exchange is answered in Chinese.
+4. **Else English**, the documented default.
+
+Simplified vs Traditional: a turn holding a Traditional-only character (the common forms in
+``_TRADITIONAL``) is Traditional; all-shared characters read as Simplified, the default. Asking
+for "Chinese" without naming a script inherits the turn's own script, Simplified when the turn
+is not Chinese itself.
+
+``instruction`` turns a selection into the framing sentence that makes the reply follow it:
+the whole reply in that language whatever language the rest of the request is written in, with
+identifiers, tool names, JSON property names, command arguments, code and quoted text kept
+exactly as given. This is reply-language adaptation, not UI localisation (#931).
+"""
+
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Literal
+
+ENGLISH = "en"
+"""The default reply language: the language of PPMA's own prompts and interface."""
+
+HANS = "zh-Hans"
+"""Simplified Chinese — also the default when a Chinese turn names no script."""
+
+HANT = "zh-Hant"
+"""Traditional Chinese."""
+
+Reason = Literal["turn", "explicit", "recent", "default"]
+"""Why a language was selected: the turn itself, the user's explicit request, an earlier clear
+turn of the same conversation, or the documented default."""
+
+
+@dataclass(frozen=True, slots=True)
+class Selection:
+    """The language one reply is written in, and what picked it."""
+
+    language: str
+    reason: Reason
+
+
+# ------------------------------------------------------------------ the turn's own language
+
+_TRADITIONAL = frozenset(
+    "們時說對會來過發這裡裏後為體經當從眾優傳傷側僑倆儉債傾償兒兌蘭關興養內岡寫軍農馮衝決"
+    "況淨涼減湊幾鳳憑擊鑿劃劉則剛刪劍劇勸辦務動勵勁勞勳區醫華協單賣衛廠廳歷厲壓厭廁廂廚縣"
+    "參雙變敘疊號嘆籲嚇呂嗎員嘔喲喚囉嘯噴嘍噯團園圍圖圓聖場壞塊堅壇墳壟墊壯聲殼壺處備復頭"
+    "夾奪奮獎妝婦媽婁娛嬰嬸滅燈靈災爐點爛煩燒熱愛牽猶狀獨獅獵貓獻環現電畫療瘋癢皺監盤蓋礦"
+    "碼確礙禮禍禪離種積稱穩窮竄豎競筆籠築簽簡類糧緊級紀純綱納縱紛紙紐線練組細織終紹綁結繞"
+    "繪給絢絡絕統繼績維綿緩編緣網羅罰罷義習聯腸膚膽亂艦艱藝節蘆蘋莖繭營蕭藍慮蠶補襪裝見觀"
+    "規覺覽視親計訂認譏討讓訓議訊記講諱許論訟諷設訪訣證評識訴詞譯試詩誠話詢該詳語誤說請"
+    "讀課誰調談謀諧譜譴貝負貢財責敗貨質販貪貧貫賤貼貴買費貿賀賊資賦賭贖賞賜賠賺賽贊贈贏"
+    "趨躍踐車軌軒轉輪軟軸輕載較輔輛輸輩邊達遷過運還這進遠違連遲適選遞遜鄧陽陰陣階陸陳險"
+    "隨隱難雛霧韓頁頂項順須顧頓頌預領頗頸頻題顏額風飛飯飲飾飽飼餅館馬驅駛驗騎驟魚鳥雞鳴"
+    "鴨鴿鵝鷹麥龍龜學悶夢滿燙標業葉釋鹹鹽麵錢銀銅鐵錯錄鍵鍋鎖鏡鐘長門閃問間聞閱闊陝隸韋"
+    "韌顆髮鬆鬚鬧魂鮮麗驚駐騙餵餘齊齋齒廣慶應懲懶戲戶撲擇擋據擁攏攔黨億儲蘇蠻樣欄樓橋機"
+    "檢樹橫檔歐歡歲殘殺毀敵數斂斃觸諸豈豐豬趕趙轟辭辮辯遼邁鄭鄰醜鎮閒閑閏隊雖漢準溝滾潛"
+    "澆潔潤濁濃濕濟濤濫濱灣無與舊舉聽麼開個國廢態構澤嚴龐驕蹤鑽鑒鑑鈔銘針釣鈴銷鋪錦鏈錶"
+    "東幫腦師藥遊價報圍將牆腳螢儘複灑亞勝匯實專導層島幣徵揚損撐擴權獲獸盜紅約絲綠總縮續"
+    "聰餓誌雜沒溫佈週穀係繫隻願乾幹掛拋捨掃換擺擬攝曆爺牠窩賈賓賴於靜雲斷顯歸樂"
+)
+"""The common Traditional-only forms. A turn with none of them reads as Simplified: the
+documented default when every Han character the turn uses is shared between the scripts."""
+
+_CODE_SPAN = re.compile(r"`[^`]*`")
+_URL = re.compile(r"https?://\S+|www\.\S+")
+_HAN = re.compile(r"[㐀-䶿一-鿿\U00020000-\U0002a6df]")
+_LATIN_WORD = re.compile(r"[A-Za-z]+")
+
+
+def _natural_language(text: str) -> str:
+    """``text`` reduced to its natural language: code spans, URLs, digits, punctuation and
+    everything neither Han nor Latin replaced by spaces, so words stay apart."""
+    stripped = _URL.sub(" ", _CODE_SPAN.sub(" ", text))
+    return "".join(
+        char if _HAN.match(char) or (char.isascii() and char.isalpha()) else " "
+        for char in stripped
+    )
+
+
+def _own_language(text: str) -> str | None:
+    """The language the turn itself is written in, or ``None`` when it shows none.
+
+    Han characters carry the sentence: at least as many of them as Latin words (and at least
+    one) makes the turn Chinese; otherwise two or more Latin words make it English. Fewer than
+    two units in total (``OK``, ``123``, a URL, a code snippet) shows no language.
+    """
+    words = _natural_language(text)
+    han = len(_HAN.findall(words))
+    latin = len(_LATIN_WORD.findall(words))
+    if han + latin < 2:
+        return None
+    if han > 0 and han >= latin:
+        return HANT if _is_traditional(words) else HANS
+    return ENGLISH
+
+
+def _is_traditional(text: str) -> bool:
+    """Whether ``text`` holds a Traditional-only character."""
+    return any(char in _TRADITIONAL for char in text)
+
+
+# ------------------------------------------------------------------ an explicit request
+
+_CHINESE_REQUEST = re.compile(
+    "(?:請|请|麻烦|麻煩)?(?:用|以|使用)?"
+    "(简体中文|簡體中文|繁体中文|繁體中文|简体|簡體|繁体|繁體|英文|英语|英語|中文|汉语|漢語|国语|國語"
+    "|普通话|普通話|中国话|中國話|华语|華語)"
+    "(?:來|来|照)?"
+    "(?:回答|回覆|回复|答复|答覆|回应|回應|说|說|讲|講|写|寫|总结|總結|交流|沟通|溝通|介绍|介紹|聊)"
+)
+"""A language request in Chinese: ``请用英文回答``, ``用简体中文总结一下``, ``英文回复即可``."""
+
+_ENGLISH_REQUEST = re.compile(
+    r"\b(?:reply|answer|respond|write|speak|talk)\b[^.!?\n;]{0,40}?"
+    r"\bin\s+(simplified\s+chinese|traditional\s+chinese|chinese|english|mandarin)",
+    re.IGNORECASE,
+)
+"""A language request in English: ``Please respond in Chinese``, ``Reply in Traditional
+Chinese``."""
+
+_NAMED: dict[str, str | None] = {
+    "简体中文": HANS,
+    "簡體中文": HANS,
+    "简体": HANS,
+    "簡體": HANS,
+    "繁体中文": HANT,
+    "繁體中文": HANT,
+    "繁体": HANT,
+    "繁體": HANT,
+    "英文": ENGLISH,
+    "英语": ENGLISH,
+    "英語": ENGLISH,
+    "english": ENGLISH,
+    # A name that names no script inherits the turn's own, Simplified when the turn is not
+    # Chinese itself (#931: prefer the script of the current input unless asked otherwise).
+    "中文": None,
+    "汉语": None,
+    "漢語": None,
+    "国语": None,
+    "國語": None,
+    "普通话": None,
+    "普通話": None,
+    "中国话": None,
+    "中國話": None,
+    "华语": None,
+    "華語": None,
+    "chinese": None,
+    "mandarin": None,
+    "simplified chinese": HANS,
+    "traditional chinese": HANT,
+}
+
+_CLAUSE = re.compile("[。！？；\n.!?;]")  # noqa: RUF001  (fullwidth clause ends, verbatim)
+"""Where a clause ends: a negation before the request, in the same clause, voids it."""
+
+_CHINESE_NEGATED = re.compile("不要|別|别|不用|無須|无须|莫|勿")
+_ENGLISH_NEGATED = re.compile(
+    r"\b(?:don't|don’t|do not|never|stop|not)\b",  # noqa: RUF001  (the curly apostrophe)
+    re.IGNORECASE,
+)
+
+
+def _negated(text: str, start: int) -> bool:
+    """Whether the clause holding the request at ``start`` negates it: ``不要用英文回答``,
+    ``please do not reply in English``."""
+    clause = _CLAUSE.split(text[:start])[-1]
+    return bool(_CHINESE_NEGATED.search(clause) or _ENGLISH_NEGATED.search(clause))
+
+
+def _explicit(text: str) -> str | None:
+    """The language the user explicitly asked to be answered in, if any: the latest
+    non-negated request, whatever script or language the request itself is written in."""
+    requests: list[tuple[int, str]] = []
+    for match in _CHINESE_REQUEST.finditer(text):
+        requests.append((match.start(), str(match.group(1))))
+    for match in _ENGLISH_REQUEST.finditer(text):
+        requests.append((match.start(), match.group(1).lower()))
+    chosen: str | None = None
+    for start, name in sorted(requests):
+        if _negated(text, start):
+            continue
+        language = _NAMED[name]
+        chosen = (HANT if _is_traditional(text) else HANS) if language is None else language
+    return chosen
+
+
+# ------------------------------------------------------------------ the policy
+
+
+def select(text: str, recent: Sequence[str] = ()) -> Selection:
+    """The language of one reply to ``text`` (#931).
+
+    An explicit request in the turn wins; else the turn's own language; else the most recent
+    clear earlier turn (``recent``, oldest first: the caller reads them from the same space's
+    ledger, so nothing leaks across users); else English.
+    """
+    explicit = _explicit(text)
+    if explicit is not None:
+        return Selection(explicit, "explicit")
+    own = _own_language(text)
+    if own is not None:
+        return Selection(own, "turn")
+    for earlier in reversed(recent):
+        language = _explicit(earlier) or _own_language(earlier)
+        if language is not None:
+            return Selection(language, "recent")
+    return Selection(ENGLISH, "default")
+
+
+_NAMES = {ENGLISH: "English", HANS: "Simplified Chinese", HANT: "Traditional Chinese"}
+
+_WHY: dict[Reason, str] = {
+    "turn": "The user's turn is written in {name}.",
+    "explicit": "The user asked you to answer in {name}.",
+    "recent": "The user's turn shows no clear language; their earlier turns were in {name}.",
+    "default": (
+        "The user's turn shows no clear language, and their earlier turns did not either; "
+        "English is PPMA's default."
+    ),
+}
+
+
+def instruction(selection: Selection) -> str:
+    """The framing sentence that makes one reply follow ``selection``.
+
+    It names the language and why it was picked, holds it against the English the rest of the
+    request is written in (the surface, memories, tool results), and bounds it: identifiers,
+    code and quoted text are never translated.
+    """
+    name = _NAMES[selection.language]
+    why = _WHY[selection.reason].format(name=name)
+    return (
+        f"Write your whole reply in {name}. {why} Keep that language whatever language the "
+        "rest of this request — the surface, memories, the guide, tool results and app data — "
+        "is written in. Keep identifiers, tool names, JSON property names, command arguments, "
+        "code and quoted text exactly as the user wrote them; never translate them."
+    )

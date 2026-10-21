@@ -1,0 +1,135 @@
+"""The language of a user-facing reply (#931): selection, explicit overrides, the fallback.
+
+The policy itself is documented in ``ppma.core.reply_language``: the language of the turn's own
+natural-language text wins, an explicit instruction from the user overrides it, and a turn that
+shows no clear language falls back to the most recent clear turn, then English.
+"""
+
+import pytest
+
+from ppma.core.reply_language import ENGLISH, HANS, HANT, Selection, instruction, select
+
+
+def test_a_simplified_chinese_turn_selects_simplified_chinese() -> None:
+    assert select("你好，帮我总结一下今天的待办事项。") == Selection(HANS, "turn")  # noqa: RUF001
+
+
+def test_a_traditional_chinese_turn_selects_traditional_chinese() -> None:
+    assert select("請幫我整理明天的行程。") == Selection(HANT, "turn")
+
+
+def test_an_english_turn_selects_english() -> None:
+    assert select("What do I need to do tomorrow?") == Selection(ENGLISH, "turn")
+
+
+def test_a_chinese_turn_with_no_telling_character_defaults_to_simplified() -> None:
+    # Every character is shared between the scripts: the documented default is Simplified.
+    assert select("我是好人") == Selection(HANS, "turn")
+
+
+def test_an_explicit_chinese_request_for_english_wins() -> None:
+    assert select("请用英文回答：我今天有哪些任务？") == Selection(  # noqa: RUF001
+        ENGLISH, "explicit"
+    )
+
+
+def test_an_explicit_english_request_for_chinese_wins() -> None:
+    assert select("Please respond in Chinese: what changed today?") == Selection(HANS, "explicit")
+
+
+@pytest.mark.parametrize(
+    ("text", "language"),
+    [
+        ("Reply in Traditional Chinese, thanks", HANT),
+        ("請用繁體中文回答", HANT),
+        ("用简体中文总结一下", HANS),
+        ("英文回复即可", ENGLISH),
+    ],
+)
+def test_more_explicit_request_shapes_are_honoured(text: str, language: str) -> None:
+    assert select(text) == Selection(language, "explicit")
+
+
+def test_the_latest_explicit_request_wins_when_there_are_two() -> None:
+    assert select("先用中文总结，然后请用英文回答") == Selection(ENGLISH, "explicit")  # noqa: RUF001
+
+
+def test_a_request_for_chinese_without_a_script_inherits_the_turns_script() -> None:
+    # "Chinese" names no script: it follows the script of the turn itself (#931 rule 4), and a
+    # turn that is not Chinese defaults to Simplified.
+    assert select("請用中文回答") == Selection(HANT, "explicit")
+    assert select("请用中文回答") == Selection(HANS, "explicit")
+
+
+def test_a_negated_request_is_not_an_override() -> None:
+    # "不要用英文" asks the opposite; without the negation guard this reads as an English override.
+    assert select("不要用英文") == Selection(HANS, "turn")
+    assert select("Don't answer in English tomorrow") == Selection(ENGLISH, "turn")
+
+
+def test_a_mixed_turn_uses_the_dominant_language() -> None:
+    # Han characters carry the sentence; the embedded technical English does not flip it.
+    assert select("帮我看看 GitHub PR #123 的 CI failure。") == Selection(HANS, "turn")
+    # An English sentence with one quoted Chinese word stays English.
+    assert select("I finished the report, except the 总结 part") == Selection(ENGLISH, "turn")
+
+
+def test_a_traditional_mixed_turn_stays_traditional() -> None:
+    assert select("這個 issue 我幫你修好了") == Selection(HANT, "turn")
+
+
+def test_technical_text_alone_shows_no_clear_language() -> None:
+    assert select("https://github.com/Jianyu010/PPMA/pull/983") == Selection(ENGLISH, "default")
+    assert select("`git rebase --onto main`") == Selection(ENGLISH, "default")
+    assert select("123") == Selection(ENGLISH, "default")
+    assert select("。。。") == Selection(ENGLISH, "default")
+
+
+def test_a_one_word_latin_turn_is_still_ambiguous() -> None:
+    assert select("OK") == Selection(ENGLISH, "default")
+    assert select("yes please") == Selection(ENGLISH, "turn")
+
+
+def test_an_ambiguous_turn_falls_back_to_the_most_recent_clear_turn() -> None:
+    assert select("OK", recent=["你好，帮我总结一下今天的待办事项。"]) == (  # noqa: RUF001
+        Selection(HANS, "recent")
+    )
+    # The newest clear turn wins, not the oldest.
+    assert select("OK", recent=["你好，帮我总结一下。", "What do I need to do tomorrow?"]) == (  # noqa: RUF001
+        Selection(ENGLISH, "recent")
+    )
+
+
+def test_an_ambiguous_turn_skips_unclear_earlier_turns() -> None:
+    assert select("OK", recent=["123", "https://example.com", "請幫我整理明天的行程。"]) == (
+        Selection(HANT, "recent")
+    )
+
+
+def test_a_clear_turn_ignores_the_recent_history() -> None:
+    assert select("What do I need to do tomorrow?", recent=["你好"]) == Selection(ENGLISH, "turn")
+
+
+def test_an_explicit_earlier_turn_is_a_valid_fallback() -> None:
+    assert select("OK", recent=["请用英文回答：我今天有哪些任务？"]) == (  # noqa: RUF001
+        Selection(ENGLISH, "recent")
+    )
+
+
+def test_the_instruction_names_the_language_and_the_boundaries() -> None:
+    told = instruction(Selection(HANS, "turn"))
+    assert "Simplified Chinese" in told
+    # Robust to English context: the rest of the request never changes the reply's language.
+    assert "whatever language the rest of this request" in told
+    # The boundary rule: identifiers, code and quoted text are never translated.
+    assert "identifiers" in told
+    assert "never translate them" in told
+
+
+def test_the_instruction_says_why_for_each_reason() -> None:
+    assert "asked you to answer" in instruction(Selection(ENGLISH, "explicit"))
+    assert "The user's turn is written in" in instruction(Selection(HANT, "turn"))
+    assert "earlier turns" in instruction(Selection(HANT, "recent"))
+    told = instruction(Selection(ENGLISH, "default"))
+    assert "shows no clear language" in told
+    assert "English" in told
