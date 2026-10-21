@@ -238,3 +238,32 @@ async def test_an_ok_handled_after_a_later_disconnect_leaves_that_outage_up() ->
         SPACE, stream_event("ok", message_id=EVENT3, since=2), skip_gate=True, decision_id=DECISION
     )
     assert "s1" not in entries_of(proposal) or entries_of(proposal)["s1"].active
+
+
+async def test_a_late_older_disconnect_keeps_the_newer_outage_start() -> None:
+    """Review F3: a disconnect from t0 handled after the t5 outage was recorded joins that record
+    but keeps ``since`` t5, so a late ``ok`` from t2 still leaves the outage up."""
+    ingestor, _, state = build(DISCONNECT_SCRIPT)
+    await seed(state, entry("s1", text="notes command stream disconnected", until=at(24)))
+    await write(state, SPACE, (await outage("notes", "s1", since=5),))
+    proposal = await ingestor.ingest(
+        SPACE, stream_event("disconnected", since=0), skip_gate=True, decision_id=DECISION
+    )
+    stored = delta(proposal, outage_key("notes"))
+    assert stored["since"] == at(5).isoformat()
+    assert stored["event"] == EVENT2
+    assert "s1" in stored["entries"]
+
+
+async def test_a_foreign_outage_record_is_skipped_not_fatal() -> None:
+    """Review F4: a record whose ``entries`` is not a list retires nothing and fails no run."""
+    ingestor, _, state = build(DISCONNECT_SCRIPT)
+    await write(
+        state,
+        SPACE,
+        (Delta(outage_key("notes"), {"app": "notes", "since": at(0).isoformat(), "entries": 7}),),
+    )
+    proposal = await ingestor.ingest(
+        SPACE, stream_event("ok", message_id=EVENT3, since=2), skip_gate=True, decision_id=DECISION
+    )
+    assert "stream reconnect" not in proposal.rationale

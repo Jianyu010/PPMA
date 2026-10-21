@@ -44,9 +44,10 @@ def _shaped_by_disconnect(surfaces: Surfaces, event_id: str) -> list[str]:
 
 def _named_by(record: Mapping[str, Any] | None) -> list[str]:
     """The entry ids an outage record names; a foreign shape is skipped, never fatal."""
-    if record is None:
+    entries = record.get("entries") if record is not None else None
+    if not isinstance(entries, list):
         return []
-    return [entry_id for entry_id in record.get("entries", ()) if isinstance(entry_id, str)]
+    return [entry_id for entry_id in entries if isinstance(entry_id, str)]
 
 
 def _still_active(surfaces: Surfaces, entry_ids: Iterable[str]) -> list[str]:
@@ -158,10 +159,18 @@ async def apply_stream_liveness(
             # A repeat disconnect inherits: what the record still names and is still active
             # rides the new record, or a later ok could never retire it.
             inherited = _still_active(surfaces, _named_by(prior))
+            # The record's start never moves back: an older disconnect handled late joins a
+            # newer outage's record but keeps its later ``since`` and event (review F3), or a
+            # late ``ok`` from between the two would pass ``_newer_outage`` and retire it.
+            start: Mapping[str, Any] = (
+                prior
+                if prior is not None and _newer_outage(prior, status.since)
+                else {"event": message.id, "since": status.since.isoformat()}
+            )
             records[status.app] = {
                 "app": status.app,
-                "event": message.id,
-                "since": status.since.isoformat(),
+                "event": start.get("event", message.id),
+                "since": start["since"],
                 "entries": sorted({*shaped, *inherited}),
             }
             lines.append(f"stream outage: {', '.join(shaped)} holds {status.app}'s disconnect")
