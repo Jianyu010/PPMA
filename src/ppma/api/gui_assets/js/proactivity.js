@@ -4,16 +4,20 @@
 
 import { PpmaError, proactivity, sources } from "./client.js";
 import { fill, h } from "./dom.js";
+import { t, tn, tx } from "./i18n.js";
 
-const NAMES = { off: "Off", quiet: "Quiet", balanced: "Balanced", active: "Active", eager: "Eager" };
+const NAMES = { off: t("Off"), quiet: t("Quiet"), balanced: t("Balanced"), active: t("Active"), eager: t("Eager") };
 
-const COUNTS = [
-  ["asks", "questions", "question"],
-  ["notifications", "notes", "note"],
-  ["actions", "actions in apps", "action in apps"],
-  ["missions", "missions", "mission"],
-  ["held", "held by the dial", "held by the dial"],
-];
+const COUNTS = ["asks", "notifications", "actions", "missions", "held"];
+
+/** The label under a count: one at 1, many otherwise. */
+function countLabel(key, n) {
+  if (key === "asks") return tn(n, "question", "questions");
+  if (key === "notifications") return tn(n, "note", "notes");
+  if (key === "actions") return tn(n, "action in apps", "actions in apps");
+  if (key === "missions") return tn(n, "mission", "missions");
+  return tn(n, "held by the dial", "held by the dial");
+}
 
 export function renderProactivity(root) {
   const state = { setting: null, index: 2, busy: false, message: null };
@@ -43,7 +47,7 @@ export function renderProactivity(root) {
     try {
       state.setting = await proactivity.set(stop.value);
       state.index = indexOf(state.setting.value);
-      state.message = { tone: "ok", text: `Proactivity is now ${NAMES[state.setting.level] ?? state.setting.level}.` };
+      state.message = { tone: "ok", text: t("Proactivity is now {level}.", { level: NAMES[state.setting.level] ?? state.setting.level }) };
     } catch (error) {
       state.index = indexOf(state.setting?.value);
       state.message = { tone: "error", text: describe(error) };
@@ -54,21 +58,21 @@ export function renderProactivity(root) {
 
   const draw = () => {
     if (!state.setting && !state.message) {
-      fill(root, h("p", { class: "panel-intro" }, "Reading how proactive PPMA is…"));
+      fill(root, h("p", { class: "panel-intro" }, t("Reading how proactive PPMA is…")));
       return;
     }
     const setting = state.setting;
     const live = sources.proactivity.mode === "live";
     fill(
       root,
-      h("p", { class: "panel-intro" }, "How readily PPMA acts on its own. PPMA always answers what you ask, at every setting."),
+      h("p", { class: "panel-intro" }, t("How readily PPMA acts on its own. PPMA always answers what you ask, at every setting.")),
       !live &&
-        h("div", { class: "note" }, h("strong", {}, "Preview. "), "PPMA isn't connected (", sources.proactivity.reason, "), so nothing is saved."),
+        h("div", { class: "note" }, ...tx("{label}PPMA isn't connected ({reason}), so nothing is saved.", { label: h("strong", {}, t("Preview. ")), reason: sources.proactivity.reason })),
       setting &&
         h(
           "section",
           { class: "slot", "data-proactivity": "setting" },
-          h("h3", { class: "slot-title" }, "Proactivity"),
+          h("h3", { class: "slot-title" }, t("Proactivity")),
           h(
             "div",
             { class: "dial" },
@@ -80,7 +84,7 @@ export function renderProactivity(root) {
               max: String(levels().length - 1),
               step: "1",
               value: String(state.index),
-              "aria-label": "How proactive PPMA is",
+              "aria-label": t("How proactive PPMA is"),
               disabled: state.busy || !live,
               // While the thumb moves, only the shown stop follows it: rebuilding the input
               // mid-drag would end the drag and lose the `change` that saves.
@@ -112,17 +116,17 @@ export function renderProactivity(root) {
             ),
           ),
           h("p", { class: "dial-summary", "data-proactivity-summary": "" }, h("strong", { "data-summary-name": "" }), h("span", { "data-summary-text": "" })),
-          h("h4", { class: "dial-counts-title" }, `In the last ${setting.window_days} days`),
+          h("h4", { class: "dial-counts-title" }, t("In the last {n} days", { n: setting.window_days })),
           h(
             "div",
             { class: "dial-counts", "data-proactivity-counts": "" },
-            COUNTS.map(([key, many, one]) => {
+            COUNTS.map((key) => {
               const count = setting.counts?.[key] ?? 0;
               return h(
                 "div",
                 { class: `dial-count${key === "held" ? " is-held" : ""}`, "data-count": key },
                 h("span", { class: "dial-count-value" }, String(count)),
-                h("span", { class: "dial-count-label" }, count === 1 ? one : many),
+                h("span", { class: "dial-count-label" }, countLabel(key, count)),
               );
             }),
           ),
