@@ -41,8 +41,8 @@ const ACTS_AS = {
 
 // Whether PPMA may take work nobody holds in an app (take_open, ADR-0039 point 7).
 const TAKE_OPEN = [
-  { value: true, label: t("Take open work"), hint: t("Like a teammate: PPMA may pick up work nobody holds yet."), saved: t("PPMA may now take open work in") },
-  { value: false, label: t("Only what I hand over"), hint: t("Like a delegate: PPMA works only on what you hand over to it."), saved: t("PPMA now works only on what you hand over in") },
+  { value: true, label: t("Take open work"), hint: t("Like a teammate: PPMA may pick up work nobody holds yet."), saved: (name) => t("PPMA may now take open work in {name}.", { name }) },
+  { value: false, label: t("Only what I hand over"), hint: t("Like a delegate: PPMA works only on what you hand over to it."), saved: (name) => t("PPMA now works only on what you hand over in {name}.", { name }) },
 ];
 
 const SOURCE_LABEL = { this_machine: t("On this computer"), network: t("On your network"), bridge: t("Bridge connector") };
@@ -920,7 +920,7 @@ export function renderApps(root) {
       const others = (policy.apps ?? []).filter((item) => item.app !== link.app_id);
       state.holding = { ...policy, apps: [...others, row] };
       const chosen = TAKE_OPEN.find((option) => option.value === takeOpen);
-      message = { tone: "ok", text: t("{saved} {name}.", { saved: chosen.saved, name: link.name }) };
+      message = { tone: "ok", text: chosen.saved(link.name) };
     } catch (error) {
       message = { tone: "error", text: describe(error) };
     }
@@ -1225,5 +1225,5 @@ export function plainDescription(text) {
   const parts = String(text ?? "").split(/,\s*/).filter(Boolean);
   if (parts.length === 0 || !parts.every((part) => /^[a-z0-9_-]+\.[a-z0-9_.]+$/.test(part))) return text;
   const words = parts.map((part) => part.slice(part.indexOf(".") + 1).replaceAll(/[._]/g, " "));
-  return t("Tells PPMA when: {words}.", { words: words.join(", ") });
+  return t("Tells PPMA when: {words}.", { words: words.join(t(", ")) });
 }
