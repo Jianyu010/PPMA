@@ -763,7 +763,7 @@ acts on and the only thing an outsider sees (missions, chat agents, `about_me`);
 gate and jurisdiction see both. Rendering shows id, category, claim, key data, origin, confidence,
 tier, `until`, links, open work, evidence count and times, **never the replicas** (spec §14 rule 6).
 A task that reads a full surface renders it through the stable, append-only layout
-(`core/surface/layout.py`, #677): the remembered base verbatim, then an append-only log of the lines
+(`core/surface/layout.py`, #677): per `(space, surface, task)`, the remembered base verbatim, then an append-only log of the lines
 that changed since under a fixed separator (a later line for an id wins). It rebases to the plain
 rendering when idle, when the log outgrows the base, or once re-sending the log has cost one
 rebase at `PPMA_CACHE_PRICE_RATIO` (rent or buy), so a provider's token-prefix cache holds

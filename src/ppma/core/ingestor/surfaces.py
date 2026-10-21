@@ -138,19 +138,21 @@ class Surfaces:
         """The active entries by surface, ``(external, internal)``."""
         return split(self.entries.values(), self.thresholds)
 
-    def blocks(self, now: datetime | None = None) -> tuple[ContextBlock, ContextBlock]:
+    def blocks(
+        self, now: datetime | None = None, *, task: str = ""
+    ) -> tuple[ContextBlock, ContextBlock]:
         """``SURFACE_EXTERNAL`` and ``SURFACE_INTERNAL`` as they stand now.
 
         A full surface with a layout registry renders through the stable, append-only layout
         (#677), so the base one ask carried is the prefix the next ask carries too. A view
         without one — a trim slice (``only``), a bare working copy — renders plain; ``now`` is
-        the Core's clock.
+        the Core's clock and ``task`` the ask's, which keys the base (#1056 F1).
         """
         external, internal = self.split()
         if self.layouts is None or now is None:
             return surface_blocks(external, internal, self.open_work)
         return stable_surface_blocks(
-            self.space, external, internal, self.open_work, self.layouts, now
+            self.space, external, internal, self.open_work, self.layouts, now, task=task
         )
 
     def size(self) -> int:
@@ -160,10 +162,12 @@ class Surfaces:
             render_surface(external, self.open_work), render_surface(internal, self.open_work)
         )
 
-    def resistance(self, external: ContextBlock, internal: ContextBlock) -> int:
-        """How firmly jurisdiction is told to update rather than add (#953), measured on the
-        blocks the ask carries (no second render), and kept in ``asked`` for the proposal."""
-        size = measure(external.content, internal.content)
+    def resistance(self) -> int:
+        """How firmly jurisdiction is told to update rather than add (#953), kept in ``asked``
+        for the proposal. Measured on the plain surface, like the trim trigger: an ask may carry
+        the stable layout's base plus its changes log, which is not the surface's size (#1056
+        F2)."""
+        size = self.size()
         level = resistance_level(size, self.size_base)
         self.asked = (size, level)
         return level

@@ -74,13 +74,8 @@ def _ids_of(request: AskRequest, label: str) -> list[str]:
     value = _block(request, label)
     if isinstance(value, list):
         return [str(item.get("id")) for item in value if isinstance(item, dict)]
-    content = next((b.content for b in request.context if b.label == label), "")
-    ids: list[str] = []
-    for line in content.splitlines():
-        line = line.strip().rstrip(",")
-        if line.startswith("{"):
-            ids.append(str(json.loads(line).get("id")))
-    return ids
+    # A full surface may carry the stable layout's base plus its changes log (#677, #1056 F3).
+    return [str(entry["id"]) for entry in surface_entries(request, label)]
 
 
 def surface_entries(request: AskRequest, label: str = "SURFACE_EXTERNAL") -> list[dict[str, Any]]:

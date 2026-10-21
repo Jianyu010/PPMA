@@ -149,11 +149,14 @@ class StableSurface:
 
 
 class SurfaceLayouts:
-    """One :class:`StableSurface` per ``(space, label)``: a Core's in-memory render bases.
+    """One :class:`StableSurface` per ``(space, label, task)``: a Core's in-memory render bases.
 
-    One instance is held by a Core and shared by every task that shows a full surface, so the
-    base one ask built is the base the next ask extends. A restart starts empty: the first ask
-    rebases. Rendering is synchronous, so concurrent asks cannot interleave inside a render.
+    Keyed by task because a task's own instructions come before its surface, so two tasks never
+    share a cached prefix anyway: each task's base, log, idle clock and rebase cost follow the
+    prefix its own asks build. It also keeps two views of the same entry from alternating in one
+    log (the Commander's open work carries plans, the Ingestor's does not; #1056 F1). One
+    instance is held by a Core. A restart starts empty: each task's first ask rebases. Rendering
+    is synchronous, so concurrent asks cannot interleave inside a render.
     """
 
     def __init__(
@@ -162,13 +165,13 @@ class SurfaceLayouts:
         idle_rebase: timedelta = IDLE_REBASE,
         price_ratio: float = PRICE_RATIO,
     ) -> None:
-        self._surfaces: dict[tuple[str, str], StableSurface] = {}
+        self._surfaces: dict[tuple[str, str, str], StableSurface] = {}
         self._idle_rebase = idle_rebase
         self._price_ratio = price_ratio
 
-    def surface(self, space: str, label: str) -> StableSurface:
-        """The layout of ``(space, label)``, created on first use."""
-        key = (space, label)
+    def surface(self, space: str, label: str, task: str) -> StableSurface:
+        """The layout of ``(space, label, task)``, created on first use."""
+        key = (space, label, task)
         found = self._surfaces.get(key)
         if found is None:
             found = StableSurface(idle_rebase=self._idle_rebase, price_ratio=self._price_ratio)
@@ -182,6 +185,8 @@ class SurfaceLayouts:
         entries: Sequence[Entry],
         open_work: Work,
         now: datetime,
+        *,
+        task: str,
     ) -> str:
-        """``StableSurface.render`` of ``(space, label)``."""
-        return self.surface(space, label).render(entries, open_work, now)
+        """``StableSurface.render`` of ``(space, label, task)``."""
+        return self.surface(space, label, task).render(entries, open_work, now)

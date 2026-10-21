@@ -412,6 +412,8 @@ def stable_surface_blocks(
     open_work: Mapping[str, Sequence[OpenWorkItem]],
     layouts: SurfaceLayouts,
     now: datetime,
+    *,
+    task: str,
 ) -> tuple[ContextBlock, ContextBlock]:
     """The same two blocks through the stable, append-only layout (#677): the base as rendered
     at base time, then the lines that changed since, so a provider's prompt cache holds across
@@ -420,11 +422,11 @@ def stable_surface_blocks(
     return (
         ContextBlock(
             label=SURFACE_EXTERNAL,
-            content=layouts.render(space, SURFACE_EXTERNAL, external, open_work, now),
+            content=layouts.render(space, SURFACE_EXTERNAL, external, open_work, now, task=task),
         ),
         ContextBlock(
             label=SURFACE_INTERNAL,
-            content=layouts.render(space, SURFACE_INTERNAL, internal, open_work, now),
+            content=layouts.render(space, SURFACE_INTERNAL, internal, open_work, now, task=task),
         ),
     )
 

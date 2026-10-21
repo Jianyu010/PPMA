@@ -185,7 +185,12 @@ def decide_blocks(
     """
     surface = (
         prompts.stable_surface_block(
-            space_view.space, space_view.external, space_view.open_work, layouts, now
+            space_view.space,
+            space_view.external,
+            space_view.open_work,
+            layouts,
+            now,
+            task=prompts.DECIDE_TASK,
         )
         if layouts is not None
         else prompts.surface_block(space_view.external, space_view.open_work)

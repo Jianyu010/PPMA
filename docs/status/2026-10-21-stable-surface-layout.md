@@ -1,5 +1,5 @@
 - 2026-10-21 — **Full-surface asks render an append-only layout, so the prompt cache hits
-  (part of #677)**: `core/surface/layout.py` keeps one rendered base per `(space, surface)` and
+  (part of #677)**: `core/surface/layout.py` keeps one rendered base per `(space, surface, task)` and
   sends it byte-for-byte, then a fixed separator and an append-only log of the lines that changed
   since (a later line for an id wins; `left_surface` marks departures). A rebase is plain
   `render_surface`: on the first render, after 10 idle minutes, when the log outgrows the base,

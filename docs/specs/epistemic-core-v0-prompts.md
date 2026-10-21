@@ -24,7 +24,8 @@ not guaranteed. Verify savings with #782's real usage report, not FakeAgent coun
 
 **The stable surface layout (#677).** A task that reads a **full** surface (jurisdiction,
 burst and batch jurisdiction, intake, trim, decide, exit check) does not re-render it from
-scratch: the Core remembers one rendered **base** per `(space, surface)` and sends the base
+scratch: the Core remembers one rendered **base** per `(space, surface, task)` (a task's
+instructions come first, so tasks never share a cached prefix anyway) and sends the base
 byte-for-byte as it was, then — only when something differs — one fixed line and a second
 JSON-lines list of what changed since:
 

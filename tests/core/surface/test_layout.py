@@ -261,25 +261,32 @@ def test_the_base_rebases_once_resending_the_log_has_cost_one_rebase() -> None:
     assert kept == len(renders)
 
 
+J = "ingest.jurisdiction"
+
+
 def test_each_space_and_label_keeps_its_own_layout() -> None:
     layouts = SurfaceLayouts()
     entries = _entries()
     low = _entries(confidence=0.2)
-    external_a = layouts.render("s1", SURFACE_EXTERNAL, _sides(entries)[0], {}, _at(0))
+    external_a = layouts.render("s1", SURFACE_EXTERNAL, _sides(entries)[0], {}, _at(0), task=J)
     assert external_a == render_surface(_sides(entries)[0], {})
-    internal_a = layouts.render("s1", SURFACE_INTERNAL, _sides(low)[1], {}, _at(0))
+    internal_a = layouts.render("s1", SURFACE_INTERNAL, _sides(low)[1], {}, _at(0), task=J)
     assert internal_a == render_surface(_sides(low)[1], {})
     other = _entries(("z1", "z2"))
-    external_b = layouts.render("s2", SURFACE_EXTERNAL, _sides(other)[0], {}, _at(0))
+    external_b = layouts.render("s2", SURFACE_EXTERNAL, _sides(other)[0], {}, _at(0), task=J)
     assert external_b == render_surface(_sides(other)[0], {})
 
     set_confidence(entries, core_actor(when=_at(1)), "e02", 0.95)
-    again_external_a = layouts.render("s1", SURFACE_EXTERNAL, _sides(entries)[0], {}, _at(1))
+    again_external_a = layouts.render(
+        "s1", SURFACE_EXTERNAL, _sides(entries)[0], {}, _at(1), task=J
+    )
     assert SEPARATOR in again_external_a
     assert again_external_a.startswith(external_a)
     # Neither the internal surface of the same space nor another space saw any of it.
-    assert layouts.render("s1", SURFACE_INTERNAL, _sides(low)[1], {}, _at(1)) == internal_a
-    assert layouts.render("s2", SURFACE_EXTERNAL, _sides(other)[0], {}, _at(1)) == external_b
+    assert layouts.render("s1", SURFACE_INTERNAL, _sides(low)[1], {}, _at(1), task=J) == internal_a
+    assert (
+        layouts.render("s2", SURFACE_EXTERNAL, _sides(other)[0], {}, _at(1), task=J) == external_b
+    )
 
 
 async def test_two_events_in_a_row_the_second_jurisdiction_ask_extends_the_firsts_base() -> None:
@@ -323,3 +330,63 @@ def test_the_cache_price_ratio_comes_from_the_environment() -> None:
     assert cache_price_ratio({CACHE_PRICE_RATIO_ENV: " 50 "}) == 50.0
     for bad in ("", "cheap", "0.5", "-3", "nan", "inf"):
         assert cache_price_ratio({CACHE_PRICE_RATIO_ENV: bad}) == PRICE_RATIO
+
+
+def test_each_task_keeps_its_own_base_so_two_views_never_alternate_in_one_log() -> None:
+    # #1056 F1: the Commander's open work carries plans and the Ingestor's does not, so the same
+    # entry renders two lines. Keyed by task, neither view ever churns the other's log; a task's
+    # instructions precede its surface, so tasks never shared a cached prefix anyway.
+    from ppma.core.surface.render import OpenWorkItem
+
+    layouts = SurfaceLayouts()
+    entries = _entries()
+    plan = OpenWorkItem(kind="plan", id="p1", title="Run", status="active", since=_at(0))
+    with_plan = {"e02": [plan]}
+    sides = _sides(entries)[0]
+    ingest = layouts.render("s1", SURFACE_EXTERNAL, sides, {}, _at(0), task=J)
+    command = layouts.render(
+        "s1", SURFACE_EXTERNAL, sides, with_plan, _at(0), task="command.decide"
+    )
+    for minute in (1, 2, 3):
+        assert layouts.render("s1", SURFACE_EXTERNAL, sides, {}, _at(minute), task=J) == ingest
+        again = layouts.render(
+            "s1", SURFACE_EXTERNAL, sides, with_plan, _at(minute), task="command.decide"
+        )
+        assert again == command
+    assert SEPARATOR not in ingest + command
+
+
+def test_resistance_measures_the_plain_surface_not_the_laid_out_blocks() -> None:
+    # #1056 F2: a full-surface ask may carry the base plus its changes log; the size jurisdiction
+    # is told about, and that the proposal records, is the surface's own, as the trim trigger's.
+    from ppma.core.ingestor.surfaces import Surfaces, Thresholds
+
+    entries = _entries()
+    surfaces = Surfaces(
+        entries, {}, Thresholds({}, 0.5), 64_000, space="s1", layouts=SurfaceLayouts()
+    )
+    surfaces.blocks(_at(0), task=J)
+    set_confidence(entries, core_actor(when=_at(1)), "e02", 0.95)
+    external, _ = surfaces.blocks(_at(1), task=J)
+    assert SEPARATOR in external.content
+    surfaces.resistance()
+    assert surfaces.asked is not None
+    assert surfaces.asked[0] == surfaces.size()
+
+
+def test_the_system_helpers_read_ids_as_the_prompt_says() -> None:
+    # #1056 F3: a changed id is listed once, and a departed one not at all.
+    from types import SimpleNamespace
+
+    from ppma.hyper_agent.ports.ask import ContextBlock
+    from tests.api.system_helpers import external_ids
+
+    entries = _entries(("e1", "e2", "e3"))
+    layout = StableSurface()
+    _render(layout, entries, minute=0)
+    set_confidence(entries, core_actor(when=_at(1)), "e1", 0.95)
+    retire(entries, core_actor(when=_at(1)), "e3", "settled")
+    content = _render(layout, entries, minute=1)
+    assert SEPARATOR in content
+    request = SimpleNamespace(context=[ContextBlock(label=SURFACE_EXTERNAL, content=content)])
+    assert external_ids(request) == ["e1", "e2"]  # type: ignore[arg-type]  # duck-typed request

@@ -158,12 +158,14 @@ def stable_surface_block(
     open_work: Mapping[str, Sequence[OpenWorkItem]],
     layouts: SurfaceLayouts,
     now: datetime,
+    *,
+    task: str,
 ) -> ContextBlock:
-    """The same block through the stable, append-only layout (#677), keyed by the space, so the
-    base an ingestor ask built is the base this wake's ask extends."""
+    """The same block through the stable, append-only layout (#677), keyed by the space and the
+    task, so this task's next ask extends the base its last ask built."""
     return ContextBlock(
         label=SURFACE_EXTERNAL,
-        content=layouts.render(space, SURFACE_EXTERNAL, external, open_work, now),
+        content=layouts.render(space, SURFACE_EXTERNAL, external, open_work, now, task=task),
     )
 
 
