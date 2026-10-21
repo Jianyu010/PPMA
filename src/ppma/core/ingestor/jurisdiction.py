@@ -183,5 +183,6 @@ async def run_trim(
             prompts.size_block(measured),
             *(() if part is None else (prompts.slice_block(*part),)),
         ],
+        budget=prompts.TRIM_BUDGET,
     )
     return answer, Cost().plus(raw)

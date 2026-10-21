@@ -105,6 +105,9 @@ The Core never sends `user.*` events, answers to asks, outcomes of PPMA's comman
 reports to the gate (spec §14 rule 1); they go straight to extract with all categories (a
 `user.*` event to §2a's one ask instead, #858).
 
+Budget (#677): `max_tokens` 4096 and effort `low` (`GATE_BUDGET`), a runaway bound like extract's.
+With no effort the gate ran at the engine's own default (`xhigh` in an owner's Codex config).
+
 ## 2. Extract (`ingest.extract`)
 
 Context: `CATEGORIES` (full descriptions of the categories the gate picked), `EVENT`
@@ -569,6 +572,8 @@ then `NOW`.
 {"verdict": "keep | act | let_go", "until": "time if keep", "reason": "one sentence"}
 ```
 
+Budget (#677): `max_tokens` 4096 and effort `low` (`EXIT_BUDGET`).
+
 ## 7. Trimming (`ingest.trim`)
 
 Context: `VERBS`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, the size (no threshold: a trim has
@@ -589,7 +594,8 @@ block (`{"part": n, "of": m}`) follows it, and the framing gains:
 > compressing further would lose something that matters. Do not retire what the user or an app
 > stated and still holds. Use only the verbs offered.
 
-Same answer shape as 3.
+Same answer shape as 3. Budget (#677): effort `low` and no output cap (`TRIM_BUDGET`): a trim's
+answer lists every retirement and is long by design, so a cap would cut it off and re-ask.
 
 ## 8. Mission (`mission.run`)
 

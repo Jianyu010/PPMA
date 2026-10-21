@@ -1,6 +1,7 @@
 """#688, #858: ``ingest.extract``, ``ingest.jurisdiction``, ``ingest.intake`` and
 ``command.decide`` ask with their output budgets, and an answer cut off at the budget is applied
-nowhere."""
+nowhere. #677: ``ingest.gate``, ``ingest.trim`` and ``command.exit_check`` name an effort too, so
+none runs at the engine's own default (``xhigh`` in an owner's Codex config)."""
 
 import pytest
 
@@ -10,12 +11,14 @@ from ppma.hyper_agent.adapters.agents._render import TRUNCATED
 from ppma.hyper_agent.ports.ask import AskBudget
 from ppma.hyper_agent.ports.errors import AnswerShapeError
 from tests.core.commander.helpers import decide
+from tests.core.commander.test_exit_check import _check
 from tests.core.commander.test_wake import _wake
 from tests.core.ingestor.helpers import (
     DECISION,
     SPACE,
     build,
     extract,
+    gate,
     intake,
     jurisdiction,
     message,
@@ -72,6 +75,39 @@ async def test_extract_jurisdiction_and_intake_ask_with_their_budgets() -> None:
     ingestor, agent, _ = build({"ingest.intake": intake(record(), apply=(observe(),))})
     await ingestor.ingest(SPACE, user_request(), skip_gate=True, decision_id=DECISION)
     assert agent.requests[0].budget == ingestor_prompts.INTAKE_BUDGET
+
+
+def test_every_core_budget_names_an_effort() -> None:
+    # #677: an ask with no effort ran at the engine's default, xhigh on the owner's Codex install.
+    assert ingestor_prompts.GATE_BUDGET.effort == "low"
+    assert ingestor_prompts.GATE_BUDGET.max_tokens is not None
+    assert ingestor_prompts.TRIM_BUDGET.effort == "low"
+    assert ingestor_prompts.TRIM_BUDGET.max_tokens is None  # a trim's answer is long by design
+    assert commander_prompts.EXIT_BUDGET.effort == "low"
+    assert commander_prompts.EXIT_BUDGET.max_tokens is not None
+
+
+async def test_gate_and_trim_ask_with_their_budgets() -> None:
+    ingestor, agent, _ = build(
+        {
+            "ingest.gate": gate(),
+            "ingest.extract": extract(record()),
+            "ingest.jurisdiction": jurisdiction(observe()),
+        }
+    )
+    await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
+    budgets = {request.task: request.budget for request in agent.requests}
+    assert budgets["ingest.gate"] == ingestor_prompts.GATE_BUDGET
+
+    ingestor, agent, _ = build({"ingest.trim": jurisdiction()})
+    await ingestor.trim(SPACE, measured=70_000, threshold=64_000, decision_id=DECISION)
+    assert agent.requests[0].task == "ingest.trim"
+    assert agent.requests[0].budget == ingestor_prompts.TRIM_BUDGET
+
+
+async def test_exit_check_asks_with_its_budget() -> None:
+    _, agent = await _check({"verdict": "let_go", "reason": "done"})
+    assert agent.requests[0].budget == commander_prompts.EXIT_BUDGET
 
 
 async def test_decide_asks_with_its_budget() -> None:
