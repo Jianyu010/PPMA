@@ -187,6 +187,13 @@ def test_tier1_treats_a_queued_rerun_as_the_newest_run() -> None:
     assert tier1_problems([*GREEN, queued], REQUIRED) == ["`hygiene` is still queued"]
 
 
+def test_tier1_never_lets_a_completed_run_without_start_time_win() -> None:
+    stray = {"name": "hygiene", "status": "completed", "conclusion": "success", "started_at": None}
+    failed = {"name": "hygiene", "status": "completed", "conclusion": "failure", "started_at": "2"}
+    assert tier1_problems([stray, *GREEN, failed], REQUIRED) == ["`hygiene` concluded failure"]
+    assert tier1_problems([*GREEN, failed, stray], REQUIRED) == ["`hygiene` concluded failure"]
+
+
 def test_finish_posts_success_only_for_the_current_head_with_ready(autos: list[int]) -> None:
     pr = {"head": {"sha": "abc1234def"}, "labels": [{"name": LABEL}]}
     gh = FakeGitHub(pull=pr)

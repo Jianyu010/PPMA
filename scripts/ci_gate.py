@@ -308,8 +308,14 @@ class GitHub:
 
 
 def _started(run: dict[str, Any]) -> str:
-    """Sort key for check runs of one name: a queued run (``started_at`` null) is the newest."""
-    return str(run.get("started_at") or "\uffff")
+    """Sort key for check runs of one name: a run that has not started yet is the newest.
+
+    GitHub sends ``started_at`` null for a queued run. A completed run without one sorts oldest, so
+    it can never hide a newer run that has a real start time.
+    """
+    if run.get("started_at"):
+        return str(run["started_at"])
+    return "" if run.get("status") == "completed" else "\uffff"
 
 
 def tier1_problems(runs: list[dict[str, Any]], required: list[str]) -> list[str]:
