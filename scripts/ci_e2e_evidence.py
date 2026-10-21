@@ -1,0 +1,409 @@
+"""Run a trusted, bounded E2E lane and emit a machine-verifiable receipt (#988).
+
+This is deliberately a coordinator around existing targets, not another test harness.  It runs
+only from the trusted-main manual workflow.  Unsupported or unsafe routes produce BLOCKED (or
+NOT_RUN when live spending was not confirmed), never a convenient green substitute.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, cast
+
+SCHEMA = "ppma-e2e-evidence-v1"
+RESULTS = {"PASS", "FAIL", "BLOCKED", "NOT_RUN", "STALE"}
+ROUTES = (
+    "offline-check",
+    "synthetic-soak",
+    "live-suite",
+    "health-live-smoke",
+    "windows-native",
+    "gui-windows",
+)
+LIVE_CONFIRMATION = "RUN_BOUNDED_SYNTHETIC_SOAK"
+SAFE_VALUE = re.compile(r"[A-Za-z0-9._:/+@-]{1,160}\Z")
+SHA = re.compile(r"[0-9a-f]{40}\Z")
+INPUT_ROOTS = ("src", "contracts/src", "bridge/src", "connectors", "tests/soak")
+INPUT_FILES = (
+    ".python-version",
+    "Makefile",
+    "pyproject.toml",
+    "uv.lock",
+    ".github/workflows/e2e-evidence.yml",
+    "scripts/ci_e2e_evidence.py",
+)
+
+
+def _canonical(value: Any) -> bytes:
+    return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode()
+
+
+def _digest_bytes(value: bytes) -> str:
+    return hashlib.sha256(value).hexdigest()
+
+
+def _digest_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for block in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def source_digest(root: Path) -> tuple[str | None, list[str]]:
+    """Digest every relevant source/test/config input, reporting missing required inputs."""
+    files: list[Path] = []
+    missing = [name for name in INPUT_FILES if not (root / name).is_file()]
+    files.extend(root / name for name in INPUT_FILES if (root / name).is_file())
+    for name in INPUT_ROOTS:
+        base = root / name
+        if not base.is_dir():
+            missing.append(name)
+            continue
+        files.extend(path for path in base.rglob("*") if path.is_file())
+    if missing:
+        return None, sorted(set(missing))
+    entries = [
+        [path.relative_to(root).as_posix(), _digest_file(path)]
+        for path in sorted(set(files), key=lambda item: item.as_posix())
+    ]
+    return _digest_bytes(_canonical(entries)), []
+
+
+def gateway_problem(base_url: str, *, api_key: str | None, probe: bool = True) -> str | None:
+    """Refuse ambiguous/insecure gateways; optionally prove reachability without leaking URLs."""
+    try:
+        parsed = urllib.parse.urlsplit(base_url)
+    except ValueError:
+        return "model gateway URL is invalid"
+    local = (parsed.hostname or "").lower() in {"127.0.0.1", "localhost", "::1"}
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        return "model gateway URL must not contain credentials, query, or fragment"
+    if parsed.scheme not in ({"http", "https"} if local else {"https"}):
+        return (
+            "remote model gateway must use HTTPS; HTTP is allowed only for an executor-local relay"
+        )
+    if not parsed.hostname:
+        return "model gateway URL has no host"
+    if not local and not api_key:
+        return "remote model gateway credentials are unavailable on the executor"
+    if not probe:
+        return None
+    endpoint = urllib.parse.urljoin(base_url.rstrip("/") + "/", "models")
+    headers = {"Accept": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    request = urllib.request.Request(endpoint, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            if not 200 <= response.status < 300:
+                return f"model gateway probe returned HTTP {response.status}"
+            response.read(1)
+    except urllib.error.HTTPError as exc:
+        return f"model gateway probe returned HTTP {exc.code}"
+    except (OSError, urllib.error.URLError, TimeoutError) as exc:
+        return f"model gateway probe failed ({type(exc).__name__})"
+    return None
+
+
+def route_problem(route: str, runner_os: str) -> str | None:
+    if route == "live-suite":
+        return "make live has no proven aggregate suite-wide model-call budget yet"
+    if route == "health-live-smoke":
+        return "ppma-health-suite source, dependency ref, and dedicated runner are not configured"
+    if route in {"windows-native", "gui-windows"} and runner_os.lower() != "windows":
+        return "a real native Windows runner with issue-specific assertions is required"
+    if route in {"windows-native", "gui-windows"}:
+        return "the native Windows assertion set is not registered for this issue"
+    return None
+
+
+def redact(text: str) -> str:
+    """Bound and redact a log before it may leave the executor."""
+    text = re.sub(r"(?im)(authorization\s*[:=]\s*)(?:bearer\s+)?\S+", r"\1[REDACTED]", text)
+    text = re.sub(
+        r"(?im)((?:api[_-]?key|token|secret|password)\s*[:=]\s*)\S+", r"\1[REDACTED]", text
+    )
+    text = re.sub(r"(?i)(https?://)[^/@\s]+@", r"\1[REDACTED]@", text)
+    return text[-200_000:]
+
+
+def _soak_assertions(
+    report: Any, *, sha: str, max_calls: int
+) -> tuple[list[dict[str, Any]], list[str]]:
+    problems: list[str] = []
+    if not isinstance(report, dict):
+        return [], ["soak report is not an object"]
+    item = cast(dict[str, Any], report)
+    run = cast(dict[str, Any], item["run"]) if isinstance(item.get("run"), dict) else {}
+    metrics = cast(dict[str, Any], item["metrics"]) if isinstance(item.get("metrics"), dict) else {}
+    checks = cast(list[Any], item["checks"]) if isinstance(item.get("checks"), list) else []
+    phases = cast(dict[str, Any], run["phases"]) if isinstance(run.get("phases"), dict) else {}
+    from tests.soak.checks import CHECKS
+    from tests.soak.driver import REQUIRED_PHASES
+
+    expected = [check.__name__ for check in CHECKS]
+    names = [item.get("name") for item in checks if isinstance(item, dict)]
+    if len(names) != len(set(names)):
+        problems.append("soak report contains duplicate check IDs")
+    if set(names) != set(expected):
+        problems.append("soak report has an incomplete or unknown check set")
+    if set(phases) != set(REQUIRED_PHASES):
+        problems.append("soak report has absent or unknown test phases")
+    calls = metrics.get("model_calls")
+    if not isinstance(calls, int) or isinstance(calls, bool) or not 0 < calls <= max_calls:
+        problems.append("soak report has no positive model-call count within the global budget")
+    if run.get("git_head") != sha:
+        problems.append("soak report is not bound to the tested commit")
+    if run.get("max_calls") != max_calls:
+        problems.append("soak report does not match the authorized call budget")
+    if run.get("inference") != "record":
+        problems.append("soak report is not a real recorded run")
+    assertions = [
+        {
+            "id": f"soak.{item.get('group')}.{item.get('name')}",
+            "passed": item.get("ok") is True,
+        }
+        for item in checks
+        if isinstance(item, dict) and isinstance(item.get("name"), str)
+    ]
+    if item.get("passed") is not True or any(not assertion["passed"] for assertion in assertions):
+        problems.append("one or more soak assertions failed")
+    return assertions, problems
+
+
+def verify_current(receipt: Any, *, sha: str, source: str) -> str:
+    """Return the current receipt verdict, making changed evidence inputs explicitly STALE."""
+    if not isinstance(receipt, dict) or receipt.get("schema") != SCHEMA:
+        return "BLOCKED"
+    result = receipt.get("result")
+    if result not in RESULTS:
+        return "BLOCKED"
+    if receipt.get("tested_sha") != sha or receipt.get("source_digest") != source:
+        return "STALE"
+    return str(result)
+
+
+def _write_receipt(
+    args: argparse.Namespace,
+    *,
+    result: str,
+    reason: str,
+    source: str | None,
+    assertions: list[dict[str, Any]],
+    report: Path | None,
+    log: Path | None,
+    exit_code: int | None,
+) -> dict[str, Any]:
+    artifact_files = [path for path in (report, log) if path is not None and path.is_file()]
+    artifact_map = {path.name: _digest_file(path) for path in artifact_files}
+    receipt = {
+        "schema": SCHEMA,
+        "issue": args.issue,
+        "route": args.route,
+        "result": result,
+        "reason": reason,
+        "tested_sha": args.sha,
+        "source_digest": source,
+        "dependency_refs": {
+            "python": (
+                (args.root / ".python-version").read_text(encoding="utf-8").strip()
+                if (args.root / ".python-version").is_file()
+                else None
+            )
+        },
+        "runner": {
+            "name": args.runner_name,
+            "os": args.runner_os,
+            "arch": args.runner_arch,
+            "environment": args.runner_environment,
+            "expected_labels": ["self-hosted", "ppma-gate"],
+        },
+        "workflow_url": args.workflow_url,
+        "budget": {
+            "max_calls": args.max_calls if args.route == "synthetic-soak" else 0,
+            "timeout_seconds": args.timeout_seconds,
+            "retries": 0,
+        },
+        "exit_code": exit_code,
+        "assertions": assertions,
+        "check_digest": _digest_bytes(_canonical(assertions)),
+        "artifact_files": artifact_map,
+        "artifact_digest": _digest_bytes(_canonical(artifact_map)),
+        "issue_acceptance_verified": False,
+        "created_at": datetime.now(UTC).isoformat(),
+    }
+    args.receipt.parent.mkdir(parents=True, exist_ok=True)
+    args.receipt.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return receipt
+
+
+def _run(args: argparse.Namespace) -> int:
+    source, missing = source_digest(args.root)
+    problem = args.blocked_reason or route_problem(args.route, args.runner_os)
+    if missing:
+        problem = f"trusted source is incomplete: {', '.join(missing)}"
+    elif problem:
+        pass
+    elif shutil.which("uv") is None:
+        problem = "uv is unavailable after bootstrap"
+    elif args.runner_environment != "self-hosted":
+        problem = "live evidence requires the registered self-hosted executor"
+    elif args.route == "synthetic-soak" and args.confirm != LIVE_CONFIRMATION:
+        return _finish_without_run(
+            args, "NOT_RUN", "live-model spending was not explicitly confirmed", source
+        )
+    elif args.route == "synthetic-soak":
+        problem = gateway_problem(
+            os.environ.get("PPMA_LLM_BASE_URL", ""),
+            api_key=os.environ.get("PPMA_LLM_API_KEY"),
+        )
+    if problem:
+        return _finish_without_run(args, "BLOCKED", problem, source)
+
+    args.artifact.mkdir(parents=True, exist_ok=True)
+    raw = args.artifact / "raw.log"
+    clean = args.artifact / "redacted.log"
+    before = set(args.artifact.glob("soak-*.json"))
+    if args.route == "offline-check":
+        command = ["make", "check"]
+    else:
+        if not SAFE_VALUE.fullmatch(args.agent) or not SAFE_VALUE.fullmatch(args.model):
+            return _finish_without_run(args, "BLOCKED", "agent or model name is unsafe", source)
+        soak_args = (
+            f"--agent {args.agent} --agent-model {args.model} --max-calls {args.max_calls} "
+            f"--out {args.artifact}"
+        )
+        command = ["make", "soak", f"SOAK_ARGS={soak_args}"]
+    env = dict(os.environ)
+    env.update({"PPMA_TESTED_SHA": args.sha, "PPMA_LLM_MODEL": args.model})
+    exit_code = 124
+    timed_out = False
+    with raw.open("wb") as output:
+        try:
+            done = subprocess.run(
+                command,
+                cwd=args.root,
+                env=env,
+                stdout=output,
+                stderr=subprocess.STDOUT,
+                check=False,
+                timeout=args.timeout_seconds,
+            )
+            exit_code = done.returncode
+        except subprocess.TimeoutExpired:
+            timed_out = True
+        except OSError as exc:
+            output.write(f"executor could not start command ({type(exc).__name__})\n".encode())
+            exit_code = 127
+    clean.write_text(redact(raw.read_text(encoding="utf-8", errors="replace")), encoding="utf-8")
+    raw.unlink(missing_ok=True)
+
+    assertions: list[dict[str, Any]] = []
+    report_path: Path | None = None
+    problems: list[str] = []
+    if timed_out:
+        problems.append("the bounded test timed out")
+    if exit_code != 0:
+        problems.append(f"the existing test target exited {exit_code}")
+    if args.route == "offline-check":
+        assertions = [{"id": "make-check", "passed": exit_code == 0 and not timed_out}]
+    else:
+        reports = sorted(set(args.artifact.glob("soak-*.json")) - before)
+        if len(reports) != 1:
+            problems.append(f"expected exactly one new soak report, found {len(reports)}")
+        else:
+            report_path = reports[0]
+            try:
+                report = json.loads(report_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                problems.append("soak report is unreadable")
+            else:
+                assertions, report_problems = _soak_assertions(
+                    report, sha=args.sha, max_calls=args.max_calls
+                )
+                problems.extend(report_problems)
+    result = "FAIL" if problems else "PASS"
+    reason = "; ".join(dict.fromkeys(problems)) if problems else "all routed assertions passed"
+    receipt = _write_receipt(
+        args,
+        result=result,
+        reason=reason,
+        source=source,
+        assertions=assertions,
+        report=report_path,
+        log=clean,
+        exit_code=exit_code,
+    )
+    print(f"{receipt['result']}: {receipt['reason']}")
+    return 0 if result == "PASS" else 1
+
+
+def _finish_without_run(
+    args: argparse.Namespace, result: str, reason: str, source: str | None
+) -> int:
+    receipt = _write_receipt(
+        args,
+        result=result,
+        reason=reason,
+        source=source,
+        assertions=[],
+        report=None,
+        log=None,
+        exit_code=None,
+    )
+    print(f"{receipt['result']}: {receipt['reason']}")
+    return 0 if result == "NOT_RUN" else 2
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--artifact", type=Path, required=True)
+    parser.add_argument("--receipt", type=Path, required=True)
+    parser.add_argument("--issue", type=int, required=True)
+    parser.add_argument("--route", choices=ROUTES, required=True)
+    parser.add_argument("--sha", required=True)
+    parser.add_argument("--workflow-url", required=True)
+    parser.add_argument("--runner-name", required=True)
+    parser.add_argument("--runner-os", required=True)
+    parser.add_argument("--runner-arch", required=True)
+    parser.add_argument("--runner-environment", required=True)
+    parser.add_argument("--agent", default="openai")
+    parser.add_argument("--model", default="")
+    parser.add_argument("--max-calls", type=int, default=60)
+    parser.add_argument("--timeout-seconds", type=int, default=9000)
+    parser.add_argument("--confirm", default="")
+    parser.add_argument("--blocked-reason", default="")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    args.root = args.root.resolve()
+    args.artifact = args.artifact.resolve()
+    args.receipt = args.receipt.resolve()
+    args.sha = args.sha.lower()
+    if SHA.fullmatch(args.sha) is None:
+        raise SystemExit("--sha must be a full 40-character commit SHA")
+    if args.issue < 1 or not 1 <= args.max_calls <= 60:
+        raise SystemExit("--issue must be positive and --max-calls must be between 1 and 60")
+    if not 60 <= args.timeout_seconds <= 10_800:
+        raise SystemExit("--timeout-seconds must be between 60 and 10800")
+    return _run(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,156 @@
+"""Stage-B evidence validates the real lane output without turning gaps into PASS (#988)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from scripts.ci_e2e_evidence import (
+    INPUT_FILES,
+    INPUT_ROOTS,
+    SCHEMA,
+    _soak_assertions,
+    gateway_problem,
+    redact,
+    route_problem,
+    source_digest,
+    verify_current,
+)
+from tests.soak.checks import CHECKS
+from tests.soak.driver import REQUIRED_PHASES
+
+SHA = "a" * 40
+
+
+def _source(root: Path) -> None:
+    for name in INPUT_FILES:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("input\n", encoding="utf-8")
+    for name in INPUT_ROOTS:
+        path = root / name / "sentinel.py"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("VALUE = 1\n", encoding="utf-8")
+
+
+def _report() -> dict[str, object]:
+    return {
+        "format": 1,
+        "passed": True,
+        "run": {
+            "git_head": SHA,
+            "max_calls": 60,
+            "inference": "record",
+            "phases": dict.fromkeys(REQUIRED_PHASES, 1.0),
+        },
+        "checks": [
+            {"name": check.__name__, "group": "existing", "ok": True, "details": []}
+            for check in CHECKS
+        ],
+        "metrics": {"model_calls": 12},
+    }
+
+
+def test_source_digest_is_stable_and_changes_with_relevant_input(tmp_path: Path) -> None:
+    _source(tmp_path)
+    first, missing = source_digest(tmp_path)
+    assert first is not None
+    assert missing == []
+    assert source_digest(tmp_path)[0] == first
+    (tmp_path / "tests/soak/sentinel.py").write_text("VALUE = 2\n", encoding="utf-8")
+    assert source_digest(tmp_path)[0] != first
+
+
+def test_missing_locked_source_is_blocked_input(tmp_path: Path) -> None:
+    _source(tmp_path)
+    (tmp_path / "uv.lock").unlink()
+    digest, missing = source_digest(tmp_path)
+    assert digest is None
+    assert missing == ["uv.lock"]
+
+
+def test_plaintext_remote_gateway_is_refused_but_executor_local_relay_is_allowed() -> None:
+    assert "must use HTTPS" in (
+        gateway_problem("http://gateway.example/v1", api_key="x", probe=False) or ""
+    )
+    assert gateway_problem("http://127.0.0.1:18081/v1", api_key=None, probe=False) is None
+    assert gateway_problem("https://gateway.example/v1", api_key="x", probe=False) is None
+
+
+def test_remote_gateway_needs_executor_credentials() -> None:
+    assert "credentials" in (
+        gateway_problem("https://gateway.example/v1", api_key=None, probe=False) or ""
+    )
+    assert "must not contain credentials" in (
+        gateway_problem("https://user:secret@gateway.example/v1", api_key="x", probe=False) or ""
+    )
+
+
+def test_unavailable_lanes_are_blocked_not_simulated() -> None:
+    assert "aggregate" in (route_problem("live-suite", "Linux") or "")
+    assert "health-suite" in (route_problem("health-live-smoke", "Linux") or "")
+    assert "native Windows" in (route_problem("windows-native", "Linux") or "")
+    assert route_problem("synthetic-soak", "Linux") is None
+
+
+def test_a_complete_genuine_soak_report_is_pass_evidence() -> None:
+    assertions, problems = _soak_assertions(_report(), sha=SHA, max_calls=60)
+    assert problems == []
+    assert len(assertions) == len(CHECKS)
+    assert all(item["passed"] for item in assertions)
+
+
+def test_absent_phase_and_incomplete_or_duplicate_checks_are_not_pass() -> None:
+    report = _report()
+    run = report["run"]
+    assert isinstance(run, dict)
+    run["phases"] = {REQUIRED_PHASES[0]: 1.0}
+    checks = report["checks"]
+    assert isinstance(checks, list)
+    checks[-1] = checks[0]
+    _, problems = _soak_assertions(report, sha=SHA, max_calls=60)
+    assert "soak report contains duplicate check IDs" in problems
+    assert "soak report has an incomplete or unknown check set" in problems
+    assert "soak report has absent or unknown test phases" in problems
+
+
+def test_forged_sha_budget_or_zero_calls_are_not_pass() -> None:
+    report = _report()
+    run = report["run"]
+    metrics = report["metrics"]
+    assert isinstance(run, dict)
+    assert isinstance(metrics, dict)
+    run["git_head"] = "b" * 40
+    run["max_calls"] = 61
+    metrics["model_calls"] = 0
+    _, problems = _soak_assertions(report, sha=SHA, max_calls=60)
+    assert "soak report is not bound to the tested commit" in problems
+    assert "soak report does not match the authorized call budget" in problems
+    assert "soak report has no positive model-call count within the global budget" in problems
+
+
+def test_changed_sha_or_inputs_make_an_old_pass_stale() -> None:
+    receipt = {"schema": SCHEMA, "result": "PASS", "tested_sha": SHA, "source_digest": "one"}
+    assert verify_current(receipt, sha=SHA, source="one") == "PASS"
+    assert verify_current(receipt, sha="b" * 40, source="one") == "STALE"
+    assert verify_current(receipt, sha=SHA, source="two") == "STALE"
+    assert (
+        verify_current({"schema": "forged", "result": "PASS"}, sha=SHA, source="one") == "BLOCKED"
+    )
+
+
+def test_redacted_log_removes_common_credentials_and_is_bounded() -> None:
+    clean = redact(
+        "x" * 210_000
+        + "\nAuthorization: Bearer topsecret\napi_key=abc\n"
+        + "https://name:password@example.test/v1\n"
+    )
+    assert "topsecret" not in clean
+    assert "api_key=abc" not in clean
+    assert "name:password" not in clean
+    assert len(clean) == 200_000
+
+
+def test_receipt_shape_is_json_serializable() -> None:
+    item = {"schema": SCHEMA, "result": "NOT_RUN", "tested_sha": SHA, "source_digest": None}
+    assert json.loads(json.dumps(item))["result"] == "NOT_RUN"

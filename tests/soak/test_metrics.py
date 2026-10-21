@@ -4,11 +4,13 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from ppma.core.facade import JOINED_WAKE, NO_WAKE_DUE
 from tests.soak.checks import Check
 from tests.soak.driver import Observation
 from tests.soak.metrics import THRESHOLDS, compare, measure
-from tests.soak.report import build_report, previous_report, write_report
+from tests.soak.report import build_report, git_head, previous_report, write_report
 
 
 def _observation() -> Observation:
@@ -155,6 +157,18 @@ def test_a_report_is_written_whole_or_not_at_all(tmp_path: Path) -> None:
     write_report(path, build_report(run={}, checks=[], metrics=_metrics(), previous=None))
     assert json.loads(path.read_text())["format"] == 1
     assert [p.name for p in tmp_path.iterdir()] == [path.name], "no partial file left behind"
+
+
+def test_an_api_tarball_run_can_bind_its_exact_commit(monkeypatch: pytest.MonkeyPatch) -> None:
+    sha = "a" * 40
+    monkeypatch.setenv("PPMA_TESTED_SHA", sha.upper())
+    assert git_head() == sha
+
+
+def test_an_invalid_explicit_test_commit_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PPMA_TESTED_SHA", "main")
+    with pytest.raises(ValueError, match="full 40-character"):
+        git_head()
 
 
 def test_wake_scheduling_noops_are_not_empty_decisions() -> None:

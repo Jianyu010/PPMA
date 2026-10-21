@@ -1,0 +1,206 @@
+# Stage-B executor for #988. Manual, trusted-main and fixed routes only; never PR code.
+name: E2E evidence
+
+on:
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: Issue receiving this evidence (positive integer)
+        required: true
+        type: number
+      route:
+        description: Existing test lane to route
+        required: true
+        default: synthetic-soak
+        type: choice
+        options:
+          - offline-check
+          - synthetic-soak
+          - live-suite
+          - health-live-smoke
+          - windows-native
+          - gui-windows
+      max_calls:
+        description: Global synthetic-soak model-call cap (1-60)
+        required: true
+        default: 60
+        type: number
+      confirm_live_spend:
+        description: Type RUN_BOUNDED_SYNTHETIC_SOAK to authorize live model use
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-evidence-${{ inputs.route }}
+  cancel-in-progress: false
+
+jobs:
+  evidence:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: [self-hosted, ppma-gate]
+    timeout-minutes: 180
+    env:
+      RUN_ROOT: ${{ runner.temp }}/e2e-${{ github.run_id }}-${{ github.run_attempt }}
+      SOURCE: ${{ runner.temp }}/e2e-${{ github.run_id }}-${{ github.run_attempt }}/source
+      ARTIFACT: ${{ runner.temp }}/e2e-${{ github.run_id }}-${{ github.run_attempt }}/artifact
+      BOOTSTRAP: ${{ runner.temp }}/e2e-${{ github.run_id }}-${{ github.run_attempt }}/bootstrap/ci_e2e_evidence.py
+      TESTED_SHA: ${{ github.workflow_sha }}
+      ISSUE_INPUT: ${{ inputs.issue }}
+      ROUTE_INPUT: ${{ inputs.route }}
+      MAX_CALLS_INPUT: ${{ inputs.max_calls }}
+      CONFIRM_INPUT: ${{ inputs.confirm_live_spend }}
+      WORKFLOW_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      RUNNER_NAME_INPUT: ${{ runner.name }}
+      RUNNER_OS_INPUT: ${{ runner.os }}
+      RUNNER_ARCH_INPUT: ${{ runner.arch }}
+      RUNNER_ENV_INPUT: ${{ runner.environment }}
+    steps:
+      - name: Fetch the trusted stdlib receipt writer first
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$(dirname "$BOOTSTRAP")" "$ARTIFACT"
+          curl -sSfL --connect-timeout 10 --max-time 60 --retry 3 --retry-all-errors \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw+json" \
+            -o "$BOOTSTRAP" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/ci_e2e_evidence.py?ref=$TESTED_SHA"
+
+      - name: Fetch trusted main at the workflow SHA (API tarball, no git)
+        id: source
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$SOURCE"
+          curl -sSfL --connect-timeout 10 --max-time 120 --retry 5 --retry-all-errors \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            -o "$RUN_ROOT/tree.tar.gz" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$TESTED_SHA"
+          tar -xzf "$RUN_ROOT/tree.tar.gz" -C "$SOURCE" --strip-components=1 \
+            --no-same-owner --no-same-permissions
+          rm -f "$RUN_ROOT/tree.tar.gz"
+          cmp "$BOOTSTRAP" "$SOURCE/scripts/ci_e2e_evidence.py"
+
+      # This action bootstraps uv when the clean executor has no global installation.
+      - name: Bootstrap uv
+        id: uv
+        if: ${{ steps.source.outcome == 'success' }}
+        continue-on-error: true
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: false
+
+      - name: Install the locked project in this run's isolated environment
+        id: install
+        if: ${{ steps.source.outcome == 'success' && steps.uv.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          cd "$SOURCE"
+          python_version=$(tr -d '\r\n ' < .python-version)
+          uv python install "$python_version"
+          UV_PROJECT_ENVIRONMENT="$RUN_ROOT/.venv" uv sync --locked
+
+      - name: Route the bounded evidence run
+        id: evidence
+        if: ${{ steps.install.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 155
+        env:
+          UV_PROJECT_ENVIRONMENT: ${{ env.RUN_ROOT }}/.venv
+          PPMA_LLM_BASE_URL: ${{ vars.SOAK_LLM_BASE_URL || 'http://127.0.0.1:18081/v1' }}
+          PPMA_LLM_MODEL: ${{ vars.SOAK_MODEL }}
+          SOAK_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
+        run: |
+          set -o pipefail
+          mkdir -p "$ARTIFACT"
+          cd "$SOURCE"
+          uv run --locked python -m scripts.ci_e2e_evidence \
+            --root "$SOURCE" --artifact "$ARTIFACT" --receipt "$ARTIFACT/receipt.json" \
+            --issue "$ISSUE_INPUT" --route "$ROUTE_INPUT" --sha "$TESTED_SHA" \
+            --workflow-url "$WORKFLOW_URL" \
+            --runner-name "$RUNNER_NAME_INPUT" --runner-os "$RUNNER_OS_INPUT" \
+            --runner-arch "$RUNNER_ARCH_INPUT" --runner-environment "$RUNNER_ENV_INPUT" \
+            --agent "$SOAK_AGENT" --model "$PPMA_LLM_MODEL" \
+            --max-calls "$MAX_CALLS_INPUT" --timeout-seconds 9000 \
+            --confirm "$CONFIRM_INPUT"
+
+      - name: Record a bootstrap, source or install block
+        if: ${{ always() }}
+        continue-on-error: true
+        env:
+          PPMA_LLM_BASE_URL: ${{ vars.SOAK_LLM_BASE_URL || 'http://127.0.0.1:18081/v1' }}
+          PPMA_LLM_MODEL: ${{ vars.SOAK_MODEL }}
+          SOAK_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
+        run: |
+          if [ -f "$ARTIFACT/receipt.json" ]; then
+            exit 0
+          fi
+          if [ '${{ steps.source.outcome }}' != success ]; then
+            reason='trusted source fetch or integrity verification failed'
+          elif [ '${{ steps.uv.outcome }}' != success ]; then
+            reason='uv bootstrap failed on the executor'
+          elif [ '${{ steps.install.outcome }}' != success ]; then
+            reason='locked isolated installation failed on the executor'
+          else
+            reason='evidence coordinator stopped before writing a receipt'
+          fi
+          python3 "$BOOTSTRAP" \
+            --root "$SOURCE" --artifact "$ARTIFACT" --receipt "$ARTIFACT/receipt.json" \
+            --issue "$ISSUE_INPUT" --route "$ROUTE_INPUT" --sha "$TESTED_SHA" \
+            --workflow-url "$WORKFLOW_URL" \
+            --runner-name "$RUNNER_NAME_INPUT" --runner-os "$RUNNER_OS_INPUT" \
+            --runner-arch "$RUNNER_ARCH_INPUT" --runner-environment "$RUNNER_ENV_INPUT" \
+            --agent "$SOAK_AGENT" --model "$PPMA_LLM_MODEL" \
+            --max-calls "$MAX_CALLS_INPUT" --timeout-seconds 9000 \
+            --confirm "$CONFIRM_INPUT" --blocked-reason "$reason"
+
+      - name: Summarize the receipt
+        if: ${{ always() }}
+        continue-on-error: true
+        run: |
+          python3 - "$ARTIFACT/receipt.json" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json, pathlib, sys
+          path = pathlib.Path(sys.argv[1])
+          if not path.is_file():
+              print("## E2E evidence\n\n**BLOCKED** — no receipt; bootstrap or install failed.")
+              raise SystemExit(0)
+          item = json.loads(path.read_text(encoding="utf-8"))
+          print("## E2E evidence")
+          print(f"\n**{item['result']}** — {item['reason']}")
+          print(f"\nRoute `{item['route']}`; commit `{item['tested_sha']}`; acceptance verified: `false`.")
+          PY
+
+      - name: Upload the bounded evidence artifact
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-evidence-${{ inputs.issue }}-${{ inputs.route }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ env.ARTIFACT }}/receipt.json
+            ${{ env.ARTIFACT }}/redacted.log
+            ${{ env.ARTIFACT }}/soak-*.json
+            !${{ env.ARTIFACT }}/soak-*.cassette.json
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Preserve non-passing evidence as a failed run
+        if: ${{ always() }}
+        run: |
+          python3 - "$ARTIFACT/receipt.json" <<'PY'
+          import json, pathlib, sys
+          path = pathlib.Path(sys.argv[1])
+          if not path.is_file():
+              raise SystemExit("receipt missing: bootstrap/install/executor failed before evidence was recorded")
+          result = json.loads(path.read_text(encoding="utf-8")).get("result")
+          if result != "PASS":
+              raise SystemExit(f"evidence result is {result}, not PASS")
+          PY
