@@ -275,13 +275,17 @@ export function formatTokenCount(value) {
 export function formatCompact(value) {
   if (!Number.isFinite(value) || value < 0) return String(value);
   if (value < 1000) return String(Math.round(value));
-  // The largest suffix whose rounded value is at least 1, so 999,950 is "1M", never "1000k"
-  // or the raw digits (#1051 F2).
-  for (const [suffix, scale] of [["B", 1e9], ["M", 1e6], ["k", 1e3]]) {
-    const scaled = Math.round((value / scale) * 10) / 10;
-    if (scaled >= 1) return `${scaled % 1 === 0 ? scaled : scaled.toFixed(1)}${suffix}`;
+  // The suffix the value itself reaches, so 950,000 is "950k", not "1M" (#1051 F3); only a
+  // value that rounds up to 1000 of it moves to the next suffix, so 999,950 is "1M", never
+  // "1000k" or the raw digits (F2).
+  const scales = [["k", 1e3], ["M", 1e6], ["B", 1e9]];
+  let index = scales.findLastIndex(([, scale]) => value >= scale);
+  let scaled = Math.round((value / scales[index][1]) * 10) / 10;
+  if (scaled >= 1000 && index < scales.length - 1) {
+    index += 1;
+    scaled = Math.round((value / scales[index][1]) * 10) / 10;
   }
-  return String(Math.round(value));
+  return `${scaled % 1 === 0 ? scaled : scaled.toFixed(1)}${scales[index][0]}`;
 }
 
 // #779: Whether a *saved* Backend change differs from the previously saved one: the backend
@@ -449,7 +453,7 @@ export function renderUsage({ display = null, warning = null } = {}) {
               : null,
             counters.unreported_read !== null && counters.unreported_read > 0
               ? h("div", { class: "usage-display-note" },
-                  t("Cache use not reported for {count} asks: their input is counted as new",
+                  t("Cache use not reported for {count} asks since PPMA started: their input is counted as new",
                     { count: counters.unreported_read.toLocaleString(locale()) }))
               : null,
             stale && h("div", { class: "usage-display-note" }, t("Not current: PPMA's usage could not be read just now")),

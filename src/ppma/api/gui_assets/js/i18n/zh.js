@@ -588,7 +588,7 @@ export default {
   "{uncached} new · {cached} cached · {output} out · {calls} calls": "新增 {uncached} · 缓存 {cached} · 输出 {output} · {calls} 次调用",
   "{uncached} new · {cached} cached · {output} out": "新增 {uncached} · 缓存 {cached} · 输出 {output}",
   "Cached input is read from the provider's prompt cache, at a small fraction of the price of new input.": "缓存的输入从服务商的提示缓存读取，价格只是新输入的一小部分。",
-  "Cache use not reported for {count} asks: their input is counted as new": "有 {count} 次请求未报告缓存使用情况：其输入按新增计算",
+  "Cache use not reported for {count} asks since PPMA started: their input is counted as new": "自 PPMA 启动以来，有 {count} 次请求未报告缓存使用情况：其输入按新增计算",
   "Usage warning: billable token usage (uncached input + output, cached excluded) passed threshold of {limit}": "用量提醒：计费 token 用量（未缓存输入 + 输出，不含缓存）已超过 {limit}",
   "Warn on the home screen when this session's completed live model calls use this many billable tokens: uncached input plus output. Input read from the provider's prompt cache is excluded. A session starts when you save a change to the main Backend.": "本次会话中已完成的模型调用用到这么多计费 token（未缓存的输入加输出，不含从服务商提示缓存读取的输入）时，在主屏幕上提醒你。每次保存对主智能体接入方式的修改，都会开始一次新会话。",
   "Billable tokens this session": "本次会话的计费 token",

@@ -1050,7 +1050,8 @@ def test_usage_cache_split_parsing_clamp_and_billable_warning_are_pure() -> None
       observed.billable = billableTokens(30000, 5000, 25000);
       observed.compact = [formatCompact(340000), formatCompact(1200000),
         formatCompact(20000), formatCompact(1500), formatCompact(990), formatCompact(0),
-        formatCompact(999950), formatCompact(999), formatCompact(999999999)];
+        formatCompact(999950), formatCompact(999), formatCompact(999999999),
+        formatCompact(950000), formatCompact(950), formatCompact(1950)];
       // A session with per-field counts on both sides splits; the warning sees only the
       // billable-equivalent part.
       const counters = usageCounters(
@@ -1101,7 +1102,7 @@ def test_usage_cache_split_parsing_clamp_and_billable_warning_are_pure() -> None
         "clamped": 0,
         "unknownCache": 5000,
         "billable": 10000,
-        "compact": ["340k", "1.2M", "20k", "1.5k", "990", "0", "1M", "999", "1B"],
+        "compact": ["340k", "1.2M", "20k", "1.5k", "990", "0", "1M", "999", "1B", "950k", "950", "2k"],
         "session": {
             "tokens": 5000,
             "calls": 2,
@@ -1455,7 +1456,7 @@ def test_usage_display_splits_cached_input_and_warns_on_billable_only() -> None:
       const splitShown = display.textContent.includes(
         `10k new · 340k cached · 2k out · ${loc(4)} calls`);
       const noteShown = display.textContent.includes(
-        `Cache use not reported for ${loc(3)} asks: their input is counted as new`);
+        `Cache use not reported for ${loc(3)} asks since PPMA started: their input is counted as new`);
       // The dock takes no pointer events, so the explanation is a visible line (#1051 F1).
       const cacheNoteShown = display.textContent.includes(
         "Cached input is read from the provider's prompt cache")
