@@ -83,18 +83,26 @@ def ready(url: str, owner: str, child: subprocess.Popen[bytes]) -> bool:
     return False
 
 
-def serving(address: str, child: subprocess.Popen[bytes]) -> bool:
-    """Wait for a direct child to answer on ``address``; False if it exits or the wait runs out."""
+def serving(address: str, child: subprocess.Popen[bytes]) -> bool | None:
+    """Wait for a direct child to be ready on ``address``.
+
+    True when ready; False when it never answered (it exited, or lost its port to a race);
+    None when it answered but never became ready (its pairing did not advertise), which a fresh
+    port cannot fix.
+    """
+    answered = False
     with httpx.Client(trust_env=False, timeout=1) as client:
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline and child.poll() is None:
             try:
-                if client.get(address + NATIVE_READY_PATH).status_code == 200:
+                status = client.get(address + NATIVE_READY_PATH).status_code
+                if status == 200:
                     return True
+                answered = True
             except httpx.HTTPError:
                 pass
             time.sleep(0.1)
-    return False
+    return None if answered else False
 
 
 def start_native_app(
@@ -127,9 +135,13 @@ def start_native_app(
             stderr=log,
             creationflags=flags,
         )
-        if serving(address, child):
+        result = serving(address, child)
+        if result:
             return child, address
         stop(child)
+        if result is None:
+            log.write(b"The native test App served but its pairing never advertised.\n")
+            return None
     log.write(b"The native test App did not serve on any free port; see its output above.\n")
     return None
 

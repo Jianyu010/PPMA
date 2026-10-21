@@ -1,10 +1,13 @@
 """The linking conformance runner stops its own children without failing the run."""
 
+import io
 import os
 import subprocess
+from pathlib import Path
 
 import pytest
 
+from scripts import conformance_linking
 from scripts.conformance_linking import stop
 
 
@@ -63,3 +66,22 @@ def test_stop_survives_a_child_that_outlives_even_the_kill(
     stop(child)  # type: ignore[arg-type]
     assert child.killed
     assert child.waits == 2
+
+
+def test_an_app_whose_pairing_never_advertises_is_not_retried_as_a_port_race(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A fresh port cannot fix a pairing that never advertised, so the runner says so once."""
+    started: list[object] = []
+
+    def popen(*args: object, **kwargs: object) -> _UnkillableTree:
+        started.append(args)
+        return _UnkillableTree()
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    monkeypatch.setattr(conformance_linking, "serving", lambda address, child: None)
+    monkeypatch.setattr(conformance_linking, "stop", lambda child: None)
+    log = io.BytesIO()
+    assert conformance_linking.start_native_app({}, tmp_path, log, 0) is None
+    assert len(started) == 1
+    assert b"pairing never advertised" in log.getvalue()
