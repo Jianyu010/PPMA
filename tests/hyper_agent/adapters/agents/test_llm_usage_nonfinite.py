@@ -15,7 +15,7 @@ def test_invalid_usage_counts_are_zero(value: object) -> None:
     assert _count(value) == 0
 
 
-@pytest.mark.parametrize("value, expected", [(12, 12), ("3", 3), (-1, 0), (0, 0)])
+@pytest.mark.parametrize(("value", "expected"), [(12, 12), ("3", 3), (-1, 0), (0, 0)])
 def test_valid_usage_counts_unchanged(value: object, expected: int) -> None:
     assert _count(value) == expected
 
