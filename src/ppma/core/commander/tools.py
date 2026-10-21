@@ -8,7 +8,9 @@ standard command whose arguments its payload model rejects is an unmet capabilit
 tool passes as declared (arg shape is the app's concern). Any command to an app no user sees
 (``records.NO_USER_APPS``: the importer, which reads no ``/stream``) is unmet too, and TOOLS
 marks that app (#508). An app whose manifest lists ``ui_commands`` takes only those
-``ui.*``; TOOLS shows the list and any other ``ui.*`` to it is unmet, pointing to ``inbox`` (#738).
+``ui.*``; TOOLS shows the list and any other ``ui.*`` to it is unmet, pointing to ``inbox``
+(#738). The PPMA inbox itself answers only in the space it follows (v0: ``records.OWNER_SPACE``):
+anywhere else it is left out of TOOLS and a command to it is unmet (#646).
 
 Fast mode offers only the early-wake allowlist (#405).
 
@@ -51,6 +53,23 @@ STANDARD_COMMANDS: Mapping[str, str] = {
 """The standard commands shown for every app, with one line each."""
 
 
+def _inbox_unmet(space: str | None) -> str | None:
+    """Why the PPMA inbox cannot take a command in ``space``, or ``None`` when it can (#646).
+
+    The inbox follows one stream, the owner's (``records.OWNER_SPACE``); anywhere else it reads
+    no ``/stream``, so a ``ui.*`` to it would never be shown or answered and would wait for its
+    expiry. The space's ``streams/inbox`` record is not the signal: the liveness observer
+    writes it only after its first poll, so a freshly started owner's space would read as
+    unfollowed too. ``OWNER_SPACE`` is the documented constant for exactly this knowledge.
+    """
+    if space is None or space == records.OWNER_SPACE:
+        return None
+    return (
+        f"the PPMA inbox reads only space `{records.OWNER_SPACE}`, not `{space}`; "
+        "tell or ask the user through an app the user uses here"
+    )
+
+
 async def load_manifests(state: StateReader) -> dict[str, AppManifest]:
     """Every registered manifest, by app id; a record that does not parse is skipped."""
     found: dict[str, AppManifest] = {}
@@ -72,15 +91,20 @@ def render_tools(
     streams: Mapping[str, str] | None = None,
     *,
     fast: bool = False,
+    space: str | None = None,
 ) -> str:
     """The ``TOOLS`` block: JSON text, apps by id with their tools and usage, then the standard
     commands every app accepts. With ``streams`` (the space's stream records), an app with a
     user that does not hold its stream now, or never did, is marked ``connected: false``: a
-    ``ui.*`` to it would wait for its expiry (#609)."""
+    ``ui.*`` to it would wait for its expiry (#609). With ``space``, an inbox that follows no
+    stream there is left out entirely: it could take no command of this space (#646)."""
 
     apps: list[dict[str, Any]] = []
     for app in sorted(manifests):
         manifest = manifests[app]
+        if app == records.INBOX_APP and _inbox_unmet(space) is not None:
+            # it follows no stream in this space; a `ui.*` to it would wait unseen (#646)
+            continue
         tools = [tool for tool in manifest.tools if not fast or fast_allowed_tool(tool)]
         if fast and app in records.NO_USER_APPS:
             # An app no user sees takes no command at all (``check_command`` rejects every one),
@@ -160,12 +184,18 @@ def qualified_type(target: str, type_: str, manifests: Mapping[str, AppManifest]
 
 
 def check_command(
-    target: str, type_: str, args: Mapping[str, Any], manifests: Mapping[str, AppManifest]
+    target: str,
+    type_: str,
+    args: Mapping[str, Any],
+    manifests: Mapping[str, AppManifest],
+    *,
+    space: str | None = None,
 ) -> str | None:
     """Why ``target`` cannot execute ``type_`` with ``args``, or ``None`` when it can.
 
     No manifest for the app, a type that is neither one of its declared tools nor a standard
-    command, or a standard command whose args fail its payload model: an unmet capability.
+    command, or a standard command whose args fail its payload model: an unmet capability. With
+    ``space``, a command to the PPMA inbox outside the space it follows is unmet too (#646).
     """
     manifest = manifests.get(target)
     if manifest is None:
@@ -183,6 +213,11 @@ def check_command(
             f"app '{target}' has no user in front of it (it imports files) and takes no "
             "commands; send `ui.*` to an app the user uses"
         )
+    if target == records.INBOX_APP:
+        # it follows no stream in this space: a `ui.*` to it would wait unseen (#646)
+        unfollowed = _inbox_unmet(space)
+        if unfollowed is not None:
+            return unfollowed
     standard = STANDARD_TYPES.get(type_)
     if (
         standard is not None
@@ -194,7 +229,10 @@ def check_command(
             inbox = manifests.get(records.INBOX_APP)
             where = (
                 f"send '{type_}' to `inbox`, PPMA's own app"
-                if target != records.INBOX_APP and inbox is not None and inbox.takes_ui(type_)
+                if target != records.INBOX_APP
+                and inbox is not None
+                and inbox.takes_ui(type_)
+                and _inbox_unmet(space) is None
                 else f"send '{type_}' to an app whose TOOLS entry takes it"
             )
             return (

@@ -39,7 +39,7 @@ KEY_RULE = "must be 1-64 letters, digits, '_', '.' or '-' (ids are joined with '
 
 
 def _step_problem(
-    step: StepModel, manifests: Mapping[str, AppManifest], now: datetime
+    step: StepModel, manifests: Mapping[str, AppManifest], now: datetime, space: str | None
 ) -> str | None:
     if step.every is not None:
         try:
@@ -53,7 +53,9 @@ def _step_problem(
     if step.kind == "effect":
         if step.command is None:
             return "an effect step needs `command`"
-        return check_command(step.command.target, step.command.type, step.command.args, manifests)
+        return check_command(
+            step.command.target, step.command.type, step.command.args, manifests, space=space
+        )
     if not step.question:
         return "a review step needs `question`"
     return None
@@ -65,8 +67,12 @@ def validate_op(
     *,
     now: datetime,
     ids: Callable[[], str],
+    space: str | None = None,
 ) -> tuple[PlanOp | None, tuple[BasisRef, ...]]:
-    """The op with its valid steps, or ``None`` with the reason; unmet refs for dropped steps."""
+    """The op with its valid steps, or ``None`` with the reason; unmet refs for dropped steps.
+
+    ``space`` is where the plan would run: a step naming an app that answers nowhere in it (the
+    inbox outside the space it follows, #646) is dropped like any other unmet step."""
     plan_id = answered.plan_id.strip() or (ids() if answered.op == "install" else "")
     if not plan_id:
         return None, (BasisRef("unmet", f"plan.{answered.op}", "no plan_id"),)
@@ -83,7 +89,7 @@ def validate_op(
         if not KEY_SAFE.fullmatch(step.step_id):
             unmet.append(BasisRef("unmet", ref, f"step_id {step.step_id!r} {KEY_RULE}"))
             continue
-        problem = _step_problem(step, manifests, now)
+        problem = _step_problem(step, manifests, now, space)
         if problem is not None:
             unmet.append(BasisRef("unmet", ref, problem))
             continue

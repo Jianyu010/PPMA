@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from typing import Any
 
 from ppma.core.commander.tools import check_command, load_manifests, render_tools, user_target
 from ppma.storage.adapters.memory import InMemoryStateStore
@@ -176,3 +177,38 @@ def test_a_command_for_the_user_in_the_owner_space_goes_where_it_can_be_shown() 
     assert user_target("code", "ui.ask", MANIFESTS | {"code": code}, "me") == "code"  # no inbox
     narrow = {**manifests, "inbox": inbox.model_copy(update={"ui_commands": ("ui.notify",)})}
     assert user_target("code", "ui.ask", narrow, "me") == "code"
+
+
+def test_the_inbox_answers_only_in_the_space_it_reads() -> None:
+    """#646: the inbox follows one stream, the owner's; in any other space it is no tool and a
+    command to it is unmet with a reason naming the space, never a command nobody follows that
+    waits unseen for its expiry. A ``ui.*`` an app does not take is not pointed at it there
+    either."""
+    inbox = AppManifest(app="inbox", version="1", display_name="PPMA")
+    manifests = {**MANIFESTS, "inbox": inbox}
+
+    def listed(**kwargs: Any) -> set[str]:
+        return {app["app"] for app in json.loads(render_tools(manifests, {}, **kwargs))["apps"]}
+
+    assert "inbox" not in listed(space="s1")
+    assert HEALTH in listed(space="s1")
+    assert "inbox" in listed(space="me")
+    assert "inbox" in listed()  # no space given: the app stays listed
+
+    args = {"title": "Hi", "body": ""}
+    assert check_command("inbox", "ui.notify", args, manifests) is None
+    assert check_command("inbox", "ui.notify", args, manifests, space="me") is None
+    assert check_command("inbox", "ui.notify", args, manifests, space="s1") == (
+        "the PPMA inbox reads only space `me`, not `s1`; "
+        "tell or ask the user through an app the user uses here"
+    )
+
+    code = AppManifest(app="code", version="1", display_name="Code", ui_commands=("ui.notify",))
+    with_code = {**manifests, "code": code}
+    reason = check_command("code", "ui.ask", {"question": "Merge it?"}, with_code, space="s1")
+    assert reason is not None
+    assert "`inbox`" not in reason
+    assert "an app whose TOOLS entry takes it" in reason
+    pointed = check_command("code", "ui.ask", {"question": "Merge it?"}, with_code, space="me")
+    assert pointed is not None
+    assert "send 'ui.ask' to `inbox`" in pointed

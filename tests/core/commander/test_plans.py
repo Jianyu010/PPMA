@@ -24,6 +24,7 @@ from ppma.core.commander.plans import (
 from ppma.core.decisions import Delta
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.storage.adapters.memory import InMemoryStateStore
+from ppma_contracts.manifest import AppManifest
 from tests.core.commander.helpers import (
     DECISION,
     HEALTH,
@@ -286,6 +287,45 @@ def test_validate_op_drops_an_op_with_no_valid_step() -> None:
     none_op, unmet = validate_op(PlanOpAnswer(op="amend"), MANIFESTS, now=NOW, ids=ids())
     assert none_op is None
     assert unmet[0].note == "no plan_id"
+
+
+def test_validate_op_drops_a_step_to_the_inbox_outside_the_space_it_reads() -> None:
+    """#646: a plan step to the inbox is valid only in the space the inbox follows; elsewhere
+    it is dropped like any step no app of the space can execute."""
+    inbox = AppManifest(app="inbox", version="1", display_name="PPMA")
+    manifests = {**MANIFESTS, "inbox": inbox}
+    notice = StepCommand(
+        target="inbox", type="ui.notify", args={"title": "Hi", "body": "", "severity": "info"}
+    )
+    answered = PlanOpAnswer.model_validate(
+        {
+            "op": "install",
+            "plan_id": "p1",
+            "steps": [
+                {
+                    "step_id": "tell",
+                    "kind": "effect",
+                    "at": at(1).isoformat(),
+                    "command": notice.model_dump(),
+                },
+                {
+                    "step_id": "ecg",
+                    "kind": "effect",
+                    "at": at(1).isoformat(),
+                    "command": ECG.model_dump(),
+                },
+            ],
+        }
+    )
+    op, unmet = validate_op(answered, manifests, now=NOW, ids=ids(), space=SPACE)
+    assert op is not None
+    assert [step.step_id for step in op.steps] == ["ecg"]
+    assert "reads only space `me`" in (unmet[0].note or "")
+    assert unmet[0].ref == "plan.p1.tell"
+    op, unmet = validate_op(answered, manifests, now=NOW, ids=ids(), space="me")
+    assert op is not None
+    assert [step.step_id for step in op.steps] == ["tell", "ecg"]
+    assert unmet == ()
 
 
 def test_apply_ops_installs_amends_and_stops_against_state() -> None:
