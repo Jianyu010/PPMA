@@ -119,7 +119,6 @@ def _no_egress(*args: Any, **kwargs: Any) -> Any:
     raise AssertionError("a replay attempted live network, provider, CLI or sandbox egress")
 
 
-
 def _fingerprint(content: str) -> str:
     """Hash request context; never put raw app or user content in CI logs."""
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
@@ -132,7 +131,11 @@ def _ask_trace(request: AskRequest, key: str) -> dict[str, Any]:
     burst_ids: list[str] = []
     for block in request.context:
         blocks.append(
-            {"label": block.label, "sha256": _fingerprint(block.content), "bytes": len(block.content.encode("utf-8"))}
+            {
+                "label": block.label,
+                "sha256": _fingerprint(block.content),
+                "bytes": len(block.content.encode("utf-8")),
+            }
         )
         if block.label not in {"EVENT", "EVENTS", "CHUNK"}:
             continue
