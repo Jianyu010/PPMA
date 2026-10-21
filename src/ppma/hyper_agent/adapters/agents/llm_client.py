@@ -67,6 +67,15 @@ class Completion:
     """Number of physical HTTP requests, including an HTTP 400 compatibility retry."""
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Fail closed: a completion request must never forward bearer keys or bodies by redirect."""
+
+    def redirect_request(
+        self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str
+    ) -> None:
+        return None
+
+
 def post_json(
     url: str, headers: dict[str, str], body: dict[str, Any], timeout: float
 ) -> dict[str, Any]:
@@ -77,7 +86,9 @@ def post_json(
         headers={"Content-Type": "application/json", **headers},
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    # urllib's default 301/302/303 handler forwards Authorization to the Location host.
+    # Even same-origin redirects are rejected to keep one POST bound to one endpoint (#1062).
+    with urllib.request.build_opener(_NoRedirect()).open(request, timeout=timeout) as response:
         # Count actual bytes rather than trusting Content-Length (which may be absent or false).
         # Bounded reads include a one-byte overflow probe at exactly the limit.
         chunks: list[bytes] = []
