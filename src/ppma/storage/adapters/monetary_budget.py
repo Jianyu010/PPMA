@@ -252,6 +252,27 @@ class SqliteMonetaryBudget(SqliteStoreBase):
                     for name, definition in expected.items()
                     if installed.get(name) != definition
                 ]
+                # This build recognizes one historical broken DDL: an inert
+                # WHEN 0 trigger. Repair missing/known-broken triggers only.
+                # An unfamiliar same-named trigger may belong to a newer
+                # writer; replacing it would silently downgrade that writer's
+                # tracking semantics. Refuse writes, but leave the schema
+                # untouched so read-only backups can hash the full rows.
+                unknown = [
+                    name
+                    for name in invalid
+                    if name in installed
+                    and installed[name]
+                    != (
+                        expected[name][0],
+                        expected[name][1].replace(" begin ", " when 0 begin "),
+                    )
+                ]
+                if unknown:
+                    raise ValueError(
+                        "unknown budget revision trigger; budget writes refused: "
+                        + ", ".join(sorted(unknown))
+                    )
                 # Rotating generation on any repair preserves backups made
                 # before a malformed/no-op trigger allowed untracked writes.
                 old = self._conn.execute(
