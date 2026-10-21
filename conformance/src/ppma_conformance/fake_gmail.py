@@ -22,9 +22,10 @@ class FakeGmail:
 
     def __init__(self, *, page_size: int = 2) -> None:
         self.records: dict[str, dict[str, Any]] = {}
-        self.history: list[tuple[int, str]] = []
+        self.history: list[tuple[int, dict[str, Any]]] = []
         self.sequence, self.minimum, self.page_size = 1, 1, page_size
         self.requests: list[tuple[str, str]] = []
+        self.history_types: list[list[str]] = []
         self.unavailable: int | None = None
         self.message_failures: dict[str, int] = {}
         self.server: ThreadingHTTPServer | None = None
@@ -39,13 +40,15 @@ class FakeGmail:
         *,
         labels: list[str] | None = None,
         received_at: datetime | None = None,
+        thread: str | None = None,
     ) -> None:
         received_at = received_at or self.now - timedelta(days=1)
         with self.lock:
             self.sequence += 1
+            thread_id = thread or "thread-" + identifier
             self.records[identifier] = {
                 "id": identifier,
-                "threadId": "thread-" + identifier,
+                "threadId": thread_id,
                 "internalDate": str(int(received_at.timestamp() * 1000)),
                 "snippet": "Test mail snippet.",
                 "labelIds": labels or ["INBOX", "UNREAD"],
@@ -58,7 +61,67 @@ class FakeGmail:
                     "body": {"data": base64.urlsafe_b64encode(b"Test mail body.").decode()},
                 },
             }
-            self.history.append((self.sequence, identifier))
+            self.history.append(
+                (
+                    self.sequence,
+                    {"messagesAdded": [{"message": {"id": identifier, "threadId": thread_id}}]},
+                )
+            )
+
+    def archive(self, identifier: str) -> None:
+        """Remove INBOX from a message, as archiving its thread does; report labelRemoved."""
+        self._labels(identifier, add=(), remove=("INBOX",))
+
+    def read(self, identifier: str) -> None:
+        """Remove UNREAD from a message, as reading it does; report labelRemoved."""
+        self._labels(identifier, add=(), remove=("UNREAD",))
+
+    def trash(self, identifier: str) -> None:
+        """Add TRASH and remove INBOX from a message; report labelAdded and labelRemoved."""
+        self._labels(identifier, add=("TRASH",), remove=("INBOX",))
+
+    def delete(self, identifier: str) -> None:
+        """Forget a message, as a trashed message's auto-purge does; report messageDeleted."""
+        with self.lock:
+            self.sequence += 1
+            record = self.records.pop(identifier, None)
+            thread_id = record["threadId"] if record else identifier
+            self.history.append(
+                (
+                    self.sequence,
+                    {"messagesDeleted": [{"message": {"id": identifier, "threadId": thread_id}}]},
+                )
+            )
+
+    def _labels(self, identifier: str, *, add: tuple[str, ...], remove: tuple[str, ...]) -> None:
+        with self.lock:
+            record = self.records[identifier]
+            for labels, key in ((add, "labelsAdded"), (remove, "labelsRemoved")):
+                if not labels:
+                    continue
+                self.sequence += 1
+                if key == "labelsAdded":
+                    record["labelIds"] = list(dict.fromkeys([*record["labelIds"], *labels]))
+                else:
+                    record["labelIds"] = [
+                        label for label in record["labelIds"] if label not in labels
+                    ]
+                self.history.append(
+                    (
+                        self.sequence,
+                        {
+                            key: [
+                                {
+                                    "message": {
+                                        "id": identifier,
+                                        "threadId": record["threadId"],
+                                    },
+                                    "labelIds": list(labels),
+                                }
+                            ]
+                        },
+                    )
+                )
 
     def respond(self, request: httpx.Request) -> httpx.Response:
         with self.lock:
@@ -90,11 +153,8 @@ class FakeGmail:
                 start = int(params["startHistoryId"])
                 if start < self.minimum:
                     return httpx.Response(404)
-                records = [
-                    {"id": str(seq), "messagesAdded": [{"message": {"id": identifier}}]}
-                    for seq, identifier in self.history
-                    if seq > start
-                ]
+                self.history_types.append(params.get_list("historyTypes"))
+                records = [{"id": str(seq), **body} for seq, body in self.history if seq > start]
                 return self._page(records, params, "history", historyId=str(self.sequence))
             if request.url.path == root + "/messages":
                 matches = self._query(params.get("q", ""))

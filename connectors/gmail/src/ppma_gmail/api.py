@@ -7,6 +7,9 @@ from ppma_bridge.google.http import GoogleHTTP
 
 # The first snapshot reads only this recent mail; history brings everything after it (#749).
 WINDOW_DAYS = 30
+HISTORY_TYPES = ("messageAdded", "labelAdded", "labelRemoved", "messageDeleted")
+"""What the history sync asks for: new mail, and the label and delete changes that say a thread
+was archived, read or trashed (ADR-0041 point 8)."""
 
 
 class GmailAPI:
@@ -41,9 +44,9 @@ class GmailAPI:
         )
 
     async def history(self, cursor: str, page: str | None) -> dict[str, Any]:
-        params: dict[str, str | int] = {
+        params: dict[str, str | int | list[str]] = {
             "startHistoryId": cursor,
-            "historyTypes": "messageAdded",
+            "historyTypes": list(HISTORY_TYPES),
             "maxResults": 100,
         }
         if page:

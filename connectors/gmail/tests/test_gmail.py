@@ -27,12 +27,19 @@ class Tokens:
 
 
 def build(
-    path: Path, upstream: FakeGmail, messages: dict[str, Any]
+    path: Path,
+    upstream: FakeGmail,
+    messages: dict[str, Any],
+    holders: list[dict[str, Any]] | None = None,
 ) -> tuple[AppRuntime, ContractClient, GmailConnector]:
     def north(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/messages"):
             values = json.loads(request.content)["messages"]
-            messages.update((message["id"], message) for message in values)
+            for message in values:
+                if message["type"] == "app.holder" and holders is not None:
+                    holders.append(message)
+                elif message["type"] != "app.holder":
+                    messages[message["id"]] = message
             return httpx.Response(202, json={"accepted": [], "duplicates": []})
         return httpx.Response(404)
 
@@ -409,3 +416,114 @@ def test_snapshot_window_defaults_to_thirty_days() -> None:
     http = GoogleHTTP("https://gmail.googleapis.com/gmail/v1", Tokens(), api_path="/gmail/v1")
     assert GmailAPI(http).query == "-in:sent -in:draft -in:spam -in:trash newer_than:30d"
     assert GmailAPI(http, window_days=7).query.endswith(" newer_than:7d")
+
+
+def payloads(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [event["payload"] for event in events]
+
+
+def received(messages: dict[str, Any], upstream_id: str) -> dict[str, Any]:
+    for message in messages.values():
+        if isinstance(message, dict) and message["payload"].get("upstream_id") == upstream_id:
+            return message
+    raise AssertionError(f"no gmail.message_received for {upstream_id}")
+
+
+@pytest.mark.anyio
+async def test_an_open_thread_is_reported_once_and_archiving_it_closes_it(
+    tmp_path: Path,
+) -> None:
+    """ADR-0041 point 8: archive (INBOX gone) closes the thread's holder exactly once."""
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    holders: list[dict[str, Any]] = []
+    upstream.receive("a", "A question")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages, holders)
+    try:
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert payloads(holders) == [
+            {"work": "gmail://thread/thread-a", "holder": "none", "title": "A question"}
+        ]
+        assert received(messages, "a")["payload"]["work"] == "gmail://thread/thread-a"
+        upstream.archive("a")
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert payloads(holders)[1] == {
+            "work": "gmail://thread/thread-a",
+            "holder": "none",
+            "title": "A question",
+            "closed": True,
+        }
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert len(holders) == 2  # a repeated sync sends no duplicate report
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_trashing_a_thread_reports_a_closed_holder(tmp_path: Path) -> None:
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    holders: list[dict[str, Any]] = []
+    upstream.receive("a", "Junk")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages, holders)
+    try:
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        upstream.trash("a")
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert payloads(holders)[-1].get("closed") is True
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_read_or_a_reply_never_closes_a_thread(tmp_path: Path) -> None:
+    """A read and a reply are ordinary deltas: the holder reports no close for either."""
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    holders: list[dict[str, Any]] = []
+    upstream.receive("a", "Thread")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages, holders)
+    try:
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        upstream.read("a")
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        upstream.receive("b", "Re: Thread", thread="thread-a")
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert len(holders) == 1
+        assert "closed" not in holders[0]["payload"]
+        assert received(messages, "b")["payload"]["work"] == "gmail://thread/thread-a"
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_history_sync_requests_label_and_delete_changes(tmp_path: Path) -> None:
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    upstream.receive("a", "First")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages)
+    try:
+        assert await connector.sync()  # the snapshot, not history
+        upstream.receive("b", "Second")
+        assert await connector.sync()
+        assert upstream.history_types  # the second sync used the history endpoint
+        assert set(upstream.history_types[-1]) == {
+            "messageAdded",
+            "labelAdded",
+            "labelRemoved",
+            "messageDeleted",
+        }
+    finally:
+        runtime.close()
+        await client.aclose()

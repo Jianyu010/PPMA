@@ -1,4 +1,11 @@
-"""Read-only Gmail full/history sync, with stable IDs and atomic outbox/cursor commits."""
+"""Read-only Gmail full/history sync, with stable IDs and atomic outbox/cursor commits.
+
+Besides the mail itself, the connector reports who holds each thread as ``app.holder`` (ADR-0039):
+one thread is ``gmail://thread/<threadId>`` and is closed when it is archived (INBOX gone from
+every message) or trashed, so a mail Worker retires (ADR-0041 point 8). A reply or a read is an
+ordinary delta, never a close, and silence is never one. The report is sent once per state change:
+a small per-thread memory of the last payload keeps later syncs silent.
+"""
 
 import asyncio
 import json
@@ -7,11 +14,15 @@ from typing import Any
 
 from ppma_bridge.connector_specs import IncompleteSync
 from ppma_bridge.google.http import ProviderError
-from ppma_bridge.sdk import AppRuntime
+from ppma_bridge.sdk import AppRuntime, Clock, SystemClock
 from ppma_bridge.sync import read_value, stable_id, write_value
 
+from ppma_gmail import holders, state
 from ppma_gmail.api import GmailAPI
+from ppma_gmail.history import History, parse
 from ppma_gmail.models import Mail
+
+SKIPPED = frozenset({"SENT", "DRAFT", "TRASH", "SPAM"})
 
 
 def _cursor(value: Any) -> str:
@@ -23,8 +34,9 @@ def _cursor(value: Any) -> str:
 class GmailConnector:
     """Only this authenticated mailbox is visible; SDK owns north transport and resources."""
 
-    def __init__(self, runtime: AppRuntime, api: GmailAPI) -> None:
+    def __init__(self, runtime: AppRuntime, api: GmailAPI, clock: Clock | None = None) -> None:
         self.runtime, self.api = runtime, api
+        self.clock = clock or SystemClock()
         self._lock = asyncio.Lock()
         with runtime.transaction() as conn:
             self.instance = read_value(conn, "gmail/instance") or uuid.uuid4().hex
@@ -34,6 +46,18 @@ class GmailConnector:
             conn.execute("CREATE TABLE IF NOT EXISTS gmail_seen (id TEXT PRIMARY KEY)")
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS gmail_pending (id TEXT PRIMARY KEY, code INTEGER)"
+            )
+            # Each message's labels and subject, so a thread's open/closed state recomputes from
+            # history label changes; and the app.holder payload last reported per thread
+            # (ADR-0041 point 8).
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS gmail_messages "
+                "(id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, labels TEXT NOT NULL, "
+                "title TEXT NOT NULL DEFAULT '')"
+            )
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS gmail_holder_state "
+                "(thread_id TEXT PRIMARY KEY, payload TEXT NOT NULL)"
             )
         runtime.resource("gmail://message/{id}")(self.resource)
 
@@ -120,6 +144,7 @@ class GmailConnector:
         cursor: str | None,
         failed: dict[str, int],
         finished: list[str],
+        history: History | None = None,
     ) -> None:
         with self.runtime.transaction() as conn:
             conn.executemany("DELETE FROM gmail_pending WHERE id=?", ((id_,) for id_ in finished))
@@ -127,11 +152,15 @@ class GmailConnector:
             # failures cannot starve later pending messages on subsequent polls.
             conn.executemany("INSERT OR REPLACE INTO gmail_pending VALUES (?,?)", failed.items())
             for mail in records:
+                state.remember(conn, mail)
+            if history is not None:
+                state.apply(conn, history)
+            for mail in records:
                 if not conn.execute(
                     "INSERT OR IGNORE INTO gmail_seen VALUES (?)", (mail.id,)
                 ).rowcount:
                     continue
-                if {"SENT", "DRAFT", "TRASH", "SPAM"}.intersection(mail.labelIds):
+                if SKIPPED.intersection(mail.labelIds):
                     continue
                 self.runtime.queue_event(
                     conn,
@@ -143,6 +172,19 @@ class GmailConnector:
                 )
             if cursor is not None:
                 write_value(conn, "gmail/cursor", cursor)
+
+    def _report_holders(self) -> None:
+        """Queue one ``app.holder`` per thread whose open/closed state changed (ADR-0039)."""
+        with self.runtime.transaction() as conn:
+            previous = state.reported(conn)
+            changes, held = holders.report(
+                state.threads(conn, previous), previous, now=self.clock.now()
+            )
+            for change in changes:
+                self.runtime.queue_event(
+                    conn, change.type, change.payload, occurred_at=change.occurred_at
+                )
+            state.save(conn, held)
 
     async def sync(self) -> bool:
         async with self._lock:
@@ -175,6 +217,7 @@ class GmailConnector:
             if unresolved:
                 # Availability remains degraded even though healthy mail can continue.
                 raise IncompleteSync("Gmail has unreadable messages queued for retry.")
+            self._report_holders()
             return True
 
     async def _pages(self, cursor: str | None) -> None:
@@ -189,22 +232,12 @@ class GmailConnector:
                 if cursor is None
                 else await self.api.history(cursor, page)
             )
-            if cursor is None:
-                references = answer.get("messages", [])
-            else:
-                history = answer.get("history", [])
-                if not isinstance(history, list):
-                    raise ProviderError(502, "Gmail returned invalid history.")
-                references = []
-                for change in history:
-                    if not isinstance(change, dict) or not isinstance(
-                        change.get("messagesAdded", []), list
-                    ):
-                        raise ProviderError(502, "Gmail returned invalid history records.")
-                    for added in change.get("messagesAdded", []):
-                        if not isinstance(added, dict):
-                            raise ProviderError(502, "Gmail returned an invalid added message.")
-                        references.append(added.get("message"))
+            history = None if cursor is None else parse(answer.get("history", []))
+            references = (
+                answer.get("messages", [])
+                if history is None
+                else [{"id": identifier} for identifier in history.added]
+            )
             records, failed, finished = await self._records(references)
             following = answer.get("nextPageToken")
             if following is not None:
@@ -214,7 +247,7 @@ class GmailConnector:
             final = None
             if following is None:
                 final = snapshot if cursor is None else _cursor(answer.get("historyId"))
-            self._commit(records, final, failed, finished)
+            self._commit(records, final, failed, finished, history)
             if following is None:
                 return
             page = following
