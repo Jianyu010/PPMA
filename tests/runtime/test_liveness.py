@@ -17,6 +17,30 @@ from tests.runtime.helpers import build_runtime, event
 
 
 @pytest.mark.anyio
+async def test_simultaneous_stream_observations_use_stable_app_order(tmp_path: Path) -> None:
+    """#1047: stream status IDs must not depend on hash/set iteration order."""
+    now = datetime(2026, 10, 21, 12, tzinfo=UTC)
+    built = build_runtime(tmp_path, clock=lambda: now)
+    await built.runtime.start()
+    await built.runtime.liveness.stop()  # Drive polling without a competing background task.
+    try:
+        for app in ("workout", "mail", "diet", "calendar", "notes", "health", "tasks"):
+            built.runtime.delivery._streams[("me", app)] = 1
+        await built.runtime.liveness.poll()
+        transitions = [
+            entry.message
+            for entry in await built.ledger.read("me")
+            if entry.message.type == STREAM_STATUS
+        ]
+        assert [message.payload["app"] for message in transitions] == [
+            "calendar", "diet", "health", "mail", "notes", "tasks", "workout"
+        ]
+        assert len({message.id for message in transitions}) == len(transitions)
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
 async def test_grace_recovery_and_upstream_degradation(tmp_path: Path) -> None:
     now = datetime(2026, 10, 17, tzinfo=UTC)
     built = build_runtime(tmp_path, clock=lambda: now)

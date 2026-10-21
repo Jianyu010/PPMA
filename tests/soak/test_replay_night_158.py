@@ -119,6 +119,40 @@ def _bag(rows: list[dict[str, Any]], *, tap: bool = False) -> Counter[str]:
     )
 
 
+def _assert_same_bag(
+    recorded: list[dict[str, Any]],
+    replayed: list[dict[str, Any]],
+    *,
+    tap: bool = False,
+) -> None:
+    """Report full causal differences without relaxing strict ledger equality."""
+    expected, actual = _bag(recorded, tap=tap), _bag(replayed, tap=tap)
+    if expected == actual:
+        return
+    missing, unexpected = expected - actual, actual - expected
+    # The first few entries are enough to name a causal ref, without materializing
+    # the entire multiset when a large replay has diverged.
+    pytest.fail(
+        f"replay ledger differs: missing={list(itertools.islice(missing.elements(), 3))!r}; "
+        f"unexpected={list(itertools.islice(unexpected.elements(), 3))!r}; "
+        f"total_missing={sum(missing.values())}; "
+        f"total_unexpected={sum(unexpected.values())}",
+        pytrace=False,
+    )
+
+
+def test_replay_bag_diagnostic_keeps_causal_refs_and_duplicate_counts() -> None:
+    before = [{"kind": "decision", "basis": [{"kind": "event", "ref": "record-event"}]}]
+    after = [{"kind": "decision", "basis": [{"kind": "event", "ref": "replay-event"}]}]
+    with pytest.raises(pytest.fail.Exception) as failure:
+        _assert_same_bag(before, after, tap=True)
+    assert "record-event" in str(failure.value)
+    assert "replay-event" in str(failure.value)
+    with pytest.raises(pytest.fail.Exception, match="total_missing=1"):
+        _assert_same_bag(before * 2, before, tap=True)
+    _assert_same_bag(before, [{**before[0], "cursor": 3, "at": "ignored"}], tap=True)
+
+
 def _outcome_id_mapping(
     recorded: list[dict[str, Any]], replayed: list[dict[str, Any]]
 ) -> dict[str, str]:
@@ -813,8 +847,10 @@ async def test_four_app_soak_history_parallel_dispatch_outcomes_replay_exactly(
     # Prove one-to-one equivalence of the outcome's cause and full decision first,
     # then preserve every reference through all three strict comparisons.
     id_map = _outcome_id_mapping(record_observed.ledger, replay_observed.ledger)
-    assert _bag(record_observed.ledger, tap=True) == _bag(
-        _rekey_outcomes(replay_observed.ledger, id_map), tap=True
+    _assert_same_bag(
+        record_observed.ledger,
+        _rekey_outcomes(replay_observed.ledger, id_map),
+        tap=True,
     )
     replayed_messages = _rekey_outcomes(replayed[1], id_map)
     status_map = _dispatch_status_id_mapping(recorded[1], replayed_messages)

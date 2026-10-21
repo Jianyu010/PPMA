@@ -113,7 +113,9 @@ class Liveness:
         async with self._poll_lock:
             behind = await self._read_behind()
             keys = set(self._stream) | set(self.delivery.listening)
-            for space, app in keys:
+            # Stable ordering prevents hash/insertion history from assigning
+            # different stream-event IDs to the same app during replay.
+            for space, app in sorted(keys):
                 if space in behind:
                     # Composing from a projection that may lag the ledger would append a
                     # transition the ledger already holds.
