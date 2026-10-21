@@ -668,3 +668,40 @@ def test_revision_does_not_change_on_idempotent_or_refused_admission(tmp_path: P
                 assert changed[0] == initial[0] + 1
 
     asyncio.run(scenario())
+
+
+def test_revision_setup_failure_closes_owned_connection_but_not_injected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F11: rejected revision migration cannot leak owned SQLite handles."""
+    import sqlite3
+
+    path = tmp_path / "budget.sqlite"
+    with closing(sqlite3.connect(path)) as connection:
+        connection.execute(
+            "CREATE TABLE budget_revision (id INTEGER PRIMARY KEY)"
+        )
+        connection.commit()
+
+    original = sqlite3.connect
+    opened: list[sqlite3.Connection] = []
+
+    def tracked_connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        connection = original(*args, **kwargs)
+        opened.append(connection)
+        return connection
+
+    monkeypatch.setattr(sqlite3, "connect", tracked_connect)
+    with pytest.raises(ValueError, match="incompatible budget_revision schema"):
+        SqliteMonetaryBudget(path)
+    assert len(opened) == 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        opened[0].execute("SELECT 1")
+
+    external = original(path, check_same_thread=False, isolation_level=None)
+    try:
+        with pytest.raises(ValueError, match="incompatible budget_revision schema"):
+            SqliteMonetaryBudget(connection=external)
+        assert external.execute("SELECT 1").fetchone() == (1,)
+    finally:
+        external.close()
