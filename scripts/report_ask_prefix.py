@@ -16,8 +16,10 @@ asked a different number of times; each repeated ask's share is stable, the coun
 reports both, and takes the median over ``--runs`` nights for the ref-level number. Run it once
 per ref and compare, since only the checked-out code is measured:
 
-    uv run python -m scripts.report_ask_prefix --out after.json
-    uv run python -m scripts.report_ask_prefix --out before.json --before after.json
+    # on the ref before the change
+    uv run python -m scripts.report_ask_prefix --out before.json
+    # on the ref after it
+    uv run python -m scripts.report_ask_prefix --out after.json --before before.json
 
 No prompt text, event text or ids are written: the report holds lengths and ratios only.
 """
