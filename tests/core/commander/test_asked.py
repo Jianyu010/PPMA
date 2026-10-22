@@ -10,6 +10,7 @@ import pytest
 from ppma.core.commander.asked import (
     ANSWER_CHARS,
     ASKED_LIMIT,
+    accounted_entries,
     accounts_for,
     past_asks,
     recent,
@@ -305,6 +306,8 @@ def test_an_or_not_before_a_verb_still_negates() -> None:
         "No problem, book it",
         "No problems, book it",
         "No worries - go ahead",
+        "Move it to 5:30. Not 4:30.",
+        "Book 2. Not 3.",
         "Yes",
     ],
 )
@@ -332,6 +335,13 @@ def test_an_answer_that_goes_ahead_accounts_for_the_entry(answer: str) -> None:
         "Don't book it, thank you so much",
         "I didn't send it, I was away",
         "I can't do 2pm, move it to 5:30",
+        "dont book it",
+        "I didnt send that",
+        "Nope",
+        "Nah",
+        "Nobody sent it",
+        "I cant",
+        "wont work",
     ],
 )
 def test_a_denial_accounts_for_nothing(answer: str) -> None:
@@ -344,3 +354,13 @@ def test_a_denial_accounts_for_nothing(answer: str) -> None:
 def test_an_ask_left_unanswered_accounts_for_nothing() -> None:
     (ask,) = past_asks([_ask("a1", "silent", about=("e1",))])
     assert not accounts_for(ask)
+
+
+def test_the_latest_answer_about_an_entry_decides_it() -> None:
+    """A later denial takes back an earlier go-ahead, and a later go-ahead an earlier denial
+    (#1119 F7)."""
+    yes = _answered("a1", "Book the 2pm slot?", "Yes, book it", days=2, about=("e1", "e2"))
+    no = _answered("a2", "Book the 2pm slot after all?", "No, leave it", days=1, about=("e1",))
+    assert accounted_entries(past_asks([no, yes])) == {"e2"}
+    again = _answered("a3", "Book it now?", "Yes", days=0.5, about=("e1",))
+    assert accounted_entries(past_asks([again, no, yes])) == {"e1", "e2"}

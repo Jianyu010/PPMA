@@ -257,8 +257,17 @@ _REASSURING = re.compile(r"\b(?:no\s+(?:problems?|worries|doubts?)|not\s+a\s+pro
 """Idioms with a negation word that go ahead rather than deny (#1119 F2). "Of course not" is a
 denial and stays (#1119 F4)."""
 
-_CLAUSE = re.compile(r"(?<!\d)[:.](?!\d)|[,;!?\u2014\u2013]+|\s-\s|\bbut\b")
-"""Where an answer's clauses split; a clock time ("5:30") or a decimal stays whole (#1119 F3)."""
+_CLAUSE = re.compile(r"(?<!\d)[:.]|[:.](?!\d)|[,;!?\u2014\u2013]+|\s-\s|\bbut\b")
+"""Where an answer's clauses split. Only a colon or period between two digits stays whole, so
+"5:30" is one clause (#1119 F3) and "Move it to 5:30. Not 4:30." is two (#1119 F8)."""
+
+_DENIAL = re.compile(
+    r"\b(?:not|never|no|cannot|nope|nah|negative|nobody|nothing|none|neither|nor"
+    r"|\w+n['\u2019]t|dont|didnt|doesnt|cant|wont|isnt|arent|wasnt|werent|hasnt|havent|hadnt"
+    r"|shouldnt|wouldnt|couldnt|mustnt|neednt|aint)\b"
+)
+"""A denial's words: ``_NEGATION`` plus a contraction typed without its apostrophe ("dont",
+"didnt") and the bare refusals ("Nope", "Nah", "Nobody sent it") (#1119 F6)."""
 
 _CONTRAST = re.compile(r"^not\b")
 """A later clause that only rules out an alternative: "Move it to 5:30, not 4:30"."""
@@ -274,8 +283,8 @@ def denies(answer: str) -> bool:
     text = _REASSURING.sub(" ", answer.lower())
     clauses = [c.strip() for c in _CLAUSE.split(text) if c.strip()]
     return any(
-        _NEGATION.search(clause)
-        and not (index > 0 and _CONTRAST.match(clause) and not _NEGATION.search(clauses[0]))
+        _DENIAL.search(clause)
+        and not (index > 0 and _CONTRAST.match(clause) and not _DENIAL.search(clauses[0]))
         for index, clause in enumerate(clauses)
     )
 
@@ -284,6 +293,20 @@ def accounts_for(ask: PastAsk) -> bool:
     """Whether the user's answer to ``ask`` accounts for what it asked about (ADR-0032 Amendment
     2): it ended ``answered``, with an answer that does not deny it (:func:`denies`)."""
     return ask.ended == "answered" and bool(ask.answer) and not denies(ask.answer or "")
+
+
+def accounted_entries(asks: Iterable[PastAsk]) -> frozenset[str]:
+    """The entries the user's latest answer about each accounts for (#1119 F7). ``asks`` come
+    newest first, as ``SpaceView.asked`` holds them: the newest answered ask naming an entry
+    decides it, so a later denial takes back what an earlier go-ahead placed."""
+    decided: dict[str, bool] = {}
+    for ask in asks:
+        if ask.ended != "answered":
+            continue
+        verdict = accounts_for(ask)
+        for entry_id in ask.about:
+            decided.setdefault(entry_id, verdict)
+    return frozenset(entry_id for entry_id, verdict in decided.items() if verdict)
 
 
 def _offerable(answer: str) -> bool:
