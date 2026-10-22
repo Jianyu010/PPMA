@@ -3,10 +3,9 @@ name: OpenCode Review
 # Security model (self-hosted runner inside the company network):
 # - pull_request_target runs THIS file from the default branch, so a PR cannot change
 #   what runs on the runner by editing the workflow.
-# - push runs the file from the pushed branch, but only people with write access can
-#   push, and they could add any workflow anyway. The review logic itself lives on the
-#   runner, not in the repo.
-# - Nothing from the PR or push is checked out or executed. The review script on hp-laptop
+# - No push trigger (#1217): a branch is work in progress until its PR is ready for review,
+#   so neither a branch push nor a draft takes a runner job or review tokens.
+# - Nothing from the PR is checked out or executed. The review script on hp-laptop
 #   fetches the diff through the GitHub API as data and sends it to a tool-less OpenCode
 #   agent; its output is validated before posting.
 # - No third-party actions, no secrets, no ${{ }} expressions inside `run:`. Untrusted
@@ -16,10 +15,6 @@ name: OpenCode Review
 on:
   pull_request_target:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
-  push:
-    # Every branch push. Pushes already covered by a PR (open-PR branches, merged PRs)
-    # are skipped by the script, so each change is reviewed once.
-    branches: ['**', '!dependabot/**', '!gh-readonly-queue/**']
   workflow_dispatch:
     inputs:
       pr:
@@ -36,15 +31,13 @@ permissions:
   pull-requests: write
 
 concurrency:
-  # One review per PR (or per branch for pushes) at a time; a newer commit cancels the older run.
+  # One review per PR at a time; a newer commit cancels the older run.
   # A label other than `opencode-review` reviews nothing, so it gets a group of its own: in the
   # PR's group it would cancel a running review (the merger labels `merge-queue` around a branch
   # update, which left that head unreviewed and the queue stuck, #515).
   group: >-
-    opencode-review-${{ github.repository }}-${{ github.event_name == 'push'
-    && format('push-{0}', github.ref)
-    || (github.event.action == 'labeled' && github.event.label.name != 'opencode-review'
-        && format('label-{0}', github.run_id))
+    opencode-review-${{ github.repository }}-${{ (github.event.action == 'labeled'
+        && github.event.label.name != 'opencode-review' && format('label-{0}', github.run_id))
     || (github.event.pull_request.number || inputs.pr) }}
   cancel-in-progress: true
 
@@ -52,7 +45,6 @@ jobs:
   review:
     if: >-
       github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' && !github.event.deleted && !endsWith(github.actor, '[bot]')) ||
       (github.event.action == 'labeled' && github.event.label.name == 'opencode-review') ||
       (github.event_name == 'pull_request_target' && github.event.action != 'labeled' &&
        !github.event.pull_request.draft &&
