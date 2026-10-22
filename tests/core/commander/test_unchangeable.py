@@ -217,3 +217,29 @@ def test_a_plan_may_not_install_a_move_of_a_read_only_item() -> None:
         assert any("not change" in (ref.note or "") for ref in proposal.basis)
 
     asyncio.run(scenario())
+
+
+def test_a_question_that_offers_the_change_is_judged_even_with_plain_options() -> None:
+    ask = _tool("ui.ask", {"question": "Move the tennis block to 3pm?", "options": ["Yes", "No"]})
+    proposal = asyncio.run(_wake([ask]))
+    assert proposal.commands == ()
+
+
+def test_a_bare_modal_does_not_hand_the_change_to_the_user() -> None:
+    ask = _tool(
+        "ui.ask",
+        {"question": "What now with the tennis block?", "options": ["Can you move it to 3pm?"]},
+    )
+    proposal = asyncio.run(_wake([ask]))
+    assert proposal.commands == ()
+
+
+def test_an_unbound_ask_about_another_item_sharing_the_calendar_name_is_kept() -> None:
+    ask = command(
+        EVENTKIT,
+        "ui.ask",
+        {"question": "Move the Gmail dentist visit?", "options": ["Move it", "Keep it"]},
+        about=(),
+    )
+    proposal = asyncio.run(_wake([ask]))
+    assert [draft.type for draft in proposal.commands] == ["ui.ask"]

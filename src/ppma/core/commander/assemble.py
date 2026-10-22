@@ -163,18 +163,7 @@ RULE_2_TITLE = "About your request"
 READ_ONLY_ACTIONS = ("move", "delete", "remove", "reschedule", "cancel")
 """Words in a ``ui.ask`` that offer changing a read-only item (#1092)."""
 
-READ_ONLY_SELF = (
-    "yourself",
-    "myself",
-    "on your own",
-    "your self",
-    "could you",
-    "can you",
-    "will you",
-    "would you",
-    "you move",
-    "you delete",
-)
+READ_ONLY_SELF = ("yourself", "myself", "on your own", "your self", "you do it")
 """Words that leave the change to the user: asking that is the allowed fallback (#1092)."""
 
 READ_ONLY_REASON = (
@@ -246,22 +235,40 @@ def _ask_offers_change(answered: CommandAnswer) -> bool:
     """Whether a ``ui.ask`` offers PPMA moving/deleting a read-only item (#1092).
 
     Each option is judged on its own: one option handing the change to the user ("I'll move it
-    myself") never excuses another that offers PPMA doing it. With no options the question is
-    judged: "move or delete the tennis block?" offers it. With options, they are what PPMA acts
-    on, so a question that also asks the user ("or will you do it yourself?") does not decide.
+    myself") never excuses another that offers PPMA doing it. The question is judged too:
+    "Move the tennis block to 3pm?" offers it even when the options are plain.
     """
     options = answered.args.get("options")
-    lines = [str(option) for option in options] if isinstance(options, list) else []
-    if not lines:
-        lines = [str(answered.args.get("question", ""))]
+    lines = [str(answered.args.get("question", ""))]
+    if isinstance(options, list):
+        lines.extend(str(option) for option in options)
     return any(_offers_change(line) for line in lines)
 
 
 def _mentions(entry: Entry, text: str) -> bool:
-    """Whether ``text`` names the entry's item: a word of its claim (before the read-only fact)."""
-    claim = entry.claim.text.casefold().split("ppma can read it")[0]
-    words = {w for w in re.findall(r"[\w']+", claim) if len(w) >= 4 and w not in _FACT_WORDS}
+    """Whether ``text`` names the entry's item: a word of its claim, read without the read-only
+    fact (its container clause included) and without the container's own name."""
+    data = entry.claim.data
+    container = {
+        word
+        for key in ("calendar", "list")
+        if isinstance(data.get(key), str)
+        for word in re.findall(r"[\w']+", str(data[key]).casefold())
+    }
+    claim = _READ_ONLY_FACT.sub("", entry.claim.text).casefold()
+    words = {
+        w
+        for w in re.findall(r"[\w']+", claim)
+        if len(w) >= 4 and w not in _FACT_WORDS and w not in container
+    }
     return bool(words & set(re.findall(r"[\w']+", text.casefold())))
+
+
+_READ_ONLY_FACT = re.compile(
+    r"\s*(?:In your [^.;]+ (?:calendar|list); )?PPMA can read it but not change it\.?",
+    re.IGNORECASE,
+)
+"""The sentence the ingestor appends to a read-only entry (``ingestor.changeability``)."""
 
 
 _FACT_WORDS = frozenset({"your", "calendar", "list", "that", "this", "with", "from"})
