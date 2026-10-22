@@ -126,6 +126,10 @@ def merge_restatements(entries: Entries, before: Mapping[str, Entry], actor: Act
         if same is None:
             kept.append(entry)
             continue
+        for carried in challenge_links(entries, entry):
+            # #1162 F4: the entry kept keeps challenging the app's record.
+            if not entries[same.entry_id].has_link(carried.kind, carried.to):
+                add_link(entries, actor, same.entry_id, carried.kind, carried.to)
         retire(entries, actor, entry.entry_id, f"restates {same.entry_id}", same.entry_id)
         lines.append(f"rule 14: {entry.entry_id} restates {same.entry_id}; one entry kept")
     return lines

@@ -337,10 +337,17 @@ const PAGE_SETTLE_MS = 8000;
 
 function revealWhenSettled(target) {
   let timer;
+  // Only the page's own load failing reveals early; a subframe or a cancelled load (-3) does not (#1161).
+  const failed = (_event, errorCode, _description, _url, isMainFrame) => {
+    if (isMainFrame && errorCode !== -3) reveal();
+  };
   const reveal = () => {
     if (pageSettled !== reveal) return;
     pageSettled = null;
     clearTimeout(timer);
+    if (!target.isDestroyed()) target.webContents.removeListener("did-fail-load", failed);
+    // Quitting or a failed start owns the windows now: never show the home window over it (#1161).
+    if (quitting || startupFailed) return;
     closeStartup();
     if (!target.isDestroyed()) {
       target.show();
@@ -350,7 +357,7 @@ function revealWhenSettled(target) {
   pageSettled = reveal;
   // Armed now, not on did-finish-load: a load that stalls must not keep the splash up (#1150 F2).
   timer = setTimeout(reveal, PAGE_SETTLE_MS);
-  target.webContents.once("did-fail-load", reveal);
+  target.webContents.on("did-fail-load", failed);
 }
 
 ipcMain.on("ppma:page-ready", (event) => {

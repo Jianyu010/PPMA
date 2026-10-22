@@ -652,3 +652,32 @@ read them itself.
 severity-without-evidence downgrade, the five-issue cap, the fixed labels and fail-soft paths, and
 the workflow's switch and ordering. The acceptance test is the first nights the owner reads: are
 the filed findings real, ranked sensibly, not duplicated, under the cap?
+
+## Amendment 11 (Accepted 2026-10-22, owner, #1163): tier 1 runs on a model-free second host
+
+**Why.** Hosted runners are still billing-blocked (#342), so tier 1 has been a single self-hosted
+bridge on hp-laptop. A second host, `ppma-ci-cn` (113.44.239.137, 32 cores), carries the same
+toolchain and can take the model-free work while hp-laptop keeps the jobs that reach the model
+gateway. Invariant 12 already says `make check` and `hygiene` make no real model call, so they are
+the tier that can move without a credential.
+
+1. **`check` and `hygiene` run on `[self-hosted, ppma-ci-cn]`.** The nightly's `check` job reuses
+   `ci.yml` through `workflow_call`, so it follows the same label. The soak, live, review, gate,
+   status and manual perf jobs keep their labels (`ppma-gate`, `opencode-review`, `ppma-ci`); no
+   job lists both pools.
+2. **The CN host runs PR code and holds no model credential.** It gets the job's read-only
+   `github.token` and the runner's own registration, nothing else; jobs run as the unprivileged
+   `ppma-ci` account, as on hp-laptop.
+3. **GitHub connects outward; nothing connects in.** A self-hosted runner registers with a
+   single-use registration token and then polls GitHub over HTTPS with its own OAuth token. GitHub
+   never opens a connection to the host, and the runner needs no inbound SSH; administrative SSH
+   access is separate and key-based (owner's direction, 2026-10-22).
+4. **No fallback.** While the CN runner is offline a tier-1 job queues; it does not move to
+   hp-laptop. The nightly's green status therefore depends on that host being up, the same rule the
+   other pools already have.
+5. **Acceptance.** A normal PR's `check` and `hygiene` land on `ppma-ci-cn` and pass; `main` stays
+   green; `soak`, `live`, the review and the gate are untouched.
+
+**Verification.** `tests/ci/test_ci_hosts.py` reads each workflow and checks the labels per job:
+tier 1 on the CN pool, the model pools unchanged, the nightly's `check` reusing `ci.yml` rather
+than pinning a pool, and no job listing both pools.

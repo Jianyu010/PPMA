@@ -20,13 +20,14 @@ jobs:
   hygiene:
     # The job name is a required tier-1 check (ci_gate.py REQUIRED_CHECKS): keep it `hygiene`.
     if: ${{ !github.event.pull_request.draft }}
-    runs-on: [self-hosted, ppma-ci] # hp-laptop bridge while hosted runners are blocked (#342)
+    runs-on: [self-hosted, ppma-ci-cn] # model-free tier on the CN host (#1163)
     timeout-minutes: 5
     steps:
-      # No git from github.com (#518): hp-laptop often reaches api.github.com and codeload while
-      # github.com times out (#342, #499). The tree is the API tarball at github.sha (for a PR
-      # its merge commit, as actions/checkout took). The job's read-only token is passed only to
-      # the steps that call the API, and nothing keeps it (as `persist-credentials: false`).
+      # No git from github.com (#518): self-hosted runners reach api.github.com and codeload
+      # reliably while github.com times out on hp-laptop (#342, #499). The tree is the API tarball
+      # at github.sha (for a PR its merge commit, as actions/checkout took). The job's read-only
+      # token is passed only to the steps that call the API, and nothing keeps it (as
+      # `persist-credentials: false`).
       - name: Fetch the tree (API tarball, no git)
         timeout-minutes: 5
         env:
