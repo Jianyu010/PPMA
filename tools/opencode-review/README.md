@@ -105,6 +105,28 @@ Now:
 Diagnostics: `REVIEW_DRY_RUN=<file>` writes the review payload to a file instead of posting
 (and allows closed PRs); with `REVIEW_IGNORE_HISTORY=1` it reviews as if for the first time.
 
+## Relevance re-checks (#1027)
+
+Every PR review also judges whether the PR still applies to current main and its linked
+Issues. The body puts the judgement directly after the verdict line (`Relevance: ✅ still
+applies…`, `⚠️ may be stale: <reason>`, or `not judged`) and, next to the sha marker, carries
+`<!-- opencode-review:relevance=<current|stale|unknown> since=<timestamp> -->`. A stale
+relevance does not create a blocking finding.
+
+The gate asks for a fresh judgement by posting an issue comment as `github-actions[bot]`:
+
+    <!-- opencode-relevance:request sha=<head> since=<timestamp> -->
+
+`review-pr` reviews the head again when that request is newer than the newest review of the
+same sha, with the usual ledger/follow-up continuity. `since` is the request's checkpoint,
+else the PR's `created_at`.
+
+The bundle then has a bounded "Relevance context" section, inside the untrusted-data
+delimiters: up to 40 PRs merged into main since `since` (at most two pages, 60 changed paths
+each, 40 file-list calls) with overlapping paths marked `*`, and up to 5 linked Issues from
+the PR body (title, state, body capped at 4000 characters). The model judges only from that
+data; it never changes the findings or the verdict.
+
 ## Security model
 
 A repo-scoped self-hosted runner accepts jobs from **any** workflow in that repo. So
