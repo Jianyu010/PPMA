@@ -28,6 +28,7 @@ from datetime import datetime, timedelta
 from pydantic import ValidationError
 
 from ppma.core.ingestor.user_words import made_by
+from ppma.core.readable import readable
 from ppma.core.surface.entry import Claim, Entries, Entry, Link, LinkKind, Origin, Tier
 from ppma.core.surface.primitives import Actor, add_evidence, create_entry, retire
 from ppma_contracts.envelope import Message
@@ -94,8 +95,9 @@ def apply_correction(
             lines.append(f"rule 18: {entry.entry_id} was made from the forget; retired")
         return lines
     text = payload.text.strip()
-    if not text:
-        # The contract allows a blank text; a replacement needs words (#1109 review F8).
+    if not readable(text):
+        # The contract allows a blank text, or one only of characters that draw nothing; a
+        # replacement needs words (#1109 review F8, F12).
         return [f"rule 18: {statement_id} left alone; the correction says nothing to put there"]
     data = dict(payload.structured or {})
     wrong = payload.action is CorrectionAction.WRONG

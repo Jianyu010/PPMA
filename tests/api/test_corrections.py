@@ -369,14 +369,18 @@ async def test_a_corrected_situation_does_not_inherit_a_due_until(tmp_path: Path
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("action", ["replace", "wrong"])
-async def test_a_blank_correction_leaves_the_statement_alone(tmp_path: Path, action: str) -> None:
+@pytest.mark.parametrize(
+    ("action", "text"), [("replace", "   "), ("wrong", "   "), ("replace", "\u200b\u3164\u2800")]
+)
+async def test_a_blank_correction_leaves_the_statement_alone(
+    tmp_path: Path, action: str, text: str
+) -> None:
     """Review F8: the contract allows a blank text on ``/messages``; nothing replaces the
     statement with an empty one."""
     async with v0.v0_backend(tmp_path, _agent(v0.intake())) as app:
         await v0.register(app, v0.manifest())
         statement_id = await _learned(app)
-        blank = _correction(statement_id, action, "   ")
+        blank = _correction(statement_id, action, text)
         await v0.post(app, blank)
 
         async def done() -> bool:

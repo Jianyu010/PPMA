@@ -494,3 +494,36 @@ assert.equal(reads, before, "no read after the panel is gone");
 """
     )
     assert len(sent) == 1
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_a_root_not_yet_attached_still_gets_its_first_read() -> None:
+    """Review F11: only the re-reads check that the panel is still there."""
+    script = (
+        PREFIX
+        + """
+import assert from "node:assert/strict";
+const statements = [{ id: "a", text: "Vegetarian.", confidence: 1, origin: "user",
+  editable: true, updated_at: "2026-10-17T08:00:00Z" }];
+globalThis.fetch = async (path) => {
+  let body = null;
+  if (path === "/v0/spaces/me/memory/views") body = { views: [{ view: "about_me", version: 1 }] };
+  else if (path === "/v0/spaces/me/memory/views/about_me")
+    body = { view: "about_me", version: 1, statements };
+  else if (path === "/v0/spaces/me/dispatches") body = { dispatches: [] };
+  else if (path === "/v0/spaces/me/plans") body = { space: "me", items: [] };
+  else if (path === "/_local/feed") body = [];
+  return new Response(JSON.stringify(body), { status: 200 });
+};
+const client = await import(__CLIENT__);
+client.setSetupToken("owner-token");
+const { renderKnows } = await import(__KNOWS__);
+const root = new TestNode("root");
+root.isConnected = false; // rendered first, attached after
+renderKnows(root);
+for (let i = 0; i < 6; i++) await settle();
+assert.equal(partOf(cardOf(root, "What you told PPMA"), "knows-card-preview"), "Vegetarian.");
+console.log("ok");
+"""
+    )
+    assert _run(script) == "ok"
