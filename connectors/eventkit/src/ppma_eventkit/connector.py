@@ -155,6 +155,11 @@ class Connector:
         """
         self._generation += 1
         self._reported = None  # the new install has not heard this machine's calendars
+        # Nothing the old install switched on carries over: fail closed until the new one answers.
+        self._allowed = set()
+        self._writable_changed = False
+        self._scope_read_at = None
+        self.store.set_allowed(())
         reset = State()  # no snapshot, no created items: the new install knows none of it
         save_state(conn, reset)
         self._pending_reset = True
@@ -306,7 +311,7 @@ class Connector:
                     still_exists=self._exists,
                     created_by=created_by,
                     now=now,
-                    reveal_until=now + REVEAL if self._writable_changed else None,
+                    reveal=(now, now + REVEAL) if self._writable_changed else None,
                 )
             if self.state.writes != writes:
                 # A command changed the store while this pass read it: its snapshot may predate
@@ -383,11 +388,12 @@ class Connector:
             logger.info("Could not read PPMA's calendar switches; keeping the last ones.")
             return
         allowed = {t.id for a in scope.apps if a.app == APP for t in a.targets if t.allowed}
-        if self._scope_read_at is not None and allowed != self._allowed:
-            self._writable_changed = True
-        self._allowed = allowed
-        self.store.set_allowed(allowed)
-        self._scope_read_at = now
+        async with self.lock:  # never lands in the middle of a poll's read and diff
+            if self._scope_read_at is not None and allowed != self._allowed:
+                self._writable_changed = True
+            self._allowed = allowed
+            self.store.set_allowed(allowed)
+            self._scope_read_at = now
 
     async def scope_loop(self) -> None:
         """Read the owner's switches until cancelled."""

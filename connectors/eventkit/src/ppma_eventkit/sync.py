@@ -53,15 +53,17 @@ def event_payload(item: Event) -> dict[str, Any]:
     }
 
 
-def _same_fact(before: Event, after: Event, reveal_until: datetime | None = None) -> bool:
+def _same_fact(
+    before: Event, after: Event, reveal: tuple[datetime, datetime] | None = None
+) -> bool:
     """Whether two reads of an event say the same, ignoring ``writable``.
 
     The owner's switch changes ``writable`` on every event of a calendar at once; that is a
     setting, not news, so it is not reported as a change of each event. Only events starting
-    before ``reveal_until`` (right after a flip) are compared with ``writable``, so what PPMA
-    is about to plan around is corrected.
+    inside ``reveal`` (``(from, until)``, right after a flip) are compared with ``writable``, so
+    what PPMA is about to plan around is corrected; past events are left alone.
     """
-    if reveal_until is not None and after.start < reveal_until:
+    if reveal is not None and reveal[0] <= after.start < reveal[1]:
         return event_payload(before) == event_payload(after)
     return {**event_payload(before), "writable": None} == {**event_payload(after), "writable": None}
 
@@ -98,7 +100,7 @@ def diff(
     still_exists: Callable[[str, str], bool],
     created_by: Mapping[str, str],
     now: datetime,
-    reveal_until: datetime | None = None,
+    reveal: tuple[datetime, datetime] | None = None,
 ) -> list[Change]:
     """Changes from ``previous`` to ``current``; ``still_exists(kind, id)`` asks the store."""
     changes: list[Change] = []
@@ -111,7 +113,7 @@ def diff(
         before = previous.events.get(item_id)
         if before is None:
             add("event", "added", event_payload(event))
-        elif not _same_fact(before, event, reveal_until):
+        elif not _same_fact(before, event, reveal):
             add("event", "changed", event_payload(event))
     for item_id, event in previous.events.items():
         if item_id not in current.events and not still_exists("event", item_id):

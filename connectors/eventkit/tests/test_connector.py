@@ -858,7 +858,8 @@ async def test_switches_close_when_ppma_cannot_be_read_for_a_while(
 async def test_a_flip_corrects_soon_events_only_and_once(ppma: FakePpma, tmp_path: Path) -> None:
     soon = dentist(calendar_id="cal-1")
     later = dentist(id="u2", calendar_id="cal-1", start=NOW + 30 * 24 * H, end=NOW + 31 * 24 * H)
-    store = FakeStore(events=[soon, later])
+    past = dentist(id="u3", calendar_id="cal-1", start=NOW - 5 * 24 * H, end=NOW - 5 * 24 * H + H)
+    store = FakeStore(events=[soon, later, past])
     store.calendar_infos = [CalendarInfo("cal-1", "Xiaohuolong008", "Gmail")]
     link = _link(store, tmp_path, ppma)
     link.pairing.client = ppma.client()
@@ -867,7 +868,7 @@ async def test_a_flip_corrects_soon_events_only_and_once(ppma: FakePpma, tmp_pat
         await link.sync()
         ppma.switched_on = {"cal-1"}
         await link.refresh_scope()
-        assert await link.sync() == 1  # only the event starting soon says writable now
+        assert await link.sync() == 1  # only the event starting soon: not later, not past
         assert ppma.posted[-1]["payload"]["writable"] is True
         assert await link.sync() == 0
     finally:
@@ -899,5 +900,24 @@ async def test_an_over_long_calendar_name_is_cut_not_fatal(ppma: FakePpma, tmp_p
         await link.refresh_scope()
         assert len(ppma.reported_targets[0]["title"]) == 200
         assert len(ppma.reported_targets[0]["group"]) == 200
+    finally:
+        link.close()
+
+
+@pytest.mark.anyio
+async def test_a_move_to_another_install_closes_every_calendar(
+    ppma: FakePpma, tmp_path: Path
+) -> None:
+    store = FakeStore(events=[dentist(calendar_id="cal-1")])
+    store.calendar_infos = [CalendarInfo("cal-1", "Xiaohuolong008", "Gmail")]
+    link = _link(store, tmp_path, ppma)
+    link.pairing.client = ppma.client()
+    try:
+        ppma.switched_on = {"cal-1"}
+        await link.refresh_scope()
+        assert store.event("u1").writable  # type: ignore[union-attr]
+        with link.runtime.transaction() as conn:
+            link._reset_sensing(conn)
+        assert not store.event("u1").writable  # type: ignore[union-attr]
     finally:
         link.close()
