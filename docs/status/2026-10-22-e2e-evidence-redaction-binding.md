@@ -13,4 +13,7 @@
   `url=…?token=…`, `detail='password="…"'`, and the JSON-escaped `"API_KEY=\"…\""`) is redacted
   too: a value that is not itself a credential is searched in turn, innermost first. A pair
   written with JSON escapes (`{"headers": "{\"Authorization\": \"Bearer …\"}"}`) is found as
-  well, so a serialized payload logged as a field does not publish its credential.
+  well, so a serialized payload logged as a field does not publish its credential. Any depth of
+  escaping is read, including the doubled form a `repr()` of such a payload produces, and a
+  closing quote is never taken from the end of a backslash run, so an escaped inner quote cannot
+  end its enclosing value early.

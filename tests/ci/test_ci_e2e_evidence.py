@@ -333,8 +333,14 @@ def test_redacted_log_removes_common_credentials_and_is_bounded() -> None:
         + 'json={"env": "API_KEY=\\"escapedapikey\\""}\n'
         + 'doc={"headers": "{\\"Authorization\\": \\"Bearer escapedheader\\"}"}\n'
         + 'doc={"headers": "{\\"api_key\\": \\"escapedjsonkey\\"}"}\n'
+        + repr('{"headers": "{\\"Authorization\\": \\"Bearer reprsecret\\"}"}')
+        + "\n"
+        + repr('{"headers": "{\\"api_key\\": \\"reprjsonkey\\"}"}')
+        + "\n"
         + "tokenizer=kept monkey=banana label='two words'\n"
     )
+    assert "reprsecret" not in clean
+    assert "reprjsonkey" not in clean
     assert "escapedheader" not in clean
     assert "escapedjsonkey" not in clean
     assert "nestedapikey" not in clean

@@ -154,7 +154,7 @@ def route_problem(route: str, runner_os: str) -> str | None:
 def redact(text: str) -> str:
     """Bound and redact a log before it may leave the executor."""
     text = re.sub(
-        r"""(?im)((?:\\?["']?)authorization(?:\\?["']?)\s*[:=]\s*).*$""",
+        r"""(?im)((?:\\*["']?)authorization(?:\\*["']?)\s*[:=]\s*).*$""",
         r"\1[REDACTED]",
         text,
     )
@@ -165,18 +165,25 @@ def redact(text: str) -> str:
 
 
 _KEY_PAIR_START = (
-    r"""(?i)(?<![A-Za-z0-9_.-])(?P<quote>\\?["']?)(?P<key>[A-Za-z0-9_.-]{1,96})(?P=quote)"""
+    r"""(?i)(?<![A-Za-z0-9_.-])(?P<quote>\\*["']?)(?P<key>[A-Za-z0-9_.-]{1,96})(?P=quote)"""
     r"""\\?\s*(?P<sep>[:=])(?!//)\s*"""
 )
 """A ``key: value`` / ``key=value`` pair whose key starts a token. Bounded and anchored on the
 token start so a long credential-free line cannot backtrack quadratically (#988 F18). The
-optional backslashes let it find a pair inside a JSON document encoded as a string:
-``{\\"Authorization\\": \\"Bearer ...\\"}`` (#988 F27)."""
+leading backslash run (captured and backreferenced, so both sides match) lets it find a pair
+inside a serialized document: ``{"Authorization": ...}``, one level of escaping
+(``{\\"Authorization\\": ...}``) and a repr of that (``{\\\\"Authorization\\\\": ...}``)
+(#988 F27, F28)."""
 
 _QUOTED_VALUE = re.compile(
     # ``\\.`` keeps an escaped quote inside the value (``{"env": "API_KEY=\"sk-...\""}``), and no
     # newline is crossed: a quote that opens on one line never pairs with one on another.
-    _KEY_PAIR_START + r"""(?P<value_quote>\\?["'])(?P<value>(?:[^\\\n]|\\.)*?)(?P=value_quote)"""
+    # ``(?<!\\)`` on the closing quote: a quote that closes a value never sits at the end of a
+    # backslash run, so an escaped quote inside the value is never mistaken for its end (the
+    # value then keeps the escape it opened with, at whatever depth, #988 F28).
+    _KEY_PAIR_START
+    + r"""(?P<value_quote>\\*["'])(?P<value>(?:[^\\\n]|\\.)*?)"""
+    + r"""(?<!\\)(?P=value_quote)"""
 )
 
 _PLAIN_VALUE = re.compile(
