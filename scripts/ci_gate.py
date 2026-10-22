@@ -358,16 +358,37 @@ def _started(run: dict[str, Any]) -> tuple[int, str]:
     GitHub's check run ``id`` grows with every new run, so it orders runs even when ``started_at``
     is null (a queued run, a re-run cancelled before it started). Without an ``id`` the start time
     decides, and a run without one is the newest, so a missing time never hides a newer result.
+    It orders runs of the same skip state only: ``latest_runs`` never lets a skipped run supersede
+    a run that ran, whatever their ids.
     """
     return int(run.get("id") or 0), str(run.get("started_at") or "\uffff")
 
 
+def _skipped(run: dict[str, Any]) -> bool:
+    """Whether a check run completed without running (GitHub concluded it ``skipped``)."""
+    return run.get("status") == "completed" and run.get("conclusion") == "skipped"
+
+
 def latest_runs(runs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """The newest check run of each name; an older run of the same name is superseded."""
+    """The newest check run of each name; an older run of the same name is superseded.
+
+    A completed ``skipped`` run never supersedes a run of the same name that is not skipped,
+    whatever their ids: two workflow runs can fire on one head a second apart (draft→ready) and
+    the later one may skip a job the earlier one ran (#1219), so the skip must not hide the run
+    that counts. Among non-skipped runs the newest wins as before, and when every run of a name
+    is skipped the newest skipped one stands, so a check that only ever skipped still reports
+    skipped.
+    """
     latest: dict[str, dict[str, Any]] = {}
     for run in runs:
         name = run.get("name", "")
-        if name not in latest or _started(run) > _started(latest[name]):
+        kept = latest.get(name)
+        if kept is None:
+            latest[name] = run
+        elif _skipped(kept) != _skipped(run):
+            if _skipped(kept):  # a run that ran beats even a newer skipped one
+                latest[name] = run
+        elif _started(run) > _started(kept):
             latest[name] = run
     return latest
 

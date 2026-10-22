@@ -204,6 +204,59 @@ def test_tier1_without_ids_a_run_with_no_start_time_is_the_newest() -> None:
     assert tier1_problems([cancelled, *GREEN], REQUIRED) == ["`hygiene` concluded cancelled"]
 
 
+def test_tier1_a_skipped_duplicate_does_not_hide_the_run_that_ran() -> None:
+    """Two ``pull_request`` runs fired a second apart on one head (draft→ready, #1219):
+    the later one skipped ``hygiene`` (the higher check-run id) while the earlier one
+    ran it green, and the skip must not revoke the gate."""
+    green = {
+        "name": "hygiene",
+        "id": 119918352991,
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-10-21T15:32:12Z",
+    }
+    skipped = {
+        "name": "hygiene",
+        "id": 119918420832,
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-10-21T15:32:16Z",
+    }
+    assert tier1_problems([green, skipped], ["hygiene"]) == []
+    assert tier1_problems([skipped, green], ["hygiene"]) == []
+
+
+def test_tier1_a_check_that_only_ever_skipped_still_reports_skipped() -> None:
+    older = {
+        "name": "hygiene",
+        "id": 119918352991,
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-10-21T15:32:12Z",
+    }
+    newest = {**older, "id": 119918420832, "started_at": "2026-10-21T15:32:16Z"}
+    assert tier1_problems([older, newest], ["hygiene"]) == ["`hygiene` concluded skipped"]
+    assert tier1_problems([newest, older], ["hygiene"]) == ["`hygiene` concluded skipped"]
+
+
+def test_tier1_a_newer_failure_still_supersedes_an_older_success() -> None:
+    green = {
+        "name": "hygiene",
+        "id": 119918352991,
+        "status": "completed",
+        "conclusion": "success",
+        "started_at": "2026-10-21T15:32:12Z",
+    }
+    failed = {
+        **green,
+        "id": 119918420832,
+        "conclusion": "failure",
+        "started_at": "2026-10-21T15:32:16Z",
+    }
+    assert tier1_problems([green, failed], ["hygiene"]) == ["`hygiene` concluded failure"]
+    assert tier1_problems([failed, green], ["hygiene"]) == ["`hygiene` concluded failure"]
+
+
 def test_finish_posts_success_only_for_the_current_head_with_ready(autos: list[int]) -> None:
     pr = {"head": {"sha": "abc1234def"}, "labels": [{"name": LABEL}]}
     gh = FakeGitHub(pull=pr)
