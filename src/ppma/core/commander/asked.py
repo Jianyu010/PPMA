@@ -15,9 +15,10 @@ may still be asked. Pure functions over work records; the facade writes the reco
 """
 
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from itertools import islice
 from typing import Any
 
 from ppma.core.commander.work import WorkRecord
@@ -64,8 +65,12 @@ _WORD = re.compile(r"[a-z0-9#]+")
 _NEGATION = re.compile(r"\b(?:not|never|no|cannot|\w+n['\u2019]t)\b")
 """A word that turns a question around: two questions apart on it never share answers."""
 
-_ITEM = re.compile(r"\"[^\"]*\"|“[^”]*”|`[^`]*`|https?://\S+|\S*#\S+|\b\d+\b")
-"""What names the item a question is about: a quoted title, a link, a ``#ref`` or a number."""
+_ITEM = re.compile(
+    r"\"[^\"]*\"|“[^”]*”|\u2018[^\u2019]*\u2019|(?<!\w)'[^']*'(?!\w)|`[^`]*`|\([^)]*\)|\[[^\]]*\]"
+    r"|https?://\S+|\S*#\S+|\b\d+\b"
+)
+"""What names the item a question is about: a quoted, parenthesised or bracketed title, a link,
+a ``#ref`` or a number (#1066 F8)."""
 
 _STOP_WORDS = (
     "about and are can could did does for from has have how into its may might not our please "
@@ -247,6 +252,7 @@ def suggested_answers(
     about: Iterable[str],
     now: datetime,
     limit: int = SUGGESTION_LIMIT,
+    allowed: Callable[[str], bool] = lambda _answer: True,
 ) -> tuple[str, ...]:
     """The user's past answers to questions similar to ``question``, best first (#1045).
 
@@ -257,7 +263,8 @@ def suggested_answers(
     (:obj:`ANSWER_HALF_LIFE`), so an answer used often long ago loses to a rarer one from this
     year. Scores sum per answer — grouped
     case- and whitespace-insensitively, the latest original wording kept — and the best
-    ``limit`` above :obj:`SUGGESTION_FLOOR` come back. One prior similar answer is enough.
+    ``limit`` above :obj:`SUGGESTION_FLOOR` that ``allowed`` keeps come back (the filter before
+    the cap, #1066 F7). One prior similar answer is enough.
     """
     serves = set(about)
     scores: dict[str, float] = {}
@@ -283,7 +290,8 @@ def suggested_answers(
         (key for key in scores if scores[key] > SUGGESTION_FLOOR),
         key=lambda key: (-scores[key], -latest[key][0].timestamp(), key),
     )
-    return tuple(wording[key] for key in ranked[:limit])
+    kept = (wording[key] for key in ranked if allowed(wording[key]))
+    return tuple(islice(kept, limit))
 
 
 def repeated(question: str, about: Iterable[str], asks: Sequence[PastAsk]) -> PastAsk | None:

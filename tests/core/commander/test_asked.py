@@ -226,3 +226,28 @@ def test_a_negation_inside_an_items_title_is_not_a_negated_question() -> None:
     )
     question = 'Who should I assign issue #1020 "Calendar sync drops" to?'
     assert suggested_answers(past, question, (), NOW) == ("me",)
+
+
+def test_the_filter_runs_before_the_cap() -> None:
+    """#1066 review F7: an answer left out (e.g. not cleared) makes room for the next one."""
+    past = past_asks(
+        [
+            _answered(f"l{i}", WHO, answer, days=i + 1)
+            for i, answer in enumerate(("me", "Sam", "Alex", "Kim"))
+        ]
+    )
+    kept = suggested_answers(past, WHO, (), NOW, allowed=lambda answer: answer != "Sam")
+    assert kept == ("me", "Alex", "Kim")
+
+
+def test_single_quoted_parenthesised_or_bracketed_titles_are_items_too() -> None:
+    """#1066 review F8."""
+    asked = "Who should I assign issue #1012 'Gmail import stalls' to?"
+    past = past_asks([_answered("q", asked, "me")])
+    titles = ("'Calendar sync drops recurring events'", "(Calendar sync drops)", "[Calendar sync]")
+    for title in titles:
+        assert suggested_answers(past, f"Who should I assign issue #1020 {title} to?", (), NOW) == (
+            "me",
+        ), title
+    # an apostrophe inside a word is not a quote
+    assert suggested_answers(past, "Who should I assign the team's issue to?", (), NOW) == ("me",)

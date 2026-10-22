@@ -483,16 +483,15 @@ class _Assembly:
         """
         if answered.type != UI_ASK or answered.args.get("options"):
             return answered
-        suggested = [
-            option
-            for option in asked.suggested_answers(
+        suggested = list(
+            asked.suggested_answers(
                 self._view.asked,
                 str(answered.args.get("question", "")),
                 answered.about,
                 self._settings.now,
+                allowed=lambda option: self._may_carry(answered.target, option),
             )
-            if self._may_carry(answered.target, option)
-        ]
+        )
         if not suggested:
             return answered
         args = {**answered.args, "options": suggested, "allow_free_text": True}
