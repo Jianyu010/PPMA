@@ -17,6 +17,7 @@ from scripts.ci_nightly_findings import (
     file_findings,
     main,
     parse_findings,
+    summarize,
 )
 
 ENV = {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", "GITHUB_SHA": "f00dbeef1234"}
@@ -101,6 +102,18 @@ def test_an_unknown_type_becomes_ci() -> None:
     assert parse_findings({"findings": [raw(type="nonsense")]})[0].kind == "ci"
 
 
+def test_a_duplicate_keeps_the_highest_severity() -> None:
+    answer = {
+        "findings": [
+            raw(severity="medium", symptom="the live meal test uses a fixed date"),
+            raw(severity="critical", symptom="the live meal test uses a fixed date."),
+        ]
+    }
+    parsed = parse_findings(answer)
+    assert len(parsed) == 1
+    assert parsed[0].severity == "critical"
+
+
 def test_parse_dedupes_and_orders_most_severe_first() -> None:
     answer = {
         "findings": [
@@ -128,6 +141,13 @@ def test_a_fingerprint_ignores_punctuation_and_spacing() -> None:
     first = finding(symptom="The live meal test uses a fixed date.")
     second = finding(symptom="the LIVE meal test   uses a fixed date")
     assert first.fingerprint() == second.fingerprint()
+    assert len(first.fingerprint()) == 16
+
+
+def test_a_fingerprint_tells_non_latin_symptoms_apart() -> None:
+    first = finding(symptom="晚饭的日期被写死了")
+    second = finding(symptom="通知正文泄露了模型推理")
+    assert first.fingerprint() != second.fingerprint()
     assert len(first.fingerprint()) == 16
 
 
@@ -169,6 +189,18 @@ def test_model_prose_cannot_render_a_link_or_html() -> None:
     assert "![x](https://attacker.test" not in body["body"]
     assert "<img" not in body["body"]
     assert "&lt;img" in body["body"]
+
+
+def test_a_summary_title_cannot_render_a_link_or_ping(tmp_path: Path, monkeypatch: Any) -> None:
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    hostile = "![x](https://attacker.test/pixel.png) see @octocat"
+    gh = FakeGitHub()
+    summarize(file_findings(gh, [finding(title=hostile)], "https://gh/run", "abc"))
+    text = summary.read_text(encoding="utf-8")
+    assert "![x](https://attacker.test" not in text
+    assert "@octocat" not in text
+    assert "\\!\\[x\\]" in text
 
 
 def test_one_failed_write_does_not_drop_the_rest() -> None:
@@ -262,6 +294,30 @@ def test_only_the_newest_artifact_attempt_is_read(tmp_path: Path) -> None:
     text = collect_evidence(tmp_path)
     assert "soak attempt 2" in text
     assert "soak attempt 1" not in text
+
+
+def test_one_attempt_is_read_whole_never_two(tmp_path: Path) -> None:
+    first = tmp_path / "soak-1-1"
+    first.mkdir()
+    (first / "soak-1.json").write_text('{"attempt": 1}')
+    (first / "live.log").write_text("[live] attempt 1\n")
+    # Attempt 2 published only live.log (the soak upload failed): it must not join attempt 1.
+    late_live = tmp_path / "live-1-2"
+    late_live.mkdir()
+    (late_live / "live.log").write_text("[live] attempt 2\n")
+    text = collect_evidence(tmp_path)
+    assert '{"attempt": 1}' in text
+    assert "[live] attempt 1" in text
+    assert "[live] attempt 2" not in text
+
+    # A report in attempt 2 anchors the night there; attempt 1's log is not mixed in.
+    late_report = tmp_path / "soak-1-2"
+    late_report.mkdir()
+    (late_report / "soak-1.json").write_text('{"attempt": 2}')
+    text = collect_evidence(tmp_path)
+    assert '{"attempt": 2}' in text
+    assert "[live] attempt 1" not in text
+    assert "[live] attempt 2" in text
 
 
 def test_a_failed_model_call_is_a_warning_never_an_exception(

@@ -117,8 +117,12 @@ class Finding:
 
 
 def _normal(text: str) -> str:
-    """Lower-case words only, so punctuation and spacing do not change a fingerprint."""
-    return " ".join(re.findall(r"[a-z0-9]+", text.lower()))[:200]
+    """Lower-case word tokens only, so punctuation and spacing do not change a fingerprint.
+
+    Unicode-aware: a Chinese or other non-Latin symptom must still tell findings apart (#594
+    review), so words are ``[^\\W_]+`` rather than ASCII letters and digits.
+    """
+    return " ".join(re.findall(r"[^\W_]+", text.lower()))[:200]
 
 
 def _single(value: Any, limit: int) -> str:
@@ -151,7 +155,7 @@ def parse_findings(answer: dict[str, Any]) -> list[Finding]:
     if not isinstance(raw, list):
         return []
     found: list[Finding] = []
-    seen: set[str] = set()
+    seen: dict[str, int] = {}
     for item in raw:
         if not isinstance(item, dict):
             continue
@@ -178,9 +182,14 @@ def parse_findings(answer: dict[str, Any]) -> list[Finding]:
             evidence=evidence or "(the model gave no evidence)",
             test=_single(item.get("test"), 300),
         )
-        if finding.fingerprint() in seen:
+        fingerprint = finding.fingerprint()
+        if fingerprint in seen:
+            # The model's order is not trusted: a later duplicate with a higher severity wins.
+            index = seen[fingerprint]
+            if SEVERITIES.index(finding.severity) < SEVERITIES.index(found[index].severity):
+                found[index] = finding
             continue
-        seen.add(finding.fingerprint())
+        seen[fingerprint] = len(found)
         found.append(finding)
     found.sort(key=lambda finding: SEVERITIES.index(finding.severity))
     return found[:MAX_ISSUES]
@@ -251,22 +260,36 @@ def _attempt(path: Path) -> int:
     return 0
 
 
-def _newest(directory: Path, pattern: str, *, exclude: str = "") -> Path | None:
-    """A file matching ``pattern`` from the newest artifact attempt that published one.
-
-    A re-run of only the report job downloads an earlier attempt's soak/live artifacts beside
-    its own, so the attempt number, not the modification time, decides which night is read.
-    """
-    if not directory.is_dir():
-        return None
-    paths = [
+def _matching(directory: Path, pattern: str, *, exclude: str = "") -> list[Path]:
+    """Every file under ``directory`` matching ``pattern``, minus ``exclude`` suffixes."""
+    return [
         path
         for path in directory.rglob(pattern)
         if path.is_file() and not (exclude and path.name.endswith(exclude))
     ]
-    return max(
-        paths, key=lambda path: (_attempt(path), path.stat().st_mtime, path.name), default=None
-    )
+
+
+def _evidence_attempt(directory: Path) -> int | None:
+    """The one attempt whose artifacts are read: the newest that published a soak report.
+
+    Without a report, the newest attempt that published a log. A re-run downloads every attempt
+    of the run, so this picks the night rather than blending two (#594 review).
+    """
+    reports = _matching(directory, "soak-*.json", exclude=".cassette.json")
+    if reports:
+        return max(_attempt(path) for path in reports)
+    logs = [*_matching(directory, "soak.log"), *_matching(directory, "live.log")]
+    return max((_attempt(path) for path in logs), default=None)
+
+
+def _newest(
+    directory: Path, pattern: str, *, exclude: str = "", attempt: int | None = None
+) -> Path | None:
+    """The newest file matching ``pattern``, optionally only from one artifact attempt."""
+    paths = _matching(directory, pattern, exclude=exclude)
+    if attempt is not None:
+        paths = [path for path in paths if _attempt(path) == attempt]
+    return max(paths, key=lambda path: (path.stat().st_mtime, path.name), default=None)
 
 
 def _read(path: Path | None, limit: int = ARTIFACT_LIMIT, *, tail: bool = True) -> str:
@@ -281,10 +304,19 @@ def _read(path: Path | None, limit: int = ARTIFACT_LIMIT, *, tail: bool = True) 
 
 
 def collect_evidence(directory: Path) -> str:
-    """The night's report and logs for the prompt, or "" when it published nothing."""
-    report = _newest(directory, "soak-*.json", exclude=".cassette.json")
-    soak_log = _newest(directory, "soak.log")
-    live_log = _newest(directory, "live.log")
+    """The night's report and logs for the prompt, or "" when it published nothing.
+
+    Every file comes from one attempt (``_evidence_attempt``): a night is one set of artifacts,
+    never a report from one attempt beside another attempt's log (#594 review).
+    """
+    if not directory.is_dir():
+        return ""
+    attempt = _evidence_attempt(directory)
+    if attempt is None:
+        return ""
+    report = _newest(directory, "soak-*.json", exclude=".cassette.json", attempt=attempt)
+    soak_log = _newest(directory, "soak.log", attempt=attempt)
+    live_log = _newest(directory, "live.log", attempt=attempt)
     explain = ""
     if live_log is not None:
         explain = "\n".join(
@@ -455,6 +487,8 @@ def file_findings(
     opened = 0
     for finding in findings:
         fingerprint = finding.fingerprint()
+        # The title is model text rendered on the run page, so it is escaped like the issue body.
+        title = _prose(finding.title)
         issue = existing.get(fingerprint)
         if issue is not None:
             if not dry_run:
@@ -463,22 +497,22 @@ def file_findings(
                 except Exception as exc:
                     lines.append(f"could not comment on #{issue['number']}: {exc}")
                     continue
-            lines.append(f"seen again in #{issue['number']} ({finding.severity}): {finding.title}")
+            lines.append(f"seen again in #{issue['number']} ({finding.severity}): {title}")
             continue
         if opened >= MAX_ISSUES:
-            lines.append(f"over the cap, not filed: {finding.severity}: {finding.title}")
+            lines.append(f"over the cap, not filed: {finding.severity}: {title}")
             continue
         if dry_run:
-            lines.append(f"would file (not filed): {finding.severity}: {finding.title}")
+            lines.append(f"would file (not filed): {finding.severity}: {title}")
         else:
             try:
                 created = gh.create(finding, issue_body(finding, run_url, sha))
             except Exception as exc:
-                lines.append(f"could not file ({finding.severity}): {finding.title}: {exc}")
+                lines.append(f"could not file ({finding.severity}): {title}: {exc}")
                 opened += 1
                 continue
             existing[fingerprint] = created
-            lines.append(f"filed #{created.get('number')} ({finding.severity}): {finding.title}")
+            lines.append(f"filed #{created.get('number')} ({finding.severity}): {title}")
         opened += 1
     return lines
 
