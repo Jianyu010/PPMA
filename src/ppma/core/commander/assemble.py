@@ -1320,7 +1320,7 @@ class _Assembly:
         about: list[str] = []
         # Changing a user's filter is a lift and an install in one answer: a lifted match the new
         # filter still holds is not "told again", the install's line says what holds now.
-        held_again = [op.match for op in ops if op.op == "install" and op.set_by == "user"]
+        held_again = [op for op in ops if op.op == "install" and op.set_by == "user"]
         for op in ops:
             if op.op == "install" and op.set_by == "user":
                 line = f"I will no longer tell you about {intake.describe(op.match)}"
@@ -1331,7 +1331,7 @@ class _Assembly:
                 about.extend(op.about)
             elif op.op == "lift" and (found := self._view.filters.filters.get(op.filter_id)):
                 if found.pinned and not any(
-                    intake.hit(match, (found.match,)) for match in held_again
+                    intake.holds_all(new.match, new.exceptions, found.match) for new in held_again
                 ):
                     lines.append(
                         f"I will tell you about {intake.describe(found.match)} again "

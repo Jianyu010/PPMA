@@ -8,10 +8,13 @@ import pytest
 from ppma.core import filters
 from ppma.core.commander.answers import CommanderAnswer
 from ppma.core.commander.filter_ops import FilterView, render_filters, validate
+from ppma.core.flow.labels import SENSITIVE, Labeller
+from ppma.core.surface.entry import EventSource
 from ppma.core.triggers import BACKGROUND
 from ppma.runtime.filter import IntakeFilters
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
+from ppma_contracts.manifest import AppManifest
 
 _NOW = datetime(2026, 10, 21, 9, tzinfo=UTC)
 _BASE = "gmail:gmail.message_received"
@@ -372,3 +375,40 @@ def test_a_users_filter_reports_no_verdicts_since_install() -> None:
     view = FilterView(filters={"mine": pinned}, patterns={pattern: _tally(pattern, 30, 4)})
     (row,) = render_filters(view)
     assert row["since_install"] == {"noise": 0, "digest": 0}
+
+
+@pytest.mark.parametrize(
+    ("lifted", "installed"),
+    [
+        ("code:*|label=dependabot", "code:*"),
+        ("code:code.pr_updated|label=x", "code:code.pr_updated"),
+        ("code:code.pr_updated", "code:*"),
+    ],
+)
+def test_a_broader_filter_holds_every_event_of_the_narrower(lifted: str, installed: str) -> None:
+    """Review F5: a change to a broader filter never tells the user they will hear again."""
+    assert filters.holds_all(installed, (), lifted)
+    assert not filters.holds_all(lifted, (), installed)
+    assert not filters.holds_all(installed, (lifted,), lifted)
+
+
+_DECLARED: dict[str, Any] = {"description": "d", "payload_schema": {"type": "object"}}
+
+
+def test_an_app_wide_source_carries_what_the_app_declares() -> None:
+    """Review F6: `code:*` is labelled from the code app's declared events, not as unknown."""
+    manifest = AppManifest.model_validate(
+        {
+            "app": "code",
+            "version": "1",
+            "display_name": "Code",
+            "emits": [
+                {"type": "code.pr_updated", "sensitivity": "general", **_DECLARED},
+                {"type": "code.issue_opened", "sensitivity": "general", **_DECLARED},
+            ],
+        }
+    )
+    labeller = Labeller(manifests={"code": manifest}, owner_labels={})
+    assert labeller.labels(filters.source_of("code:*")) == frozenset({"general"})
+    unknown = Labeller(manifests={}, owner_labels={})
+    assert unknown.labels(EventSource(app="code", type="*")) == SENSITIVE

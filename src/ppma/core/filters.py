@@ -31,6 +31,7 @@ from urllib.parse import quote, unquote
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from ppma.core.decisions import Delta
+from ppma.core.flow.labels import ANY_TYPE
 from ppma.core.records import INBOX_APP, NO_USER_APPS
 from ppma.core.surface.entry import AwareUtc, EventSource
 from ppma.storage.ports.read import StateReader
@@ -69,8 +70,6 @@ FILTER_PROBE = "filter_probe"
 FILTER_REF_PREFIX = "filter:"
 PATTERN_REF_PREFIX = "pattern:"
 
-ANY_TYPE = "*"
-"""The type of a pattern that names every type of its app (``code:*``): user filters only."""
 GROUPING_FIELDS = frozenset({"sender", "sender_domain", "list", "label", "repo", "kind"})
 """The fields a pattern may group by (:func:`patterns_of`)."""
 
@@ -373,16 +372,18 @@ def root_of(
     return Root(noise=noise, digest=digest, events=tally.last_events)
 
 
+def holds_all(match: str, exceptions: Iterable[str], pattern: str) -> bool:
+    """Whether a filter on ``match`` minus ``exceptions`` holds every event of ``pattern``: the
+    pattern itself, or a finer one of what the filter holds (``app:type`` or ``app:*`` over
+    ``app:type|field=value``, ``app:*|field=value`` over ``app:type|field=value``)."""
+    if any(hit(exception, (pattern,)) for exception in exceptions):
+        return False
+    return hit(match, (pattern,)) or ("|" in pattern and hit(match, (base_of(pattern),)))
+
+
 def covered(pattern: str, filters: Iterable[IntakeFilter]) -> bool:
     """Whether an active filter already holds the events of ``pattern``."""
-    for item in filters:
-        if not item.active or any(hit(exception, (pattern,)) for exception in item.exceptions):
-            continue
-        # The pattern itself, or a finer one of what the filter holds (`app:type`, `app:*`, or
-        # `app:*|field=value` over `app:type|field=value`).
-        if hit(item.match, (pattern,)) or ("|" in pattern and hit(item.match, (base_of(pattern),))):
-            return True
-    return False
+    return any(item.active and holds_all(item.match, item.exceptions, pattern) for item in filters)
 
 
 def candidates(
