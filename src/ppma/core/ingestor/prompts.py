@@ -356,15 +356,17 @@ def resisted(framing: str, level: int) -> str:
 
 
 # ------------------------------------------------------------------ block builders
-def event_value(message: Message) -> dict[str, JsonValue]:
+def event_value(message: Message, *, attached: bool = True) -> dict[str, JsonValue]:
     """The EVENT block's value: id, type, source app, time, payload, resources; an inline
-    ``data:`` resource is named by type and size, its bytes are the attachment (#370)."""
-    return event_body(message)
+    ``data:`` resource is named by type and size, its bytes are the attachment (#370), or says
+    ``not attached`` where the ask does not carry them (#601)."""
+    return event_body(message, attached=attached)
 
 
-def event_block(message: Message) -> ContextBlock:
-    """``EVENT``: one event envelope (gate, extract)."""
-    return json_block("EVENT", event_value(message))
+def event_block(message: Message, *, attached: bool = True) -> ContextBlock:
+    """``EVENT``: one event envelope (gate, extract, intake; ``attached=False`` for the
+    Commander, which reads events, not media)."""
+    return json_block("EVENT", event_value(message, attached=attached))
 
 
 def command_block(command: Mapping[str, JsonValue]) -> ContextBlock:
@@ -373,8 +375,11 @@ def command_block(command: Mapping[str, JsonValue]) -> ContextBlock:
 
 
 def event_summary_block(message: Message, summary: str) -> ContextBlock:
-    """``EVENT`` as jurisdiction sees it: the envelope without its payload, plus a summary."""
-    value = event_value(message)
+    """``EVENT`` as jurisdiction sees it: the envelope without its payload, plus a summary.
+
+    Jurisdiction carries no attachment (§13.3, #601), so a picture is named ``not attached``.
+    """
+    value = event_value(message, attached=False)
     del value["payload"]
     value["summary"] = summary
     return json_block("EVENT", value)

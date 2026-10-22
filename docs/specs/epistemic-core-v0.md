@@ -666,8 +666,10 @@ VLM → text → LLM.
 
 The bytes travel once, as the attachment: the `EVENT` and `CHUNK` blocks name an inline `data:`
 resource by media type and size (`data:image/jpeg (144525 bytes, attached)`), never its base64
-(#370). **Only the asks that look at the media carry it** (#601): the gate (§6.1), extract
-(§6.2), the one intake ask for the user's own words (§6.2a) and batch extract (§6.5).
+(#370). An ask that shows the block but sends no bytes names the resource `not attached` instead
+(§6.3), so no model is told to look at a picture it was not given. **Only the asks that look at
+the media carry it** (#601): the gate (§6.1), extract (§6.2), the one intake ask for the user's
+own words (§6.2a) and batch extract (§6.5).
 Jurisdiction (§6.3) and the burst ask (§6.3a) read the records extract wrote, never the raw
 event, so they carry no attachments; neither do trimming or the Commander. An attachment never
 lengthens an ask's budget (§15). An agent that can see an attached picture is asked, in words that know no domain, to look at
@@ -855,7 +857,9 @@ These hold whatever the model answers. They are the guarantee tests (§17).
   when it has one, else its `AskBudget.max_seconds` (120 s by default). Every attempt gets
   `min(max_seconds, what remains)`, so retries, backoff and a shape re-ask spend from that bound
   and never multiply it (ADR-0028 §6). A deadline may exceed 120 s — a dispatch's does — and then
-  `max_seconds` caps one attempt, not the ask. Running out raises `BudgetExhaustedError`, which is
+  `max_seconds` caps one attempt, not the ask. A request that sets only a deadline keeps the
+  120 s default per attempt; the mission and dispatch path sets `max_seconds` from its envelope's
+  wall budget, so it is not cut at the default. Running out raises `BudgetExhaustedError`, which is
   permanent, so the lane's two attempts 60 s apart (`LLM_LANE_RETRY`) are for an engine that is
   unavailable (`EngineUnavailableError`, an outage that outlasts one call's budget), never for a
   spent budget. What adds up is the number of asks: a photo's gate, extract and jurisdiction are

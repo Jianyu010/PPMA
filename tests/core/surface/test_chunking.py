@@ -100,6 +100,16 @@ def test_render_event_names_an_inline_resource_without_its_bytes() -> None:
     ]
 
 
+def test_an_ask_that_sends_no_bytes_says_so() -> None:
+    """#601: jurisdiction shows the event but carries no attachment; the marker must not claim
+    the picture came with the request."""
+    message = msg(1).model_copy(
+        update={"resources": [ResourceRef(uri="data:image/png;base64,iVBORw0KGgo=")]}
+    )
+    rendered = json.loads(render_event(message, attached=False))
+    assert rendered["resources"][0]["uri"] == "data:image/png (8 bytes, not attached)"
+
+
 def test_inline_attachment_bytes_count_toward_the_chunk_target() -> None:
     """#372 review: the CHUNK text names a ``data:`` resource briefly, but its bytes still travel
     with the chunk's ask, so they count toward the size target (as they did before #370)."""

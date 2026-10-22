@@ -47,26 +47,30 @@ def data_media_type(uri: str) -> str:
     return _header(uri)[0]
 
 
-def data_summary(uri: str) -> str:
-    """``data:<media type> (<n> bytes, attached)`` for an inline ``data:`` URI (RFC 2397)."""
+def data_summary(uri: str, *, attached: bool = True) -> str:
+    """``data:<media type> (<n> bytes, attached)`` for an inline ``data:`` URI (RFC 2397).
+
+    ``not attached`` where the ask does not carry the bytes (#601): jurisdiction and the
+    Commander read records and events, not media, and must not be told a picture came with them.
+    """
     media_type, is_base64, payload = _header(uri)
     if is_base64:
         compact = "".join(payload.split())
         size = len(compact) * 3 // 4 - (len(compact) - len(compact.rstrip("=")))
     else:
         size = len(urllib.parse.unquote_to_bytes(payload))
-    return f"data:{media_type} ({size} bytes, attached)"
+    return f"data:{media_type} ({size} bytes, {'attached' if attached else 'not attached'})"
 
 
-def resource_value(resource: ResourceRef) -> dict[str, JsonValue]:
+def resource_value(resource: ResourceRef, *, attached: bool = True) -> dict[str, JsonValue]:
     """One resource as a prompt shows it: an inline ``data:`` URI by type and size only."""
     value: dict[str, JsonValue] = resource.model_dump(mode="json")
     if is_data_uri(resource.uri):
-        value["uri"] = data_summary(resource.uri)
+        value["uri"] = data_summary(resource.uri, attached=attached)
     return value
 
 
-def _payload_value(payload: dict[str, Any]) -> dict[str, Any]:
+def _payload_value(payload: dict[str, Any], *, attached: bool = True) -> dict[str, Any]:
     """The payload, with the inline resources a ``user.request`` carries in it named too."""
     items = payload.get("resources")
     if not isinstance(items, list):
@@ -75,27 +79,32 @@ def _payload_value(payload: dict[str, Any]) -> dict[str, Any]:
     for item in items:
         uri = item.get("uri") if isinstance(item, dict) else None
         if isinstance(item, dict) and isinstance(uri, str) and is_data_uri(uri):
-            shown.append({**item, "uri": data_summary(uri)})
+            shown.append({**item, "uri": data_summary(uri, attached=attached)})
         else:
             shown.append(item)
     return {**payload, "resources": shown}
 
 
-def event_body(message: Message) -> dict[str, JsonValue]:
-    """One event as a prompt shows it: id, type, source app, time, payload, resources."""
+def event_body(message: Message, *, attached: bool = True) -> dict[str, JsonValue]:
+    """One event as a prompt shows it: id, type, source app, time, payload, resources.
+
+    ``attached`` says whether this ask carries the inline resources' bytes.
+    """
     return {
         "id": message.id,
         "type": message.type,
         "source": message.source.app,
         "occurred_at": message.occurred_at.isoformat(),
-        "payload": _payload_value(message.payload),
-        "resources": [resource_value(resource) for resource in message.resources],
+        "payload": _payload_value(message.payload, attached=attached),
+        "resources": [
+            resource_value(resource, attached=attached) for resource in message.resources
+        ],
     }
 
 
-def render_event(message: Message) -> str:
+def render_event(message: Message, *, attached: bool = True) -> str:
     """One event as the CHUNK block shows it (``event_body`` as one JSON line)."""
-    return json.dumps(event_body(message), ensure_ascii=False, default=str)
+    return json.dumps(event_body(message, attached=attached), ensure_ascii=False, default=str)
 
 
 def _weight(message: Message) -> int:

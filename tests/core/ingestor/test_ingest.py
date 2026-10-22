@@ -488,6 +488,11 @@ async def test_a_photo_reaches_only_the_asks_that_look_at_it() -> None:
     assert [attachment.uri for attachment in extract_asked.attachments] == [photo]
     assert jurisdiction_asked.attachments == ()
     assert [request.budget.max_seconds for request in agent.requests] == [120.0, 120.0, 120.0]
+    for request, marker in ((gate_asked, "attached"), (jurisdiction_asked, "not attached")):
+        event = json.loads(
+            next(block for block in request.context if block.label == "EVENT").content
+        )
+        assert event["resources"][0]["uri"] == f"data:image/jpeg (18 bytes, {marker})"
 
 
 async def test_jurisdiction_sees_records_verbs_and_the_event_summary() -> None:

@@ -6,5 +6,6 @@
   engine, never for a timeout. What adds up is the number of asks — a photo's gate, extract and
   jurisdiction each get one — so the bound covers one ask, not the wait for one meal. §13.3 and
   the prompts doc now name which asks carry an event's bytes: gate, extract, `ingest.intake` and
-  batch extract, never jurisdiction or a burst. Two tests lock that boundary. The 9-minute photo
-  meal is not reproduced offline; a live run on a provisioned machine remains.
+  batch extract, never jurisdiction or a burst — and an ask that sends none renders the resource
+  `not attached` instead of `attached`. Three tests lock the boundary. The 9-minute photo meal
+  is not reproduced offline; a live run on a provisioned machine remains.
