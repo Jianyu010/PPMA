@@ -14,10 +14,12 @@ is (#677, #783). Here a Core ask resumes the session the same partition used las
 A session is retired, and the next ask starts a fresh one, when what has to be sent is most of
 a fresh prompt anyway (the surface rebased: a flush), when its history has grown past its first
 turn by ``growth_ratio``, after ``max_turns`` asks, or when it has been idle past the provider's
-cache lifetime. A partition is the stable working directory slot (#951), the task, the model,
-the reasoning effort and the ask's sensitivity labels: an ask never resumes a session that holds
-material labelled differently from its own (ADR-0033), so a session cannot carry content past a
-clearance its asks do not have. Codex reports a resumed session's usage as running totals; the
+cache lifetime. A partition is the space (``ASK_SPACE``, which the Core sets while it handles
+a trigger), the stable working directory slot (#951), the task, the model, the reasoning effort
+and the ask's sensitivity labels: an ask never resumes another space's session, nor one that
+holds material labelled differently from its own (ADR-0033), so a session cannot carry content
+across spaces or past a clearance its asks do not have. An ask with no known space never uses
+a session. Codex reports a resumed session's usage as running totals; the
 session keeps them so each ask is charged only its own turn. A retired session's rollout file
 (Codex writes the conversation under ``$CODEX_HOME/sessions``) is deleted, and so is every
 session still open when PPMA exits. Core codex asks also run without the owner's plugins
@@ -31,6 +33,7 @@ import atexit
 import contextlib
 import json
 import os
+import re
 import threading
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -80,6 +83,7 @@ class SessionPolicy:
 class SessionKey:
     """One partition: an ask resumes only a session whose key is equal to its own."""
 
+    space: str
     workdir: Path
     task: str
     model: str | None
@@ -87,9 +91,10 @@ class SessionKey:
     labels: frozenset[str] | None
 
 
-def session_key(workdir: Path, model: str | None, request: AskRequest) -> SessionKey:
-    """The partition ``request`` belongs to in ``workdir``."""
+def session_key(space: str, workdir: Path, model: str | None, request: AskRequest) -> SessionKey:
+    """The partition ``request`` of ``space`` belongs to in ``workdir``."""
     return SessionKey(
+        space=space,
         workdir=workdir,
         task=request.task,
         model=model,
@@ -234,6 +239,7 @@ class SessionStore:
         self.policy = policy or SessionPolicy()
         self._sessions: dict[SessionKey, CodexSession] = {}
         self._lock = threading.Lock()
+        self._closed = False
 
     def take(self, key: SessionKey, now: float) -> CodexSession | None:
         """The partition's session, removed from the store, or ``None``; stale ones retire."""
@@ -253,12 +259,28 @@ class SessionStore:
         return found
 
     def keep(self, key: SessionKey, session: CodexSession) -> None:
-        """Return ``session`` to the store; an older one under the same key retires."""
+        """Return ``session`` to the store; an older one under the same key retires, and so
+        does ``session`` itself once the store is closed (its agent was replaced)."""
         with self._lock:
-            older = self._sessions.get(key)
-            self._sessions[key] = session
+            if self._closed:
+                older, session_kept = None, False
+            else:
+                older = self._sessions.get(key)
+                self._sessions[key] = session
+                session_kept = True
+        if not session_kept:
+            forget(session.thread_id)
         if older is not None and older.thread_id != session.thread_id:
             forget(older.thread_id)
+
+    def close(self) -> None:
+        """Retire every session, and any an in-flight ask returns later (review F4)."""
+        with self._lock:
+            self._closed = True
+            retired = list(self._sessions.values())
+            self._sessions.clear()
+        for session in retired:
+            forget(session.thread_id)
 
     def __len__(self) -> int:
         with self._lock:
@@ -269,6 +291,14 @@ _open: set[str] = set()
 """Every session this process has open, so their rollout files go when it exits."""
 
 _open_lock = threading.Lock()
+
+_THREAD_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
+"""What a codex session id looks like (a UUID); nothing else is ever globbed or resumed."""
+
+
+def valid_thread_id(thread_id: object) -> bool:
+    """Whether ``thread_id`` is a plain session id: no glob or path characters (review F3)."""
+    return isinstance(thread_id, str) and _THREAD_ID.fullmatch(thread_id) is not None
 
 
 def opened(thread_id: str) -> None:
@@ -286,7 +316,7 @@ def codex_home() -> Path:
 def _rollouts(thread_id: str) -> Iterator[Path]:
     """The rollout files Codex wrote for ``thread_id`` (``sessions/YYYY/MM/DD/rollout-…``)."""
     root = codex_home() / "sessions"
-    if not root.is_dir() or not thread_id or "/" in thread_id or "*" in thread_id:
+    if not valid_thread_id(thread_id) or not root.is_dir():
         return iter(())
     return root.glob(f"*/*/*/rollout-*{thread_id}.jsonl")
 

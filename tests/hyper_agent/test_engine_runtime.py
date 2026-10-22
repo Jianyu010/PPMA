@@ -2063,3 +2063,34 @@ def test_codex_session_mode_belongs_to_the_codex_backend(tmp_path: Path) -> None
     back = reopened.update("main", EngineUpdate(kind="codex", model="gpt-6-luna", session="fresh"))
     assert back.session == "fresh"
     assert json.loads(path.read_text(encoding="utf-8"))["slots"]["main"]["session"] == "fresh"
+
+
+def test_saving_codex_again_retires_the_replaced_agents_sessions(tmp_path: Path) -> None:
+    """#1199 review F4: a Save replaces the agent and retires its sessions at once; a draft
+    probe's agent opens none."""
+    manager = EngineManager(path=tmp_path / "engines.json", secrets=MemorySecrets())
+    manager.update("main", EngineUpdate(kind="codex", model="gpt-6-luna"))
+    first = _codex_inner(manager)
+    manager.update("main", EngineUpdate(kind="codex", model="gpt-6-luna-mini"))
+    assert first._sessions is not None
+    assert first._sessions._closed
+    assert not _codex_inner(manager)._sessions._closed  # type: ignore[union-attr]  # same mode
+    built: list[object] = []
+    real_build = manager._build
+
+    def spy(value: dict[str, object], secret: str | None) -> object:
+        agent = real_build(value, secret)
+        built.append(agent)
+        return agent
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(manager, "_build", spy)
+        patch.setattr(EngineManager, "_connection_probe", staticmethod(_never_probe))
+        asyncio.run(manager.probe("main", EngineUpdate(kind="codex", model="gpt-6-luna")))
+    assert len(built) == 1
+    assert isinstance(built[0], CliAgent)
+    assert built[0]._sessions is None
+
+
+async def _never_probe(selected: object) -> bool:
+    return False

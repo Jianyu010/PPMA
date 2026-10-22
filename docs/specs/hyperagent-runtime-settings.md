@@ -201,10 +201,12 @@ The codex backend therefore has a **session mode**, saved with the backend like 
 and a slot remembers it across switching backends, #904). In `same` mode a Core ask
 (`cli_agents.py`, `_codex_session.py`):
 
-- **resumes its partition's session** (`codex exec … resume <id> -`). A partition is the stable
+- **resumes its partition's session** (`codex exec … resume <id> -`). A partition is the space
+  (`ppma.common.space.ASK_SPACE`, set by `EpistemicCore.handle` for each trigger), the stable
   working-directory slot (#951), the task, the model, the reasoning effort and the ask's
-  sensitivity labels, so an ask never resumes a session that holds material labelled
-  differently from its own (ADR-0033).
+  sensitivity labels. So an ask never resumes another space's session, nor one that holds
+  material labelled differently from its own (ADR-0033). An ask with no known space (one asked
+  outside a handled trigger) never uses a session.
 - **sends only what changed** since that session last saw each section (instructions, every
   context block, tools). An identical section is named `unchanged`; a section that grew at its
   end, like the surface layout's changes log, is sent as "the previous version without its last
@@ -216,7 +218,10 @@ and a slot remembers it across switching backends, #904). In `same` mode a Core 
 - **charges each ask its own turn.** Codex reports a resumed session's usage as running totals
   since it started; the session subtracts what earlier turns reported.
 - **deletes the session's rollout file** (`$CODEX_HOME/sessions/…/rollout-…-<id>.jsonl`) when the
-  session retires, and every open one when PPMA exits.
+  session retires, when a turn fails or is cancelled (a first turn's included: the id is noted
+  the moment codex names it), when Save replaces the codex agent, and for every open one when
+  PPMA exits. Only a plain session id (letters, digits, dashes) is ever resumed or used to find
+  a file. A draft **Test connection** never opens a session.
 
 Every Core codex ask, in either mode, runs with `--disable plugins`. PPMA's asks need none of the
 owner's plugins, and the skills list they inject differs from run to run: on each resume Codex

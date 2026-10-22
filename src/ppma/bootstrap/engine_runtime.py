@@ -504,6 +504,13 @@ def _engine_settings(config: dict[str, Any]) -> dict[str, Any]:
     return {key: item for key, item in config.items() if key not in PIN_KEYS}
 
 
+def _retire_sessions(agent: Agent | None) -> None:
+    """Retire a replaced codex agent's sessions, so their files go now, not at exit (#1199)."""
+    inner = agent.inner if isinstance(agent, ClearedAgent) else agent
+    if isinstance(inner, CliAgent):
+        inner.retire_sessions()
+
+
 def _normalize(slot: Slot, value: EngineUpdate) -> dict[str, Any]:
     if slot == "system1" and value.kind in {"claude-code", "codex", "opencode"}:
         raise ValueError("System-1 supports OpenAI-compatible APIs only")
@@ -1085,7 +1092,9 @@ class EngineManager:
                 self._cli_verified[slot] = None
                 self._request_failed[slot] = False
                 self._cli_observation_id[slot] += 1
+                previous = self.agent.selected(slot)
                 self.agent.replace(slot, replacement)
+                _retire_sessions(previous)
                 return self._view(slot)
 
     def set_trust(self, slot: Slot, change: TrustUpdate) -> EngineView:
@@ -1265,7 +1274,10 @@ class EngineManager:
             # Serialize the vault read with writers: a concurrent URL change
             # must not make us send another provider's key to the draft URL.
             secret = await asyncio.to_thread(self._saved_probe_key, slot, config["base_url"])
-        selected = self._guarded(config, self._build(config, secret))
+        # A draft probe never opens a codex session: it would write a session file that
+        # nothing resumes (#1199 review F4).
+        draft = config | {"session": "fresh"} if config["kind"] == "codex" else config
+        selected = self._guarded(config, self._build(draft, secret))
         if selected is None:
             raise ValueError("Select a model to test")
         # The same retry as any ask, so one 429 does not read as a broken engine (#852).

@@ -1,13 +1,14 @@
 """Codex Core asks in one resumed session per partition (#1199); no real model requests."""
 
 import json
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
+from ppma.common.space import ASK_SPACE
 from ppma.hyper_agent.adapters.agents import _codex_session
 from ppma.hyper_agent.adapters.agents._codex_session import (
     NEW_ASK,
@@ -70,6 +71,8 @@ class FakeCodex:
         self.calls: list[Invocation] = []
         self.threads: dict[str, list[int]] = {}
         self.fail_next = False
+        self.fail_after_start = False
+        self.thread_ids: list[str] = []
 
     async def __call__(self, call: Invocation) -> CompletedRun:
         self.calls.append(call)
@@ -84,7 +87,9 @@ class FakeCodex:
             history = totals[3]
             turn_input, turn_cached = history + new, history
         else:
-            thread = f"thread-{len(self.threads) + 1}"
+            thread = (
+                self.thread_ids.pop(0) if self.thread_ids else f"thread-{len(self.threads) + 1}"
+            )
             totals = self.threads[thread] = [0, 0, 0, 0]
             turn_input, turn_cached = new, 0
         totals[0] += turn_input
@@ -105,6 +110,10 @@ class FakeCodex:
         if "--ephemeral" not in argv and "resume" not in argv:
             events.insert(0, {"type": "thread.started", "thread_id": thread})
         assert call.stdout_line is not None
+        if self.fail_after_start:
+            self.fail_after_start = False
+            call.stdout_line(json.dumps(events[0]).encode())
+            return CompletedRun(1, b"", b"")
         for event in events:
             call.stdout_line(json.dumps(event).encode())
         return CompletedRun(0, b"", b"")
@@ -129,6 +138,13 @@ def _agent(
         session=session,
         session_policy=policy,
     )
+
+
+@pytest.fixture(autouse=True)
+def _space() -> Iterator[None]:
+    token = ASK_SPACE.set("me")
+    yield
+    ASK_SPACE.reset(token)
 
 
 @pytest.fixture(autouse=True)
@@ -321,3 +337,79 @@ def test_forgetting_a_session_deletes_only_its_rollout(codex_home: Path) -> None
     assert other.exists()
     _codex_session.forget("*")  # a pattern is never a session id
     assert other.exists()
+
+
+@pytest.mark.anyio
+async def test_spaces_never_share_a_session_and_an_unknown_space_uses_none(
+    tmp_path: Path,
+) -> None:
+    """Review F1: the partition names the space; outside a handled trigger there is none."""
+    codex = FakeCodex()
+    agent = _agent(codex, tmp_path)
+    await agent.ask(_request())
+    other = ASK_SPACE.set("another")
+    try:
+        await agent.ask(_request())
+    finally:
+        ASK_SPACE.reset(other)
+    await agent.ask(_request())
+    assert ["resume" in call.argv for call in codex.calls] == [False, False, True]
+    third = list(codex.argv(2))
+    assert third[third.index("resume") + 1] == "thread-1"
+
+    unknown = ASK_SPACE.set(None)
+    try:
+        await agent.ask(_request())
+    finally:
+        ASK_SPACE.reset(unknown)
+    assert "--ephemeral" in codex.argv(3)
+
+
+@pytest.mark.anyio
+async def test_a_failed_first_turn_deletes_the_session_codex_named(
+    tmp_path: Path, codex_home: Path
+) -> None:
+    """Review F2: the id is noted when codex names it, so a turn failing later is cleaned."""
+    codex = FakeCodex()
+    agent = _agent(codex, tmp_path)
+    rollout = _rollout(codex_home, "thread-1")
+    codex.fail_after_start = True
+    with pytest.raises(ProviderUnavailableError):
+        await agent.ask(_request())
+    assert not rollout.exists()
+    assert len(agent._sessions or ()) == 0
+
+
+@pytest.mark.anyio
+async def test_a_session_id_with_glob_characters_is_never_used(
+    tmp_path: Path, codex_home: Path
+) -> None:
+    """Review F3: an id that is not a plain session id opens no session and deletes nothing."""
+    codex = FakeCodex()
+    codex.thread_ids = ["?"]
+    agent = _agent(codex, tmp_path)
+    owners = _rollout(codex_home, "a")
+    await agent.ask(_request())
+    _codex_session.forget("?")
+    _codex_session.forget("[a]")
+    assert owners.exists()
+    await agent.ask(_request())
+    assert "resume" not in codex.argv(1)
+
+
+@pytest.mark.anyio
+async def test_a_replaced_agent_retires_its_sessions_and_any_returned_later(
+    tmp_path: Path, codex_home: Path
+) -> None:
+    """Review F4: retiring the store deletes its sessions, and a session an in-flight ask
+    hands back afterwards is deleted instead of kept."""
+    codex = FakeCodex()
+    agent = _agent(codex, tmp_path)
+    await agent.ask(_request())
+    first = _rollout(codex_home, "thread-1")
+    agent.retire_sessions()
+    assert not first.exists()
+    late = _rollout(codex_home, "thread-2")
+    await agent.ask(_request())
+    assert not late.exists()
+    assert len(agent._sessions or ()) == 0

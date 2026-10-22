@@ -20,6 +20,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
+from ppma.common.space import ASK_SPACE
 from ppma.hyper_agent.adapters.agents._codex_session import (
     CodexSession,
     SessionPolicy,
@@ -30,6 +31,7 @@ from ppma.hyper_agent.adapters.agents._codex_session import (
     resumed_turn,
     sections,
     session_key,
+    valid_thread_id,
 )
 from ppma.hyper_agent.adapters.agents._hard_money import refuse_unverified_hard_cost
 from ppma.hyper_agent.adapters.agents._media import FileResolver, resolve_attachments
@@ -69,8 +71,9 @@ MAX_CLI_ANSWER_EVENTS = 100_000
 class _EventCollector:
     """Incremental bounded JSONL parser. Tool stdout is never retained."""
 
-    def __init__(self, kind: CliKind) -> None:
+    def __init__(self, kind: CliKind, on_thread: Callable[[str], None] | None = None) -> None:
         self.kind = kind
+        self._on_thread = on_thread
         self.parts: list[str] = []
         self.size = 0
         self.count = 0
@@ -113,8 +116,12 @@ class _EventCollector:
         if event_type in {"turn.failed", "error", "session.error"}:
             raise ProviderUnavailableError(f"{self.kind}: provider reported failure")
         if self.kind == "codex":
-            if event_type == "thread.started" and isinstance(event.get("thread_id"), str):
+            if event_type == "thread.started" and valid_thread_id(event.get("thread_id")):
+                # Named as soon as codex announces it, so a turn that fails later can still
+                # have its session file deleted (review F2).
                 self.thread_id = event["thread_id"]
+                if self._on_thread is not None:
+                    self._on_thread(event["thread_id"])
             if event_type == "turn.completed":
                 self.completed = True
                 self._turn_usage(event.get("usage"))
@@ -503,8 +510,14 @@ class CliAgent:
                         )
                     raise
             remaining()
-            if self._sessions is not None and base is not None and resumable(request):
-                return await self._in_session(request, workdir, remaining)
+            space = ASK_SPACE.get()
+            if (
+                self._sessions is not None
+                and base is not None
+                and space is not None
+                and resumable(request)
+            ):
+                return await self._in_session(request, space, workdir, remaining)
             argv = self._wrapped(self._argv(request))
             prompt = render_prompt(request)
 
@@ -528,11 +541,22 @@ class CliAgent:
         except SandboxUnavailable as exc:
             raise PermanentInferenceError(f"{self.kind}: {exc}") from exc
 
+    def retire_sessions(self) -> None:
+        """Retire every codex session this agent holds; it is being replaced (review F4)."""
+        if self._sessions is not None:
+            self._sessions.close()
+
     async def _once(
-        self, argv: tuple[str, ...], text: str, workdir: Path, timeout: float
+        self,
+        argv: tuple[str, ...],
+        text: str,
+        workdir: Path,
+        timeout: float,
+        on_thread: Callable[[str], None] | None = None,
     ) -> tuple[RawAnswer, str | None]:
-        """One CLI run of ``text``: its answer, and the codex session it ran in, if named."""
-        events = _EventCollector(self.kind)
+        """One CLI run of ``text``: its answer, and the codex session it ran in, if named.
+        ``on_thread`` hears the session id as soon as codex names it, before the run ends."""
+        events = _EventCollector(self.kind, on_thread)
         invocation = Invocation(
             argv=argv,
             stdin=text.encode(),
@@ -560,7 +584,7 @@ class CliAgent:
         return raw, events.thread_id
 
     async def _in_session(
-        self, request: AskRequest, workdir: Path, remaining: Callable[[], float]
+        self, request: AskRequest, space: str, workdir: Path, remaining: Callable[[], float]
     ) -> AskAnswer:
         """``request`` answered in its partition's codex session, resumed or fresh (#1199).
 
@@ -570,7 +594,7 @@ class CliAgent:
         """
         store = self._sessions
         assert store is not None
-        key = session_key(workdir, self._model, request)
+        key = session_key(space, workdir, self._model, request)
         current = store.take(key, time.monotonic())
         prompt = render_prompt(request)
         turn = resumed_turn(request, current.shown) if current is not None else None
@@ -582,6 +606,12 @@ class CliAgent:
             forget(current.thread_id)
             current = turn = None
 
+        started: list[str] = []
+
+        def named(thread_id: str) -> None:
+            opened(thread_id)
+            started.append(thread_id)
+
         async def call(reask: ReAsk | None) -> RawAnswer:
             nonlocal current
             if current is None:
@@ -589,10 +619,9 @@ class CliAgent:
                 if reask is not None:
                     text += f"\n\n### PREVIOUS ANSWER\n{reask.previous}\n\n{reask.text}"
                 argv = self._wrapped(self._argv(request, keep=True))
-                raw, thread_id = await self._once(argv, text, workdir, remaining())
+                raw, thread_id = await self._once(argv, text, workdir, remaining(), named)
                 if thread_id is None:
                     return raw
-                opened(thread_id)
                 current = CodexSession(
                     thread_id=thread_id,
                     shown=sections(request),
@@ -615,8 +644,10 @@ class CliAgent:
         try:
             answer = await answer_with_reask(request, call)
         except BaseException:
-            if current is not None:
-                forget(current.thread_id)
+            # A failed or cancelled turn retires its session, a first turn's included: its id
+            # was noted when codex named it, before the turn failed (review F2).
+            for thread_id in {*started, *([current.thread_id] if current else [])}:
+                forget(thread_id)
             raise
         if current is not None:
             store.keep(key, current)
