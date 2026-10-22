@@ -300,7 +300,7 @@ class Timers:
         problem = (
             "an effect step needs `command`"
             if command is None
-            else check_command(command.target, command.type, command.args, manifests)
+            else check_command(command.target, command.type, command.args, manifests, space=space)
         )
         pending: tuple[Delta, ...] = ()
         holds: tuple[BasisRef, ...] = ()

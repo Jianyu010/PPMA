@@ -347,7 +347,8 @@ def _tell_inbox_and_calendar(request: AskRequest) -> dict[str, Any]:
 async def test_telling_the_user_in_the_ppma_inbox_needs_no_clearance(tmp_path: Path) -> None:
     """#609, ADR-0033 amendment 2: the PPMA app's own inbox shows the owner what PPMA holds and
     nothing leaves PPMA, so a ``ui.*`` to it in the owner's space is not checked. To any other
-    app it still is, and so is the inbox in a space it does not follow."""
+    app it still is; in a space the inbox does not follow, its notice is unmet before rule 13
+    (#646)."""
     agent = FakeAgent(
         {
             "ingest.extract": v0.extract(v0.record("Dinner 1400 kcal, over target")),
@@ -370,12 +371,21 @@ async def test_telling_the_user_in_the_ppma_inbox_needs_no_clearance(tmp_path: P
 
         await _meal(app)
 
-        async def held_for_inbox() -> bool:
+        # In a space the inbox does not follow, its notice is unmet before rule 13 (#646) —
+        # never a flow question about an app that cannot show anything there — while the
+        # calendar's notice is still held for the owner's answer.
+        async def held_for_calendar() -> bool:
             pending = (await _owner(app, "GET", ""))["pending"]
-            return any(p["target"] == INBOX_APP for p in pending)
+            return any(p["target"] == "calendar" for p in pending)
 
-        await v0.wait_for(held_for_inbox)
+        await v0.wait_for(held_for_calendar)
         assert await _commands(app) == [], "in another space nothing shows the inbox"
+
+        async def inbox_elsewhere() -> bool:
+            decisions = await v0.records(app, "decisions/")
+            return any("reads only space `me`" in str(value) for value in decisions.values())
+
+        assert await v0.wait_for(inbox_elsewhere)
 
 
 @pytest.mark.anyio
