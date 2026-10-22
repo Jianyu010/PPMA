@@ -45,7 +45,7 @@ def raw(**overrides: Any) -> dict[str, Any]:
         "symptom": "the live meal test uses a fixed date",
         "operation": "tests/live/test_live.py",
         "file": "tests/live/test_live.py",
-        "evidence": "live.log: lunch date 2026-10-20 != today",
+        "evidence": "live.log: lunch date 2026-10-20 is wrong (expected today)",
         "test": "assert the meal date is today",
     }
     fields.update(overrides)
@@ -85,11 +85,15 @@ def test_the_default_model_matches_ppma() -> None:
     assert DEFAULT_MODEL == DEFAULT_LLM_MODEL
 
 
-def test_critical_or_high_without_evidence_is_medium() -> None:
+def test_critical_or_high_without_a_concrete_symptom_is_medium() -> None:
     parsed = parse_findings({"findings": [raw(severity="critical", evidence="")]})
     assert parsed[0].severity == "medium"
-    parsed = parse_findings({"findings": [raw(severity="high", evidence="lost data")]})
-    assert parsed[0].severity == "medium"
+    # Length is not concreteness: vague prose that fills 20 characters is lowered ...
+    vague = raw(severity="high", evidence="the night looks suspicious to me in several ways")
+    assert parse_findings({"findings": [vague]})[0].severity == "medium"
+    # ... while a short citation of a concrete symptom keeps its severity.
+    terse = raw(severity="high", evidence="lost data")
+    assert parse_findings({"findings": [terse]})[0].severity == "high"
 
 
 def test_an_unknown_type_becomes_ci() -> None:
@@ -156,6 +160,59 @@ def test_model_text_never_pings_a_person() -> None:
     assert "@\u200boctocat" in body["title"]
 
 
+def test_model_prose_cannot_render_a_link_or_html() -> None:
+    hostile = "![x](https://attacker.test/pixel.png) <img src=x>"
+    gh = FakeGitHub()
+    file_findings(gh, [finding(symptom=hostile, test=hostile)], "https://gh/run", "abc")
+    ((_, _, body),) = gh.writes()
+    assert "![x](https://attacker.test" not in body["body"]
+    assert "<img" not in body["body"]
+    assert "&lt;img" in body["body"]
+
+
+def test_one_failed_write_does_not_drop_the_rest() -> None:
+    class Flaky(FakeGitHub):
+        def create(self, finding: Finding, body: str) -> dict[str, Any]:
+            if finding.title == "fails":
+                raise RuntimeError("rate limited")
+            return super().create(finding, body)
+
+    findings = [
+        finding(title="fails", symptom="one"),
+        finding(title="second", symptom="two"),
+    ]
+    gh = Flaky()
+    lines = file_findings(gh, findings, "https://gh/run", "abc")
+    assert any("could not file" in line for line in lines)
+    assert any(line.startswith("filed #42") for line in lines)
+    assert len(gh.writes()) == 1
+
+
+def test_a_failed_comment_does_not_drop_the_rest() -> None:
+    known = finding()
+
+    class Flaky(FakeGitHub):
+        def comment(self, number: int, body: str) -> None:
+            raise RuntimeError("gone")
+
+    gh = Flaky([open_issue(7, known.fingerprint())])
+    lines = file_findings(gh, [known], "https://gh/run", "abc")
+    assert "could not comment on #7" in lines[0]
+
+
+def test_an_unlistable_dedupe_files_nothing() -> None:
+    class Unlistable(FakeGitHub):
+        def call(self, method: str, path: str, body: Any = None) -> Any:
+            if method == "GET":
+                raise RuntimeError("rate limited")
+            return super().call(method, path, body)
+
+    gh = Unlistable()
+    lines = file_findings(gh, [finding()], "https://gh/run", "abc")
+    assert "filed nothing" in lines[0]
+    assert gh.writes() == []
+
+
 def test_at_most_five_new_issues_a_night() -> None:
     findings = [finding(title=f"finding {index}", symptom=f"symptom {index}") for index in range(7)]
     gh = FakeGitHub()
@@ -208,6 +265,12 @@ def test_the_workflow_gates_findings_and_files_them_after_the_report() -> None:
     report = source.split("\n  report:\n", 1)[1]
     assert "FINDINGS_NIGHTLY == 'true'" in report
     assert "ci_nightly_findings.py" in report
+    # A failed findings-script fetch never reddens the night; the report's own script still does.
+    fetch = report.split("Fetch main's nightly scripts", 1)[1].split("- name:", 1)[0]
+    assert 'if [ "$f" = ci_nightly.py ]' in fetch
+    assert "could not fetch scripts/$f" in fetch
+    # Only this run's attempt of the artifacts is read, never an earlier re-run's (#594 review).
+    assert "${{ github.run_attempt }}" in report
     assert report.index("File what the night still found wrong") > report.index(
         "Open, update or close the nightly issue"
     )

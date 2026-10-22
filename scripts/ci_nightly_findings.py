@@ -60,6 +60,14 @@ PRIORITY = {
     "medium": "priority/medium",
     "low": "priority/low",
 }
+CONCRETE = re.compile(
+    r"\b(?:fail(?:ed|s|ure)?|error|exception|traceback|crash(?:ed|es)?|refus(?:ed|es)?|denied"
+    r"|timeout|wrong|unsafe|destructive|dangerous|leak(?:ed|s)?|privacy|private|personal data|pii"
+    r"|disclos(?:ed|ure)|lost|data loss|dropped|deleted|overwr(?:ote|itten)|missing|corrupt(?:ed"
+    r"|ion)?|invalid|mismatch|hard[- ]?coded)\b",
+    re.IGNORECASE,
+)
+"""The concrete symptoms #594 point 4 names; ``critical``/``high`` evidence must carry one."""
 
 SYSTEM = """\
 You review one night of PPMA's CI. The night passed; you list what still looks wrong.
@@ -72,7 +80,8 @@ Rules:
 - Only things the evidence below supports. No style nits, no guesses that need facts it does not
   show, and do not repeat a job failure the nightly report already files.
 - severity critical or high ONLY with a concrete symptom: a failed ask, a wrong or unsafe command,
-  a privacy hold or leak, or lost data. Otherwise use medium.
+  a privacy hold or leak, or lost data. Name it in the evidence (failed, error, wrong, unsafe,
+  leak, privacy, lost, dropped, missing, corrupt). Otherwise use medium; the step lowers it anyway.
 - type: bug when behavior is wrong, test when only an assertion was missing, ci for the nightly
   itself, security for a leak or unsafe flow; perf, refactor and docs only when clearly that.
 - title: one line, at most 120 characters, what is wrong (not what to do).
@@ -125,12 +134,18 @@ def _block(value: Any, limit: int) -> str:
     return text[:limit]
 
 
+def _concrete(evidence: str) -> bool:
+    """Whether the evidence names a concrete symptom (a short ``lost data`` counts; vague prose
+    does not), so a length threshold cannot make a terse citation medium and a padded one high."""
+    return len(evidence.strip()) >= 8 and CONCRETE.search(evidence) is not None
+
+
 def parse_findings(answer: dict[str, Any]) -> list[Finding]:
     """The model's answer as findings: invalid entries dropped, severities made honest.
 
-    ``critical`` and ``high`` without evidence are lowered to ``medium`` (#594 point 4). Duplicates
-    within one answer are dropped, and the list is ordered most severe first, at most
-    ``MAX_ISSUES`` long.
+    ``critical`` and ``high`` without a concrete symptom in their evidence are lowered to
+    ``medium`` (#594 point 4). Duplicates within one answer are dropped, and the list is ordered
+    most severe first, at most ``MAX_ISSUES`` long.
     """
     raw = answer.get("findings")
     if not isinstance(raw, list):
@@ -151,7 +166,7 @@ def parse_findings(answer: dict[str, Any]) -> list[Finding]:
         evidence = _block(item.get("evidence"), 4000)
         if not title or not symptom:
             continue
-        if severity in ("critical", "high") and len(evidence) < 20:
+        if severity in ("critical", "high") and not _concrete(evidence):
             severity = "medium"
         finding = Finding(
             severity=severity,
@@ -288,6 +303,12 @@ def _no_mentions(text: str) -> str:
     return re.sub(r"(?<![\w@])@(?=[\w-])", lambda _: "@\u200b", text)
 
 
+def _prose(text: str) -> str:
+    """Model prose rendered literally: the logs it read cannot inject a link, image or HTML."""
+    text = text.replace("`", "'").replace("<", "&lt;").replace(">", "&gt;")
+    return _no_mentions(re.sub(r"([\[\]()!*_~])", r"\\\1", text))
+
+
 def issue_body(finding: Finding, run_url: str, sha: str) -> str:
     """The new issue: fingerprint, severity, symptom, evidence and the test that should catch it."""
     fence = _fence(finding.evidence)
@@ -295,7 +316,7 @@ def issue_body(finding: Finding, run_url: str, sha: str) -> str:
         f"{MARKER}{finding.fingerprint()} -->",
         f"**Severity:** {finding.severity}",
         "",
-        f"**Symptom:** {_no_mentions(finding.symptom)}",
+        f"**Symptom:** {_prose(finding.symptom)}",
         "",
         f"**Operation:** {_code(finding.operation)}",
         "",
@@ -305,7 +326,7 @@ def issue_body(finding: Finding, run_url: str, sha: str) -> str:
         "",
         f"{fence}\n{finding.evidence}\n{fence}",
         "",
-        f"**A test could catch it:** {_no_mentions(finding.test)}"
+        f"**A test could catch it:** {_prose(finding.test)}"
         if finding.test
         else "**A test could catch it:** no direct assertion; this needs a look.",
         "",
@@ -351,10 +372,17 @@ class GitHub:
         """
         found: dict[str, dict[str, Any]] = {}
         for page in range(1, 6):
-            issues = self.call(
-                "GET",
-                f"/issues?state=open&labels={urllib.parse.quote(LABEL)}&per_page=100&page={page}",
-            )
+            try:
+                issues = self.call(
+                    "GET",
+                    f"/issues?state=open&labels={urllib.parse.quote(LABEL)}"
+                    f"&per_page=100&page={page}",
+                )
+            except Exception as exc:
+                if page == 1:
+                    raise  # nothing to dedupe against: filing now would open duplicates
+                print(f"::warning::could not list open findings (page {page}): {exc}")
+                break
             batch = issues or []
             for issue in batch:
                 if "pull_request" in issue:
@@ -396,16 +424,30 @@ def file_findings(
     *,
     dry_run: bool = False,
 ) -> list[str]:
-    """Comment on open fingerprints, open the rest (at most ``MAX_ISSUES``); the summary lines."""
-    existing = {} if dry_run else gh.open_findings()
+    """Comment on open fingerprints, open the rest (at most ``MAX_ISSUES``); the summary lines.
+
+    One failed write is a summary line, not the end of the night: the remaining findings are still
+    filed. Without the open list there is nothing to dedupe against, so nothing is filed then.
+    """
     lines: list[str] = []
+    if dry_run:
+        existing: dict[str, dict[str, Any]] = {}
+    else:
+        try:
+            existing = gh.open_findings()
+        except Exception as exc:
+            return [f"filed nothing: could not list open findings ({exc})"]
     opened = 0
     for finding in findings:
         fingerprint = finding.fingerprint()
         issue = existing.get(fingerprint)
         if issue is not None:
             if not dry_run:
-                gh.comment(int(issue["number"]), comment_body(finding, run_url, sha))
+                try:
+                    gh.comment(int(issue["number"]), comment_body(finding, run_url, sha))
+                except Exception as exc:
+                    lines.append(f"could not comment on #{issue['number']}: {exc}")
+                    continue
             lines.append(f"seen again in #{issue['number']} ({finding.severity}): {finding.title}")
             continue
         if opened >= MAX_ISSUES:
@@ -414,7 +456,12 @@ def file_findings(
         if dry_run:
             lines.append(f"would file (not filed): {finding.severity}: {finding.title}")
         else:
-            created = gh.create(finding, issue_body(finding, run_url, sha))
+            try:
+                created = gh.create(finding, issue_body(finding, run_url, sha))
+            except Exception as exc:
+                lines.append(f"could not file ({finding.severity}): {finding.title}: {exc}")
+                opened += 1
+                continue
             existing[fingerprint] = created
             lines.append(f"filed #{created.get('number')} ({finding.severity}): {finding.title}")
         opened += 1
