@@ -8,7 +8,7 @@ loaders serve the exit check. Reads only, through ``StateReader``.
 """
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -32,6 +32,7 @@ from ppma.core.commander.work import (
 )
 from ppma.core.flow import state as flow_state
 from ppma.core.flow.labels import Labeller, entry_sources
+from ppma.core.ingestor.changeability import mark_unchangeable
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.proactivity import DEFAULT as BALANCED
 from ppma.core.proactivity import Level
@@ -42,6 +43,7 @@ from ppma.core.surface.layout import SurfaceLayouts
 from ppma.core.surface.render import OpenWorkItem, split
 from ppma.hyper_agent.ports.ask import ContextBlock
 from ppma.storage.ports.read import StateReader, StateRecord
+from ppma_contracts.envelope import Message
 from ppma_contracts.manifest import AppManifest
 from ppma_contracts.standard import COMMAND_OUTCOME
 
@@ -135,9 +137,18 @@ def plan_items(plans: Iterable[Plan]) -> dict[str, list[OpenWorkItem]]:
     return by_entry
 
 
-async def view(state: StateReader, registry: PluginRegistry, space: str) -> SpaceView:
-    """Read the space and the plug-ins: entries split by the thresholds, work, plans, tools."""
+async def view(
+    state: StateReader, registry: PluginRegistry, space: str, reports: Sequence[Message] = ()
+) -> SpaceView:
+    """Read the space and the plug-ins: entries split by the thresholds, work, plans, tools.
+
+    ``reports`` are the newest changeability reports the ledger holds, taken in or not: an
+    entry reads as the newest one says, however far intake lags behind (#1123). Only this read
+    changes; intake commits the report when it reaches it.
+    """
     entries = await load_entries(state, space)
+    if reports:
+        mark_unchangeable(entries, reports, before=frozenset(entries))
     every = parse_all(await state.list(space, prefix=WORK_PREFIX))
     work = {work_id: record for work_id, record in every.items() if record.open}
     plans = await load_plans(state, space)

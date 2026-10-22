@@ -118,6 +118,7 @@ async def test_a_read_only_app_item_says_so_on_the_entry_it_shaped() -> None:
         "changeable": False,
         "ppma": False,
         "calendar": "Gmail",
+        "changeable_at": NOW.isoformat(),
     }
     assert "read-only: e0001 is in your Gmail calendar" in proposal.rationale
 

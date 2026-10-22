@@ -160,9 +160,7 @@ async def _wake(built: Built, handled: Handled, message: Message) -> Handled | N
 
 
 async def _tennis(built: Built, handled: Handled) -> Mapping[str, Any]:
-    (key,) = (
-        delta.key for delta in handled.decision.deltas if delta.key.startswith(entry_key(""))
-    )
+    (key,) = (delta.key for delta in handled.decision.deltas if delta.key.startswith(entry_key("")))
     record = await built.state.get(SPACE, key)
     assert record is not None
     return record.value
