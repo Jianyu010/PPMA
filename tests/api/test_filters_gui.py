@@ -184,3 +184,70 @@ def test_configure_app_lists_filters_under_their_app_and_in_its_details() -> Non
     # Review F2: the grid reached without the back link reads the filters again.
     assert "Holding back code events" not in seen["regrid"]
     assert "2 stopped filters" in seen["regrid"]
+
+
+RACE = (
+    PAGE.split("const calls = [];")[0]
+    + """
+const fresh = () => JSON.parse(JSON.stringify(rows));
+let held = null; // a poll read that answers late, with the rows from before the lift
+let lifted = false;
+globalThis.fetch = async (path, init) => {
+  if (init.method === "POST") {
+    lifted = true;
+    const answer = { filter_id: "routine-code", decision_id: "D", released: 0 };
+    return new Response(JSON.stringify(answer));
+  }
+  const body = fresh();
+  if (lifted) body[0].status = "lifted";
+  if (held === "wait") {
+    held = null;
+    await new Promise((resolve) => { held = resolve; });
+  }
+  return new Response(JSON.stringify({ space: "me", filters: body }));
+};
+const settle = () => new Promise((r) => setTimeout(r, 0));
+const client = await import(__CLIENT__);
+client.setSetupToken("owner-token");
+const { renderFilters } = await import(__FILTERS__);
+const root = new TestNode("section");
+const shown = renderFilters(root);
+await settle(); await settle();
+const details = () => root.flatten().find((n) => n.attrs["data-filters"] === "lifted");
+const first = details();
+await first.events.toggle({ target: { open: true } });
+shown.reload(); // nothing changed: the section is not rebuilt (F3)
+await settle(); await settle();
+const kept = details() === first;
+held = "wait";
+shown.reload(); // this read answers only after the lift's own read (F4)
+await settle();
+const row = root.flatten().find((n) => n.attrs["data-filter"] === "routine-code");
+await row.flatten().find((n) => n.tag === "button").events.click();
+await settle(); await settle();
+held();
+await settle(); await settle();
+console.log(JSON.stringify({ kept, open: "open" in details().attrs, text: root.textContent }));
+"""
+)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_a_poll_keeps_the_section_and_a_late_read_never_undoes_a_lift() -> None:
+    """Review F3 and F4: an unchanged read redraws nothing; a late older read is dropped."""
+    script = RACE.replace("__CLIENT__", json.dumps((ASSETS / "js" / "client.js").as_uri()))
+    script = script.replace("__FILTERS__", json.dumps((ASSETS / "js" / "filters.js").as_uri()))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    seen = json.loads(result.stdout)
+    assert seen["kept"], "a poll that finds nothing new leaves the section as it is"
+    assert seen["open"], "the stopped filters stay open across redraws"
+    assert "Holding back code events" not in seen["text"], "the late read did not undo the lift"
+    assert "2 stopped filters" in seen["text"]

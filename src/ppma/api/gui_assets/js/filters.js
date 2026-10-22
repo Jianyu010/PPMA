@@ -22,16 +22,38 @@ export const appOf = (row) => String(row.match ?? "").split(":")[0];
  * is on its way: the lift reloads when it answers).
  */
 export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
-  const state = { loaded: false, rows: [], error: null, busy: null, reread: {}, message: null };
+  const state = {
+    loaded: false,
+    rows: [],
+    error: null,
+    busy: null,
+    reread: {},
+    message: null,
+    // Whether the owner opened the stopped filters (#1156 F3): a redraw keeps it open.
+    openLifted: false,
+    // The newest read (#1156 F4): an older read that answers later is dropped.
+    reads: 0,
+    seen: null,
+  };
 
-  const load = async () => {
+  // Reads the filters; draws only when they changed, so a poll never rebuilds what the owner is
+  // using (F3). ``force`` draws anyway: a lift's answer is shown with the rows it changed.
+  const load = async ({ force = false } = {}) => {
+    const read = ++state.reads;
+    let rows = state.rows;
+    let error = null;
     try {
-      const rows = (await intakeFilters.list())?.filters ?? [];
-      state.rows = app === null ? rows : rows.filter((row) => appOf(row) === app);
-      state.error = null;
-    } catch (error) {
-      state.error = describe(error);
+      const found = (await intakeFilters.list())?.filters ?? [];
+      rows = app === null ? found : found.filter((row) => appOf(row) === app);
+    } catch (failure) {
+      error = describe(failure);
     }
+    if (read !== state.reads) return;
+    const seen = JSON.stringify([rows, error]);
+    if (!force && state.loaded && seen === state.seen) return;
+    state.rows = rows;
+    state.error = error;
+    state.seen = seen;
     state.loaded = true;
     draw();
   };
@@ -67,7 +89,14 @@ export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
       lifted.length > 0 &&
         h(
           "details",
-          { class: "pick-group", "data-filters": "lifted" },
+          {
+            class: "pick-group",
+            "data-filters": "lifted",
+            open: state.openLifted,
+            ontoggle: (event) => {
+              state.openLifted = event.target.open;
+            },
+          },
           h("summary", {}, tn(lifted.length, "{n} stopped filter", "{n} stopped filters")),
           lifted.map(liftedRow),
         ),
@@ -161,7 +190,7 @@ export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
       state.message = { tone: "error", text: describe(error) };
     }
     state.busy = null;
-    await load();
+    await load({ force: true });
   };
 
   draw();
