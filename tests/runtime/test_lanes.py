@@ -389,3 +389,38 @@ async def test_surface_wake_queue_log_uses_none_sentinel(
     lines = [r.getMessage() for r in caplog.records if r.name == "ppma.runtime.lanes"]
     assert any("trigger=SurfaceChangedTrigger token=none wait_s=" in line for line in lines)
     assert not any("private-source" in line for line in lines)
+
+
+def _app_item(app: str, n: int) -> LaneItem:
+    message = helpers.event("s1", f"{app}.thing", app=app)
+    return LaneItem(trigger=EventTrigger(space="s1", seq=n, message=message))
+
+
+@pytest.mark.anyio
+async def test_one_app_flood_does_not_delay_another_app() -> None:
+    """#1093: a mail queued behind 50 code events is handled after at most one of them."""
+    order: list[str] = []
+    release = asyncio.Event()
+
+    async def handler(
+        trigger: Trigger,
+        profile: Profile,
+        on_delta: Callable[[str], Awaitable[None]] | None,
+    ) -> Handled:
+        assert isinstance(trigger, EventTrigger)
+        order.append(trigger.message.source.app)
+        await release.wait()
+        return _handled("d0")
+
+    lane = Lane("background", BACKGROUND, 1, handler)
+    await lane.start()
+    try:
+        futures = [lane.submit(_app_item("code", n)) for n in range(50)]
+        futures.append(lane.submit(_app_item("mail", 99)))
+        release.set()
+        await asyncio.gather(*futures)
+    finally:
+        await lane.stop()
+
+    assert order.index("mail") <= 1
+    assert order.count("code") == 50
