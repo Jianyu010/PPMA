@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections.abc import Mapping, Sequence
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
@@ -123,7 +124,7 @@ class GoogleHTTP:
         method: str,
         path: str,
         *,
-        params: dict[str, str | int] | None = None,
+        params: Mapping[str, str | int | Sequence[str | int]] | None = None,
         body: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """One bounded request; refresh once on 401, using the same provider idempotency key."""

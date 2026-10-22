@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from ppma_contracts.flow import Sensitivity
 from ppma_contracts.manifest import AppManifest, EventTypeDecl, ResourceDecl
+from ppma_gmail.holders import work
 
 
 class Mail(BaseModel):
@@ -41,6 +42,8 @@ class Mail(BaseModel):
         return {
             "upstream_id": self.id,
             "thread_id": self.threadId,
+            # The thread's work URI, the same the app.holder report and a Worker use (ADR-0041).
+            "work": work(self.threadId),
             "received_at": self.occurred_at.isoformat(),
             "snippet": self.snippet,
             "headers": selected,
@@ -48,6 +51,17 @@ class Mail(BaseModel):
             # reports, which PPMA's intake filters may group by (ADR-0042).
             "labels": [label for label in self.labelIds if isinstance(label, str)][:20],
         }
+
+    def subject(self) -> str:
+        """The subject header, or ``""``; the title an ``app.holder`` report carries."""
+        headers = self.payload.get("headers", [])
+        for header in headers if isinstance(headers, list) else []:
+            if not isinstance(header, dict):
+                continue
+            value = header.get("value")
+            if str(header.get("name", "")).lower() == "subject" and isinstance(value, str):
+                return value[:10000]
+        return ""
 
     def text(self) -> str:
         """Read inline text/plain MIME parts only; never fetch attachments or render HTML."""
