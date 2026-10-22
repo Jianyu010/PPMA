@@ -166,7 +166,7 @@ def redact(text: str) -> str:
 
 _KEY_VALUE = re.compile(
     r"""(?i)(?<![A-Za-z0-9_.-])(?P<quote>["']?)(?P<key>[A-Za-z0-9_.-]{1,96})(?P=quote)\s*"""
-    r"""(?P<sep>[:=])(?!//)\s*(?P<value_quote>["']?)[^\s"',}\]&]+"""
+    r"""(?P<sep>[:=])(?!//)\s*(?:(?P<value_quote>["']).*?(?P=value_quote)|[^\s"',}\]&]+)"""
 )
 """A ``key: value`` / ``key=value`` pair whose key starts a token. Bounded and anchored on the
 token start so a long credential-free line cannot backtrack quadratically (#988 F18)."""
@@ -537,16 +537,11 @@ def _run(args: argparse.Namespace) -> int:
     finally:
         if log_thread is not None:
             log_thread.join(timeout=15)
-            if log_thread.is_alive() and process is not None and process.stdout is not None:
-                # Never call ``process.stdout.close()`` here: the drain thread holds the buffer
-                # lock while blocked in ``read()``, so close() waits for that lock instead of
-                # unblocking the read and the coordinator hangs (#988 F21). Close the descriptor
-                # so the read fails, then leave the daemon to finish; the receipt is written
-                # either way.
-                with suppress(OSError):
-                    os.close(process.stdout.fileno())
-                log_thread.join(timeout=1)
             if log_thread.is_alive():
+                # Never close the stream from here: the drain thread holds the buffer lock while
+                # blocked in ``read()``, so ``close()`` waits for that lock, and closing the raw
+                # descriptor races a reused fd (#988 F21, F23). Record the failure and let the
+                # daemon thread be abandoned; the receipt is written either way.
                 drain_errors.append("test output stream did not close after process termination")
     clean.write_text(redact(tail.decode("utf-8", errors="replace")), encoding="utf-8")
 

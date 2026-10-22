@@ -303,8 +303,10 @@ def test_redacted_log_removes_common_credentials_and_is_bounded() -> None:
         + "https://name:password@example.test/v1\n"
         + "PRIVATE_KEY=privatekeysecret\nAWS_SECRET_ACCESS_KEY=awssecretvalue\n"
         + "postgres://user:pgpassword@db.test/app\n"
+        + 'password="space secret here"\n'
         + "tokenizer=kept monkey=banana\n"
     )
+    assert "space secret" not in clean
     assert "privatekeysecret" not in clean
     assert "awssecretvalue" not in clean
     assert "pgpassword" not in clean
