@@ -245,6 +245,9 @@ export function renderFilters(
         : { tone: "error", text: describe(error) };
     }
     state.busy = null;
+    // #1225: the re-read can hang for its whole bound, so let go of the section first — the
+    // buttons work again and the message shows while it is still on its way.
+    draw();
     await load({ force: true });
   };
 

@@ -564,6 +564,84 @@ def test_a_hung_filter_lift_times_out_and_the_section_reads_again() -> None:
     assert "Holding back code events" in seen["after"], "the re-read shows: the stop never landed"
 
 
+LIFT_REREAD = (
+    PAGE.split("const calls = [];")[0]
+    + """
+let reads = 0;
+let hung = true; // the owner's lift: the first POST never answers
+globalThis.fetch = (path, init) =>
+  new Promise((resolve, reject) => {
+    if (init.method === "POST") {
+      if (!hung) {
+        const answer = { filter_id: "routine-code", decision_id: "D", released: 0 };
+        resolve(new Response(JSON.stringify(answer)));
+        return;
+      }
+      hung = false;
+      // #1214: a lift that never answers; only its own bound can end it.
+      init.signal?.addEventListener("abort", () => reject(init.signal.reason));
+      return;
+    }
+    reads += 1;
+    if (reads > 1) {
+      // #1225: the re-read after the abandoned lift never answers either; the section must
+      // let go before it settles.
+      init.signal?.addEventListener("abort", () => reject(init.signal.reason));
+      return;
+    }
+    resolve(new Response(JSON.stringify({ space: "me", filters: rows })));
+  });
+const settle = () => new Promise((r) => setTimeout(r, 0));
+const client = await import(__CLIENT__);
+client.setSetupToken("owner-token");
+const { renderFilters } = await import(__FILTERS__);
+const root = new TestNode("section");
+// The re-read's own bound (10 s) sits far past the wait below, so it is still on its way
+// when the section is judged.
+renderFilters(root, { liftTimeoutMs: 20, readTimeoutMs: 10_000 });
+await settle(); await settle();
+const row = root.flatten().find((n) => n.attrs["data-filter"] === "routine-code");
+// The lift never answers, so its click is not awaited: the wait below keeps node's loop alive
+// past the bound (an AbortSignal.timeout timer does not).
+row.flatten().find((n) => n.tag === "button").events.click();
+await new Promise((r) => setTimeout(r, 150)); // the lift is abandoned; its re-read still hangs
+const waiting = root.textContent; // what the section shows while the re-read is out
+const stopAgain = root.flatten().find((n) => n.attrs["data-filter"] === "routine-code")
+  .flatten().find((n) => n.tag === "button");
+const enabled = stopAgain ? !("disabled" in stopAgain.attrs) : false;
+console.log(JSON.stringify({ reads, waiting, enabled }));
+"""
+)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_a_timed_out_lift_lets_go_while_its_re_read_still_hangs() -> None:
+    """#1225: a lift that runs out of its bound lets go of the section at once.
+
+    ``lift()`` cleared ``state.busy`` and set the timeout message but drew nothing until the
+    forced re-read answered, so a route that hangs kept the section disabled with "Stopping…"
+    and hid the message for as long as the read bound (30 s). The redraw now happens before
+    the re-read starts.
+    """
+    script = LIFT_REREAD.replace("__CLIENT__", json.dumps((ASSETS / "js" / "client.js").as_uri()))
+    script = script.replace("__FILTERS__", json.dumps((ASSETS / "js" / "filters.js").as_uri()))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    seen = json.loads(result.stdout)
+    assert seen["reads"] == 2, "the timed-out lift's re-read is out and still hanging"
+    assert "PPMA did not confirm this stop in time" in seen["waiting"], "the timeout message shows"
+    assert "may or may not have landed" in seen["waiting"], "the message admits uncertainty"
+    assert "Stopping…" not in seen["waiting"], "the busy label lets go before the re-read answers"
+    assert seen["enabled"], "the stop button works again before the re-read answers"
+
+
 def test_the_filters_under_the_tiles_keep_their_distance() -> None:
     """#1176: the filters section does not touch the last row of app tiles."""
     css = (ASSETS / "styles.css").read_text(encoding="utf-8")
