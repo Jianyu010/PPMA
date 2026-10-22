@@ -39,9 +39,9 @@ cursor, rather than producing mass false deletions.
   redacted excerpt of at most 800 characters, with fenced code omitted. Common key/token/password
   fields and bearer tokens are redacted before an excerpt is emitted.
 - Events carry the relative path, stable note identity, modification time, explicit tags and
-  Markdown/Wikilinks. A relation is emitted only when a link exists in source text; it includes
-  source path, line number, and a bounded exact source line as provenance. No model-derived concept
-  is claimed.
+  Markdown/Wikilinks. Link and tag relations are emitted only when the source text supports them;
+  each includes source path, line number, and a bounded exact source line as provenance. No
+  model-derived concept is claimed.
 - All event types are labelled personal under PPMA's flow policy. PPMA's existing app/engine
   clearance rules still decide where that data may flow. There is no implicit whole-vault prompt.
 - Initial files are reported as note_observed at their original modification times. File changes
