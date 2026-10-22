@@ -79,9 +79,16 @@ REREAD_BATCH = 25
 than one wave, so app events arriving during it still reach the workers promptly."""
 
 REREAD_WAVE_TIMEOUT = 600.0
-"""Seconds a re-read wave may go with no re-read finishing before the drain stops pacing (#902):
+"""Seconds the background lane may go with nothing finishing before the drain stops pacing (#902):
 a re-read parked on a disconnected engine must not hold the rest of the backlog as pending for
-the whole outage, while a slow wave that keeps finishing items is waited for."""
+the whole outage, while a slow wave, or one queued behind live work that keeps finishing, is
+waited for (#1131)."""
+
+REREAD_MAX_WINDOWS = 6
+"""Windows in a row a re-read wave a worker has taken may finish nothing while the lane handles
+other work (#1131): past this it counts as parked anyway, so a wave stuck in its handler is handed
+back too. A wave none of whose re-reads a worker has taken yet is starved, not stuck, and has no
+such cap."""
 
 _UNKNOWN_APP_VERSION = "0.0.0"
 
@@ -403,11 +410,19 @@ class Runtime:
                     settled.update(missing)
                 waiting: set[asyncio.Future[Handled]] = set(futures)
                 stalled = False
+                idle = 0
                 while waiting:
-                    # Slow is not parked: keep waiting while any re-read of the wave finishes
-                    # within a window; only a whole window with no progress counts as parked.
+                    # Slow is not parked: keep waiting while the lane handles anything within a
+                    # window, a re-read of the wave or the live work it is queued behind (#1131).
+                    # A whole window in which the lane handles nothing counts as parked, and so
+                    # does a wave that finishes nothing for REREAD_MAX_WINDOWS windows in a row
+                    # while a worker holds one of its re-reads; a wave none of whose re-reads a
+                    # worker has taken only waits its turn.
+                    handled = lane.handled
                     done, waiting = await asyncio.wait(waiting, timeout=REREAD_WAVE_TIMEOUT)
-                    if not done:
+                    taken = any(not lane.queued(future) for future in waiting)
+                    idle = idle + 1 if taken and not done else 0
+                    if not done and (lane.handled == handled or idle >= REREAD_MAX_WINDOWS):
                         stalled = True
                         break
                 if stalled:
