@@ -82,6 +82,9 @@ def result(
     applied: bool | None = True,
     proposed: dict[str, Any] | None = None,
     sent_input: str | None = None,
+    engine: str | None = None,
+    model: str | None = None,
+    trust_generation: int = 0,
 ) -> DispatchResult:
     return DispatchResult(
         dispatch_id=dispatch_id,
@@ -97,6 +100,9 @@ def result(
         handoff_note=note,
         handoff_applied=applied,
         sent_input=sent_input,
+        engine=engine,
+        model=model,
+        trust_generation=trust_generation,
     )
 
 

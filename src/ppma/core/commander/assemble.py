@@ -347,7 +347,13 @@ class _Assembly:
         """
         meant_for = answered.target
         answered = self._for_user(answered)
-        reason = check_command(answered.target, answered.type, answered.args, self._view.manifests)
+        reason = check_command(
+            answered.target,
+            answered.type,
+            answered.args,
+            self._view.manifests,
+            space=self._view.space,
+        )
         ref = f"{answered.target}.{answered.type}"
         to_user = answered.type.startswith(UI_PREFIX)
         if reason is None:
@@ -589,6 +595,7 @@ class _Assembly:
                 self._view.manifests,
                 now=self._settings.now,
                 ids=self._settings.ids,
+                space=self._view.space,
             )
             for ref in unmet:
                 self.unmet.append(f"{ref.ref}: {ref.note}")

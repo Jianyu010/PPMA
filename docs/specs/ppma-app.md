@@ -153,11 +153,12 @@ FeedItem { id, app, kind: notification | question | brief | request | answer, ti
   automatic acknowledgement, failed outcome or expiry stays on `background`.
 - The inbox is an ordinary app to PPMA (`api/inbox.py`, app id `inbox`, display name "PPMA"),
   built into the server like the importer: it registers an empty manifest, so the standard `ui.*`
-  commands to it are in TOOLS, follows its own stream (space `me`) and posts `command.outcome` on
-  the one ingestion path. `ui.notify` / `ui.deliver_brief` are `executed` on receipt; a `ui.ask`
-  waits: answered → `executed` with the `UiAskResult`, dismissed → `dismissed`, still open at
-  `expires_at` → `expired`; any other command is `rejected`. An answer wakes the Commander like
-  any app's.
+  commands to it are in TOOLS in the one space it follows (`me`; elsewhere it is left out of
+  TOOLS and a `ui.*` to it is unmet, #646), follows its own stream (space `me`) and posts
+  `command.outcome` on the one ingestion path. `ui.notify` / `ui.deliver_brief` are `executed`
+  on receipt; a `ui.ask` waits: answered → `executed` with the `UiAskResult`, dismissed →
+  `dismissed`, still open at `expires_at` → `expired`; any other command is `rejected`. An
+  answer wakes the Commander like any app's.
 - The request box (#653) is the inbox's one event of its own: `POST /_local/requests` (owner-only,
   loopback, like every feed route) has `inbox` post the text, trimmed, as a `user.request` in space
   `me` through the doorbell. The Commander wakes with `came_in: inbox`, so its replies go to the

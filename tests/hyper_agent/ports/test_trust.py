@@ -60,3 +60,15 @@ def test_levels_seed_their_defaults_and_the_owner_overrides() -> None:
     assert owned.missing({"health", "general", "financial"}) == {"financial"}
     with pytest.raises(ValueError, match="unknown sensitivity labels: secret"):
         EngineTrust.of(TrustLevel.CLOUD, ["secret"])
+
+
+def test_the_trust_generation_is_a_stable_fingerprint_of_the_pin() -> None:
+    """#1006: a literal value, so neither hash randomization nor set order can move it; it
+    changes exactly when the level or the cleared labels do."""
+    local = EngineTrust.of(TrustLevel.LOCAL)
+    assert local.generation == 1763445118
+    reordered = EngineTrust(level=TrustLevel.LOCAL, cleared=frozenset(sorted(SENSITIVE)[::-1]))
+    assert reordered.generation == local.generation
+    narrower = EngineTrust.of(TrustLevel.LOCAL, ["health"])
+    other_level = EngineTrust(level=TrustLevel.APPROVED_CLOUD, cleared=local.cleared)
+    assert len({local.generation, narrower.generation, other_level.generation}) == 3

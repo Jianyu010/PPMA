@@ -2,12 +2,14 @@
 
 import json
 import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from ppma.storage.adapters import backup as backup_module
+from ppma.storage.adapters._backup_copy import fingerprint
 from ppma.storage.adapters.backup import BackupError, BackupRoot, find_copy, restore
 from ppma.storage.adapters.monetary_budget import SqliteMonetaryBudget
 from ppma.storage.adapters.sqlite import SqliteStateStore
@@ -405,3 +407,479 @@ async def test_due_backup_captures_budget_only_liability_changes(
         attempt = await restored.get("physical-1")
         assert attempt is not None
         assert (attempt.status, attempt.actual, attempt.reserved) == ("settled", 20, 60)
+
+
+@pytest.mark.anyio
+async def test_budget_revision_fast_path_survives_backup_and_atomic_rollback(
+    tmp_path: Path, data: Path
+) -> None:
+    """#157 B4: no full table scan, and rolled-back liabilities never advance a copy."""
+    store = data / "ppma.sqlite"
+    await _schema(store)
+    async with SqliteMonetaryBudget(store) as budget:
+        await budget.reserve(
+            "me",
+            "dispatch-1",
+            "physical-1",
+            at=T0,
+            daily_ceiling=100,
+            dispatch_ceiling=100,
+            amount=60,
+        )
+        check = sqlite3.connect(store, isolation_level=None)
+        try:
+            statements: list[str] = []
+            check.set_trace_callback(statements.append)
+            marker = fingerprint(check)
+            assert marker.endswith(":r3")  # day + dispatch + reservation.
+            assert not any("FROM budget_reservations ORDER BY" in sql for sql in statements)
+            check.set_trace_callback(None)
+            check.execute("BEGIN IMMEDIATE")
+            check.execute(
+                "UPDATE budget_reservations SET status = 'unknown' WHERE attempt_id = ?",
+                ("physical-1",),
+            )
+            assert fingerprint(check).endswith(":r4")
+            check.execute("ROLLBACK")
+            assert fingerprint(check) == marker
+        finally:
+            check.close()
+
+        clock = Clock()
+        root = _root(tmp_path, data, clock)
+        initial = await root.run_if_due()
+        assert initial is not None
+        assert initial.outcome == "ok"
+        assert await root.run_if_due() is None
+        await budget.mark_unknown("physical-1")
+        clock.now += timedelta(minutes=5)
+        changed = await root.run_if_due()
+        assert changed is not None
+        assert changed.outcome == "ok"
+        assert changed.copy is not None
+        with closing(sqlite3.connect(root.root / changed.copy / "ppma.sqlite")) as copied:
+            assert fingerprint(copied).endswith(":r4")
+        assert await root.run_if_due() is None
+
+
+@pytest.mark.anyio
+async def test_legacy_budget_without_revision_triggers_upgrades_without_losing_changes(
+    tmp_path: Path, data: Path
+) -> None:
+    """#157 B4: legacy fallback works until adapter initialization installs triggers."""
+    store = data / "ppma.sqlite"
+    await _schema(store)
+    async with SqliteMonetaryBudget(store) as ledger:
+        await ledger.reserve(
+            "me",
+            "dispatch-1",
+            "legacy",
+            at=T0,
+            daily_ceiling=100,
+            dispatch_ceiling=100,
+            amount=60,
+        )
+    connection = sqlite3.connect(store)
+    try:
+        for table in ("budget_days", "budget_dispatches", "budget_reservations"):
+            for event in ("insert", "update", "delete"):
+                connection.execute(f"DROP TRIGGER budget_rev_{table}_{event}")
+        connection.execute("DROP TABLE budget_revision")
+        connection.commit()
+        assert ":b" in fingerprint(connection)
+    finally:
+        connection.close()
+
+    clock = Clock()
+    root = _root(tmp_path, data, clock)
+    first = await root.run_if_due()
+    assert first is not None
+    assert first.outcome == "ok"
+    async with SqliteMonetaryBudget(store) as migrated:
+        # A migration changes the fingerprint even when no budget row changes.
+        clock.now += timedelta(minutes=5)
+        upgraded = await root.run_if_due()
+        assert upgraded is not None
+        assert upgraded.outcome == "ok"
+        assert upgraded.copy != first.copy
+        assert await root.run_if_due() is None
+        await migrated.mark_unknown("legacy")
+        clock.now += timedelta(minutes=5)
+        changed = await root.run_if_due()
+        assert changed is not None
+        assert changed.outcome == "ok"
+        assert changed.copy is not None
+        with closing(sqlite3.connect(root.root / changed.copy / "ppma.sqlite")) as copied:
+            assert fingerprint(copied).endswith(":r1")
+
+
+@pytest.mark.parametrize("drop_revision", [False, True])
+@pytest.mark.anyio
+async def test_missing_budget_trigger_repair_cannot_hide_uncopied_liability(
+    tmp_path: Path, data: Path, drop_revision: bool
+) -> None:
+    """#157 B4: a trigger gap cannot restore an old backup fingerprint."""
+    store = data / "ppma.sqlite"
+    await _schema(store)
+    async with SqliteMonetaryBudget(store) as budget:
+        await budget.reserve(
+            "me",
+            "dispatch-1",
+            "physical-1",
+            at=T0,
+            daily_ceiling=100,
+            dispatch_ceiling=100,
+            amount=60,
+        )
+    clock = Clock()
+    root = _root(tmp_path, data, clock)
+    first = await root.run_if_due()
+    assert first is not None
+    assert first.outcome == "ok"
+
+    # Simulate a partially migrated / externally repaired store. The status
+    # write happens with its UPDATE trigger absent, so the revision stays old.
+    with closing(sqlite3.connect(store)) as connection:
+        previous = fingerprint(connection)
+        connection.execute("DROP TRIGGER budget_rev_budget_reservations_update")
+        if drop_revision:
+            connection.execute("DROP TABLE budget_revision")
+        connection.execute(
+            "UPDATE budget_reservations SET status = 'unknown' WHERE attempt_id = ?",
+            ("physical-1",),
+        )
+        connection.commit()
+        assert ":b" in fingerprint(connection)
+
+    # The adapter repair must change the marker even without a further
+    # budget mutation. A recreated tracking table gets a fresh generation.
+    async with SqliteMonetaryBudget(store) as repaired:
+        attempt = await repaired.get("physical-1")
+        assert attempt is not None
+        assert attempt.status == "unknown"
+        clock.now += timedelta(minutes=5)
+        restored = await root.run_if_due()
+        assert restored is not None
+        assert restored.outcome == "ok"
+        assert restored.copy != first.copy
+        assert restored.copy is not None
+        with closing(sqlite3.connect(root.root / restored.copy / "ppma.sqlite")) as copied:
+            assert fingerprint(copied) != previous
+            status = copied.execute(
+                "SELECT status FROM budget_reservations WHERE attempt_id = ?",
+                ("physical-1",),
+            ).fetchone()
+            assert status is not None
+            assert status[0] == "unknown"
+
+
+@pytest.mark.parametrize("wrong_table", [True, False])
+@pytest.mark.anyio
+async def test_budget_revision_rejects_wrong_table_or_noop_triggers(
+    data: Path, wrong_table: bool
+) -> None:
+    """F5: same-named triggers must not mask an untracked budget liability."""
+    store = data / "ppma.sqlite"
+    await _schema(store)
+    async with SqliteMonetaryBudget(store) as budget:
+        await budget.reserve(
+            "me",
+            "dispatch-1",
+            "physical-1",
+            at=T0,
+            daily_ceiling=100,
+            dispatch_ceiling=100,
+            amount=60,
+        )
+    with closing(sqlite3.connect(store)) as connection:
+        before = fingerprint(connection)
+        assert ":r" in before
+        connection.execute("DROP TRIGGER budget_rev_budget_reservations_update")
+        if wrong_table:
+            connection.execute("CREATE TABLE budget_shadow (id INTEGER)")
+            connection.execute(
+                "CREATE TRIGGER budget_rev_budget_reservations_update "
+                "AFTER UPDATE ON budget_shadow BEGIN "
+                "UPDATE budget_revision SET revision = revision + 1 WHERE id = 1; END"
+            )
+        else:
+            connection.execute(
+                "CREATE TRIGGER budget_rev_budget_reservations_update "
+                "AFTER UPDATE ON budget_reservations BEGIN SELECT 1; END"
+            )
+        connection.execute(
+            "UPDATE budget_reservations SET status = 'unknown' WHERE attempt_id = ?",
+            ("physical-1",),
+        )
+        connection.commit()
+        after = fingerprint(connection)
+        assert ":b" in after, "untrusted revision triggers must use full-row hashing"
+        assert after != before
+
+
+@pytest.mark.parametrize("missing_column", ["revision", "generation"])
+@pytest.mark.anyio
+async def test_budget_revision_schema_drift_falls_back_to_hash(
+    data: Path, missing_column: str
+) -> None:
+    """F4: a foreign revision table must not disable budget backups."""
+    store = data / "ppma.sqlite"
+    await _schema(store)
+    async with SqliteMonetaryBudget(store) as budget:
+        await budget.reserve(
+            "me",
+            "dispatch-1",
+            "physical-1",
+            at=T0,
+            daily_ceiling=100,
+            dispatch_ceiling=100,
+            amount=60,
+        )
+    with closing(sqlite3.connect(store)) as connection:
+        connection.execute("DROP TABLE budget_revision")
+        if missing_column == "revision":
+            connection.execute(
+                "CREATE TABLE budget_revision (id INTEGER PRIMARY KEY, generation TEXT)"
+            )
+        else:
+            connection.execute(
+                "CREATE TABLE budget_revision (id INTEGER PRIMARY KEY, revision INTEGER)"
+            )
+        connection.execute("INSERT INTO budget_revision (id) VALUES (1)")
+        connection.commit()
+        before = fingerprint(connection)
+        assert ":b" in before
+        # With a foreign table the adapter triggers cannot update its counter;
+        # remove the update trigger to simulate external untracked mutation.
+        connection.execute("DROP TRIGGER budget_rev_budget_reservations_update")
+        connection.execute(
+            "UPDATE budget_reservations SET status = 'unknown' WHERE attempt_id = ?",
+            ("physical-1",),
+        )
+        connection.commit()
+        assert fingerprint(connection) != before
+
+
+@pytest.mark.parametrize("variant", ["update_of", "when_false", "string_literal"])
+@pytest.mark.anyio
+async def test_budget_revision_rejects_restricted_or_inert_trigger(
+    data: Path, variant: str
+) -> None:
+    """F6: substring matches do not prove every liability mutation was tracked."""
+    store = data / "ppma.sqlite"
+    await _schema(store)
+    async with SqliteMonetaryBudget(store) as budget:
+        await budget.reserve(
+            "me",
+            "dispatch-1",
+            "physical-1",
+            at=T0,
+            daily_ceiling=100,
+            dispatch_ceiling=100,
+            amount=60,
+        )
+    with closing(sqlite3.connect(store)) as connection:
+        before = fingerprint(connection)
+        assert ":r" in before
+        connection.execute("DROP TRIGGER budget_rev_budget_reservations_update")
+        prefix = "CREATE TRIGGER budget_rev_budget_reservations_update "
+        if variant == "update_of":
+            ddl = (
+                prefix
+                + "AFTER UPDATE OF reserved ON budget_reservations BEGIN "
+                + "UPDATE budget_revision SET revision = revision + 1 WHERE id = 1; END"
+            )
+        elif variant == "when_false":
+            ddl = (
+                prefix
+                + "AFTER UPDATE ON budget_reservations WHEN 0 BEGIN "
+                + "UPDATE budget_revision SET revision = revision + 1 WHERE id = 1; END"
+            )
+        else:
+            ddl = (
+                prefix
+                + "AFTER UPDATE ON budget_reservations BEGIN "
+                + "SELECT 'UPDATE budget_revision SET revision = revision + 1 WHERE id = 1'; END"
+            )
+        connection.execute(ddl)
+        connection.execute(
+            "UPDATE budget_reservations SET status = 'unknown' WHERE attempt_id = ?",
+            ("physical-1",),
+        )
+        connection.commit()
+        after = fingerprint(connection)
+        assert ":b" in after
+        assert after != before
+
+
+@pytest.mark.anyio
+async def test_reopening_budget_repairs_noncanonical_trigger_before_next_liability(
+    data: Path,
+) -> None:
+    """F9: an incorrect same-named trigger must be healed and rotate generation."""
+    store = data / "ppma.sqlite"
+    await _schema(store)
+    async with SqliteMonetaryBudget(store) as budget:
+        await budget.reserve(
+            "me",
+            "dispatch-1",
+            "physical-1",
+            at=T0,
+            daily_ceiling=100,
+            dispatch_ceiling=100,
+            amount=60,
+        )
+    with closing(sqlite3.connect(store)) as connection:
+        before = fingerprint(connection)
+        assert ":r" in before
+        connection.execute("DROP TRIGGER budget_rev_budget_reservations_update")
+        connection.execute(
+            "CREATE TRIGGER budget_rev_budget_reservations_update "
+            "AFTER UPDATE ON budget_reservations WHEN 0 BEGIN "
+            "UPDATE budget_revision SET revision = revision + 1 WHERE id = 1; END"
+        )
+        connection.execute(
+            "UPDATE budget_reservations SET status = 'unknown' WHERE attempt_id = ?",
+            ("physical-1",),
+        )
+        connection.commit()
+        assert ":b" in fingerprint(connection)
+
+    async with SqliteMonetaryBudget(store) as repaired:
+        attempt = await repaired.get("physical-1")
+        assert attempt is not None
+        assert attempt.status == "unknown"
+    with closing(sqlite3.connect(store)) as connection:
+        repaired_marker = fingerprint(connection)
+        assert ":r" in repaired_marker
+        assert repaired_marker != before, "trigger repair rotates the revision generation"
+        connection.execute(
+            "UPDATE budget_reservations SET status = 'pending' WHERE attempt_id = ?",
+            ("physical-1",),
+        )
+        connection.commit()
+        assert fingerprint(connection) != repaired_marker
+
+
+@pytest.mark.parametrize(
+    "foreign_body",
+    [
+        "UPDATE budget_revision SET revision = revision + 2 WHERE id = 1;",
+        "UPDATE budget_revision SET revision = revision + 1 WHERE id = 1; SELECT 1;",
+    ],
+)
+@pytest.mark.anyio
+async def test_foreign_budget_revision_trigger_is_never_overwritten(
+    data: Path, foreign_body: str
+) -> None:
+    """F10: unknown/newer trigger DDL fails closed, without downgrading its semantics."""
+    store = data / "ppma.sqlite"
+    await _schema(store)
+    async with SqliteMonetaryBudget(store) as budget:
+        await budget.reserve(
+            "me",
+            "dispatch-1",
+            "physical-1",
+            at=T0,
+            daily_ceiling=100,
+            dispatch_ceiling=100,
+            amount=60,
+        )
+    name = "budget_rev_budget_reservations_update"
+    with closing(sqlite3.connect(store)) as connection:
+        connection.execute(f"DROP TRIGGER {name}")
+        connection.execute(
+            f"CREATE TRIGGER {name} AFTER UPDATE ON budget_reservations BEGIN "
+            + foreign_body
+            + " END"
+        )
+        connection.commit()
+        ddl = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?", (name,)
+        ).fetchone()
+        row = connection.execute(
+            "SELECT revision, generation FROM budget_revision WHERE id=1"
+        ).fetchone()
+        assert ddl is not None
+        assert row is not None
+        assert ":b" in fingerprint(connection)
+    with pytest.raises(ValueError, match="unknown budget revision trigger"):
+        SqliteMonetaryBudget(store)
+    with closing(sqlite3.connect(store)) as connection:
+        after_ddl = connection.execute(
+            "SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?", (name,)
+        ).fetchone()
+        after_row = connection.execute(
+            "SELECT revision, generation FROM budget_revision WHERE id=1"
+        ).fetchone()
+        assert after_ddl == ddl
+        assert after_row == row
+        assert ":b" in fingerprint(connection)
+
+
+@pytest.mark.anyio
+async def test_foreign_revision_schema_refuses_budget_writes_but_allows_safe_backup_hash(
+    data: Path,
+) -> None:
+    """F7: incompatible tracking tables must fail explicitly, never bypass admission."""
+    store = data / "ppma.sqlite"
+    await _schema(store)
+    async with SqliteMonetaryBudget(store) as budget:
+        await budget.reserve(
+            "me",
+            "dispatch-1",
+            "physical-1",
+            at=T0,
+            daily_ceiling=100,
+            dispatch_ceiling=100,
+            amount=60,
+        )
+    with closing(sqlite3.connect(store)) as connection:
+        connection.execute("DROP TABLE budget_revision")
+        connection.execute("CREATE TABLE budget_revision (id INTEGER PRIMARY KEY)")
+        connection.execute("INSERT INTO budget_revision (id) VALUES (1)")
+        connection.commit()
+        assert ":b" in fingerprint(connection)
+    with pytest.raises(ValueError, match="incompatible budget_revision schema"):
+        SqliteMonetaryBudget(store)
+    with closing(sqlite3.connect(store)) as connection:
+        assert ":b" in fingerprint(connection)
+        assert connection.execute(
+            "SELECT status FROM budget_reservations WHERE attempt_id = ?",
+            ("physical-1",),
+        ).fetchone() == ("pending",)
+
+
+@pytest.mark.anyio
+async def test_nonfinite_budget_revision_falls_back_to_liability_hash(data: Path) -> None:
+    """F14: a corrupt SQLite REAL infinity must not abort periodic backup checks."""
+    store = data / "ppma.sqlite"
+    await _schema(store)
+    async with SqliteMonetaryBudget(store) as budget:
+        await budget.reserve(
+            "me",
+            "dispatch-1",
+            "physical-1",
+            at=T0,
+            daily_ceiling=100,
+            dispatch_ceiling=100,
+            amount=60,
+        )
+    with closing(sqlite3.connect(store)) as connection:
+        # SQLite accepts Inf in an INTEGER-affinity column (REAL storage class)
+        # and int(float("inf")) raises OverflowError.
+        connection.execute("UPDATE budget_revision SET revision = ? WHERE id = 1", (float("inf"),))
+        connection.commit()
+        row = connection.execute("SELECT revision FROM budget_revision WHERE id = 1").fetchone()
+        assert row is not None
+        assert row[0] == float("inf")
+        before = fingerprint(connection)
+        assert ":b" in before, "corrupt marker must fall back to complete budget-row hashing"
+        connection.execute(
+            "UPDATE budget_reservations SET status = 'unknown' WHERE attempt_id = ?",
+            ("physical-1",),
+        )
+        connection.commit()
+        after = fingerprint(connection)
+        assert ":b" in after
+        assert after != before, "unknown-cost liability must still trigger a backup"
