@@ -11,13 +11,13 @@ from typing import Any
 
 from ppma_bridge.connector_specs import IncompleteSync
 from ppma_bridge.google.http import ProviderError
-from ppma_bridge.sdk import AppRuntime, Clock, SystemClock, ToolCall
+from ppma_bridge.sdk import AppRuntime, Clock, Refused, SystemClock, ToolCall
 from ppma_bridge.sync import read_value, stable_id, write_value
 
 from ppma_contracts.envelope import Message
 from ppma_contracts.standard import CommandOutcomePayload, OutcomePath, OutcomeStatus
 from ppma_gcal.api import CalendarAPI
-from ppma_gcal.models import Block, CalendarEvent
+from ppma_gcal.models import Block, BlockMove, CalendarEvent
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
@@ -74,6 +74,8 @@ class CalendarConnector:
         runtime.on_new_install(self._reset_sensing)
         runtime.reconcile("gcal.add_block")(self.reconcile)
         runtime.tool("gcal.add_block")(self.add_block)
+        runtime.reconcile("gcal.move_block")(self.reconcile_move)
+        runtime.tool("gcal.move_block")(self.move_block)
         runtime.resource("gcal://event/{id}")(self.resource)
 
     def _reset_sensing(self, conn: sqlite3.Connection) -> None:
@@ -147,6 +149,56 @@ class CalendarConnector:
         if record.get("id") != identifier or not block.matches(record):
             raise ProviderError(502, "Calendar could not verify the requested block.")
         return self._receipt(call.command_id, record)
+
+    def owned(self, record: dict[str, Any]) -> bool:
+        """Whether this install created the record: only its own blocks may be moved (#1001)."""
+        extended = record.get("extendedProperties", {})
+        private = extended.get("private") if isinstance(extended, dict) else None
+        return isinstance(private, dict) and private.get("ppma_instance") == self.instance
+
+    async def move_block(self, call: ToolCall) -> Any:
+        """Move one block this install created; another's event is refused before any write."""
+        move = BlockMove.model_validate(call.args)
+        current = await self.api.get(move.upstream_id)
+        if not self.owned(current):
+            raise Refused("Only a block PPMA created can be moved.")
+        try:
+            record = await self.api.update(move.upstream_id, move.record())
+        except ProviderError as exc:
+            if exc.status not in {404, 409, 500, 502, 503, 504}:
+                raise
+            # A lost update response is not permission to move again: a retried move leaves the
+            # same instants, so read the state and verify the effect instead (#1001).
+            record = await self.api.get(move.upstream_id)
+        if record.get("id") != move.upstream_id or not move.matches(record):
+            raise ProviderError(502, "Calendar could not verify the moved block.")
+        return self._receipt(call.command_id, record)
+
+    async def reconcile_move(self, command: Message) -> CommandOutcomePayload:
+        move = BlockMove.model_validate(command.payload)
+        try:
+            record = await self.api.get(move.upstream_id)
+        except ProviderError as exc:
+            if exc.status != 404:
+                raise
+            return CommandOutcomePayload(
+                status=OutcomeStatus.FAILED,
+                path=OutcomePath.AUTO,
+                detail="Interrupted Calendar move's block was not found; it was not repeated.",
+            )
+        if not move.matches(record):
+            return CommandOutcomePayload(
+                status=OutcomeStatus.FAILED,
+                path=OutcomePath.AUTO,
+                detail=(
+                    "Interrupted Calendar move is not visible at its new time; it was not repeated."
+                ),
+            )
+        return CommandOutcomePayload(
+            status=OutcomeStatus.EXECUTED,
+            path=OutcomePath.AUTO,
+            result=self._receipt(command.id, record),
+        )
 
     async def reconcile(self, command: Message) -> CommandOutcomePayload:
         try:

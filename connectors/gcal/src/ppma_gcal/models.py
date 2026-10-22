@@ -45,6 +45,48 @@ class Block(BaseModel):
             return False
 
 
+def _instant(value: Any) -> datetime | None:
+    """The instant a Calendar time field names, or ``None`` when it names none or one we cannot
+    read."""
+    if not isinstance(value, dict):
+        return None
+    text = value.get("dateTime")
+    if not isinstance(text, str):
+        return None
+    try:
+        return datetime.fromisoformat(text)  # Python 3.12 reads Google's trailing ``Z``
+    except ValueError:
+        return None
+
+
+class BlockMove(BaseModel):
+    """One new time for a block PPMA created; its title and tags stay as the calendar has them."""
+
+    upstream_id: str = Field(min_length=1, pattern=r"^[a-zA-Z0-9_-]+$")
+    start: AwareDatetime
+    end: AwareDatetime
+
+    @model_validator(mode="after")
+    def ordered(self) -> Self:
+        if self.end <= self.start:
+            raise ValueError("block end must follow start")
+        return self
+
+    def record(self) -> dict[str, Any]:
+        return {
+            "start": {"dateTime": self.start.isoformat()},
+            "end": {"dateTime": self.end.isoformat()},
+        }
+
+    def matches(self, record: dict[str, Any]) -> bool:
+        """The block sits at the asked instants: the effect a move is verified by (#1001)."""
+        if record.get("status") == "cancelled":
+            return False
+        return _instant(record.get("start")) == self.start and (
+            _instant(record.get("end")) == self.end
+        )
+
+
 class EventTime(BaseModel):
     """Keep Calendar time fields, preserving all-day dates and named timezones."""
 
@@ -126,7 +168,17 @@ def manifest() -> AppManifest:
                 reversible=True,
                 default_threshold=0.5,
                 input_schema=Block.model_json_schema(),
-            )
+            ),
+            ToolDecl(
+                name="gcal.move_block",
+                description=(
+                    "Move a block PPMA created to a new time; a block it did not create is refused."
+                ),
+                effect=ToolEffect.UPDATE,
+                reversible=True,
+                default_threshold=0.5,
+                input_schema=BlockMove.model_json_schema(),
+            ),
         ],
         resources=[
             ResourceDecl(

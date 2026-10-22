@@ -467,3 +467,134 @@ async def test_a_relink_during_a_sync_does_not_commit_over_the_reset(
     finally:
         runtime.close()
         await client.aclose()
+
+
+def move_command(
+    identifier: str, start: str = "2026-10-18T10:00:00Z", end: str = "2026-10-18T11:00:00Z"
+) -> Message:
+    """A reschedule of one block, as the app's confirmation flow sends it (#1001)."""
+    base = command()
+    return base.model_copy(
+        update={
+            "id": new_ulid(),
+            "type": "gcal.move_block",
+            "payload": {"upstream_id": identifier, "start": start, "end": end},
+        }
+    )
+
+
+async def _add(upstream: FakeCalendar, runtime: AppRuntime, connector: CalendarConnector) -> str:
+    request = command()
+    await runtime._handle_command(request)
+    return connector.upstream_id(request.id)
+
+
+@pytest.mark.anyio
+async def test_move_block_moves_only_a_ppma_block_and_links_its_echo(tmp_path: Path) -> None:
+    north, upstream = North(), FakeCalendar()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        identifier = await _add(upstream, runtime, connector)
+        request = move_command(identifier)
+        await runtime._handle_command(request)
+        outcome = runtime.recorded_outcome(request.id)
+        assert outcome is not None
+        assert outcome.payload["status"] == "executed"
+        moved = upstream.records[identifier]
+        assert moved["start"]["dateTime"] == "2026-10-18T10:00:00+00:00"
+        # The block keeps the title and the tags that say PPMA created it.
+        assert moved["summary"] == "Test block"
+        assert moved["extendedProperties"]["private"]["ppma_instance"] == connector.instance
+        # A retried command leaves the same instants and sends no second change.
+        await runtime._handle_command(request)
+        assert sum(1 for method, _ in upstream.requests if method == "PATCH") == 1
+        await runtime.deliver_outbox()
+        # The move's own echo is not a new fact; a later user edit is.
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert all(m["type"] == "command.outcome" for m in north.messages.values())
+        upstream.edit(identifier, summary="User edit after the move")
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        news = [m for m in north.messages.values() if m["type"] == "gcal.event_changed"]
+        assert len(news) == 1
+        assert news[0]["payload"]["title"] == "User edit after the move"
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_move_block_refuses_an_event_ppma_did_not_create(tmp_path: Path) -> None:
+    north, upstream = North(), FakeCalendar()
+    upstream.edit(
+        "personal",
+        summary="Personal meeting",
+        start={"dateTime": "2026-10-18T10:00:00Z"},
+        end={"dateTime": "2026-10-18T11:00:00Z"},
+    )
+    runtime, client, _ = build(tmp_path / "app.db", north, upstream)
+    try:
+        request = move_command("personal")
+        await runtime._handle_command(request)
+        outcome = runtime.recorded_outcome(request.id)
+        assert outcome is not None
+        assert outcome.payload["status"] == "rejected"
+        assert "PPMA created" in outcome.payload["detail"]
+        # Nothing was written: the personal event keeps its time.
+        assert upstream.records["personal"]["start"]["dateTime"] == "2026-10-18T10:00:00Z"
+        assert not any(method == "PATCH" for method, _ in upstream.requests)
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_move_block_reconciles_a_lost_update_response(tmp_path: Path) -> None:
+    north, upstream = North(), FakeCalendar()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        identifier = await _add(upstream, runtime, connector)
+        upstream.drop_update_response = True
+        request = move_command(identifier)
+        await runtime._handle_command(request)
+        outcome = runtime.recorded_outcome(request.id)
+        assert outcome is not None
+        assert outcome.payload["status"] == "executed"
+        assert upstream.records[identifier]["start"]["dateTime"] == "2026-10-18T10:00:00+00:00"
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_crash_after_a_move_is_reconciled_without_moving_again(tmp_path: Path) -> None:
+    north, upstream = North(), FakeCalendar()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        identifier = await _add(upstream, runtime, connector)
+        request = move_command(identifier)
+        upstream.crash_after_update = True
+        with pytest.raises(asyncio.CancelledError):
+            await runtime._handle_command(request)
+        assert runtime.recorded_outcome(request.id) is None
+    finally:
+        runtime.close()
+        await client.aclose()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        await runtime._recover()
+        outcome = runtime.recorded_outcome(request.id)
+        assert outcome is not None
+        assert outcome.payload["status"] == "executed"
+        assert upstream.records[identifier]["start"]["dateTime"] == "2026-10-18T10:00:00+00:00"
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+def test_move_block_declares_an_upstream_update() -> None:
+    tool = next(decl for decl in manifest().tools if decl.name == "gcal.move_block")
+    assert tool.effect is ToolEffect.UPDATE
+    assert tool.reversible
+    assert "upstream_id" in tool.input_schema["properties"]

@@ -31,3 +31,9 @@ class CalendarAPI:
 
     async def insert(self, record: dict[str, Any]) -> dict[str, Any]:
         return await self.http.request("POST", self.path, body=record)
+
+    async def update(self, identifier: str, record: dict[str, Any]) -> dict[str, Any]:
+        """``PATCH``: the fields named change, the event's other fields and tags stay."""
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", identifier):
+            raise ValueError("invalid Calendar event id")
+        return await self.http.request("PATCH", self.path + "/" + identifier, body=record)
