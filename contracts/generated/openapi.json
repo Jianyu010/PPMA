@@ -1489,7 +1489,7 @@
           },
           "effect": {
             "$ref": "#/components/schemas/ToolEffect",
-            "description": "PPMA extension: the tool's side effect. MCP bridge sets readOnlyHint = (effect == none); destructiveHint = (effect == delete) or (effect == update and not reversible); openWorldHint = (effect in (external, send)); idempotentHint is not derived. `send` (a message to other people in the user's name) is always asked."
+            "description": "PPMA extension: the tool's side effect. MCP bridge sets readOnlyHint = (effect == none); destructiveHint = (effect == delete) or (effect == update and not reversible); openWorldHint = (effect in (external, send)); idempotentHint is not derived. `send` (a message delivered to other people in the user's name) is always asked."
           },
           "holding": {
             "anyOf": [

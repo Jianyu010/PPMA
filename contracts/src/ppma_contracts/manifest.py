@@ -38,7 +38,13 @@ class ToolEffect(StrEnum):
     DELETE = "delete"
     EXTERNAL = "external"
     SEND = "send"
-    """A message to other people in the user's name (mail, chat): always asked (§6, PPMA#1033)."""
+    """A message delivered to other people in the user's name: always asked (§6, PPMA#1033)."""
+
+    @classmethod
+    def _missing_(cls, value: object) -> "ToolEffect":
+        """ADR-0024 fallback: an effect this reader does not know is read as ``send``, the
+        strictest effect, so it is always asked and never more permissive than ``external``."""
+        return cls.SEND
 
 
 class EventTypeDecl(ContractModel):
@@ -97,7 +103,7 @@ class ToolDecl(ContractModel):
             "readOnlyHint = (effect == none); "
             "destructiveHint = (effect == delete) or (effect == update and not reversible); "
             "openWorldHint = (effect in (external, send)); idempotentHint is not derived. "
-            "`send` (a message to other people in the user's name) is always asked."
+            "`send` (a message delivered to other people in the user's name) is always asked."
         )
     )
     reversible: bool = Field(

@@ -1,3 +1,8 @@
+from enum import StrEnum
+
+import pytest
+from pydantic import BaseModel, ValidationError
+
 from ppma_contracts.manifest import (
     PolicyEntry,
     PolicyOrigin,
@@ -114,3 +119,30 @@ def test_external_stays_threshold_routed() -> None:
     entry = PolicyEntry.from_tool(tool)
     assert should_auto_execute(0.9, entry, tool) is True
     assert should_auto_execute(0.4, entry, tool) is False
+
+
+def test_an_unknown_effect_reads_as_send_and_is_always_asked() -> None:
+    # ADR-0024: an effect this reader does not know falls back to `send`, the strictest effect.
+    tool = ToolDecl.model_validate_json(
+        '{"name": "calendar.broadcast", "description": "x", "input_schema": {},'
+        ' "effect": "broadcast", "reversible": false, "default_threshold": 0.0}'
+    )
+    assert tool.effect is ToolEffect.SEND
+    assert should_auto_execute(1.0, PolicyEntry.from_tool(tool), tool) is False
+
+
+def test_a_reader_from_before_send_refuses_it_rather_than_reading_it_as_external() -> None:
+    # contracts 0.6.0 knew no `send` and had no fallback: it rejects the tool, so an older SDK can
+    # never route a send down the threshold path that `external` takes.
+    class OldEffect(StrEnum):
+        NONE = "none"
+        CREATE = "create"
+        UPDATE = "update"
+        DELETE = "delete"
+        EXTERNAL = "external"
+
+    class OldTool(BaseModel):
+        effect: OldEffect
+
+    with pytest.raises(ValidationError):
+        OldTool.model_validate({"effect": "send"})
