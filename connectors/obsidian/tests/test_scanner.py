@@ -458,6 +458,23 @@ def test_excerpt_is_opt_in_bounded_and_redacts_common_secrets(tmp_path: Path) ->
     assert "[redacted]" in excerpt
 
 
+def test_underscore_prefixed_credential_fields_are_redacted(tmp_path: Path) -> None:
+    """The field name needs no word boundary and its value runs to end of line, so
+    openai_api_key, db_password and bare token: are redacted whole (#1000 review F15)."""
+    root = tmp_path / "vault"
+    root.mkdir()
+    (root / "note.md").write_text(
+        "# Heading\nopenai_api_key: sk-live-abc\ndb_password: hunter two words\n"
+        "aws_secret_access_key: AKIAEXAMPLE\ntoken: ghp_example\n",
+        encoding="utf-8",
+    )
+    _, changes = _stable(Scanner(root, include_excerpts=True), VaultState())
+    excerpt = changes[0].payload["excerpt"]
+    for credential in ("sk-live-abc", "hunter", "words", "AKIAEXAMPLE", "ghp_example"):
+        assert credential not in excerpt
+    assert "[redacted]" in excerpt
+
+
 def test_non_bearer_authorization_credentials_are_not_leaked(tmp_path: Path) -> None:
     """Only the scheme word used to be replaced, leaving Basic/Digest credentials in
     place (#1000 review F13)."""
@@ -479,11 +496,10 @@ def test_non_bearer_authorization_credentials_are_not_leaked(tmp_path: Path) -> 
     assert "[redacted]" in excerpts["basic.md"]
 
 
-def test_a_case_only_rename_keeps_identity_without_a_false_exclusion(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """On a case-insensitive filesystem the old spelling still resolves to the renamed
-    file; that is a rename, never an exclusion plus a new note (#1000 review F11)."""
+def test_a_case_only_rename_keeps_identity_without_a_false_exclusion(tmp_path: Path) -> None:
+    """Paths are matched case-folded plus by file identity, so a case-only rename keeps
+    the note on Windows and on macOS, never an exclusion plus a new note
+    (#1000 review F11)."""
     root = tmp_path / "vault"
     root.mkdir()
     note = root / "note.md"
@@ -493,12 +509,50 @@ def test_a_case_only_rename_keeps_identity_without_a_false_exclusion(
     note_id = initial[0].payload["note_id"]
 
     note.rename(root / "Note.md")
-    monkeypatch.setattr(os.path, "normcase", str.casefold)
     _, changes = _stable(scanner, state)
     assert _types(changes) == ["obsidian.note_renamed"]
     assert changes[0].payload["old_path"] == "note.md"
     assert changes[0].payload["path"] == "Note.md"
     assert changes[0].payload["note_id"] == note_id
+
+
+def test_a_pending_read_follows_a_case_only_rename(tmp_path: Path) -> None:
+    """The owed read is keyed by the previous spelling, so a mode change plus a case-only
+    rename in the same window still re-reads the note (#1000 review F16)."""
+    root = tmp_path / "vault"
+    root.mkdir()
+    note = root / "note.md"
+    note.write_text("# Note\n", encoding="utf-8")
+    state, _ = _stable(Scanner(root), VaultState())
+
+    restarted = Scanner(root, include_excerpts=True)
+    state = restarted.observe(state).state  # every note is pending after the mode change
+    note.rename(root / "Note.md")
+    result = restarted.observe(state)
+    assert result.state.notes["Note.md"].excerpt is not None
+    assert _types(result.changes) == ["obsidian.note_renamed"]
+
+
+def test_a_case_only_rename_that_becomes_private_is_reported_as_excluded(
+    tmp_path: Path,
+) -> None:
+    """The renamed note is excluded under the identity PPMA already knows instead of
+    leaving the snapshot silently (#1000 review F17)."""
+    root = tmp_path / "vault"
+    root.mkdir()
+    note = root / "note.md"
+    note.write_text("# " + ("word " * 40), encoding="utf-8")
+    state, initial = _stable(Scanner(root), VaultState())
+    note_id = initial[0].payload["note_id"]
+
+    lowered = Scanner(root, max_note_bytes=16)
+    state = lowered.observe(state).state  # the cap change leaves the note pending
+    note.rename(root / "Note.md")
+    result = lowered.observe(state)
+    excluded = [change for change in result.changes if change.type == "obsidian.note_excluded"]
+    assert [change.payload["path"] for change in excluded] == ["Note.md"]
+    assert excluded[0].payload["note_id"] == note_id
+    assert excluded[0].payload["reason"] == "oversized"
 
 
 def test_raising_the_note_size_limit_reindexes_a_cached_oversized_note(tmp_path: Path) -> None:

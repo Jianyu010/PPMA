@@ -42,8 +42,13 @@ _H1 = re.compile(r"^\s*#\s+(.+?)\s*#*\s*$")
 _FENCED_CODE = re.compile(r"(?ms)^\s{0,3}(\x60{3,}|~~~+).*?^\s{0,3}\1[^\n]*$")
 _AUTH = re.compile(r"(?i)\b(authorization|proxy-authorization)(\s*[:=]\s*)[^\r\n]*")
 _SECRET = re.compile(
-    r"(?i)\b(api[_ -]?key|access[_ -]?token|client[_ -]?secret|password)"
-    r"(\s*[:=]\s*)([^\s,;]+)"
+    # No leading boundary and a whole-line value: openai_api_key, db_password and other
+    # underscore-prefixed names are matched, and a multi-word value is dropped whole
+    # (#1000 review F15).
+    r"(?i)(api[_ -]?key|access[_ -]?token|client[_ -]?secret"
+    r"|[a-z0-9]+[_-]key|[a-z0-9]+[_-]token|[a-z0-9]+[_-]secret"
+    r"|token|secret|passw(?:or)?d)"
+    r"(\s*[:=]\s*)[^\r\n]*"
 )
 _BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
 
@@ -240,46 +245,64 @@ class Scanner:
         ) or (
             previous.max_note_bytes is not None and previous.max_note_bytes != self.max_note_bytes
         )
-        spellings: dict[str, list[str]] = {}
-        for path in entries:
-            spellings.setdefault(os.path.normcase(path), []).append(path)
         earlier_spellings: dict[str, list[str]] = {}
         for path in previous.notes:
-            earlier_spellings.setdefault(os.path.normcase(path), []).append(path)
+            earlier_spellings.setdefault(path.casefold(), []).append(path)
+        handled_earlier: dict[str, str] = {}
+        excluded_from: dict[str, NoteRecord] = {}
+
+        def alias_of(relative: str, meta: FileMeta) -> str | None:
+            """The one prior spelling this entry is the same file as, if any.
+
+            Case folding covers both Windows and macOS here; requiring the file identity
+            (or an identical signature where the filesystem has no stable id) keeps two
+            genuinely different files on a case-sensitive filesystem apart
+            (#1000 review F11).
+            """
+            prior = earlier_spellings.get(relative.casefold(), [])
+            if len(prior) != 1 or prior[0] in entries:
+                return None
+            old = previous.notes[prior[0]]
+            if (old.file_id is not None and old.file_id == meta.file_id) or (
+                old.signature == meta.signature
+            ):
+                return prior[0]
+            return None
 
         def carry(relative: str, old: NoteRecord, earlier: str | None) -> NoteRecord:
             """Keep a note's identity while only its path spelling settles (#1000 review F11)."""
             note = replace(old, path=relative) if old.path != relative else old
             if earlier is not None:
                 renamed[relative] = (earlier, old)
+                handled_earlier[earlier] = relative
             return note
 
         for relative, meta in entries.items():
             old = previous.notes.get(relative)
-            earlier: str | None = None
-            if old is None:
-                prior = earlier_spellings.get(os.path.normcase(relative), [])
-                if len(prior) == 1 and prior[0] not in entries:
-                    # The same file under a different case. A case-insensitive filesystem
-                    # still resolves the old spelling, so this must not read as an
-                    # exclusion followed by a brand-new note (#1000 review F11).
-                    earlier = prior[0]
-                    old = previous.notes[earlier]
+            earlier = alias_of(relative, meta) if old is None else None
+            if earlier is not None:
+                old = previous.notes[earlier]
+            # Auxiliary state is keyed by the spelling the previous scan used, so a
+            # rename that only changes case must read it under that spelling
+            # (#1000 review F16).
+            key = earlier or relative
             if (
                 old is not None
                 and old.signature == meta.signature
                 and not mode_changed
                 # A pending entry is a read still owed: an unchanged signature must not
                 # short-circuit it, or a mode change would never re-read the note.
-                and relative not in previous.pending
+                and key not in previous.pending
             ):
                 stable_notes[relative] = carry(relative, old, earlier)
                 continue
-            if previous.excluded.get(relative) == meta.signature and not mode_changed:
+            if previous.excluded.get(key) == meta.signature and not mode_changed:
                 new_excluded[relative] = meta.signature
+                if earlier is not None:
+                    handled_earlier[earlier] = relative
                 continue
 
-            pending = previous.pending.get(relative)
+            pending = previous.pending.get(key)
             same_pending = (
                 pending is not None and tuple(pending.get("signature", ())) == meta.signature
             )
@@ -318,11 +341,17 @@ class Scanner:
             if note is None:
                 excluded[relative] = reason or "oversized"
                 new_excluded[relative] = meta.signature
+                if earlier is not None and old is not None:
+                    # The renamed note is now private or oversized: report the exclusion
+                    # under the identity PPMA still knows (#1000 review F17).
+                    excluded_from[relative] = old
+                    handled_earlier[earlier] = relative
                 continue
             if old is not None:
                 note = replace(note, note_id=old.note_id)
                 if earlier is not None:
                     renamed[relative] = (earlier, old)
+                    handled_earlier[earlier] = relative
             else:
                 new_paths.add(relative)
             stable_notes[relative] = note
@@ -331,9 +360,9 @@ class Scanner:
         for relative, old in previous.notes.items():
             if relative in entries or relative in stable_notes or relative in excluded:
                 continue
-            if len(spellings.get(os.path.normcase(relative), [])) == 1:
-                # The file is present under another case and carries its identity through
-                # the loop above; it was not excluded (#1000 review F11).
+            if relative in handled_earlier:
+                # The same file is present under another spelling and carried its
+                # identity, exclusion or owed read through the loop above.
                 continue
             if self._exists_but_excluded(relative):
                 excluded[relative] = "ignored_or_symlink"
@@ -372,6 +401,8 @@ class Scanner:
         changes: list[Change] = []
         for relative, reason in excluded.items():
             old = previous.notes.get(relative)
+            if old is None:
+                old = excluded_from.get(relative)
             if old is not None:
                 changes.append(
                     Change(

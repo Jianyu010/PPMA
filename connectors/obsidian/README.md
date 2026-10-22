@@ -39,9 +39,10 @@ cursor, rather than producing mass false deletions.
   boundaries are not followed.
 - Note bodies are read locally to compute a content hash and parse explicit tags and links. Full
   bodies and hashes stay local. Event excerpts are off by default; --include-excerpts opts in to a
-  redacted excerpt of at most 800 characters, with fenced code omitted. Common key/token/password
-  fields and whole authorization headers (Bearer and every other scheme) are redacted before an
-  excerpt is emitted.
+  redacted excerpt of at most 800 characters, with fenced code omitted. Common key/token/secret/
+  password fields — including underscore-prefixed names such as openai_api_key or db_password — and
+  whole authorization headers (Bearer and every other scheme) are redacted, value to end of line,
+  before an excerpt is emitted.
 - Events carry the relative path, stable note identity, modification time, explicit tags and
   Markdown/Wikilinks. Link and tag relations are emitted only when the source text supports them;
   each includes the physical source line number and only its bounded, redacted link/tag token
