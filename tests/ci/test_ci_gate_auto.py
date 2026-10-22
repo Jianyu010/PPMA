@@ -28,6 +28,7 @@ from scripts.ci_gate import (
     GitHub,
     auto,
     auto_for_sha,
+    finish,
     guard,
     sweep,
     verdict,
@@ -843,7 +844,7 @@ def test_a_fresh_read_lists_again_past_the_runs_listing(monkeypatch: pytest.Monk
             {"number": 9, "state": "open", "head": {"sha": SHA}},
         ]
     ).encode()
-    _asked, urlopen = _serving(*([500] * 4), before, *([500] * 4), after, *([500] * 4))
+    _asked, urlopen = _serving(*([500] * 4), before, after)
     monkeypatch.setattr(urllib.request, "urlopen", urlopen)
     gh = GitHub("o/r", "t")
     assert gh.open_pulls_with_head(SHA) == [7]
@@ -869,6 +870,36 @@ def test_the_check_after_a_success_write_reads_the_open_prs_fresh() -> None:
     auto(gh, 7, REQUIRED, "run")
     assert [state for _, state, _ in gh.posted] == ["success"]
     assert gh.fresh_reads == [False, True]
+
+
+def test_finish_reads_the_open_prs_fresh() -> None:
+    # A PR opened since the run's listing must be seen before `finish` posts success (#1231).
+    gh = _FreshAfterWrite()
+    finish(gh, 7, SHA, "success", "run", REQUIRED)
+    assert gh.fresh_reads[0] is True  # finish's own check; the route it hands over to follows
+
+
+def test_once_the_commit_route_is_down_a_run_stops_trying_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+    pulls = json.dumps(
+        [
+            {"number": 7, "state": "open", "head": {"sha": SHA}},
+            {"number": 8, "state": "open", "head": {"sha": "f" * 40}},
+        ]
+    ).encode()
+    asked, urlopen = _serving(*([500] * 4), pulls, pulls)
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    gh = GitHub("o/r", "t")
+    assert gh.open_pulls_with_head(SHA) == [7]
+    tried = len(asked)
+    # Each try of the route costs 1+2+4 s of backoff (#1231): later reads skip it this run.
+    assert gh.open_pulls_with_head("f" * 40) == [8]
+    assert gh.open_pulls_with_head(SHA, fresh=True) == [7]
+    later = [request.full_url for request in asked[tried:]]
+    assert not any("/commits/" in url for url in later)
+    assert len(later) == 1  # only the fresh read listed again
 
 
 def test_open_pulls_do_not_hide_a_4xx(monkeypatch: pytest.MonkeyPatch) -> None:

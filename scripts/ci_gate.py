@@ -216,14 +216,19 @@ class GitHub:
         ``/commits/{sha}/pulls`` is the cheap read, but GitHub has answered it with a 5xx for
         every try while other routes worked (#1208): then the open PRs are listed instead —
         once per run, so every later fallback reuses that listing (#1218). A ``fresh`` read,
-        the check after a write, lists them again: a PR may have opened since.
+        a check that guards a success write, lists them again: a PR may have opened since.
+        Once the route has failed, the run stops trying it: each try costs its backoff (#1231).
         """
-        try:
-            data = self.call("GET", f"/commits/{sha}/pulls?per_page=100") or []
-        except urllib.error.HTTPError as exc:
-            if exc.code not in RETRY_5XX:
-                raise
-            if self._open_pulls is None or fresh:
+        if self._open_pulls is None:
+            try:
+                data = self.call("GET", f"/commits/{sha}/pulls?per_page=100") or []
+            except urllib.error.HTTPError as exc:
+                if exc.code not in RETRY_5XX:
+                    raise
+                self._open_pulls = self.pages("/pulls?state=open")
+                data = self._open_pulls
+        else:
+            if fresh:
                 self._open_pulls = self.pages("/pulls?state=open")
             data = self._open_pulls
         return sorted(
@@ -1187,7 +1192,7 @@ def finish(
     if result != "success":
         gh.status(sha, "failure", "scenario gate failed", run_url)
         return
-    others = [n for n in gh.open_pulls_with_head(sha) if n != number]
+    others = [n for n in gh.open_pulls_with_head(sha, fresh=True) if n != number]
     tier1 = tier1_problems(gh.check_runs(sha), required)
     if others:
         shared = ", ".join(f"#{n}" for n in others)
