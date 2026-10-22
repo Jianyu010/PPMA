@@ -39,17 +39,19 @@ UNHELD = frozenset({"none", "unknown"})
 """Holders that say nobody holds the work."""
 
 
-def is_bare_hold(entry: Entry) -> bool:
+def is_bare_hold(entry: Entry, open_work: Sequence[OpenWorkItem] = ()) -> bool:
     """Whether ``entry`` is only an app's report that nobody holds a piece of its work (#1107).
 
     Such a commitment (an inbox thread, an unassigned issue) carries rule 15's gate, so it stays
     active and the Commander's rule 15 reads it, but it says nothing PPMA knows or has to do, so
     no surface shows it. It shows the moment anything else is true: an event other than
-    ``app.holder`` shaped it, someone holds it, it was offered or handed over, or PPMA claims it.
+    ``app.holder`` shaped it, someone holds it, it was offered or handed over, PPMA claims it, or
+    open work hangs on it (``open_work``, the entry's own items; #1112 F3).
     """
     hold = entry.hold
     return (
-        hold is not None
+        not open_work
+        and hold is not None
         and hold.holder in UNHELD
         and not hold.offered
         and hold.handover is None
@@ -61,20 +63,24 @@ def is_bare_hold(entry: Entry) -> bool:
     )
 
 
-def on_surface(entry: Entry) -> bool:
+def on_surface(entry: Entry, open_work: Sequence[OpenWorkItem] = ()) -> bool:
     """Whether ``entry`` belongs on a surface at all: active and not a bare hold (#1107)."""
-    return entry.active and not is_bare_hold(entry)
+    return entry.active and not is_bare_hold(entry, open_work)
 
 
 def split(
-    entries: Iterable[Entry], thresholds: Mapping[str, float]
+    entries: Iterable[Entry],
+    thresholds: Mapping[str, float],
+    open_work: Mapping[str, Sequence[OpenWorkItem]] | None = None,
 ) -> tuple[list[Entry], list[Entry]]:
     """Entries on a surface by side, ``(external, internal)``: per-category or default
-    threshold. Bare holds (``is_bare_hold``) are on neither (#1107)."""
+    threshold. Bare holds (``is_bare_hold``) are on neither (#1107); an entry with open work in
+    ``open_work`` is never bare."""
     external: list[Entry] = []
     internal: list[Entry] = []
+    work = open_work or {}
     for entry in entries:
-        if not on_surface(entry):
+        if not on_surface(entry, work.get(entry.entry_id, ())):
             continue
         threshold = thresholds.get(entry.category, DEFAULT_THRESHOLD)
         (external if entry.confidence >= threshold else internal).append(entry)

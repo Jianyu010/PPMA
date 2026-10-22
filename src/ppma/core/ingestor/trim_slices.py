@@ -51,7 +51,7 @@ def slice_ids(
     tokens each (one over-budget entry excepted); a single slice when they all fit."""
     by_category: dict[str, list[Entry]] = {}
     for entry in entries.values():
-        if on_surface(entry):
+        if on_surface(entry, open_work.get(entry.entry_id, ())):
             by_category.setdefault(entry.category, []).append(entry)
     slices: list[list[str]] = [[]]
     used = 0

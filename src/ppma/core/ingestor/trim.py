@@ -133,7 +133,11 @@ class _Asker:
             else []
         )
         if len(slices) <= 1:
-            ids = tuple(entry.entry_id for entry in surfaces.entries.values() if on_surface(entry))
+            ids = tuple(
+                entry.entry_id
+                for entry in surfaces.entries.values()
+                if on_surface(entry, surfaces.open_work.get(entry.entry_id, ()))
+            )
             return [await self.ask(ids, None)]
         bound = asyncio.Semaphore(TRIM_CONCURRENCY)
 

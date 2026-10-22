@@ -208,3 +208,10 @@ def test_a_bare_hold_is_on_no_surface_until_something_else_is_true() -> None:
     for visible in (shaped, held, offered, claimed, unknown_source):
         assert not is_bare_hold(visible)
         assert split([visible], {}) == ([visible], [])
+
+    # #1112 F3: open work hanging on it (a question about the thread) keeps it shown.
+    from ppma.core.surface.render import OpenWorkItem
+
+    asked = OpenWorkItem(kind="command", id="c1", title="Ask", status="sent", since=T0)
+    assert not is_bare_hold(bare, [asked])
+    assert split([bare], {}, {"m1": [asked]}) == ([bare], [])

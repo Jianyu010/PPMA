@@ -151,7 +151,11 @@ def select(surfaces: Surfaces, message: Message) -> tuple[list[Entry], list[Entr
     event_ids = _event_ids(message)
     event_app = message.source.app
     ranked = sorted(
-        (entry for entry in surfaces.entries.values() if on_surface(entry)),
+        (
+            entry
+            for entry in surfaces.entries.values()
+            if on_surface(entry, surfaces.open_work.get(entry.entry_id, ()))
+        ),
         key=lambda entry: (
             -_score(entry, event_tokens, event_ids, event_app, surfaces.open_work),
             entry.times.first_seen,

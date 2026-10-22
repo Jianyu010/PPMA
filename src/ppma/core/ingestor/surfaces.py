@@ -136,7 +136,7 @@ class Surfaces:
 
     def split(self) -> tuple[list[Entry], list[Entry]]:
         """The active entries by surface, ``(external, internal)``."""
-        return split(self.entries.values(), self.thresholds)
+        return split(self.entries.values(), self.thresholds, self.open_work)
 
     def blocks(
         self, now: datetime | None = None, *, task: str = ""
@@ -181,7 +181,8 @@ class Surfaces:
 
     def is_external(self, entry: Entry) -> bool:
         """Whether ``entry`` is (or was) on the external surface."""
-        return on_surface(entry) and entry.confidence >= self.thresholds[entry.category]
+        shown = on_surface(entry, self.open_work.get(entry.entry_id, ()))
+        return shown and entry.confidence >= self.thresholds[entry.category]
 
     def changed_ids(self) -> tuple[str, ...]:
         """The ids created or changed since the working copy was taken, in id order."""
