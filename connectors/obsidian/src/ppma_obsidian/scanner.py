@@ -637,7 +637,12 @@ class Scanner:
             local = relative[len(rule.base) + 1 :] if rule.base else relative
             pattern = rule.pattern
             if rule.directory_only:
-                if local == pattern or local.startswith(pattern + "/"):
+                if "/" in pattern:
+                    if local == pattern or local.startswith(pattern + "/"):
+                        return True
+                # A slash-free directory pattern names a directory at any level, as in
+                # Git, so `drafts/` also excludes `notes/drafts/note.md` (#1000 review F26).
+                elif any(fnmatch.fnmatchcase(part, pattern) for part in local.split("/")):
                     return True
                 continue
             if "/" in pattern:
@@ -816,6 +821,20 @@ class Scanner:
         return payload
 
 
+def _tag_list_item(line: str) -> str | None:
+    """Return one multiline tag-list item, or None when the line is not a list item.
+
+    YAML list items may be indented under their key or aligned with it, and a ``#``
+    preceded by whitespace starts a comment, so ``- private  # keep local`` still tags
+    the note private (#1000 review F25).
+    """
+    item = line.strip()
+    if not item.startswith("-"):
+        return None
+    value = item.lstrip("-").strip()
+    return re.split(r"\s+#", value, maxsplit=1)[0].strip().strip("'\"")
+
+
 def _frontmatter_is_private(metadata: str) -> bool:
     """Fail closed for simple YAML tags: [private] and multiline tag lists."""
     if _PRIVATE_WORD.search(
@@ -834,9 +853,9 @@ def _frontmatter_is_private(metadata: str) -> bool:
             if _PRIVATE_WORD.search(value):
                 return True
             continue
-        if in_tags and line[:1].isspace():
-            value = line.strip().lstrip("-").strip().strip("'\"")
-            if _PRIVATE_WORD.fullmatch(value):
+        item = _tag_list_item(line)
+        if in_tags and item is not None:
+            if _PRIVATE_WORD.fullmatch(item):
                 return True
         elif line.strip():
             in_tags = False
@@ -854,10 +873,10 @@ def _frontmatter_tags(metadata: str) -> tuple[str, ...]:
             in_tags = not bool(value.strip())
             tags.extend(re.findall(r"(?<![\w-])#?([A-Za-z0-9_/-]{1,64})(?![\w-])", value))
             continue
-        if in_tags and line[:1].isspace():
-            value = line.strip().lstrip("-").strip().strip("'\"")
-            if value:
-                tags.extend(re.findall(r"(?<![\w-])#?([A-Za-z0-9_/-]{1,64})(?![\w-])", value))
+        item = _tag_list_item(line)
+        if in_tags and item is not None:
+            if item:
+                tags.extend(re.findall(r"(?<![\w-])#?([A-Za-z0-9_/-]{1,64})(?![\w-])", item))
         elif line.strip():
             in_tags = False
     return tuple(tags)

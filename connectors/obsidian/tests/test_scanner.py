@@ -185,6 +185,26 @@ def test_private_yaml_tag_lists_are_excluded(tmp_path: Path) -> None:
     assert state.notes["public.md"].tags == ("study", "research")
 
 
+def test_private_tag_list_items_with_comments_or_no_indent_are_excluded(tmp_path: Path) -> None:
+    """A YAML tag-list item is an item whether indented or not, and its trailing comment
+    is not part of the value (#1000 review F25)."""
+    root = tmp_path / "vault"
+    root.mkdir()
+    (root / "commented.md").write_text(
+        "---\ntags:\n  - private  # keep local\n---\n# Secret one\n", encoding="utf-8"
+    )
+    (root / "unindented.md").write_text(
+        "---\ntags:\n- private\n---\n# Secret two\n", encoding="utf-8"
+    )
+    (root / "public.md").write_text(
+        "---\ntags:\n- study  # public notes\n---\n# Public\n", encoding="utf-8"
+    )
+    state, changes = _stable(Scanner(root, include_excerpts=True), VaultState())
+    assert [change.payload["path"] for change in changes] == ["public.md"]
+    assert set(state.notes) == {"public.md"}
+    assert state.notes["public.md"].tags == ("study",)
+
+
 def test_obvious_private_and_configuration_paths_are_never_indexed(tmp_path: Path) -> None:
     root = tmp_path / "vault"
     (root / ".obsidian").mkdir(parents=True)
@@ -372,6 +392,23 @@ def test_cli_directory_exclusion_pattern_honors_trailing_slash(tmp_path: Path) -
     (root / "visible.md").write_text("# Visible\n", encoding="utf-8")
     _, changes = _stable(Scanner(root, excludes=("Journal/",)), VaultState())
     assert [change.payload["path"] for change in changes] == ["visible.md"]
+
+
+def test_a_slash_free_directory_pattern_matches_nested_directories(tmp_path: Path) -> None:
+    """`drafts/` names a directory at any level, as it does in Git, so a nested drafts
+    directory is excluded too (#1000 review F26)."""
+    root = tmp_path / "vault"
+    (root / "notes" / "drafts").mkdir(parents=True)
+    (root / "notes" / "kept.md").write_text("# Kept\n", encoding="utf-8")
+    (root / "notes" / "drafts" / "nested.md").write_text("# Nested\n", encoding="utf-8")
+    (root / ".gitignore").write_text("drafts/\n", encoding="utf-8")
+
+    _, changes = _stable(Scanner(root), VaultState())
+    assert [change.payload["path"] for change in changes] == ["notes/kept.md"]
+
+    (root / ".gitignore").unlink()
+    _, excluded = _stable(Scanner(root, excludes=("drafts/",)), VaultState())
+    assert [change.payload["path"] for change in excluded] == ["notes/kept.md"]
 
 
 def test_private_frontmatter_with_yaml_comment_is_excluded(tmp_path: Path) -> None:
