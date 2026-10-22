@@ -373,6 +373,15 @@ class Scanner:
         )
 
         def visit(directory: Path, base: str, inherited: tuple[IgnoreRule, ...]) -> None:
+            # Windows directory junctions are reparse points that are not always symlinks.
+            # Check before opening a nested .gitignore or enumerating a directory.
+            if base:
+                if directory.is_symlink() or directory.is_junction():
+                    return
+                try:
+                    directory.resolve(strict=True).relative_to(self.root)
+                except (OSError, ValueError):
+                    return
             rules = (*inherited, *self._read_ignore_file(directory, base))
             try:
                 entries = sorted(os.scandir(directory), key=lambda entry: entry.name.casefold())
@@ -394,7 +403,14 @@ class Scanner:
                 if self._ignored(relative, rules, extra_rules):
                     continue
                 if is_dir:
-                    visit(Path(entry.path), relative, rules)
+                    child = Path(entry.path)
+                    if child.is_junction() or child.is_symlink():
+                        continue
+                    try:
+                        child.resolve(strict=True).relative_to(self.root)
+                    except (OSError, ValueError):
+                        continue
+                    visit(child, relative, rules)
                     continue
                 if (
                     not entry.is_file(follow_symlinks=False)
