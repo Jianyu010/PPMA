@@ -1,7 +1,8 @@
 """What the connector tells PPMA it can do (docs/contract.md §5).
 
 Sensing covers every calendar and list; tools act only on PPMA's own calendar and list (the
-own-space rule, PPMA#402): nothing outward, no invitations, no edits to the user's own items.
+own-space rule, PPMA#402) and, for events, on a calendar the owner switched on in PPMA's Privacy
+panel (ADR-0037 Amendment 1, ``writable`` on the event): nothing outward, no invitations.
 
 Every event is labelled ``personal`` for the flow policy (ADR-0033): what is in someone's calendar
 may reach another app only once the owner clears that app for personal information.
@@ -42,6 +43,17 @@ EVENT_FIELDS: dict[str, Any] = {
     "calendar": {"type": "string", "description": "Name of the calendar it is in."},
     "location": {"type": ["string", "null"]},
     "ppma": {"type": "boolean", "description": "True for items in PPMA's own calendar."},
+    "calendar_id": {
+        "type": "string",
+        "description": "Identifier of its calendar: the calendar_id of add_block, usable only "
+        "when the event is writable.",
+    },
+    "writable": {
+        "type": "boolean",
+        "description": "True when PPMA may move or delete it: it is in PPMA's own calendar, or "
+        "the owner switched its calendar on in PPMA's Privacy panel. When false, a change is "
+        "refused, so do not plan to move or delete it.",
+    },
 }
 REMINDER_FIELDS: dict[str, Any] = {
     "id": _ID,
@@ -115,26 +127,30 @@ MANIFEST = AppManifest(
     tools=(
         _tool(
             "add_block",
-            "Add an event to the PPMA calendar.",
+            "Add an event to the PPMA calendar (or to a calendar the owner allowed).",
             {
                 "title": {"type": "string"},
                 "start": _TIME,
                 "end": _TIME,
                 "location": {"type": "string"},
+                "calendar_id": {
+                    "type": "string",
+                    "description": "Only a calendar the owner allowed; omit for the PPMA calendar.",
+                },
             },
             ["title", "start", "end"],
             ToolEffect.CREATE,
         ),
         _tool(
             "move_block",
-            "Move an event in the PPMA calendar to a new time.",
+            "Move an event to a new time (writable events only).",
             {"id": _ID, "start": _TIME, "end": _TIME},
             ["id", "start", "end"],
             ToolEffect.UPDATE,
         ),
         _tool(
             "remove_block",
-            "Delete an event from the PPMA calendar.",
+            "Delete an event (writable events only).",
             {"id": _ID},
             ["id"],
             ToolEffect.DELETE,

@@ -456,6 +456,26 @@ export const holding = {
   get: async () => clone(HOLDING),
 };
 
+const WRITE_SCOPE = {
+  space: "me",
+  apps: sample
+    ? [
+        {
+          app: "eventkit",
+          targets: [
+            { id: "c1", title: "Xiaohuolong008", group: "Gmail", allowed: false, pinned: false, set_at: null },
+            { id: "c2", title: "LZ_Meetings", group: "Gmail", allowed: false, pinned: false, set_at: null },
+            { id: "c3", title: "Home", group: "iCloud", allowed: true, pinned: true, set_at: minutesAgo(600) },
+          ],
+        },
+      ]
+    : [],
+};
+
+export const writeScope = {
+  get: async () => clone(WRITE_SCOPE),
+};
+
 // ------------------------------------------------------------------ what PPMA knows (read-only)
 
 const ABOUT_ME = sample

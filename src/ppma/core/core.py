@@ -21,6 +21,7 @@ from ppma_contracts.envelope import Message
 from ppma_contracts.flow import Clearance, ClearanceLevel, FlowPolicy, LabelSetting, Sensitivity
 from ppma_contracts.holding import HoldingPolicy, TakeOpenSetting
 from ppma_contracts.manifest import AppManifest, ManifestReceipt
+from ppma_contracts.write_scope import WriteScope, WriteTarget, WriteTargetInfo
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +117,16 @@ class Core(Protocol):
     async def holding_policy(self, space: str) -> HoldingPolicy: ...
 
     async def set_take_open(self, space: str, app: str, take_open: bool) -> TakeOpenSetting: ...
+
+    async def write_scope(self, space: str, *, only_app: str | None = None) -> WriteScope: ...
+
+    async def report_write_targets(
+        self, space: str, app: str, targets: list[WriteTargetInfo]
+    ) -> WriteScope: ...
+
+    async def set_write_target(
+        self, space: str, app: str, target: str, allowed: bool
+    ) -> WriteTarget: ...
 
     async def timezone(self, space: str) -> UserZone: ...
 

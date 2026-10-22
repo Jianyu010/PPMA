@@ -30,6 +30,12 @@ from ppma_contracts.manifest import AppManifest, ManifestReceipt
 from ppma_contracts.memory import MemoryView, MemoryViewList
 from ppma_contracts.plans import PlansResponse
 from ppma_contracts.tokens import AppToken, AppTokenRequest, AppTokenRevocation
+from ppma_contracts.write_scope import (
+    WriteScope,
+    WriteTarget,
+    WriteTargetRequest,
+    WriteTargetsReport,
+)
 
 Method = Literal["GET", "POST", "PUT", "DELETE"]
 
@@ -235,6 +241,35 @@ ROUTES: tuple[Route, ...] = (
         response_model=TakeOpenSetting,
         status_code=200,
         errors=(401, 403, 422),
+    ),
+    Route(
+        method="GET",
+        path="/v0/spaces/{space}/write-scope",
+        operation_id="get_write_scope",
+        summary="Read which targets PPMA may change per app: the owner all, an app its own.",
+        response_model=WriteScope,
+        status_code=200,
+        errors=(401,),
+    ),
+    Route(
+        method="PUT",
+        path="/v0/spaces/{space}/write-scope/{app}/targets",
+        operation_id="report_write_targets",
+        summary="An app reports the targets its writes could reach (its own token only).",
+        request_model=WriteTargetsReport,
+        response_model=WriteScope,
+        status_code=200,
+        errors=(401, 403, 422),
+    ),
+    Route(
+        method="PUT",
+        path="/v0/spaces/{space}/write-scope/{app}/targets/{target}",
+        operation_id="set_write_target",
+        summary="Pin whether PPMA may change items in one target of an app; owner only.",
+        request_model=WriteTargetRequest,
+        response_model=WriteTarget,
+        status_code=200,
+        errors=(401, 403, 404, 422),
     ),
 )
 

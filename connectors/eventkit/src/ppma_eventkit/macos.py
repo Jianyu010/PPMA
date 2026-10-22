@@ -8,6 +8,7 @@ share an EventKit identifier, so an occurrence's id here is ``<identifier>@<star
 """
 
 import threading
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -19,9 +20,11 @@ from Foundation import (  # type: ignore[import-untyped, import-not-found, unuse
 
 from ppma_eventkit.store import (
     PPMA_NAME,
+    CalendarInfo,
     Event,
     ListInfo,
     NotFound,
+    NotPpmaItem,
     Reminder,
     check_report,
     ppma_only,
@@ -91,6 +94,7 @@ class EventKitStore:
         can say which access is missing.
         """
         self.ek = EventKit.EKEventStore.alloc().init()
+        self.allowed: frozenset[str] = frozenset()
         self.granted = {kind: self._access(kind, required=create) for kind in (EVENTS, REMINDERS)}
         if create:
             self.calendar = self._own(EVENTS)
@@ -152,6 +156,8 @@ class EventKitStore:
         if raw.hasRecurrenceRules():
             item_id = f"{item_id}@{start.isoformat()}"
         location = raw.location()
+        calendar_id = str(raw.calendar().calendarIdentifier())
+        ppma = _same(raw.calendar(), self.calendar)
         return Event(
             id=item_id,
             title=str(raw.title() or ""),
@@ -160,8 +166,11 @@ class EventKitStore:
             all_day=bool(raw.isAllDay()),
             calendar=str(raw.calendar().title()),
             location=str(location) if location else None,
-            ppma=_same(raw.calendar(), self.calendar),
+            ppma=ppma,
             created_at=_time(raw.creationDate()),
+            calendar_id=calendar_id,
+            writable=ppma
+            or (calendar_id in self.allowed and bool(raw.calendar().allowsContentModifications())),
         )
 
     def _reminder(self, raw: Any) -> Reminder:
@@ -182,6 +191,22 @@ class EventKitStore:
             ppma=_same(raw.calendar(), self.list),
             created_at=_time(raw.creationDate()),
         )
+
+    def calendars(self) -> list[CalendarInfo]:
+        """The calendars PPMA could be allowed to change: writable, not PPMA's own."""
+        return [
+            CalendarInfo(
+                str(c.calendarIdentifier()),
+                str(c.title()),
+                str(c.source().title()) if c.source() is not None else "",
+            )
+            for c in self.ek.calendarsForEntityType_(EVENTS) or []
+            if c.allowsContentModifications() and not _same(c, self.calendar)
+        ]
+
+    def set_allowed(self, calendar_ids: Iterable[str]) -> None:
+        """Calendars the owner switched on in PPMA (learned from PPMA, never from a file)."""
+        self.allowed = frozenset(calendar_ids)
 
     def _raw_event(self, item_id: str) -> Any:
         return self.ek.eventWithIdentifier_(item_id.partition("@")[0])
@@ -242,12 +267,28 @@ class EventKitStore:
         raw = self._raw_reminder(item_id)
         return None if raw is None else self._reminder(raw)
 
-    def add_event(self, title: str, start: datetime, end: datetime, location: str | None) -> Event:
+    def add_event(
+        self,
+        title: str,
+        start: datetime,
+        end: datetime,
+        location: str | None,
+        calendar_id: str | None = None,
+    ) -> Event:
+        target = self.calendar
+        if calendar_id is not None and not (
+            self.calendar is not None and calendar_id == self.calendar.calendarIdentifier()
+        ):
+            if calendar_id not in self.allowed:
+                raise NotPpmaItem("That calendar is not one the owner allowed PPMA to change.")
+            target = self.ek.calendarWithIdentifier_(calendar_id)
+            if target is None or not target.allowsContentModifications():
+                raise NotFound("That calendar no longer exists or cannot be changed.")
         raw = EventKit.EKEvent.eventWithEventStore_(self.ek)
         raw.setTitle_(title)
         raw.setStartDate_(_date(start))
         raw.setEndDate_(_date(end))
-        raw.setCalendar_(self.calendar)
+        raw.setCalendar_(target)
         if location:
             raw.setLocation_(location)
         _check(self.ek.saveEvent_span_commit_error_(raw, THIS_EVENT, True, None))
