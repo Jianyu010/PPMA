@@ -48,6 +48,14 @@ class AppLink(BridgeModel):
     contract_version: str
     linked_at: datetime
     last_seen_at: datetime | None = None
+    # The ledger's traffic stamps (#1137), overlaid by PPMA: when an event from this app was
+    # last recorded and when a command to it was last issued. The bridge reports metadata only,
+    # so a card straight from it has neither.
+    last_event_at: datetime | None = None
+    last_command_at: datetime | None = None
+    # Whether those stamps are the ledger's truth (null then means "no traffic") or merely
+    # absent because a degraded read served the bridge's metadata-only card (#1137 review F3).
+    traffic_known: bool = False
 
 
 class FolderRequest(BridgeModel):

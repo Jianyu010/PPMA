@@ -144,7 +144,9 @@ async function call(method, path, body, { signal } = {}) {
   } catch (error) {
     // Intentional cancellation is not a connectivity failure. In particular,
     // read-only usage polling aborts on timeout or when the warning is turned off.
-    if (error?.name === "AbortError") throw error;
+    // AbortSignal.timeout aborts as a TimeoutError; either way a slow read is not
+    // "PPMA is not reachable", or a probe would flip its area to preview (#1137 F10).
+    if (error?.name === "AbortError" || error?.name === "TimeoutError") throw error;
     throw new Missing(t("PPMA is not reachable"));
   }
   if (response.status === 404 || response.status === 405) {
@@ -464,7 +466,7 @@ const appsChanged = (result) => {
 };
 
 export const apps = {
-  list: () => live("apps", () => call("GET", "/_local/apps"), preview.apps.list, PROBE),
+  list: (signal) => live("apps", () => call("GET", "/_local/apps", undefined, { signal }), preview.apps.list, PROBE),
   available: () =>
     live("apps", () => call("GET", "/_local/apps/available"), preview.apps.available, PROBE),
   link: (request) =>
