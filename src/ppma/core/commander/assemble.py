@@ -480,7 +480,7 @@ class _Assembly:
         question = str(answered.args.get("question", ""))
         serves = set(answered.about)
         outcomes = failures.recent(self._view.outcomes, self._settings.now)
-        for ask in asked.recent(self._view.asked, self._settings.now):
+        for ask in asked.within(self._view.asked, self._settings.now):
             if ask.ended != "answered":
                 continue
             same_on_entry = bool(serves & set(ask.about)) and asked.similar(

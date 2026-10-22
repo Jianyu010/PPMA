@@ -120,10 +120,16 @@ def past_asks(records: Iterable[WorkRecord]) -> tuple[PastAsk, ...]:
     return tuple(sorted(found, key=lambda ask: (ask.asked_at, ask.id), reverse=True))
 
 
-def recent(asks: Sequence[PastAsk], now: datetime) -> tuple[PastAsk, ...]:
-    """The asks of the last ``ASKED_WINDOW``, at most ``ASKED_LIMIT``, newest first."""
+def within(asks: Sequence[PastAsk], now: datetime) -> tuple[PastAsk, ...]:
+    """Every ask of the last ``ASKED_WINDOW``, newest first: what the Core's own checks read, so
+    a busy space never pushes an ask out of them (#1067 review F5)."""
     since = now - ASKED_WINDOW
-    return tuple(ask for ask in asks if ask.asked_at >= since)[:ASKED_LIMIT]
+    return tuple(ask for ask in asks if ask.asked_at >= since)
+
+
+def recent(asks: Sequence[PastAsk], now: datetime) -> tuple[PastAsk, ...]:
+    """The asks the ``ASKED`` block shows: :func:`within`, at most ``ASKED_LIMIT``."""
+    return within(asks, now)[:ASKED_LIMIT]
 
 
 def _words(text: str) -> frozenset[str]:
@@ -174,4 +180,5 @@ __all__ = [
     "recent",
     "repeated",
     "similar",
+    "within",
 ]

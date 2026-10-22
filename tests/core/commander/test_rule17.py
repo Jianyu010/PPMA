@@ -54,11 +54,11 @@ def _failed(type_: str) -> Delta:
     return _at(failed, -4, -3)
 
 
-async def _wake(failure: Delta, about: tuple[str, ...]) -> CommandProposal:
+async def _wake(failure: Delta, about: tuple[str, ...], *more: Delta) -> CommandProposal:
     state = InMemoryStateStore(clock=clock)
     await seed_system(state, (health_manifest(), shell_manifest()), usage={HEALTH: "Health app."})
     entries = [entry_delta(entry("s1")), entry_delta(entry("s2", "Sleeps badly"))]
-    await seed(state, SPACE, [*entries, _answered_ask(), failure])
+    await seed(state, SPACE, [*entries, _answered_ask(), failure, *more])
     ask = command(HEALTH, UI_ASK, {"question": QUESTION}, about=about)
     agent = FakeAgent({"command.decide": decide(commands=[ask])}, clock=clock)
     return await commander(state, agent).wake(SPACE, woke(refs=about))
@@ -80,3 +80,19 @@ def test_a_failed_notice_does_not_withhold_an_ask() -> None:
     proposal = asyncio.run(_wake(_failed(UI_NOTIFY), ("s1",)))
     assert [c.type for c in proposal.commands] == [UI_ASK]
     assert not _withheld(proposal)
+
+
+def test_newer_asks_never_push_the_answered_one_out() -> None:
+    """#1067 review F5: rule 17 reads every ask of the window, not the ``ASKED`` block's ten."""
+    newer = [
+        _at(
+            work_delta(f"n{i:02d}", about=("s2",), status="silent", type_=UI_ASK),
+            -2,
+            -1,
+            question=f"Unrelated question number {i} about sleep?",
+        )
+        for i in range(12)
+    ]
+    proposal = asyncio.run(_wake(_failed(RECORD_ECG), ("s1",), *newer))
+    assert proposal.commands == ()
+    assert _withheld(proposal)
