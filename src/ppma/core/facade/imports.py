@@ -608,6 +608,8 @@ class Imports:
         for message_id in ids:
             entry = await self._ledger.get(space, message_id)
             if entry is not None:
+                # #1123 review F14: batch intake repairs a newest-report record too.
+                await self._commit.committer.note_changeability(entry.message)
                 found.append(entry.message)
         return found
 
