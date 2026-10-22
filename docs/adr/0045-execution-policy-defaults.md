@@ -1,0 +1,188 @@
+# ADR-0045: Execution-policy defaults, how thresholds move, and the interruption budget
+
+- Status: Proposed
+- Date: 2026-10-22
+
+## Context
+
+ADR-0006 put the auto-execute-or-ask choice in the app: a policy table per (space, app, tool)
+with `threshold`, `always_ask`, `pinned` and `origin`, seeded from the manifest, moved by PPMA's
+`policy.set_threshold`, never overriding a pinned entry (invariant 11). It left open what the
+numbers are, how they move, and what the user sees (#1031, moved from the retired health suite,
+#1028). The owner added a fifth question: who decides *when* PPMA may interrupt.
+
+What the code does today (2026-10-22):
+
+- **The rule** (`ppma_contracts.manifest.should_auto_execute`, called by the bridge's
+  `Runtime._route`): `effect: none` always runs; otherwise auto iff
+  `confidence >= threshold and not always_ask and not requires_confirmation`.
+- **Defaults.** `ToolDecl.default_threshold` defaults to **0.8** for every effect. The connectors
+  set their own: `eventkit` and `outlook` create/update 0.5, delete 0.7; `gcal` create 0.5; `code`
+  (all `external`) 0.5–0.8; reads 0.0. No tool in the tree sets `requires_confirmation`.
+  `Store.seed_policy` is `INSERT OR IGNORE`, so a changed manifest default never reaches an
+  existing row, even one still at `origin: default`.
+- **Emitted confidence.** The default calibrator prior is 0.5 (`fast`: 0.25). Before
+  `min_labels` (10) judged labels in a bucket, a model command's confidence is
+  `0.5 + 0.5 · (raw − 0.5)`, so it lies in **[0.25, 0.75]**. A new user's calendar therefore
+  auto-creates whenever the model's raw self-rating is ≥ 0.5, auto-deletes at raw ≥ 0.9, and a
+  tool left at the contract's 0.8 never auto-executes until calibration has labels.
+- **Learning.** Calibration learns only from *judged* outcomes (`path: asked`); `auto` outcomes
+  are left out on purpose, so a calibrator never feeds on its own output. Nothing in `src/ppma`
+  issues `policy.set_threshold`: thresholds never move. The bridge applies one without consulting
+  the policy (it is not itself "subject to policy", as ADR-0006 said).
+- **What the user sees.** Nothing: no app or connector shows or edits its table, nothing emits
+  `policy.changed`, and the connectors are headless.
+- **Missing confidence.** `_route` reads a missing confidence as 0.0, so the app asks. A valid
+  command cannot lack one: the envelope requires `confidence` on every command.
+- **Interruptions.** The proactivity dial (#820, `settings/proactivity`) sets which wakes reach
+  the model and `asks_in_row`; it is not a clock or a count. Every `ui.notify`, `ui.ask` and brief
+  reaches the feed and Notification Center at once (ADR-0038 Amendment 1). There are no quiet
+  hours and no daily cap. The S2 story (hold an alert until the usual 07:00 wake) has no
+  mechanism since the demo was removed (#113, ADR-0018 is superseded).
+
+Three knobs are easy to confuse, and this ADR keeps them apart: **confidence** is PPMA's estimate
+that a command is right (calibration, ADR-0006); **threshold** is the user's tolerance for PPMA
+acting unasked on one tool (app-side); **the interruption budget** is when and how often PPMA may
+take the user's attention at all (PPMA-side). The dial (#820) is a fourth: how much PPMA starts.
+
+## Decision
+
+Each point is a recommendation for the owner to accept or change; alternatives follow it.
+
+### 1. Defaults for a new user, per effect
+
+A manifest that sets `default_threshold` keeps it. A tool that does not gets its effect's default:
+
+| effect | threshold | always_ask | new user, before calibration has labels |
+|---|---|---|---|
+| `none` | — (always runs) | — | runs |
+| `create` | 0.6 | no | auto when raw ≥ 0.7, else asks |
+| `update`, reversible | 0.7 | no | auto when raw ≥ 0.9, else asks |
+| `update` not reversible, `delete` | 0.85 | no | always asks until labels lift confidence |
+| `external` | 0.9 | **yes** | always asks (the user lifts it, not PPMA, see 2) |
+
+Why: creating is cheap to undo; an irreversible change is not; an `external` effect (a mail, a
+GitHub comment) is seen by other people and cannot be taken back. 0.85 sits above the cold-start
+ceiling (0.75), so a destructive tool asks until PPMA has earned it on that very tool. `reversible`
+is already in the manifest and the MCP bridge already treats an irreversible update as
+destructive, so the table follows the same line. The connectors' own lower numbers (0.5/0.7) stay
+theirs, but each connector re-checks them against this table in the code follow-up.
+
+Alternatives: one number for everything (today's 0.8: either everything asks at cold start or,
+lowered, deletes are as easy as creates); always ask until learned (safe but PPMA is useless for
+the first weeks, and calibration needs asked outcomes anyway, so the asks are not wasted, but a
+calendar add is not worth a question); per-tool numbers only in each manifest (today: every
+connector author invents a scale).
+
+### 2. How thresholds move
+
+Only through `policy.set_threshold`, never on a pinned entry, and **asymmetric: stricter fast,
+looser slow.**
+
+- **Stricter at once.** Calibration cannot see a wrong `auto` command (it is not a label). So the
+  threshold is what learns from them: when the user undoes or corrects a command that ran `auto`
+  (a `user.correction` or app event linked to it, or a later `rejected`/`modified` follow-up on the
+  same object), PPMA raises that tool's threshold by 0.1 (capped at 0.95), at once, and tells the
+  user in the feed.
+- **Looser slowly.** PPMA lowers a threshold by 0.05 only when, for that tool, the last 10 judged
+  asks were at least 90 % `executed` as issued, at most once per 7 days, and never below the
+  effect's floor (create 0.5, update 0.6, irreversible update and delete 0.75). It tells the user
+  in the feed ("I'll now add calendar events without asking. Undo · Keep asking").
+- **`always_ask` is the user's.** PPMA may set `always_ask: true` (after two corrected autos in a
+  row on one tool) but never clears it. An `external` tool therefore runs unasked only after the
+  user said so.
+- **The user's default changes reach them.** A row at `origin: default` follows its manifest
+  default when the manifest changes (`seed_policy` updates such rows); a `learned` or `user` row
+  does not.
+
+Alternatives: never learn thresholds and let calibration alone raise confidence (simplest, and
+calibration already makes good tools auto over time; but nothing would react to a wrong `auto`,
+which is exactly the case that hurts); symmetric learning toward a target accept rate (moves as
+fast down as up: one lucky week makes deletes automatic); learning without telling the user
+(silent loss of control, against the spirit of invariant 11).
+
+### 3. What the user sees and can pin
+
+**PPMA's own app shows every linked app's policy in one place**, because most apps (the
+connectors) have no settings screen. Per tool: what it does, its effect, and one of three plain
+modes, with the number under "details":
+
+- **Ask me first** (`always_ask`),
+- **Ask when unsure** (threshold; shown as "PPMA must be at least N % sure"),
+- **Just do it** (threshold 0; still asks for a `requires_confirmation` tool).
+
+Each row says who set it (manifest default, learned by PPMA, or you) and has a **pin**. Any change
+the user makes is pinned (`origin: user`); unpinning hands the row back to learning. An app with
+its own settings screen may also show and edit its table; either way the app emits
+`policy.changed`, so PPMA's view stays true.
+
+Getting the user's edit to the app needs a contract addition: the apps report their table (a
+`policy.changed` per row on link, or a `policy` resource), and the owner's edit in PPMA's GUI
+reaches the app as a command the app applies with `origin: user, pinned: true`. That command is
+issued only from an owner action on `/_local`, never from a model decision, so it is not a way
+around invariant 11. Its shape is the follow-up's design work (a contract change: minor bump).
+
+Alternatives: each app shows its own (ADR-0006's picture; impossible for headless connectors);
+numbers only (precise, unreadable); no pin, only edit (then learning overwrites the user's edit
+the next week).
+
+### 4. Missing confidence
+
+**Keep "ask".** A command without confidence cannot pass envelope validation, so the 0.0 in
+`_route` is only reached by a malformed or hand-built command; failing safe (ask) is right.
+`docs/contract.md` §6 states it in the follow-up. Alternatives: reject the command (also safe,
+but the user loses a possibly useful suggestion); use the manifest default as confidence (hides a
+bug and could auto-execute).
+
+### 5. The interruption budget
+
+**An owner setting in PPMA, enforced by the Core, not a memory entry and not per app.**
+
+- **Where.** One record per space, `settings/interruptions`: quiet hours (start and end, in the
+  user's zone, `core/user_zone.py`) and a daily cap on interruptions. Like the dial
+  (`settings/proactivity`) and the pinned zone, only an owner action writes it; learning never
+  moves it (invariant 11). Quiet hours have a *detected* value and a *pinned* one, as the zone
+  does: a sleep/wake pattern an app reports (S2's "usual 07:00 wake") sets the detected window; the
+  owner's choice pins it and wins.
+- **What it governs.** What reaches the user *with a sound or a window*: Notification Center
+  banners and question windows from `ui.notify`, `ui.ask` and briefs. During quiet hours, or once
+  the cap is reached, PPMA still decides and the feed still lists the item at once (ADR-0038
+  Amendment 1 is kept for the feed), but the banner and window wait until quiet hours end; a
+  question whose deadline passes first expires as silence (ADR-0011). Commands that run `auto` in
+  an app interrupt no one and are not counted.
+- **Defaults.** Quiet hours detected, else 22:00–07:00; cap 10 per day at Balanced. The cap is
+  per proactivity level (Quiet 3, Active 15, Eager 20) unless pinned.
+- **No bypass in v0.** An answer to the user's own request is not an interruption (they are
+  there). An urgent-event bypass (a health alarm) is left to a later ADR, with the owner.
+- **In words.** "Don't bother me before 7" in the request box becomes a proposed change to
+  `settings/interruptions` that the owner confirms with one click; it is not stored as a
+  `user.correction`.
+
+Why not a pinned `user.correction`: a correction is memory the model *reads*; it can be weighed,
+superseded by a newer word, or simply not followed. A budget the user sets must hold every time,
+so it is enforced in code, not in a prompt. Why not per app: an app sees only its own
+interruptions, so ten apps with a cap of 5 each still wake the user 50 times; PPMA is the one
+place that sees them all, and the PPMA app is the one that interrupts (ADR-0038). The operating
+system's Focus modes stay the user's outer switch.
+
+## Consequences
+
+- New users get an assistant that adds calendar items on its own and asks before changing,
+  deleting or sending; it gets bolder per tool only as the user approves, and stricter at once
+  after a mistake. Every change of mode is visible and reversible from one screen.
+- The defaults live in `ppma_contracts.manifest` (a default by effect when the manifest gives
+  none), so every app on the bridge gets the same table. A changed default: contracts minor bump
+  and CHANGELOG entry.
+- The Core gains a small learner (`policy.set_threshold` from outcomes and corrections) beside
+  calibration; it reads only through `StateReader` and commits through the `Committer`.
+- The feed and Notification Center stop being the same stream at night: the feed is complete,
+  the banners are budgeted. ADR-0038 Amendment 1's "reaches every place" becomes "reaches the
+  feed at once, the other places within the budget".
+- Follow-ups (each waits for this ADR to be accepted):
+  - #1102 — effect-based default table in `ppma_contracts`, `seed_policy` refreshing
+    `origin: default` rows, connectors re-checked, contract §6 text (points 1, 2, 4).
+  - #1103 — the threshold learner in the Core (point 2).
+  - #1104 — PPMA's settings view of every app's policy, with pins, and the contract addition that
+    carries it (point 3).
+  - #1105 — `settings/interruptions`: quiet hours (detected and pinned), daily cap, held banners
+    and windows (point 5).
