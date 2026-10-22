@@ -54,7 +54,7 @@ install_one() {
     --with "$WHEELS"/ppma_contracts-*.whl --with "$WHEELS"/ppma_bridge-*.whl \
     "$out"/*.whl || return 1
   rm -rf "$out"
-  login_mode="$(sed -n 's/^login *= *"\\([^"]*\\)".*/\\1/p' "$dir/pyproject.toml" | head -n 1)"
+  if grep -Eq '^login *= *"manual"' "$dir/pyproject.toml"; then login_mode=manual; else login_mode=auto; fi
   if [ "$PLATFORM" != darwin ] || [ "$login_mode" = manual ]; then
     if [ "$name" = obsidian ]; then
       echo "    Run it with: ppma-obsidian --vault PATH (vault selection is always explicit)"
