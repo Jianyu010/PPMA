@@ -1,1 +1,0 @@
-- 2026-10-21 — **Invalid model usage is normalized (#991)**: HTTP and Claude Code adapters treat non-finite provider token counts as invalid usage rather than raising `OverflowError`; offline regressions cover malformed usage and physical-call accounting.

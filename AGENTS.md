@@ -30,6 +30,18 @@ them verbatim to `docs/status-log.md` and deletes the files. The ten newest summ
 changes since the last night are in `docs/status/`. Each entry describes what was true on its
 date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-22 — **Since the last nightly** (52 changes, in `docs/status-log.md`): The PR relevance
+  gate (#924, #1027) now waits twenty merges or linked Issue changes and lets main's OpenCode review
+  re-judge; `pr/still-relevant` is an optional override. `PPMA_WORKERS` defaults on and
+  `/_local/status` has a `workers` block (#918). The default model moved to
+  `DeepSeek-V4.1-Flash-1017` via `DEFAULT_LLM_MODEL`/`PPMA_LLM_MODEL` (#1036), and full-surface asks
+  render append-only to hit prompt cache (#677). The GUI and desktop shell speak 简体中文 via Settings →
+  Language and `gui_assets/js/i18n.js`/`desktop/i18n.js` (#946, #1042). Connectors run on the App
+  SDK's plain `ContractClient` (#630); inbox `ui.*` only works in space `me` (#646). Budget and
+  attachment bounds fail closed (#157, #1085). Desktop question windows close after 3 minutes
+  (`PPMA_ASK_IDLE_MS`), similar asks offer up to three past answers (#1043, #1045), and Gmail
+  reports `app.holder` per thread (#1007).
+
 - 2026-10-21 — **Since the last nightly** (28 changes, in `docs/status-log.md`): With
   PPMA_WORKERS=on, Workers now have ADR-0041 foundations (#911), dispatch routing (#915),
   per-mission review (#916), and retire/archive lifecycle (#917); Committer.apply writes
@@ -146,11 +158,6 @@ date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   commands record the memory they relied on. Layered CI drafted (ADR-0021). The package layout
   follows the component map (ADR-0023): `api/`, `runtime/`, `core/`, `missions/`, `storage/`,
   `hyper_agent/`, `common/`, `bootstrap/`; `ARCHITECTURE.md` §2 has the system map.
-
-- 2026-10-12 — **Since the last nightly** (3 changes, in `docs/status-log.md`): The fixture-backed
-  health demo profile (#54) was built: SQLite stores, committed timers with restart reconciliation,
-  deterministic takes. The demo profile and its fixtures are gone since #278 and #113; the SQLite
-  stores and committed timers remain.
 
 ## 3. Read before working
 
