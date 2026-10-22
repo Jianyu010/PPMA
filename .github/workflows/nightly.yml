@@ -79,7 +79,10 @@ jobs:
   soak:
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ${{ fromJSON(vars.SOAK_RUNNER || '["self-hosted","ppma-gate"]') }}
-    timeout-minutes: 180
+    # The job must outlast one phase and its drain, or the driver's own guard can never fire before
+    # GitHub cancels it: 30 asks at the configured limit, plus an hour of setup. 180 min at today's
+    # 120 s; 360 at 600 (#564 F11).
+    timeout-minutes: ${{ max(180, fromJSON(vars.SOAK_LLM_TIMEOUT || '120') / 2 + 60) }}
     permissions:
       contents: read
     outputs:
@@ -261,10 +264,11 @@ jobs:
     needs: [soak]
     if: ${{ always() && github.ref == 'refs/heads/main' }}
     runs-on: ${{ fromJSON(vars.SOAK_RUNNER || '["self-hosted","ppma-gate"]') }}
-    # The job must outlast the tests' waits, which follow the ask limit (tests/live WAIT): a
-    # quarter of SOAK_LLM_TIMEOUT's seconds, in minutes, plus 30. 60 min at today's 120 s; 180 at
-    # 600 (#564 F9).
-    timeout-minutes: ${{ fromJSON(vars.SOAK_LLM_TIMEOUT || '120') / 4 + 30 }}
+    # The job must outlast the tests' own guards, or a slow run is cancelled without its diagnosis.
+    # The longest test settles up to six times, each SETTLE = max(600, 5 * limit + 180) seconds
+    # (tests/live WAIT/SETTLE), plus 20 min of setup: 98 min at today's 120 s; 338 at 600
+    # (#564 F9, F12).
+    timeout-minutes: ${{ max(80, 6 * max(600, 5 * fromJSON(vars.SOAK_LLM_TIMEOUT || '120') + 180) / 60 + 20) }}
     permissions:
       contents: read
     outputs:

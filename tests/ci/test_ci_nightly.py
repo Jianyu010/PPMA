@@ -94,13 +94,34 @@ def test_summaries_are_collected_and_trimmed(tmp_path: Path) -> None:
     assert collect_summaries(None) == ""
 
 
-def test_the_live_job_outlasts_the_ask_path() -> None:
-    """#564 F9: the job's cap follows the ask limit the live tests' waits derive from."""
+def _timeout_line(source: str, job: str, next_job: str) -> str:
+    """The job's own ``timeout-minutes`` line, not a step's."""
+    section = source.split(f"\n  {job}:\n", 1)[1].split(f"\n  {next_job}:\n", 1)[0]
+    return next(line for line in section.splitlines() if line.startswith("    timeout-minutes:"))
+
+
+def test_the_nightly_job_caps_outlast_the_guards_inside_them() -> None:
+    """#564 F9, F11, F12: each job's cap follows the ask limit its own driver/tests derive from.
+
+    The arithmetic is pinned, not only the expression's text: at the 120 s default the soak keeps
+    today's 180 min and the live job gets 98; at the 600 s the PR supports they are 360 and 338.
+    """
     root = Path(__file__).resolve().parents[2]
     source = (root / ".github" / "workflows" / "nightly.yml").read_text()
+    assert _timeout_line(source, "soak", "live") == (
+        "    timeout-minutes: ${{ max(180, fromJSON(vars.SOAK_LLM_TIMEOUT || '120') / 2 + 60) }}"
+    )
+    # One phase and its drain are 30 asks at the limit, plus an hour of setup (#564 F11).
+    assert [max(180, limit / 2 + 60) for limit in (120, 600)] == [180, 360]
+    assert _timeout_line(source, "live", "status-summary") == (
+        "    timeout-minutes: ${{ max(80, 6 * max(600, 5 * fromJSON(vars.SOAK_LLM_TIMEOUT"
+        " || '120') + 180) / 60 + 20) }}"
+    )
+    # The longest live test settles six times, each SETTLE = max(600, 5 * limit + 180), plus 20 min
+    # of setup; a fixed hour would cut a raised limit's run before its own TimeoutError (#564 F12).
+    settle = [max(600, 5 * limit + 180) for limit in (120, 600)]
+    assert [max(80, 6 * seconds / 60 + 20) for seconds in settle] == [98, 338]
     live = source.split("\n  live:\n", 1)[1].split("\n  status-summary:\n", 1)[0]
-    assert "timeout-minutes: ${{ fromJSON(vars.SOAK_LLM_TIMEOUT || '120') / 4 + 30 }}" in live
-    # No fixed hour can stand in for it: 60 min is below what a raised limit's path needs.
     assert "timeout-minutes: 60" not in live
 
 
