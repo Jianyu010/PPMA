@@ -32,7 +32,7 @@ from datetime import datetime, timedelta
 
 from pydantic import ValidationError
 
-from ppma.core.ingestor.user_words import made_by
+from ppma.core.ingestor.user_words import challenge_links, made_by
 from ppma.core.readable import readable
 from ppma.core.surface.entry import Claim, Entries, Entry, JsonValue, Link, LinkKind, Origin, Tier
 from ppma.core.surface.primitives import Actor, add_evidence, create_entry, retire
@@ -81,7 +81,11 @@ def _beside(
     ids: Callable[[], str],
     contradicts: bool = True,
 ) -> Entry:
-    """The user's entry for a correction of ``target``, in its category and tier."""
+    """The user's entry for a correction of ``target``, in its category and tier.
+
+    A correction of the user's own correction of an app's record keeps challenging that record
+    (#1143 review F1): it takes over ``target``'s ``contradicts`` links to app records."""
+    own = (Link(kind=LinkKind.CONTRADICTS, to=target.entry_id),) if contradicts else ()
     new = create_entry(
         entries,
         actor,
@@ -93,7 +97,7 @@ def _beside(
         until=_until(target, actor.at),
         origin=Origin.USER,
         source_app=None,
-        links=(Link(kind=LinkKind.CONTRADICTS, to=target.entry_id),) if contradicts else (),
+        links=tuple(dict.fromkeys((*own, *challenge_links(entries, target)))),
     )
     return add_evidence(entries, actor, new.entry_id, text)
 

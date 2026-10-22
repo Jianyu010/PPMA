@@ -6,8 +6,10 @@ import pytest
 
 from ppma.core.ingestor import prompts
 from ppma.core.ingestor.applying import core_actor
-from ppma.core.ingestor.user_words import answered_requests, restates
-from ppma.core.surface.entry import Evidence, Origin, Tier
+from ppma.core.ingestor.user_words import answered_requests, restates, supersede_contradicted
+from ppma.core.surface.challenges import challenges
+from ppma.core.surface.entry import Entries, EventSource, Evidence, Link, LinkKind, Origin, Tier
+from ppma.core.surface.primitives import Actor, add_evidence
 from tests.core.ingestor.helpers import (
     DECISION,
     EVENT,
@@ -27,6 +29,7 @@ from tests.core.ingestor.helpers import (
     seed,
     user_request,
 )
+from tests.core.surface.helpers import add
 
 pytestmark = pytest.mark.anyio
 
@@ -396,3 +399,48 @@ async def test_the_users_words_never_give_an_app_record_without_an_end_one() -> 
     made = entries_of(proposal)["tennis"]
     assert (made.claim.text, made.until) == ("Tennis at 17:00", None)
     assert "rule 10: kept eventkit's until" in proposal.rationale
+
+
+def test_the_users_newer_word_keeps_challenging_the_apps_record() -> None:
+    """#1154 review F1: rule 14 retires the user's older correction; the newer word takes over
+    its ``contradicts`` link to the app's record, so the record stays challenged."""
+    correction = (EventSource(app="inbox", type="user.correction"),)
+    entries: Entries = {}
+    app = Actor(event_id="ev1", at=at(0), source_app="eventkit", user=False)
+    add(
+        entries,
+        app,
+        entry_id="cal1",
+        text="Tennis 16:30",
+        confidence=1.0,
+        origin=Origin.APP,
+        source_app="eventkit",
+        until=at(30),
+    )
+    first = Actor(event_id="u1", at=at(1), source_app=None, user=True, sources=correction)
+    add(
+        entries,
+        first,
+        entry_id="old",
+        text="Tennis is at 17:30",
+        confidence=1.0,
+        origin=Origin.USER,
+        until=at(30),
+        links=(Link(kind=LinkKind.CONTRADICTS, to="cal1"),),
+    )
+    before = dict(entries)
+    newer = Actor(event_id="u2", at=at(2), source_app=None, user=True, sources=correction)
+    add(
+        entries,
+        newer,
+        entry_id="new",
+        text="Tennis is at 18:00",
+        confidence=1.0,
+        origin=Origin.USER,
+        until=at(30),
+        links=(Link(kind=LinkKind.CONTRADICTS, to="old"),),
+    )
+    add_evidence(entries, newer, "new", "the user said so")
+    supersede_contradicted(entries, before, newer)
+    assert not entries["old"].active
+    assert challenges(entries.values())["cal1"].by == "new"

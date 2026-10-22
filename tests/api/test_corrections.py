@@ -505,3 +505,29 @@ async def test_the_models_paraphrase_beside_an_apps_record_gives_way(tmp_path: P
         entries = await v0.records(app, "surface/entries/")
         paraphrase = next(e for e in entries.values() if e["claim"]["text"] == "Runs at about six")
         assert paraphrase["lifecycle"]["state"] == "retired"
+
+
+@pytest.mark.anyio
+async def test_editing_the_correction_of_an_apps_record_keeps_the_record_challenged(
+    tmp_path: Path,
+) -> None:
+    """#1154 review F1: Edit on the user's own correction of an app's record replaces it; the
+    new statement takes over the challenge, so the record never comes back unchallenged."""
+    first, second = f"Not true: {RUNS}", "Runs Mon-Sat at 06:00"
+    async with v0.v0_backend(tmp_path, _app_record_agent()) as app:
+        await v0.register(app, v0.manifest())
+        record_id = await _learned(app)
+        await v0.post(app, _correction(record_id, "wrong", first))
+
+        async def mine(text: str) -> str | None:
+            view = await v0.about_me(app)
+            found = [s for s in view.statements if s.text == text] if view else []
+            return found[0].id if found else None
+
+        first_id = await v0.wait_for(lambda: mine(first))
+        await v0.post(app, _correction(str(first_id), "replace", second))
+        second_id = await v0.wait_for(lambda: mine(second))
+        view = await v0.about_me(app)
+        assert view is not None
+        record = next(s for s in view.statements if s.id == record_id)
+        assert record.challenged_by == second_id
