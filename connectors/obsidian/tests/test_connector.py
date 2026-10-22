@@ -91,8 +91,12 @@ def test_unchanged_scan_does_not_write_or_serialize_snapshot(
     vault.mkdir()
     (vault / "note.md").write_text("# Same\n", encoding="utf-8")
     client = ContractClient(
-        "http://127.0.0.1:8765", "unpaired",
-        space=DEFAULT_SPACE, app=APP, app_version=VERSION, trust_env=False,
+        "http://127.0.0.1:8765",
+        "unpaired",
+        space=DEFAULT_SPACE,
+        app=APP,
+        app_version=VERSION,
+        trust_env=False,
     )
     runtime = AppRuntime(MANIFEST, client, tmp_path / "runtime" / "app.db")
     try:
@@ -115,9 +119,7 @@ def test_unchanged_scan_does_not_write_or_serialize_snapshot(
         asyncio.run(client.aclose())
 
 
-def test_repeated_scanner_errors_back_off_without_log_spam(
-    monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_repeated_scanner_errors_back_off_without_log_spam(monkeypatch: pytest.MonkeyPatch) -> None:
     connector = object.__new__(Connector)
     connector.poll_seconds = 2.0
     attempts = 0

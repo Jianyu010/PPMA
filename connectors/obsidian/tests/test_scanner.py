@@ -394,9 +394,7 @@ def test_provenance_lines_include_yaml_frontmatter(tmp_path: Path) -> None:
     _, changes = _stable(Scanner(root), VaultState())
     relations = changes[0].payload["relations"]
     assert any(
-        relation["kind"] == "links_to"
-        and relation["target"] == "Algebra"
-        and relation["line"] == 5
+        relation["kind"] == "links_to" and relation["target"] == "Algebra" and relation["line"] == 5
         for relation in relations
     )
     assert any(
@@ -458,3 +456,79 @@ def test_excerpt_is_opt_in_bounded_and_redacts_common_secrets(tmp_path: Path) ->
     assert "sk-test-secret" not in excerpt
     assert "abc.def" not in excerpt
     assert "[redacted]" in excerpt
+
+
+def test_non_bearer_authorization_credentials_are_not_leaked(tmp_path: Path) -> None:
+    """Only the scheme word used to be replaced, leaving Basic/Digest credentials in
+    place (#1000 review F13)."""
+    root = tmp_path / "vault"
+    root.mkdir()
+    (root / "basic.md").write_text(
+        "# Heading\nAuthorization: Basic dXNlcjpwYXNz\nsome later prose\n",
+        encoding="utf-8",
+    )
+    (root / "digest.md").write_text(
+        "# Heading\nProxy-Authorization: Digest opaque-token\n",
+        encoding="utf-8",
+    )
+    _, changes = _stable(Scanner(root, include_excerpts=True), VaultState())
+    excerpts = {change.payload["path"]: change.payload["excerpt"] for change in changes}
+    assert "dXNlcjpwYXNz" not in excerpts["basic.md"]
+    assert "some later prose" in excerpts["basic.md"], "only the header value is dropped"
+    assert "opaque-token" not in excerpts["digest.md"]
+    assert "[redacted]" in excerpts["basic.md"]
+
+
+def test_a_case_only_rename_keeps_identity_without_a_false_exclusion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a case-insensitive filesystem the old spelling still resolves to the renamed
+    file; that is a rename, never an exclusion plus a new note (#1000 review F11)."""
+    root = tmp_path / "vault"
+    root.mkdir()
+    note = root / "note.md"
+    note.write_text("# Same\n", encoding="utf-8")
+    scanner = Scanner(root)
+    state, initial = _stable(scanner, VaultState())
+    note_id = initial[0].payload["note_id"]
+
+    note.rename(root / "Note.md")
+    monkeypatch.setattr(os.path, "normcase", str.casefold)
+    _, changes = _stable(scanner, state)
+    assert _types(changes) == ["obsidian.note_renamed"]
+    assert changes[0].payload["old_path"] == "note.md"
+    assert changes[0].payload["path"] == "Note.md"
+    assert changes[0].payload["note_id"] == note_id
+
+
+def test_raising_the_note_size_limit_reindexes_a_cached_oversized_note(tmp_path: Path) -> None:
+    """The exclusion cache also depends on --max-note-bytes, so raising the cap must
+    re-open notes it had hidden (#1000 review F12)."""
+    root = tmp_path / "vault"
+    root.mkdir()
+    (root / "big.md").write_text("# " + ("word " * 40), encoding="utf-8")
+    state, changes = _stable(Scanner(root, max_note_bytes=16), VaultState())
+    assert changes == []
+    assert "big.md" in state.excluded
+
+    _, changes = _stable(Scanner(root, max_note_bytes=10_000), state)
+    assert _types(changes) == ["obsidian.note_created"]
+    assert changes[0].payload["path"] == "big.md"
+
+
+def test_toggling_excerpts_rewrites_the_snapshot_without_reemitting_notes(tmp_path: Path) -> None:
+    """The excerpt is a projection, not a change: a mode switch must not look like the
+    whole vault was edited (#1000 review F14)."""
+    root = tmp_path / "vault"
+    root.mkdir()
+    (root / "note.md").write_text("# Note\n", encoding="utf-8")
+    state, initial = _stable(Scanner(root), VaultState())
+    assert _types(initial) == ["obsidian.note_observed"]
+
+    state, changes = _stable(Scanner(root, include_excerpts=True), state)
+    assert changes == []
+    assert state.include_excerpts is True
+    assert state.notes["note.md"].excerpt is not None
+
+    _, changes = _stable(Scanner(root), state)
+    assert changes == []

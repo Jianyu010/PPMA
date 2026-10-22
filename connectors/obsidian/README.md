@@ -21,7 +21,9 @@ uv run --project connectors/obsidian ppma-obsidian --vault 'D:\Notes\My Vault' -
 ~~~
 
 The default scan limit is 5,000 Markdown files and 1,000,000 bytes per note. Raise the limits
-explicitly only if the selected vault needs it. Exclusion patterns may be repeated with --exclude.
+explicitly only if the selected vault needs it; raising the per-note byte cap re-opens notes the
+earlier cap had cached as excluded.
+Exclusion patterns may be repeated with --exclude.
 The scanner honors conservative .gitignore exclusions, skips hidden files and directories,
 .obsidian, .trash, .git, node_modules, and all symlinks. Ignore negations never re-include a path.
 An unreadable directory or an exceeded file-count bound fails the whole scan without advancing the
@@ -38,7 +40,8 @@ cursor, rather than producing mass false deletions.
 - Note bodies are read locally to compute a content hash and parse explicit tags and links. Full
   bodies and hashes stay local. Event excerpts are off by default; --include-excerpts opts in to a
   redacted excerpt of at most 800 characters, with fenced code omitted. Common key/token/password
-  fields and bearer tokens are redacted before an excerpt is emitted.
+  fields and whole authorization headers (Bearer and every other scheme) are redacted before an
+  excerpt is emitted.
 - Events carry the relative path, stable note identity, modification time, explicit tags and
   Markdown/Wikilinks. Link and tag relations are emitted only when the source text supports them;
   each includes the physical source line number and only its bounded, redacted link/tag token
@@ -49,9 +52,12 @@ cursor, rather than producing mass false deletions.
   require two stable polls, unchanged content is not re-reported, missing paths require two scans,
   and the snapshot plus queued events commit atomically to the SDK outbox. A stable note identity
   survives renames where the filesystem identity or a unique content fingerprint permits matching.
-  Rename and deletion events use detection time; note `modified_at` stays the original content
-  timestamp. Idle scans do not rewrite unchanged SQLite snapshots; stable exclusions are cached,
-  and transient read failures retry with bounded backoff.
+  A rename that only changes a path's letter case keeps the note's identity on a case-insensitive
+  Windows or macOS filesystem. Rename and deletion events use detection time; note `modified_at`
+  stays the original content timestamp. Idle scans do not rewrite unchanged SQLite snapshots;
+  stable exclusions are cached (keyed to the byte cap that produced them), and transient read
+  failures retry with bounded backoff. Changing --include-excerpts or the per-note byte cap
+  rewrites the snapshot without reporting the unchanged notes as edited.
 
 The pairing-key-protected /_obsidian/status route reports link/connection state, last successful
 scan, per-vault counts, and the last error without returning note content. The connector stores only

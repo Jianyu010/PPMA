@@ -40,8 +40,9 @@ _MD_LINK = re.compile(r"(?<!!)\[([^\]]+)\]\(([^)\s]+)(?:\s+[^)]*)?\)")
 _TAG = re.compile(r"(?<![\w])#([A-Za-z0-9_/-]{1,64})")
 _H1 = re.compile(r"^\s*#\s+(.+?)\s*#*\s*$")
 _FENCED_CODE = re.compile(r"(?ms)^\s{0,3}(\x60{3,}|~~~+).*?^\s{0,3}\1[^\n]*$")
+_AUTH = re.compile(r"(?i)\b(authorization|proxy-authorization)(\s*[:=]\s*)[^\r\n]*")
 _SECRET = re.compile(
-    r"(?i)\b(api[_ -]?key|access[_ -]?token|client[_ -]?secret|password|authorization)"
+    r"(?i)\b(api[_ -]?key|access[_ -]?token|client[_ -]?secret|password)"
     r"(\s*[:=]\s*)([^\s,;]+)"
 )
 _BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")
@@ -97,6 +98,8 @@ class VaultState:
 
     initialized: bool = False
     include_excerpts: bool | None = None
+    max_note_bytes: int | None = None
+    """The size cap that decided which notes were cached as excluded (#1000 review F12)."""
     notes: dict[str, NoteRecord] = field(default_factory=dict)
     pending: dict[str, dict[str, Any]] = field(default_factory=dict)
     missing: dict[str, int] = field(default_factory=dict)
@@ -108,6 +111,7 @@ class VaultState:
             {
                 "initialized": self.initialized,
                 "include_excerpts": self.include_excerpts,
+                "max_note_bytes": self.max_note_bytes,
                 "notes": {path: asdict(note) for path, note in self.notes.items()},
                 "pending": self.pending,
                 "missing": self.missing,
@@ -157,6 +161,7 @@ class VaultState:
             return cls(
                 initialized=bool(value["initialized"]),
                 include_excerpts=value.get("include_excerpts"),
+                max_note_bytes=value.get("max_note_bytes"),
                 notes=notes,
                 pending=dict(value.get("pending", {})),
                 missing={str(path): int(count) for path, count in value.get("missing", {}).items()},
@@ -226,15 +231,49 @@ class Scanner:
         stable_notes: dict[str, NoteRecord] = {}
         new_paths: set[str] = set()
         excluded: dict[str, str] = {}
+        renamed: dict[str, tuple[str, NoteRecord]] = {}
+        # A cap change re-opens notes cached as "oversized"; so does an excerpt toggle
+        # (#1000 review F12). Both rewrite the snapshot rather than the notes.
         mode_changed = (
             previous.include_excerpts is not None
             and previous.include_excerpts != self.include_excerpts
+        ) or (
+            previous.max_note_bytes is not None and previous.max_note_bytes != self.max_note_bytes
         )
+        spellings: dict[str, list[str]] = {}
+        for path in entries:
+            spellings.setdefault(os.path.normcase(path), []).append(path)
+        earlier_spellings: dict[str, list[str]] = {}
+        for path in previous.notes:
+            earlier_spellings.setdefault(os.path.normcase(path), []).append(path)
+
+        def carry(relative: str, old: NoteRecord, earlier: str | None) -> NoteRecord:
+            """Keep a note's identity while only its path spelling settles (#1000 review F11)."""
+            note = replace(old, path=relative) if old.path != relative else old
+            if earlier is not None:
+                renamed[relative] = (earlier, old)
+            return note
 
         for relative, meta in entries.items():
             old = previous.notes.get(relative)
-            if old is not None and old.signature == meta.signature and not mode_changed:
-                stable_notes[relative] = old
+            earlier: str | None = None
+            if old is None:
+                prior = earlier_spellings.get(os.path.normcase(relative), [])
+                if len(prior) == 1 and prior[0] not in entries:
+                    # The same file under a different case. A case-insensitive filesystem
+                    # still resolves the old spelling, so this must not read as an
+                    # exclusion followed by a brand-new note (#1000 review F11).
+                    earlier = prior[0]
+                    old = previous.notes[earlier]
+            if (
+                old is not None
+                and old.signature == meta.signature
+                and not mode_changed
+                # A pending entry is a read still owed: an unchanged signature must not
+                # short-circuit it, or a mode change would never re-read the note.
+                and relative not in previous.pending
+            ):
+                stable_notes[relative] = carry(relative, old, earlier)
                 continue
             if previous.excluded.get(relative) == meta.signature and not mode_changed:
                 new_excluded[relative] = meta.signature
@@ -244,17 +283,20 @@ class Scanner:
             same_pending = (
                 pending is not None and tuple(pending.get("signature", ())) == meta.signature
             )
-            if same_pending and pending is not None:
-                if float(pending.get("retry_after", 0)) > time.time():
-                    new_pending[relative] = pending
-                    if old is not None:
-                        stable_notes[relative] = old
-                    continue
+            if (
+                same_pending
+                and pending is not None
+                and float(pending.get("retry_after", 0)) > time.time()
+            ):
+                new_pending[relative] = pending
+                if old is not None:
+                    stable_notes[relative] = carry(relative, old, earlier)
+                continue
             seen = int(pending.get("seen", 0)) + 1 if same_pending and pending is not None else 1
             if seen < 2:
                 new_pending[relative] = {"signature": list(meta.signature), "seen": seen}
                 if old is not None:
-                    stable_notes[relative] = old
+                    stable_notes[relative] = carry(relative, old, earlier)
                 continue
 
             note, reason, stable = self._read_note(meta)
@@ -268,10 +310,10 @@ class Scanner:
                     "signature": list(meta.signature),
                     "seen": 2,
                     "failures": failures,
-                    "retry_after": time.time() + min(2**min(failures, 6), 60),
+                    "retry_after": time.time() + min(2 ** min(failures, 6), 60),
                 }
                 if old is not None:
-                    stable_notes[relative] = old
+                    stable_notes[relative] = carry(relative, old, earlier)
                 continue
             if note is None:
                 excluded[relative] = reason or "oversized"
@@ -279,6 +321,8 @@ class Scanner:
                 continue
             if old is not None:
                 note = replace(note, note_id=old.note_id)
+                if earlier is not None:
+                    renamed[relative] = (earlier, old)
             else:
                 new_paths.add(relative)
             stable_notes[relative] = note
@@ -286,6 +330,10 @@ class Scanner:
         removed: dict[str, NoteRecord] = {}
         for relative, old in previous.notes.items():
             if relative in entries or relative in stable_notes or relative in excluded:
+                continue
+            if len(spellings.get(os.path.normcase(relative), [])) == 1:
+                # The file is present under another case and carries its identity through
+                # the loop above; it was not excluded (#1000 review F11).
                 continue
             if self._exists_but_excluded(relative):
                 excluded[relative] = "ignored_or_symlink"
@@ -297,7 +345,6 @@ class Scanner:
             else:
                 removed[relative] = old
 
-        renamed: dict[str, tuple[str, NoteRecord]] = {}
         unmatched_removed = dict(removed)
         unmatched_new = {path: stable_notes[path] for path in new_paths if path in stable_notes}
         for attribute in ("file_id", "content_hash"):
@@ -342,7 +389,18 @@ class Scanner:
         for relative, note in stable_notes.items():
             old = previous.notes.get(relative)
             if old is not None:
-                if old.content_hash != note.content_hash or old.excerpt != note.excerpt:
+                if old.path != note.path:
+                    changes.append(
+                        Change(
+                            "obsidian.note_renamed",
+                            {**self._payload(note), "old_path": old.path},
+                            datetime.now(UTC),
+                        )
+                    )
+                elif old.content_hash != note.content_hash:
+                    # The excerpt is a projection of the note the owner opted in or out of:
+                    # a mode change rewrites the snapshot without claiming the notes
+                    # changed (#1000 review F14).
                     changes.append(
                         Change(
                             "obsidian.note_updated",
@@ -388,6 +446,7 @@ class Scanner:
         state = VaultState(
             initialized=initialized,
             include_excerpts=self.include_excerpts,
+            max_note_bytes=self.max_note_bytes,
             notes=stable_notes,
             pending=new_pending,
             missing=new_missing,
@@ -744,15 +803,25 @@ def _as_time(value: str) -> datetime:
     return parsed.astimezone(UTC) if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
 
 
+def _redact(text: str) -> str:
+    """Remove credentials from anything derived from a note before it leaves the vault.
+
+    An authorization header is dropped whole, not just its scheme word, so ``Basic`` and
+    the other non-Bearer schemes cannot leave their credential behind (#1000 review F13).
+    """
+    text = _AUTH.sub(r"\1\2[redacted]", text)
+    text = _BEARER.sub("Bearer [redacted]", text)
+    return _SECRET.sub(r"\1\2[redacted]", text)
+
+
 def _safe_evidence(token: str) -> str:
     """Cite only the actual Markdown link/tag token, never unrelated source-line secrets."""
-    return _SECRET.sub(r"\1\2[redacted]", _BEARER.sub("Bearer [redacted]", token))[:160]
+    return _redact(token)[:160]
 
 
 def _safe_excerpt(body: str) -> str:
     """Return a redacted, code-free excerpt capped below one kilobyte."""
-    without_code = _FENCED_CODE.sub("[code block omitted]", body)
+    # Redact before collapsing lines so an authorization header drops only its own value.
+    without_code = _FENCED_CODE.sub("[code block omitted]", _redact(body))
     compact = " ".join(without_code.split())
-    compact = _BEARER.sub("Bearer [redacted]", compact)
-    compact = _SECRET.sub(r"\1\2[redacted]", compact)
     return compact[:MAX_EXCERPT_CHARS]

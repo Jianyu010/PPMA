@@ -30,7 +30,8 @@ def test_cli_over_limit_check_reports_usage_error_without_traceback(
     (root / "one.md").write_text("one", encoding="utf-8")
     (root / "two.md").write_text("two", encoding="utf-8")
     monkeypatch.setattr(
-        sys, "argv",
+        sys,
+        "argv",
         ["ppma-obsidian", "--vault", str(root), "--max-files", "1", "--check"],
     )
     with pytest.raises(SystemExit) as error:
