@@ -384,6 +384,8 @@ class Scanner:
                 if name.startswith(".") or name in _ALWAYS_SKIP:
                     continue
                 relative = f"{base}/{name}" if base else name
+                if self._private_path(relative):
+                    continue
                 try:
                     if entry.is_symlink():
                         continue
@@ -577,6 +579,18 @@ class Scanner:
             excerpt=excerpt,
         )
         return note, None, True
+
+    @staticmethod
+    def _private_path(relative: str) -> bool:
+        """Skip obviously private path names even when no ignore file is present."""
+        parts = PurePosixPath(relative).parts
+        private_dirs = {"private", "privates", "confidential", "secrets"}
+        if any(part.casefold() in private_dirs for part in parts[:-1]):
+            return True
+        name = parts[-1].casefold() if parts else ""
+        return name in {"private.md", "secret.md", "secrets.md", "confidential.md"} or name.startswith(
+            ("private-", "private_")
+        ) or name.endswith(("_private.md", "_secret.md"))
 
     def _exists_but_excluded(self, relative: str) -> bool:
         """Distinguish a deletion from a file now hidden by privacy/ignore/symlink boundaries."""
