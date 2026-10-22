@@ -123,7 +123,8 @@ class DispatchResult:
     engine-and-model reset test. ``None``: no choice, or the engine's own default."""
     trust_generation: int = 0
     """The chosen engine's trust generation (ADR-0041 point 7): the Core resets the Worker when
-    it changes, since the new trust may not cover the transcript it holds."""
+    it changes on the engine and model the Worker already held, since the new trust may not cover
+    the transcript it holds; a different engine or model is a ``model`` reset first."""
     report_for_worker: str | None = None
     """What the mission did and found, at most about 200 words, for the next mission on the same
     work (ADR-0041 point 2): a proposal the Core reviews before it enters a Worker's transcript.
