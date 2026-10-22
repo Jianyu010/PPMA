@@ -34,6 +34,10 @@ class Statement(ContractModel):
     origin: StatementOrigin
     editable: bool
     updated_at: UtcDatetime
+    challenged_by: str | None = None
+    """The id of the statement that prevails over this one (#1143): the user's correction of an
+    app's record, or another app's newer record. The challenged record stays, as its app holds
+    it; the reader shows the prevailing statement."""
 
 
 class MemoryView(ContractModel):

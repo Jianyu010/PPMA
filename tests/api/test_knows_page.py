@@ -391,8 +391,8 @@ def test_each_editable_statement_offers_edit_wrong_and_forget() -> None:
         """
 assert.deepEqual(labels(itemOf("Runs at 07:00.")), ["Edit", "That's wrong", "Forget this"]);
 assert.deepEqual(labels(itemOf("Holds issue 718.")), [], "held work is corrected in its app");
-// An app's record stays until its app changes it (rule 10): no Forget this there.
-assert.deepEqual(labels(itemOf("Race on Saturday.")), ["Edit", "That's wrong"]);
+// An app's record offers Forget this too (#1143): PPMA stops relying on it, the app keeps it.
+assert.deepEqual(labels(itemOf("Race on Saturday.")), ["Edit", "That's wrong", "Forget this"]);
 """
     )
     assert sent == []
@@ -533,25 +533,43 @@ console.log("ok");
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
-def test_a_correction_beside_an_apps_record_is_done_when_the_users_words_show() -> None:
-    """Rule 10: the app's record stays, so *Sent* ends once the user's own statement is there."""
+def test_a_corrected_apps_record_gives_its_place_to_the_users_word() -> None:
+    """#1143: the app's record stays but is challenged; *Sent* ends once it is, the record
+    leaves the panel and the user's statement says the app itself is unchanged."""
     sent = _correct_run(
         """
 buttonIn(itemOf("Race on Saturday."), "That's wrong").events.click();
 for (let i = 0; i < 4; i++) await settle();
 assert.ok(itemOf("Race on Saturday.").textContent.includes("taking in"));
 statements.push(st("u9", "Not true: Race on Saturday.", "user"));
-for (let i = 0; i < 200 && itemOf("Race on Saturday.").textContent.includes("taking in"); i++) {
+statements.find((s) => s.id === "l4").challenged_by = "u9";
+for (let i = 0; i < 200 && itemOf("Race on Saturday."); i++) {
   await new Promise((r) => setTimeout(r, 50));
   await settle();
 }
-assert.ok(!itemOf("Race on Saturday.").textContent.includes("taking in"), "done");
-assert.deepEqual(labels(itemOf("Race on Saturday.")), ["Edit", "That's wrong"]);
+assert.equal(itemOf("Race on Saturday."), undefined, "the challenged record is not shown");
+buttonIn(root, "Back").events.click();
+cardOf(root, "What you told PPMA").events.click();
+const mine = itemOf("Not true: Race on Saturday.");
+assert.ok(mine.textContent.includes("the app itself is unchanged"));
 """
     )
     assert sent == [
         {"statement_id": "l4", "action": "wrong", "text": "Not true: Race on Saturday."}
     ]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_forget_on_an_apps_record_says_the_app_keeps_it() -> None:
+    sent = _correct_run(
+        """
+buttonIn(itemOf("Race on Saturday."), "Forget this").events.click();
+assert.ok(itemOf("Race on Saturday.").textContent.includes("The app itself keeps it"));
+buttonIn(itemOf("Race on Saturday."), "Forget this").events.click();
+for (let i = 0; i < 4; i++) await settle();
+"""
+    )
+    assert sent == [{"statement_id": "l4", "action": "forget", "text": "Forget: Race on Saturday."}]
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")

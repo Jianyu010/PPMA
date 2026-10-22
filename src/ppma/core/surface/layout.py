@@ -27,6 +27,7 @@ import json
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 
+from ppma.core.surface.challenges import challenges
 from ppma.core.surface.entry import Entry
 from ppma.core.surface.render import OpenWorkItem, entry_line, estimate_tokens
 
@@ -114,8 +115,11 @@ class StableSurface:
         ``render_surface`` returns for the same entries and makes that the new base.
         """
         ordered = sorted(entries, key=lambda entry: (entry.times.first_seen, entry.entry_id))
+        marks = challenges(ordered)
         current = {
-            entry.entry_id: entry_line(entry, open_work.get(entry.entry_id, ()))
+            entry.entry_id: entry_line(
+                entry, open_work.get(entry.entry_id, ()), marks.get(entry.entry_id)
+            )
             for entry in ordered
         }
         work = {entry_id: _work_keys(open_work.get(entry_id, ())) for entry_id in current}

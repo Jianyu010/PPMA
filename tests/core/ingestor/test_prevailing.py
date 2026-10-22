@@ -1,0 +1,93 @@
+"""Rule 19 (#1143): an app's changed report takes back what the user said against it."""
+
+from ppma.core.ingestor.prevailing import yield_to_app
+from ppma.core.surface.entry import Claim, Entries, EventSource, Link, LinkKind, Origin
+from ppma.core.surface.primitives import APP_CHANGED, Actor, add_evidence, retire, set_claim
+from tests.core.surface.helpers import add, at
+
+
+def _actor(app: str | None, *, when: int, event_id: str) -> Actor:
+    if app is None:
+        source = EventSource(app="inbox", type="user.correction")
+        return Actor(event_id=event_id, at=at(when), source_app=None, user=True, sources=(source,))
+    return Actor(event_id=event_id, at=at(when), source_app=app, user=False)
+
+
+def _held() -> Entries:
+    """EventKit's tennis match, and the user's correction of it an hour later."""
+    entries: Entries = {}
+    add(
+        entries,
+        _actor("eventkit", when=0, event_id="ev1"),
+        entry_id="cal1",
+        text="Tennis 16:30",
+        data={"event_id": "EK-42"},
+        confidence=1.0,
+        until=at(30),
+        origin=Origin.APP,
+        source_app="eventkit",
+    )
+    add(
+        entries,
+        _actor(None, when=1, event_id="u1"),
+        entry_id="mine",
+        text="Tennis is at 17:30",
+        confidence=1.0,
+        until=at(30),
+        origin=Origin.USER,
+        links=(Link(kind=LinkKind.CONTRADICTS, to="cal1"),),
+    )
+    return entries
+
+
+def test_the_apps_changed_record_retires_the_correction() -> None:
+    entries = _held()
+    before = dict(entries)
+    report = _actor("eventkit", when=5, event_id="ev2")
+    set_claim(entries, report, "cal1", Claim(text="Tennis 17:30", data={"event_id": "EK-42"}))
+    lines = yield_to_app(entries, before, report)
+    assert lines == ["rule 19: mine gave way to cal1: eventkit reported a change since"]
+    assert entries["mine"].lifecycle.reason == APP_CHANGED
+    assert entries["mine"].lifecycle.replaced_by == "cal1"
+
+
+def test_an_unchanged_re_report_keeps_the_correction() -> None:
+    entries = _held()
+    before = dict(entries)
+    report = _actor("eventkit", when=5, event_id="ev2")
+    add_evidence(entries, report, "cal1", "reported again")
+    set_claim(entries, report, "cal1", entries["cal1"].claim)
+    assert yield_to_app(entries, before, report) == []
+    assert entries["mine"].active
+
+
+def test_another_app_or_the_user_takes_nothing_back() -> None:
+    entries = _held()
+    before = dict(entries)
+    for actor in (
+        _actor("gmail", when=5, event_id="ev2"),
+        _actor(None, when=5, event_id="u2"),
+    ):
+        assert yield_to_app(entries, before, actor) == []
+    assert entries["mine"].active
+
+
+def test_a_new_record_that_replaced_the_old_one_retires_the_correction_too() -> None:
+    entries = _held()
+    before = dict(entries)
+    report = _actor("eventkit", when=5, event_id="ev2")
+    add(
+        entries,
+        report,
+        entry_id="cal2",
+        text="Tennis 17:30",
+        confidence=1.0,
+        until=at(30),
+        origin=Origin.APP,
+        source_app="eventkit",
+    )
+
+    retire(entries, report, "cal1", "moved", replaced_by="cal2")
+    assert yield_to_app(entries, before, report) == [
+        "rule 19: mine gave way to cal2: eventkit reported a change since"
+    ]

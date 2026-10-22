@@ -4,6 +4,14 @@ Semver. While on 0.x, a breaking change bumps the minor version. Consumers must 
 fields and message types (tolerant reader), so additive changes are non-breaking.
 
 ## Unreleased
+Additive (PPMA#1143): a statement says which one prevails over it.
+- `Statement.challenged_by` (optional id): the statement that prevails over this one, the
+  user's correction of an app's record or another app's newer record. The challenged record
+  stays in the view; a reader shows the prevailing one. Additive.
+- `user.correction` semantics on an app's own record: the record stays, `challenged_by` the
+  user's statement (`forget` too). The user's statement is retired when that app later reports
+  a changed record (PPMA spec §14 rule 19); an unchanged re-report does not retire it.
+
 Additive (PPMA#1032): a correction can name what it does to its statement.
 - `UserCorrectionPayload.action` (optional `CorrectionAction`: `replace`, `wrong`, `forget`).
   With `statement_id` PPMA applies it to that statement; absent, or an unknown value (read as

@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from ppma.core.surface.entry import Entries, Entry
+from ppma.core.surface.entry import Entries, Entry, EventSource, Link, LinkKind, Origin
 from ppma.core.surface.layout import (
     IDLE_REBASE,
     SEPARATOR,
@@ -21,7 +21,7 @@ from ppma.core.surface.layout import (
     StableSurface,
     SurfaceLayouts,
 )
-from ppma.core.surface.primitives import retire, set_confidence
+from ppma.core.surface.primitives import Actor, retire, set_confidence
 from ppma.core.surface.render import entry_line, render_surface, split
 from tests.core.ingestor.helpers import (
     DECISION,
@@ -149,6 +149,48 @@ def test_an_entry_that_left_the_surface_rebases_so_its_line_is_never_sent() -> N
     assert third == render_surface(_sides(entries)[0], {})
     assert gone not in third
     assert '"e03"' not in third
+
+
+def test_a_record_challenged_by_a_correction_appends_its_mark_and_keeps_the_base() -> None:
+    """#1143: the ``challenged`` mark changes an OLD record's line without touching it; the
+    line it gets is appended after the separator, the base stays as it was (#677)."""
+    entries = _entries()
+    app = Actor(event_id="ev1", at=at(1), source_app="eventkit", user=False)
+    add(
+        entries,
+        app,
+        entry_id="cal1",
+        text="Tennis 16:30",
+        confidence=1.0,
+        origin=Origin.APP,
+        source_app="eventkit",
+    )
+    layout = StableSurface()
+    first = _render(layout, entries, minute=0)
+    user = Actor(
+        event_id="u1",
+        at=_at(1),
+        source_app=None,
+        user=True,
+        sources=(EventSource(app="inbox", type="user.correction"),),
+    )
+    add(
+        entries,
+        user,
+        entry_id="mine",
+        text="Tennis is at 17:30",
+        confidence=1.0,
+        origin=Origin.USER,
+        links=(Link(kind=LinkKind.CONTRADICTS, to="cal1"),),
+    )
+
+    second = _render(layout, entries, minute=1)
+
+    base, changes = _changes_of(second)
+    assert base == first
+    marked = next(line for line in changes.splitlines() if '"id": "cal1"' in line)
+    assert '"challenged": {"by": "mine"' in marked
+    assert entry_line(entries["cal1"]) in base, "the base keeps the record's unmarked line"
 
 
 def test_successive_changes_to_different_entries_only_append() -> None:

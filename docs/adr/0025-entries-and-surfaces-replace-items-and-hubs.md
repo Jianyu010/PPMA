@@ -1,9 +1,11 @@
 # ADR-0025: Entries and surfaces replace memory items and hubs
 
 - Status: Accepted (2026-10-16, owner, #305)
-- Amended: 2026-10-22 (Amendment 1, proposed, #1122: an app's record stays until its app changes
-  it); 2026-10-22 (Amendment 2, accepted by the owner 2026-10-22, #1032: a correction that names
-  its statement is applied by the Core; `about_me` statements are editable)
+- Amended: 2026-10-22 (Amendment 1, accepted by the owner 2026-10-22, #1122, revised #1143:
+  an app's record stays until its app changes it; a contradicted one is marked `challenged` by
+  the claim stated last); 2026-10-22 (Amendment 2, accepted by the owner 2026-10-22, #1032: a
+  correction that names its statement is applied by the Core; `about_me` statements are
+  editable)
 - Date: 2026-10-16
 - Supersedes: ADR-0016 (memory model: items, tiers, fixed shape), ADR-0018 (the
   surface: hubs and attention); amends ADR-0013 and ADR-0017's scope rule (categories and verbs
@@ -54,7 +56,9 @@ is the default since #307; the pipeline and its memory kernel go with #278.
   as stated and everything else to `inferred` (ADR-0024's tolerant reader covers the values).
 - ARCHITECTURE.md §4–§5 (memory, surface) are rewritten around entries and surfaces (#278 S5).
 
-## Amendment 1 (Proposed 2026-10-22; #1122): an app's record stays until its app changes it
+## Amendment 1 (Accepted 2026-10-22; #1122, #1143): an app's record stays until its app changes it
+
+Accepted by the owner: "Accept ADR-0025 Amendment 1 as revised in #1154."
 
 Context: on 2026-10-22 EventKit reported "Tennis match with friends" 16:30–17:30 (`origin: app`,
 with its `event_id`). The user chose to move it to 17:30–18:30. Two `ingest.trim` passes then
@@ -77,6 +81,37 @@ and no `event_id`, could not issue `eventkit.move_block`.
    dropped and named in the rationale, as every refused primitive is.
 3. User-stated and inferred situations are unchanged: the Core may still retire their attention
    at any time with a reason.
+
+**Revised 2026-10-22 (#1143).** The owner kept points 1–3 and weighed loosening
+them so a correction retires the app's record, then decided against it: "user correction =
+contradiction on the old item, but does not remove it. The old, challenged entry should be more
+clearly marked, so the Commander makes fewer mistakes." Added:
+
+4. **The claim stated last prevails** (primitives rule 11, `core/surface/challenges.py`). An
+   entry's `times.stated` is when its claim was made or changed to something else; evidence, a
+   link or an `until` never moves it. Of the user's explicit correction (an entry a
+   `user.correction` shaped) and apps' records joined by an active `contradicts` link, the one
+   stated last prevails; at the same moment the user's correction prevails over an app, and two
+   apps leave the contradiction open. Every surface marks the other `challenged` (`by`, and a
+   note telling the Commander to act on the prevailing claim and to use a challenged app record
+   only for its ids, to bring that app in line). The mark is derived when entries are rendered,
+   never stored; in the stable layout (#677) a newly marked line is appended after the base like
+   any changed line. A user's wish (`user.request`, #1122) and PPMA's own extractions and
+   inferences mark nothing.
+5. **Another app's newer record** contradicts the older one and prevails over it; the older stays
+   until its app changes it (then it is the newer claim).
+6. **An app's changed report takes back the user's correction** (spec §14 rule 19,
+   `core/ingestor/prevailing.py`, `give_way`): when the app states its record anew after the
+   user's entry, the user's entry is retired, `replaced_by` the record. Restating the record
+   unchanged adds evidence only: the user's correction keeps prevailing (rule 5's user half).
+7. **Forget this on an app's record** is offered again: rule 18 puts a user entry "The user asked
+   PPMA not to rely on this: …" beside the record, linked `contradicts`, so the record is
+   challenged. PPMA's memory changes; the app does not, unless PPMA commands it, and the GUI says
+   so. `about_me` statements carry `challenged_by` (contract, additive); *What PPMA knows* hides
+   a statement another shown one prevails over and notes on the user's correction that the app
+   itself is unchanged.
+8. Rule 10 still protects only `origin: app`: missions' and plan steps' situations and every
+   extracted, inferred or user situation stay retirable when the Core judges them stale.
 
 ## Amendment 2 (Accepted 2026-10-22, owner, #1032)
 
@@ -111,8 +146,9 @@ the user's.
 **With Amendment 1 (#1122).** An app's own record (`origin: app`) states what its app holds and
 stays until that app changes it (primitives rule 10), so rule 18 never retires one: `replace`
 and `wrong` keep the app's record and add the user's entry beside it, linked `contradicts`, for
-the Commander to bring the app in line by a command; `forget` leaves it alone (the panel offers
-no *Forget this* on an app's record). Everything above holds for every other statement.
+the Commander to bring the app in line by a command. Since Amendment 1's revision (#1143)
+`forget` adds a user entry against the record too, so the record is marked `challenged`, and the
+panel offers *Forget this* on it again. Everything above holds for every other statement.
 
 **Consequences.** Spec §4 ("no pins") and §14 rule 18, `docs/contract.md` §4 and §8,
 `ARCHITECTURE.md` and `docs/specs/ppma-app.md` describe the change.

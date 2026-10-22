@@ -436,20 +436,54 @@ async def test_an_apps_record_stays_and_the_users_correction_stands_beside_it(
 
 
 @pytest.mark.anyio
-async def test_forget_leaves_an_apps_record_to_its_app(tmp_path: Path) -> None:
+async def test_forget_on_an_apps_record_challenges_it_and_leaves_it_to_its_app(
+    tmp_path: Path,
+) -> None:
+    """#1143: *Forget this* on an app's record keeps the record (rule 10) and puts the user's
+    word against it, so the record is challenged and PPMA stops relying on it."""
     async with v0.v0_backend(tmp_path, _app_record_agent()) as app:
         await v0.register(app, v0.manifest())
         statement_id = await _learned(app)
-        forget = _correction(statement_id, "forget", f"Forget: {RUNS}")
-        await v0.post(app, forget)
+        await v0.post(app, _correction(statement_id, "forget", f"Forget: {RUNS}"))
 
-        async def done() -> bool:
-            return f"skeleton/nodes/{forget.id}" in await v0.records(app, "skeleton/nodes/")
+        async def challenged() -> bool:
+            view = await v0.about_me(app)
+            return view is not None and any(
+                s.id == statement_id and s.challenged_by for s in view.statements
+            )
 
-        await v0.wait_for(done)
-        assert (await _statements(app)) == {RUNS: "app"}
-        decisions = await v0.records(app, "decisions/")
-        assert any("stays until" in str(d.get("rationale")) for d in decisions.values())
+        await v0.wait_for(challenged)
+        entries = await v0.records(app, "surface/entries/")
+        assert entries[f"surface/entries/{statement_id}"]["lifecycle"]["state"] == "active"
+        view = await v0.about_me(app)
+        assert view is not None
+        record = next(s for s in view.statements if s.id == statement_id)
+        mine = next(s for s in view.statements if s.id == record.challenged_by)
+        assert mine.origin.value == "user"
+        assert mine.text == f"The user asked PPMA not to rely on this: {RUNS}"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("action", ["replace", "wrong"])
+async def test_the_users_correction_prevails_over_the_apps_record_in_the_view(
+    tmp_path: Path, action: str
+) -> None:
+    """#1143: the record the user corrected stays, marked ``challenged_by`` the correction."""
+    said = "Runs Mon-Sat at 06:00"
+    async with v0.v0_backend(tmp_path, _app_record_agent()) as app:
+        await v0.register(app, v0.manifest())
+        statement_id = await _learned(app)
+        await v0.post(app, _correction(statement_id, action, said))
+
+        async def corrected() -> bool:
+            return (await _statements(app)) == {RUNS: "app", said: "user"}
+
+        await v0.wait_for(corrected)
+        view = await v0.about_me(app)
+        assert view is not None
+        by_text = {s.text: s for s in view.statements}
+        assert by_text[RUNS].challenged_by == by_text[said].id
+        assert by_text[said].challenged_by is None
 
 
 @pytest.mark.anyio
@@ -471,3 +505,29 @@ async def test_the_models_paraphrase_beside_an_apps_record_gives_way(tmp_path: P
         entries = await v0.records(app, "surface/entries/")
         paraphrase = next(e for e in entries.values() if e["claim"]["text"] == "Runs at about six")
         assert paraphrase["lifecycle"]["state"] == "retired"
+
+
+@pytest.mark.anyio
+async def test_editing_the_correction_of_an_apps_record_keeps_the_record_challenged(
+    tmp_path: Path,
+) -> None:
+    """#1154 review F1: Edit on the user's own correction of an app's record replaces it; the
+    new statement takes over the challenge, so the record never comes back unchallenged."""
+    first, second = f"Not true: {RUNS}", "Runs Mon-Sat at 06:00"
+    async with v0.v0_backend(tmp_path, _app_record_agent()) as app:
+        await v0.register(app, v0.manifest())
+        record_id = await _learned(app)
+        await v0.post(app, _correction(record_id, "wrong", first))
+
+        async def mine(text: str) -> str | None:
+            view = await v0.about_me(app)
+            found = [s for s in view.statements if s.text == text] if view else []
+            return found[0].id if found else None
+
+        first_id = await v0.wait_for(lambda: mine(first))
+        await v0.post(app, _correction(str(first_id), "replace", second))
+        second_id = await v0.wait_for(lambda: mine(second))
+        view = await v0.about_me(app)
+        assert view is not None
+        record = next(s for s in view.statements if s.id == record_id)
+        assert record.challenged_by == second_id

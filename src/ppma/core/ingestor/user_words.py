@@ -20,8 +20,8 @@ Three deterministic rules, none of them a model call:
 import re
 from collections.abc import Collection, Mapping, Sequence
 
-from ppma.core.surface.entry import Entries, Entry, LinkKind, Origin, Tier
-from ppma.core.surface.primitives import Actor, retire
+from ppma.core.surface.entry import Entries, Entry, Link, LinkKind, Origin, Tier
+from ppma.core.surface.primitives import Actor, add_link, retire
 
 REQUEST_FIELD = "request"
 """The ``claim.data`` field of the rule 2 episode: the request's text (``applying``)."""
@@ -65,6 +65,24 @@ def made_by(entries: Entries, before: Mapping[str, Entry], event_id: str) -> lis
     ]
 
 
+def challenge_links(entries: Entries, old: Entry) -> tuple[Link, ...]:
+    """The ``contradicts`` links from the user's ``old`` entry to an app's active record.
+
+    They carry the user's challenge of that record (#1143): an entry that replaces ``old`` takes
+    them over, or the record would be left unchallenged when the user restates the correction.
+    """
+    if old.origin is not Origin.USER:
+        return ()
+    return tuple(
+        link
+        for link in old.links
+        if link.kind is LinkKind.CONTRADICTS
+        and (record := entries.get(link.to)) is not None
+        and record.active
+        and record.origin is Origin.APP
+    )
+
+
 def supersede_contradicted(
     entries: Entries, before: Mapping[str, Entry], actor: Actor
 ) -> list[str]:
@@ -84,6 +102,10 @@ def supersede_contradicted(
                 or (old.tier is Tier.PROFILE and new.tier is not Tier.PROFILE)
             ):
                 continue
+            for carried in challenge_links(entries, old):
+                # #1143 review F1: the newer word keeps challenging the app's record.
+                if not entries[new.entry_id].has_link(carried.kind, carried.to):
+                    add_link(entries, actor, new.entry_id, carried.kind, carried.to)
             reason = f"superseded by the user's newer word ({new.entry_id})"
             retire(entries, actor, old.entry_id, reason, replaced_by=new.entry_id)
             lines.append(f"rule 14: {new.entry_id} supersedes {old.entry_id}")

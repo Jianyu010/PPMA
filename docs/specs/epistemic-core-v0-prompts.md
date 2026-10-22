@@ -529,6 +529,9 @@ the last two weeks failed or was rejected), `NOW`.
 >   follows up); PPMA withholds a command whose premise it cannot find.
 > - An entry marked `unplaced` responds to something PPMA has no record of. Do not act on it as if
 >   that had happened: tell or ask the user (`ui.*`) instead.
+> - An entry marked `challenged` was contradicted by a newer claim, `challenged.by`, which
+>   prevails: act on that one as the truth. A challenged app record still holds the ids its app
+>   knows it by: use them when you command that app to bring the record in line.
 > - An entry whose data says `changeable: false` (its text says PPMA can read it but not change it)
 >   belongs to another app's calendar or list. Never issue `move_block` or `remove_block` for it,
 >   and never offer moving or deleting it as a `ui.ask` option: add the new event to PPMA's
