@@ -79,9 +79,10 @@ REREAD_BATCH = 25
 than one wave, so app events arriving during it still reach the workers promptly."""
 
 REREAD_WAVE_TIMEOUT = 600.0
-"""Seconds a re-read wave may go with no re-read finishing before the drain stops pacing (#902):
+"""Seconds the background lane may go with nothing finishing before the drain stops pacing (#902):
 a re-read parked on a disconnected engine must not hold the rest of the backlog as pending for
-the whole outage, while a slow wave that keeps finishing items is waited for."""
+the whole outage, while a slow wave, or one queued behind live work that keeps finishing, is
+waited for (#1131)."""
 
 _UNKNOWN_APP_VERSION = "0.0.0"
 
@@ -404,10 +405,12 @@ class Runtime:
                 waiting: set[asyncio.Future[Handled]] = set(futures)
                 stalled = False
                 while waiting:
-                    # Slow is not parked: keep waiting while any re-read of the wave finishes
-                    # within a window; only a whole window with no progress counts as parked.
+                    # Slow is not parked: keep waiting while anything on the lane finishes within
+                    # a window, a re-read of the wave or the live work it is queued behind (#1131);
+                    # only a whole window in which the lane finishes nothing counts as parked.
+                    finished = lane.finished
                     done, waiting = await asyncio.wait(waiting, timeout=REREAD_WAVE_TIMEOUT)
-                    if not done:
+                    if not done and lane.finished == finished:
                         stalled = True
                         break
                 if stalled:
