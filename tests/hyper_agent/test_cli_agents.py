@@ -503,6 +503,8 @@ def test_cli_workspace_argv_edits_files_in_the_workspace(
                 "--sandbox",
                 "read-only",
                 "--skip-git-repo-check",
+                "--disable",
+                "plugins",
                 "-",
             ),
         ),

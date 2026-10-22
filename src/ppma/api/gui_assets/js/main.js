@@ -1,5 +1,6 @@
 // App frame: the feed fills the window; a gear in the bottom-left corner opens the settings menu,
-// and each item opens a settings sheet over the feed.
+// and each item opens a settings sheet. On a wide window the sheet docks on the left and the home
+// moves to its right (#885); on a narrow one it slides over a dimmed home.
 
 import { connection, memory, onSourceChange, setSetupToken, sources } from "./client.js";
 import { renderApps } from "./apps.js";
@@ -24,6 +25,7 @@ import { modelState, onModelChange, watchModel } from "./readiness.js";
 const FIRST_LIST_WAIT_MS = 3000;
 const ZONE_WAIT_MS = 1500;
 const LANGUAGES_SUB = "English · 简体中文";
+const DOCKED = window.matchMedia("(min-width: 820px)"); // styles.css: the sheet docks beside the home
 
 const PAGES = {
   knows: { title: t("What PPMA knows"), eyebrow: t("About you"), render: renderKnows },
@@ -149,6 +151,7 @@ async function boot() {
       body,
     );
     sheet.dataset.page = page;
+    dock();
     sheet.hidden = false;
     scrim.hidden = false;
     requestAnimationFrame(() => document.body.classList.add("sheet-open"));
@@ -177,6 +180,9 @@ async function boot() {
     if (!menu.hidden && !menu.contains(event.target)) toggleMenu(false);
   });
   scrim.addEventListener("click", closeSheet);
+  // Docked, the home beside the sheet stays usable, so the sheet is no modal (#885).
+  const dock = () => sheet.setAttribute("aria-modal", String(!DOCKED.matches));
+  DOCKED.addEventListener("change", dock);
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
     if (!menu.hidden) toggleMenu(false);

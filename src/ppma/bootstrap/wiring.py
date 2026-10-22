@@ -298,7 +298,12 @@ def build_agent(
     elif kind in {"codex", "opencode"}:
         check_agent_sandbox()
         inner = CliAgent(
-            cast(CliKind, kind), model=model, clock=clock, hidden=AGENT_HIDDEN_PATHS, files=files
+            cast(CliKind, kind),
+            model=model,
+            clock=clock,
+            hidden=AGENT_HIDDEN_PATHS,
+            files=files,
+            session=kind == "codex",  # #1199: codex resumes one session per task
         )
     else:
         if client is None:

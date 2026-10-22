@@ -272,17 +272,30 @@ async def test_a_finish_that_gets_the_lock_first_still_closes_the_session(
 ) -> None:
     """Review on #387: the lock serialises, it does not order. If ``import.finished`` reaches
     the lock first (``import.started`` held up before it, e.g. by a retry), the finish opens the
-    session from the ledger and closes it; the late ``import.started`` then changes nothing."""
-    event = EpistemicCore._event
+    session from the ledger and closes it; the late ``import.started`` then changes nothing.
 
-    async def late_start(
+    The order comes from synchronization, not from a sleep a loaded runner may not honour: the
+    start waits on an event that the finish sets once it holds the ingest lock, so the start can
+    only contend for the lock after the finish has it."""
+    event = EpistemicCore._event
+    finished = Imports.finished
+    finish_holds = asyncio.Event()
+
+    async def held_start(
         self: EpistemicCore, space: str, message: Any, seq: int, *, urgent: bool
     ) -> Any:
         if message.type == IMPORT_STARTED:
-            await asyncio.sleep(0.2)
+            await finish_holds.wait()
         return await event(self, space, message, seq, urgent=urgent)
 
-    monkeypatch.setattr(EpistemicCore, "_event", late_start)
+    async def lock_first(self: Imports, space: str, message: Any, *, seq: int) -> Any:
+        # Reached only under the ingest lock (``EpistemicCore._event`` calls this holding it):
+        # from here on the start may contend, but cannot get ahead of the finish.
+        finish_holds.set()
+        return await finished(self, space, message, seq=seq)
+
+    monkeypatch.setattr(EpistemicCore, "_event", held_start)
+    monkeypatch.setattr(Imports, "finished", lock_first)
     agent = FakeAgent(
         {"ingest.batch_extract": _one_record_per_event, "command.decide": v0.SILENT_DECIDE},
         clock=v0.utcnow,
