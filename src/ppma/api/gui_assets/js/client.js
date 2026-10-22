@@ -192,10 +192,12 @@ export const appEvents = {
 };
 
 // What PPMA holds back before reading (ADR-0042, #1149): the Core's intake filters. A lift is the
-// owner's word, committed by the Core as one decision; never a preview.
+// owner's word, committed by the Core as one decision; never a preview. Both calls take a
+// ``signal``, so a route that never answers is abandoned by its caller's bound (#1190, #1214).
 export const intakeFilters = {
   list: ({ signal } = {}) => call("GET", "/_local/filters", undefined, { signal }),
-  lift: (id, reread = 0) => call("POST", `/_local/filters/${encodeURIComponent(id)}/lift`, { reread }),
+  lift: (id, reread = 0, { signal } = {}) =>
+    call("POST", `/_local/filters/${encodeURIComponent(id)}/lift`, { reread }, { signal }),
 };
 
 // ------------------------------------------------------------------ engines (HyperAgent, #289)
