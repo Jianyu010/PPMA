@@ -280,6 +280,16 @@ def test_link_provenance_does_not_copy_unrelated_secrets(tmp_path: Path) -> None
     assert payload["relations"][1]["evidence"] == "#math"
 
 
+def test_oversized_link_target_cannot_escape_event_size_bound(tmp_path: Path) -> None:
+    root = tmp_path / "vault"
+    root.mkdir()
+    (root / "safe.md").write_text("[[" + ("x" * 10_000) + "]]", encoding="utf-8")
+    _, changes = _stable(Scanner(root), VaultState())
+    assert _types(changes) == ["obsidian.note_observed"]
+    assert changes[0].payload["links"] == []
+    assert changes[0].payload["relations"] == []
+
+
 def test_gitignore_symlink_must_fail_closed(tmp_path: Path) -> None:
     root = tmp_path / "vault"
     root.mkdir()
