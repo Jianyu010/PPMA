@@ -64,6 +64,8 @@ class PastAsk:
     asked_at: datetime
     ended: str
     """``answered``, ``dismissed``, ``expired``, ``silent``, or the outcome's status."""
+    answered_at: datetime | None = None
+    """When the user's answer came in; ``None`` when none did. Rule 17 reads it (#1046)."""
 
     @property
     def unanswered(self) -> bool:
@@ -112,15 +114,22 @@ def past_asks(records: Iterable[WorkRecord]) -> tuple[PastAsk, ...]:
                 about=record.about,
                 asked_at=record.issued_at,
                 ended=how,
+                answered_at=record.answered_at,
             )
         )
     return tuple(sorted(found, key=lambda ask: (ask.asked_at, ask.id), reverse=True))
 
 
-def recent(asks: Sequence[PastAsk], now: datetime) -> tuple[PastAsk, ...]:
-    """The asks of the last ``ASKED_WINDOW``, at most ``ASKED_LIMIT``, newest first."""
+def within(asks: Sequence[PastAsk], now: datetime) -> tuple[PastAsk, ...]:
+    """Every ask of the last ``ASKED_WINDOW``, newest first: what the Core's own checks read, so
+    a busy space never pushes an ask out of them (#1067 review F5)."""
     since = now - ASKED_WINDOW
-    return tuple(ask for ask in asks if ask.asked_at >= since)[:ASKED_LIMIT]
+    return tuple(ask for ask in asks if ask.asked_at >= since)
+
+
+def recent(asks: Sequence[PastAsk], now: datetime) -> tuple[PastAsk, ...]:
+    """The asks the ``ASKED`` block shows: :func:`within`, at most ``ASKED_LIMIT``."""
+    return within(asks, now)[:ASKED_LIMIT]
 
 
 def _words(text: str) -> frozenset[str]:
@@ -171,4 +180,5 @@ __all__ = [
     "recent",
     "repeated",
     "similar",
+    "within",
 ]

@@ -424,7 +424,8 @@ changing the chain. No model inference is needed to run the regression.
 ## 5. Commander (`command.decide`)
 
 Context: `TOOLS`, `GUIDE` (when provided), `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_WORK`,
-`ASKED` (when PPMA asked anything lately), `NOW`.
+`ASKED` (when PPMA asked anything lately), `RECENT_FAILURES` (when a command or dispatch of
+the last two weeks failed or was rejected), `NOW`.
 
 > You decide what PPMA does next for the user, through the user's apps. Something changed
 > (`WOKE_BY`). Look at the whole surface and the open work, then decide: issue commands, ask the
@@ -446,6 +447,14 @@ Context: `TOOLS`, `GUIDE` (when provided), `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_
 >   have, explain the concrete capability to add and offer a useful next step; do not imply that
 >   collecting preferences alone will make the request executable.
 > - Ask the user (`ui.ask`) when the decision is theirs or you lack something only they know.
+>   Before asking, name to yourself the tool in `TOOLS` or the dispatch that will act on the
+>   answer; if none can, or the surface, `ASKED` or `RECENT_FAILURES` shows PPMA cannot do it
+>   (the user said so, or the same kind of command or dispatch failed or was rejected recently),
+>   do not ask: stay silent, or notify once if the user should know. Never ask the user to supply
+>   material PPMA could not use with the tools it has.
+> - Write what the user reads (every `ui.ask` and `ui.notify` text) in plain words: no internal
+>   code names, ids, entry wording or project jargon. When you refer to an issue or another item,
+>   say what it is (its repository and title), never just a number or a nickname.
 > - A `user_request` in `WOKE_BY` is answered in this decision, unless `answered_in_feed`
 >   already answers it: do what it asks, or `ui.ask` for the one input only the user can give.
 >   When a value a tool needs follows from the request or the surface ("something light"), use
@@ -512,6 +521,12 @@ Context: `TOOLS`, `GUIDE` (when provided), `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_
  "unmet": ["what you wanted to do that no tool allows"],
  "silence": "reason, if nothing is done"}
 ```
+
+`RECENT_FAILURES` (when a command or dispatch of the last two weeks failed or was rejected)
+lists each with the tool or mission goal, when, the entries it served and a short reason,
+at most eight, newest first. It is the evidence for the ask bullet above, so a question whose
+answer PPMA cannot act on is not asked (#1046); the Core withholds such an ask by itself too
+(spec §14 rule 17).
 
 Intake filters (ADR-0042): only when the space has an active filter or a rooted noise pattern, the
 context adds `FILTERS` (each active filter: `filter_id`, `holds`, `except`, `reason`, `about`,

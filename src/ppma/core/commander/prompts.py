@@ -2,14 +2,16 @@
 
 Blocks: ``SURFACE_EXTERNAL`` (``render.split`` + ``render_surface`` with each entry's open
 work), ``WOKE_BY``, ``OPEN_WORK`` (the open ``surface/work/*`` records plus the active plans),
-``ASKED`` (the asks of the last two weeks and how each ended, #690), ``TOOLS``, ``GUIDE`` and,
-for the exit check, ``ENTRY``. ``NOW`` comes from ``core.asking``.
+``ASKED`` (the asks of the last two weeks and how each ended, #690), ``RECENT_FAILURES`` (the
+commands and dispatches of the last two weeks that failed or were rejected, #1046), ``TOOLS``,
+``GUIDE`` and, for the exit check, ``ENTRY``. ``NOW`` comes from ``core.asking``.
 """
 
 from collections.abc import Mapping, Sequence
 
 from ppma.core.asking import json_block, text_block
 from ppma.core.commander.asked import PastAsk
+from ppma.core.commander.failures import PastOutcome
 from ppma.core.commander.plans import Plan
 from ppma.core.commander.wakes import WokeBy, render_woke_by
 from ppma.core.commander.work import WorkRecord, render_work
@@ -53,6 +55,14 @@ user, hand a larger piece of work to a mission, install or change a plan, or do 
   have, explain the concrete capability to add and offer a useful next step; do not imply that
   collecting preferences alone will make the request executable.
 - Ask the user (`ui.ask`) when the decision is theirs or you lack something only they know.
+  Before asking, name to yourself the tool in `TOOLS` or the dispatch that will act on the
+  answer; if none can, or the surface, `ASKED` or `RECENT_FAILURES` shows PPMA cannot do it
+  (the user said so, or the same kind of command or dispatch failed or was rejected recently),
+  do not ask: stay silent, or notify once if the user should know. Never ask the user to supply
+  material PPMA could not use with the tools it has.
+- Write what the user reads (every `ui.ask` and `ui.notify` text) in plain words: no internal
+  code names, ids, entry wording or project jargon. When you refer to an issue or another item,
+  say what it is (its repository and title), never just a number or a nickname.
 - A `user_request` in `WOKE_BY` is answered in this decision, unless `answered_in_feed`
   already answers it: do what it asks, or `ui.ask` for the one input only the user can give.
   When a value a tool needs follows from the request or the surface ("something light"), use
@@ -177,6 +187,12 @@ def open_work_block(work: Mapping[str, WorkRecord], plans: Mapping[str, Plan]) -
 def asked_block(asks: Sequence[PastAsk]) -> ContextBlock:
     """``ASKED``: the recent asks, newest first, with how each ended."""
     return json_block("ASKED", [ask.rendered() for ask in asks])
+
+
+def failures_block(rows: Sequence[PastOutcome]) -> ContextBlock:
+    """``RECENT_FAILURES``: the recent failed or rejected commands and dispatches, newest
+    first (#1046)."""
+    return json_block("RECENT_FAILURES", [failure.rendered() for failure in rows])
 
 
 def tools_block(rendered: str) -> ContextBlock:
