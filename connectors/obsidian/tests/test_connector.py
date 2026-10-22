@@ -38,6 +38,8 @@ def test_cursor_and_event_commit_together_and_resume_without_duplicates(
         scanner = Scanner(vault)
         connector = Connector(runtime, [scanner])
         assert asyncio.run(connector.sync_once()) == 0
+        assert connector.last_success_at is not None
+        assert connector.last_error is None
 
         original = runtime.queue_event
 
@@ -55,11 +57,13 @@ def test_cursor_and_event_commit_together_and_resume_without_duplicates(
         monkeypatch.setattr(runtime, "queue_event", fail_queue)
         with pytest.raises(RuntimeError, match="forced outbox failure"):
             asyncio.run(connector.sync_once())
+        assert connector.last_error == "RuntimeError"
         with runtime.transaction() as conn:
             assert conn.execute("SELECT COUNT(*) FROM outbox").fetchone()[0] == 0
 
         monkeypatch.setattr(runtime, "queue_event", original)
         assert asyncio.run(connector.sync_once()) == 1
+        assert connector.last_error is None
         with runtime.transaction() as conn:
             rows = conn.execute("SELECT payload FROM outbox").fetchall()
             assert len(rows) == 1
