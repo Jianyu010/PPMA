@@ -68,12 +68,34 @@ class Completion:
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """Fail closed: a completion request must never forward bearer keys or bodies by redirect."""
+    """Fail closed: a completion request must never forward bearer keys or bodies by redirect.
+
+    The base handler parses ``Location`` before ``redirect_request`` is consulted, so a malformed
+    ``Location`` (``http://[::1``) raises ``ValueError`` and leaks the response before any refusal.
+    Refuse in the error handlers instead: no URL is parsed, and the raised ``HTTPError`` carries
+    the response that ``post_json`` closes.
+    """
 
     def redirect_request(
         self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str
     ) -> None:
         return None
+
+    def http_error_302(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str | None = None,
+    ) -> None:
+        raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+
+    http_error_301 = http_error_302
+    http_error_303 = http_error_302
+    http_error_307 = http_error_302
+    http_error_308 = http_error_302
 
 
 def post_json(

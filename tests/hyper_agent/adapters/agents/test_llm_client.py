@@ -123,6 +123,8 @@ def _offline_http(monkeypatch: pytest.MonkeyPatch, transport: _OfflineHTTP) -> N
         "https://provider.invalid/second",  # even same-origin hops are disallowed
         "https://provider.invalid@other.invalid/collect",  # misleading URL userinfo
         "https://other.invalid/%0d%0aAuthorization",  # hostile Location bytes
+        "http://[::1",  # malformed IPv6 host: urlparse() would raise before the refusal
+        "//]",  # malformed relative reference
     ],
 )
 def test_authorized_post_never_follows_http_redirects(
@@ -177,11 +179,15 @@ def test_authorized_direct_post_still_succeeds_without_redirect(
     assert json.loads(data)["max_tokens"] == 16
 
 
+@pytest.mark.parametrize(
+    "location",
+    ["https://other.invalid/steal", "http://[::1"],  # the second is unparseable
+)
 def test_redirect_is_permanent_and_never_triggers_budget_fallback(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, location: str
 ) -> None:
     """A 302 is one refused physical POST, not an HTTP 400 compatibility resend."""
-    transport = _OfflineHTTP(302, "https://other.invalid/steal")
+    transport = _OfflineHTTP(302, location)
     _offline_http(monkeypatch, transport)
     client = LLMClient(
         base_url="https://provider.invalid/v1",
@@ -201,7 +207,9 @@ def test_redirect_is_permanent_and_never_triggers_budget_fallback(
     assert failure.value.calls == 1
     assert "test-sentinel" not in str(failure.value)
     assert "other.invalid" not in str(failure.value)
+    assert "::1" not in str(failure.value)
     assert len(transport.requests) == 1
+    assert transport.responses[0].closed
 
 
 @pytest.mark.parametrize("size", [MAX_RESPONSE_BYTES - 1, MAX_RESPONSE_BYTES])
