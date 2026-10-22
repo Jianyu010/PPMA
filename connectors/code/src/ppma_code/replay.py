@@ -39,7 +39,8 @@ class Replay:
     folded: Counter[str] = field(default_factory=Counter)
     """Changes that went out inside another report's ``also``, by type."""
     omitted: Counter[str] = field(default_factory=Counter)
-    """Changes the ``also`` cap left out of a report's list (#1160), by type."""
+    """Changes the ``also`` cap left out of a report's list (#1160), by type — an already-settled
+    report's own ``also_omitted`` counted under its type (#1213)."""
     merged: Counter[str] = field(default_factory=Counter)
     """``commented`` changes merged into another ``commented``, by type."""
     dropped: list[Change] = field(default_factory=list)
@@ -82,6 +83,12 @@ def _count(result: Replay, folded: Folded) -> None:
     for also in report.payload.get("also", ()):
         result.folded[str(also["type"])] += 1
     result.omitted.update(change.type for change in folded.omitted)
+    if not folded.omitted:
+        # an already-settled report re-folded alone keeps its own count; a fresh fold's
+        # payload count is its folded.omitted, already counted above (#1213)
+        settled_omitted = report.payload.get("also_omitted", 0)
+        if settled_omitted:
+            result.omitted[report.type] += settled_omitted
     result.dropped.extend(folded.dropped)
     result.merged.update(change.type for change in folded.merged)
 
@@ -107,13 +114,15 @@ def render(result: Replay, *, asks_per_event: float, entries_per_event: float) -
         f"| **{sum(result.merged.values())}** | **{len(result.dropped)}** |"
     )
     lost = [t for t in URGENT if dropped[t]]
+    left_out = sorted(t for t in URGENT if result.omitted[t])
     lines += [
         "",
         f"Core asks at {asks_per_event} per event: {total_before * asks_per_event:.0f} before, "
         f"{total_after * asks_per_event:.0f} after.",
         f"Surface entries at {entries_per_event} per event: {total_before * entries_per_event:.0f}"
         f" before, {total_after * entries_per_event:.0f} after.",
-        f"Urgent changes dropped: {', '.join(lost) if lost else 'none'}.",
+        f"Urgent changes dropped: {', '.join(lost) if lost else 'none'}; "
+        f"left out of `also`: {', '.join(left_out) if left_out else 'none'}.",
         "",
         "Dropped as superseded (a later change of the same item says it newer):",
     ]
