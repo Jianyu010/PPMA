@@ -1,0 +1,83 @@
+"""Missions-side mailbox facade over the task manager.
+
+The Host adapter owns decoding the shared protocol into these internal value objects. This module
+does not define a second wire schema or accept direct app traffic.
+"""
+
+import asyncio
+import logging
+from dataclasses import dataclass
+from functools import partial
+
+from ppma.missions.task_manager import (
+    InputDeliveryResult,
+    TaskControl,
+    TaskControlResult,
+    TaskInput,
+    TaskManager,
+    TaskSnapshot,
+)
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class InboxReceipt:
+    """Missions mailbox receipt; it never means execution processed the message."""
+
+    message_id: str
+    status: str
+    duplicate: bool = False
+    reason: str | None = None
+
+
+class MissionProxy:
+    """Accept Host-authorized controls, snapshots and event copies for Missions."""
+
+    def __init__(self, manager: TaskManager) -> None:
+        self._manager = manager
+        self._controls: dict[tuple[str, str, str], asyncio.Task[TaskControlResult]] = {}
+
+    def apply_snapshot(self, snapshot: TaskSnapshot) -> bool:
+        """Refresh the manager's committed-state cache without triggering execution."""
+        return self._manager.apply_snapshot(snapshot)
+
+    async def deliver_control(self, control: TaskControl) -> InboxReceipt:
+        """Accept a committed control and process it asynchronously.
+
+        The Core retains the control until the manager reports its correlated result. If this
+        process exits after the receipt, Host recovery may safely redeliver the same control ID.
+        """
+        key = (control.space, control.task_id, control.control_id)
+        pending = self._controls.get(key)
+        if pending is not None and not pending.done():
+            return InboxReceipt(control.control_id, "received", duplicate=True)
+        task = asyncio.create_task(self._manager.handle(control))
+        self._controls[key] = task
+        task.add_done_callback(partial(self._control_done, key))
+        return InboxReceipt(control.control_id, "received")
+
+    async def deliver_input(self, space: str, message: TaskInput) -> InputDeliveryResult:
+        """Accept an event input or report that it must remain pending for a later turn."""
+        return await self._manager.deliver_input(space, message)
+
+    async def drain(self) -> None:
+        """Wait for controls already accepted by this process to report their outcomes."""
+        pending = tuple(self._controls.values())
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    def _control_done(
+        self, key: tuple[str, str, str], task: asyncio.Task[TaskControlResult]
+    ) -> None:
+        self._controls.pop(key, None)
+        if task.cancelled():
+            logger.warning("mission control processing was cancelled for task %s", key[1])
+            return
+        error = task.exception()
+        if error is not None:
+            logger.error(
+                "mission control processing failed for task %s (%s)",
+                key[1],
+                type(error).__name__,
+            )

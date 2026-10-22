@@ -142,6 +142,51 @@ IDs. The caller cannot fabricate a dependency as satisfied. Core owns ingestion 
 deduplicates already-ingested observations and permits wake only after all required facts are
 available under the relevant revision. New permission decisions still come from Commander.
 
+### Revocation across owner epochs (#1152)
+
+For task-scoped `task.control/revoke`, the envelope's `owner_epoch` names the **fenced epoch**,
+and the corresponding task-scoped `control.result` echoes that same epoch. The committed
+TaskSnapshot's `owner_epoch` is the **current epoch** after revocation. For example, revoking
+epoch 5 advances the authoritative snapshot to epoch 6 while the revoke message and result
+both carry `owner_epoch: 5`. Neither may relabel the old attempt as an epoch-6 execution.
+
+Core atomically withdraws the old authorization, advances the current epoch, retires its routes
+and records the revoke control intent. That intent binds the control ID, task, fenced epoch,
+original committed task revision, commit reference and target attempt records. Host verifies
+this binding against committed state before forwarding the control to Missions; the presence
+of a string called `commit_ref` alone is not authorization. The current snapshot must be at
+least as new as the intent's revision and have an epoch strictly greater than the fenced epoch.
+An unavailable/newer required revision is `not_ready`; a missing or invalid intent is rejected.
+
+Revoke is the narrow exception to ordinary stale-epoch rejection. A verified pending revoke
+remains actionable after later task revisions or owner changes, since it only withdraws the
+fenced epoch's authorization and stops that epoch's attempts. Retries preserve the original ID,
+revision, epoch and body. Ordinary start/resume/update/pause and live inputs still require
+current authorization and the exact attempt binding. Receipt or a snapshot's last applied
+control ID is not proof of termination and cannot skip stop reconciliation.
+
+Every retained attempt reference preserves the epoch under which it started, separately from
+the snapshot's current epoch. Recovery must provide the committed attempt references and their
+original owner epochs to Missions. Missions selects only attempts belonging to the fenced epoch;
+newer-epoch attempts are not stop targets. Missing target references or unverifiable termination
+produce `unknown`, never a successful empty stop result. Unknown execution blocks a conflicting
+replacement until the committed recovery/inspection path resolves it.
+
+Core reconciles a revoke result against the original pending revoke intent and each attempt's
+identity/epoch, rather than requiring its fenced epoch to equal the current snapshot epoch.
+Thus an epoch-5 stop confirmation may be accepted while current epoch is 6. This only records
+the old attempt's disposition; it cannot restore authorization or update an epoch-6 attempt.
+Unsolicited or mismatched ACKs are rejected. Late ordinary epoch-5 status/effects remain evidence
+for review and cannot mutate current execution state or revive authorization. A result reporting
+`unsupported`, `failed` or `unknown` does not establish termination.
+
+Offline acceptance covers advancement to epoch 6 before receipt of the epoch-5 revoke; a delayed
+revoke after further revisions; coexisting attempt references from epochs 5 and 6; late ordinary
+messages; correlated old-epoch stop confirmation; unsupported/unknown termination; and recovery
+with missing attempt references. Missions tests cover local selection/fencing and result
+correlation. Core/Host tests must additionally prove the atomic commit and durable intent/ACK
+validation; Missions-only tests do not establish those properties.
+
 ## 7. Example: subscribe and pause
 
 Core chooses the default `start_sequence` at the commit that authorizes and activates the route,
