@@ -104,23 +104,29 @@ def test_the_nightly_job_caps_outlast_the_guards_inside_them() -> None:
     """#564 F9, F11, F12: each job's cap follows the ask limit its own driver/tests derive from.
 
     The arithmetic is pinned, not only the expression's text: at the 120 s default the soak keeps
-    today's 180 min and the live job gets 98; at the 600 s the PR supports they are 360 and 338.
+    today's 180 min and the live job gets 98; at the 600 s the PR supports they are 420 and 338.
     """
     root = Path(__file__).resolve().parents[2]
     source = (root / ".github" / "workflows" / "nightly.yml").read_text()
-    assert _timeout_line(source, "soak", "live") == (
-        "    timeout-minutes: ${{ max(180, fromJSON(vars.SOAK_LLM_TIMEOUT || '120') / 2 + 60) }}"
+    soak_line = _timeout_line(source, "soak", "live")
+    assert soak_line == (
+        "    timeout-minutes: ${{ fromJSON(vars.SOAK_LLM_TIMEOUT || '120') / 2 + 120 }}"
     )
-    # One phase and its drain are 30 asks at the limit, plus an hour of setup (#564 F11).
-    assert [max(180, limit / 2 + 60) for limit in (120, 600)] == [180, 360]
-    assert _timeout_line(source, "live", "status-summary") == (
-        "    timeout-minutes: ${{ max(80, 6 * max(600, 5 * fromJSON(vars.SOAK_LLM_TIMEOUT"
-        " || '120') + 180) / 60 + 20) }}"
+    # One phase and its drain are 30 asks at the limit, plus two hours of setup (#564 F11).
+    assert [limit / 2 + 120 for limit in (120, 600)] == [180.0, 420.0]
+    live_line = _timeout_line(source, "live", "status-summary")
+    assert live_line == (
+        "    timeout-minutes: ${{ fromJSON(vars.SOAK_LLM_TIMEOUT || '120') / 2 + 38 }}"
     )
     # The longest live test settles six times, each SETTLE = max(600, 5 * limit + 180), plus 20 min
     # of setup; a fixed hour would cut a raised limit's run before its own TimeoutError (#564 F12).
     settle = [max(600, 5 * limit + 180) for limit in (120, 600)]
-    assert [max(80, 6 * seconds / 60 + 20) for seconds in settle] == [98, 338]
+    assert [6 * seconds / 60 + 20 for seconds in settle] == [98.0, 338.0]
+    # Those six settles are what the expression's limit / 2 + 38 says (#564 F12).
+    assert [limit / 2 + 38 for limit in (120, 600)] == [6 * s / 60 + 20 for s in settle]
+    # GitHub expressions have no max(): a call would fail the whole nightly at evaluation.
+    assert "max(" not in soak_line
+    assert "max(" not in live_line
     live = source.split("\n  live:\n", 1)[1].split("\n  status-summary:\n", 1)[0]
     assert "timeout-minutes: 60" not in live
 
