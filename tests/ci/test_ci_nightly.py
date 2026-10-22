@@ -100,6 +100,11 @@ def test_the_nightly_fetches_no_git() -> None:
     source = (root / ".github" / "workflows" / "nightly.yml").read_text()
     assert "uses: actions/checkout" not in source
     assert source.count("/tarball/$GITHUB_SHA") == 2  # soak and live
-    assert "/contents/scripts/$f?ref=$REF" in source.split("\n  report:\n", 1)[1]
-    # A report that cannot run still says so on the run (#892).
-    assert "if: ${{ failure() || cancelled() }}" in source.split("\n  report:\n", 1)[1]
+    report = source.split("\n  report:\n", 1)[1]
+    # The report and findings scripts are fetched from the contents API, each with its own step
+    # and timeout, so one slow fetch cannot redden or starve the other (#594 reviews F1, F11).
+    assert report.count("/contents/scripts/") == 2
+    # A report that cannot run still says so on the run (#892), but the findings step's own
+    # failure must not redden the night (#594).
+    assert "failure() || cancelled()" in report
+    assert "steps.report.outcome != 'success'" in report
