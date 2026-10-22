@@ -34,7 +34,9 @@ Principles:
 
 The north contract is platform-neutral. A connector's supported host platforms and installation
 requirements are documented by that connector; sharing the contract does not imply every connector
-runs on every operating system.
+runs on every operating system. The Obsidian connector is a local, read-only sensor for explicitly
+selected Markdown vaults: it emits `obsidian.*` events labelled `personal`, never writes notes, and
+keeps content excerpts disabled unless the owner opts in (Issue #1000).
 
 ## 2. Space
 
