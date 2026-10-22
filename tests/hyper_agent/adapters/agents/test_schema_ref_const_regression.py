@@ -98,3 +98,27 @@ def test_one_of_nested_const_boolean_and_number_are_distinct() -> None:
     schema = {"oneOf": [{"const": [1]}, {"const": [True]}]}
     assert validate(schema, [1]) == []
     assert validate(schema, [True]) == []
+
+
+def test_identical_ref_and_sibling_constraint_reports_once() -> None:
+    schema = {"$defs": {"S": {"type": "string"}}, "$ref": "#/$defs/S", "type": "string"}
+    assert validate(schema, 1) == ["$: expected string, got 1"]
+
+
+def test_ref_to_boolean_schema() -> None:
+    assert validate({"$defs": {"Any": True}, "$ref": "#/$defs/Any"}, 42) == []
+    assert validate({"$defs": {"Never": False}, "$ref": "#/$defs/Never"}, 42) == [
+        "$: rejected by false JSON Schema"
+    ]
+    assert validate({"$defs": {"Any": True}, "$ref": "#/$defs/Any", "minLength": 2}, "a") == [
+        "$: expected at least 2 characters"
+    ]
+
+
+def test_ref_chain_ending_in_boolean_schema_keeps_sibling_constraints() -> None:
+    schema = {
+        "$defs": {"A": {"$ref": "#/$defs/Any", "minLength": 3}, "Any": True},
+        "$ref": "#/$defs/A",
+    }
+    assert validate(schema, "ab") == ["$: expected at least 3 characters"]
+    assert validate(schema, "abc") == []

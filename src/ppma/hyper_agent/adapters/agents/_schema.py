@@ -23,7 +23,7 @@ def validate(schema: Mapping[str, Any], value: Any) -> list[str]:
     _check_finite(value, "$", problems, set())
     if not problems:
         _check(schema, value, "$", schema, problems)
-    return problems
+    return list(dict.fromkeys(problems))
 
 
 def _check_finite(value: Any, path: str, out: list[str], active: set[int]) -> None:
@@ -47,13 +47,14 @@ def _check_finite(value: Any, path: str, out: list[str], active: set[int]) -> No
     active.remove(identity)
 
 
-def _resolve(schema: Mapping[str, Any], root: Mapping[str, Any]) -> Mapping[str, Any] | None:
+def _resolve(schema: Mapping[str, Any], root: Mapping[str, Any]) -> Mapping[str, Any] | bool | None:
     """Follow local ``$ref`` references; missing or cyclic refs must fail closed."""
     seen = 0
     siblings_to_check: list[Mapping[str, Any]] = []
-    while "$ref" in schema and seen < 32:
+    resolved: Mapping[str, Any] | bool = schema
+    while isinstance(resolved, Mapping) and "$ref" in resolved and seen < 32:
         seen += 1
-        ref = schema["$ref"]
+        ref = resolved["$ref"]
         if not isinstance(ref, str) or not ref.startswith("#/"):
             return None
         target: Any = root
@@ -63,17 +64,17 @@ def _resolve(schema: Mapping[str, Any], root: Mapping[str, Any]) -> Mapping[str,
                 target = target[part]
             else:
                 return None
-        if not isinstance(target, Mapping):
+        if not isinstance(target, Mapping | bool):
             return None
-        siblings = {key: item for key, item in schema.items() if key != "$ref"}
+        siblings = {key: item for key, item in resolved.items() if key != "$ref"}
         if siblings:
             siblings_to_check.append(siblings)
-        schema = target
-    if "$ref" in schema:
+        resolved = target
+    if isinstance(resolved, Mapping) and "$ref" in resolved:
         return None
     # Referenced and sibling constraints are conjunctive, not overwrites.
     # Resolve the chain first to keep direct cycles fail-closed.
-    return {"allOf": [schema, *siblings_to_check]} if siblings_to_check else schema
+    return {"allOf": [resolved, *siblings_to_check]} if siblings_to_check else resolved
 
 
 def _is_type(value: Any, name: str) -> bool:
@@ -117,13 +118,14 @@ def _alternative_name(schema: Mapping[str, Any]) -> str:
 def _check(
     raw: Mapping[str, Any] | bool, value: Any, path: str, root: Mapping[str, Any], out: list[str]
 ) -> None:
-    if isinstance(raw, bool):
-        if not raw:
-            out.append(f"{path}: rejected by false JSON Schema")
-        return
-    schema = _resolve(raw, root)
+    schema = _resolve(raw, root) if isinstance(raw, Mapping) else raw
     if schema is None:
         out.append(f"{path}: unresolved JSON Schema $ref")
+        return
+    if schema is False:
+        out.append(f"{path}: rejected by false JSON Schema")
+        return
+    if schema is True:
         return
     if not schema:
         return
