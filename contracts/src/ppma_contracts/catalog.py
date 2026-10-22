@@ -58,6 +58,14 @@ from ppma_contracts.standard import (
     UserRequestPayload,
 )
 from ppma_contracts.tokens import AppToken, AppTokenRequest, AppTokenRevocation
+from ppma_contracts.write_scope import (
+    AppWriteScope,
+    WriteScope,
+    WriteTarget,
+    WriteTargetInfo,
+    WriteTargetRequest,
+    WriteTargetsReport,
+)
 
 SCHEMA_MODELS: tuple[type[BaseModel], ...] = (
     AppStatusPayload,
@@ -129,6 +137,13 @@ SCHEMA_MODELS: tuple[type[BaseModel], ...] = (
     TakeOpenRequest,
     TakeOpenSetting,
     HoldingPolicy,
+    # write_scope.py — what PPMA may change inside an app, per target (docs/contract.md §8)
+    WriteTargetInfo,
+    WriteTargetsReport,
+    WriteTarget,
+    AppWriteScope,
+    WriteScope,
+    WriteTargetRequest,
     # plans.py — the Commander's plans as the owner reads them (docs/contract.md §8)
     PlanNextStep,
     PlanView,

@@ -145,6 +145,7 @@ Planned splits, each cheap once components are reached through Protocols (#152):
 | How confident a command is | Epistemic Core, `calibration` |
 | Which app a command targets | Epistemic Core, action phase; learned playbook memory (ADR-0018) |
 | Whether PPMA may do a piece of an app's work | The app reports who holds it (`app.holder`); Epistemic Core, rule 15 (`core/commander/holding.py`, ADR-0039); the owner's `take_open` per app |
+| Whether a connector may write outside PPMA's own space | The owner's per-target switch (`core/facade/write_scope.py`, `/v0/spaces/{space}/write-scope`, ADR-0037 Amendment 1); the connector reads it and refuses writes to a target that is off |
 | What may leave PPMA, and to whom | Epistemic Core, `core/flow` (flow policy, ADR-0033, rule 13), re-checked by the bridge (planned); toward engines, HyperAgent trust levels (#159) |
 | Signing in to Google or Strava | The bridge's vault |
 | Showing the user a question | The inbox app, or any app that renders `ui.*` itself |
