@@ -304,6 +304,64 @@ def test_gitignore_symlink_must_fail_closed(tmp_path: Path) -> None:
         Scanner(root).observe(VaultState())
 
 
+def test_excluded_note_is_cached_until_its_signature_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "vault"
+    root.mkdir()
+    note = root / "hidden.md"
+    note.write_text("---\nprivate: true\n---\n# Private\n", encoding="utf-8")
+    scanner = Scanner(root)
+    state, changes = _stable(scanner, VaultState())
+    assert changes == []
+    assert state.excluded["hidden.md"]
+
+    def must_not_read(*args: object) -> None:
+        raise AssertionError("an unchanged private note must not be reopened")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(scanner, "_read_note", must_not_read)
+        state = scanner.observe(state).state
+        state = scanner.observe(state).state
+    assert state.excluded["hidden.md"]
+
+    recovered = VaultState.load(state.dump())
+    assert recovered.excluded == state.excluded
+    note.write_text("# Now public\n", encoding="utf-8")
+    next_scan = scanner.observe(recovered)
+    assert next_scan.changes == ()
+    last = scanner.observe(next_scan.state)
+    assert _types(last.changes) == ["obsidian.note_created"]
+    assert last.changes[0].payload["title"] == "Now public"
+
+
+def test_unstable_read_uses_bounded_retry_backoff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "vault"
+    root.mkdir()
+    (root / "retry.md").write_text("# Waiting\n", encoding="utf-8")
+    scanner = Scanner(root)
+    attempts = 0
+
+    def unreadable(*args: object) -> tuple[None, None, bool]:
+        nonlocal attempts
+        attempts += 1
+        return None, None, False
+
+    monkeypatch.setattr(scanner, "_read_note", unreadable)
+    state = scanner.observe(VaultState()).state
+    state = scanner.observe(state).state
+    assert attempts == 1
+    assert state.pending["retry.md"]["failures"] == 1
+    state = scanner.observe(state).state
+    assert attempts == 1
+    state.pending["retry.md"]["retry_after"] = 0
+    state = scanner.observe(state).state
+    assert attempts == 2
+    assert state.pending["retry.md"]["failures"] == 2
+
+
 def test_cli_directory_exclusion_pattern_honors_trailing_slash(tmp_path: Path) -> None:
     root = tmp_path / "vault"
     root.mkdir()
