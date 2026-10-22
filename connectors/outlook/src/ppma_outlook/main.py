@@ -1,4 +1,4 @@
-"""``ppma-outlook``: run the connector on this PC, then link it from PPMA's *Link your apps*.
+"""``ppma-outlook``: run the connector on this PC, then link it from PPMA's *Configure app*.
 
 It serves the standard local pairing routes (the App SDK's ``NativePairing``) and senses Outlook
 Calendar and Microsoft To Do through Microsoft Graph on a poll. ``--login`` signs in to Microsoft

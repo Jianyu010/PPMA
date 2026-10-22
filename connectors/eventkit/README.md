@@ -15,7 +15,7 @@ because macOS 14+ shows the prompt only to an app that declares why it wants acc
 inherits its host's declarations, which have none). Open the app again after a restart; it logs to
 `~/Library/Logs/ppma-eventkit.log`.
 
-Then open PPMA → *Link your apps* → **Calendar & Reminders (Mac)** → Link. Linking imports the last
+Then open PPMA → *Configure app* → **Calendar & Reminders (Mac)** → Link. Linking imports the last
 30 days and the next 60 (events, open reminders, reminders completed in the last 30 days) as one
 import session. After that it reports changes every 30 s (`--poll`).
 

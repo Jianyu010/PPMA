@@ -1,4 +1,4 @@
-"""``ppma-code``: run the Git & GitHub connector, then link it from PPMA's *Link your apps*.
+"""``ppma-code``: run the Git & GitHub connector, then link it from PPMA's *Configure app*.
 
 The connector serving loop and the CLI. It stores its repos and state under its own data directory,
 keeps the GitHub token in the OS keyring (never a plaintext file, never logged), and runs
