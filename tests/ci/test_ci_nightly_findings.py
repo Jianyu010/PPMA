@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from ppma.bootstrap import DEFAULT_LLM_MODEL
 from scripts.ci_nightly_findings import (
     DEFAULT_MODEL,
@@ -14,10 +16,12 @@ from scripts.ci_nightly_findings import (
     Finding,
     GitHub,
     collect_evidence,
+    extract_json,
     file_findings,
     main,
     parse_findings,
     summarize,
+    warning,
 )
 
 ENV = {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", "GITHUB_SHA": "f00dbeef1234"}
@@ -203,6 +207,28 @@ def test_a_summary_title_cannot_render_a_link_or_ping(tmp_path: Path, monkeypatc
     assert "\\!\\[x\\]" in text
 
 
+def test_a_warning_carrying_model_text_cannot_render_a_link_or_ping(
+    tmp_path: Path, monkeypatch: Any, capsys: Any
+) -> None:
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    warning("the findings step failed: ![x](https://attacker.test/p.png) see @octocat\nsecond line")
+    text = summary.read_text(encoding="utf-8")
+    assert "![x](https://attacker.test" not in text
+    assert "@octocat" not in text
+    assert "second line" in text
+    # The annotation is one line too: a newline in the message cannot start a new command.
+    out = capsys.readouterr().out
+    assert out.count("::warning::") == 1
+    assert "\\n" not in out
+
+
+def test_an_answer_without_json_is_not_echoed_into_the_error() -> None:
+    with pytest.raises(ValueError, match="no JSON object") as err:
+        extract_json("sure! ![x](https://attacker.test/p.png) here you go")
+    assert "attacker.test" not in str(err.value)
+
+
 def test_one_failed_write_does_not_drop_the_rest() -> None:
     class Flaky(FakeGitHub):
         def create(self, finding: Finding, body: str) -> dict[str, Any]:
@@ -349,6 +375,10 @@ def test_the_workflow_gates_findings_and_files_them_after_the_report() -> None:
     assert "continue-on-error: true" in findings_fetch
     assert "ci_nightly_findings.py" in findings_fetch
     assert "the findings step will skip" in findings_fetch
+    # A failed fetch leaves no file behind, and the step that runs regardless demands content:
+    # a truncated body would otherwise reach python3 (#594 review F17).
+    assert "--remove-on-error" in findings_fetch
+    assert findings_fetch.count('rm -f "$script"') == 2
     # Every attempt is downloaded unmerged, and the script reads only the newest attempt, so a
     # partial re-run still finds the night and two attempts are never mixed (#594 reviews F2, F6).
     assert "${{ github.run_attempt }}" not in report
@@ -357,8 +387,10 @@ def test_the_workflow_gates_findings_and_files_them_after_the_report() -> None:
     assert "needs.check.result == 'success'" in report
     assert "needs.soak.result == 'success'" in report
     assert "needs.live.result == 'success'" in report
-    # A script that was not fetched is a warning and a skip, never python3 on a missing file.
+    # A script that was not fetched is a warning and a skip, never python3 on a missing file;
+    # an empty one is treated the same, so a partial body cannot run (#594 review F17).
     assert "the findings script was not fetched" in report
+    assert '[ ! -s "$RUNNER_TEMP/nightly/scripts/ci_nightly_findings.py" ]' in report
     assert report.index("File what the night still found wrong") > report.index(
         "Open, update or close the nightly issue"
     )

@@ -212,7 +212,9 @@ def extract_json(text: str) -> dict[str, Any]:
         if isinstance(found, dict):
             return dict(found)
         index = cleaned.find("{", index + 1)
-    raise ValueError(f"no JSON object in the answer: {_single(text, 200)!r}")
+    # The answer is model output and the caller's exception reaches the public run summary, so the
+    # error names the shape of the failure, never the text (#594 review F16).
+    raise ValueError(f"no JSON object in an answer of {len(text)} characters")
 
 
 def ask_model(base_url: str, model: str, messages: list[dict[str, str]], api_key: str = "") -> str:
@@ -532,9 +534,16 @@ def summarize(lines: list[str]) -> None:
 
 
 def warning(message: str) -> None:
-    """Fail soft: a warning line, never a red job (#594, owner 2026-10-20)."""
-    print(f"::warning::{message}")
-    summarize([f"Findings step skipped or failed: {message}"])
+    """Fail soft: a warning line, never a red job (#594, owner 2026-10-20).
+
+    The message can carry a model answer or a gateway error, and both the annotation and the run
+    summary are public: it is flattened to one line for the workflow command and rendered as
+    literal prose in the summary, so no link, image, HTML or ping survives it (#594 review F16).
+    """
+    one_line = " ".join(str(message).split())
+    command = one_line.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    print(f"::warning::{command}")
+    summarize([f"Findings step skipped or failed: {_prose(one_line)}"])
 
 
 def _run(args: argparse.Namespace, env: dict[str, str]) -> int:
