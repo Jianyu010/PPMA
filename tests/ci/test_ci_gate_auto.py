@@ -309,7 +309,8 @@ def test_the_pending_status_names_the_route_that_wakes_the_gate() -> None:
         reason = _reason(gh)
         assert len(reason) <= 140
         assert reason.endswith(tail)
-        assert f"F{first}, F{first + 1}" in reason and ", …" in reason
+        assert f"F{first}, F{first + 1}" in reason
+        assert ", …" in reason  # the rest of the IDs are elided, never the instruction
 
 
 def test_all_open_findings_need_acknowledgment_not_just_one() -> None:
