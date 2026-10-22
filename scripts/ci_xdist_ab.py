@@ -467,36 +467,38 @@ def run_trial(
     before = cpu()
     started = time.monotonic()
     timed_out = False
+    process: Process | None = None
     with _SignalToInterrupt(), log_path.open("wb") as log:
+        # The kill guard starts before the spawn: a signal delivered inside Popen, or between it
+        # returning and the wait, would otherwise raise out of run_trial with no kill, and the
+        # detached pytest tree would outlive the harness.
         try:
-            process = popen(
-                command,
-                cwd=repo,
-                env=sanitized_env(os.environ, home=home, tmp=tmp),
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                start_new_session=(os.name != "nt"),
-            )
-        except OSError as exc:
-            log.write(f"launch failed: {type(exc).__name__}\n".encode())
-            return Trial(
-                label=spec.label,
-                workers=spec.workers,
-                wall_s=time.monotonic() - started,
-                cpu_user_s=None,
-                cpu_sys_s=None,
-                peak_rss_bytes=None,
-                exit_code=127,
-                timed_out=False,
-                junit_cases=0,
-                junit_failures=0,
-                junit_skipped=0,
-                fingerprint=None,
-                log=str(log_path),
-            )
-        # The handler covers the whole child lifetime, not just the wait: an interrupt while the
-        # sampler is starting would otherwise leave the detached suite running.
-        try:
+            try:
+                process = popen(
+                    command,
+                    cwd=repo,
+                    env=sanitized_env(os.environ, home=home, tmp=tmp),
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=(os.name != "nt"),
+                )
+            except OSError as exc:
+                log.write(f"launch failed: {type(exc).__name__}\n".encode())
+                return Trial(
+                    label=spec.label,
+                    workers=spec.workers,
+                    wall_s=time.monotonic() - started,
+                    cpu_user_s=None,
+                    cpu_sys_s=None,
+                    peak_rss_bytes=None,
+                    exit_code=127,
+                    timed_out=False,
+                    junit_cases=0,
+                    junit_failures=0,
+                    junit_skipped=0,
+                    fingerprint=None,
+                    log=str(log_path),
+                )
             with sampler(process.pid) as rss:
                 try:
                     exit_code = process.wait(timeout=timeout_s)
@@ -510,9 +512,10 @@ def run_trial(
         except BaseException:
             # Ctrl-C or SIGTERM of the harness: the detached suite would otherwise outlive us
             # and keep the machine busy after the advisory lock is released.
-            _kill_tree(process)
-            with contextlib.suppress(Exception):
-                process.wait(timeout=30)
+            if process is not None:
+                _kill_tree(process)
+                with contextlib.suppress(Exception):
+                    process.wait(timeout=30)
             raise
         # Read the peak after the sampler has stopped: teardown is often the memory high point,
         # and the last sample must be part of the measurement.
@@ -821,7 +824,10 @@ def run(
         )
 
     try:
-        with context:
+        # The outer handler covers the gaps between runs (print, payload, summary write), where a
+        # cancelled job is at least as likely to deliver SIGTERM as during a suite run; without
+        # it the just-finished run would never reach summary.json.
+        with context, _SignalToInterrupt():
             for spec in specs:
                 trial = trial_runner(
                     spec,

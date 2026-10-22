@@ -467,6 +467,37 @@ def test_an_interrupt_kills_the_suite_before_it_propagates(
     assert killed == [process.pid]
 
 
+def test_an_interrupt_right_after_the_spawn_still_kills_the_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The kill guard must start before the spawn returns, not only at the wait."""
+    process = InterruptedProcess()
+    killed = owned_kill(monkeypatch, process)
+
+    class InterruptingSampler:
+        def __init__(self, pid: int) -> None:
+            self.pid = pid
+
+        def __enter__(self) -> None:
+            raise KeyboardInterrupt
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+    with pytest.raises(KeyboardInterrupt):
+        subject.run_trial(
+            subject.TrialSpec("r1-a-1w", 1),
+            repo=tmp_path,
+            out=tmp_path / "out",
+            timeout_s=1,
+            popen=lambda *args, **kwargs: process,
+            cpu=lambda: None,
+            sampler=InterruptingSampler,
+        )
+    assert process.killed is True
+    assert killed == [process.pid]
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no SIGTERM to route")
 def test_sigterm_is_turned_into_the_interrupt_the_harness_already_handles() -> None:
     if threading.current_thread() is not threading.main_thread():
@@ -521,6 +552,40 @@ def test_the_summary_is_replaced_atomically(tmp_path: Path) -> None:
     summary = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))
     assert summary == {"trials": [1, 2]}
     assert not (tmp_path / "summary.json.tmp").exists()
+
+
+def test_the_window_between_runs_is_inside_the_signal_handler(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A SIGTERM between runs must unwind through the handler that writes the summary."""
+    entered: list[bool] = []
+
+    class Probe:
+        def __enter__(self) -> None:
+            entered.append(True)
+
+        def __exit__(self, *exc: object) -> None:
+            entered.append(False)
+
+    monkeypatch.setattr(subject, "_SignalToInterrupt", Probe)
+    results = six({1: "same", 2: "same"})
+
+    def runner(spec: subject.TrialSpec, **kwargs: Any) -> subject.Trial:
+        assert entered == [True], "the loop must hold the handler while between-run work runs"
+        return results.pop(0)
+
+    assert (
+        subject.run(
+            repo=tmp_path,
+            out=tmp_path / "out",
+            repetitions=3,
+            timeout_s=1,
+            trial_runner=runner,
+            lock=False,
+        )
+        == 0
+    )
+    assert entered[-1] is False, "the previous handler is restored when the loop ends"
 
 
 def test_an_interrupt_still_writes_the_runs_that_finished(tmp_path: Path) -> None:
