@@ -308,6 +308,8 @@ def _user_install_problem(
             return f"exception: {problem}"
         if exception.partition(":")[0] != app or exception == item.match:
             return f"exception {exception!r} is not a narrower pattern of {item.match!r}"
+        if intake.holds_all(exception, (), item.match):
+            return f"exception {exception!r} covers every event of {item.match!r}"
     for other in view.active():
         if other.filter_id not in lifting and other.match == item.match:
             return f"filter {other.filter_id} already holds {item.match!r}"

@@ -114,7 +114,9 @@ A user's standing request is better ground than any root, and it is theirs, not 
    the Commander may answer `filters[]` op `install` with `requested: true`. The Core installs it
    with no root (`root: null`, `set_by: user`). Its `match` need not have been seen yet, and may
    name every type of an app (`code:*`); an exception may too (`code:*|label=nightly-failure`),
-   and only needs to be of the same app. Every other check stands: a well-formed pattern, an app's
+   and needs to be of the same app and narrower than the match: an exception that covers every
+   event of the match (`code:*` under `code:code.pr_updated`) would leave a filter that holds
+   nothing, so it is unmet (#1130). Every other check stands: a well-formed pattern, an app's
    own facts only (point 2), one filter per pattern. A `requested` install on any other wake is
    unmet.
 2. **Pinned (invariant 11).** A lift of a user's filter is accepted only on a wake that carries
