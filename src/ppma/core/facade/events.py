@@ -377,13 +377,14 @@ class Events:
         committed alone under the lock, as today. Everything else registers, prepares and joins
         the lock protocol of :meth:`_judge_when_due`.
         """
-        # #1123 review F14: repair the newest-report record a failed receipt write left out.
-        # Before the registration (review F15): a cancelled note leaves no member behind.
-        await self._commit.committer.note_changeability(message)
         # Registered first (review F3): from here on a later event of the space waits for this
         # one, so the ledger order holds over the checks below too, not only over prepare.
         await self._bursts.register(space, message.id, seq)
         try:
+            # #1123 review F14: repair the newest-report record a failed receipt write left out,
+            # after the registration (review F16) and inside the region that discards the
+            # member on any exception, a cancellation included (review F15).
+            await self._commit.committer.note_changeability(message)
             previous = await self._commit.state.get(space, ingest_progress.progress_key(message.id))
             progress = ingest_progress.parse(previous.value) if previous is not None else None
             status = stream_status(message)
