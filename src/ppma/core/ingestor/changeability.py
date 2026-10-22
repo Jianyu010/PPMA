@@ -58,7 +58,7 @@ def _with_fact_text(text: str, fact: str) -> str:
         sentence += "."
     if sentence in text:
         return text
-    base = text.rstrip()
+    base = _FACT_SENTENCE.sub("", text).rstrip()
     if base and not base.endswith((".", "!", "?")):
         base += "."
     return f"{base} {sentence}" if base else sentence
@@ -99,7 +99,9 @@ def _writable_item(message: Message) -> str | None:
     """The id of an event whose item the owner allows PPMA to change, else ``None``."""
     payload = message.payload
     item_id = payload.get("id")
-    if payload.get("writable") is not True or not isinstance(item_id, str) or not item_id.strip():
+    writable = payload.get("writable")
+    allowed = writable is True or (writable is None and payload.get("ppma") is True)
+    if not allowed or not isinstance(item_id, str) or not item_id.strip():
         return None
     return item_id.strip()
 

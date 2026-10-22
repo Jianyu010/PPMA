@@ -243,3 +243,12 @@ def test_an_unbound_ask_about_another_item_sharing_the_calendar_name_is_kept() -
     )
     proposal = asyncio.run(_wake([ask]))
     assert [draft.type for draft in proposal.commands] == ["ui.ask"]
+
+
+def test_a_question_that_only_reports_what_happened_is_kept() -> None:
+    ask = _tool(
+        "ui.ask",
+        {"question": "Tennis was cancelled. Add the meeting at 3pm?", "options": ["Add it", "No"]},
+    )
+    proposal = asyncio.run(_wake([ask]))
+    assert [draft.type for draft in proposal.commands] == ["ui.ask"]

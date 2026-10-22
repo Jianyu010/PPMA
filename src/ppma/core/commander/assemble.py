@@ -223,10 +223,15 @@ def names_item(entry: Entry, item_id: str) -> bool:
     )
 
 
+_OFFER = re.compile(r"\b(?:" + "|".join(READ_ONLY_ACTIONS) + r")(?:s|ing)?\b")
+"""An action word as an offer ("move it", "moving it"), not a report of what happened
+("cancelled", "moved"): whole words only (#1092 review F10)."""
+
+
 def _offers_change(text: str) -> bool:
     """Whether a line offers PPMA changing the item: an action word, no hand-over to the user."""
     folded = text.casefold()
-    if not any(action in folded for action in READ_ONLY_ACTIONS):
+    if not _OFFER.search(folded):
         return False
     return not any(allowed in folded for allowed in READ_ONLY_SELF)
 

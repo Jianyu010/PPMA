@@ -1052,3 +1052,60 @@ async def test_a_calendar_switched_on_later_takes_the_mark_off() -> None:
     assert notes
     assert "changeable" not in entries["e0001"].claim.data
     assert "not change it" not in entries["e0001"].claim.text
+
+
+async def test_an_item_moved_into_ppmas_own_calendar_loses_the_mark() -> None:
+    """#1092 review F9: ``ppma: true`` with no ``writable`` clears an earlier read-only mark."""
+    from ppma.core.ingestor.changeability import mark_unchangeable
+
+    ingestor, _, _ = build(
+        {
+            "ingest.gate": gate("digest", ["commitment"], "a new tennis block"),
+            "ingest.extract": extract(record("commitment", "Tennis with Alex")),
+            "ingest.jurisdiction": jurisdiction(observe(0, 0.8)),
+        }
+    )
+    event = message(
+        kind="eventkit.event_added",
+        app="eventkit",
+        payload={"id": "ev-1", "title": "Tennis", "calendar": "Gmail", "ppma": False},
+    )
+    proposal = await ingestor.ingest(SPACE, event, skip_gate=False, decision_id=DECISION)
+    entries = dict(entries_of(proposal))
+    moved = message(
+        kind="eventkit.event_changed",
+        app="eventkit",
+        payload={"id": "ev-1", "calendar": "PPMA", "ppma": True},
+    )
+    assert mark_unchangeable(entries, [moved])
+    assert "changeable" not in entries["e0001"].claim.data
+
+
+async def test_a_second_container_replaces_the_fact_instead_of_adding_one() -> None:
+    """#1092 review F11: an item seen in another calendar carries one fact sentence, not two."""
+    from ppma.core.ingestor.changeability import mark_unchangeable
+
+    ingestor, _, _ = build(
+        {
+            "ingest.gate": gate("digest", ["commitment"], "a new tennis block"),
+            "ingest.extract": extract(record("commitment", "Tennis with Alex")),
+            "ingest.jurisdiction": jurisdiction(observe(0, 0.8)),
+        }
+    )
+    event = message(
+        kind="eventkit.event_added",
+        app="eventkit",
+        payload={"id": "ev-1", "title": "Tennis", "calendar": "Gmail", "ppma": False},
+    )
+    proposal = await ingestor.ingest(SPACE, event, skip_gate=False, decision_id=DECISION)
+    entries = dict(entries_of(proposal))
+    again = message(
+        kind="eventkit.event_changed",
+        app="eventkit",
+        payload={"id": "ev-1", "calendar": "Work", "ppma": False},
+    )
+    mark_unchangeable(entries, [again])
+    text = entries["e0001"].claim.text
+    assert text.count("PPMA can read it but not change it") == 1
+    assert "Work" in text
+    assert "Gmail" not in text
