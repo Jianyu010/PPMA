@@ -20,6 +20,10 @@ on:
           - health-live-smoke
           - windows-native
           - gui-windows
+      acceptance_fingerprint:
+        description: Current 64-character fingerprint from the Stage-A inventory
+        required: true
+        type: string
       max_calls:
         description: Global synthetic-soak model-call cap (1-60)
         required: true
@@ -46,6 +50,7 @@ jobs:
       TESTED_SHA: ${{ github.workflow_sha }}
       ISSUE_INPUT: ${{ inputs.issue }}
       ROUTE_INPUT: ${{ inputs.route }}
+      FINGERPRINT_INPUT: ${{ inputs.acceptance_fingerprint }}
       MAX_CALLS_INPUT: ${{ inputs.max_calls }}
       CONFIRM_INPUT: ${{ inputs.confirm_live_spend }}
       WORKFLOW_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -137,6 +142,7 @@ jobs:
           uv run --locked python -m scripts.ci_e2e_evidence \
             --root "$SOURCE" --artifact "$ARTIFACT" --receipt "$ARTIFACT/receipt.json" \
             --issue "$ISSUE_INPUT" --route "$ROUTE_INPUT" --sha "$TESTED_SHA" \
+            --acceptance-fingerprint "$FINGERPRINT_INPUT" \
             --workflow-url "$WORKFLOW_URL" \
             --runner-name "$RUNNER_NAME_INPUT" --runner-os "$RUNNER_OS_INPUT" \
             --runner-arch "$RUNNER_ARCH_INPUT" --runner-environment "$RUNNER_ENV_INPUT" \
@@ -167,6 +173,7 @@ jobs:
           python3 "$BOOTSTRAP" \
             --root "$SOURCE" --artifact "$ARTIFACT" --receipt "$ARTIFACT/receipt.json" \
             --issue "$ISSUE_INPUT" --route "$ROUTE_INPUT" --sha "$TESTED_SHA" \
+            --acceptance-fingerprint "$FINGERPRINT_INPUT" \
             --workflow-url "$WORKFLOW_URL" \
             --runner-name "$RUNNER_NAME_INPUT" --runner-os "$RUNNER_OS_INPUT" \
             --runner-arch "$RUNNER_ARCH_INPUT" --runner-environment "$RUNNER_ENV_INPUT" \

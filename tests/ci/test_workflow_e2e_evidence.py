@@ -49,6 +49,8 @@ def test_workflow_requires_confirmation_and_bounds_the_real_run() -> None:
     assert "scripts.ci_e2e_evidence" in source
     assert "--confirm '${{ inputs.confirm_live_spend }}'" not in source
     assert "CONFIRM_INPUT: ${{ inputs.confirm_live_spend }}" in source
+    assert "acceptance_fingerprint:" in source
+    assert '--acceptance-fingerprint "$FINGERPRINT_INPUT"' in source
 
 
 def test_workflow_publishes_only_redacted_evidence_not_the_cassette() -> None:

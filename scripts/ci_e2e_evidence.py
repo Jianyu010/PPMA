@@ -256,6 +256,7 @@ def _write_receipt(
         "result": result,
         "reason": reason,
         "tested_sha": args.sha,
+        "acceptance_fingerprint": args.acceptance_fingerprint,
         "source_digest": source,
         "dependency_refs": {
             "python": (
@@ -466,6 +467,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--issue", type=int, required=True)
     parser.add_argument("--route", choices=ROUTES, required=True)
     parser.add_argument("--sha", required=True)
+    parser.add_argument("--acceptance-fingerprint", required=True)
     parser.add_argument("--workflow-url", required=True)
     parser.add_argument("--runner-name", required=True)
     parser.add_argument("--runner-os", required=True)
@@ -488,6 +490,8 @@ def main(argv: list[str] | None = None) -> int:
     args.sha = args.sha.lower()
     if SHA.fullmatch(args.sha) is None:
         raise SystemExit("--sha must be a full 40-character commit SHA")
+    if re.fullmatch(r"[0-9a-f]{64}", args.acceptance_fingerprint) is None:
+        raise SystemExit("--acceptance-fingerprint must be a 64-character lowercase hex digest")
     if args.issue < 1 or not 1 <= args.max_calls <= 60:
         raise SystemExit("--issue must be positive and --max-calls must be between 1 and 60")
     if not 60 <= args.timeout_seconds <= 10_800:
