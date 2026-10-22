@@ -3,9 +3,10 @@
 ``python -m ppma_code.replay EVENTS.json`` reads a JSON list of event envelopes as PPMA's ledger
 keeps them (``type``, ``payload``, ``occurred_at``), polls them into a :class:`Settler` once a
 minute in the order they happened, and prints how many events PPMA heard before and after, by
-type; what was dropped as superseded; and, from the per-event rates measured on the live ledger,
-how many Core asks and surface entries that day would have cost. Events of other apps (and
-``app.holder``, which is never held) pass through uncounted. Offline; it changes nothing.
+type; what was dropped as superseded or left out of a report's ``also`` list; and, from the
+per-event rates measured on the live ledger, how many Core asks and surface entries that day
+would have cost. Events of other apps (and ``app.holder``, which is never held) pass through
+uncounted. Offline; it changes nothing.
 """
 
 import argparse
@@ -37,6 +38,8 @@ class Replay:
     after: Counter[str] = field(default_factory=Counter)
     folded: Counter[str] = field(default_factory=Counter)
     """Changes that went out inside another report's ``also``, by type."""
+    omitted: Counter[str] = field(default_factory=Counter)
+    """Changes the ``also`` cap left out of a report's list (#1160), by type."""
     merged: Counter[str] = field(default_factory=Counter)
     """``commented`` changes merged into another ``commented``, by type."""
     dropped: list[Change] = field(default_factory=list)
@@ -78,6 +81,7 @@ def _count(result: Replay, folded: Folded) -> None:
     result.after[report.type] += 1
     for also in report.payload.get("also", ()):
         result.folded[str(also["type"])] += 1
+    result.omitted.update(change.type for change in folded.omitted)
     result.dropped.extend(folded.dropped)
     result.merged.update(change.type for change in folded.merged)
 
@@ -87,20 +91,20 @@ def render(result: Replay, *, asks_per_event: float, entries_per_event: float) -
     total_before = sum(result.before.values())
     total_after = sum(result.after.values())
     lines = [
-        "| type | events before | reports after | in another's `also` | merged comments "
-        "| dropped as superseded |",
-        "|---|---:|---:|---:|---:|---:|",
+        "| type | events before | reports after | in another's `also` | left out of `also` "
+        "| merged comments | dropped as superseded |",
+        "|---|---:|---:|---:|---:|---:|---:|",
     ]
     dropped = Counter(change.type for change in result.dropped)
     for type_, count in result.before.most_common():
         lines.append(
             f"| `{type_}` | {count} | {result.after[type_]} | {result.folded[type_]} "
-            f"| {result.merged[type_]} | {dropped[type_]} |"
+            f"| {result.omitted[type_]} | {result.merged[type_]} | {dropped[type_]} |"
         )
     lines.append(
         f"| **all** | **{total_before}** | **{total_after}** "
-        f"| **{sum(result.folded.values())}** | **{sum(result.merged.values())}** "
-        f"| **{len(result.dropped)}** |"
+        f"| **{sum(result.folded.values())}** | **{sum(result.omitted.values())}** "
+        f"| **{sum(result.merged.values())}** | **{len(result.dropped)}** |"
     )
     lost = [t for t in URGENT if dropped[t]]
     lines += [

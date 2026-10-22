@@ -12,8 +12,9 @@ for ``MAX_HOLD`` since the first held change, and then reports them as one event
   older review by the same reviewer (a comment-review by a comment-review, an approval or change
   request by an approval, change request or dismissal), an older branch switch;
 - the new comments become one ``commented``;
-- the most telling change (``RANK``) is the report's type, with the item's newest view, and the
-  rest go in its ``also`` list, oldest first.
+- the most telling change (``RANK``) is the report's type, with the item's newest view, and
+  the rest go in its ``also`` list, oldest first: at most ``MAX_ALSO``, the newest kept, with
+  how many older ones were left out as ``also_omitted`` (#1160).
 
 What a user acts on goes out at once, with whatever the item had held: an item opened, merged,
 closed or reopened, an assignment, a review request (``URGENT``). A single change is reported
@@ -131,6 +132,8 @@ class Folded:
     dropped: tuple[Change, ...] = ()
     merged: tuple[Change, ...] = ()
     """``commented`` changes merged into the report's one ``commented``, besides the last."""
+    omitted: tuple[Change, ...] = ()
+    """Changes the ``also`` cap left out of the report, which ``also_omitted`` counts (#1160)."""
 
 
 @dataclass
@@ -199,8 +202,10 @@ def fold(changes: Sequence[Change]) -> Folded:
     payload = {**{k: v for k, v in lead.payload.items() if k not in view}, **view}
     rest = [change for change in kept if change is not lead]
     payload["also"] = [_also(change) for change in rest[-MAX_ALSO:]]
+    if len(rest) > MAX_ALSO:
+        payload["also_omitted"] = len(rest) - MAX_ALSO
     report = Change(lead.type, payload, newest.occurred_at, lead.causation_id)
-    return Folded(report, tuple(dropped), tuple(merged))
+    return Folded(report, tuple(dropped), tuple(merged), tuple(rest[:-MAX_ALSO]))
 
 
 def _supersede(changes: list[Change]) -> tuple[list[Change], list[Change], list[Change]]:
