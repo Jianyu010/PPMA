@@ -50,6 +50,7 @@ def _check_finite(value: Any, path: str, out: list[str], active: set[int]) -> No
 def _resolve(schema: Mapping[str, Any], root: Mapping[str, Any]) -> Mapping[str, Any] | None:
     """Follow local ``$ref`` references; missing or cyclic refs must fail closed."""
     seen = 0
+    siblings_to_check: list[Mapping[str, Any]] = []
     while "$ref" in schema and seen < 32:
         seen += 1
         ref = schema["$ref"]
@@ -65,8 +66,14 @@ def _resolve(schema: Mapping[str, Any], root: Mapping[str, Any]) -> Mapping[str,
         if not isinstance(target, Mapping):
             return None
         siblings = {key: item for key, item in schema.items() if key != "$ref"}
-        schema = {**target, **siblings}
-    return None if "$ref" in schema else schema
+        if siblings:
+            siblings_to_check.append(siblings)
+        schema = target
+    if "$ref" in schema:
+        return None
+    # Referenced and sibling constraints are conjunctive, not overwrites.
+    # Resolve the chain first to keep direct cycles fail-closed.
+    return {"allOf": [schema, *siblings_to_check]} if siblings_to_check else schema
 
 
 def _is_type(value: Any, name: str) -> bool:
@@ -120,7 +127,7 @@ def _check(
         return
     if not schema:
         return
-    if "const" in schema and value != schema["const"]:
+    if "const" in schema and not _in_enum(value, (schema["const"],)):
         out.append(f"{path}: {_describe(value)} is not the constant {schema['const']!r}")
         return
     if "enum" in schema and not _in_enum(value, schema["enum"]):
@@ -150,12 +157,28 @@ def _check(
 
 
 def _in_enum(value: Any, allowed: Any) -> bool:
-    for candidate in allowed:
-        if isinstance(value, bool) != isinstance(candidate, bool):
-            continue
-        if value == candidate:
-            return True
-    return False
+    return any(_json_equal(value, candidate) for candidate in allowed)
+
+
+def _json_equal(left: Any, right: Any) -> bool:
+    """JSON value equality: boolean is not numeric, including inside arrays/objects."""
+    if isinstance(left, bool) or isinstance(right, bool):
+        return isinstance(left, bool) and isinstance(right, bool) and left == right
+    if isinstance(left, Mapping) or isinstance(right, Mapping):
+        return (
+            isinstance(left, Mapping)
+            and isinstance(right, Mapping)
+            and left.keys() == right.keys()
+            and all(_json_equal(item, right[key]) for key, item in left.items())
+        )
+    if isinstance(left, list | tuple) or isinstance(right, list | tuple):
+        return (
+            isinstance(left, list | tuple)
+            and isinstance(right, list | tuple)
+            and len(left) == len(right)
+            and all(_json_equal(a, b) for a, b in zip(left, right, strict=True))
+        )
+    return left == right
 
 
 def _any_match(
