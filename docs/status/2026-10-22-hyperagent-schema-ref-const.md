@@ -1,0 +1,1 @@
+- 2026-10-22 — **HyperAgent JSON shape checks compose referenced and sibling constraints and compare nested boolean/numeric constants and enums correctly (part of #155)**: Offline regressions cover conflicting `$ref` siblings, chains and `const` equality; no provider calls or north-contract change.
