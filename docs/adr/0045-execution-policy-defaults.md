@@ -88,17 +88,19 @@ looser slow.**
   threshold is what learns from them: when the user undoes or corrects a command that ran `auto`
   (a `user.correction` or app event linked to it, or a later `rejected`/`modified` follow-up on the
   same object), PPMA raises that tool's threshold by 0.1 (capped at 0.95), at once, and tells the
-  user in the feed.
+  user in the feed. The penalty is keyed to the auto-executed command's id: one wrong command is
+  penalised once, however many of those signals it produces.
 - **Looser slowly.** PPMA lowers a threshold by 0.05 only when, for that tool, the last 10 judged
   asks were at least 90 % `executed` as issued, at most once per 7 days, and never below the
   effect's floor (create 0.5, update 0.6, irreversible update, delete and external 0.75). It
   tells the user in the feed ("I'll now add calendar events without asking. Undo · Keep asking").
-- **`always_ask` is the user's.** PPMA may set `always_ask: true` (after two corrected autos in a
-  row on one tool) but never clears it. A `send` tool is outside the policy table altogether (its
-  floor, #1108): neither learning nor a pin makes it run unasked.
-- **The user's default changes reach them.** A row at `origin: default` follows its manifest
-  default when the manifest changes (`seed_policy` updates such rows); a `learned` or `user` row
-  does not.
+- **`always_ask` is the user's.** PPMA may set `always_ask: true` (after two *distinct* wrong
+  auto commands in a row on one tool) but never clears it. A `send` tool is outside the policy
+  table altogether (its floor, #1108): neither learning nor a pin makes it run unasked.
+- **The user's default changes reach them.** Every change PPMA applies sets `origin: learned`
+  (`apply_learned_threshold` already does). A row still at `origin: default` follows its manifest
+  default when the manifest changes (`seed_policy` updates only such rows); a `learned` or `user`
+  row does not, so a manifest upgrade never undoes a learned change.
 
 Alternatives: never learn thresholds and let calibration alone raise confidence (simplest, and
 calibration already makes good tools auto over time; but nothing would react to a wrong `auto`,
@@ -117,7 +119,9 @@ modes, with the number under "details":
 - **Just do it** (threshold 0; still asks for a `requires_confirmation` tool).
 
 Each row says who set it (manifest default, learned by PPMA, or you) and has a **pin**. Any change
-the user makes is pinned (`origin: user`); unpinning hands the row back to learning. An app with
+the user makes is pinned (`origin: user`); unpinning hands the row back to learning at
+`max(current threshold, the effect's floor)`, so a row the user had set to *Just do it* does not
+keep running unasked below the floor once learning owns it. An app with
 its own settings screen may also show and edit its table; either way the app emits
 `policy.changed`, so PPMA's view stays true.
 
@@ -133,9 +137,12 @@ the next week).
 
 ### 4. Missing confidence
 
-**Keep "ask".** A command without confidence cannot pass envelope validation, so the 0.0 in
-`_route` is only reached by a malformed or hand-built command; failing safe (ask) is right.
-`docs/contract.md` §6 states it in the follow-up. Alternatives: reject the command (also safe,
+**Ask, whatever the threshold.** A command without confidence cannot pass envelope validation, so
+it only reaches `_route` malformed or hand-built; failing safe (ask) is right. Today's code reads
+the absence as 0.0, which asks only while the threshold is above 0: on a *Just do it* row
+(threshold 0) `0.0 >= 0` would run it. So `_route` must treat a missing confidence as "ask"
+before comparing (an effect `none` read still runs), and `docs/contract.md` §6 says so; both are
+in #1102. Alternatives: reject the command (also safe,
 but the user loses a possibly useful suggestion); use the manifest default as confidence (hides a
 bug and could auto-execute).
 
