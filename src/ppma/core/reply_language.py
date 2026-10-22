@@ -169,32 +169,37 @@ states: ``我的邮箱用英文回复客户`` describes the mailbox, ``他说明
 someone (#931 review F12, round 5)."""
 
 _FIRST_PERSON_ASK = re.compile(
-    r"^(?:我|咱).{0,12}?(?:请|請|想|希望|要求|需要|建议|建議|让|讓)"
-    r"(?:你|您|你们|你們)(?:来|來|帮忙|幫忙|帮我|幫我)?$"
+    r"^(?:我|咱).{0,12}?(?:请|請|想要|想|希望|要求|需要|建议|建議|让|讓)"
+    r"(?:你|您|你们|你們)(?:(?:来|來|帮忙|幫忙|帮我|幫我|能|会|會|可以|直接|先|就|也|都|再"
+    r"|一直|总是|總是|尽量|儘量)\s*){0,2}$"
 )
 """A first-person clause that asks PPMA itself: ``我希望你用英文回答``, ``我想让你用英文
 回答``, ``我想你帮我用英文回答`` — the addressee closes it, so it is an ask, not a
 statement about the speaker (``我妈妈请我用英文回答`` has no addressee and stays one, #931
-review F17)."""
+review F17). The wish verb may be the compound 想要, and the addressee may carry fillers —
+an auxiliary (``我希望你能用英文回答``), an adverb (``我希望你直接用英文回答``) — up to two
+of them (#931 review F17, round 9)."""
 
 _FIRST_PERSON_REFUSED = re.compile(
-    r"^(?:我|咱).{0,12}?(?:不|(?<![特區区分差識級级性告類类])[别別]|没|沒)"
+    r"^(?:我|咱).{0,12}?(?:不|(?<![特區区分差識級级性告類类])[别別]|没|沒|未)(?:有|曾)?"
     r"(?:请|請|想|希望|要求|需要|建议|建議|让|讓)"
 )
 """A negation straight before the wish verb of a first-person clause refuses the ask:
 ``我不希望你用英文回答``, ``我不想让你用英文回答``, ``我没让你用英文回答`` — honouring it
-would answer in exactly the language the user refused. The 别 of a word that merely ends
-in it — ``我特别希望你用英文回答`` is an intensified ask, ``这个特别要求`` a demand — is no
-negation (#931 review F20)."""
+would answer in exactly the language the user refused. The negation may be an emphatic
+``并没有`` or a ``从未``, its 有/曾 apart from the wish verb (#931 review F20, round 9), and
+the 别 of a word that merely ends in it — ``我特别希望你用英文回答`` is an intensified ask,
+``这个特别要求`` a demand — is no negation (#931 review F20)."""
 
 _EVALUATIVE = re.compile(
     r"(?:很|太|挺|蛮|蠻|非常|特別|特别|十分|比较|比較|更|也|都|极|極"
-    r"|和|與|与|跟|或者|或|还是|還是)"
+    r"|和|與|与|跟|或者|或|还是|還是|以及|及|可以)"
 )
 """An evaluative or contrastive word straight after a bare name-plus-verb pair makes the
-pair a topic — judged (``英文回答很好``, ``英文回答也很好``) or weighed against another
-(``英文回答和中文回答有什么区别``, ``英文回答还是中文回答``) — not an ask; ``英文回复
-即可`` and ``英文回答这个问题`` still ask (#931 review F12, rounds 7 and 8)."""
+pair a topic — judged (``英文回答很好``, ``英文回答也很好``), weighed against another
+(``英文回答和中文回答有什么区别``, ``英文回答以及中文回答有什么区别``) or asked about
+(``英文回答可以吗``) — not an ask; ``英文回复即可`` and ``英文回答这个问题`` still ask
+(#931 review F12, rounds 7, 8 and 9)."""
 
 _STATEMENT_SUBJECT = re.compile(r"[我他她它俺咱]")
 """A clause opening with a first- or third-person pronoun is that person speaking of themselves
@@ -247,19 +252,29 @@ answer in Chinese`` asks the opposite — so the match is no request at all; the
 negates is found separately and judged by ``_negated``."""
 
 _ENGLISH_DESIRE = re.compile(
-    rf"(?P<wish>\bI\s+(?:want|need|prefer|would\s+like)\b|\bI[’']d\s+like\b)"  # noqa: RUF001
+    rf"(?P<wish>\bI\s+(?:(?:really|just|simply|also|even)\s+)*(?:want|need|prefer|would\s+(?:really\s+)?like)\b"
+    rf"|\bI[’']d\s+(?:(?:really|just|simply|also|even)\s+)*like\b)"  # noqa: RUF001
     rf"(?P<gap>[^.!?\n;]{{0,40}}?)\b(?:in|into)\s+(?P<name>{_ENGLISH_NAMES})\b",
     re.IGNORECASE,
 )
 """A first-person wish that names the reply's language: ``I want it in Chinese``, ``I'd like
-the answer in English``. The wish itself is the ask's cue, so it needs no other — and a
-statement about someone else's wishes (``My parents want it in Chinese``) does not open with
-``I`` and never matches (#931 review F10, round 7)."""
+the answer in English``, ``I really want it in Chinese`` — an intensifying adverb between the
+``I`` and the wish verb hides none of it (#931 review F10, round 9). The wish itself is the
+ask's cue, so it needs no other — and a statement about someone else's wishes (``My parents
+want it in Chinese``) does not open with ``I`` and never matches (#931 review F10, round 7)."""
 
-_DESIRE_ABOUT = re.compile(r"\b(?:know|check|see|whether|if)\b", re.IGNORECASE)
-"""The words that make a first-person wish about content, not the reply: to know, to check,
-to see, whether, if — ``I want to know if the email is in Chinese`` asks about the email, so
-the wish is no request (#931 review F21)."""
+_DESIRE_ABOUT = re.compile(
+    r"\b(?:know|check|see|confirm|verify)\b[^.!?\n;,]{0,40}?\b(?:if|whether)\b"
+    r"|\b(?:is|was|are|were)(?:n['’]t|\s+not)?\s*[,.]?\s*$",  # noqa: RUF001
+    re.IGNORECASE,
+)
+"""What makes a first-person wish about content, not the reply: an about-verb that asks a
+question — know, check, see, confirm, verify with an ``if``/``whether`` after it and no
+comma between, so the ``if`` of a parenthetical (``I'd like, if possible, the answer in
+Chinese.``) is not one — or a copula closing the gap, a statement of the content's own
+language (``I want to confirm the email is in Chinese``, #931 review F21). Everything else
+keeps the wish a request, ``see``/``know`` as its object included (``I want to see the
+summary in Chinese.``, #931 review F23)."""
 
 _ENGLISH_PLEASE = re.compile(
     rf"(?:^|[,.!?;:，。！？；：\n]\s*)"  # noqa: RUF001
@@ -430,6 +445,15 @@ wish or appreciation, or a negation the request check judges itself. A clause op
 any other subject makes the request a statement about someone — ``My parents speak in
 Chinese``, a bare ``I speak Chinese`` (#931 review F10, round 4)."""
 
+_SELF_WISH = re.compile(
+    r"^\s*(?:I\s+(?:want|need|would\s+like)|I[’']d\s+like)\s+to\b",  # noqa: RUF001
+    re.IGNORECASE,
+)
+"""A first-person wish followed by ``to`` names the speaker's own wished act — ``I want to
+use Chinese more``, ``I'd like to speak Chinese someday`` — so a request verb inside that
+clause is the act itself, not an ask of PPMA. An addressee between the wish and the ``to``
+(``I want you to reply in Chinese``) keeps the clause a request (#931 review F10, round 9)."""
+
 _SUBJECT_TAIL = re.compile(
     r"\b(?:i|you|he|she|we|they)\b[^\w]*$"
     r"|\b(?:my|his|her|their|our)\s+\w+$",
@@ -560,6 +584,10 @@ def _explicit(text: str) -> str | None:
             continue
         clause = _BOUNDARY.split(text[: match.start()])[-1]
         verb = str(match.group("verb"))
+        if _SELF_WISH.match(clause):
+            # The speaker's own wished act — ``I want to use Chinese more`` — not an ask of
+            # PPMA (#931 review F10, round 9).
+            continue
         # A gerund alone at the head of its clause is a phrase about the language
         # (``Speaking Chinese is hard``), not a bare imperative (#931 review F10, round 8).
         if not _cued(clause) or (verb.endswith("ing") and not clause.strip()):
@@ -574,7 +602,12 @@ def _explicit(text: str) -> str | None:
         if match.group("refuse") is not None:
             continue
         name = match.group("name") or match.group("first")
-        requests.append((match.start(), _spaced(str(name))))
+        # The request is anchored at its name, not at the clause boundary the match starts
+        # from: the boundary opens the request's own clause, so a lead-in before it —
+        # ``Never mind, in Chinese please.`` — completes its clause and cannot negate the
+        # request (#931 review F6, round 9).
+        start = match.start("name") if match.group("name") is not None else match.start("first")
+        requests.append((start, _spaced(str(name))))
     # A request that names no script inherits the turn's own — the script of the turn's
     # prose, not whatever a code span, URL or quoted example inside it happens to use
     # (#931 review F18).

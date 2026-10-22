@@ -372,6 +372,56 @@ def test_a_bare_chinese_ask_with_a_final_particle_still_asks() -> None:
     assert select("请用英文啊") == Selection(ENGLISH, "explicit")
 
 
+def test_a_discourse_lead_in_before_a_please_fragment_does_not_negate_it() -> None:
+    """#931 review F6, round 9: Never mind, in Chinese please. still asks — the lead-in
+    completes its own clause before the comma that opens the request's."""
+    assert select("Never mind, in Chinese please.") == Selection(HANS, "explicit")
+    assert select("Don't worry, Chinese please.") == Selection(HANS, "explicit")
+
+
+def test_a_first_person_wish_to_act_is_not_an_ask_but_an_adverb_does_not_hide_it() -> None:
+    """#931 review F10, round 9: I want to use Chinese more is the speaker's own goal, not
+    an ask of PPMA, while I really want it in Chinese is the wish it always was."""
+    assert select("I want to use Chinese more") == Selection(ENGLISH, "turn")
+    assert select("I really want it in Chinese") == Selection(HANS, "explicit")
+
+
+def test_a_bare_name_and_verb_before_a_question_or_a_wider_connector_is_not_an_ask() -> None:
+    """#931 review F12, round 9: 英文回答可以吗 and 英文回答以及中文回答有什么区别 ask
+    about the phrase — 可以 and 以及 make it a topic, like 和 before them."""
+    assert select("英文回答可以吗？") == Selection(HANS, "turn")  # noqa: RUF001
+    assert select("英文回答以及中文回答有什么区别") == Selection(HANS, "turn")
+
+
+def test_a_first_person_ask_with_a_filler_after_the_addressee_is_honoured() -> None:
+    """#931 review F17, round 9: 我希望你能 / 我希望你直接 / 我想要你 — an auxiliary, an
+    adverb or the compound 想要 between the wish verb and the addressee still asks PPMA."""
+    assert select("我希望你能用英文回答") == Selection(ENGLISH, "explicit")
+    assert select("我希望你直接用英文回答") == Selection(ENGLISH, "explicit")
+    assert select("我想要你用英文回答") == Selection(ENGLISH, "explicit")
+
+
+def test_a_negation_far_before_the_wish_verb_still_refuses() -> None:
+    """#931 review F20, round 9: 我并没有想让你 / 我从未想让你 — an emphatic 有 on the
+    negation or a never before the wish verb refuses all the same."""
+    assert select("我并没有想让你用英文回答") == Selection(HANS, "turn")
+    assert select("我从未想让你用英文回答") == Selection(HANS, "turn")
+
+
+def test_a_wish_to_confirm_content_is_not_a_request_either() -> None:
+    """#931 review F21, round 9: I want to confirm the email is in Chinese asks about the
+    email — a copula closing the gap states the content's language, like an if-clause."""
+    assert select("I want to confirm the email is in Chinese") == Selection(ENGLISH, "turn")
+
+
+def test_a_wish_for_the_reply_survives_an_if_parenthetical_or_a_content_object() -> None:
+    """#931 review F23: I'd like, if possible, the answer in Chinese. asks — an if inside
+    a parenthetical, or see/know as the wish's own object, does not make it about content."""
+    assert select("I'd like, if possible, the answer in Chinese.") == Selection(HANS, "explicit")
+    assert select("I want to see the summary in Chinese.") == Selection(HANS, "explicit")
+    assert select("I want to know your view, in Chinese.") == Selection(HANS, "explicit")
+
+
 def test_negation_tokens_inside_unrelated_words_do_not_void_a_request() -> None:
     """#931 review F2: 别 inside 特别, a 不用 about something else, an English "not" in an
     earlier clause — none of them touch the request that follows. A Chinese negation must
