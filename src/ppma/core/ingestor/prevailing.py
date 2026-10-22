@@ -22,40 +22,51 @@ def _stated_now(entry: Entry, before: Mapping[str, Entry], actor: Actor) -> bool
     return entry.times.stated == actor.at and (old is None or old.claim != entry.claim)
 
 
-def _replaced_into(entries: Entries, entry: Entry, record_id: str) -> bool:
-    """Whether ``entry`` is ``record_id`` or was replaced, through a chain, by it."""
-    seen: set[str] = set()
-    current: Entry | None = entry
-    while current is not None and current.entry_id not in seen:
-        if current.entry_id == record_id:
-            return True
-        seen.add(current.entry_id)
-        nxt = current.lifecycle.replaced_by
-        current = None if nxt is None else entries.get(nxt)
-    return False
+class _Index:
+    """One pass over the entries per run (#1170): who replaced into whom, and who contradicts
+    whom, so each record stated anew looks its challengers up instead of scanning entries."""
+
+    def __init__(self, entries: Entries) -> None:
+        self.predecessors: dict[str, set[str]] = {}
+        self.contradicts: dict[str, set[str]] = {}
+        for entry in entries.values():
+            if (nxt := entry.lifecycle.replaced_by) is not None:
+                self.predecessors.setdefault(nxt, set()).add(entry.entry_id)
+            for link in entry.links:
+                if link.kind is LinkKind.CONTRADICTS:
+                    # Whichever side holds the link (#1162 F5).
+                    self.contradicts.setdefault(entry.entry_id, set()).add(link.to)
+                    self.contradicts.setdefault(link.to, set()).add(entry.entry_id)
+
+    def replaced(self, entry_id: str, by: str) -> None:
+        """Record that ``entry_id`` was retired into ``by`` during this run."""
+        self.predecessors.setdefault(by, set()).add(entry_id)
+
+    def lineage(self, record_id: str) -> set[str]:
+        """``record_id`` and every entry replaced, through a chain, by it."""
+        seen = {record_id}
+        stack = [record_id]
+        while stack:
+            for prev in self.predecessors.get(stack.pop(), ()):
+                if prev not in seen:
+                    seen.add(prev)
+                    stack.append(prev)
+        return seen
 
 
-def _contradicting(entries: Entries, record_id: str) -> list[str]:
+def _contradicting(entries: Entries, index: _Index, record_id: str) -> list[str]:
     """The active user entries joined by ``contradicts`` to ``record_id`` or a record it
     replaced, whichever side holds the link (#1162 F5), in id order."""
     record = entries[record_id]
     # Only the app's records are its lineage, never a user entry retired into it (#1168 F1).
     chain = {
-        e.entry_id
-        for e in entries.values()
-        if e.origin is Origin.APP
+        entry_id
+        for entry_id in index.lineage(record_id)
+        if (e := entries.get(entry_id)) is not None
+        and e.origin is Origin.APP
         and e.source_app == record.source_app
-        and _replaced_into(entries, e, record_id)
     }
-    found: set[str] = set()
-    for entry in entries.values():
-        for link in entry.links:
-            if link.kind is not LinkKind.CONTRADICTS:
-                continue
-            if entry.entry_id in chain:
-                found.add(link.to)
-            elif link.to in chain:
-                found.add(entry.entry_id)
+    found = {other for entry_id in chain for other in index.contradicts.get(entry_id, ())}
     return [
         entry_id
         for entry_id in sorted(found)
@@ -71,7 +82,8 @@ def yield_to_app(
     """Rule 19 for one app event; rationale lines (none when nothing gave way).
 
     ``changed`` are the ids this run created or changed (``Surfaces.changed_ids``): only one of
-    them can have been stated anew, so no event scans every entry for its records (#1162 F6).
+    them can have been stated anew, so no event scans every entry for its records (#1162 F6),
+    and the entries are indexed once for all of them (#1170).
     """
     if actor.user or actor.core or actor.source_app is None:
         return []
@@ -80,13 +92,17 @@ def yield_to_app(
         for entry_id in changed
         if (entry := entries.get(entry_id)) is not None and _stated_now(entry, before, actor)
     ]
+    if not records:
+        return []
+    index = _Index(entries)
     lines: list[str] = []
     for record_id in records:
-        for entry_id in _contradicting(entries, record_id):
+        for entry_id in _contradicting(entries, index, record_id):
             try:
                 give_way(entries, actor, entry_id, record_id)
             except NotAuthorized:
                 continue  # stated after the record
+            index.replaced(entry_id, record_id)
             lines.append(
                 f"rule 19: {entry_id} gave way to {record_id}: "
                 f"{actor.source_app} reported a change since"
