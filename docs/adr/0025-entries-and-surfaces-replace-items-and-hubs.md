@@ -1,6 +1,8 @@
 # ADR-0025: Entries and surfaces replace memory items and hubs
 
 - Status: Accepted (2026-10-16, owner, #305)
+- Amended: 2026-10-22 (Amendment 1, proposed, #1032: a correction that names its statement is
+  applied by the Core; `about_me` statements are editable)
 - Date: 2026-10-16
 - Supersedes: ADR-0016 (memory model: items, tiers, fixed shape), ADR-0018 (the
   surface: hubs and attention); amends ADR-0013 and ADR-0017's scope rule (categories and verbs
@@ -50,3 +52,33 @@ is the default since #307; the pipeline and its memory kernel go with #278.
   surface, `editable` is always false (there is nothing to pin), origins map `user`/`app`
   as stated and everything else to `inferred` (ADR-0024's tolerant reader covers the values).
 - ARCHITECTURE.md §4–§5 (memory, surface) are rewritten around entries and surfaces (#278 S5).
+
+## Amendment 1 (Proposed 2026-10-22, #1032)
+
+**Context.** Decision 1 says "no pins: a `user.correction` is user input at confidence 1", and the
+consequences keep `editable` always false. The owner now corrects memory from *What PPMA knows*
+(Edit, That's wrong, Forget this on one `about_me` statement), and #1032's acceptance criterion
+is that the correction shows as `origin: user` on the next view and PPMA never overrides it.
+Weighed by the model alone, a correction may not reach that state: the rule 5 test shows a
+model's `replace` on an app's entry keeps it `origin: app`, an empty or failed answer changes
+nothing, and nothing in the contract told *forget* apart from *wrong*.
+
+**Decision.**
+1. `user.correction` gains an optional `action` (`replace | wrong | forget`, contract
+   `CorrectionAction`, additive; an unknown value reads as none, ADR-0024).
+2. A correction with `statement_id` (an active entry) and `action` is applied by the Core after
+   the model's verbs, whatever they were, and when the model failed for good (spec §14 rule 18,
+   `core/ingestor/corrections.py`): `replace`/`wrong` retire the entry, `replaced_by` a user entry
+   holding the correction's text (confidence 1, same category and tier); `forget` retires it with
+   nothing in its place. No new write path: the event goes through intake and the `Committer`
+   like any other, and the GUI only reports it (`POST /_local/corrections`, posted by `inbox`).
+3. Protection is decision 5 as it stands: a user entry changes only by the user. There is still
+   no pin flag and no separate pinned state; "pinned" is the user origin.
+4. `about_me` statements are `editable` unless they are work an app holds (ADR-0039 rule 9).
+
+**Unchanged.** A correction with no `action` stays plain user input weighed by the model. An app
+that later reports the old fact again creates its own entry beside the user's; it never changes
+the user's.
+
+**Consequences.** Spec §4 ("no pins") and §14 rule 18, `docs/contract.md` §4 and §8,
+`ARCHITECTURE.md` and `docs/specs/ppma-app.md` describe the change.
