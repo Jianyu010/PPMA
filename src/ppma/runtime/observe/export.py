@@ -23,6 +23,7 @@ from typing import IO, Any
 
 from ppma.core.commit import PPMA_VERSION
 from ppma.core.history import inline_history
+from ppma.core.ingestor.surfaces import open_work_of
 from ppma.core.surface.entry import Entry
 from ppma.core.surface.render import split
 from ppma.core.views import ENTRIES_PREFIX, Views
@@ -214,7 +215,8 @@ class Exporter:
             for record in commands
         ]
 
-        external, internal = split(entries, thresholds, {})
+        # Open work keeps an otherwise bare hold on the surface, as for the Core (#1112 F9).
+        external, internal = split(entries, thresholds, open_work_of(snapshot.records))
         about_me = self._views.about_me(external, snapshot.version).model_dump(mode="json")
         internal_statements = [
             statement.model_dump(mode="json") for statement in self._views.statements(internal)

@@ -30,7 +30,7 @@ from ppma.core.decisions import (
     StaleDecision,
 )
 from ppma.core.expiry import ExpiryPolicy
-from ppma.core.ingestor.surfaces import Thresholds
+from ppma.core.ingestor.surfaces import Thresholds, load_open_work
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.skeleton.links import node_key, skeleton_deltas
 from ppma.core.skeleton.nodes import Node
@@ -278,7 +278,9 @@ class Commit:
         """The rendered size of both surfaces, in estimated tokens (plan §9.1 rule 6)."""
         entries = await self.entries(space)
         thresholds = await self.registry.thresholds()
-        external, internal = split(entries.values(), Thresholds(thresholds, self.threshold), {})
+        # The same bareness the trim's own ``Surfaces`` judges, open work included (#1112 F9).
+        work = await load_open_work(self.state, space)
+        external, internal = split(entries.values(), Thresholds(thresholds, self.threshold), work)
         return measure(render_surface(external, {}), render_surface(internal, {}))
 
     async def nodes_deltas(self, space: str, nodes: Sequence[Node]) -> tuple[Delta, ...]:

@@ -7,7 +7,7 @@ raised: one bad record must not stop intake (spec §14 rule 11).
 """
 
 import logging
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -95,8 +95,16 @@ async def load_entries(state: StateReader, space: str) -> Entries:
 
 async def load_open_work(state: StateReader, space: str) -> dict[str, list[OpenWorkItem]]:
     """The open work (commands, dispatches not yet settled) per entry it is ``about``."""
+    return open_work_of(await state.list(space, prefix=WORK_PREFIX))
+
+
+def open_work_of(records: Iterable[Any]) -> dict[str, list[OpenWorkItem]]:
+    """``load_open_work`` over records already read (an export's snapshot); records outside
+    ``surface/work/`` are skipped."""
     found: dict[str, list[OpenWorkItem]] = {}
-    for record in await state.list(space, prefix=WORK_PREFIX):
+    for record in records:
+        if not str(record.key).startswith(WORK_PREFIX):
+            continue
         value = record.value
         if value.get("status") == SETTLED:
             continue

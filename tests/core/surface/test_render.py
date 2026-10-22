@@ -218,3 +218,39 @@ def test_a_bare_hold_is_on_no_surface_until_something_else_is_true() -> None:
     # #1112 F4: a plan alone does not count; the Ingestor's open work holds no plans.
     plan = OpenWorkItem(kind="plan", id="p1", title="Plan", status="active", since=T0)
     assert is_bare_hold(bare, [plan])
+
+
+def test_open_work_of_a_snapshot_reads_only_open_work_records() -> None:
+    # #1112 F9: the exporter judges bareness with the open work of its own snapshot.
+    from types import SimpleNamespace
+
+    from ppma.core.ingestor.surfaces import open_work_of
+
+    def rec(key: str, **value: object) -> SimpleNamespace:
+        return SimpleNamespace(key=key, value=value)
+
+    since = T0.isoformat()
+    found = open_work_of(
+        [
+            rec("surface/entries/m1", kind="command"),
+            rec(
+                "surface/work/c1",
+                kind="command",
+                id="c1",
+                title="Ask",
+                status="sent",
+                issued_at=since,
+                about=["m1"],
+            ),
+            rec(
+                "surface/work/c2",
+                kind="command",
+                id="c2",
+                title="Old",
+                status="settled",
+                issued_at=since,
+                about=["m1"],
+            ),
+        ]
+    )
+    assert [item.id for item in found["m1"]] == ["c1"]
