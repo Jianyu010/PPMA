@@ -29,7 +29,10 @@ def test_initial_scan_unicode_tags_and_link_provenance(tmp_path: Path) -> None:
     root = tmp_path / "学习 Vault"
     root.mkdir()
     note = root / "机器学习.md"
-    note.write_text("# 机器学习\n\n关联 [[线性代数]] 与 [概率](概率.md)。 #study\n", encoding="utf-8")
+    note.write_text(
+        "# 机器学习\n\n关联 [[线性代数]] 与 [概率](概率.md)。 #study\n",
+        encoding="utf-8",
+    )
     scanner = Scanner(root)
     state, changes = _stable(scanner, VaultState())
 
@@ -188,7 +191,7 @@ def test_obvious_private_and_configuration_paths_are_never_indexed(tmp_path: Pat
     (root / "note.draft.md").write_text("draft", encoding="utf-8")
     scanner = Scanner(root)
 
-    _state, changes = _stable(scanner, VaultState())
+    state, changes = _stable(scanner, VaultState())
     assert [change.payload["path"] for change in changes] == ["visible.md"]
     assert set(state.notes) == {"visible.md"}
 
@@ -220,7 +223,7 @@ def test_symlink_escape_is_skipped(tmp_path: Path) -> None:
     (root / "visible.md").write_text("visible", encoding="utf-8")
 
     scanner = Scanner(root)
-    state, changes = _stable(scanner, VaultState())
+    _state, changes = _stable(scanner, VaultState())
     assert [change.payload["path"] for change in changes] == ["visible.md"]
     assert all("secret" not in str(change.payload) for change in changes)
 
