@@ -22,7 +22,15 @@ across spaces or past a clearance its asks do not have. An ask with no known spa
 a session. Codex reports a resumed session's usage as running totals; the
 session keeps them so each ask is charged only its own turn. A retired session's rollout file
 (Codex writes the conversation under ``$CODEX_HOME/sessions``) is deleted, and so is every
-session still open when PPMA exits. Core codex asks also run without the owner's plugins
+session still open when PPMA exits.
+
+Codex compacts a conversation (summarises it in place) once it nears the model's default
+context window: a 390k-token surface was summarised to ~110k before the next turn, so that turn
+missed the cache and, worse, a section named "unchanged" then meant a summary of it. A session
+therefore runs with the model's largest context window (``max_context_window``, from Codex's own
+model list) and no compaction below it; a resumed turn whose input still shrank was compacted,
+and the ask is answered again in a fresh session (``cli_agents``). Core codex asks also run
+without the owner's plugins
 (``cli_agents``): the skills list they inject changed from run to run and, rebuilt on every
 resume, moved the start of the prompt.
 """
@@ -35,6 +43,7 @@ import json
 import os
 import re
 import threading
+import tomllib
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -311,6 +320,32 @@ def codex_home() -> Path:
     """Where Codex keeps its state: ``$CODEX_HOME``, else ``~/.codex``."""
     configured = os.environ.get("CODEX_HOME")
     return Path(configured) if configured else Path.home() / ".codex"
+
+
+def max_context_window(model: str | None) -> int | None:
+    """``model``'s largest context window as Codex's own model list states it, or ``None``.
+
+    No model means the owner's configured one (``config.toml``). Anything unreadable is
+    ``None``: the session then keeps Codex's defaults, and a compaction is caught afterwards."""
+    home = codex_home()
+    try:
+        if not model:
+            # A blank model means the configured one, as ``--model`` is then left out (F4).
+            with (home / "config.toml").open("rb") as config:
+                configured = tomllib.load(config).get("model")
+            model = configured if isinstance(configured, str) and configured.strip() else None
+        if not model:
+            return None
+        listed = json.loads((home / "models_cache.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, tomllib.TOMLDecodeError):
+        return None
+    models = listed.get("models") if isinstance(listed, dict) else None
+    for entry in models if isinstance(models, list) else ():
+        if isinstance(entry, dict) and entry.get("slug") == model:
+            window = entry.get("max_context_window")
+            if isinstance(window, int) and not isinstance(window, bool) and window > 0:
+                return window
+    return None
 
 
 def _rollouts(thread_id: str) -> Iterator[Path]:
