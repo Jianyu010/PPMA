@@ -15,12 +15,18 @@ import pytest
 from ppma.core import filters as intake_filters
 from ppma.core.decisions import Delta
 from ppma.core.flow.state import label_delta
-from ppma.core.ingestor import Ingestor, SurfaceProposal
+from ppma.core.ingestor import Ingestor, SurfaceProposal, prompts
 from ppma.core.ingestor.ingestor import Prepared
 from ppma.core.ingestor.progress import GateCheckpoint
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.records import SYSTEM_SPACE, manifest_key
 from ppma.core.surface.entry import Entry, EventSource, Link, LinkKind
+from ppma.core.surface.layout import (
+    SEPARATOR,
+    SURFACE_EXTERNAL,
+    SURFACE_INTERNAL,
+    SurfaceLayouts,
+)
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.agents.routing import RoutingAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
@@ -60,7 +66,7 @@ def _manifest(app: str, kind: str, sensitivity: str) -> AppManifest:
 
 
 def _build(
-    script: Mapping[str, Any],
+    script: Mapping[str, Any], *, layouts: SurfaceLayouts | None = None
 ) -> tuple[Ingestor, FakeAgent, InMemoryStateStore]:
     """An Ingestor behind a general-only engine: only ``general`` asks are sent."""
     store = InMemoryStateStore(clock=clock)
@@ -71,6 +77,7 @@ def _build(
         PluginRegistry(store),
         clock=clock,
         ids=ids(),
+        layouts=layouts,
     )
     return ingestor, agent, store
 
@@ -400,6 +407,25 @@ async def test_a_resumed_checkpoint_that_does_not_say_counts_as_every_sensitive_
     assert proposal.refusal is not None
     assert "health" in proposal.refusal.missing
     assert [request.task for request in agent.requests] == ["ingest.extract"]
+
+
+@pytest.mark.anyio
+async def test_a_layout_wired_stage_retries_from_a_plain_subset() -> None:
+    """An Ingestor wired with ``SurfaceLayouts`` still retries, but never through the layout
+    (#447 review F8): the retry is a plain rendering of the permitted entries, so the base the
+    layout built for the full surface is neither inherited by nor extended from it."""
+    layouts = SurfaceLayouts()
+    # An empty base, as an earlier ask left it: a layout render of today's surface now carries
+    # the changes section, a plain render never does.
+    for label in (SURFACE_EXTERNAL, SURFACE_INTERNAL):
+        layouts.render(SPACE, label, (), {}, at(), task=prompts.JURISDICTION)
+    ingestor, agent, state = _build(_script(), layouts=layouts)
+    await _seed(state, _meal_entry(), _health_entry())
+    proposal = await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
+    assert proposal.skipped is None
+    assert "e-health" not in _sent(agent)
+    (retry,) = [request for request in agent.requests if request.task == "ingest.jurisdiction"]
+    assert all(SEPARATOR not in block.content for block in retry.context)
 
 
 @pytest.mark.anyio

@@ -221,10 +221,13 @@ conditions.
    sensitive one is not. Nothing is deleted from rendered text, no block is dropped blind, and
    the rendering the retry carries is built by the stage's own renderer (`Surfaces.blocks`, the
    gate slice's selection, the Commander's external surface), so a retry never shows a subset
-   the normal ask could not have produced. The retry is wired only where a fresh subset rendering
-   exists: gate, intake, jurisdiction (single, burst and batch) and the Commander's decide. A
-   Commander with a stable `SurfaceLayouts` is not reducible — that layout is not a rendering of
-   a subset — and neither is any ask over an unstamped surface.
+   the normal ask could not have produced. A retry is never rendered through a stable layout: an
+   Ingestor stage wired with `SurfaceLayouts` re-renders the permitted entries plainly, so the
+   layout's base is neither inherited by nor extended from the retry, and a later full ask still
+   finds the base it built. The retry is wired only where a fresh subset rendering exists: gate,
+   intake, jurisdiction (single, burst and batch) and the Commander's decide. A Commander with a
+   stable `SurfaceLayouts` is not reducible — its one surface block *is* the layout, and that
+   layout is not a rendering of a subset — and neither is any ask over an unstamped surface.
 2. **Labels are recomputed from what the retry carries.** The retry's sensitivity is the union of
    every label the new request's material adds, recomputed exactly as the first request's was:
    the stage's fixed material (the event, the question, the records it asks about, open work's
@@ -249,11 +252,12 @@ conditions.
    HyperAgent memory write — HyperAgent saw neither the first request nor the withheld material.
 5. **Fail closed until the tests say otherwise.** Where the Core cannot prove the reduction safe
    — an unstamped ask, attachments, history, an uncleared or untraceable event, a sensitive
-   open-work answer, a sensitive entry the wake names, a wake's model-written receipts, a stable
-   layout — the refusal stands as it does today, with zero egress. Model text carries the labels of the ask that wrote it: the
-   gate's reason is stamped with the `FILTERS` rows it was written over as well as the surface,
-   and a resumed checkpoint records what its gate asked, counting as every sensitive label when
-   an older record does not say. The offline negative matrix (`tests/core/ingestor/
+   open-work answer, a sensitive entry the wake names, a wake's model-written receipts, the
+   Commander's stable layout — the refusal stands as it does today, with zero egress. Model text
+   carries the labels of the ask that wrote it: the gate's reason is stamped with the `FILTERS`
+   rows it was written over as well as the surface, and a resumed checkpoint records what its
+   gate asked, counting as every sensitive label when an older record does not say. The offline
+   negative matrix (`tests/core/ingestor/
    test_reduction.py`, `tests/core/commander/test_reduction.py`, `tests/core/test_asking.py`)
    covers the positive case — a mixed health/general surface answered by a general-only engine
    over the permitted entries, with the withheld entries named in the basis — and each refusal
