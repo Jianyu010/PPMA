@@ -15,6 +15,7 @@ import { modelCopy, onModelChange } from "./readiness.js";
 
 const SVG = "http://www.w3.org/2000/svg";
 const POLL_MS = 2_500; // fresh enough that a dot lands soon after the traffic it stands for
+const REQUEST_MS = 10_000; // a poll slower than this is aborted, so the page keeps polling (F9)
 const TRAVEL_MS = 1_400; // one dot's trip along its line
 const SIZE = 440; // the orbit's square, in CSS pixels
 const RADIUS = 150; // the apps' resting distance from the dot
@@ -30,6 +31,7 @@ export function renderOrbit(root, { onCount, openApps }) {
   let shown = null;
   let seq = 0; // refreshes started; only the newest answer may draw (PR review F2)
   let inflight = false; // the refresh now running, if any (PR review F7)
+  let again = false; // a refresh asked for while one ran: replayed when it finishes (F8)
   let svg = null;
   let field = null;
   let caption = null;
@@ -256,14 +258,15 @@ export function renderOrbit(root, { onCount, openApps }) {
   const refresh = async () => {
     // The timer must not stack a refresh on top of one still running: with answers discarded
     // whenever a newer refresh started, a request slower than the poll interval would always
-    // answer stale and the orbit would never draw. The tick is skipped instead (PR review F7).
-    if (inflight) return;
+    // answer stale and the orbit would never draw. The request is remembered instead and
+    // replayed when the running one finishes (PR review F7, F8).
+    if (inflight) { again = true; return; }
     inflight = true;
     const mine = ++seq;
     try {
       let next;
       try {
-        next = await apps.list();
+        next = await apps.list(AbortSignal.timeout?.(REQUEST_MS));
         if (!Array.isArray(next)) throw new TypeError("the app list is not a list");
       } catch {
         // The first read failed: say "no apps" so the home shows its empty state, not a blank —
@@ -289,6 +292,7 @@ export function renderOrbit(root, { onCount, openApps }) {
       update(next);
     } finally {
       inflight = false;
+      if (again) { again = false; refresh(); }
     }
   };
 

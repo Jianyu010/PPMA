@@ -22,5 +22,9 @@
   card the ledger vouches for may fire a dot at all, and only a command PPMA itself issued
   counts as outbound traffic — another source's command record is not PPMA sending (PR review
   F5, F6). A refresh already in flight is not started again: a /_local/apps slower than the
-  poll interval would otherwise always answer stale and the orbit would never draw (PR review
-  F7).
+  poll interval would otherwise always answer stale and the orbit would never draw — the
+  request asked for while one runs is remembered and replayed when that one finishes, so a
+  ``ppma:apps-changed`` during a poll redraws at once instead of waiting for the next tick
+  (PR review F7, F8), and each poll is bounded by a ten-second abort timeout threaded
+  through the client's list read, so one request that never settles cannot stop the page
+  polling (PR review F9).

@@ -20,6 +20,16 @@ def test_address_link_explains_discovery_precondition() -> None:
     assert 'placeholder: "http://127.0.0.1:8801"' in source
 
 
+def test_the_app_list_takes_a_timeout_signal() -> None:
+    """The home orbit bounds each poll, so the list read carries a signal (#1137 review F9).
+
+    A request that never settles must not stop the page polling, so ``apps.list`` threads an
+    abort signal to ``call`` the way the engines reads already do.
+    """
+    source = (ASSETS / "js" / "client.js").read_text(encoding="utf-8")
+    assert 'call("GET", "/_local/apps", undefined, { signal })' in source
+
+
 SCRIPT = """
 globalThis.window = { location: { search: "" } };
 const { plainDescription } = await import(__APPS__);

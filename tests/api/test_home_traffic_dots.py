@@ -26,12 +26,36 @@ def test_a_refresh_in_flight_is_not_started_again() -> None:
 
     The 2.5s timer starts a refresh whether or not one is already running; since an answer is
     discarded whenever a newer refresh started, a ``/_local/apps`` slower than the interval
-    would always answer stale and the orbit would never draw at all. The guard skips the
-    start instead; the sequence guard stays for genuinely superseded answers.
+    would always answer stale and the orbit would never draw at all. The guard remembers the
+    request instead and replays it when the running one finishes; the sequence guard stays
+    for genuinely superseded answers.
     """
     source = (ASSETS / "js" / "orbit.js").read_text(encoding="utf-8")
-    assert "if (inflight) return;" in source
+    assert "if (inflight) { again = true; return; }" in source
     assert "inflight = false;" in source
+
+
+def test_a_refresh_asked_for_while_one_runs_is_replayed() -> None:
+    """A ``ppma:apps-changed`` during a poll is coalesced, not lost (#1137 review F8).
+
+    The event exists to redraw the orbit at once after a link or unlink; dropping it because
+    a poll happens to be in flight would leave the home stale until the next tick. The
+    request is remembered and replayed when the running refresh finishes.
+    """
+    source = (ASSETS / "js" / "orbit.js").read_text(encoding="utf-8")
+    assert "if (inflight) { again = true; return; }" in source
+    assert "if (again) { again = false; refresh(); }" in source
+
+
+def test_a_request_that_never_answers_cannot_stop_polling() -> None:
+    """A hung ``/_local/apps`` must not latch the guard for the session (#1137 review F9).
+
+    The in-flight guard is released only when the request settles, so one that never settles
+    would stop every later poll. Each poll is bounded by an abort timeout, and the next tick
+    reads again — with the signal threaded through the client, as the engines reads do.
+    """
+    source = (ASSETS / "js" / "orbit.js").read_text(encoding="utf-8")
+    assert "AbortSignal.timeout?.(" in source
 
 
 def test_a_card_without_known_traffic_fires_no_dots() -> None:

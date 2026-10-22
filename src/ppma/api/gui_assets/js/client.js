@@ -457,7 +457,7 @@ const appsChanged = (result) => {
 };
 
 export const apps = {
-  list: () => live("apps", () => call("GET", "/_local/apps"), preview.apps.list, PROBE),
+  list: (signal) => live("apps", () => call("GET", "/_local/apps", undefined, { signal }), preview.apps.list, PROBE),
   available: () =>
     live("apps", () => call("GET", "/_local/apps/available"), preview.apps.available, PROBE),
   link: (request) =>
