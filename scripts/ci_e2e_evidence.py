@@ -188,9 +188,20 @@ def _redact_json(value: Any) -> Any:
 def _sensitive_key(value: str) -> bool:
     normalized = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", value)
     words = re.sub(r"[^A-Za-z0-9]+", "_", normalized).strip("_").lower().split("_")
-    return bool(words) and (
-        words == ["authorization"] or words[-1] in {"key", "password", "secret", "token"}
-    )
+    if not words:
+        return False
+    compact = "".join(words)
+    return compact in {"apikey", "credentials"} or words[-1] in {
+        "auth",
+        "authorization",
+        "cookie",
+        "credential",
+        "credentials",
+        "key",
+        "password",
+        "secret",
+        "token",
+    }
 
 
 def _drain_tail(stream: BinaryIO, tail: bytearray, errors: list[str]) -> None:

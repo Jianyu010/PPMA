@@ -304,6 +304,11 @@ def test_report_details_are_redacted_before_publication() -> None:
             {"sessionToken": "sessionsecret"},
             {"client_secret": "clientsecret"},
             {"private_key": "privatesecret"},
+            {"cookie": "cookiesecret"},
+            {"credentials": "credentialsecret"},
+            {"apikey": "apikeysecret"},
+            {"auth": "authvaluesecret"},
+            {"proxy-authorization": "proxysecret"},
         ],
     }
     clean = _redact_json(report)
@@ -317,6 +322,11 @@ def test_report_details_are_redacted_before_publication() -> None:
     assert "sessionsecret" not in published
     assert "clientsecret" not in published
     assert "privatesecret" not in published
+    assert "cookiesecret" not in published
+    assert "credentialsecret" not in published
+    assert "apikeysecret" not in published
+    assert "authvaluesecret" not in published
+    assert "proxysecret" not in published
     assert "[REDACTED]" in published
 
 
