@@ -224,14 +224,18 @@ def _soak_assertions(
     return assertions, problems
 
 
-def verify_current(receipt: Any, *, sha: str, source: str) -> str:
+def verify_current(receipt: Any, *, sha: str, source: str, fingerprint: str) -> str:
     """Return the current receipt verdict, making changed evidence inputs explicitly STALE."""
     if not isinstance(receipt, dict) or receipt.get("schema") != SCHEMA:
         return "BLOCKED"
     result = receipt.get("result")
     if not isinstance(result, str) or result not in RESULTS:
         return "BLOCKED"
-    if receipt.get("tested_sha") != sha or receipt.get("source_digest") != source:
+    if (
+        receipt.get("tested_sha") != sha
+        or receipt.get("source_digest") != source
+        or receipt.get("acceptance_fingerprint") != fingerprint
+    ):
         return "STALE"
     return str(result)
 
@@ -293,25 +297,30 @@ def _write_receipt(
 
 def _terminate_process_group(process: subprocess.Popen[bytes], first_signal: int) -> None:
     """Reap the routed target and every child before evidence can be finalized."""
+    if os.name == "posix":
+        killpg = cast(Any, getattr(os, "killpg"))  # noqa: B009 - absent from Windows stubs
+        with suppress(ProcessLookupError):
+            killpg(process.pid, first_signal)
+        if process.poll() is None:
+            with suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=10)
+        # The session leader can exit while a descendant ignores the first signal.  Always
+        # escalate against the process group; waiting only on Popen cannot detect that survivor.
+        with suppress(ProcessLookupError):
+            killpg(process.pid, KILL_SIGNAL)
+        if process.poll() is None:
+            process.wait()
+        return
     if process.poll() is not None:
         return
-    if os.name == "posix":
-        try:
-            os.killpg(process.pid, first_signal)
-        except ProcessLookupError:
-            return
-    elif first_signal == KILL_SIGNAL:
+    if first_signal == KILL_SIGNAL:
         process.kill()
     else:
         process.terminate()
     try:
         process.wait(timeout=10)
     except subprocess.TimeoutExpired:
-        if os.name == "posix":
-            with suppress(ProcessLookupError):
-                os.killpg(process.pid, KILL_SIGNAL)
-        else:
-            process.kill()
+        process.kill()
         process.wait()
 
 

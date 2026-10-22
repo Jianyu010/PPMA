@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import signal
 from pathlib import Path
+from unittest.mock import Mock
 
+from scripts import ci_e2e_evidence as evidence
 from scripts.ci_e2e_evidence import (
     INPUT_FILES,
     INPUT_ROOTS,
@@ -22,6 +25,7 @@ from tests.soak.checks import CHECKS
 from tests.soak.driver import REQUIRED_PHASES
 
 SHA = "a" * 40
+FINGERPRINT = "f" * 64
 
 
 def _source(root: Path) -> None:
@@ -143,14 +147,53 @@ def test_forged_sha_budget_or_zero_calls_are_not_pass() -> None:
 
 
 def test_changed_sha_or_inputs_make_an_old_pass_stale() -> None:
-    receipt = {"schema": SCHEMA, "result": "PASS", "tested_sha": SHA, "source_digest": "one"}
-    assert verify_current(receipt, sha=SHA, source="one") == "PASS"
-    assert verify_current(receipt, sha="b" * 40, source="one") == "STALE"
-    assert verify_current(receipt, sha=SHA, source="two") == "STALE"
+    receipt = {
+        "schema": SCHEMA,
+        "result": "PASS",
+        "tested_sha": SHA,
+        "source_digest": "one",
+        "acceptance_fingerprint": FINGERPRINT,
+    }
+    assert verify_current(receipt, sha=SHA, source="one", fingerprint=FINGERPRINT) == "PASS"
     assert (
-        verify_current({"schema": "forged", "result": "PASS"}, sha=SHA, source="one") == "BLOCKED"
+        verify_current(receipt, sha="b" * 40, source="one", fingerprint=FINGERPRINT) == "STALE"
     )
-    assert verify_current({"schema": SCHEMA, "result": []}, sha=SHA, source="one") == "BLOCKED"
+    assert verify_current(receipt, sha=SHA, source="two", fingerprint=FINGERPRINT) == "STALE"
+    assert verify_current(receipt, sha=SHA, source="one", fingerprint="e" * 64) == "STALE"
+    assert (
+        verify_current(
+            {"schema": "forged", "result": "PASS"},
+            sha=SHA,
+            source="one",
+            fingerprint=FINGERPRINT,
+        )
+        == "BLOCKED"
+    )
+    assert (
+        verify_current(
+            {"schema": SCHEMA, "result": []},
+            sha=SHA,
+            source="one",
+            fingerprint=FINGERPRINT,
+        )
+        == "BLOCKED"
+    )
+
+
+def test_posix_cancellation_escalates_after_the_direct_child_exits(monkeypatch) -> None:
+    process = Mock()
+    process.pid = 123
+    process.poll.side_effect = [None, 0]
+    process.wait.return_value = 0
+    killpg = Mock()
+    monkeypatch.setattr(evidence.os, "name", "posix")
+    monkeypatch.setattr(evidence.os, "killpg", killpg, raising=False)
+    monkeypatch.setattr(evidence, "KILL_SIGNAL", 9)
+
+    evidence._terminate_process_group(process, signal.SIGTERM)
+
+    assert killpg.call_args_list == [((123, signal.SIGTERM),), ((123, 9),)]
+    process.wait.assert_called_once_with(timeout=10)
 
 
 def test_soak_report_selection_excludes_cassette_and_partial_files(tmp_path: Path) -> None:
