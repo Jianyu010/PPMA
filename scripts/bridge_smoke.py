@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -95,8 +96,9 @@ async def smoke(root: Path) -> None:
         """
         child = children[name]
         answered = False
+        deadline = time.monotonic() + 20
         async with httpx.AsyncClient(trust_env=False, timeout=1) as probe:
-            for _ in range(200):
+            while time.monotonic() < deadline:
                 if child.poll() is not None:
                     return False
                 try:
@@ -216,6 +218,11 @@ async def smoke(root: Path) -> None:
                 "/v0/spaces/me/stream?app=health", headers={"Authorization": f"Bearer {token}"}
             )
             assert rejected.status_code == 401
+            # The App forgets its credential on its own, once it sees the revoked stream.
+            for _ in range(100):
+                if not credential_file.exists():
+                    break
+                await asyncio.sleep(0.1)
             assert not credential_file.exists()
             assert len((await http.get("/_local/apps")).json()) == 2
             print("PASS: Unlink clears the app credential and PPMA rejects the revoked token.")
