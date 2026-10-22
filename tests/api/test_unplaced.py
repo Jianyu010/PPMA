@@ -278,9 +278,16 @@ async def test_the_users_answer_to_an_ask_about_it_lets_ppma_act(tmp_path: Path)
         assert not await _unmet_notes(app, effect.decision_id)
 
 
+@pytest.mark.parametrize(
+    ("status", "answer"),
+    [("rejected", None), ("executed", "No, I never sent that"), ("executed", "don't book it")],
+)
 @pytest.mark.anyio
-async def test_an_unanswered_ask_does_not_place_the_entry(tmp_path: Path) -> None:
-    """Dismissing the question is no answer: the effect stays withheld by rule 12."""
+async def test_an_unanswered_or_denied_ask_does_not_place_the_entry(
+    tmp_path: Path, status: str, answer: str | None
+) -> None:
+    """Dismissing the question is no answer, and a denial accounts for nothing (#1119 F1): the
+    effect stays withheld by rule 12, citing the ask as its premise or not."""
 
     def decide(request: AskRequest) -> dict[str, Any]:
         unplaced = _unplaced_ids(request)
@@ -298,7 +305,10 @@ async def test_an_unanswered_ask_does_not_place_the_entry(tmp_path: Path) -> Non
                     }
                 ]
             )
-        return v0.decide([_add_block(unplaced), v0.notify([], title="Tried")])
+        asked = v0.block(request, "ASKED")[0]["id"]
+        return v0.decide(
+            [_add_block(unplaced, premises=[*unplaced, asked]), v0.notify([], title="Tried")]
+        )
 
     agent = FakeAgent(
         {
@@ -312,7 +322,8 @@ async def test_an_unanswered_ask_does_not_place_the_entry(tmp_path: Path) -> Non
         await v0.register(app, v0.manifest())
         await v0.post(app, v0.event(REPLY, payload={"text": "2pm works"}))
         ask = (await v0.stream_until(app, lambda m: m.type == UI_ASK))[-1]
-        await v0.post(app, v0.outcome(ask, status="rejected"))
+        result = {"answer": answer} if answer is not None else None
+        await v0.post(app, v0.outcome(ask, status=status, result=result))
         notice = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY))[-1]
         assert ADD_BLOCK not in [m.type for m in await _commands(app)]
         assert notice.decision_id is not None

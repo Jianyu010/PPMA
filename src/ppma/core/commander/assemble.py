@@ -335,18 +335,13 @@ class _Assembly:
         self.unmet_refs: list[BasisRef] = []
         self.about: list[str] = []
         self.notes: list[str] = []
-        self.answered_asks = frozenset(
-            ask.id for ask in space_view.asked if ask.ended == "answered"
-        )
-        """Asks the user answered: a premise naming one resolves (the user's word is on record)."""
-        self.accounted = frozenset(
-            entry_id
-            for ask in space_view.asked
-            if ask.ended == "answered"
-            for entry_id in ask.about
-        )
-        """Entries the user answered an ask about: the user accounted for them (ADR-0032 point
-        1), so an unplaced one among them no longer holds back an effect."""
+        accounting = [ask for ask in space_view.asked if asked.accounts_for(ask)]
+        self.answered_asks = frozenset(ask.id for ask in accounting)
+        """Asks the user answered without denying: a premise naming one resolves (the user's
+        word is on record)."""
+        self.accounted = frozenset(entry_id for ask in accounting for entry_id in ask.about)
+        """Entries the user answered an ask about, without denying them: the user accounted for
+        them (ADR-0032 point 1), so an unplaced one among them no longer holds back an effect."""
         self.unplaced: dict[str, Unplaced] = {
             entry_id: entry.unplaced
             for entry_id, entry in space_view.entries.items()

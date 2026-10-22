@@ -97,10 +97,12 @@ match", and every move was still withheld by point 3: an answer creates no super
 the answered ask, retired once answered (rule 14), was not a premise on record either.
 
 1. **A user's answer accounts for what was asked.** An unplaced entry named in the `about` of a
-   `ui.ask` the user answered (it ended `answered`) counts as placed for point 2 and point 3. A
-   dismissed, expired, silent or rejected ask places nothing.
-2. **An answered ask is a premise on record.** A command may name the answered ask's id in
-   `premises`.
+   `ui.ask` the user answered (it ended `answered`) with an answer that negates nothing counts as
+   placed for point 2 and point 3. A denial ("No, I never sent that", "don't book it") answers
+   the ask but accounts for nothing; read deterministically, any negation word keeps the entry
+   unplaced (#1119 F1). A dismissed, expired, silent or rejected ask places nothing.
+2. **An answered ask is a premise on record.** A command may name such an answered ask's id in
+   `premises`; a denied one resolves to nothing.
 
 The mark itself stays on the entry (point 1: never cleared in place); only the Commander's checks
 read it as accounted for. Enforced by `core/commander/assemble.py` and `tests/api/test_unplaced.py`.

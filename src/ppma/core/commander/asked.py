@@ -253,6 +253,13 @@ def _negated(question: str) -> bool:
     return _NEGATION.search(_NOT_NEGATING.sub(" ", question.lower())) is not None
 
 
+def accounts_for(ask: PastAsk) -> bool:
+    """Whether the user's answer to ``ask`` accounts for what it asked about (ADR-0032 Amendment
+    2): it ended ``answered``, with an answer that negates nothing. "No, I never sent that" or
+    "don't book it" answer the ask but deny the entry, so they place nothing (#1119 F1)."""
+    return ask.ended == "answered" and bool(ask.answer) and not _negated(ask.answer or "")
+
+
 def _offerable(answer: str) -> bool:
     """Whether ``answer`` makes a quick choice: one short line (#1066 F3)."""
     return "\n" not in answer and len(answer) <= SUGGESTION_CHARS
