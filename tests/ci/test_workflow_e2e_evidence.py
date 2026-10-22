@@ -11,6 +11,7 @@ def test_workflow_is_manual_trusted_main_and_never_pr_code() -> None:
     source = WORKFLOW.read_text(encoding="utf-8")
     parsed = yaml.safe_load(source)
     assert list(parsed[True]) == ["workflow_dispatch"]
+    assert parsed["run-name"] == "E2E #${{ inputs.issue }} ${{ inputs.route }}"
     assert "pull_request_target" not in source
     assert "pull_request:" not in source
     assert "github.ref == 'refs/heads/main'" in source

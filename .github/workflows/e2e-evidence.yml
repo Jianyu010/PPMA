@@ -1,5 +1,6 @@
 # Stage-B executor for #988. Manual, trusted-main and fixed routes only; never PR code.
 name: E2E evidence
+run-name: "E2E #${{ inputs.issue }} ${{ inputs.route }}"
 
 on:
   workflow_dispatch:
