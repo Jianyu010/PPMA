@@ -127,7 +127,7 @@ export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
     const mine = state.busy === row.filter_id;
     return h(
       "div",
-      { class: "ask-row", "data-filter": row.filter_id },
+      { class: "ask-row filter-text", "data-filter": row.filter_id },
       h("p", { class: "ask-title" }, t("Holding back {what}", { what: row.holds ?? row.match })),
       row.except?.length > 0 && h("p", { class: "hint" }, t("Still reads {what}", { what: row.except.join(t(", ")) })),
       row.reason && h("p", { class: "hint" }, t("Why: {reason}", { reason: row.reason })),
@@ -178,7 +178,7 @@ export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
       { class: "row", "data-filter": row.filter_id },
       h(
         "span",
-        {},
+        { class: "filter-text" },
         t("{what}: stopped {when}", { what: row.holds ?? row.match, when: row.lifted_at ? ago(row.lifted_at) : "" }),
         row.lifted_reason ? ` (${row.lifted_reason})` : "",
       ),

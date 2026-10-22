@@ -1,6 +1,7 @@
 """The exit check: one short ask when an entry's ``until`` passed (spec §9, prompts doc §6).
 
-Context: ``NOW``, the entry with its links and open work (``ENTRY``), ``SURFACE_EXTERNAL``.
+Context: ``NOW``, the entry with its links and open work (``ENTRY``), and ``SURFACE_EXTERNAL``:
+the whole external surface when it is small, else the entry's neighbourhood (``exit_slice``, #1169).
 The verdict is ``keep`` (with a new ``until``), ``act`` (a full decision follows) or ``let_go``.
 A permanent failure of the ask is contained here like a failed wake: the verdict is ``keep``
 for another 24 hours with ``skipped`` set, so the facade records the failure and the entry is
@@ -12,7 +13,7 @@ from datetime import datetime, timedelta
 from typing import Literal
 
 from ppma.core.asking import Asks, Cost, now_block
-from ppma.core.commander import call, prompts
+from ppma.core.commander import call, exit_slice, prompts
 from ppma.core.commander.answers import ExitAnswer
 from ppma.core.commander.work import answer_sources
 from ppma.core.decisions import BasisRef
@@ -53,13 +54,17 @@ async def check(
     entry = space_view.entries.get(entry_id)
     if entry is None:
         raise ValueError(f"no entry {entry_id!r} in space {space!r}")
-    surface = (
-        prompts.stable_surface_block(
-            space, space_view.external, space_view.open_work, layouts, now, task=prompts.EXIT_TASK
+    shown_entries = exit_slice.select(entry, space_view.external, space_view.open_work)
+    if len(shown_entries) == len(space_view.external) and layouts is not None:
+        surface = prompts.stable_surface_block(
+            space, shown_entries, space_view.open_work, layouts, now, task=prompts.EXIT_TASK
         )
-        if layouts is not None
-        else prompts.surface_block(space_view.external, space_view.open_work)
-    )
+    else:
+        # A slice is not rendered through the stable layout: its base is keyed per task, and each
+        # exit check's slice is a different entry's neighbourhood, so every ask would rebase it
+        # and the provider's cache would gain nothing. The slice is small, and exit checks are
+        # spread out in time, so their prefix cache is cold anyway (#1169).
+        surface = prompts.surface_block(shown_entries, space_view.open_work)
     blocks = (
         now_block(now),
         prompts.entry_block(entry, space_view.open_work.get(entry_id, ())),
@@ -68,11 +73,12 @@ async def check(
     basis: list[BasisRef] = [BasisRef("memory", entry_id)]
     basis.extend(BasisRef("plugin", ref) for ref in space_view.plugin_refs)
     try:
-        shown = [entry_id, *(e.entry_id for e in space_view.external)]
-        # The open work it shows carries its answers: an answering app's own information.
+        shown = {entry_id, *(e.entry_id for e in shown_entries)}
+        # The open work it shows carries its answers: an answering app's own information. Only
+        # work hanging on a shown entry is rendered, so only its answers count (#1169).
         sources = (
             *entry_sources(space_view.entries, shown),
-            *answer_sources(space_view.work.values()),
+            *answer_sources(r for r in space_view.work.values() if shown.intersection(r.about)),
         )
         labels = space_view.labeller.sensitivity(sources)
         answer, raw = await asks.labelled(labels).json(

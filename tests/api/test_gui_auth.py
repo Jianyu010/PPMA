@@ -575,7 +575,9 @@ def test_desktop_shows_the_startup_screen_while_ppma_loads_behind_it() -> None:
     assert "function closeStartup()" in main
     assert "closeStartup();\n      if (win && !win.isDestroyed()) win.destroy();" in main
     assert 'process.argv.includes("--hidden")' in main
-    assert "if (startupFailed) return;" in main
+    # #1174: a home window never shows or takes focus once the start failed or a quit began.
+    show = main[main.index("function showWindow() {") :]
+    assert show.index("if (quitting || startupFailed) return;") < show.index("createWindow();")
     assert "startupFailed = true;" in main
     assert "if (win && !win.isDestroyed()) return win;" in main
     assert 'win.loadURL("data:text/html;charset=utf-8,"' in main

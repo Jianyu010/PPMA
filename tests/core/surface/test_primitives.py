@@ -470,3 +470,38 @@ def test_create_entry_refuses_a_duplicate_id_and_an_empty_category() -> None:
             origin=Origin.INFERRED,
             source_app=None,
         )
+
+
+def test_owner_backfill_until_is_the_core_s_narrow_exemption_from_rule_10() -> None:
+    # #1148: only the Core's one-time migration, only an app episode with no until.
+    from ppma.core.surface.entry import Entries, Origin, Tier
+    from ppma.core.surface.primitives import (
+        InvalidValue,
+        NotAuthorized,
+        owner_backfill_until,
+        set_until,
+    )
+    from tests.core.surface.helpers import add, app_actor, at, core_actor, user_actor
+
+    entries: Entries = {}
+    add(
+        entries,
+        app_actor("code"),
+        entry_id="ep",
+        category="episode",
+        origin=Origin.APP,
+        source_app="code",
+        tier=Tier.PROFILE,
+    )
+    add(entries, app_actor("code"), entry_id="f", origin=Origin.APP, source_app="code")
+    with pytest.raises(NotAuthorized):
+        set_until(entries, core_actor(), "ep", at(24))  # rule 10 is unchanged
+    with pytest.raises(NotAuthorized):
+        owner_backfill_until(entries, user_actor(), "ep", at(24))
+    with pytest.raises(InvalidValue):
+        owner_backfill_until(entries, core_actor(), "f", at(24))
+    done = owner_backfill_until(entries, core_actor(), "ep", at(24))
+    assert done.tier is Tier.SITUATION
+    assert done.until == at(24)
+    with pytest.raises(InvalidValue):
+        owner_backfill_until(entries, core_actor(), "ep", at(48))  # once: it has an until now
