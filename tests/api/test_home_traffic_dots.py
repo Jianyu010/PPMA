@@ -1,8 +1,9 @@
 """#1137: the home orbit's moving dots follow real traffic, not the clock.
 
 One dot travels out to an app when PPMA issues it a command, one travels back when an event
-from it is recorded, and a link with nothing happening shows none. Runs ``orbit.js`` in node
-(skipped without node), like ``test_apps_page.py``.
+from it is recorded, and a link with nothing happening shows none — including during a degraded
+ledger read, whose stamp-less card is "unknown", not "no traffic" (PR review F1). Runs
+``orbit.js`` in node (skipped without node), like ``test_apps_page.py``.
 """
 
 import json
@@ -22,13 +23,16 @@ def test_the_poll_key_carries_the_traffic_stamps() -> None:
 
 SCRIPT = """
 globalThis.window = { location: { search: "" } };
-const { traffic, travel } = await import(__ORBIT__);
+const { traffic, travel, knownStamps } = await import(__ORBIT__);
 console.log(JSON.stringify([
   traffic(undefined, { event: "e1", command: "c1" }),
   traffic({ event: "e1", command: "c1" }, { event: "e1", command: "c1" }),
-  traffic({ event: null, command: null }, { event: "e1", command: null }),
-  traffic({ event: null, command: null }, { event: "e1", command: "c1" }),
-  traffic({ event: "e1", command: null }, { event: "e1", command: "c1" }),
+  traffic({ event: "e1", command: "c1" }, { event: "e2", command: "c1" }),
+  traffic({ event: "e1", command: "c1" }, { event: "e1", command: "c2" }),
+  traffic({ event: "e1", command: "c1" }, { event: null, command: null }),
+  traffic({ event: "e1", command: "c1" }, { event: "e2", command: "c2" }),
+  knownStamps({ event: null, command: null }),
+  knownStamps({ event: "e1", command: null }),
   [travel(0.1, 0.9, 0, "out"), travel(0.1, 0.9, 1, "out")],
   [travel(0.1, 0.9, 0, "in"), travel(0.1, 0.9, 1, "in")],
 ]));
@@ -48,12 +52,17 @@ def test_a_dot_fires_once_per_new_stamp_and_travels_its_direction() -> None:
     )
     assert result.returncode == 0, result.stderr
     parsed = json.loads(result.stdout)
-    assert parsed[:5] == [
+    assert parsed[:6] == [
         [],  # first sight is history: no dot, whenever it happened
         [],  # nothing new: the line stays still
-        ["in"],  # an event arrived: the dot travels app -> PPMA
+        ["in"],  # a newer event from the app: the dot travels app -> PPMA
+        ["out"],  # a newer command to it: the dot travels PPMA -> app
+        [],  # a degraded poll lost the stamps: it stands for no traffic (F1)
         ["in", "out"],  # both directions moved
-        ["out"],  # only a command was issued: the dot travels PPMA -> app
     ]
-    assert parsed[5] == pytest.approx([0.1, 0.9])  # "out": PPMA (startAt) -> the app (endAt)
-    assert parsed[6] == pytest.approx([0.9, 0.1])  # "in": the app -> PPMA
+    # A stamp-less poll is "unknown", not "no traffic": the last known stamps stand, so the
+    # recovered read is a quiet no-op instead of a burst of dots for history (F1).
+    assert parsed[6] is None
+    assert parsed[7] == {"event": "e1", "command": None}
+    assert parsed[8] == pytest.approx([0.1, 0.9])  # "out": PPMA (startAt) -> the app (endAt)
+    assert parsed[9] == pytest.approx([0.9, 0.1])  # "in": the app -> PPMA

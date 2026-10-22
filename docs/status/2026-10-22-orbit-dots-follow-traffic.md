@@ -9,4 +9,7 @@
   history, not traffic; reduced motion keeps the line still), its poll dropped from 10s to 2.5s
   so a dot lands soon after the traffic it stands for, and the poll's dedupe key carries the
   stamps so a traffic-only change still redraws. The bridge's own cards keep reporting metadata
-  only, and a preview or sample home shows no fake traffic.
+  only, and a preview or sample home shows no fake traffic. A degraded ledger read serves the
+  bridge's stamp-less card, which the orbit treats as "unknown", not "no traffic": it fires
+  nothing and the last known stamps stand, so a hiccup or its recovery never animates a quiet
+  link (PR review F1).

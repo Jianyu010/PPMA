@@ -114,7 +114,7 @@ export function renderOrbit(root, { onCount, openApps }) {
       // command stamp one out to it, and a poll that reports nothing new leaves the line still.
       const stamps = { event: link.last_event_at ?? null, command: link.last_command_at ?? null };
       if (!still) for (const direction of traffic(node.stamps, stamps)) firePulse(node, direction);
-      node.stamps = stamps;
+      node.stamps = knownStamps(stamps) ?? node.stamps;
     });
     for (const [id, node] of nodes) if (!seen.has(id)) node.leaving = true;
     const first = count === null;
@@ -289,15 +289,26 @@ function shortest(delta) {
 
 /**
  * Which dots a poll fires, given the stamps it saw last and the stamps it sees now: one per
- * direction whose stamp moved ("in" for a recorded event, "out" for an issued command). The
- * first sight of an app fires none — history, whenever it happened, is not traffic now.
+ * direction whose stamp moved to a newer one ("in" for a recorded event, "out" for an issued
+ * command). The first sight of an app fires none — history, whenever it happened, is not
+ * traffic now — and neither does a poll whose stamps are gone, so a degraded read of the
+ * cards never animates a quiet link (PR review F1).
  */
 export function traffic(before, after) {
   if (before === undefined) return [];
   const directions = [];
-  if (after.event !== before.event) directions.push("in");
-  if (after.command !== before.command) directions.push("out");
+  if (after.event !== null && after.event !== before.event) directions.push("in");
+  if (after.command !== null && after.command !== before.command) directions.push("out");
   return directions;
+}
+
+/**
+ * A poll's stamps, unless it has none. A degraded ledger read serves the bridge's card, which
+ * carries no stamps: that poll means "unknown", not "no traffic since", so it is not what the
+ * page remembers — the last known stamps stand and the recovered read stays quiet (F1).
+ */
+export function knownStamps(stamps) {
+  return stamps.event === null && stamps.command === null ? null : stamps;
 }
 
 /**
