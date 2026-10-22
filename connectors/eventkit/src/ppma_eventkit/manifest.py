@@ -43,6 +43,11 @@ EVENT_FIELDS: dict[str, Any] = {
     "calendar": {"type": "string", "description": "Name of the calendar it is in."},
     "location": {"type": ["string", "null"]},
     "ppma": {"type": "boolean", "description": "True for items in PPMA's own calendar."},
+    "calendar_id": {
+        "type": "string",
+        "description": "Identifier of its calendar: the calendar_id of add_block, usable only "
+        "when the event is writable.",
+    },
     "writable": {
         "type": "boolean",
         "description": "True when PPMA may move or delete it: it is in PPMA's own calendar, or "

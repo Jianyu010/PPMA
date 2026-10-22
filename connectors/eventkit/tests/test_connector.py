@@ -921,3 +921,32 @@ async def test_a_move_to_another_install_closes_every_calendar(
         assert not store.event("u1").writable  # type: ignore[union-attr]
     finally:
         link.close()
+
+
+@pytest.mark.anyio
+async def test_a_reopen_after_a_fail_closed_close_corrects_writable(
+    ppma: FakePpma, tmp_path: Path
+) -> None:
+    now = [NOW]
+    store = FakeStore(events=[dentist(calendar_id="cal-1")])
+    store.calendar_infos = [CalendarInfo("cal-1", "Xiaohuolong008", "Gmail")]
+    link = Connector(
+        store, tmp_path, "http://127.0.0.1:8790", clock=lambda: now[0], poll_seconds=3600.0
+    )
+    link.runtime.replace_client(ppma.client())
+    link.pairing.client = ppma.client()
+    try:
+        ppma.switched_on = {"cal-1"}
+        await link.refresh_scope()
+        await link.sync()  # history: writable true, calendar_id reported
+        assert "calendar_id" in json.dumps(ppma.posted)
+        ppma.scope_down = True
+        now[0] = NOW + timedelta(minutes=10)
+        await link.refresh_scope()  # fail closed
+        assert await link.sync() == 1  # PPMA hears it is no longer writable
+        ppma.scope_down = False
+        await link.refresh_scope()
+        assert await link.sync() == 1  # and hears it is writable again
+        assert ppma.posted[-1]["payload"]["writable"] is True
+    finally:
+        link.close()

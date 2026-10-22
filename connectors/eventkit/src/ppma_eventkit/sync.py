@@ -50,6 +50,7 @@ def event_payload(item: Event) -> dict[str, Any]:
         "location": item.location,
         "ppma": item.ppma,
         "writable": item.writable,
+        "calendar_id": item.calendar_id,
     }
 
 

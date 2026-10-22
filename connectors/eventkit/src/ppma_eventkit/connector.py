@@ -385,11 +385,14 @@ class Connector:
                 SCOPE_STALE
             ):
                 self.store.set_allowed(())
+                if self._allowed:
+                    self._allowed = set()
+                    self._writable_changed = True  # the close is a flip too: say so once
             logger.info("Could not read PPMA's calendar switches; keeping the last ones.")
             return
         allowed = {t.id for a in scope.apps if a.app == APP for t in a.targets if t.allowed}
         async with self.lock:  # never lands in the middle of a poll's read and diff
-            if self._scope_read_at is not None and allowed != self._allowed:
+            if allowed != self._allowed:
                 self._writable_changed = True
             self._allowed = allowed
             self.store.set_allowed(allowed)
