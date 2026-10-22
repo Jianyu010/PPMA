@@ -338,7 +338,9 @@ on `Rate limit exceeded`, failing correct PRs. Now:
   window wraps past midnight); without it, `REVIEW_SLOTS` is the count. Either is capped by the
   key's limit in the current window, and `slots/` ships 20 files. The count is read again at every
   acquisition, so a queued review takes an evening slot at 17:00. A bad schedule logs a
-  `::warning::` and falls back to `REVIEW_SLOTS`.
+  `::warning::` and falls back to `REVIEW_SLOTS`. `REVIEW_SLOTS=0` runs unbounded even with a
+  schedule. When fewer slot files exist than the count (a shared set not extended, a read-only
+  `slots/`), the review logs `::warning::only 4 of 10 review slot files exist` and uses those.
 - **Shrinking count.** A review holding slot n keeps it when the count drops below n (at 00:00);
   only new acquisitions are limited to 1 … count. So for the length of an in-flight run (at most
   `OPENCODE_REVIEW_TIMEOUT`) the box can briefly use more than the morning limit; a 429 then is

@@ -415,8 +415,8 @@ class SlotSchedule(unittest.TestCase):
         with Patched(SLOTS_SCHEDULE=None, SLOTS=15):
             self.assertEqual(rp.current_slots(at("09:00")), 10)  # no schedule: REVIEW_SLOTS
             self.assertEqual(rp.current_slots(at("18:00")), 15)
-        with Patched(SLOTS_SCHEDULE=None, SLOTS=0):
-            self.assertEqual(rp.current_slots(at("09:00")), 0)  # still opts out
+        with Patched(SLOTS_SCHEDULE=rp.parse_schedule("00:00=4,17:00=10"), SLOTS=0):
+            self.assertEqual(rp.current_slots(at("09:00")), 0)  # REVIEW_SLOTS=0 still opts out
 
     def test_shipped_slot_files_cover_the_evening_limit(self):
         shipped = {p.name for p in (Path(rp.__file__).resolve().parent.parent / "slots").iterdir()}
@@ -497,6 +497,21 @@ class Slots(unittest.TestCase):
                 threading.Timer(0.2, lambda: counts.__setitem__(0, 2)).start()
                 with rp.review_slot():  # queues until 17:00 (here: the timer) opens slot 2
                     self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ["1", "2"])
+
+    def test_fewer_slot_files_than_the_count_warn(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "1").touch()
+            (Path(tmp) / "2").touch()
+            os.chmod(tmp, 0o555)  # a read-only slots/ (or a shared set) with 2 files, count 4
+            try:
+                with Patched(SLOT_DIR=Path(tmp), current_slots=lambda now=None: 4), \
+                        mock.patch("builtins.print") as printed, mock.patch.object(rp, "log") as logged:
+                    with rp.review_slot():
+                        pass
+                self.assertIn("only 2 of 4 review slot files", printed.call_args.args[0])
+                self.assertIn("got review slot 1 of 2", logged.call_args.args[0])
+            finally:
+                os.chmod(tmp, 0o755)
 
     def test_missing_slot_files_fail_closed(self):
         with tempfile.TemporaryDirectory() as tmp:

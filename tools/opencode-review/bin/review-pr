@@ -206,8 +206,10 @@ SLOTS_SCHEDULE = parse_schedule(os.environ.get("REVIEW_SLOTS_SCHEDULE", ""))
 
 
 def current_slots(now: datetime | None = None) -> int:
-    """This install's slot count now: the schedule's window, else REVIEW_SLOTS (0 = unbounded),
-    capped by the key's limit in this window."""
+    """This install's slot count now: REVIEW_SLOTS=0 opts out (unbounded) even with a schedule;
+    else the schedule's window, else REVIEW_SLOTS, capped by the key's limit in this window."""
+    if SLOTS == 0:
+        return 0
     now = now or datetime.now()  # box local time; the jail binds /etc, so its localtime too
     count = scheduled(SLOTS_SCHEDULE, now) if SLOTS_SCHEDULE else SLOTS
     return min(count, scheduled(KEY_LIMITS, now)) if count > 0 else 0
@@ -806,7 +808,7 @@ def review_slot(label: str = ""):
     above a lower new count is kept until its run ends. Raises ReviewNotRun when no slot frees up
     before too little of the deadline is left for an attempt."""
     queued = time.monotonic()
-    noted = False
+    noted = short = False
     while True:
         count = current_slots()
         if count <= 0:
@@ -817,6 +819,11 @@ def review_slot(label: str = ""):
             # Fail closed: without slots the host-wide bound is gone and #927 comes back.
             raise ReviewError(f"no review slot files in {SLOT_DIR}: deploy the tool with its slots/ "
                               "(README, step 2), or set REVIEW_SLOTS=0 to run unbounded")
+        if len(paths) < count and not short:
+            # A shared hardlinked set not extended to the evening count, or a read-only slots/.
+            print(f"::warning::{label}only {len(paths)} of {count} review slot files exist in "
+                  f"{SLOT_DIR}; using {len(paths)} (README: Installs)", flush=True)
+            short = True
         for path in paths:
             try:
                 fd = os.open(path, os.O_RDONLY)
@@ -829,7 +836,7 @@ def review_slot(label: str = ""):
                 continue
             try:
                 waited = f" after {time.monotonic() - queued:.0f}s" if noted else ""
-                log(f"{label}got review slot {path.name} of {count}{waited}")
+                log(f"{label}got review slot {path.name} of {len(paths)}{waited}")
                 yield
             finally:
                 os.close(fd)
