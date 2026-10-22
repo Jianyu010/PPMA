@@ -182,7 +182,9 @@ async function boot() {
   scrim.addEventListener("click", closeSheet);
   // Docked, the home beside the sheet stays usable, so the sheet is no modal (#885).
   const dock = () => sheet.setAttribute("aria-modal", String(!DOCKED.matches));
-  DOCKED.addEventListener("change", dock);
+  // Narrowing makes an open sheet modal again; take focus off the dimmed home (#1203).
+  const onDockChange = () => { dock(); if (!DOCKED.matches && !sheet.hidden && !sheet.contains(document.activeElement)) sheet.querySelector(".icon-btn")?.focus(); };
+  DOCKED.addEventListener("change", onDockChange);
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
     if (!menu.hidden) toggleMenu(false);

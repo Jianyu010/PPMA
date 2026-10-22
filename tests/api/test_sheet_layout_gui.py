@@ -65,6 +65,18 @@ def test_narrow_window_keeps_the_overlay_and_main_js_matches_the_breakpoint() ->
 
 def test_a_docked_sheet_is_not_modal() -> None:
     assert 'sheet.setAttribute("aria-modal", String(!DOCKED.matches))' in MAIN
-    assert 'DOCKED.addEventListener("change", dock);' in MAIN
+    assert 'DOCKED.addEventListener("change", onDockChange);' in MAIN
     open_sheet = MAIN.split("function openSheet(page)", 1)[1].split("\n  }\n", 1)[0]
     assert "dock();" in open_sheet
+
+
+def test_narrowing_with_a_sheet_open_moves_focus_into_it() -> None:
+    # Below 820px an open sheet turns modal again over a dimmed home (#1203): the listener takes
+    # focus off the home and puts it on the sheet's close button.
+    assert 'DOCKED.addEventListener("change", onDockChange);' in MAIN
+    on_dock_change = MAIN.split("const onDockChange = ", 1)[1].split("\n", 1)[0]
+    assert "dock();" in on_dock_change
+    assert "!DOCKED.matches" in on_dock_change
+    assert "!sheet.hidden" in on_dock_change
+    assert "sheet.contains(document.activeElement)" in on_dock_change
+    assert 'sheet.querySelector(".icon-btn")?.focus()' in on_dock_change
