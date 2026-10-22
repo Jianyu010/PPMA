@@ -15,7 +15,11 @@ from ppma_contracts.base import AppId, ContractModel, NonEmptyStr, UtcDatetime
 class WriteTargetInfo(ContractModel):
     """One target an app reports: where a write could land."""
 
-    id: NonEmptyStr = Field(max_length=128, description="The app's stable identifier for it.")
+    id: str = Field(
+        pattern=r"^[A-Za-z0-9._:@+-]{1,128}$",
+        description="The app's stable identifier for it; path-safe, since the owner's route "
+        "carries it as one segment.",
+    )
     title: NonEmptyStr = Field(max_length=200, description="The name the owner reads.")
     group: str | None = Field(
         default=None,

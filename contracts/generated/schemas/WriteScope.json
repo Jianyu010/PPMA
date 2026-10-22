@@ -46,9 +46,8 @@
           "title": "Group"
         },
         "id": {
-          "description": "The app's stable identifier for it.",
-          "maxLength": 128,
-          "minLength": 1,
+          "description": "The app's stable identifier for it; path-safe, since the owner's route carries it as one segment.",
+          "pattern": "^[A-Za-z0-9._:@+-]{1,128}$",
           "title": "Id",
           "type": "string"
         },

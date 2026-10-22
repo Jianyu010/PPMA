@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import sqlite3
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -48,6 +49,9 @@ from ppma_eventkit.store import Store
 from ppma_eventkit.sync import Change, Snapshot, diff, history
 
 logger = logging.getLogger(__name__)
+
+_PATH_SAFE = re.compile(r"[A-Za-z0-9._:@+-]{1,128}")
+"""What a calendar id must look like to be reported (the contract's ``WriteTargetInfo.id``)."""
 
 PAST = timedelta(days=30)
 """Sensing window into the past (and for completed reminders)."""
@@ -367,11 +371,14 @@ class Connector:
                 raise ConnectionError("not linked")
             async with self.lock:  # EventKit calls are serialized with the poll's reads
                 calendars = await asyncio.to_thread(self.store.calendars)
-            infos = [
-                WriteTargetInfo(id=c.id, title=c.title[:200], group=c.account[:200] or None)
-                for c in calendars
-                if c.id and c.title and len(c.id) <= 128
-            ][:MAX_TARGETS]
+            infos = sorted(
+                (
+                    WriteTargetInfo(id=c.id, title=c.title[:200], group=c.account[:200] or None)
+                    for c in calendars
+                    if c.title and _PATH_SAFE.fullmatch(c.id)
+                ),
+                key=lambda info: info.id,  # EventKit's order is not stable
+            )[:MAX_TARGETS]
             if infos != self._reported:
                 scope = await client.report_write_targets(infos)
                 self._reported = infos
