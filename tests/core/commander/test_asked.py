@@ -303,12 +303,13 @@ def test_an_or_not_before_a_verb_still_negates() -> None:
         "Take the PPMA meeting; move or drop tennis",
         "Move tennis to 5:30, not 4:30",
         "No problem, book it",
-        "I can't do 2pm, move it to 5:30",
+        "No problems, book it",
+        "No worries - go ahead",
         "Yes",
     ],
 )
 def test_an_answer_that_goes_ahead_accounts_for_the_entry(answer: str) -> None:
-    """A negation that governs a slot, a time or a reassurance is no denial (#1119 F2)."""
+    """Only a reassuring idiom or a trailing contrast negates without denying (#1119 F2)."""
     (ask,) = past_asks([_answered("a1", "Book the 2pm slot?", answer, about=("e1",))])
     assert accounts_for(ask)
 
@@ -323,10 +324,19 @@ def test_an_answer_that_goes_ahead_accounts_for_the_entry(answer: str) -> None:
         "Don't book it, thanks",
         "I didn't send that invite.",
         "Not me",
+        "Don't move it to 5:30",
+        "I can't at 5:30",
+        "Of course not",
+        "Of course not, thanks",
+        "I can't, sorry",
+        "Don't book it, thank you so much",
+        "I didn't send it, I was away",
+        "I can't do 2pm, move it to 5:30",
     ],
 )
 def test_a_denial_accounts_for_nothing(answer: str) -> None:
-    """The answer refuses the premise: it opens with a bare no, or only negates (#1119 F1)."""
+    """Any negated clause refuses, courtesy, reason or time aside (#1119 F1, F3-F5); a mixed
+    answer fails closed."""
     (ask,) = past_asks([_answered("a1", "Book the 2pm slot?", answer, about=("e1",))])
     assert not accounts_for(ask)
 

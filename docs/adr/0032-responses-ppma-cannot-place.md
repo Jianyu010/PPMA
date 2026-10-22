@@ -99,10 +99,11 @@ the answered ask, retired once answered (rule 14), was not a premise on record e
 1. **A user's answer accounts for what was asked.** An unplaced entry named in the `about` of a
    `ui.ask` the user answered (it ended `answered`) with an answer that does not deny it counts as
    placed for point 2 and point 3. A denial ("No, I never sent that", "don't book it") answers
-   the ask but accounts for nothing (#1119 F1). It is read deterministically, clause by clause:
-   an answer denies when it opens with a bare "no"/"never"/"not" or every clause that says
-   something negates, so "Move it to 5:30, not 4:30" or "No problem, book it" still go ahead
-   (#1119 F2). A dismissed, expired, silent or rejected ask places nothing.
+   the ask but accounts for nothing (#1119 F1). It is read deterministically and fails closed: any
+   negated clause denies, except a reassuring idiom ("No problem, book it") and a contrast after a
+   clause that goes ahead ("Move it to 5:30, not 4:30"); a mixed answer denies, so PPMA holds back
+   rather than act on a refusal (#1119 F2-F5). A dismissed, expired, silent or rejected ask
+   places nothing.
 2. **An answered ask is a premise on record.** A command may name such an answered ask's id in
    `premises`; a denied one resolves to nothing.
 
