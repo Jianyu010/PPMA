@@ -110,8 +110,7 @@ def test_switching_ppma_install_reimports_history_into_new_outbox(tmp_path: Path
         assert asyncio.run(connector.sync_once()) == 1
         with runtime.transaction() as conn:
             messages = [
-                json.loads(row[0])
-                for row in conn.execute("SELECT payload FROM outbox").fetchall()
+                json.loads(row[0]) for row in conn.execute("SELECT payload FROM outbox").fetchall()
             ]
         assert len(messages) == 1
         assert messages[0]["type"] == "obsidian.note_observed"
