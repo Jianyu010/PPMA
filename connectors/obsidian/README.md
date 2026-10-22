@@ -32,7 +32,8 @@ cursor, rather than producing mass false deletions.
 - Vault selection is explicit. No parent/sibling traversal, vault discovery, Obsidian configuration
   reads, network calls, credentials, or writes to the vault.
 - Only Markdown notes are considered. Frontmatter marked private: true, ppma_private: true,
-  exclude_from_ppma: true, or tagged #private is excluded. Files hidden by ignore rules or symlink
+  exclude_from_ppma: true, YAML-tagged private, or tagged #private is excluded. Obvious Private,
+  Secrets, and Confidential path segments/names are also excluded. Files hidden by ignore rules or symlink
   boundaries are not followed.
 - Note bodies are read locally to compute a content hash and parse explicit tags and links. Full
   bodies and hashes stay local. Event excerpts are off by default; --include-excerpts opts in to a
@@ -49,7 +50,9 @@ cursor, rather than producing mass false deletions.
   and the snapshot plus queued events commit atomically to the SDK outbox. A stable note identity
   survives renames where the filesystem identity or a unique content fingerprint permits matching.
 
-The connector stores only its bounded cursor/snapshot and optional excerpts in its own SDK app.db,
-outside the vault. Deleting a note is reported with detection time because the source cannot provide
+The pairing-key-protected /_obsidian/status route reports link/connection state, last successful
+scan, per-vault counts, and the last error without returning note content. The connector stores only
+its bounded cursor/snapshot and optional excerpts in its own SDK app.db, outside the vault. Deleting
+a note is reported with detection time because the source cannot provide
 the exact deletion time. A real Windows + Obsidian run with a throwaway vault is still required for
 the platform acceptance; PR CI uses temporary directories and makes no network or model calls.
