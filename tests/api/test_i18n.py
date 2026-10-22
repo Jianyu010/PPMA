@@ -30,7 +30,12 @@ def test_zh_catalog_names_each_key_once() -> None:
     text = (ASSETS / "js" / "i18n" / "zh.js").read_text(encoding="utf-8")
     body = text[text.index("export default") + len("export default") : text.rindex(";")]
     seen: list[str] = []
-    json.loads(body, object_pairs_hook=lambda pairs: seen.extend(k for k, _ in pairs) or {})
+
+    def note(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        seen.extend(key for key, _ in pairs)
+        return dict(pairs)
+
+    json.loads(body, object_pairs_hook=note)
     repeated = sorted({key for key in seen if seen.count(key) > 1})
     assert repeated == []
 
