@@ -185,7 +185,7 @@ async def test_a_burst_ask_carries_no_attachments_even_when_its_events_have_pict
     assert [len(request.attachments) for request in _of(agent, "ingest.extract")] == [1, 1]
     (asked,) = _of(agent, "ingest.burst_jurisdiction")
     assert asked.attachments == ()
-    assert asked.budget.max_seconds == 120.0
+    assert asked.budget.max_seconds is None  # the deployment's per-ask limit decides (#564)
 
 
 async def test_an_application_acts_as_the_event_of_the_record_it_binds() -> None:

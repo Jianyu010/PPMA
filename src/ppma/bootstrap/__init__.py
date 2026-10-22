@@ -82,7 +82,7 @@ from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.harnesses.ask import AskHarness
 from ppma.hyper_agent.adapters.harnesses.roster import FallbackEngine, RosterHarness
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
-from ppma.hyper_agent.ports.ask import Agent
+from ppma.hyper_agent.ports.ask import DEFAULT_ASK_SECONDS, Agent
 from ppma.hyper_agent.ports.harness import Harness
 from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 from ppma.missions.sandbox import Sandbox
@@ -138,11 +138,13 @@ re-ask), with about 90 s of waiting (PPMA#200, #331).
 _CONNECTION_TEST = CallPolicy(max_attempts=2)
 
 
-def build_llm_client() -> LLMClient:
+def build_llm_client(agent_timeout: float | None = None) -> LLMClient:
     """Build the live LLM client from the environment; ``PPMA_LLM_BASE_URL`` is required.
 
     Config: ``PPMA_LLM_BASE_URL`` (required), ``PPMA_LLM_API_KEY`` (optional),
     ``PPMA_LLM_MODEL`` (default ``DeepSeek-V4.1-Flash-1017``) and ``PPMA_LLM_TIMEOUT`` (seconds).
+    ``agent_timeout`` (``--agent-timeout``) raises the client's own transport timeout when the
+    configured per-ask limit is longer, so the transport never cuts an ask first (#564).
     """
     base_url = os.environ.get("PPMA_LLM_BASE_URL")
     if not base_url:
@@ -151,7 +153,7 @@ def build_llm_client() -> LLMClient:
         base_url=base_url,
         model=os.environ.get("PPMA_LLM_MODEL", DEFAULT_LLM_MODEL),
         api_key=os.environ.get("PPMA_LLM_API_KEY") or None,
-        timeout=_llm_timeout(),
+        timeout=max(_llm_timeout(), agent_timeout or 0.0),
     )
 
 
@@ -483,6 +485,7 @@ def build(
     calibration: Path | None = None,
     agent: str = "fake",
     agent_model: str | None = None,
+    agent_timeout: float | None = None,
     replay_policy: str = "s2",
     replay_engine_version: str | None = None,
     plugins: Path | None = None,
@@ -509,6 +512,9 @@ def build(
 
     ``agent`` (``fake``, ``claude-code``, ``openai``; ``agent_model`` for ``claude-code``)
     answers every model question; ``agent_instance`` is an already-built agent (tests).
+    ``agent_timeout`` is the per-ask wall limit of every ask that sets none (``--agent-timeout``,
+    #564): ``DEFAULT_ASK_SECONDS`` when ``None``. It reaches the call policy, not the task
+    budgets, so a dispatch envelope still names its own; a slow model can be given longer.
     ``inference`` ``record``/``replay`` wrap the agent in the ``cassette``: ``record`` starts a
     fresh cassette, so every answer is live (a cassette that already holds records is refused
     unless ``cassette_reuse``, whose hits are then marked and counted); ``replay`` needs an
@@ -546,6 +552,8 @@ def build(
         raise ValueError(f"unknown profile {profile!r}; known profiles: {', '.join(PROFILES)}")
     if inference not in INFERENCE_MODES:
         raise ValueError(f"unknown inference {inference!r}; known: {', '.join(INFERENCE_MODES)}")
+    if agent_timeout is not None and not agent_timeout > 0:
+        raise ValueError("agent_timeout must be a positive number of seconds")
     if replay_policy not in {"s1", "s2"}:
         raise ValueError("replay_policy must be s1 or s2")
     if replay_policy == "s1":
@@ -596,7 +604,9 @@ def build(
         store.path if store is not None else "-",
         len(store) if store is not None else "-",
     )
-    client = build_llm_client() if agent == "openai" and inference != "replay" else None
+    client = (
+        build_llm_client(agent_timeout) if agent == "openai" and inference != "replay" else None
+    )
     directory: DataDir | None = None
     files: InMemoryFileStore | DiskFileStore
     if profile == "fake":
@@ -679,7 +689,16 @@ def build(
 
     def retry(engine: Agent) -> Agent:
         # One retry level per engine call (ADR-0028 §6): the call policy, never the adapter.
-        return CallPolicyAgent(engine, clock=_utcnow) if live else engine
+        # It also applies the deployment's per-ask limit where a task sets none (#564).
+        return (
+            CallPolicyAgent(
+                engine,
+                clock=_utcnow,
+                ask_seconds=agent_timeout if agent_timeout is not None else DEFAULT_ASK_SECONDS,
+            )
+            if live
+            else engine
+        )
 
     def per_call(engine: Agent) -> Agent:
         # Under the call policy, so every attempt counts, a failed one or a retry included.

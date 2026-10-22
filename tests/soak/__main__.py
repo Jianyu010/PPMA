@@ -38,6 +38,12 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m tests.soak", description=__doc__)
     parser.add_argument("--agent", choices=AGENTS, default="claude-code")
     parser.add_argument("--agent-model", default=None, help="model for claude-code")
+    parser.add_argument(
+        "--agent-timeout",
+        type=float,
+        default=None,
+        help="per-ask wall limit in seconds for asks that set none (default 120; #564)",
+    )
     parser.add_argument("--inference", choices=("record", "replay", "live"), default="record")
     parser.add_argument("--cassette", type=Path, default=None, help="default: next to the report")
     parser.add_argument(
@@ -72,6 +78,7 @@ async def night(args: argparse.Namespace, *, report_path: Path) -> dict[str, Any
             data_dir=Path(data),
             agent=args.agent,
             agent_model=args.agent_model,
+            agent_timeout=args.agent_timeout,
             inference=args.inference,
             cassette=cassette if args.inference != "live" else None,
             synthetic=args.synthetic and args.inference == "record",

@@ -8,6 +8,9 @@ not retry on their own, so this is the only place one engine call is tried again
 Bounds: when an absolute ``deadline`` is supplied it bounds the retry sequence,
 while ``AskBudget.max_seconds`` remains the per-attempt cap. Without a deadline,
 ``AskBudget.max_seconds`` bounds the entire sequence, including backoff and re-asks.
+An ask that sets no ``max_seconds`` takes the deployment's configured ``ask_seconds`` (#564):
+``DEFAULT_ASK_SECONDS`` unless ``--agent-timeout`` names a longer limit, so a slow model can be
+given more time without every task naming it. An ask that sets its own bound keeps it.
 Each attempt receives at most the remaining time; token/cost limits remain adapter-enforced.
 No retry starts when the backoff would consume the remaining time. ``ask`` forwards no reply
 deltas, so a retry never repeats output a caller already saw. The lane's trigger-level retry
@@ -30,6 +33,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 from ppma.hyper_agent.ports import (
+    DEFAULT_ASK_SECONDS,
     AskAnswer,
     AskRequest,
     BudgetExhaustedError,
@@ -81,26 +85,47 @@ class CallPolicyAgent:
         clock: Callable[[], datetime],
         policy: CallPolicy = DEFAULT_CALL_POLICY,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        ask_seconds: float = DEFAULT_ASK_SECONDS,
     ) -> None:
+        if ask_seconds <= 0:
+            raise ValueError("CallPolicyAgent.ask_seconds must be positive")
         self._inner = inner
         self._clock = clock
         self._policy = policy
         self._sleep = sleep
+        self._ask_seconds = ask_seconds
 
     @property
     def name(self) -> str:
         """The wrapped agent's id (provenance names the agent that answered)."""
         return self._inner.name
 
+    def _budgeted(self, request: AskRequest) -> AskRequest:
+        """``request`` with the deployment's wall limit where it sets none (#564).
+
+        A task that needs its own bound sets ``AskBudget.max_seconds`` and keeps it; a deadline
+        still bounds the ask whatever this is.
+        """
+        if request.budget.max_seconds is not None:
+            return request
+        return replace(request, budget=replace(request.budget, max_seconds=self._ask_seconds))
+
     async def ask(self, request: AskRequest) -> AskAnswer:
         """Bound the entire retry sequence by one wall-clock budget and deadline."""
+        request = self._budgeted(request)
+        # ``_budgeted`` filled an unset bound; the fallback keeps the type concrete.
+        budget_seconds = (
+            request.budget.max_seconds
+            if request.budget.max_seconds is not None
+            else self._ask_seconds
+        )
         loop = asyncio.get_running_loop()
         limit = (
             (request.deadline - self._clock()).total_seconds()
             if request.deadline is not None
-            else request.budget.max_seconds
+            else budget_seconds
         )
-        if limit <= 0 or request.budget.max_seconds <= 0:
+        if limit <= 0 or budget_seconds <= 0:
             error = BudgetExhaustedError("ask time budget exhausted")
             error.calls = 0  # No adapter invocation was attempted.
             raise error
@@ -124,7 +149,7 @@ class CallPolicyAgent:
                         request,
                         budget=replace(
                             request.budget,
-                            max_seconds=min(request.budget.max_seconds, remaining),
+                            max_seconds=min(budget_seconds, remaining),
                         ),
                     )
                     try:

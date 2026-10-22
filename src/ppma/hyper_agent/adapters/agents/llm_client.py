@@ -166,6 +166,11 @@ class LLMClient:
         self._budget_fields = True
         """Whether this endpoint takes ``max_tokens`` / ``reasoning_effort`` (see the module)."""
 
+    @property
+    def timeout(self) -> float:
+        """The transport timeout a call that names none uses."""
+        return self._timeout
+
     async def complete(
         self,
         task: str,

@@ -163,6 +163,8 @@ class OpenAIAgent:
             if reask is not None:
                 messages.append({"role": "assistant", "content": reask.previous})
                 messages.append({"role": "user", "content": reask.text})
+            # ``None``: the ask leaves its wall bound to the deployment, which the call policy
+            # applies; the client's own transport timeout bounds a direct call (spec §15, #564).
             timeout = request.budget.max_seconds
             if request.deadline is not None:
                 remaining = (request.deadline - self._clock()).total_seconds()

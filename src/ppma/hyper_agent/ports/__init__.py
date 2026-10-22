@@ -11,6 +11,7 @@ agent-harness port), ``errors`` (failure classification), ``tasks`` (the ask tas
 """
 
 from ppma.hyper_agent.ports.ask import (
+    DEFAULT_ASK_SECONDS,
     Agent,
     AnswerShape,
     AskAnswer,
@@ -56,6 +57,7 @@ from ppma.hyper_agent.ports.trust import (
 from ppma.hyper_agent.ports.types import ModelProvenance, Usage
 
 __all__ = [
+    "DEFAULT_ASK_SECONDS",
     "MEDIA_CLASSES",
     "SENSITIVE",
     "Agent",

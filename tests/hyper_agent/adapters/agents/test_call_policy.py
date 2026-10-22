@@ -306,7 +306,7 @@ def test_retries_share_one_wall_budget_without_absolute_deadline() -> None:
 
             def __init__(self) -> None:
                 self.calls = 0
-                self.seen_budgets: list[float] = []
+                self.seen_budgets: list[float | None] = []
 
             async def ask(self, request: AskRequest) -> AskAnswer:
                 self.calls += 1
@@ -365,6 +365,50 @@ def test_absolute_deadline_keeps_per_attempt_budget_semantics() -> None:
         assert clock.slept == [2.0]
 
     asyncio.run(scenario())
+
+
+class _Recording:
+    """Records the wall bound each attempt was given, then answers like a fake agent."""
+
+    name = "recording"
+
+    def __init__(self) -> None:
+        self.budgets: list[float | None] = []
+        self._inner = FakeAgent({"ingest.gate": {"verdict": "noise"}}, clock=lambda: NOW)
+
+    async def ask(self, request: AskRequest) -> AskAnswer:
+        self.budgets.append(request.budget.max_seconds)
+        return await self._inner.ask(request)
+
+
+def test_an_ask_that_sets_no_wall_bound_takes_the_configured_limit() -> None:
+    """#564: a slow model gets a longer per-ask limit by configuration, and the ask uses it."""
+    inner = _Recording()
+    agent = CallPolicyAgent(inner, clock=lambda: NOW, ask_seconds=600.0)
+    asyncio.run(agent.ask(_request()))
+    # The attempt gets the remaining wall time, a hair under the limit the policy set.
+    assert inner.budgets == pytest.approx([600.0])
+
+
+def test_an_ask_that_sets_its_own_wall_bound_keeps_it() -> None:
+    """A dispatch's envelope or the connection test names its own bound; configuration keeps it."""
+    inner = _Recording()
+    agent = CallPolicyAgent(inner, clock=lambda: NOW, ask_seconds=600.0)
+    asyncio.run(agent.ask(replace(_request(), budget=AskBudget(max_seconds=30.0))))
+    assert inner.budgets == pytest.approx([30.0])
+
+
+def test_a_deadline_bounds_an_ask_within_the_configured_limit() -> None:
+    """The deadline still wins over a configured limit longer than the time it leaves."""
+    inner = _Recording()
+    agent = CallPolicyAgent(inner, clock=lambda: NOW, ask_seconds=600.0)
+    asyncio.run(agent.ask(_request(NOW + timedelta(seconds=30))))
+    assert inner.budgets == pytest.approx([30.0])
+
+
+def test_a_non_positive_configured_limit_is_refused() -> None:
+    with pytest.raises(ValueError, match="ask_seconds"):
+        CallPolicyAgent(FakeAgent(clock=lambda: NOW), clock=lambda: NOW, ask_seconds=0)
 
 
 def test_timeout_after_retry_accounts_for_inflight_call() -> None:

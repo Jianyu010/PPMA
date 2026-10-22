@@ -117,6 +117,15 @@ def main(argv: list[str] | None = None) -> int:
         "--agent-model", help="Optional model for --agent claude-code, codex or opencode."
     )
     serve.add_argument(
+        "--agent-timeout",
+        type=float,
+        metavar="SECONDS",
+        help=(
+            "Per-ask wall limit of every ask that sets none (default 120). A slow model can be "
+            "given longer; a task with its own bound, such as a dispatch's envelope, keeps it."
+        ),
+    )
+    serve.add_argument(
         "--engine-settings",
         type=Path,
         help="Non-secret GUI engine settings file (configured agent only).",
@@ -263,6 +272,7 @@ def main(argv: list[str] | None = None) -> int:
             calibration=args.calibration,
             agent=args.agent or ("fake" if args.profile == "fake" else "configured"),
             agent_model=args.agent_model,
+            agent_timeout=args.agent_timeout,
             plugins=args.plugins,
             auth=args.auth,
             agent_trust=args.agent_trust,

@@ -83,6 +83,7 @@ from ppma.hyper_agent.adapters.agents._subprocess import (
     system_proxies,
 )
 from ppma.hyper_agent.ports import (
+    DEFAULT_ASK_SECONDS,
     AskAnswer,
     AskRequest,
     BudgetExhaustedError,
@@ -307,6 +308,8 @@ class ClaudeCodeAgent:
 
     def _limit(self, request: AskRequest) -> float:
         limit = self._timeout if self._timeout is not None else request.budget.max_seconds
+        if limit is None:  # an ask that leaves the wall bound to the deployment
+            limit = DEFAULT_ASK_SECONDS
         if request.deadline is not None:
             remaining = (request.deadline - self._clock()).total_seconds()
             if remaining <= 0:

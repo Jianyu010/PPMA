@@ -918,12 +918,15 @@ These hold whatever the model answers. They are the guarantee tests (§17).
   deadline, else `AskBudget.max_seconds` (the next bullet); `LLMClient` no longer retries;
   `LLM_LANE_RETRY` is two attempts, 60 s apart.
 - **One wall bound per ask, not per event** (#601). An ask has one wall bound: its `deadline`
-  when it has one, else its `AskBudget.max_seconds` (120 s by default). Every attempt gets
+  when it has one, else its `AskBudget.max_seconds`. An ask that names none takes the deployment's
+  default — 120 s, or the longer limit `--agent-timeout` configures (#564) — and a task that needs
+  its own bound, such as a dispatch's envelope, sets it and keeps it. Every attempt gets
   `min(max_seconds, what remains)`, so retries, backoff and a shape re-ask spend from that bound
-  and never multiply it (ADR-0028 §6). A deadline may exceed 120 s — a dispatch's does — and then
-  `max_seconds` caps one attempt, not the ask. A request that sets only a deadline keeps the
-  120 s default per attempt; the mission and dispatch path sets `max_seconds` from its envelope's
-  wall budget, so it is not cut at the default. Running out raises `BudgetExhaustedError`, which is
+  and never multiply it (ADR-0028 §6). A deadline may exceed the default — a dispatch's does — and
+  then `max_seconds` caps one attempt, not the ask. A request that sets only a deadline keeps the
+  deployment default per attempt; the mission and dispatch path sets `max_seconds` from its
+  envelope's wall budget, so it is not cut at the default. `PPMA_LLM_TIMEOUT` is the transport
+  timeout, not this bound. Running out raises `BudgetExhaustedError`, which is
   permanent, so the lane's two attempts 60 s apart (`LLM_LANE_RETRY`) are for an engine that is
   unavailable (`EngineUnavailableError`, an outage that outlasts one call's budget), never for a
   spent budget. What adds up is the number of asks: a photo's gate, each extract pass (one or two when
