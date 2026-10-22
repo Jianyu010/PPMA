@@ -94,6 +94,16 @@ def test_summaries_are_collected_and_trimmed(tmp_path: Path) -> None:
     assert collect_summaries(None) == ""
 
 
+def test_the_live_job_outlasts_the_ask_path() -> None:
+    """#564 F9: the job's cap follows the ask limit the live tests' waits derive from."""
+    root = Path(__file__).resolve().parents[2]
+    source = (root / ".github" / "workflows" / "nightly.yml").read_text()
+    live = source.split("\n  live:\n", 1)[1].split("\n  status-summary:\n", 1)[0]
+    assert "timeout-minutes: ${{ fromJSON(vars.SOAK_LLM_TIMEOUT || '120') / 4 + 30 }}" in live
+    # No fixed hour can stand in for it: 60 min is below what a raised limit's path needs.
+    assert "timeout-minutes: 60" not in live
+
+
 def test_the_nightly_fetches_no_git() -> None:
     """github.com stalls on hp-laptop while the API works (#892): no job may use a git checkout."""
     root = Path(__file__).resolve().parents[2]

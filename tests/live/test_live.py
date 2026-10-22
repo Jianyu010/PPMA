@@ -53,14 +53,19 @@ MAX_CALLS = int(_CAP) if _CAP else None
 _TIMEOUT = os.environ.get("PPMA_AGENT_TIMEOUT")
 AGENT_TIMEOUT = float(_TIMEOUT) if _TIMEOUT else None
 """The per-ask wall limit, as ``ppma serve --agent-timeout`` sets it (#564)."""
-WAIT = max(240.0, 2 * (AGENT_TIMEOUT if AGENT_TIMEOUT is not None else DEFAULT_ASK_SECONDS) + 60.0)
-"""A test's outer wait: two asks (one lane retry) at the configured limit, never under 240 s.
+ASK_LIMIT = AGENT_TIMEOUT if AGENT_TIMEOUT is not None else DEFAULT_ASK_SECONDS
+"""One ask's bound: the flag's, else the deployment default (#564)."""
+ASK_PATH = 5
+"""The asks one trigger runs in sequence: gate, extract, a second extract, jurisdiction, decide."""
+WAIT = max(240.0, ASK_PATH * ASK_LIMIT + LLM_LANE_RETRY.base_delay)
+"""A test's outer wait: the trigger's whole ask path at the configured limit, never under 240 s.
 
-The harness must outwait the ask bound, or a single slow-but-allowed answer raises its own
-``TimeoutError`` before the server's configured limit can matter (#564 F6)."""
-SETTLE = max(600.0, WAIT)
-"""The horizon for a whole run to settle; a trigger can wait out two asks before it finishes."""
-CLI_TIMEOUT = max(240.0, AGENT_TIMEOUT or 0.0)
+The harness must outwait the path, not one or two asks: each ask of a trigger spends from its own
+bound, so a wait sized for a couple of them raises its ``TimeoutError`` on a run that never
+exceeded the configured limit (#564 F6, F9)."""
+SETTLE = max(600.0, WAIT + 120.0)
+"""The horizon for a whole run to settle: the path, plus the wake it can trigger at the end."""
+CLI_TIMEOUT = max(240.0, ASK_LIMIT)
 """The Claude Code CLI's own kill time: the configured ask limit, never under the old 240 s."""
 QUIET = 2.0
 """Seconds with no attempt that count as idle after an answered attempt."""

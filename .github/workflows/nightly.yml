@@ -261,7 +261,10 @@ jobs:
     needs: [soak]
     if: ${{ always() && github.ref == 'refs/heads/main' }}
     runs-on: ${{ fromJSON(vars.SOAK_RUNNER || '["self-hosted","ppma-gate"]') }}
-    timeout-minutes: 60
+    # The job must outlast the tests' waits, which follow the ask limit (tests/live WAIT): a
+    # quarter of SOAK_LLM_TIMEOUT's seconds, in minutes, plus 30. 60 min at today's 120 s; 180 at
+    # 600 (#564 F9).
+    timeout-minutes: ${{ fromJSON(vars.SOAK_LLM_TIMEOUT || '120') / 4 + 30 }}
     permissions:
       contents: read
     outputs:

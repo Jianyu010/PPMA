@@ -34,6 +34,12 @@ from tests.soak.report import PREFIX, build_report, git_head, previous_report, s
 
 DEFAULT_OUT = Path(".ppma/soak")
 
+PHASE_ASKS = 20
+"""The asks one phase may run: the night's three imports and three operations, each gated,
+extracted and judged, with a burst on top. Its timeout is that many at the configured limit."""
+DRAIN_ASKS = 10
+"""The asks a drain may still finish after the last post, at the configured limit."""
+
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m tests.soak", description=__doc__)
@@ -54,15 +60,21 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="report directory")
     parser.add_argument("--previous", type=Path, default=None, help="default: newest in --out")
-    # Derived from the configured ask limit (see ``_stall_seconds``), so one slow answer is not a
-    # stall. ``--agent-timeout`` is parsed above, so the guard follows it (#564).
+    # Derived from the configured ask limit (see ``_stall_seconds`` and ``_phase_seconds``), so one
+    # slow answer is not a stall and a phase of slow answers is not a timeout. ``--agent-timeout``
+    # is parsed above, so all three follow it (#564).
     parser.add_argument("--stall-seconds", type=float, default=None)
-    parser.add_argument("--phase-timeout", type=float, default=3600.0)
-    parser.add_argument("--drain-timeout", type=float, default=1800.0)
+    parser.add_argument("--phase-timeout", type=float, default=None)
+    parser.add_argument("--drain-timeout", type=float, default=None)
     parser.add_argument(
         "--max-calls", type=int, default=None, help="cap on the night's live model calls"
     )
     return parser
+
+
+def _ask_seconds(args: argparse.Namespace) -> float:
+    """The bound one ask may take: ``--agent-timeout``, else the deployment default (#564)."""
+    return args.agent_timeout if args.agent_timeout is not None else DEFAULT_ASK_SECONDS
 
 
 def _stall_seconds(args: argparse.Namespace) -> float:
@@ -73,8 +85,27 @@ def _stall_seconds(args: argparse.Namespace) -> float:
     """
     if args.stall_seconds is not None:
         return float(args.stall_seconds)
-    ask = args.agent_timeout if args.agent_timeout is not None else DEFAULT_ASK_SECONDS
-    return max(600.0, 2 * ask + 120.0)
+    return max(600.0, 2 * _ask_seconds(args) + 120.0)
+
+
+def _phase_seconds(args: argparse.Namespace) -> float:
+    """How long one phase may take: its asks at the configured limit (#564 F10).
+
+    The night's three imports and three operations are each gated, extracted and judged, and a
+    burst can stand in for one of them, so a phase can run about ``PHASE_ASKS`` asks. At the 120 s
+    default that is under the old hour; a slower model raises the cap with its asks instead of
+    failing the phase first.
+    """
+    if args.phase_timeout is not None:
+        return float(args.phase_timeout)
+    return max(3600.0, PHASE_ASKS * _ask_seconds(args))
+
+
+def _drain_seconds(args: argparse.Namespace) -> float:
+    """How long a phase's drain may take: the asks still in flight, at the configured limit."""
+    if args.drain_timeout is not None:
+        return float(args.drain_timeout)
+    return max(1800.0, DRAIN_ASKS * _ask_seconds(args))
 
 
 async def night(args: argparse.Namespace, *, report_path: Path) -> dict[str, Any]:
@@ -87,6 +118,8 @@ async def night(args: argparse.Namespace, *, report_path: Path) -> dict[str, Any
     )
     started = datetime.now(UTC)
     stall_seconds = _stall_seconds(args)
+    phase_seconds = _phase_seconds(args)
+    drain_seconds = _drain_seconds(args)
     with tempfile.TemporaryDirectory(prefix="ppma-soak-") as data:
         app = build(
             "default",
@@ -105,8 +138,8 @@ async def night(args: argparse.Namespace, *, report_path: Path) -> dict[str, Any
             seen = await driver.play(
                 app,
                 stall_seconds=stall_seconds,
-                phase_timeout=args.phase_timeout,
-                drain_timeout=args.drain_timeout,
+                phase_timeout=phase_seconds,
+                drain_timeout=drain_seconds,
             )
     run = {
         "started_at": started.isoformat(),
@@ -116,6 +149,8 @@ async def night(args: argparse.Namespace, *, report_path: Path) -> dict[str, Any
         "max_calls": args.max_calls,
         "agent_timeout": args.agent_timeout,
         "stall_seconds": stall_seconds,
+        "phase_timeout": phase_seconds,
+        "drain_timeout": drain_seconds,
         "inference": args.inference,
         "cassette": str(cassette) if args.inference != "live" else None,
         "git_head": git_head(),
