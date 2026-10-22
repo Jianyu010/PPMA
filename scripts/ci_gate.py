@@ -80,6 +80,7 @@ HOLD = "pr/hold"
 HOLD_NAMES = frozenset({HOLD, "hold"})
 CONTEXT = "merge-gate"
 WAITING = "waiting for tier 1 and the AI review on this commit"
+STATUS_LIMIT = 140  # GitHub keeps 140 characters of a commit status description
 REVIEW_WORKFLOW = "opencode-review.yml"
 REVIEW_AUTHOR = "github-actions[bot]"
 REVIEW_MARKER = re.compile(r"<!--\s*opencode-review:sha=([0-9a-f]{40})\s*-->")
@@ -312,7 +313,7 @@ class GitHub:
         body: dict[str, str] = {
             "state": state,
             "context": CONTEXT,
-            "description": description[:140],
+            "description": description[:STATUS_LIMIT],
         }
         if url:
             body["target_url"] = url
@@ -656,13 +657,17 @@ def review_finding_problems(
     missing = sorted(outstanding - answered, key=lambda fid: int(fid[1:]))
     if not missing:
         return []
-    # A status description keeps 140 characters (GitHub.status), so four IDs and the instruction
-    # an author acts on fit whole, and the tail names the one route that re-evaluates at once.
-    shown = ", ".join(missing[:4]) + (", …" if len(missing) > 4 else "")
-    return [
-        f"{len(missing)} unanswered OpenCode finding(s): {shown}; "
-        "answer in a PR comment 'F<n>: <fix or reason>' or resolve its thread"
-    ]
+    # Show as many IDs as fit with the instruction, which names the one route that re-evaluates
+    # at once: a status description keeps STATUS_LIMIT characters, and three-digit IDs must not
+    # push it over.
+    instruction = "answer in a PR comment 'F<n>: <fix or reason>' or resolve its thread"
+    count = len(missing)
+    while True:
+        shown = ", ".join(missing[:count]) + (", …" if count < len(missing) else "")
+        message = f"{len(missing)} unanswered OpenCode finding(s): {shown}; {instruction}"
+        if count == 1 or len(AUTO_PENDING + message) <= STATUS_LIMIT:
+            return [message]
+        count -= 1
 
 
 def verdict(body: str) -> str:
@@ -818,7 +823,7 @@ def _judge(
     # author or agent sees a red check to act on (#1063); everything else waits as pending.
     failed = is_stale_verdict(problems[0]) or problems[0].startswith(RELEVANCE_EXHAUSTED)
     description = f"{AUTO_PENDING}{problems[0]}"
-    if gh.gate_description(pull["head"]["sha"]) != description[:140]:
+    if gh.gate_description(pull["head"]["sha"]) != description[:STATUS_LIMIT]:
         _post(gh, pull, "failure" if failed else "pending", description, run_url, required)
     if failed:  # every judgement, so a comment whose first post failed is retried; it dedupes
         relevance_failed(gh, pull, problems[0])
@@ -1102,7 +1107,7 @@ def finish(
 
         stale = relevance_problems(gh, pr)
         if stale:
-            gh.status(sha, "pending", stale[0][:140], run_url)
+            gh.status(sha, "pending", stale[0][:STATUS_LIMIT], run_url)
         else:
             gh.status(sha, "success", "reviewed, tier 1 and scenario gate passed", run_url)
     else:
