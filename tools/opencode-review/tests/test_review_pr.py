@@ -499,19 +499,30 @@ class Slots(unittest.TestCase):
                     self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ["1", "2"])
 
     def test_fewer_slot_files_than_the_count_warn(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            (Path(tmp) / "1").touch()
-            (Path(tmp) / "2").touch()
-            os.chmod(tmp, 0o555)  # a read-only slots/ (or a shared set) with 2 files, count 4
-            try:
-                with Patched(SLOT_DIR=Path(tmp), current_slots=lambda now=None: 4), \
-                        mock.patch("builtins.print") as printed, mock.patch.object(rp, "log") as logged:
-                    with rp.review_slot():
-                        pass
-                self.assertIn("only 2 of 4 review slot files", printed.call_args.args[0])
-                self.assertIn("got review slot 1 of 2", logged.call_args.args[0])
-            finally:
-                os.chmod(tmp, 0o755)
+        # A read-only slots/ with 2 files and a count of 4; patched, since root ignores chmod.
+        with tempfile.TemporaryDirectory() as tmp, \
+                Patched(SLOT_DIR=Path(tmp), current_slots=lambda now=None: 4), \
+                mock.patch.object(Path, "touch", side_effect=PermissionError), \
+                mock.patch("builtins.print") as printed, mock.patch.object(rp, "log") as logged:
+            (Path(tmp) / "1").write_text("")
+            (Path(tmp) / "2").write_text("")
+            with rp.review_slot():
+                pass
+        self.assertIn("only 2 of 4 review slot files", printed.call_args.args[0])
+        self.assertIn("got review slot 1 of 2", logged.call_args.args[0])
+
+    def test_a_shared_slot_set_is_never_extended(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                Patched(SLOT_DIR=Path(tmp) / "slots", current_slots=lambda now=None: 4), \
+                mock.patch("builtins.print") as printed, mock.patch.object(rp, "log"):
+            (Path(tmp) / "slots").mkdir()
+            for n in ("1", "2"):  # hardlinked from the shared set, as in the nrpg/tweakie copies
+                (Path(tmp) / n).touch()
+                os.link(Path(tmp) / n, Path(tmp) / "slots" / n)
+            with rp.review_slot():
+                pass
+            self.assertEqual(sorted(p.name for p in (Path(tmp) / "slots").iterdir()), ["1", "2"])
+        self.assertIn("only 2 of 4 review slot files", printed.call_args.args[0])
 
     def test_missing_slot_files_fail_closed(self):
         with tempfile.TemporaryDirectory() as tmp:

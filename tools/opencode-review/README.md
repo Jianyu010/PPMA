@@ -357,7 +357,8 @@ on `Rate limit exceeded`, failing correct PRs. Now:
 
   The nrpg and tweakie copies live inside their runners' sandbox homes, and their `slots/<n>` are
   hardlinks of one shared set (`~/gh-runner/<x>-review-slots/<n>`, one flock set for all their
-  runners): create `1` … the evening count there when the schedule grows.
+  runners): create `1` … the evening count there when the schedule grows. `review-pr` never creates
+  a slot file in a shared set (one whose `slots/1` has more than one link); it warns instead.
 - **429s.** A rate-limit error is retried after a pause and does not count as one of the two
   attempts: until "Limit resets at" when that is at most 5 minutes off, else 30, 60, 120, 240 s.
   The gateway labels its local time (UTC+8) as UTC, so whole hours are dropped from that

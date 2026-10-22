@@ -784,11 +784,20 @@ def rate_limit_pause(exc: RateLimited, retries: int) -> float:
 
 
 def _slot_files(count: int) -> list[Path]:
-    """The host's slot files, slots/1 … slots/<count>, created where the dir is writable."""
+    """The host's slot files, slots/1 … slots/<count>, created where the dir is writable.
+
+    Never in a shared set (slot files hardlinked across runner copies, README: Installs): a new
+    file there would be one copy's own inode, so the copies together would exceed the count."""
+    try:
+        shared = (SLOT_DIR / "1").stat().st_nlink > 1
+    except OSError:
+        shared = False
     found = []
     for n in range(1, count + 1):
         path = SLOT_DIR / str(n)
         if not path.is_file():
+            if shared:
+                continue
             try:
                 SLOT_DIR.mkdir(parents=True, exist_ok=True)
                 path.touch()
@@ -820,7 +829,7 @@ def review_slot(label: str = ""):
             raise ReviewError(f"no review slot files in {SLOT_DIR}: deploy the tool with its slots/ "
                               "(README, step 2), or set REVIEW_SLOTS=0 to run unbounded")
         if len(paths) < count and not short:
-            # A shared hardlinked set not extended to the evening count, or a read-only slots/.
+            # A shared hardlinked set not extended to the count, or a read-only slots/.
             print(f"::warning::{label}only {len(paths)} of {count} review slot files exist in "
                   f"{SLOT_DIR}; using {len(paths)} (README: Installs)", flush=True)
             short = True
