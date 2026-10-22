@@ -7,7 +7,7 @@ model or network call.
 
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -178,6 +178,32 @@ def event(
         source=Source(app=app, app_version="0.1.0"),
         occurred_at=datetime.now(UTC),
         payload=dict(payload or {}),
+    )
+
+
+def issued_command(
+    space: str,
+    type_: str,
+    target: str,
+    *,
+    at: datetime | None = None,
+    payload: Mapping[str, Any] | None = None,
+) -> Message:
+    """Build an issued command (kind=command) from PPMA, the shape ``core.commit`` appends."""
+    moment = at if at is not None else datetime.now(UTC)
+    return Message(
+        id=new_ulid(),
+        kind=Kind.COMMAND,
+        type=type_,
+        space=space,
+        source=Source(app="ppma", app_version="0.0.0"),
+        target=target,
+        occurred_at=moment,
+        payload=dict(payload or {}),
+        confidence=0.9,
+        rationale="test: a command PPMA issued",
+        decision_id=new_ulid(),
+        expires_at=moment + timedelta(minutes=5),
     )
 
 

@@ -395,7 +395,7 @@ code{font:12px ui-monospace,Menlo,monospace;color:#6f6a60;word-break:break-all}
 }
 
 function showWindow() {
-  if (startupFailed) return;
+  if (quitting || startupFailed) return; // no window shows or takes focus while quitting (#1174)
   if (!win || win.isDestroyed()) createWindow();
   else if (pageSettled) pageSettled(); // reveal now, once: no later pop-up or focus steal (#1150 F3)
   else {
@@ -855,6 +855,7 @@ function claimOnce(id) {
 /** Open the window at one feed item (the page scrolls to it); with no id, just the window. */
 function openFeedItem(id) {
   showWindow();
+  if (!win || win.isDestroyed()) return; // PPMA failed to start or is quitting: no window to open
   if (!id) return;
   const send = () => win?.webContents.send("ppma:open-item", id);
   if (win.webContents.isLoading()) win.webContents.once("did-finish-load", send);

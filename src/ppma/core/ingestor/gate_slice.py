@@ -17,9 +17,19 @@ import json
 import re
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
 
+from ppma.core.asking import Withheld
+from ppma.core.flow.labels import (
+    Labeller,
+    active_sources,
+    entry_labels,
+    kept_labels,
+    permitted,
+    withheld_of,
+)
 from ppma.core.ingestor.prompts import surface_blocks
-from ppma.core.ingestor.surfaces import Surfaces
+from ppma.core.ingestor.surfaces import SurfacePart, Surfaces
 from ppma.core.surface.entry import Entry
 from ppma.core.surface.render import (
     OpenWorkItem,
@@ -47,8 +57,8 @@ _MIN_WORD = 3
 """Shorter words carry too little to be a closeness signal (the, a, id, …)."""
 
 _FILLER_WORDS = (
-    "a an and as at be by for from i in is it me my of on or our please ppma said says so that "
-    "the their they this to told user was we with you your"
+    "a about an and as at be by for from i in is it its me my of on or our please ppma said says "
+    "so that the their they this to told user was we with you your"
 )
 _FILLER = frozenset(_FILLER_WORDS.split())
 
@@ -71,8 +81,10 @@ def _strings(value: object) -> Iterable[str]:
             yield from _strings(child)
 
 
-def _tokens(texts: Iterable[str]) -> frozenset[str]:
-    """Content words and ids of ``texts``: case/width folded, filler and short words dropped."""
+def content_words(texts: Iterable[str]) -> frozenset[str]:
+    """Content words and ids of ``texts``: case/width folded, filler and short words dropped.
+
+    Shared with the exit check's slice (``commander.exit_slice``, #1177)."""
     found: set[str] = set()
     for text in texts:
         for word in _WORD.findall(unicodedata.normalize("NFKC", text).casefold()):
@@ -83,7 +95,7 @@ def _tokens(texts: Iterable[str]) -> frozenset[str]:
 
 def _event_tokens(message: Message) -> frozenset[str]:
     """What the event talks about: its type, app and payload text (keys and values)."""
-    return _tokens((message.type, message.source.app, *_strings(message.payload)))
+    return content_words((message.type, message.source.app, *_strings(message.payload)))
 
 
 def _event_ids(message: Message) -> frozenset[str]:
@@ -93,7 +105,7 @@ def _event_ids(message: Message) -> frozenset[str]:
 
 def _entry_tokens(entry: Entry) -> frozenset[str]:
     """What an entry talks about: its category, claim text and claim data."""
-    return _tokens((entry.category, entry.claim.text, *_strings(entry.claim.data)))
+    return content_words((entry.category, entry.claim.text, *_strings(entry.claim.data)))
 
 
 def _score(
@@ -116,7 +128,7 @@ def _score(
     for item in open_work.get(entry.entry_id, ()):
         if item.id in event_ids:
             score += 3
-        if _tokens((item.title,)) & event_tokens:
+        if content_words((item.title,)) & event_tokens:
             score += 2
     return score
 
@@ -180,3 +192,40 @@ def blocks(surfaces: Surfaces, message: Message) -> tuple[ContextBlock, ContextB
     """``SURFACE_EXTERNAL`` and ``SURFACE_INTERNAL`` for the gate: the slice, same rendering."""
     external, internal = select(surfaces, message)
     return surface_blocks(external, internal, surfaces.open_work)
+
+
+def part(surfaces: Surfaces, labeller: Labeller, message: Message) -> SurfacePart:
+    """The gate's slice as a reducible part (#447): on a retry the slice is chosen again from
+    the permitted entries, still under the same budget, never from the whole surface.
+
+    ``labels`` covers every active entry and its links, the slice or not: that is what the
+    gate's stamp adds (``Runner.surface_labels``), so a label the slice does not carry is still
+    one the Core can drop by reducing the surface.
+    """
+    external, internal = select(surfaces, message)
+    shown = tuple(entry.entry_id for entry in (*external, *internal))
+    labels = labeller.sensitivity(active_sources(surfaces.entries))
+    # Worked out on the first ``less`` only: an ask no engine refused pays nothing (review F5).
+    found: dict[str, frozenset[str]] = {}
+
+    def every() -> dict[str, frozenset[str]]:
+        if not found:
+            found.update(entry_labels(surfaces.entries, labeller))
+        return found
+
+    def less(
+        allowed: frozenset[str],
+    ) -> tuple[tuple[ContextBlock, ...], frozenset[str], Withheld]:
+        kept = permitted(every(), allowed)
+        entries = {entry_id: surfaces.entries[entry_id] for entry_id in kept}
+        reduced = replace(surfaces, entries=entries)
+        external_kept, internal_kept = select(reduced, message)
+        return (
+            surface_blocks(external_kept, internal_kept, reduced.open_work),
+            kept_labels(kept),
+            withheld_of(shown, every(), kept),
+        )
+
+    return SurfacePart(
+        surfaces, surface_blocks(external, internal, surfaces.open_work), labels, less
+    )

@@ -8,14 +8,14 @@ loaders serve the exit check. Reads only, through ``StateReader``.
 """
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 
 from pydantic import ValidationError
 
 from ppma.core import changeability
-from ppma.core.asking import now_block
+from ppma.core.asking import Withheld, now_block
 from ppma.core.commander import failures, filter_ops, prompts
 from ppma.core.commander.asked import PastAsk, past_asks, recent
 from ppma.core.commander.failures import PastOutcome
@@ -32,7 +32,14 @@ from ppma.core.commander.work import (
     parse_all,
 )
 from ppma.core.flow import state as flow_state
-from ppma.core.flow.labels import Labeller, entry_sources
+from ppma.core.flow.labels import (
+    Labeller,
+    entry_labels,
+    entry_sources,
+    kept_labels,
+    permitted,
+    withheld_of,
+)
 from ppma.core.ingestor.changeability import apply_newest
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.proactivity import DEFAULT as BALANCED
@@ -189,6 +196,80 @@ async def load_take_open(state: StateReader, space: str) -> dict[str, bool]:
     }
 
 
+@dataclass(frozen=True, slots=True)
+class SurfacePart:
+    """The decide ask's surface as a part the Core can show with less (#447).
+
+    ``blocks`` is what the ask carries now (the objects :func:`decide_blocks` spliced in, so a
+    retry can swap exactly that run), ``labels`` what the surface adds to the ask's stamp, and
+    ``less`` re-renders it from the entries whose provenance the engine's trust permits.
+    """
+
+    blocks: tuple[ContextBlock, ...]
+    labels: frozenset[str]
+    render: Callable[[frozenset[str]], tuple[tuple[ContextBlock, ...], frozenset[str], Withheld]]
+
+    def less(
+        self, allowed: frozenset[str]
+    ) -> tuple[tuple[ContextBlock, ...], frozenset[str], Withheld]:
+        """The blocks from the permitted entries, their labels and what it left out."""
+        return self.render(allowed)
+
+
+def _surface_blocks(
+    space_view: SpaceView, *, now: datetime, layouts: SurfaceLayouts | None
+) -> tuple[ContextBlock, ...]:
+    """The decide ask's surface block: the stable layout when wired (#677), else plain."""
+    if layouts is not None:
+        return (
+            prompts.stable_surface_block(
+                space_view.space,
+                space_view.external,
+                space_view.open_work,
+                layouts,
+                now,
+                task=prompts.DECIDE_TASK,
+            ),
+        )
+    return (prompts.surface_block(space_view.external, space_view.open_work),)
+
+
+def surface_part(
+    space_view: SpaceView, *, now: datetime, layouts: SurfaceLayouts | None = None
+) -> SurfacePart | None:
+    """The external surface as a reducible part (#447), or ``None`` where it cannot be reduced.
+
+    The stable, append-only layout (#677) is not a rendering of a subset of entries — its base
+    and changes log were built for what a differently cleared ask saw — so with ``layouts``
+    wired a refused ask stays refused. Open work stays in a reduced surface: its answers are the
+    ask's fixed material, and a refusal over them is never reduced away.
+    """
+    if layouts is not None:
+        return None
+    shown = tuple(entry.entry_id for entry in space_view.external)
+    labels = space_view.labeller.sensitivity(entry_sources(space_view.entries, shown))
+    # Worked out on the first ``less`` only: an ask no engine refused pays nothing (review F5).
+    found: dict[str, frozenset[str]] = {}
+
+    def every() -> dict[str, frozenset[str]]:
+        if not found:
+            found.update(entry_labels(space_view.entries, space_view.labeller))
+        return found
+
+    def less(
+        allowed: frozenset[str],
+    ) -> tuple[tuple[ContextBlock, ...], frozenset[str], Withheld]:
+        kept = permitted({entry_id: every()[entry_id] for entry_id in shown}, allowed)
+        external = [entry for entry in space_view.external if entry.entry_id in kept]
+        return (
+            (prompts.surface_block(external, space_view.open_work),),
+            kept_labels(kept),
+            withheld_of(shown, every(), kept),
+        )
+
+    return SurfacePart(_surface_blocks(space_view, now=now, layouts=layouts), labels, less)
+
+
 def decide_blocks(
     space_view: SpaceView,
     woke_by: WokeBy,
@@ -196,28 +277,21 @@ def decide_blocks(
     now: datetime,
     fast: bool = False,
     layouts: SurfaceLayouts | None = None,
+    part: SurfacePart | None = None,
 ) -> tuple[ContextBlock, ...]:
     """The ``command.decide`` context in the prompts doc's order.
 
     ``fast`` renders the early wake's restricted ``TOOLS`` block (#405 §4): the ask offers only
     what the Core would let the early wake issue. ``layouts``, when wired, renders the surface
-    through the stable, append-only layout (#677).
+    through the stable, append-only layout (#677). ``part`` is the surface as
+    :func:`surface_part` rendered it, so a retried ask can swap those blocks (#447).
     """
     surface = (
-        prompts.stable_surface_block(
-            space_view.space,
-            space_view.external,
-            space_view.open_work,
-            layouts,
-            now,
-            task=prompts.DECIDE_TASK,
-        )
-        if layouts is not None
-        else prompts.surface_block(space_view.external, space_view.open_work)
+        part.blocks if part is not None else _surface_blocks(space_view, now=now, layouts=layouts)
     )
     blocks = [
         now_block(now),
-        surface,
+        *surface,
         prompts.woke_by_block(
             woke_by,
             entries=space_view.entries,
@@ -255,13 +329,21 @@ def decide_blocks(
 
 
 def decide_labels(
-    space_view: SpaceView, woke_by: WokeBy, *, now: datetime | None = None, fast: bool = False
+    space_view: SpaceView,
+    woke_by: WokeBy,
+    *,
+    now: datetime | None = None,
+    fast: bool = False,
+    external: bool = True,
 ) -> frozenset[str]:
     """What a ``command.decide`` ask carries (ADR-0033): the external surface, the entries the
     wake names, the entries the open work and the recent asks and failures (``now`` given) hang
     on, and the answers on that work (an answered command's app replied with its own
-    information)."""
-    refs = [entry.entry_id for entry in space_view.external]
+    information).
+
+    ``external=False`` leaves the surface out: that is the ask's fixed material, what a retry
+    with less surface still carries (#447, ``Reduction.fixed``)."""
+    refs = [entry.entry_id for entry in space_view.external] if external else []
     refs.extend((*woke_by.plain_refs, *woke_by.newly_unplaced))
     refs.extend(entry_id for record in space_view.work.values() for entry_id in record.about)
     shown_failures: tuple[PastOutcome, ...] = ()

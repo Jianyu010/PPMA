@@ -11,9 +11,9 @@ from ppma.core.liveness import STREAM_STATUS
 from ppma.runtime.ingress.doorbell import IngestRejected
 from ppma.runtime.observe.liveness import Liveness
 from ppma.storage.ports.read import LedgerEntry
-from ppma_contracts.envelope import Message
+from ppma_contracts.envelope import Message, Source
 from ppma_contracts.ingest import MessageBatch
-from tests.runtime.helpers import build_runtime, event
+from tests.runtime.helpers import build_runtime, event, issued_command
 
 
 @pytest.mark.anyio
@@ -207,6 +207,47 @@ async def test_last_seen_at_is_the_last_observation_not_the_connect_instant(tmp_
     card = await observer.snapshot("me", "notes")
     assert card["status"] == "connected"
     assert card["last_seen_at"] == now > connected
+
+
+@pytest.mark.anyio
+async def test_snapshot_reports_each_directions_latest_traffic(tmp_path: Path) -> None:
+    """The card also says when PPMA last heard from an app and last told it to act (#1137).
+
+    The home orbit's moving dots follow real traffic, so the availability overlay carries the
+    newest event received from the app and the newest command issued to it — read from the
+    ledger, so a restarted observer rebuilds them, and absent for an app never heard from.
+    """
+    now = datetime(2026, 10, 22, tzinfo=UTC)
+    built = build_runtime(tmp_path, clock=lambda: now)
+    observer = built.runtime.liveness
+    received = (await built.ledger.append("me", event("me", "notes.page_saved"))).entry
+    now += timedelta(seconds=30)
+    commanded = (
+        await built.ledger.append("me", issued_command("me", "notes.open_page", "notes"))
+    ).entry
+    card = await observer.snapshot("me", "notes")
+    assert card["last_event_at"] == received.recorded_at
+    assert card["last_command_at"] == commanded.recorded_at
+    # The snapshot says the stamps are the ledger's truth, so null below means "no traffic",
+    # not "unknown" — the orbit needs the difference to seed a quiet app's baseline (F3).
+    assert card["traffic_known"] is True
+    # An app the space never heard from has neither stamp.
+    stranger = await observer.snapshot("me", "calendar")
+    assert stranger["last_event_at"] is None
+    assert stranger["last_command_at"] is None
+    assert stranger["traffic_known"] is True
+    # Newer traffic moves the stamp, and a restarted observer rebuilds the same answer.
+    now += timedelta(seconds=30)
+    again = (await built.ledger.append("me", event("me", "notes.page_saved"))).entry
+    assert (await observer.snapshot("me", "notes"))["last_event_at"] == again.recorded_at
+    # A command another source recorded is not PPMA issuing one: the outbound stamp stands (F6).
+    foreign = issued_command("me", "notes.open_page", "notes").model_copy(
+        update={"source": Source(app="notes", app_version="0.0.0")}
+    )
+    await built.ledger.append("me", foreign)
+    assert (await observer.snapshot("me", "notes"))["last_command_at"] == commanded.recorded_at
+    restored = Liveness(built.ledger, built.runtime.delivery, built.runtime.doorbell, lambda: now)
+    assert await restored.snapshot("me", "notes") == await observer.snapshot("me", "notes")
 
 
 @pytest.mark.anyio

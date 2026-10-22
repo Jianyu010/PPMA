@@ -219,21 +219,24 @@ async def test_a_request_goes_before_queued_background_intake(tmp_path: Path) ->
             for t in ("A", "B")
         )
         await v0.post(app, first, second, space=LOCAL_SPACE)
-        await v0.wait_for(lambda: agent.order)  # the first gate holds; the second prepares
-        await asyncio.sleep(0.2)
-        assert (await _ask(app, b'{"text": "Plan my week"}')).status == 202
-        await asyncio.sleep(0.2)
-        agent.go.set()
 
         def asked(kind: str) -> list[int]:
             return [i for i, (_, k) in enumerate(agent.order) if k == kind]
 
-        await v0.wait_for(lambda: len(asked("notes.page_saved")) >= 4)
+        def tasks(task: str) -> list[int]:
+            return [i for i, (t, _) in enumerate(agent.order) if t == task]
+
+        # #1164: wait for each step rather than sleep, so a loaded runner cannot reorder them.
+        await v0.wait_for(lambda: agent.order)  # the first gate holds
+        await v0.wait_for(lambda: len(asked("notes.page_saved")) >= 3)  # the second prepares
+        assert (await _ask(app, b'{"text": "Plan my week"}')).status == 202
         await v0.wait_for(lambda: asked(USER_REQUEST))
-        background = [i for i, (t, k) in enumerate(agent.order) if t == "ingest.gate"]
-        assert len(background) == 2
-        burst = [i for i, (t, _) in enumerate(agent.order) if t == "ingest.burst_jurisdiction"]
-        assert len(burst) == 1
+        agent.go.set()
+
+        burst = await v0.wait_for(lambda: tasks("ingest.burst_jurisdiction"))
+        await asyncio.sleep(0.2)  # room for a wrong second jurisdiction to show up
+        assert len(tasks("ingest.gate")) == 2
+        assert len(tasks("ingest.burst_jurisdiction")) == 1
         assert asked(USER_REQUEST)[0] < burst[0], "the request is never stuck behind the burst"
 
 

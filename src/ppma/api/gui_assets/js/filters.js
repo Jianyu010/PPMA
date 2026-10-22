@@ -1,7 +1,7 @@
 // Configure app → What PPMA holds back (#1149): the intake filters (ADR-0042) that keep app events
 // from PPMA before any model reads them, the ones the owner set and the ones PPMA learned. The app
-// grid lists every filter under the app it belongs to (the app part of its match); an app's
-// details list its own. Read from GET /_local/filters; Stop filtering is
+// grid lists every filter under the app it belongs to (the app part of its match), each app folded
+// until the owner opens it (#1176); an app's details list its own. Read from GET /_local/filters; Stop filtering is
 // POST /_local/filters/{id}/lift, which the Core commits as one decision (ADR-0042 Amendment 2).
 // The page never edits a filter itself.
 
@@ -19,7 +19,7 @@ export const appOf = (row) => String(row.match ?? "").split(":")[0];
  * Render the filters into ``root`` and keep them current. With ``app``, only that app's filters;
  * without, every filter grouped by app, each group named by ``appName(app)``. Returns ``redraw``,
  * for when the names change, and ``reload``, which reads the filters again (skipped while a lift
- * is on its way: the lift reloads when it answers).
+ * is on its way, since the lift reloads when it answers, and while a read is pending, #1167).
  */
 export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
   const state = {
@@ -31,15 +31,21 @@ export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
     message: null,
     // Whether the owner opened the stopped filters (#1156 F3): a redraw keeps it open.
     openLifted: false,
+    // The apps whose filters the owner opened under the tiles (#1176): the rest stay folded.
+    openApps: new Set(),
     // The newest read (#1156 F4): an older read that answers later is dropped.
     reads: 0,
     seen: null,
+    // The read a poll waits for (#1167): a slow route never stacks reads. A lift's read starts
+    // anyway and takes its place, so a hung older read does not stop the polls after it.
+    pending: null,
   };
 
   // Reads the filters; draws only when they changed, so a poll never rebuilds what the owner is
   // using (F3). ``force`` draws anyway: a lift's answer is shown with the rows it changed.
   const load = async ({ force = false } = {}) => {
     const read = ++state.reads;
+    state.pending = read;
     let rows = state.rows;
     let error = null;
     try {
@@ -47,6 +53,8 @@ export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
       rows = app === null ? found : found.filter((row) => appOf(row) === app);
     } catch (failure) {
       error = describe(failure);
+    } finally {
+      if (state.pending === read) state.pending = null;
     }
     if (read !== state.reads) return;
     const seen = JSON.stringify([rows, error]);
@@ -77,14 +85,7 @@ export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
       h("p", { class: "slot-sub" }, intro(active)),
       app !== null
         ? active.map(activeRow)
-        : groups.map((group) =>
-            h(
-              "div",
-              { "data-filters-app": group },
-              h("p", { class: "menu-label" }, appName(group)),
-              active.filter((row) => appOf(row) === group).map(activeRow),
-            ),
-          ),
+        : groups.map((group) => appGroup(group, active.filter((row) => appOf(row) === group))),
       message(),
       lifted.length > 0 &&
         h(
@@ -103,6 +104,27 @@ export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
     );
   };
 
+  const appGroup = (group, rows) =>
+    h(
+      "details",
+      {
+        class: "filter-app",
+        "data-filters-app": group,
+        open: state.openApps.has(group),
+        ontoggle: (event) => {
+          if (event.target.open) state.openApps.add(group);
+          else state.openApps.delete(group);
+        },
+      },
+      h(
+        "summary",
+        {},
+        h("span", { class: "menu-label" }, appName(group)),
+        h("span", { class: "hint" }, tn(rows.length, "{n} filter", "{n} filters")),
+      ),
+      rows.map(activeRow),
+    );
+
   const heldCount = (row) => row.held?.held ?? 0;
 
   const activeRow = (row) => {
@@ -111,7 +133,7 @@ export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
     const mine = state.busy === row.filter_id;
     return h(
       "div",
-      { class: "ask-row", "data-filter": row.filter_id },
+      { class: "ask-row filter-text", "data-filter": row.filter_id },
       h("p", { class: "ask-title" }, t("Holding back {what}", { what: row.holds ?? row.match })),
       row.except?.length > 0 && h("p", { class: "hint" }, t("Still reads {what}", { what: row.except.join(t(", ")) })),
       row.reason && h("p", { class: "hint" }, t("Why: {reason}", { reason: row.reason })),
@@ -162,7 +184,7 @@ export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
       { class: "row", "data-filter": row.filter_id },
       h(
         "span",
-        {},
+        { class: "filter-text" },
         t("{what}: stopped {when}", { what: row.holds ?? row.match, when: row.lifted_at ? ago(row.lifted_at) : "" }),
         row.lifted_reason ? ` (${row.lifted_reason})` : "",
       ),
@@ -198,7 +220,7 @@ export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
   return {
     redraw: draw,
     reload: () => {
-      if (state.busy === null) load();
+      if (state.busy === null && state.pending === null) load();
     },
   };
 }

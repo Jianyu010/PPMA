@@ -1,4 +1,4 @@
-"""Which self-hosted pool runs which job (#1163, ADR-0021 Amendment 11)."""
+"""Which self-hosted pool runs which job (#1163, ADR-0021 Amendments 11 and 12)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,8 @@ from typing import Any, cast
 import yaml  # type: ignore[import-untyped]
 
 WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
-TIER_ONE = ["self-hosted", "ppma-ci-cn"]
+CHECK_POOL = ["self-hosted", "ppma-ci-cn-check"]
+HYGIENE_POOL = ["self-hosted", "ppma-ci-cn-hygiene"]
 
 
 def jobs(workflow: str) -> dict[str, dict[str, Any]]:
@@ -21,18 +22,19 @@ def labels(job: dict[str, Any]) -> list[str]:
     return runs_on if isinstance(runs_on, list) else []
 
 
-def test_tier_one_runs_on_the_model_free_host() -> None:
-    assert labels(jobs("ci.yml")["check"]) == TIER_ONE
-    assert labels(jobs("hygiene.yml")["hygiene"]) == TIER_ONE
+def test_tier_one_stages_have_their_own_pools() -> None:
+    assert labels(jobs("ci.yml")["check"]) == CHECK_POOL
+    assert labels(jobs("hygiene.yml")["hygiene"]) == HYGIENE_POOL
 
 
-def test_no_other_job_joins_the_cn_pool() -> None:
+def test_no_other_job_joins_a_cn_pool() -> None:
     moved = {"ci.yml": {"check"}, "hygiene.yml": {"hygiene"}}
     for path in sorted(WORKFLOWS.glob("*.yml")):
         for name, job in jobs(path.name).items():
             if name in moved.get(path.name, set()):
                 continue
-            assert "ppma-ci-cn" not in labels(job), f"{path.name}: {name} moved to the CN pool"
+            joined = [label for label in labels(job) if label.startswith("ppma-ci-cn")]
+            assert not joined, f"{path.name}: {name} moved to the CN pools ({joined})"
 
 
 def test_the_nightly_check_reuses_tier_one() -> None:
