@@ -205,6 +205,27 @@ def test_private_tag_list_items_with_comments_or_no_indent_are_excluded(tmp_path
     assert state.notes["public.md"].tags == ("study",)
 
 
+def test_private_tags_survive_a_comment_after_the_key_or_before_the_items(
+    tmp_path: Path,
+) -> None:
+    """`tags:  # my tags` and a comment line before the items still open a tag list
+    (#1000 review F25)."""
+    root = tmp_path / "vault"
+    root.mkdir()
+    (root / "after_key.md").write_text(
+        "---\ntags:  # my tags\n  - private\n---\n# Secret one\n", encoding="utf-8"
+    )
+    (root / "before_items.md").write_text(
+        "---\ntags:\n  # my tags\n  - private\n---\n# Secret two\n", encoding="utf-8"
+    )
+    (root / "public.md").write_text(
+        "---\ntags:  # my tags\n  - study\n---\n# Public\n", encoding="utf-8"
+    )
+    state, changes = _stable(Scanner(root, include_excerpts=True), VaultState())
+    assert [change.payload["path"] for change in changes] == ["public.md"]
+    assert state.notes["public.md"].tags == ("study",)
+
+
 def test_obvious_private_and_configuration_paths_are_never_indexed(tmp_path: Path) -> None:
     root = tmp_path / "vault"
     (root / ".obsidian").mkdir(parents=True)
@@ -409,6 +430,47 @@ def test_a_slash_free_directory_pattern_matches_nested_directories(tmp_path: Pat
     (root / ".gitignore").unlink()
     _, excluded = _stable(Scanner(root, excludes=("drafts/",)), VaultState())
     assert [change.payload["path"] for change in excluded] == ["notes/kept.md"]
+
+
+def test_a_directory_pattern_with_a_slash_glob_matches(tmp_path: Path) -> None:
+    """An anchored directory pattern such as `**/drafts/` still glob-matches the whole
+    path, so the ignored directory is never walked (#1000 review F27)."""
+    root = tmp_path / "vault"
+    for directory in ("drafts", "notes/drafts", "docs/v1/generated"):
+        (root / directory).mkdir(parents=True, exist_ok=True)
+        (root / directory / "hidden.md").write_text("# Hidden\n", encoding="utf-8")
+    (root / "notes" / "kept.md").write_text("# Kept\n", encoding="utf-8")
+    (root / ".gitignore").write_text("**/drafts/\ndocs/*/generated/\n", encoding="utf-8")
+
+    _, changes = _stable(Scanner(root), VaultState())
+    assert [change.payload["path"] for change in changes] == ["notes/kept.md"]
+
+    (root / ".gitignore").unlink()
+    _, excluded = _stable(Scanner(root, excludes=("**/drafts/",)), VaultState())
+    assert sorted(change.payload["path"] for change in excluded) == [
+        "docs/v1/generated/hidden.md",
+        "notes/kept.md",
+    ]
+
+
+def test_a_leading_slash_anchors_a_directory_pattern_to_its_own_directory(
+    tmp_path: Path,
+) -> None:
+    """`/drafts/` applies at the rule's directory only, so a deeper drafts directory is
+    still indexed (#1000 review F28)."""
+    root = tmp_path / "vault"
+    (root / "drafts").mkdir(parents=True)
+    (root / "notes" / "drafts").mkdir(parents=True)
+    (root / "drafts" / "root.md").write_text("# Root draft\n", encoding="utf-8")
+    (root / "notes" / "drafts" / "nested.md").write_text("# Nested\n", encoding="utf-8")
+    (root / ".gitignore").write_text("/drafts/\n", encoding="utf-8")
+
+    _, changes = _stable(Scanner(root), VaultState())
+    assert [change.payload["path"] for change in changes] == ["notes/drafts/nested.md"]
+
+    (root / ".gitignore").unlink()
+    _, excluded = _stable(Scanner(root, excludes=("/drafts/",)), VaultState())
+    assert [change.payload["path"] for change in excluded] == ["notes/drafts/nested.md"]
 
 
 def test_private_frontmatter_with_yaml_comment_is_excluded(tmp_path: Path) -> None:

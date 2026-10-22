@@ -25,7 +25,10 @@ explicitly only if the selected vault needs it; raising the per-note byte cap re
 earlier cap had cached as excluded.
 Exclusion patterns may be repeated with --exclude.
 The scanner honors conservative .gitignore exclusions, skips hidden files and directories,
-.obsidian, .trash, .git, node_modules, and all symlinks. Ignore negations never re-include a path.
+.obsidian, .trash, .git, node_modules, and all symlinks. A directory pattern with no slash excludes
+that directory at any depth; a leading or embedded slash anchors the pattern to the directory of the
+ignore file that declares it, and either form may contain globs. Ignore negations never re-include a
+path.
 An unreadable directory or an exceeded file-count bound fails the whole scan without advancing the
 cursor, rather than producing mass false deletions.
 

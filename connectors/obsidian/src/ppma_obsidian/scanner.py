@@ -201,6 +201,33 @@ class IgnoreRule:
     base: str
     pattern: str
     directory_only: bool
+    # Git anchors a pattern with a leading or embedded slash to its own directory; a
+    # slash-free pattern matches a name at any depth (#1000 review F28).
+    anchored: bool = False
+
+
+def _parse_ignore_pattern(raw: str) -> tuple[str, bool, bool] | None:
+    """Split one ignore line into pattern, directory-only and anchored, or None if empty."""
+    line = raw.strip()
+    if not line or line.startswith("#"):
+        return None
+    negated = line.lstrip("!")
+    pattern = negated.lstrip("/")
+    if not pattern.strip("/"):
+        return None
+    stripped = pattern.rstrip("/")
+    return stripped, line.rstrip().endswith("/"), pattern != negated or "/" in stripped
+
+
+def _rules_from(patterns: tuple[str, ...]) -> tuple[IgnoreRule, ...]:
+    """Parse --exclude patterns into rules scoped to the vault root."""
+    rules: list[IgnoreRule] = []
+    for raw in patterns:
+        parsed = _parse_ignore_pattern(raw)
+        if parsed is not None:
+            pattern, directory_only, anchored = parsed
+            rules.append(IgnoreRule("", pattern, directory_only, anchored))
+    return tuple(rules)
 
 
 class Scanner:
@@ -525,15 +552,7 @@ class Scanner:
     def _walk(self) -> dict[str, FileMeta]:
         """Walk without following symlinks; any bound or I/O failure aborts the whole scan."""
         result: dict[str, FileMeta] = {}
-        extra_rules = tuple(
-            IgnoreRule(
-                "",
-                pattern.strip().lstrip("!").lstrip("/").rstrip("/"),
-                pattern.strip().endswith("/"),
-            )
-            for pattern in self.excludes
-            if pattern.strip()
-        )
+        extra_rules = _rules_from(self.excludes)
 
         def visit(directory: Path, base: str, inherited: tuple[IgnoreRule, ...]) -> None:
             # Windows directory junctions are reparse points that are not always symlinks.
@@ -618,12 +637,10 @@ class Scanner:
             raise ScanError("a .gitignore file could not be read safely") from exc
         rules: list[IgnoreRule] = []
         for line in lines:
-            pattern = line.strip()
-            if not pattern or pattern.startswith("#"):
-                continue
-            pattern = pattern.lstrip("!").lstrip("/")
-            if pattern:
-                rules.append(IgnoreRule(base, pattern.rstrip("/"), line.rstrip().endswith("/")))
+            parsed = _parse_ignore_pattern(line)
+            if parsed is not None:
+                pattern, directory_only, anchored = parsed
+                rules.append(IgnoreRule(base, pattern, directory_only, anchored))
         return tuple(rules)
 
     @staticmethod
@@ -636,21 +653,21 @@ class Scanner:
                 continue
             local = relative[len(rule.base) + 1 :] if rule.base else relative
             pattern = rule.pattern
-            if rule.directory_only:
-                if "/" in pattern:
-                    if local == pattern or local.startswith(pattern + "/"):
+            if rule.anchored:
+                # Anchored patterns are relative to the rule's own directory and may still
+                # glob-match a whole path, such as `**/drafts/` or `docs/*/generated/`
+                # (#1000 review F27). A leading `**/` also matches the base level itself.
+                candidates = (pattern, pattern[3:]) if pattern.startswith("**/") else (pattern,)
+                for candidate in candidates:
+                    if fnmatch.fnmatchcase(local, candidate):
                         return True
-                # A slash-free directory pattern names a directory at any level, as in
-                # Git, so `drafts/` also excludes `notes/drafts/note.md` (#1000 review F26).
-                elif any(fnmatch.fnmatchcase(part, pattern) for part in local.split("/")):
-                    return True
+                    prefix = candidate if rule.directory_only else candidate.rstrip("*")
+                    if local.startswith(prefix + "/"):
+                        return True
                 continue
-            if "/" in pattern:
-                if fnmatch.fnmatchcase(local, pattern) or local.startswith(
-                    pattern.rstrip("*") + "/"
-                ):
-                    return True
-            elif any(fnmatch.fnmatchcase(part, pattern) for part in local.split("/")):
+            # An unanchored pattern names a path segment at any depth, as in Git, so
+            # `drafts/` also excludes `notes/drafts/note.md` (#1000 review F26).
+            if any(fnmatch.fnmatchcase(part, pattern) for part in local.split("/")):
                 return True
         return False
 
@@ -835,6 +852,22 @@ def _tag_list_item(line: str) -> str | None:
     return re.split(r"\s+#", value, maxsplit=1)[0].strip().strip("'\"")
 
 
+def _tag_field_value(value: str) -> str:
+    """Return the inline `tags:` value, dropping a YAML comment that starts it.
+
+    `tags:  # my tags` has no inline value and its items follow on later lines, while
+    `tags: [#private]` keeps the tag (#1000 review F25).
+    """
+    inline = re.split(r"\s+#", value, maxsplit=1)[0].strip()
+    return "" if inline.startswith("#") else inline
+
+
+def _ends_tag_block(line: str) -> bool:
+    """Whether a line ends a YAML tag list; blank lines and comments continue it."""
+    stripped = line.strip()
+    return bool(stripped) and not stripped.startswith("#")
+
+
 def _frontmatter_is_private(metadata: str) -> bool:
     """Fail closed for simple YAML tags: [private] and multiline tag lists."""
     if _PRIVATE_WORD.search(
@@ -849,15 +882,15 @@ def _frontmatter_is_private(metadata: str) -> bool:
         match = _TAG_FIELD.match(line)
         if match:
             value = match.group(1)
-            in_tags = not bool(value.strip())
             if _PRIVATE_WORD.search(value):
                 return True
+            in_tags = not _tag_field_value(value)
             continue
         item = _tag_list_item(line)
         if in_tags and item is not None:
             if _PRIVATE_WORD.fullmatch(item):
                 return True
-        elif line.strip():
+        elif _ends_tag_block(line):
             in_tags = False
     return False
 
@@ -869,15 +902,15 @@ def _frontmatter_tags(metadata: str) -> tuple[str, ...]:
     for line in metadata.splitlines():
         match = _TAG_FIELD.match(line)
         if match:
-            value = match.group(1)
-            in_tags = not bool(value.strip())
+            value = _tag_field_value(match.group(1))
+            in_tags = not value
             tags.extend(re.findall(r"(?<![\w-])#?([A-Za-z0-9_/-]{1,64})(?![\w-])", value))
             continue
         item = _tag_list_item(line)
         if in_tags and item is not None:
             if item:
                 tags.extend(re.findall(r"(?<![\w-])#?([A-Za-z0-9_/-]{1,64})(?![\w-])", item))
-        elif line.strip():
+        elif _ends_tag_block(line):
             in_tags = False
     return tuple(tags)
 
