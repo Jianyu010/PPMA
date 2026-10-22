@@ -204,15 +204,41 @@ def test_a_fold_within_the_also_cap_leaves_nothing_out() -> None:
     jsonschema.validate(report.payload, declared(report.type))
 
 
-def test_a_refold_drops_the_settled_leads_stale_also_omitted() -> None:
+def test_a_refold_keeps_the_settled_leads_recorded_omissions() -> None:
     settled = fold([local("commit_made", i, f"a{i}", f"subject {i}") for i in range(26)]).report
     assert settled.payload["also_omitted"] == 5
     folded = fold([local("commit_made", 10, "z1", "older"), settled])
     report = folded.report
     assert report.type == f"{APP}.commit_made"
     assert [a["sha"] for a in report.payload["also"]] == ["z1"]
-    assert "also_omitted" not in report.payload
+    assert report.payload["also_omitted"] == 5
+    assert report.payload["also_omitted_types"] == {f"{APP}.commit_made": 5}
     assert folded.omitted == ()
+    jsonschema.validate(report.payload, declared(report.type))
+
+
+def test_a_settled_non_lead_change_keeps_no_report_keys_and_counts_its_omissions() -> None:
+    settled = fold([local("commit_made", i, f"a{i}", f"subject {i}") for i in range(26)]).report
+    assert settled.payload["also_omitted"] == 5
+    report = fold([settled, local("merged", 30, "m1", "merge main into feat/x")]).report
+    assert report.type == f"{APP}.merged"  # a merge out-ranks the settled report
+    [item] = report.payload["also"]
+    assert item["type"] == f"{APP}.commit_made"
+    assert {"also", "also_omitted", "also_omitted_types"}.isdisjoint(item)
+    assert report.payload["also_omitted"] == 5
+    assert report.payload["also_omitted_types"] == {f"{APP}.commit_made": 5}
+    jsonschema.validate(report.payload, declared(report.type))
+
+
+def test_a_settled_lead_folded_with_a_newer_change_keeps_its_omissions() -> None:
+    settled = fold([local("commit_made", i, f"a{i}", f"subject {i}") for i in range(26)]).report
+    assert settled.payload["also_omitted"] == 5
+    newer = local("branch_switched", 30, "a25", "checkout", **{"from": "main", "to": "feat/y"})
+    report = fold([settled, newer]).report
+    assert report.type == f"{APP}.commit_made"  # the settled report still out-ranks it
+    assert [a["type"] for a in report.payload["also"]] == [f"{APP}.branch_switched"]
+    assert report.payload["also_omitted"] == 5
+    assert report.payload["also_omitted_types"] == {f"{APP}.commit_made": 5}
     jsonschema.validate(report.payload, declared(report.type))
 
 
@@ -416,6 +442,37 @@ def test_a_refold_does_not_double_count_a_settled_reports_omitted() -> None:
     assert result.omitted == {f"{APP}.review_submitted": 5}
     counted = sum(result.after.values()) + sum(result.folded.values())
     assert counted + sum(result.omitted.values()) == 26
+
+
+def test_the_replay_counts_a_settled_reports_omitted_under_their_own_types() -> None:
+    changes = [pr("checks_failed", 0, checks="failing", failing=["t"])] + [
+        pr("assignees_changed", i, assignees=[f"u{i}"], added=[f"u{i}"], removed=[])
+        for i in range(1, 26)
+    ]
+    report = fold(changes).report
+    assert report.type == f"{APP}.checks_failed"
+    assert report.payload["also_omitted"] == 5
+    result = replay.replay([report])
+    assert result.after == {f"{APP}.checks_failed": 1}
+    assert result.omitted == {f"{APP}.assignees_changed": 5}
+    text = replay.render(result, asks_per_event=2.62, entries_per_event=0.56)
+    line = next(row for row in text.splitlines() if row.startswith("Urgent changes"))
+    assert f"{APP}.assignees_changed" in line
+    assert f"{APP}.checks_failed" not in line
+
+
+def test_an_old_settled_report_without_types_counts_under_unknown() -> None:
+    settled = fold([local("commit_made", i, f"a{i}", f"subject {i}") for i in range(26)]).report
+    old = Change(
+        settled.type,
+        {k: v for k, v in settled.payload.items() if k != "also_omitted_types"},
+        settled.occurred_at,
+    )
+    assert replay.replay([old]).omitted == {"unknown": 5}
+    switched = local("branch_switched", 30, "a25", "checkout", **{"from": "main", "to": "feat/y"})
+    report = fold([old, switched]).report
+    assert report.payload["also_omitted"] == 5
+    assert report.payload["also_omitted_types"] == {"unknown": 5}
 
 
 def test_render_names_urgent_changes_the_also_cap_left_out() -> None:

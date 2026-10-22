@@ -40,7 +40,8 @@ class Replay:
     """Changes that went out inside another report's ``also``, by type."""
     omitted: Counter[str] = field(default_factory=Counter)
     """Changes the ``also`` cap left out of a report's list (#1160), by type — an already-settled
-    report's own ``also_omitted`` counted under its type (#1213)."""
+    report's own recorded counts, under the types it names (``"unknown"`` when an older report
+    never recorded them) (#1213, #1234)."""
     merged: Counter[str] = field(default_factory=Counter)
     """``commented`` changes merged into another ``commented``, by type."""
     dropped: list[Change] = field(default_factory=list)
@@ -85,10 +86,15 @@ def _count(result: Replay, folded: Folded) -> None:
     result.omitted.update(change.type for change in folded.omitted)
     if not folded.omitted:
         # an already-settled report re-folded alone keeps its own count; a fresh fold's
-        # payload count is its folded.omitted, already counted above (#1213)
-        settled_omitted = report.payload.get("also_omitted", 0)
-        if settled_omitted:
-            result.omitted[report.type] += settled_omitted
+        # payload count is its folded.omitted, already counted above (#1213). Its types
+        # name what was left out, not the report's own type; an older report that never
+        # recorded them counts under "unknown" (#1234).
+        types = report.payload.get("also_omitted_types")
+        if isinstance(types, dict) and types:
+            for type_, count in types.items():
+                result.omitted[str(type_)] += int(count)
+        elif report.payload.get("also_omitted", 0):
+            result.omitted["unknown"] += int(report.payload["also_omitted"])
     result.dropped.extend(folded.dropped)
     result.merged.update(change.type for change in folded.merged)
 
