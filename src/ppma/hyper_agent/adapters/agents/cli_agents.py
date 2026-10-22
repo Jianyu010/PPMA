@@ -668,8 +668,14 @@ class CliAgent:
             argv = self._wrapped(self._argv(request, resume=current.thread_id, window=window))
             before = current.last_tokens
             raw, _, counted = await self._once(argv, text, workdir, remaining())
+            if not counted:
+                # Without the input count codex's running totals cannot be followed, so a later
+                # turn could be misread as a compaction: keep this answer, retire the session (F5).
+                forget(current.thread_id)
+                current = None
+                return raw
             usage = current.charge(raw.usage)
-            if counted and usage.input_tokens < before:
+            if usage.input_tokens < before:
                 # A session's input only grows; less means codex compacted it (#1199).
                 forget(current.thread_id)
                 current = None

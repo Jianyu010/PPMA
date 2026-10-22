@@ -507,14 +507,21 @@ def test_a_blank_model_reads_the_configured_one(codex_home: Path) -> None:
 
 @pytest.mark.anyio
 async def test_an_unreported_input_count_is_not_a_compaction(tmp_path: Path) -> None:
-    """Review F2: a resumed turn with no input count keeps its answer and its session."""
+    """Review F2, F5: a resumed turn with no input count keeps its answer and is not taken for a
+    compaction; the session retires, since its running totals can no longer be followed, and
+    the asks after it run in a new session with correct per-turn usage."""
     codex = FakeCodex()
     agent = _agent(codex, tmp_path)
     await agent.ask(_request())
     codex.unreported_next = True
-    await agent.ask(_request())
-    await agent.ask(_request())
-    assert ["resume" in call.argv for call in codex.calls] == [False, True, True]
+    kept = await agent.ask(_request())
+    assert kept.text == "OK"
+    answers = [await agent.ask(_request()) for _ in range(3)]
+    assert ["resume" in call.argv for call in codex.calls] == [False, True, False, True, True]
+    assert len(codex.calls) == 5  # no ask was answered twice
+    for answer, call in zip(answers[1:], codex.calls[3:], strict=True):
+        assert answer.usage.cache_read_tokens is not None
+        assert answer.usage.input_tokens - answer.usage.cache_read_tokens == len(call.stdin) // 4
 
 
 @pytest.mark.anyio
