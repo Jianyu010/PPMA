@@ -256,6 +256,7 @@ class Runner:
             lines.extend(supersede_contradicted(surfaces.entries, surfaces.before, actor))
             lines.extend(merge_restatements(surfaces.entries, surfaces.before, actor))
         actors = {item.actor.event_id: item.actor for item in replay.pending}
+        changed = surfaces.changed_ids()  # rule 19's candidates: what this run stated
         for message in replay.events:
             # Rule 18 (#1032): a correction naming its statement does what it says, model or not.
             actor = actors.get(message.id) or actor_for(message, at=now)
@@ -263,7 +264,7 @@ class Runner:
                 apply_correction(surfaces.entries, surfaces.before, message, actor, ids=self.ids)
             )
             # Rule 19 (#1143): an app's changed report takes back what the user said against it.
-            lines.extend(yield_to_app(surfaces.entries, surfaces.before, actor))
+            lines.extend(yield_to_app(surfaces.entries, surfaces.before, actor, changed))
         if replay.fallback is not None:
             message, actor = replay.fallback
             entry = user_request_fallback(surfaces.entries, message, actor, ids=self.ids, now=now)

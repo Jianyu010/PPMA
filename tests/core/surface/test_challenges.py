@@ -17,6 +17,7 @@ from ppma.core.surface.primitives import (
     Actor,
     NotAuthorized,
     add_evidence,
+    add_link,
     give_way,
     retire,
     set_claim,
@@ -238,6 +239,41 @@ def test_only_its_app_with_a_newer_claim_makes_a_correction_give_way() -> None:
     with pytest.raises(NotAuthorized, match="does not contradict"):
         give_way(entries, _app("gmail", when=at(6)), "mine", "mail1")
     assert entries["mine"].active
+
+
+def test_a_correction_gives_way_when_the_apps_record_holds_the_link() -> None:
+    """#1162 F5: ``challenges`` joins a pair whichever side holds ``contradicts``, so rule 11
+    does too: a link on the app's record (or the record it replaced) to the user's correction."""
+    entries: Entries = {}
+    _record(entries)
+    add(
+        entries,
+        _user(),
+        entry_id="mine",
+        category="event",
+        text="Tennis is at 17:30",
+        confidence=1.0,
+        until=at(30),
+        origin=Origin.USER,
+    )
+    add_link(entries, _app(event_id="ev2", when=at(2)), "cal1", LinkKind.CONTRADICTS, "mine")
+    assert challenges(entries.values())["cal1"].by == "mine"
+    # The app reports a new record replacing the old one, which keeps the link.
+    changed = _app(event_id="ev3", when=at(5))
+    add(
+        entries,
+        changed,
+        entry_id="cal2",
+        category="event",
+        text="Tennis 18:00",
+        confidence=1.0,
+        until=at(30),
+        origin=Origin.APP,
+        source_app="eventkit",
+    )
+    retire(entries, changed, "cal1", "replaced", replaced_by="cal2")
+    gone = give_way(entries, changed, "mine", "cal2")
+    assert gone.lifecycle.replaced_by == "cal2"
 
 
 # ------------------------------------------------------------- rule 10's scope (row 6)
