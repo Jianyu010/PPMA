@@ -331,8 +331,12 @@ def test_redacted_log_removes_common_credentials_and_is_bounded() -> None:
         + "url=https://host.test/v1?token=nestedquery\n"
         + "detail='password=\"nestedpassword\"'\n"
         + 'json={"env": "API_KEY=\\"escapedapikey\\""}\n'
+        + 'doc={"headers": "{\\"Authorization\\": \\"Bearer escapedheader\\"}"}\n'
+        + 'doc={"headers": "{\\"api_key\\": \\"escapedjsonkey\\"}"}\n'
         + "tokenizer=kept monkey=banana label='two words'\n"
     )
+    assert "escapedheader" not in clean
+    assert "escapedjsonkey" not in clean
     assert "nestedapikey" not in clean
     assert "nestedquery" not in clean
     assert "nestedpassword" not in clean

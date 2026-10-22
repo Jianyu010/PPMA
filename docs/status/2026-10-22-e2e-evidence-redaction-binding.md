@@ -11,4 +11,6 @@
   step snapshots the tail it has under the drain lock instead of racing the abandoned thread.
   A credential nested in an ordinary key's value (`env=OPENAI_API_KEY=…`,
   `url=…?token=…`, `detail='password="…"'`, and the JSON-escaped `"API_KEY=\"…\""`) is redacted
-  too: a value that is not itself a credential is searched in turn, innermost first.
+  too: a value that is not itself a credential is searched in turn, innermost first. A pair
+  written with JSON escapes (`{"headers": "{\"Authorization\": \"Bearer …\"}"}`) is found as
+  well, so a serialized payload logged as a field does not publish its credential.
