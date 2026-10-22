@@ -255,18 +255,20 @@ export function renderOrbit(root, { onCount, openApps }) {
     }
   };
 
-  const refresh = async () => {
-    // The timer must not stack a refresh on top of one still running: with answers discarded
-    // whenever a newer refresh started, a request slower than the poll interval would always
-    // answer stale and the orbit would never draw. The request is remembered instead and
-    // replayed when the running one finishes (PR review F7, F8).
-    if (inflight) { again = true; return; }
+  const refresh = async (urgent) => {
+    // A poll must not stack on one still running: with answers discarded whenever a newer
+    // refresh started, a request slower than the poll interval would always answer stale and
+    // the orbit would never draw. A timer tick that lands mid-flight is dropped — the running
+    // poll's answer is drawn and the next tick reads again, so a slow /_local/apps keeps the
+    // poll's cadence — while a ppma:apps-changed (a link or unlink the running poll may never
+    // see) is urgent: it is remembered and replayed when the running one finishes (F7, F8, F11).
+    if (inflight) { if (urgent) again = true; return; }
     inflight = true;
     const mine = ++seq;
     try {
       let next;
       try {
-        next = await apps.list(AbortSignal.timeout?.(REQUEST_MS));
+        next = await apps.list(abortAfter(REQUEST_MS));
         if (!Array.isArray(next)) throw new TypeError("the app list is not a list");
       } catch {
         // The first read failed: say "no apps" so the home shows its empty state, not a blank —
@@ -292,17 +294,18 @@ export function renderOrbit(root, { onCount, openApps }) {
       update(next);
     } finally {
       inflight = false;
-      if (again) { again = false; refresh(); }
+      if (again) { again = false; refresh(true); }
     }
   };
 
   refresh();
   const timer = setInterval(refresh, POLL_MS);
-  window.addEventListener?.("ppma:apps-changed", refresh);
+  const changed = () => refresh(true); // a link or unlink redraws at once, mid-poll or not
+  window.addEventListener?.("ppma:apps-changed", changed);
   return () => {
     unsubscribeModel();
     clearInterval(timer);
-    window.removeEventListener?.("ppma:apps-changed", refresh);
+    window.removeEventListener?.("ppma:apps-changed", changed);
     if (frame !== null) cancelAnimationFrame(frame);
   };
 }
@@ -348,6 +351,20 @@ export function travel(startAt, endAt, progress, direction) {
   return direction === "out"
     ? startAt + (endAt - startAt) * progress
     : endAt + (startAt - endAt) * progress;
+}
+
+/**
+ * The signal that ends a request after ``ms``: ``AbortSignal.timeout`` where it exists, and a
+ * plain controller aborted on a timer where it does not, so the bound never silently
+ * disappears. Its rejection is a TimeoutError or an AbortError — either is cancellation, and
+ * ``call`` rethrows both rather than call PPMA unreachable, so a slow poll keeps the last
+ * cards instead of flipping the page to its preview (PR review F10).
+ */
+export function abortAfter(ms) {
+  if (AbortSignal.timeout) return AbortSignal.timeout(ms);
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), ms);
+  return controller.signal;
 }
 
 function ease(p) {

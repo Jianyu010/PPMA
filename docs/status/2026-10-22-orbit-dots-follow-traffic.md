@@ -27,4 +27,11 @@
   ``ppma:apps-changed`` during a poll redraws at once instead of waiting for the next tick
   (PR review F7, F8), and each poll is bounded by a ten-second abort timeout threaded
   through the client's list read, so one request that never settles cannot stop the page
-  polling (PR review F9).
+  polling (PR review F9). A timed-out poll is cancellation, not "PPMA is not reachable": the
+  client rethrows a TimeoutError like an AbortError, so a slow read keeps the orbit's last
+  cards instead of flipping the page to its preview sample apps, and the bound exists even in
+  a browser without ``AbortSignal.timeout`` (a plain controller aborted on a timer stands in)
+  (PR review F10). A timer tick that lands while a poll runs is dropped rather than replayed —
+  the running poll's answer is drawn and the next tick reads again — so a slow ``/_local/apps``
+  keeps the poll's 2.5 s cadence instead of running back-to-back; only a
+  ``ppma:apps-changed`` is remembered and replayed (PR review F11).
