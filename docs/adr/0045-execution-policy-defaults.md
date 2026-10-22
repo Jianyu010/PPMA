@@ -28,8 +28,10 @@ What the code does today (2026-10-22):
   tool left at the contract's 0.8 never auto-executes until calibration has labels.
 - **Learning.** Calibration learns only from *judged* outcomes (`path: asked`); `auto` outcomes
   are left out on purpose, so a calibrator never feeds on its own output. Nothing in `src/ppma`
-  issues `policy.set_threshold`: thresholds never move. The bridge applies one without consulting
-  the policy (it is not itself "subject to policy", as ADR-0006 said).
+  issues `policy.set_threshold`: thresholds never move. The bridge applies one without routing it
+  through the threshold rule (it is not itself "subject to policy", as ADR-0006 said), but
+  `Runtime._execute_policy` rejects it on a pinned row (`entry is pinned; PPMA may not change
+  it`), so the app already enforces invariant 11 on its side.
 - **What the user sees.** Nothing: no app or connector shows or edits its table, nothing emits
   `policy.changed`, and the connectors are headless.
 - **Missing confidence.** `_route` reads a missing confidence as 0.0, so the app asks. A valid
@@ -68,8 +70,12 @@ draft comment, a claim) acts outside the user's machine and may not be taken bac
 mail or message delivered to other people in the user's name) cannot be taken back at all. 0.85
 sits above the cold-start ceiling (0.75), so a destructive or external tool asks until PPMA has
 earned it on that very tool. `send` is the additive effect #1108 adds (#1033, with ADR-0006
-Amendment 1): it is always asked, whatever its policy entry says, even a user-pinned one, and that
-floor rule belongs to that change, not to this ADR; this table only records it. `reversible`
+Amendment 1): it is always asked, like `requires_confirmation`, a floor no policy row can lower.
+A `send` tool may still have a row in the app's table (every tool is seeded), but the row decides
+nothing: `should_auto_execute` does not read it, PPMA never sends `policy.set_threshold` for it,
+and PPMA's screen (point 3) shows it as a fixed "Always asks" row with no modes and no pin. A
+floor is not learning overriding a pin, so invariant 11 is untouched. The floor rule belongs to
+#1108, not to this ADR; this table only records it. `reversible`
 is already in the manifest and the MCP bridge already treats an irreversible update as
 destructive, so the table follows the same line. The connectors' own lower numbers (0.5/0.7) stay
 theirs, but each connector re-checks them against this table in the code follow-up.
@@ -83,7 +89,9 @@ connector author invents a scale).
 ### 2. How thresholds move
 
 Only through `policy.set_threshold`, never on a pinned entry, and **asymmetric: stricter fast,
-looser slow.**
+looser slow.** "Never on a pinned entry" is enforced twice: the learner skips pinned rows, and
+the app refuses any `policy.set_threshold` (threshold and `always_ask` alike) on a pinned row, as
+the bridge already does; #1102 and #1103 keep a test for each side.
 
 - **Stricter at once.** Calibration cannot see a wrong `auto` command (it is not a label). So the
   threshold is what learns from them: when the user undoes or corrects a command that ran `auto`
@@ -96,8 +104,8 @@ looser slow.**
   effect's floor (create 0.5, update 0.6, irreversible update, delete and external 0.75). It
   tells the user in the feed ("I'll now add calendar events without asking. Undo · Keep asking").
 - **`always_ask` is the user's.** PPMA may set `always_ask: true` (after two *distinct* wrong
-  auto commands in a row on one tool) but never clears it. A `send` tool is outside the policy
-  table altogether (its floor, #1108): neither learning nor a pin makes it run unasked.
+  auto commands in a row on one tool) but never clears it. A `send` tool's row decides nothing
+  (its floor, #1108): neither learning nor a pin makes it run unasked.
 - **The user's default changes reach them.** Every change PPMA applies sets `origin: learned`
   (`apply_learned_threshold` already does). A row still at `origin: default` follows its manifest
   default when the manifest changes (`seed_policy` updates only such rows); a `learned` or `user`
@@ -120,9 +128,12 @@ modes, with the number under "details":
 - **Just do it** (threshold 0; still asks for a `requires_confirmation` tool).
 
 Each row says who set it (manifest default, learned by PPMA, or you) and has a **pin**. Any change
-the user makes is pinned (`origin: user`); unpinning hands the row back to learning at
-`max(current threshold, the effect's floor)`, so a row the user had set to *Just do it* does not
-keep running unasked below the floor once learning owns it. An app with
+the user makes is pinned (`origin: user`). Unpinning hands the whole row back to learning: it
+becomes `origin: learned`, unpinned; `always_ask` returns to the tool's default (off for every
+effect but `send`, whose row decides nothing anyway), so an *Ask me first* row does not ask
+forever; and the threshold becomes `max(current threshold, the effect's floor)`, so a *Just do
+it* row does not keep running unasked below the floor. Being `learned`, the row does not jump to
+a new manifest default either; it moves only by learning or the user. An app with
 its own settings screen may also show and edit its table; either way the app emits
 `policy.changed`, so PPMA's view stays true.
 
@@ -162,9 +173,13 @@ bug and could auto-execute).
 - **What it governs.** What reaches the user *with a sound or a window*: Notification Center
   banners and question windows from `ui.notify`, `ui.ask` and briefs. During quiet hours, or once
   the cap is reached, PPMA still decides and the feed still lists the item at once (ADR-0038
-  Amendment 1 is kept for the feed), but the banner and window wait until quiet hours end; a
-  question whose deadline passes first expires as silence (ADR-0011). Commands that run `auto` in
-  an app interrupt no one and are not counted.
+  Amendment 1 is kept for the feed), but the banner and window are held until the next allowed
+  moment: the end of quiet hours for an item held by them, and for an item held by the cap, the
+  next day's first moment outside quiet hours (the cap counts per day in the user's zone and
+  resets at local midnight). Held items are then shown in order, and count against the new day's
+  cap. An item whose deadline passes while held is not shown: a question expires as silence
+  (ADR-0011), a notice stays only in the feed. Commands that run `auto` in an app interrupt no
+  one and are not counted.
 - **Defaults.** Quiet hours detected, else 22:00–07:00; cap 10 per day at Balanced. The cap is
   per proactivity level (Quiet 3, Active 15, Eager 20) unless pinned.
 - **No bypass in v0.** An answer to the user's own request is not an interruption (they are
