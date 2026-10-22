@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+import time
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -99,6 +100,7 @@ class VaultState:
     notes: dict[str, NoteRecord] = field(default_factory=dict)
     pending: dict[str, dict[str, Any]] = field(default_factory=dict)
     missing: dict[str, int] = field(default_factory=dict)
+    excluded: dict[str, Signature] = field(default_factory=dict)
 
     def dump(self) -> str:
         """Serialize only bounded note metadata and excerpts, never full source files."""
@@ -109,6 +111,7 @@ class VaultState:
                 "notes": {path: asdict(note) for path, note in self.notes.items()},
                 "pending": self.pending,
                 "missing": self.missing,
+                "excluded": self.excluded,
             },
             ensure_ascii=False,
             sort_keys=True,
@@ -145,12 +148,19 @@ class VaultState:
                     relations=tuple(dict(relation) for relation in item["relations"]),
                     excerpt=item.get("excerpt"),
                 )
+            excluded: dict[str, Signature] = {}
+            for path, signature_parts in value.get("excluded", {}).items():
+                parts = tuple(int(part) for part in signature_parts)
+                if len(parts) != 4:
+                    raise ValueError("invalid excluded signature")
+                excluded[str(path)] = (parts[0], parts[1], parts[2], parts[3])
             return cls(
                 initialized=bool(value["initialized"]),
                 include_excerpts=value.get("include_excerpts"),
                 notes=notes,
                 pending=dict(value.get("pending", {})),
                 missing={str(path): int(count) for path, count in value.get("missing", {}).items()},
+                excluded=excluded,
             )
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
             raise ScanError(
@@ -212,6 +222,7 @@ class Scanner:
         entries = self._walk()
         new_pending: dict[str, dict[str, Any]] = {}
         new_missing: dict[str, int] = {}
+        new_excluded: dict[str, Signature] = {}
         stable_notes: dict[str, NoteRecord] = {}
         new_paths: set[str] = set()
         excluded: dict[str, str] = {}
@@ -225,11 +236,20 @@ class Scanner:
             if old is not None and old.signature == meta.signature and not mode_changed:
                 stable_notes[relative] = old
                 continue
+            if previous.excluded.get(relative) == meta.signature and not mode_changed:
+                new_excluded[relative] = meta.signature
+                continue
 
             pending = previous.pending.get(relative)
             same_pending = (
                 pending is not None and tuple(pending.get("signature", ())) == meta.signature
             )
+            if same_pending and pending is not None:
+                if float(pending.get("retry_after", 0)) > time.monotonic():
+                    new_pending[relative] = pending
+                    if old is not None:
+                        stable_notes[relative] = old
+                    continue
             seen = int(pending.get("seen", 0)) + 1 if same_pending and pending is not None else 1
             if seen < 2:
                 new_pending[relative] = {"signature": list(meta.signature), "seen": seen}
@@ -239,12 +259,23 @@ class Scanner:
 
             note, reason, stable = self._read_note(meta)
             if not stable:
-                new_pending[relative] = {"signature": list(meta.signature), "seen": 1}
+                failures = (
+                    int(pending.get("failures", 0)) + 1
+                    if same_pending and pending is not None
+                    else 1
+                )
+                new_pending[relative] = {
+                    "signature": list(meta.signature),
+                    "seen": 2,
+                    "failures": failures,
+                    "retry_after": time.monotonic() + min(2**min(failures, 6), 60),
+                }
                 if old is not None:
                     stable_notes[relative] = old
                 continue
             if note is None:
                 excluded[relative] = reason or "oversized"
+                new_excluded[relative] = meta.signature
                 continue
             if old is not None:
                 note = replace(note, note_id=old.note_id)
@@ -360,6 +391,7 @@ class Scanner:
             notes=stable_notes,
             pending=new_pending,
             missing=new_missing,
+            excluded=new_excluded,
         )
         changes.sort(key=lambda change: (change.occurred_at, str(change.payload.get("path", ""))))
         return ScanResult(state=state, changes=tuple(changes), files=len(entries))
