@@ -66,6 +66,20 @@ Asked before (#690): a ``ui.ask`` that repeats a recent ask the user left unansw
 expired or silent; ``asked.repeated``: it serves an entry that ask served, or asks nearly the
 same) is withheld as unmet with the earlier ask named. Silence is an answer: it never brings the
 same question back.
+
+Suggested answers (#1045): a ``ui.ask`` the model sends with no ``options`` gains the user's past
+answers to similar questions as quick choices (``asked.suggested_answers``: relevance times a
+recency decay, at most three, one prior answer enough) and keeps ``allow_free_text`` true. The
+strings are the user's own earlier words, so the Core invents no text; the fill comes before the
+checks, so they pass the copied-content record and rule 13 like any text, and one an app is not
+cleared for is left out. Options the model gave are left alone, in their order.
+
+Asked but not actionable (#1046, rule 17): a ``ui.ask`` that repeats a recent ask the user
+*answered* is withheld when the answer was followed, within the window, by a command or dispatch
+that failed or was rejected on an entry that ask served, and no newer successful outcome of the
+same tool served that entry (``commander.failures``): PPMA does not ask a question whose answer
+it cannot act on. The decide framing judges this first, with ``RECENT_FAILURES`` as evidence;
+this rule is the Core's backstop, recorded like any held-back ask.
 """
 
 import logging
@@ -74,7 +88,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
 from ppma.core.asking import Cost
-from ppma.core.commander import asked
+from ppma.core.commander import asked, failures
 from ppma.core.commander.answers import (
     CommandAnswer,
     CommanderAnswer,
@@ -153,6 +167,10 @@ class Settings:
     ids: Callable[[], str]
     default_deadline: timedelta
     mission_seconds: int
+    ask_lifetime: timedelta = timedelta(hours=24)
+    """The most a Commander-set ``ui.ask`` deadline may reach (#1043): the expiry policy's own
+    lifetime for it, so a model may only shorten a question's life, never stretch it — the
+    desktop window closes at the expiry it is given, reads or no reads."""
 
 
 class _Assembly:
@@ -343,7 +361,17 @@ class _Assembly:
         """
         meant_for = answered.target
         answered = self._for_user(answered)
-        reason = check_command(answered.target, answered.type, answered.args, self._view.manifests)
+        if not fixed_text:
+            # the Core's own asks (rule 15) carry their fixed options and skip the content
+            # record, so past answers are no part of them (#1066 review F5)
+            answered = self._suggested(answered)
+        reason = check_command(
+            answered.target,
+            answered.type,
+            answered.args,
+            self._view.manifests,
+            space=self._view.space,
+        )
         ref = f"{answered.target}.{answered.type}"
         to_user = answered.type.startswith(UI_PREFIX)
         if reason is None:
@@ -362,8 +390,10 @@ class _Assembly:
                 f"withheld: the user has answered {asks_in_row - 1} asks in a row on this "
                 "question; do not ask again, decide with what the answers say or leave it open"
             )
-        if reason is None and answered.type == UI_ASK:
-            reason = self._asked_before(answered)
+        # A Core-composed ask (rule 15) is tracked per hold, once per hand-over: the question
+        # repeat checks would match two pieces of work by its fixed wording (#1067 review F2).
+        if reason is None and answered.type == UI_ASK and not fixed_text:
+            reason = self._asked_before(answered) or self._cannot_act_on(answered)
         if reason is None and not fixed_text and not self._skips_rule_13(answered):
             reason = self._flow_note(
                 answered.target, answered.type, (*answered.about, *answered.premises)
@@ -399,7 +429,7 @@ class _Assembly:
                 confidence=min(1.0, max(0.0, answered.confidence)),
                 calibrated=False,
                 rationale=rationale if rationale is not None else answered.reason,
-                expires_at=answered.expires_at,
+                expires_at=self._capped(answered),
                 about=self.bind(answered.about),
                 asks_in_row=asks_in_row,
             )
@@ -410,6 +440,20 @@ class _Assembly:
         for entry_id in self.rule15.released_by(answered.target, answered.type, bound):
             self.holds.append(HoldChange(entry_id, "release", index))
         return True
+
+    def _capped(self, answered: CommandAnswer) -> datetime | None:
+        """The answer's ``expires_at``, a ``ui.ask`` one capped at the default lifetime (#1043):
+        the desktop question window closes at the expiry it is given, even while the feed cannot
+        be read, so a Commander may only shorten a question's life, never stretch it."""
+        if answered.expires_at is None or answered.type != UI_ASK:
+            return answered.expires_at
+        cap = self._settings.now + self._settings.ask_lifetime
+        if answered.expires_at <= cap:
+            return answered.expires_at
+        self.notes.append(
+            f"ui.ask expires_at {answered.expires_at.isoformat()} capped at {cap.isoformat()}"
+        )
+        return cap
 
     def _for_user(self, answered: CommandAnswer) -> CommandAnswer:
         """A bare tool name gets its app's namespace (#1008); a ``ui.*`` in the owner's space goes
@@ -444,8 +488,9 @@ class _Assembly:
     def _asked_before(self, answered: CommandAnswer) -> str | None:
         """Why a new ``ui.ask`` repeats one the user left unanswered, or ``None`` (#690)."""
         question = str(answered.args.get("question", ""))
-        recent = asked.recent(self._view.asked, self._settings.now)
-        earlier = asked.repeated(question, answered.about, recent)
+        # every ask of the window, not the ASKED block's ten (#1067 review F6)
+        window = asked.within(self._view.asked, self._settings.now)
+        earlier = asked.repeated(question, answered.about, window)
         if earlier is None:
             return None
         return (
@@ -453,6 +498,75 @@ class _Assembly:
             f"{earlier.ended} on {earlier.asked_at.date().isoformat()}; silence or a dismissal "
             "is an answer, do not ask it again"
         )
+
+    def _suggested(self, answered: CommandAnswer) -> CommandAnswer:
+        """``answered``; a ``ui.ask`` without ``options`` gains the user's past answers to similar
+        questions as quick choices (#1045).
+
+        Filled before the checks, so the final args go through ``check_command``, the
+        copied-content record (provenance, ``relied_on``) and rule 13 like any other text (#1066
+        review F1). A past answer that copies an entry the target is not cleared for is left out
+        rather than withholding the ask. ``allow_free_text`` is kept true; options the model gave
+        are left alone.
+        """
+        if answered.type != UI_ASK or answered.args.get("options"):
+            return answered
+        suggested = list(
+            asked.suggested_answers(
+                self._view.asked,
+                str(answered.args.get("question", "")),
+                answered.about,
+                self._settings.now,
+                allowed=lambda option: self._may_carry(answered.target, option),
+            )
+        )
+        if not suggested:
+            return answered
+        args = {**answered.args, "options": suggested, "allow_free_text": True}
+        return answered.model_copy(update={"args": args})
+
+    def _may_carry(self, target: str, text: str) -> bool:
+        """Whether ``text`` copies no entry ``target`` is not cleared for (rule 13)."""
+        if flow_check.to_owner(target, UI_ASK, self._view.space):
+            return True
+        copied = self.content.copied_from({"options": [text]})
+        pairs = self._view.labeller.pairs(entry_sources(self._view.entries, copied))
+        return not copied or not flow_check.holds(target, pairs, self._view.flow)
+
+    def _cannot_act_on(self, answered: CommandAnswer) -> str | None:
+        """Why a new ``ui.ask``'s answer cannot be acted on, or ``None`` (rule 17, #1046).
+
+        It repeats an ask the user answered (nearly the same question, or nearly the same on a
+        shared entry), that ask's answer was followed by a command or dispatch that failed or
+        was rejected on an entry it served, and nothing has changed since: no newer successful
+        outcome of the same tool served that entry.
+        """
+        question = str(answered.args.get("question", ""))
+        serves = set(answered.about)
+        outcomes = failures.recent(self._view.outcomes, self._settings.now)
+        for ask in asked.within(self._view.asked, self._settings.now):
+            if ask.ended != "answered":
+                continue
+            same_on_entry = bool(serves & set(ask.about)) and asked.similar(
+                question, ask.question, shared=asked.ENTRY_WORDS, overlap=0.5
+            )
+            if not (same_on_entry or asked.similar(question, ask.question)):
+                continue
+            answered_at = ask.answered_at or ask.asked_at
+            # telling or asking the user is not acting on an answer (#1067 review F4)
+            acts = (o for o in outcomes if not o.ok and not o.tool.startswith(UI_PREFIX))
+            for failure in acts:
+                if not set(failure.about) & set(ask.about) or failure.at <= answered_at:
+                    continue
+                if failures.overcome(failure, outcomes):
+                    continue
+                return (
+                    f"withheld: it repeats ask {ask.id} ({ask.question!r}), whose answer PPMA "
+                    f"could not act on: {failure.what} ended {failure.outcome} on "
+                    f"{failure.at.date().isoformat()}; do not ask again until PPMA can act on "
+                    "the answer"
+                )
+        return None
 
     def _asks_in_row(self) -> int:
         """A new ``ui.ask``'s place in its chain: one more than the longest chain of an answered
@@ -571,6 +685,7 @@ class _Assembly:
                 self._view.manifests,
                 now=self._settings.now,
                 ids=self._settings.ids,
+                space=self._view.space,
             )
             for ref in unmet:
                 self.unmet.append(f"{ref.ref}: {ref.note}")

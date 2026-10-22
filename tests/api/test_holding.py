@@ -785,3 +785,36 @@ async def test_a_release_carrying_more_than_the_work_is_still_flow_checked(
 
         await v0.wait_for(held)
         assert RELEASE not in await _types(app)
+
+
+@pytest.mark.anyio
+async def test_each_untitled_piece_of_work_gets_its_own_ask(tmp_path: Path) -> None:
+    """#1067 review F2: rule 15's generic question is the same for every untitled piece of work
+    in an app, so the question repeat check must not match a dismissed ask about other work."""
+    other = "code://github/acme/app/issues/8"
+
+    def fix_both(request: AskRequest) -> dict[str, Any]:
+        return v0.decide([_fix(), {**_fix(), "args": {"issue": other}}])
+
+    def untitled(work: str) -> Message:
+        payload = {"work": work, "holder": "user", "strength": "soft"}
+        return v0.event("app.holder", app="code", payload=payload)
+
+    agent = _agent(fix_both)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _manifest())
+        await post(app, untitled(WORK))
+        first = (await v0.stream_until(app, lambda m: m.type == UI_ASK, app_id="code"))[-1]
+        assert first.payload["question"] == (
+            "You seem to be working on something in Code. Shall PPMA take it?"
+        )
+        dismissed = v0.outcome(first, status="dismissed", app="code")
+        payload = {**dismissed.payload, "path": "asked"}
+        await post(app, dismissed.model_copy(update={"payload": payload}))
+        await post(app, untitled(other))
+        asks = await v0.stream_until(
+            app, lambda m: m.type == UI_ASK and m.id != first.id, app_id="code"
+        )
+        assert [m.payload["question"] for m in asks if m.type == UI_ASK and m.id != first.id] == [
+            first.payload["question"]
+        ]

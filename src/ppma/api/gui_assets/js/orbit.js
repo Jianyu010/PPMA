@@ -7,6 +7,7 @@
 
 import { apps } from "./client.js";
 import { fill, h } from "./dom.js";
+import { listOf, t, tn } from "./i18n.js";
 import { modelCopy, onModelChange } from "./readiness.js";
 
 const SVG = "http://www.w3.org/2000/svg";
@@ -101,8 +102,8 @@ export function renderOrbit(root, { onCount, openApps }) {
       node.line.setAttribute("class", node.ok ? "orbit-line ok" : "orbit-line bad");
       node.cross.style.display = node.ok ? "none" : "";
       node.pulse.style.display = node.ok && !still ? "" : "none";
-      node.el.title = `${link.name}: ${node.ok ? "connected" : link.status_detail ?? link.status.replace("_", " ")}`;
-      node.el.setAttribute("aria-label", `${link.name}, ${node.ok ? "connected" : "not connected"}. Open Link your apps.`);
+      node.el.title = t("{name}: {status}", { name: link.name, status: node.ok ? t("connected") : link.status_detail ?? link.status.replace("_", " ") });
+      node.el.setAttribute("aria-label", t("{name}, {status}. Open Link your apps.", { name: link.name, status: node.ok ? t("connected") : t("not connected") }));
       fill(node.name, link.name);
     });
     for (const [id, node] of nodes) if (!seen.has(id)) node.leaving = true;
@@ -112,7 +113,7 @@ export function renderOrbit(root, { onCount, openApps }) {
     if (field) {
       field.setAttribute(
         "aria-label",
-        "Linked apps",
+        t("Linked apps"),
       );
       drawCaption();
     }
@@ -261,12 +262,16 @@ function ease(p) {
 }
 
 function summary(links) {
-  if (links.length === 0) return "No apps linked."; // the last one is fading out
+  if (links.length === 0) return t("No apps linked."); // the last one is fading out
   const bad = links.filter((l) => l.status !== "connected");
   const ok = links.length - bad.length;
-  const linked = `${links.length} ${links.length === 1 ? "app" : "apps"} linked`;
-  if (bad.length === 0) return `${linked}. PPMA is listening to all of them.`;
-  return `${linked}. ${bad.map((l) => l.name).join(" and ")} ${bad.length === 1 ? "isn't" : "aren't"} reaching PPMA${ok ? "" : " yet"}.`;
+  const linked = tn(links.length, "{n} app linked", "{n} apps linked");
+  if (bad.length === 0) return t("{linked}. PPMA is listening to all of them.", { linked });
+  const names = listOf(bad.map((l) => l.name));
+  if (bad.length === 1 && ok) return t("{linked}. {apps} isn't reaching PPMA.", { linked, apps: names });
+  if (bad.length === 1) return t("{linked}. {apps} isn't reaching PPMA yet.", { linked, apps: names });
+  if (ok) return t("{linked}. {apps} aren't reaching PPMA.", { linked, apps: names });
+  return t("{linked}. {apps} aren't reaching PPMA yet.", { linked, apps: names });
 }
 
 function monogram(name) {

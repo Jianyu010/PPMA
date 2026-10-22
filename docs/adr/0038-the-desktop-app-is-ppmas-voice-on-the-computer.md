@@ -37,7 +37,8 @@ OS surface, or to keep it as a standalone app.
    its details, and long details scroll. *Why is PPMA asking?* shows the decision's `explain`.
    The shell reads it as the owner and never hands the token to the page. Each choice is a button
    that says what it does on hover or focus. *Ask me later* is always offered: the request stays
-   pending and is shown again in ten minutes. Closing the window is silence, never a refusal.
+    pending and is shown again in ten minutes. Closing the window is silence, never a refusal
+    (Amendment 3: a close on purpose is a dismissal).
 3. **One asker in the App SDK.** `ppma_bridge.sdk.dialogs` holds the `Asker` protocol,
    `DesktopAsker` (the service above, with `MacAsker` as the fallback when the app is not running),
    `MacAsker` (`osascript`, values as argv; the kind as the title, the matter in the body) and
@@ -99,7 +100,46 @@ just pop up to the user. [...] Make sure they are synced."
    question window. The window answers through the feed (`POST /_local/feed/{id}/answer` or
    `dismiss`, as the owner). An answer given in the feed, or one that expires, closes the window.
    *Ask me later* closes the window and keeps the item open in the feed, and the window shows
-   again in ten minutes. Closing the window is still silence. A notification still never
+    again in ten minutes. Closing the window is still silence (Amendment 3: a close on purpose is
+    a dismissal). A notification still never
    answers.
 
 Points 1–2 are built in the Core PR for #738 (#743), and points 3–4 in its desktop PR.
+
+## Amendment 2 (Accepted 2026-10-21, owner; #1043): an unattended window goes away by itself
+
+Context: a "PPMA has a question" window was left unanswered on purpose and was still open many
+minutes later (the owner, real use). A window only closed when the feed said its question was no
+longer open, so while the feed could be read it stayed up until answered, dismissed or expired —
+up to 24 h — and while the feed could not be read (PPMA restarting, no owner token) it could not
+close at all.
+
+1. **Idle close.** A question window with no interaction closes itself after three minutes
+   (`PPMA_ASK_IDLE_MS`, ms). That is neither a dismissal nor *Ask me later*: nothing is posted,
+   the question stays pending in the feed (answerable there), and no window opens for that id
+   again. Typed-but-unsent text keeps the window open: the page reports the typing over the
+   window's IPC (`ppma-ask:activity`), and the watcher holds its close.
+2. **Expiry close without reads.** The feed item carries the question's `expires_at`, and the
+   window closes when that time passes, even while the feed cannot be read at all.
+3. **The Core caps what the Commander may set.** A Commander-set `expires_at` for a `ui.ask` may
+   not exceed the expiry policy's lifetime for it (24 h by default): a model may shorten a
+   question's life, never stretch it.
+
+## Amendment 3 (Accepted 2026-10-22, owner; #1043): closing the window on purpose is a dismissal
+
+Context: closing a question window was silence (point 2, Amendment 1 point 4), so a question
+dismissed by closing its window stayed pending in the feed until it expired — up to 24 h — and
+silence never told the Core the person had chosen to ignore it; the question could not be asked
+again either way (#690), but PPMA kept it open and the feed kept it pending for nothing.
+
+1. **A visible close mark.** Every question window has a × (top right; the Escape key does the
+   same), labelled "Dismiss this question", saying on hover that PPMA will not ask it again.
+2. **The OS close button means the same.** A window the person closes is a dismissal: the shell
+   settles the ask as `dismissed`, and the watcher dismisses the feed question at once
+   (`POST /_local/feed/{id}/dismiss` as the owner, once) — the person's immediate ignore signal.
+   A dismissal the feed did not take stays simple: the question stays pending in the feed,
+   dismissable there, and that id's window never opens again.
+3. **Only the person's close is a dismissal.** The unattended close (Amendment 2), the expiry
+   close, a question answered or dismissed in the feed, *Ask me later*, the "Received"
+   auto-close and the app quitting each close the window without dismissing. A connector's
+   question window dismisses the same way; its connector is told `{status: "dismissed"}`.

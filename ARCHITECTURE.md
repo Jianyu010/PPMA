@@ -475,11 +475,18 @@ modules and their record shapes; its §12 lists where the code deviates from the
   did not reject, then applies what is owed in order (retire > one reset > one compaction) and
   starts one next mission for the pending inputs, in ledger order. Compaction
   (`workers/compact.py`) replaces the transcript with a new base and the dated note once it
-  passes `PPMA_WORKERS_COMPACT_AT` (default 2) times its base; a reset does the same into a new
-  partition (clearance, partition; drift on `handoff_applied: false` or two rejections in a row),
-  keeping the note only where rule 13 still covers it. Model and trust resets are coded but
-  cannot fire yet: a partition records no engine, model or trust generation until the roster's
-  `preferred_engine` (ADR-0041 point 7) lands. Operations that
+  passes `PPMA_WORKERS_COMPACT_AT` (default 2) times its base, measured from at least
+  `PPMA_WORKERS_COMPACT_FLOOR` (default 2000 tokens, #1010); a reset does the same into a new
+  partition (clearance, partition, or — from the engine a mission actually ran on — model and
+  trust; drift on `handoff_applied: false` or two rejections in a row),
+  keeping the note only where rule 13 still covers it. A dispatch to a Worker carries that
+  Worker's engine, model and trust generation as an opaque `DispatchRequest.preferred_engine`
+  (`DispatchEnvelope.preferred_engine`, ADR-0041 point 7, #1006): HyperAgent's roster keeps that
+  engine and model when they are checked in, available, trust-cleared, at their old generation
+  and at or above the dispatch's tier, so the transcript keeps its cache. At the review the engine
+  the roster ran — `DispatchResult.engine`, `model` and `trust_generation` — is written onto the
+  partition; a different engine or model resets with reason `model`, a changed generation with
+  `trust`, and the first write-back only fills the placeholder in. Operations that
   fall due while a mission runs wait in `owed`; `workers/stats` counts each by reason. The
   lifecycle (`workers/lifecycle.py`, #917): the commit that closes a Worker's work — a goal or
   commitment entry retired or reached, an `app.holder` report closing the commitment its `work`
@@ -762,6 +769,15 @@ held as hypotheses. The split is a view, not state. The external surface is what
 acts on and the only thing an outsider sees (missions, chat agents, `about_me`); the Ingestor's
 gate and jurisdiction see both. Rendering shows id, category, claim, key data, origin, confidence,
 tier, `until`, links, open work, evidence count and times, **never the replicas** (spec §14 rule 6).
+A task that reads a full surface renders it through the stable, append-only layout
+(`core/surface/layout.py`, #677): per `(space, surface, task)`, the remembered base verbatim, then an append-only log of the lines
+that changed since under a fixed separator (a later line for an id wins). It rebases to the plain
+rendering when a shown entry left the surface or its shown answered open work settled (the ask's labels
+must cover every line), when idle,
+when the log outgrows the base, or once re-sending the log has cost one
+rebase at `PPMA_CACHE_PRICE_RATIO` (rent or buy), so a provider's token-prefix cache holds
+across asks. The gate's slice and a
+sliced trim are partial views and always render plain.
 
 **The only memory rules** are nine primitives in pure code (`core/surface/primitives.py`):
 `create_entry`, `set_claim`, `set_confidence`, `set_tier`, `set_until`, `add_evidence`,
@@ -821,7 +837,12 @@ an ingestion commit is two calls, one commit each, and never a second commit per
   `user.request` always reaches the external surface: if the model created nothing for it, the
   Core adds an `episode` situation itself (rule 2). An app event that responds to something PPMA
   has no record of (jurisdiction's `unplaced`) marks what it created `unplaced`, or an `episode`
-  that holds it, and wakes the Commander (rule 12). **Batch
+  that holds it, and wakes the Commander (rule 12). A confirmed command-stream outage and its
+  recovery also go through ordinary intake, but whether the outage's entry still holds is not the
+  model's to judge: the Core records the entries a disconnect event created under
+  `outages/<app>` and retires them when an `ok` status of the same app is ingested — in the
+  same run, a later one, or at once when the ok was ingested first (`core/ingestor/liveness.py`,
+  #603). **Batch
   intake**: an import session (`import.started` … `import.finished`) is held record-only by the
   router and ingested on close in chunks of whole days, extract and jurisdiction per chunk, each
   chunk a resumable commit.

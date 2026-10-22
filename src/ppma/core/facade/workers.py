@@ -129,6 +129,7 @@ async def _commit_review(
     decision_id = ids()
     next_id = ids()
     factor = commit.committer.worker_settings.compact_factor
+    floor = commit.committer.worker_settings.compact_floor
     when = " after a restart" if after_restart else ""
 
     async def build(version: int) -> ActivationDecision:
@@ -148,6 +149,7 @@ async def _commit_review(
             next_dispatch_id=next_id,
             at=now,
             compact_factor=factor,
+            compact_floor=floor,
         )
         basis = [BasisRef("dispatch", dispatch_id)]
         if settled is None:

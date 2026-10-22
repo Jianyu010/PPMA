@@ -414,7 +414,8 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
 ### 8.2 The call
 
 - **In:** the external surface, what woke it, the tools (manifests, app usage instructions,
-  standard `ui.*` commands), the suite guide (plug-in text).
+  standard `ui.*` commands), the suite guide (plug-in text), the recent asks and the recent
+  failed or rejected commands and dispatches.
 - **One `ask`**, with sections: a short review, then a typed plan:
   ```
   {"review": "...",
@@ -430,6 +431,10 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
 - `premises` names what must be true for a command to be right: entries or open work. Each must
   resolve to an active, placed entry or a work record in view; a command with one that does not
   is withheld as unmet with the premise named (#262).
+- An `expires_at` the Commander sets for a `ui.ask` is capped at the expiry policy's lifetime for
+  it (24 h by default, ADR-0011): the desktop question window closes at the expiry it is given
+  even while the feed cannot be read, so a model may shorten a question's life, never stretch it
+  (#1043). Other commands keep the deadline they are given; none at all gets the policy's.
 - **Open work** (#377) is the Commander's record of what PPMA did and what came of it: one record
   per issued command or dispatch, written by the facade (never a model) and never on `about_me`.
   Its status is `open`, `answered` (an outcome or report came back), `silent` (the deadline passed
@@ -447,6 +452,26 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
   repeats one of those (its question shares three content words, most of the shorter one's; on an
   entry that ask served, two and half), with the earlier ask named. Sharing an entry alone is not
   a repeat.
+- **Suggested answers** (#1045): an answered ask keeps the user's answer text too (`ASKED` shows
+  it), and a `ui.ask` whose question is similar to one answered before — the same repeat measure,
+  the looser overlap on a shared `about` entry, or the same question shape about another item
+  (quoted titles, links, `#refs` and numbers set aside) — offers those past answers as quick-choice
+  `options` (at most three, `allow_free_text` kept true). Each past answer scores per ask: its
+  question's word overlap times an exponential recency decay (half-life 30 days), summed per
+  answer over its asks and grouped case- and whitespace-insensitively (the latest original
+  wording kept), so an answer used often long ago loses to a rarer one from this year; one prior
+  similar answer is enough. The framing tells the model to offer them itself — it may drop ones
+  that no longer fit and reorder — and the Core fills them in when the model sends none: the
+  strings are the user's own earlier words, never the Core's, and options the model gave are
+  left alone.
+- **Recent failures** (#1046): every decide sees `RECENT_FAILURES`, the commands that came back
+  `failed` or `rejected` and the dispatches that ended other than `completed` of the last 14
+  days (the window first, then the cap, so newer successes never crowd a failure out), at most
+  eight, newest first, each with the tool or mission goal, when, the entries it served and a
+  short reason. A failed `ui.notify` or `ui.deliver_brief` is listed (the user was not told). An
+  answered ask is not a failure (`ASKED` shows it), and neither is
+  an expired, dismissed or silent command: the block is the evidence for the framing's ask
+  bullet (prompts doc §5), and rule 17 reads the same records.
 
 ### 8.3 Tool choice
 
@@ -767,6 +792,20 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     `last_changed` and the plan's version, so a change on either side makes it due again, and a
     failed ask writes no marker. A decision that installs or amends a plan past its entry's
     `until` creates the gap itself and gets the same one `plan_check` wake.
+17. **PPMA does not ask a question whose answer it cannot act on** (#1046). A `ui.ask` that
+    repeats one the user answered (nearly the same question, or nearly the same on an entry that
+    ask served) is withheld as unmet when, within the last 14 days, a command (not a `ui.*`) or
+    dispatch bound
+    to an entry that ask served came back `failed` or `rejected` (a dispatch: every outcome but
+    `completed`) after the ask was answered, and no newer successful outcome of the same tool
+    (the same command, or a completed mission after a failed one) served one of the same
+    entries: something has to change before the question is worth asking again. The decide
+    framing asks the model to judge this itself first, with `RECENT_FAILURES` as evidence
+    (prompts doc §5); this rule is the Core's backstop, recorded like any held-back ask. Neither
+    it nor the asked-before check applies to a Core-composed ask (rule 15's, tracked per hold). The
+    same framing writes every `ui.ask` and `ui.notify` text in plain words for the user (#1048):
+    no internal code names, ids, entry wording or project jargon, and an issue or item is named
+    by what it is (repository and title), never by a number or a nickname alone.
 
 ## 15. Concurrency, ordering, failures
 

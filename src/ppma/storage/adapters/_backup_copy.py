@@ -86,8 +86,11 @@ def fingerprint(connection: sqlite3.Connection) -> str:
     """Snapshot identity for Core commits *and* standalone S2 budget liabilities.
 
     Budget reservations and settlements do not bump Core space_versions/events.
-    Include their persisted rows, or a timer may skip the only copy of an
-    unknown-cost liability. No budget tables on an older store keeps its old marker.
+    Prefer O(1) revision reads for the budget portion; the existing Core
+    SUM(space_versions) and COUNT(events) remain unchanged. The revision's
+    durable generation changes on trigger repair, preventing old counters from
+    matching a stale backed-up marker. Without complete triggers, hash rows to protect legacy and
+    partially migrated stores from missing new/unknown liabilities.
     """
     try:
         versions = connection.execute("SELECT COALESCE(SUM(version), 0) FROM space_versions")
@@ -108,6 +111,53 @@ def fingerprint(connection: sqlite3.Connection) -> str:
     }
     if not tables:
         return base
+    # A transactionally maintained revision is constant-time even with years of
+    # reservations. Trust it only if *all nine* mutation triggers are installed.
+    # On older/unmigrated or partially upgraded SQLite files, retain the full
+    # row hash fallback; never silently omit untracked financial liabilities.
+    if (
+        len(tables) == 3
+        and connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'budget_revision'"
+        ).fetchone()
+        is not None
+    ):
+        # Only the exact trigger DDL installed by SqliteMonetaryBudget
+        # certifies this marker. Substrings can be hidden in WHEN 0 clauses,
+        # UPDATE OF restrictions, comments or inert SELECT string literals.
+        # An unfamiliar trigger is safe but slower: fall back to hashing.
+        present = {
+            (str(row[0]), str(row[1]), " ".join(str(row[2]).lower().split()))
+            for row in connection.execute(
+                "SELECT name, tbl_name, sql FROM sqlite_master "
+                "WHERE type = 'trigger' AND name LIKE 'budget_rev_%'"
+            )
+            if row[2] is not None
+        }
+        required = {
+            (
+                f"budget_rev_{table}_{event}",
+                table,
+                f"create trigger budget_rev_{table}_{event} "
+                f"after {event} on {table} begin "
+                "update budget_revision set revision = revision + 1 where id = 1; end",
+            )
+            for table in tables
+            for event in ("insert", "update", "delete")
+        }
+        if required.issubset(present):
+            try:
+                row = connection.execute(
+                    "SELECT revision, generation FROM budget_revision WHERE id = 1"
+                ).fetchone()
+            except (sqlite3.OperationalError, ValueError, TypeError):
+                row = None
+            if row is not None:
+                try:
+                    return f"{base}:g{row[1]!s}:r{int(row[0])}"
+                except (ValueError, TypeError, OverflowError):
+                    # A corrupt non-finite REAL revision is not a trusted marker.
+                    pass
     # A reservation can change pending -> unknown -> settled without changing
     # the row count. Hash every persisted obligation and ceiling (not just SUM),
     # streaming rows to avoid materialising the ledger in memory.

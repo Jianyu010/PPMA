@@ -6,7 +6,9 @@ shows an asked command once and forwards the answer. :meth:`CodeApp.set_repos` c
 watched repositories while it runs (#663). After each poll it reports who holds each open item
 (``app.holder``, ADR-0039), with PPMA's claim command as ``causation_id`` on the holds its claims
 made. It registers the tools on the App SDK's runtime, which owns policy, expiry, the outbox and
-the single ``command.outcome`` per command.
+the single ``command.outcome`` per command; a domain refusal raises the SDK's ``Refused``, which
+the runtime reports as ``rejected``. The SDK's reset-on-other-PPMA hook makes the next report a
+history import again when the connector is linked to another PPMA install (#554).
 """
 
 import asyncio
@@ -22,6 +24,7 @@ from ppma_bridge.sdk import (
     Clock,
     Confirmation,
     ImportItem,
+    Refused,
     SystemClock,
     ToolCall,
     accept,
@@ -49,15 +52,10 @@ logger = logging.getLogger(__name__)
 SENSOR_KEY = "sensor"
 TOOLS_KEY = "tools"
 FIRST_KEY = "first"
-LINKED_KEY = "linked_to"
 DIALOG_POLL = 2.0
 """Seconds between checks for a new pending confirmation."""
 MAX_DIALOG_TIMEOUT = 3600.0
 """A confirmation dialog waits at most an hour, whatever the command's deadline says."""
-
-
-class Rejected(Exception):
-    """The connector refuses the command; the message says why plainly (#551 stopgap)."""
 
 
 def _read(conn: Any, key: str) -> str | None:
@@ -96,6 +94,9 @@ class CodeApp:
         self._later = Snooze()
         self._generation = 0
         """Bumped by every repository edit; a poll that overlapped one is dropped and redone."""
+        self._pending_reset = False
+        """Set by the reset hook; the next poll takes the reset into memory only if the
+        install switch committed, by re-reading the saved state (#630)."""
         self._load()
         self._save_repos()
         runtime.tool(f"{APP}.draft_review_comment")(self.draft_review_comment)
@@ -107,6 +108,7 @@ class CodeApp:
         if tools is not None:
             sensor.claims = lambda: tools.claims
             sensor.acting = tools.acting_login
+        runtime.on_new_install(self._reset_sensing)
         runtime.standard("ui.notify")(self.notify)
 
     # ---------------------------------------------------------------- durable state
@@ -119,13 +121,52 @@ class CodeApp:
             )
             stored_first = _read(conn, FIRST_KEY)
             self.first = stored_first != "false"
-            self.linked_to = _read(conn, LINKED_KEY)
             raw = _read(conn, SENSOR_KEY)
             if raw is not None:
                 self.sensor.load(json.loads(raw))
             tools_raw = _read(conn, TOOLS_KEY)
             if tools_raw is not None and self.tools is not None:
                 self.tools.load(json.loads(tools_raw))
+
+    def _reset_sensing(self, conn: Any) -> None:
+        """Linked to another PPMA install: its memory has none of this history (#554).
+
+        Runs inside the SDK's install-switch transaction, which also drops the old install's
+        commands, outcomes and pending events. The import flag and the sensor's saved state
+        both reset — the tracked repositories stay — so the next poll reports history again.
+        The reset is written to the transaction and flagged pending; memory follows only at
+        the start of the next poll, by re-reading the saved state, so a switch that rolls
+        back after the hook (the SDK still writes the linked-install row) leaves memory and
+        the database as they were instead of re-importing history to the old install (#630).
+        The generation bump makes a poll that is mid-observe discard its result instead of
+        committing it over the reset.
+        """
+        self._generation += 1
+        reset = {"roots": self.sensor.dump().get("roots")}
+        _write(conn, FIRST_KEY, "true")
+        _write(conn, SENSOR_KEY, json.dumps(reset))
+        self._pending_reset = True
+
+    def _adopt_pending_reset(self) -> None:
+        """Take a pending install-switch reset into memory once the switch settled (#630)."""
+        if self._pending_reset:
+            self._reload_saved_state()
+            self._pending_reset = False  # only once the read succeeded (review F4)
+
+    def _reload_saved_state(self) -> None:
+        """Re-read the saved sensing state: the store is the truth once a change settled.
+
+        Whether an install switch's transaction committed or rolled back is visible only in
+        the database, so memory re-reads the saved state: the reset when it committed, the
+        previous state when it rolled back. A poll that overlapped a switch or a repository
+        edit also lands here — its own result is discarded, and the sensor must not keep the
+        cursors and items of the world it read before the change (#630).
+        """
+        with self.runtime.transaction() as conn:
+            self.first = _read(conn, FIRST_KEY) != "false"
+            raw = _read(conn, SENSOR_KEY)
+        if raw is not None:
+            self.sensor.load(json.loads(raw))
 
     def _save_repos(self, repos: list[Path] | None = None) -> None:
         """Track ``repos`` (the sensor's own by default) and save its state."""
@@ -140,6 +181,9 @@ class CodeApp:
         flight when this runs commits nothing (its cursors predate the change) and is redone.
         """
         self._generation += 1
+        # A committed install-switch reset reaches memory first, or the save below would write
+        # the old cursors over it and track new roots as if history were already sent (F3).
+        self._adopt_pending_reset()
         self._save_repos(repos)
 
     # ---------------------------------------------------------------- tools
@@ -164,12 +208,11 @@ class CodeApp:
 
     async def _run_tool(self, call: ToolCall) -> Any:
         if self.tools is None:
-            raise Rejected("No GitHub token is set; run `ppma-code --set-token`.")
+            raise Refused("No GitHub token is set; run `ppma-code --set-token`.")
         name = call.tool.removeprefix(f"{APP}.")
         status, result = await self.tools.run(name, call.args, call.command_id)
         if status == "rejected":
-            # TODO(#551): rejected once the SDK supports it
-            raise Rejected(str(result))
+            raise Refused(str(result))
         if name in {"draft_review_comment", "discard_draft_review", "claim_issue", "release_claim"}:
             with self.runtime.transaction() as conn:
                 _write(conn, TOOLS_KEY, json.dumps(self.tools.dump()))
@@ -188,24 +231,11 @@ class CodeApp:
 
     # ---------------------------------------------------------------- sensing
 
-    def _note_install(self, pairing: Any) -> None:
-        """Re-import history when a different PPMA install links this connector."""
-        connection = getattr(pairing, "connection", None)
-        url = getattr(connection, "ppma_url", None)
-        if not isinstance(url, str) or url == self.linked_to:
-            return
-        self.linked_to = url
-        self.first = True
-        with self.runtime.transaction() as conn:
-            _write(conn, LINKED_KEY, url)
-            _write(conn, FIRST_KEY, "true")
-
     async def poll_if_linked(self, pairing: Any) -> int:
         """Poll only while the pairing's client is connected; return the changes reported."""
         client = getattr(pairing, "client", None)
         if client is None or not getattr(client, "stream_connected", False):
             return 0
-        self._note_install(pairing)
         return await self.poll_once()
 
     async def poll_once(self) -> int:
@@ -214,12 +244,20 @@ class CodeApp:
         A ``GitHubError`` from ``observe`` escapes before any transaction opens, so the previous
         state stands and nothing is queued: the next poll tries again.
         """
+        self._adopt_pending_reset()
         first = self.first
         now = self.clock.now()
         generation = self._generation
         changes, adopt = await self.sensor.observe(first)
         if generation != self._generation:
-            logger.info("The repositories changed during the poll; polling again next time.")
+            logger.info(
+                "The repositories or the linked install changed during the poll; "
+                "polling again next time."
+            )
+            # Unlike the ``_commit`` failure path below, the sensor never adopted this poll's
+            # result — but it may still hold the pre-change world (a reset that has since
+            # committed left the store, not memory, holding the new state), so reload it.
+            self._reload_saved_state()
             return 0
         before = self.sensor.dump()
         try:

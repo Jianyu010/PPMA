@@ -13,6 +13,7 @@ from ppma.core.commander.assemble import (
 )
 from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.wakes import APP_REF_PREFIX
+from ppma.core.decisions import Delta
 from ppma.core.records import INBOX_APP, OWNER_SPACE
 from ppma.core.skeleton.nodes import NodeKind
 from ppma.core.surface.entry import EventSource, Unplaced
@@ -105,6 +106,92 @@ def test_standard_command_with_bad_args_is_unmet() -> None:
     assert "question" in ref[1]
 
 
+async def _wake_with_asked(
+    answer: Any, asked_work: Delta | None = None, *more: Delta
+) -> CommandProposal:
+    """A decide over a space where the user answered "me" to a similar question yesterday
+    (#1045); ``asked_work`` replaces that seeded record."""
+    state = InMemoryStateStore(clock=clock)
+    await seed_system(state, (health_manifest(), shell_manifest()), usage={HEALTH: "Health app."})
+    record = asked_work or work_delta(
+        "a1",
+        about=("s1",),
+        status="settled",
+        answer={"status": "executed", "result": {"answer": "me"}},
+        target=HEALTH,
+        type_=UI_ASK,
+        title="Assign",
+        question="Who should I assign to review issue 685?",
+    )
+    await seed(state, SPACE, [entry_delta(entry("s1")), record, *more])
+    agent = FakeAgent({"command.decide": answer}, clock=clock)
+    return await commander(state, agent).wake(SPACE, woke())
+
+
+def test_a_similar_ask_without_options_gains_the_users_past_answers() -> None:
+    """#1045: the second similar question offers the first one's answer as a quick choice."""
+    ask = command(HEALTH, UI_ASK, {"question": "Who should I assign to review issue 701?"})
+    proposal = asyncio.run(_wake_with_asked(decide(commands=[ask])))
+    (draft,) = proposal.commands
+    assert draft.args["options"] == ["me"]
+    assert draft.args["allow_free_text"] is True
+
+
+def test_an_ask_without_a_similar_answered_one_stays_free_text() -> None:
+    unrelated = work_delta(
+        "a1",
+        about=("s1",),
+        status="settled",
+        answer={"status": "executed", "result": {"answer": "92 bpm"}},
+        target=HEALTH,
+        type_=UI_ASK,
+        title="Heart",
+        question="What heart rate is too high?",
+    )
+    ask = command(HEALTH, UI_ASK, {"question": "Who should I assign to review issue 701?"})
+    proposal = asyncio.run(_wake_with_asked(decide(commands=[ask]), unrelated))
+    (draft,) = proposal.commands
+    assert "options" not in draft.args
+
+
+def test_model_given_options_are_left_alone() -> None:
+    ask = command(
+        HEALTH,
+        UI_ASK,
+        {"question": "Who should I assign to review issue 701?", "options": ["Alice", "Bob"]},
+    )
+    proposal = asyncio.run(_wake_with_asked(decide(commands=[ask])))
+    (draft,) = proposal.commands
+    assert draft.args == {
+        "question": "Who should I assign to review issue 701?",
+        "options": ["Alice", "Bob"],
+    }
+
+
+def test_a_suggested_answer_passes_the_copied_content_record() -> None:
+    """#1066 review F1: the fill comes before the checks, so a past answer that copies an
+    entry's content is recorded as a dependency of the decision (provenance, revocation)."""
+    copying = work_delta(
+        "a1",
+        about=("s1",),
+        status="settled",
+        answer={
+            "status": "executed",
+            "result": {"answer": "Blood pressure 150/95 mmHg"},
+        },
+        target=HEALTH,
+        type_=UI_ASK,
+        title="Assign",
+        question="Who should I assign to review issue 685?",
+    )
+    ask = command(HEALTH, UI_ASK, {"question": "Who should I assign to review issue 701?"})
+    other = entry_delta(entry("s2", "Blood pressure 150/95 mmHg"))
+    proposal = asyncio.run(_wake_with_asked(decide(commands=[ask]), copying, other))
+    (draft,) = proposal.commands
+    assert draft.args["options"] == ["Blood pressure 150/95 mmHg"]
+    assert any(key.endswith("s2") for key in proposal.relied_on)
+
+
 def test_about_binding_gives_memory_refs_and_drops_unknown_ids() -> None:
     answer = decide(commands=[command(about=("s1", "s2", "ghost"))])
     proposal, _ = asyncio.run(_wake(answer))
@@ -123,6 +210,42 @@ def test_model_times_and_confidence_are_kept_in_range() -> None:
     proposal, _ = asyncio.run(_wake(answer))
     assert proposal.commands[0].expires_at == at(2)
     assert proposal.commands[0].confidence == 1.0
+
+
+def _ask(expires_at: str | None) -> dict[str, Any]:
+    return command(
+        target=SHELL,
+        type_=UI_ASK,
+        args={"question": "Run on Saturday?", "options": ["yes", "no"]},
+        expires_at=expires_at,
+    )
+
+
+def _asking(answer: dict[str, Any]) -> CommandProposal:
+    proposal, _ = asyncio.run(_wake(answer, clear_shell=True))
+    return proposal
+
+
+def test_a_ui_ask_deadline_past_the_default_lifetime_is_capped() -> None:
+    """#1043: the desktop window closes a question at its ``expires_at`` even while the feed
+    cannot be read, so a Commander-set deadline may not outlive the expiry policy's own."""
+    proposal = _asking(decide(commands=[_ask(at(48).isoformat())]))
+    assert proposal.commands[0].expires_at == at(24)
+    assert "capped" in proposal.review
+
+
+def test_a_ui_ask_deadline_within_the_lifetime_and_a_shorter_one_are_kept() -> None:
+    proposal = _asking(decide(commands=[_ask(at(2).isoformat())]))
+    assert proposal.commands[0].expires_at == at(2)
+    assert "capped" not in proposal.review
+    proposal = _asking(decide(commands=[_ask(at(0.5).isoformat())]))
+    assert proposal.commands[0].expires_at == at(0.5)
+
+
+def test_only_a_ui_ask_deadline_is_capped() -> None:
+    """A tool command may carry a longer life: only a question's window waits on its expiry."""
+    proposal, _ = asyncio.run(_wake(decide(commands=[command(expires_at=at(48).isoformat())])))
+    assert proposal.commands[0].expires_at == at(48)
 
 
 def test_dispatch_budget_derives_from_the_deadline() -> None:

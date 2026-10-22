@@ -15,6 +15,13 @@ TOKEN = "offline-gmail-upstream-token"
 # The fake's own "now", so `newer_than:` never depends on when a test runs.
 NOW = datetime(2026, 10, 18, tzinfo=UTC)
 CONTROL = "offline-gmail-control-key"
+_TYPES = {
+    "messagesAdded": "messageAdded",
+    "messagesDeleted": "messageDeleted",
+    "labelsAdded": "labelAdded",
+    "labelsRemoved": "labelRemoved",
+}
+"""A history record's key → the ``historyTypes`` value that asks for it."""
 
 
 class FakeGmail:
@@ -22,11 +29,13 @@ class FakeGmail:
 
     def __init__(self, *, page_size: int = 2) -> None:
         self.records: dict[str, dict[str, Any]] = {}
-        self.history: list[tuple[int, str]] = []
+        self.history: list[tuple[int, dict[str, Any]]] = []
         self.sequence, self.minimum, self.page_size = 1, 1, page_size
         self.requests: list[tuple[str, str]] = []
+        self.history_types: list[list[str]] = []
         self.unavailable: int | None = None
         self.message_failures: dict[str, int] = {}
+        self.thread_failures: dict[str, int] = {}
         self.server: ThreadingHTTPServer | None = None
         self.worker: threading.Thread | None = None
         self.lock = threading.RLock()
@@ -39,13 +48,15 @@ class FakeGmail:
         *,
         labels: list[str] | None = None,
         received_at: datetime | None = None,
+        thread: str | None = None,
     ) -> None:
         received_at = received_at or self.now - timedelta(days=1)
         with self.lock:
             self.sequence += 1
+            thread_id = thread or "thread-" + identifier
             self.records[identifier] = {
                 "id": identifier,
-                "threadId": "thread-" + identifier,
+                "threadId": thread_id,
                 "internalDate": str(int(received_at.timestamp() * 1000)),
                 "snippet": "Test mail snippet.",
                 "labelIds": labels or ["INBOX", "UNREAD"],
@@ -58,7 +69,70 @@ class FakeGmail:
                     "body": {"data": base64.urlsafe_b64encode(b"Test mail body.").decode()},
                 },
             }
-            self.history.append((self.sequence, identifier))
+            self.history.append(
+                (
+                    self.sequence,
+                    {"messagesAdded": [{"message": {"id": identifier, "threadId": thread_id}}]},
+                )
+            )
+
+    def archive(self, identifier: str) -> None:
+        """Remove INBOX from a message, as archiving its thread does; report labelRemoved."""
+        self.relabel(identifier, add=(), remove=("INBOX",))
+
+    def read(self, identifier: str) -> None:
+        """Remove UNREAD from a message, as reading it does; report labelRemoved."""
+        self.relabel(identifier, add=(), remove=("UNREAD",))
+
+    def trash(self, identifier: str) -> None:
+        """Add TRASH and remove INBOX from a message; report labelAdded and labelRemoved."""
+        self.relabel(identifier, add=("TRASH",), remove=("INBOX",))
+
+    def delete(self, identifier: str) -> None:
+        """Forget a message, as a trashed message's auto-purge does; report messageDeleted."""
+        with self.lock:
+            self.sequence += 1
+            record = self.records.pop(identifier, None)
+            thread_id = record["threadId"] if record else identifier
+            self.history.append(
+                (
+                    self.sequence,
+                    {"messagesDeleted": [{"message": {"id": identifier, "threadId": thread_id}}]},
+                )
+            )
+
+    def relabel(
+        self, identifier: str, *, add: tuple[str, ...] = (), remove: tuple[str, ...] = ()
+    ) -> None:
+        """Add and remove labels on a message; report labelAdded and labelRemoved."""
+        with self.lock:
+            record = self.records[identifier]
+            for labels, key in ((add, "labelsAdded"), (remove, "labelsRemoved")):
+                if not labels:
+                    continue
+                self.sequence += 1
+                if key == "labelsAdded":
+                    record["labelIds"] = list(dict.fromkeys([*record["labelIds"], *labels]))
+                else:
+                    record["labelIds"] = [
+                        label for label in record["labelIds"] if label not in labels
+                    ]
+                self.history.append(
+                    (
+                        self.sequence,
+                        {
+                            key: [
+                                {
+                                    "message": {
+                                        "id": identifier,
+                                        "threadId": record["threadId"],
+                                    },
+                                    "labelIds": list(labels),
+                                }
+                            ]
+                        },
+                    )
+                )
 
     def respond(self, request: httpx.Request) -> httpx.Response:
         with self.lock:
@@ -90,10 +164,13 @@ class FakeGmail:
                 start = int(params["startHistoryId"])
                 if start < self.minimum:
                     return httpx.Response(404)
+                types = params.get_list("historyTypes")
+                self.history_types.append(types)
+                # Like Gmail, a record lists only the change types the request asked for.
                 records = [
-                    {"id": str(seq), "messagesAdded": [{"message": {"id": identifier}}]}
-                    for seq, identifier in self.history
-                    if seq > start
+                    {"id": str(seq), **body}
+                    for seq, body in self.history
+                    if seq > start and (not types or any(_TYPES[key] in types for key in body))
                 ]
                 return self._page(records, params, "history", historyId=str(self.sequence))
             if request.url.path == root + "/messages":
@@ -102,7 +179,7 @@ class FakeGmail:
                     return httpx.Response(400, json={"error": "unsupported query"})
                 return self._page(
                     [
-                        {"id": identifier}
+                        {"id": identifier, "threadId": record["threadId"]}
                         for identifier, record in self.records.items()
                         if matches(record)
                     ],
@@ -115,7 +192,33 @@ class FakeGmail:
                     return httpx.Response(self.message_failures[identifier])
                 if identifier in self.records:
                     return httpx.Response(200, json=copy.deepcopy(self.records[identifier]))
+            if request.url.path.startswith(root + "/threads/"):
+                return self._thread(request.url.path.removeprefix(root + "/threads/"), params)
             return httpx.Response(404)
+
+    def _thread(self, identifier: str, params: httpx.QueryParams) -> httpx.Response:
+        """``threads.get`` in ``minimal`` or ``metadata`` format: every message's labels, and
+        with ``metadata`` the headers named by ``metadataHeaders``; 404 once no message is left."""
+        if identifier in self.thread_failures:
+            return httpx.Response(self.thread_failures[identifier])
+        wanted = {name.lower() for name in params.get_list("metadataHeaders")}
+        messages = []
+        for record in self.records.values():
+            if record["threadId"] != identifier:
+                continue
+            message = {
+                key: copy.deepcopy(record[key])
+                for key in ("id", "threadId", "labelIds", "internalDate", "snippet")
+            }
+            if params.get("format") == "metadata":
+                headers = record["payload"]["headers"]
+                message["payload"] = {
+                    "headers": [h for h in headers if h["name"].lower() in wanted]
+                }
+            messages.append(message)
+        if not messages:
+            return httpx.Response(404)
+        return httpx.Response(200, json={"id": identifier, "messages": messages})
 
     def _query(self, query: str) -> Any:
         """Only `-in:<label>` and `newer_than:<n>d`; anything else is refused, not ignored."""

@@ -36,6 +36,9 @@
 // question also opens the question window, whose answer goes to the feed, and an answer in the
 // feed closes it (#738, ADR-0038 Amendment 1). A connector's notice is in the feed too: both
 // paths claim its command id (`claimOnce`), so it is shown once.
+//
+// Language (#1042): every word the shell writes itself goes through i18n.js's `t`, in the language
+// the owner picked in the GUI (the page reports it at boot), else the system's.
 
 "use strict";
 
@@ -47,6 +50,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { applyMove, backupFolder, checkMove, sameDisk, writeBackupDir } = require("./backup");
 const { askPage, explainText } = require("./askpage");
+const { LANGUAGES, fromSystem, htmlLang, language, readPick, t, use, writePick } = require("./i18n");
 const { rotatingLog } = require("./logfile");
 const { startNotices } = require("./notices");
 const { watchInbox } = require("./inbox");
@@ -150,7 +154,7 @@ async function ensurePpma() {
     ) {
       return {
         ok: false,
-        reason: `PPMA is already running on port ${PORT}, but it appears to be an older or incompatible version. Quit the existing PPMA process and reopen the PPMA desktop app to finish updating.`,
+        reason: t("PPMA is already running on port {port}, but it appears to be an older or incompatible version. Quit the existing PPMA process and reopen the PPMA desktop app to finish updating.", { port: PORT }),
       };
     }
     return { ok: true };
@@ -162,7 +166,7 @@ async function ensurePpma() {
     return {
       ok: false,
       logPath,
-      reason: `Another program (or an older PPMA without the app) is using port ${PORT}. Stop it, or set "port" in ~/.config/ppma/desktop.json.`,
+      reason: t('Another program (or an older PPMA without the app) is using port {port}. Stop it, or set "port" in ~/.config/ppma/desktop.json.', { port: PORT }),
     };
   }
   const command = ppmaCommand();
@@ -203,16 +207,16 @@ async function ensurePpma() {
     }
     // Pipes a grandchild still holds would delay "close": don't wait the whole 30 s for it.
     setTimeout(() => {
-      exited ??= `PPMA exited (${signal ?? code})`;
+      exited ??= t("PPMA exited ({code})", { code: signal ?? code });
     }, 1000);
   });
   // Explain the exit on "close", not "exit": only then is the child's output fully read.
   launched.on("close", (code, signal) => {
     log.close();
-    exited ??= staleLockReason(output, PORT) ?? `PPMA exited (${signal ?? code})`;
+    exited ??= staleLockReason(output, PORT) ?? t("PPMA exited ({code})", { code: signal ?? code });
   });
   launched.on("error", (error) => {
-    exited = `Couldn't start ${command}: ${error.message}`;
+    exited = t("Couldn't start {command}: {error}", { command, error: error.message });
   });
   for (let i = 0; i < 60 && exited === null; i += 1) {
     if (await ppmaIsUp()) {
@@ -223,12 +227,12 @@ async function ensurePpma() {
       return {
         ok: false,
         logPath,
-        reason: "PPMA needs an update before model settings can be used. Quit PPMA, update the installed PPMA service, and reopen the desktop app.",
+        reason: t("PPMA needs an update before model settings can be used. Quit PPMA, update the installed PPMA service, and reopen the desktop app."),
       };
     }
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
-  return { ok: false, logPath, reason: exited ?? "PPMA didn't answer within 30 seconds" };
+  return { ok: false, logPath, reason: exited ?? t("PPMA didn't answer within 30 seconds") };
 }
 
 function createWindow({ waitForPpma = !ppmaReady } = {}) {
@@ -269,7 +273,7 @@ function createWindow({ waitForPpma = !ppmaReady } = {}) {
   });
   if (waitForPpma) {
     win.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(
-      "<!doctype html><meta charset=utf-8><title>PPMA</title><style>body{margin:0;display:grid;place-items:center;height:100vh;background:#171914;color:#f4f0e6;font:14px system-ui}main{text-align:center}h1{font:400 30px Georgia}p{color:#b9b8aa}</style><main><h1>PPMA</h1><p>Connecting to PPMA…</p></main>",
+      `<!doctype html><html lang="${htmlLang()}"><meta charset=utf-8><title>PPMA</title><style>body{margin:0;display:grid;place-items:center;height:100vh;background:#171914;color:#f4f0e6;font:14px system-ui}main{text-align:center}h1{font:400 30px Georgia}p{color:#b9b8aa}</style><main><h1>PPMA</h1><p>${escapeHtml(t("Connecting to PPMA…"))}</p></main>`,
     ));
   } else {
     win.loadURL(HOME_URL);
@@ -278,7 +282,7 @@ function createWindow({ waitForPpma = !ppmaReady } = {}) {
 }
 
 function startupPage() {
-  return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  return `<!doctype html><html lang="${htmlLang()}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>PPMA</title><style>
 *{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;overflow:hidden;
   color:#f4f0e6;background:#171914;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
@@ -293,8 +297,8 @@ button{position:absolute;right:22px;bottom:18px;color:#c7c5b8;background:transpa
   font:inherit;font-size:12px;cursor:pointer;opacity:.75}button:hover{opacity:1}
 @keyframes breathe{50%{transform:scale(1.06);opacity:.65}}
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important}}
-</style><main class="scene"><div class="glow"></div><div class="mark"></div><div class="content"><h1>PPMA</h1><div class="status">A MOMENT, THEN WE BEGIN</div></div>
-<button type="button" onclick="window.ppmaStartup.skip()">Skip</button></main>`;
+</style><main class="scene"><div class="glow"></div><div class="mark"></div><div class="content"><h1>PPMA</h1><div class="status">${escapeHtml(t("A MOMENT, THEN WE BEGIN"))}</div></div>
+<button type="button" onclick="window.ppmaStartup.skip()">${escapeHtml(t("Skip"))}</button></main>`;
 }
 
 function showStartup() {
@@ -352,17 +356,18 @@ function showStartError(started) {
     width: 480,
     height: 260,
     resizable: false,
-    title: "PPMA couldn't start",
+    title: t("PPMA couldn't start"),
     backgroundColor: "#f6f3ec",
     webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
-  const html = `<!doctype html><meta charset="utf-8"><title>PPMA couldn't start</title>
+  const log = `<code>${escapeHtml(started.logPath ?? t("none"))}</code>`;
+  const html = `<!doctype html><html lang="${htmlLang()}"><meta charset="utf-8"><title>${escapeHtml(t("PPMA couldn't start"))}</title>
 <style>body{font:14px/1.5 -apple-system,system-ui,sans-serif;margin:28px;color:#1f1d19;background:#f6f3ec}
 h1{font:400 22px ui-serif,Georgia,serif;margin:0 0 10px}p{margin:0 0 10px}
 code{font:12px ui-monospace,Menlo,monospace;color:#6f6a60;word-break:break-all}
 @media (prefers-color-scheme:dark){body{background:#141512;color:#ece8de}code{color:#a19c90}}</style>
-<h1>PPMA couldn't start.</h1><p>${escapeHtml(started.reason)}</p>
-<p>Log: <code>${escapeHtml(started.logPath ?? "none")}</code></p><p>Close this window to quit.</p>`;
+<h1>${escapeHtml(t("PPMA couldn't start."))}</h1><p>${escapeHtml(started.reason)}</p>
+<p>${escapeHtml(t("Log: {path}")).replace("{path}", () => log)}</p><p>${escapeHtml(t("Close this window to quit."))}</p>`;
   errorWindow.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html));
   errorWindow.webContents.on("will-navigate", (event) => event.preventDefault());
   errorWindow.on("closed", () => app.quit());
@@ -385,29 +390,34 @@ function createTray() {
   const refresh = () =>
     tray.setContextMenu(
       Menu.buildFromTemplate([
-        { label: "Open PPMA", click: showWindow },
+        { label: t("Open PPMA"), click: showWindow },
         // Until the owner saw a test notification (#908): the OS may be hiding PPMA's notifications.
-        notifyState.status() !== "ok" && { label: "Check that PPMA can notify you…", click: openNotifyCheck },
+        notifyState.status() !== "ok" && { label: t("Check that PPMA can notify you…"), click: openNotifyCheck },
         { type: "separator" },
-        { label: `Running on 127.0.0.1:${PORT}${sidecar ? ` (${AUTH} auth)` : " (attached)"}`, enabled: false },
+        {
+          label: sidecar
+            ? t("Running on 127.0.0.1:{port} ({auth} auth)", { port: PORT, auth: AUTH })
+            : t("Running on 127.0.0.1:{port} (attached)", { port: PORT }),
+          enabled: false,
+        },
         { label: versionLabel(INSTALL), enabled: false },
         {
           // Only for the PPMA this shell started: quitting the app does not stop an attached one,
           // which would keep running from the environment the installer replaces.
-          label: updating ? "Updating PPMA…" : sidecar ? updateLabel(INSTALL) : "Update (quit the attached PPMA first)",
+          label: updating ? t("Updating PPMA…") : sidecar ? updateLabel(INSTALL) : t("Update (quit the attached PPMA first)"),
           enabled: !updating && !moving && !changingCliIsolation && sidecar !== null && fs.existsSync(INSTALLER),
           click: updatePpma,
         },
         process.platform === "win32" && {
           label: process.env.PPMA_AGENT_SANDBOX === "off"
-            ? "Disable unisolated CLI (restart PPMA)"
-            : "Allow unisolated CLI for this session…",
+            ? t("Disable unisolated CLI (restart PPMA)")
+            : t("Allow unisolated CLI for this session…"),
           enabled: sidecar !== null && !changingCliIsolation && !updating && !moving,
           click: toggleWindowsCliIsolation,
         },
         // Login items are a macOS/Windows API; Linux autostart (XDG) is not wired yet.
         process.platform !== "linux" && {
-          label: "Open at login",
+          label: t("Open at login"),
           type: "checkbox",
           checked: app.getLoginItemSettings().openAtLogin,
           click: (item) => {
@@ -416,7 +426,7 @@ function createTray() {
           },
         },
         { type: "separator" },
-        { label: "Quit PPMA", click: () => app.quit() },
+        { label: t("Quit PPMA"), click: () => app.quit() },
       ].filter(Boolean)),
     );
   refreshTray = refresh;
@@ -437,12 +447,12 @@ async function toggleWindowsCliIsolation() {
   if (enabling) {
     const question = {
       type: "warning",
-      buttons: ["Cancel", "Allow for this session"],
+      buttons: [t("Cancel"), t("Allow for this session")],
       defaultId: 0,
       cancelId: 0,
       noLink: true,
-      message: "Run local model CLIs without process isolation?",
-      detail: "On Windows, unisolated Claude Code, Codex and OpenCode can read PPMA's local token and data. Only allow trusted tools, prompts and files. This permission ends when PPMA quits.",
+      message: t("Run local model CLIs without process isolation?"),
+      detail: t("On Windows, unisolated Claude Code, Codex and OpenCode can read PPMA's local token and data. Only allow trusted tools, prompts and files. This permission ends when PPMA quits."),
     };
     const currentWindow = win && !win.isDestroyed() ? win : null;
     let response;
@@ -487,10 +497,12 @@ async function toggleWindowsCliIsolation() {
       }
       await dialog.showMessageBox({
         type: "error",
-        message: "PPMA couldn't restart with the requested CLI isolation.",
-        detail: String(started.reason ?? "Unknown error")
-          + (recovered.ok ? "" : " Previous settings could not be restarted; quit PPMA and retry.")
-          + (recovered.ok ? "" : " Do not assume the backend has stopped."),
+        message: t("PPMA couldn't restart with the requested CLI isolation."),
+        detail: recovered.ok
+          ? String(started.reason ?? t("Unknown error"))
+          : t("{reason} Previous settings could not be restarted; quit PPMA and retry. Do not assume the backend has stopped.", {
+            reason: String(started.reason ?? t("Unknown error")),
+          }),
       });
       return;
     }
@@ -503,11 +515,11 @@ async function toggleWindowsCliIsolation() {
     await dialog.showMessageBox({
       type: "error",
       message: applied
-        ? "PPMA changed CLI isolation, but couldn't refresh its window."
-        : "PPMA couldn't show the CLI isolation result.",
+        ? t("PPMA changed CLI isolation, but couldn't refresh its window.")
+        : t("PPMA couldn't show the CLI isolation result."),
       detail: applied
-        ? `The backend uses the requested isolation setting. ${detail}`
-        : `Check the backend before retrying. ${detail}`,
+        ? t("The backend uses the requested isolation setting. {detail}", { detail })
+        : t("Check the backend before retrying. {detail}", { detail }),
     }).catch(() => {});
   } finally {
     changingCliIsolation = false;
@@ -528,20 +540,20 @@ async function updatePpma() {
   const failed = (detail) => {
     updating = false;
     refreshTray();
-    if (detail) dialog.showMessageBox({ type: "error", message: "PPMA couldn't update.", detail }).catch(() => {});
+    if (detail) dialog.showMessageBox({ type: "error", message: t("PPMA couldn't update."), detail }).catch(() => {});
   };
   let response;
   try {
     refreshTray();
     ({ response } = await dialog.showMessageBox({
       type: "question",
-      buttons: ["Update and restart", "Cancel"],
+      buttons: [t("Update and restart"), t("Cancel")],
       defaultId: 0,
       cancelId: 1,
-      message: updateLabel(INSTALL).replace("…", "?"),
-      detail:
-        `Installed: ${versionLabel(INSTALL)}.\n` +
-        "PPMA quits, installs, and opens again in a minute or two. Your data and settings are kept.",
+      message: updateLabel(INSTALL).replace("…", t("?")),
+      detail: t("Installed: {version}.\nPPMA quits, installs, and opens again in a minute or two. Your data and settings are kept.", {
+        version: versionLabel(INSTALL),
+      }),
     }));
   } catch (error) {
     return failed(String(error?.message ?? error));
@@ -582,7 +594,7 @@ async function updatePpma() {
     // Reached only if the installer ends without quitting the app; a non-zero exit is a failure.
     child.on("exit", (code) => {
       cleanUpdateDir();
-      failed(code === 0 ? null : `See ${logPath}.`);
+      failed(code === 0 ? null : t("See {path}.", { path: logPath }));
     });
     child.on("error", (error) => {
       cleanUpdateDir();
@@ -613,6 +625,25 @@ ipcMain.handle("ppma:setup-token", async (event) => {
 /** Only PPMA's own page (the main window on PPMA's origin) may ask the shell about the backup. */
 const fromPage = (event) => Boolean(event.senderFrame && event.senderFrame.url.startsWith(ORIGIN + "/"));
 
+// ------------------------------------------------------------------ language (#1042)
+
+/** This computer's language, as the page's "Same as this computer" reads it. */
+const systemLanguage = () => fromSystem([...(app.getPreferredSystemLanguages?.() ?? []), app.getLocale()]);
+
+/** The page's pick ("en", "zh", or null to follow the system), kept for the next start. */
+ipcMain.handle("ppma:language", (event, pick) => {
+  if (!fromPage(event)) return null;
+  const code = LANGUAGES.includes(pick) ? pick : null;
+  try {
+    writePick(code);
+  } catch (error) {
+    console.error(`The language choice was not saved: ${error?.message ?? error}`); // still applies now
+  }
+  use(code ?? systemLanguage());
+  refreshTray();
+  return language();
+});
+
 // ------------------------------------------------------------------ can PPMA notify you? (#908)
 
 const checkView = () => ({
@@ -625,7 +656,7 @@ ipcMain.handle("ppma:notify-check", (event) => (fromPage(event) ? checkView() : 
 
 ipcMain.handle("ppma:notify-test", (event) => {
   if (!fromPage(event)) return null;
-  const shown = showNotice({ title: "PPMA test notification", body: "If you can see this, PPMA can reach you.", kind: "update" });
+  const shown = showNotice({ title: t("PPMA test notification"), body: t("If you can see this, PPMA can reach you."), kind: "update" });
   if (shown) notifyState.recordTest();
   return { shown };
 });
@@ -659,7 +690,7 @@ let restartingSidecar = false;
 /** Stop the sidecar this shell started and start it again (with the current backupDir). */
 async function restartSidecar() {
   if (restartingSidecar) {
-    return { ok: false, reason: "PPMA is already restarting." };
+    return { ok: false, reason: t("PPMA is already restarting.") };
   }
   restartingSidecar = true;
   try {
@@ -672,7 +703,7 @@ async function restartSidecar() {
         await new Promise((resolve) => setTimeout(resolve, 200));
       }
       if (await portAnswers()) {
-        return { ok: false, reason: "The old PPMA backend is still using this port. Quit it before retrying." };
+        return { ok: false, reason: t("The old PPMA backend is still using this port. Quit it before retrying.") };
       }
     }
     const started = await ensurePpma();
@@ -695,9 +726,9 @@ ipcMain.handle("ppma:backup-disk", (event, location) => {
     same_disk: sidecar !== null && typeof location === "string" && location ? sameDisk(location, DATA_DIR) : null,
     movable: !process.env.PPMA_BACKUP_DIR && sidecar !== null,
     reason: process.env.PPMA_BACKUP_DIR
-      ? "PPMA_BACKUP_DIR is set, and it decides where the backup goes."
+      ? t("PPMA_BACKUP_DIR is set, and it decides where the backup goes.")
       : sidecar === null
-        ? "This PPMA wasn't started by the desktop app, so the app can't restart it with a new backup folder."
+        ? t("This PPMA wasn't started by the desktop app, so the app can't restart it with a new backup folder.")
         : null,
   };
 });
@@ -709,9 +740,9 @@ ipcMain.handle("ppma:backup-disk", (event, location) => {
 ipcMain.handle("ppma:pick-folder", async (event) => {
   if (!fromPage(event)) return null;
   const picked = await dialog.showOpenDialog(win, {
-    title: "Add a repository",
-    message: "Choose a Git repository's folder. PPMA watches it from now on.",
-    buttonLabel: "Watch",
+    title: t("Add a repository"),
+    message: t("Choose a Git repository's folder. PPMA watches it from now on."),
+    buttonLabel: t("Watch"),
     properties: ["openDirectory"],
   });
   return picked.canceled || picked.filePaths.length === 0 ? null : picked.filePaths[0];
@@ -727,18 +758,18 @@ let moving = false;
 ipcMain.handle("ppma:move-backup", async (event) => {
   if (!fromPage(event) || moving) return null;
   if (updating || changingCliIsolation || restartingSidecar) {
-    return { ok: false, reason: "PPMA is restarting or updating; retry the backup move afterwards." };
+    return { ok: false, reason: t("PPMA is restarting or updating; retry the backup move afterwards.") };
   }
   if (process.env.PPMA_BACKUP_DIR || sidecar === null) {
-    return { ok: false, reason: "The desktop app can't move this PPMA's backup (see above)." };
+    return { ok: false, reason: t("The desktop app can't move this PPMA's backup (see above).") };
   }
   moving = true;
   refreshTray();
   try {
     const picked = await dialog.showOpenDialog(win, {
-      title: "Back up PPMA to another disk",
-      message: "Choose a folder on another disk. PPMA keeps its backup in a ppma-backup folder inside it.",
-      buttonLabel: "Back up here",
+      title: t("Back up PPMA to another disk"),
+      message: t("Choose a folder on another disk. PPMA keeps its backup in a ppma-backup folder inside it."),
+      buttonLabel: t("Back up here"),
       properties: ["openDirectory", "createDirectory"],
     });
     if (picked.canceled || picked.filePaths.length === 0) return { ok: false, cancelled: true };
@@ -773,7 +804,7 @@ function showNotice(notice, onClick = showWindow) {
   if (!Notification.isSupported()) return false;
   const note = new Notification({
     title: notice.title,
-    subtitle: notice.subtitle ?? (notice.kind === "attention" ? "Needs your attention" : undefined),
+    subtitle: notice.subtitle ?? (notice.kind === "attention" ? t("Needs your attention") : undefined),
     body: notice.body,
   });
   shownNotes.add(note);
@@ -852,6 +883,25 @@ async function answerFeed(space, id, body) {
   }
 }
 
+/** Dismiss a feed question as the owner, as the page does; false when the feed refused it (#1043). */
+async function dismissFeed(space, id) {
+  const token = ownerToken(CONFIG_DIR, process.env);
+  if (!token || space !== "me" || !feedTrusted) return false;
+  try {
+    const response = await fetch(`${ORIGIN}/_local/feed/${encodeURIComponent(id)}/dismiss`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "X-PPMA-Setup-Token": token,
+      },
+      signal: AbortSignal.timeout(10000),
+    });
+    return response.ok; // 409: closed in the feed first (answered, dismissed or expired)
+  } catch {
+    return false;
+  }
+}
+
 const asking = new Map(); // webContents id -> { question, submit }
 const RECEIVED_SHOWN_MS = 1200; // how long a window says "Received" before it closes (#739)
 
@@ -860,8 +910,15 @@ const RECEIVED_SHOWN_MS = 1200; // how long a window says "Received" before it c
  * closes. With `deliver(result)` (resolving true when PPMA took the answer), the window stays
  * open while the answer is delivered: it says "Received" and closes when it was taken, and says
  * why not, keeping its buttons, when it was not (#739). Without it, an answer closes the window.
+ * `activity()` fires when the person interacts with the window (typed text), so an unattended
+ * window with an answer being written in is not closed for idle (#1043).
+ * A window the person closes is a dismissal (#1043): the OS close button means the same as the
+ * page's ×, so both settle {status: "dismissed"}. Every other close is not one — the watcher's
+ * abort (answered, dismissed or expired in the feed, idle, expiry), "Received", *Ask me later*
+ * and the app quitting each settle their own status first, so the OS close only ever names an
+ * unsettled window the person closed (or one the quitting app is closing: "closed").
  */
-function showAsk(question, signal, deliver = null) {
+function showAsk(question, signal, deliver = null, activity = null) {
   return new Promise((resolve) => {
     const window = new BrowserWindow({
       width: 560,
@@ -888,27 +945,44 @@ function showAsk(question, signal, deliver = null) {
       if (!window.isDestroyed()) window.close();
     };
     let delivering = false;
+    let taken = false; // PPMA took the person's answer: "Received" shows until the window closes
+    let closedWhileDelivering = false; // the person closed it while the answer was on its way
     const submit = async (result) => {
-      if (settled || delivering) return { ok: false, error: "Already sent." };
+      if (settled || delivering) return { ok: false, error: t("Already sent.") };
       if (!deliver || result.status !== "answered") {
         settle(result);
         return { ok: true };
       }
       delivering = true;
-      let taken = false;
       try {
         taken = await deliver(result);
       } catch {
         taken = false;
       }
       delivering = false;
-      if (!taken) return { ok: false, error: "PPMA did not take your answer: it may be restarting, or the question was answered in PPMA. Try again, or open PPMA." };
+      // #1077 review F6: the window went while the answer was on its way. A taken answer is
+      // delivered; one PPMA did not take goes back to the watcher, which retries it and reopens
+      // the window while the question is still open, so the answer is not lost.
+      if (closedWhileDelivering) {
+        settle(taken ? { ...result, delivered: true } : result);
+        return { ok: taken };
+      }
+      if (!taken) return { ok: false, error: t("PPMA did not take your answer: it may be restarting, or the question was answered in PPMA. Try again, or open PPMA.") };
       setTimeout(() => settle({ ...result, delivered: true }), RECEIVED_SHOWN_MS);
       return { ok: true };
     };
-    asking.set(id, { question, submit });
+    asking.set(id, { question, submit, activity });
     signal.addEventListener("abort", () => settle({ status: "closed" }), { once: true });
-    window.on("closed", () => settle({ status: "closed" }));
+    // #1043: this line only ever names a close nothing else settled: the person's (the OS close
+    // button, a dismissal like the page's ×) or the quitting app's (not a dismissal). A close
+    // while an answer is on its way or was just taken is no dismissal either (#1077 review F5).
+    window.on("closed", () => {
+      if (delivering && !quitting) {
+        closedWhileDelivering = true; // submit settles once the answer is taken or refused
+        return;
+      }
+      settle({ status: quitting || taken ? "closed" : "dismissed" });
+    });
     window.webContents.on("will-navigate", (event) => event.preventDefault());
     window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     window.once("ready-to-show", () => {
@@ -922,16 +996,24 @@ function showAsk(question, signal, deliver = null) {
 
 ipcMain.handle("ppma-ask:answer", async (event, answer) => {
   const open = asking.get(event.sender.id);
-  if (!open || !answer || typeof answer !== "object") return { ok: false, error: "This question is closed." };
+  if (!open || !answer || typeof answer !== "object") return { ok: false, error: t("This question is closed.") };
   const { question, submit } = open;
   if (answer.later === true) return submit({ status: "later" });
+  if (answer.dismiss === true) return submit({ status: "dismissed" });
   if (Number.isInteger(answer.choice) && question.choices[answer.choice]) {
     return submit({ status: "answered", answer: question.choices[answer.choice].label });
   }
   if (question.freeText && typeof answer.text === "string" && answer.text.trim()) {
     return submit({ status: "answered", answer: answer.text.trim().slice(0, 4000) });
   }
-  return { ok: false, error: "That is not an answer this question takes." };
+  return { ok: false, error: t("That is not an answer this question takes.") };
+});
+
+ipcMain.handle("ppma-ask:activity", (event, draft) => {
+  // #1043: the person is writing an answer; the watcher restarts its idle clock, and holds it
+  // while unsent text is there (#1077 review F1).
+  asking.get(event.sender.id)?.activity?.(draft !== false);
+  return { ok: true };
 });
 
 /** Why the question was asked: PPMA's explanation of the decision, read as the owner. */
@@ -1001,6 +1083,7 @@ if (!app.requestSingleInstanceLock()) {
       app.quit();
       return;
     }
+    use(readPick() ?? systemLanguage()); // the tray speaks it before any window opens
     createTray();
     const hidden = process.argv.includes("--hidden") || app.getLoginItemSettings().wasOpenedAtLogin === true;
     if (!hidden) showStartup();
@@ -1030,6 +1113,7 @@ if (!app.requestSingleInstanceLock()) {
       claim: (id) => Notification.isSupported() && claimOnce(id),
       ask: showAsk,
       answer: answerFeed,
+      dismiss: dismissFeed,
     });
     // Started at login: stay in the tray. (Electron 44 dropped openAsHidden/wasOpenedAsHidden;
     // macOS reports wasOpenedAtLogin, Windows passes the --hidden arg we registered.)

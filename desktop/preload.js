@@ -2,7 +2,8 @@
 // on request, the local setup token and the backup's disk and move (#464) and a picked folder (#663); nothing else from Node or
 // Electron. A click on an inbox notification (#629) tells the page which feed item to show. The
 // page can send a test notification and record whether the owner saw it (#908); the tray's
-// "Check that PPMA can notify you…" sends the page to that check.
+// "Check that PPMA can notify you…" sends the page to that check. The page reports the language
+// the owner picked (#1042), so the shell's tray, notifications and windows speak it too.
 
 "use strict";
 
@@ -25,6 +26,8 @@ ipcRenderer.on("ppma:open-notify-check", () => {
 contextBridge.exposeInMainWorld("ppmaShell", {
   platform: process.platform,
   setupToken: () => ipcRenderer.invoke("ppma:setup-token"),
+  /** The owner's language pick ("en", "zh", or null to follow the system); the shell's language. */
+  setLanguage: (code) => ipcRenderer.invoke("ppma:language", typeof code === "string" ? code : null),
   /** { same_disk: boolean|null, movable, reason } for the backup at `location`. */
   backupDisk: (location) => ipcRenderer.invoke("ppma:backup-disk", String(location ?? "")),
   /** Folder picker, desktop.json "backup_dir", sidecar restart: { ok, cancelled?, backup_dir?, reason? }. */

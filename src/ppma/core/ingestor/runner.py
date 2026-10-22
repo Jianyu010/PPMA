@@ -31,6 +31,7 @@ from ppma.core.ingestor.applying import (
     user_request_fallback,
 )
 from ppma.core.ingestor.holding import apply_holding
+from ppma.core.ingestor.liveness import apply_stream_liveness
 from ppma.core.ingestor.proposal import Replay, SurfaceProposal, build
 from ppma.core.ingestor.shrink import shrink
 from ppma.core.ingestor.surfaces import Surfaces, Thresholds, load, load_open_work
@@ -38,6 +39,7 @@ from ppma.core.ingestor.user_words import merge_restatements, supersede_contradi
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.categories import Category
 from ppma.core.surface.entry import Entries, EventSource
+from ppma.core.surface.layout import SurfaceLayouts
 from ppma.core.surface.primitives import Actor
 from ppma.core.surface.verb_types import Verb
 from ppma.hyper_agent.ports.ask import Agent
@@ -71,6 +73,7 @@ class Runner:
         ids: Callable[[], str],
         threshold: float,
         size_base: int,
+        layouts: SurfaceLayouts | None = None,
     ) -> None:
         self.state = state
         self.asks = Asks(agent, clock=clock)
@@ -79,6 +82,7 @@ class Runner:
         self.ids = ids
         self.threshold = threshold
         self.size_base = size_base
+        self.layouts = layouts
 
     async def snapshot(self) -> Registered:
         """The registry as it stands now (plug-ins are read fresh on every run)."""
@@ -125,6 +129,7 @@ class Runner:
             thresholds=registered.thresholds,
             default=self.threshold,
             size_base=self.size_base,
+            layouts=self.layouts,
         )
 
     async def fresh_surfaces(self, space: str, registered: Registered, fresh: Entries) -> Surfaces:
@@ -203,6 +208,12 @@ class Runner:
                 now=now,
             )
         )
+        # #603: a reconnect retires what a confirmed disconnect surfaced, keyed on the stream
+        # state PPMA itself observed, never on the model's judgment.
+        stream_lines, stream_deltas = await apply_stream_liveness(
+            self.state, replay.space, replay.events, surfaces, now=now
+        )
+        lines.extend(stream_lines)
         for actor in user_actors([item.actor for item in replay.pending]):
             # Rule 14 (#691): the user's newer word replaces what it contradicts, once.
             lines.extend(supersede_contradicted(surfaces.entries, surfaces.before, actor))
@@ -230,6 +241,7 @@ class Runner:
             rationale="; ".join(lines) if lines else "nothing changed",
             used=registered.versions,
             relied_on=applications.relied_on,
+            extra_deltas=stream_deltas,
         )
 
 

@@ -30,14 +30,14 @@ from ppma.core.facade.commits import Commit, decision, decision_kind, label_delt
 from ppma.core.facade.filtering import gate_tally
 from ppma.core.facade.locks import UrgentFirstLock
 from ppma.core.facade.reads import IntakeReads, complete, held_key, repointed
-from ppma.core.facade.streams import stream_delta, stream_status
+from ppma.core.facade.streams import newer_stream_deltas
 from ppma.core.facade.workers import review_worker
 from ppma.core.flow.labels import SENSITIVE
 from ppma.core.ingestor import progress as ingest_progress
 from ppma.core.ingestor.ingestor import Ingestor, Prepared, event_summary
 from ppma.core.ingestor.proposal import SurfaceProposal, WakeNote, event_app_refs
 from ppma.core.ingestor.surfaces import wake_key
-from ppma.core.liveness import StreamStatus
+from ppma.core.liveness import StreamStatus, stream_status
 from ppma.core.records import (
     COULD_NOT_ANSWER,
     INBOX_APP,
@@ -290,8 +290,6 @@ class Events:
                 return replace(handled, owed=(ContinuationTrigger(space, message.id),))
             return handled
         status = stream_status(message)
-        # The Core's copy of the app's stream state, in the same commit (TOOLS reads it, #609).
-        streams = (stream_delta(status),) if status is not None else ()
         if message.type == APP_HOLDER:
             # ADR-0039: who holds a piece of the app's work is a typed fact; no model reads it.
             proposal = await self._ingestor.record(
@@ -322,6 +320,10 @@ class Events:
                 decision_id=self._ids(),
                 fast=self._fast,
             )
+        # The Core's copy of the app's stream state, in the same commit (TOOLS reads it, #609),
+        # checked against the record held right before the commit, not before the model's intake
+        # (#603 review F9).
+        streams = await self._stream_records(space, status)
         handled = await self._commit_proposal(
             space,
             message,
@@ -410,8 +412,8 @@ class Events:
     ) -> Handled:
         """A final proposal (noise, or a failure for good) committed alone under the lock, on
         today's path (#859)."""
-        streams = (stream_delta(status),) if status is not None else ()
         async with self._lock(space).hold():
+            streams = await self._stream_records(space, status)  # read under the lock (F9)
             handled = await self._commit_proposal(
                 space,
                 message,
@@ -459,8 +461,9 @@ class Events:
         member but the holder gets a quiet ``Handled`` (review F5): the Runtime queues the
         burst's surface change once, from the holder's call, not once per member.
         """
-        streams = self._streams_of(members)
         try:
+            # Inside the ``try``: a failed read releases the other members too (review F8).
+            streams = await self._streams_of(space, members)
             committed = await self._commit_together(space, members, streams)
         except PermanentInferenceError:
             return await self._judge_apart(space, own_id, members)
@@ -569,7 +572,7 @@ class Events:
             proposal,
             decision_id=None,
             trigger=None,
-            extra=self._streams_of((member,)),
+            extra=await self._streams_of(space, (member,)),
             allow_reread=True,
         )
 
@@ -614,14 +617,21 @@ class Events:
             )
         return tuple(deltas)
 
-    def _streams_of(self, members: Sequence[Member]) -> tuple[Delta, ...]:
-        """The stream records the members' messages carry, committed with the burst (#609)."""
-        deltas: list[Delta] = []
-        for member in members:
-            status = stream_status(_prepared_of(member).message)
-            if status is not None:
-                deltas.append(stream_delta(status))
-        return tuple(deltas)
+    async def _stream_records(self, space: str, status: StreamStatus | None) -> tuple[Delta, ...]:
+        """The ``streams/<app>`` record one event's status carries, if newer than the one held."""
+        if status is None:
+            return ()
+        return await newer_stream_deltas(self._commit.state, space, (status,))
+
+    async def _streams_of(self, space: str, members: Sequence[Member]) -> tuple[Delta, ...]:
+        """The stream records the members' messages carry, committed with the burst (#609):
+        each app's latest, and only when newer than the record held (#603 review F7)."""
+        statuses = [
+            status
+            for member in members
+            if (status := stream_status(_prepared_of(member).message)) is not None
+        ]
+        return await newer_stream_deltas(self._commit.state, space, statuses)
 
     async def continue_ingest(self, trigger: ContinuationTrigger) -> Handled:
         """#405: the extract and jurisdiction an early wake left owed for one event.

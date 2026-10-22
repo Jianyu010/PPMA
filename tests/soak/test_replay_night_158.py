@@ -24,7 +24,9 @@ import ppma.bootstrap as bootstrap
 import ppma.bootstrap.wiring as wiring
 import ppma.runtime.observe.liveness as liveness
 from ppma.bootstrap import build
+from ppma.core.commander.work import WORK_PREFIX
 from ppma.core.facade.bursts import Bursts
+from ppma.core.records import INBOX_APP
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
 from ppma.hyper_agent.adapters.replay.cassette import ReplayMiss
@@ -119,6 +121,42 @@ def _bag(rows: list[dict[str, Any]], *, tap: bool = False) -> Counter[str]:
     )
 
 
+def _bag_difference(
+    recorded: list[dict[str, Any]],
+    replayed: list[dict[str, Any]],
+    *,
+    tap: bool = False,
+    limit: int = 20,
+) -> str:
+    """The entries that differ, whole, so a failure names its field instead of "one entry".
+
+    Both sides are multisets: concurrent rows may reorder but every field of every row is
+    compared. Only the first ``limit`` rows of each side are printed; the counts say whether
+    more remain.
+    """
+    before, after = _bag(recorded, tap=tap), _bag(replayed, tap=tap)
+    missing, extra = before - after, after - before
+    shown = "\n".join(f"  {row}" for row in list(missing.elements())[:limit])
+    added = "\n".join(f"  {row}" for row in list(extra.elements())[:limit])
+    return (
+        f"ledger bags differ ({sum(before.values())} recorded, {sum(after.values())} replayed):\n"
+        f"recorded only ({sum(missing.values())}):\n{shown}\n"
+        f"replayed only ({sum(extra.values())}):\n{added}"
+    )
+
+
+def _decision_rows(rows: list[dict[str, Any]], decision_ids: set[str]) -> list[dict[str, Any]]:
+    """The ledger's decision rows for ``decision_ids``, with the fields that identify a wake."""
+    return [
+        {
+            key: row.get(key)
+            for key in ("kind", "decision_id", "trigger", "activation", "rationale", "basis")
+        }
+        for row in rows
+        if row.get("kind") == "decision" and row.get("decision_id") in decision_ids
+    ]
+
+
 def _outcome_id_mapping(
     recorded: list[dict[str, Any]], replayed: list[dict[str, Any]]
 ) -> dict[str, str]:
@@ -183,9 +221,12 @@ def _outcome_id_mapping(
     # independently scheduled outcome decisions is unexpected and remains a failure.
     rec_set = set(recorded_ids)
     rep_set = {mapping.get(value, value) for value in replayed_ids}
+    only_recorded, only_replayed = rec_set - rep_set, rep_set - rec_set
     assert rec_set == rep_set, (
-        f"non-outcome decision IDs diverged: record_only={sorted(rec_set - rep_set)} "
-        f"replay_only={sorted(rep_set - rec_set)}"
+        f"non-outcome decision IDs diverged: record_only={sorted(only_recorded)} "
+        f"replay_only={sorted(only_replayed)}; "
+        f"held by recorded={_decision_rows(recorded, only_recorded)} "
+        f"held by replayed={_decision_rows(replayed, only_replayed)}"
     )
     return mapping
 
@@ -493,6 +534,28 @@ def test_dispatch_status_message_id_mapping_rejects_drift(changed: str) -> None:
         _dispatch_status_id_mapping(recorded, replayed)
 
 
+async def _wait_for_settled_work(app: Any) -> None:
+    """Wait until no command or dispatch is still owed a closing decision.
+
+    The commander wakes and closes finished work on the lane that answered it; a gate ask
+    composed while one of those wakes is still due renders a different ``open_work`` slice,
+    so the record and replay takes would ask different questions. Bounded, so a wake that
+    never closes its work names itself instead of hanging the night.
+    """
+    state = app.state.runtime._state
+    assert state is not None, "the soak app must keep state"
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + BARRIER_TIMEOUT
+    while True:
+        records = await state.list(scenario.SPACE, prefix=WORK_PREFIX)
+        pending = sorted(r.key for r in records if r.value.get("status") != "settled")
+        if not pending:
+            return
+        if loop.time() >= deadline:
+            raise AssertionError(f"work did not settle before the operations: {pending}")
+        await asyncio.sleep(0.01)
+
+
 def _pin_operation_ingress(monkeypatch: pytest.MonkeyPatch) -> None:
     """Accept concurrently scheduled app posts in the same event order on both takes.
 
@@ -511,6 +574,8 @@ def _pin_operation_ingress(monkeypatch: pytest.MonkeyPatch) -> None:
             return
         index = order[messages[0].id]
         stages = accepted.setdefault(self, [asyncio.Event() for _ in order])
+        if not index:
+            await _wait_for_settled_work(self._app)
         if index:
             try:
                 await asyncio.wait_for(stages[index - 1].wait(), timeout=BARRIER_TIMEOUT)
@@ -525,6 +590,51 @@ def _pin_operation_ingress(monkeypatch: pytest.MonkeyPatch) -> None:
             stages[index].set()
 
     monkeypatch.setattr(driver.Night, "_post", ordered_post)
+
+
+def _pin_transport_observation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Observe the connected streams once, before any history event, in a fixed order.
+
+    The liveness observer is the last event producer outside the test's barriers: its
+    background loop polls once a second, so the ``ppma.app_stream_status`` event of a
+    stream can land at any point of the history or operations phase. Every such event
+    commits an entry, which changes the next gate's surface slice and TOOLS' ``connected``
+    flags, so the record and the replay would ask different questions (and the replayed
+    ledger would carry the entry at a different position). Poll explicitly after the
+    driver connected every stand-in, settle those events, then import the history.
+    """
+    original_import_history = driver.Night._import_history
+
+    async def pinned_start(self: liveness.Liveness, spaces: list[str]) -> None:
+        async with self._lock:
+            for space in spaces:
+                await self._read(space)
+        # No background loop: pinned_import_history observes the streams exactly once,
+        # after the driver has opened every stand-in's stream.
+
+    async def pinned_import_history(self: driver.Night, phase: str) -> None:
+        observer = self._app.state.runtime.liveness
+        expected = {(scenario.SPACE, app) for app in (*scenario.APPS, INBOX_APP)}
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + BARRIER_TIMEOUT
+        while not expected <= set(observer.delivery.listening):
+            if loop.time() >= deadline:
+                missing = sorted(expected - set(observer.delivery.listening))
+                raise AssertionError(f"streams were not connected before history: {missing}")
+            await asyncio.sleep(0.01)
+        await observer.poll()
+        settled = await self._bounded(
+            "transport",
+            f"/_local/settle?space={scenario.SPACE}",
+            {"timeout": self._drain_timeout},
+            self._drain_timeout + driver.CLIENT_MARGIN_S,
+        )
+        assert settled is not None, "the transport observation did not settle"
+        assert settled.status == 200, f"the transport observation did not settle: {settled!r}"
+        await original_import_history(self, phase)
+
+    monkeypatch.setattr(liveness.Liveness, "start", pinned_start)
+    monkeypatch.setattr(driver.Night, "_import_history", pinned_import_history)
 
 
 def _pin_parallel_burst(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
@@ -710,6 +820,7 @@ async def test_four_app_soak_history_parallel_dispatch_outcomes_replay_exactly(
 
     monkeypatch.setattr(ReplayAgent, "ask", traced_ask)
 
+    _pin_transport_observation(monkeypatch)
     _pin_operation_ingress(monkeypatch)
     groups = _pin_parallel_burst(monkeypatch)
     operation_ids = {message.id for message in scenario.operations(AT)}
@@ -801,7 +912,7 @@ async def test_four_app_soak_history_parallel_dispatch_outcomes_replay_exactly(
             pytest.fail("wrapped ReplayMiss; " + _trace_diagnosis(traces))
         raise
     replay_observed = replayed[0]
-    assert len(groups) == 2, groups
+    assert len(groups) == 2, (groups, replay_observed.phases, replay_observed.problems)
     assert set(groups[1]) == operation_ids, groups
     failed = [check for check in run_checks(replay_observed) if not check.ok]
     assert not failed, f"{failed!r}; replay trace: {_trace_diagnosis(traces)}"
@@ -813,14 +924,16 @@ async def test_four_app_soak_history_parallel_dispatch_outcomes_replay_exactly(
     # Prove one-to-one equivalence of the outcome's cause and full decision first,
     # then preserve every reference through all three strict comparisons.
     id_map = _outcome_id_mapping(record_observed.ledger, replay_observed.ledger)
-    assert _bag(record_observed.ledger, tap=True) == _bag(
-        _rekey_outcomes(replay_observed.ledger, id_map), tap=True
+    replayed_ledger = _rekey_outcomes(replay_observed.ledger, id_map)
+    assert _bag(record_observed.ledger, tap=True) == _bag(replayed_ledger, tap=True), (
+        _bag_difference(record_observed.ledger, replayed_ledger, tap=True)
     )
     replayed_messages = _rekey_outcomes(replayed[1], id_map)
     status_map = _dispatch_status_id_mapping(recorded[1], replayed_messages)
-    assert _bag(recorded[1]) == _bag(
-        _rekey_dispatch_status_messages(replayed_messages, status_map)
-    ), "durable message ledger diverged"
+    replayed_message_ledger = _rekey_dispatch_status_messages(replayed_messages, status_map)
+    assert _bag(recorded[1]) == _bag(replayed_message_ledger), (
+        "durable message ledger diverged: " + _bag_difference(recorded[1], replayed_message_ledger)
+    )
     for label, rec, rep in zip(
         ("surface", "decisions", "dispatches"), recorded[2:5], replayed[2:5], strict=True
     ):

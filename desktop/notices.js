@@ -11,12 +11,14 @@
 //   POST /v1/ask     {kind, heading, prompt, choices: [{label, effect}], free_text,
 //                     later: {label, effect}, why: {space, decision_id, rationale},
 //                     app, timeout_s}                                -> 200 {status, answer?}
-//       status: "answered" (answer = a choice's label or the typed text), "later", "closed",
-//       "timeout". The request stays open until the person acts or the question times out; a
-//       connector that gives up (closes the request) closes the window.
+//       status: "answered" (answer = a choice's label or the typed text), "later", "dismissed"
+//       (the person closed the window on purpose: its ×, the Escape key or the OS close button,
+//       #1043), "closed", "timeout". The request stays open until the person acts or the
+//       question times out; a connector that gives up (closes the request) closes the window.
 //
 // Plain node: no Electron here, so it is tested by tests/api/test_desktop_notices.py. main.js
-// passes the functions that show things.
+// passes the functions that show things. The shell's own words (a question's title, the default
+// *Ask me later*) are in the shell's language (#1042); what the connector sent is shown as sent.
 
 "use strict";
 
@@ -25,12 +27,14 @@ const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
+const { t } = require("./i18n");
 
 const DEFAULT_DISCOVERY = process.env.PPMA_NOTICES_PATH || path.join(os.homedir(), ".local", "share", "ppma-desktop", "notices.json");
 const MAX_BODY = 256 * 1024;
 const MAX_TIMEOUT_S = 3600;
 const MAX_CHOICES = 50; // more is refused (422), so the connector falls back to a list dialog
 const KINDS = ["decision", "question", "update", "attention"];
+// The window's title per kind: English keys of i18n.js, translated when a question is parsed.
 const KIND_TITLES = {
   decision: "PPMA needs your decision",
   question: "PPMA has a question",
@@ -74,7 +78,7 @@ function parseAsk(body) {
   const seconds = Number(body.timeout_s);
   return {
     kind: kindOf(body.kind, freeText ? "question" : "decision"),
-    title: KIND_TITLES[kindOf(body.kind, freeText ? "question" : "decision")],
+    title: t(KIND_TITLES[kindOf(body.kind, freeText ? "question" : "decision")]),
     heading,
     prompt: text(body.prompt, 20000),
     choices,
@@ -82,7 +86,7 @@ function parseAsk(body) {
     // null: the connector found no wording a real choice doesn't already use, so no button.
     later: body.later === null
       ? null
-      : (choice(body.later) ?? { label: "Ask me later", effect: "Nothing happens now. You are asked again later." }),
+      : (choice(body.later) ?? { label: t("Ask me later"), effect: t("Nothing happens now. You are asked again later.") }),
     why: why && (why.decision_id || why.rationale) ? why : null,
     app: text(body.app, 64) || null,
     timeoutS: Number.isFinite(seconds) ? Math.min(Math.max(Math.ceil(seconds), 1), MAX_TIMEOUT_S) : MAX_TIMEOUT_S,

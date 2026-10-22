@@ -55,6 +55,7 @@ from ppma.bootstrap.wiring import (
     AGENTS,
     CheckedInClaude,
     build_agent,
+    cache_price_ratio,
     check_mission_sandbox,
     cli_mission_sandbox,
     engine_reads,
@@ -326,6 +327,7 @@ def _wire(
         # written either way, so turning it on changes no stored shape.
         fast_events=fast_events_enabled(os.environ),
         default_zone=default_zone,
+        cache_price_ratio=cache_price_ratio(os.environ),
     )
     parking = sleep if isinstance(sleep, ParkingSleep) else ParkingSleep(sleep or default_sleep)
     activity = ActivityBoard(clock=clock, state=state)

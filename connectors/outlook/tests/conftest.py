@@ -7,11 +7,11 @@ from typing import Any
 
 import httpx
 import pytest
+from ppma_bridge.client import ContractClient
 from ppma_bridge.sdk.dialogs import NoAnswer
 
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
-from ppma_outlook.connector import OutlookClient
 
 NOW = datetime(2026, 10, 20, 9, 0, tzinfo=UTC)
 
@@ -89,14 +89,37 @@ class FakePpma:
             return httpx.Response(202, json={"accepted": [m["id"] for m in messages]})
         if request.method == "GET" and path.endswith("/stream"):
             self.stream_headers.append(dict(request.headers))
-            body, self.stream_body = self.stream_body, b""
+            body, self.stream_body = self._app_stream(request.url.params.get("app")), b""
             return httpx.Response(
                 200, content=b": hb\n\n" + body, headers={"content-type": "text/event-stream"}
             )
         return httpx.Response(404)
 
-    def client(self) -> OutlookClient:
-        return OutlookClient(
+    def _app_stream(self, app: str | None) -> bytes:
+        """The queued frames one app's stream serves, like PPMA itself (contract §8): only that
+        app's commands go on it; events and unreadable frames pass through untouched."""
+        kept: list[bytes] = []
+        for block in self.stream_body.split(b"\n\n"):
+            data = next(
+                (line[6:] for line in block.split(b"\n") if line.startswith(b"data: ")), None
+            )
+            if data is None:
+                continue
+            try:
+                message = json.loads(data)
+            except ValueError:
+                kept.append(block)  # unreadable: the SDK client skips it itself (#550)
+                continue
+            if message.get("kind") == Kind.COMMAND.value and message.get("target") not in (
+                None,
+                app,
+            ):
+                continue
+            kept.append(block)
+        return b"\n\n".join(kept)
+
+    def client(self) -> ContractClient:
+        return ContractClient(
             "http://127.0.0.1:8765",
             "app-token",
             space="me",

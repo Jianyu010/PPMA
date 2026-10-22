@@ -109,6 +109,32 @@ def names(work: str, text: str) -> bool:
     return re.search(re.escape(work) + r"(?![\w/-])", text) is not None
 
 
+def work_in_words(entry: Entry) -> str:
+    """What the user is working on, in words the user reads (#1048).
+
+    The app's own title for the work (``what``, its holder report's) when the entry carries
+    one; never the entry's claim text, which is PPMA's internal wording and may be jargon, and
+    never the work URI, which is an identifier, not words.
+    """
+    what = entry.claim.data.get("what")
+    work = entry.hold.work if entry.hold is not None else ""
+    if not isinstance(what, str) or not what.strip() or what.strip() == work:
+        return ""
+    return what.strip()
+
+
+def ask_question(entry: Entry, where: str) -> str:
+    """Rule 15's ask, phrased from what the user is working on in plain words (#1048).
+
+    The app's own title for the work when the entry carries one; otherwise a short generic
+    phrasing (the entry's claim text is PPMA's internal wording, not the user's).
+    """
+    what = work_in_words(entry)
+    if what:
+        return f"You seem to be working on {what}. Shall PPMA take it?"
+    return f"You seem to be working on something in {where}. Shall PPMA take it?"
+
+
 def tell_target(space: str, app: str) -> str:
     """Where the Core tells the user about work: the PPMA inbox in the owner's space."""
     return INBOX_APP if space == OWNER_SPACE else app
@@ -232,6 +258,8 @@ class Rule15:
 
     def _want_ask(self, entry_id: str, app: str) -> None:
         entry = self.entries[entry_id]
+        manifest = self.manifests.get(app)
+        where = manifest.display_name if manifest is not None else app
         self.wanted.setdefault(
             entry_id,
             Wanted(
@@ -239,7 +267,7 @@ class Rule15:
                 tell_target(self.space, app),
                 "ui.ask",
                 {
-                    "question": f"You seem to be on {entry.claim.text}. Shall PPMA take it?",
+                    "question": ask_question(entry, where),
                     "options": list(ASK_OPTIONS),
                     "allow_free_text": False,
                 },
@@ -406,8 +434,10 @@ __all__ = [
     "HoldChange",
     "Rule15",
     "Wanted",
+    "ask_question",
     "fire_hold",
     "no_release_notice",
     "taken_notice",
     "tell_target",
+    "work_in_words",
 ]

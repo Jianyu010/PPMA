@@ -540,8 +540,11 @@ def test_a_stored_file_that_is_gone_is_a_permanent_failure(tmp_path: Path) -> No
         TextShape(),
         attachments=(Attachment("x.png", "image/png", uri="files://sha256/" + "0" * 64),),
     )
-    with pytest.raises(PermanentInferenceError, match=r"x\.png"):
-        asyncio.run(_agent(StubRunner([]), files=store.resolve).ask(request))
+    runner = StubRunner([])
+    with pytest.raises(PermanentInferenceError, match=r"x\.png") as info:
+        asyncio.run(_agent(runner, files=store.resolve).ask(request))
+    assert info.value.calls == 0
+    assert runner.invocations == []
 
 
 def test_the_child_runs_inside_the_sandbox_hiding_the_given_paths(tmp_path: Path) -> None:

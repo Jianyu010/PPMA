@@ -17,6 +17,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { t } = require("./i18n");
 
 const BACKUP_FOLDER = "ppma-backup";
 
@@ -73,23 +74,23 @@ const within = (child, parent) => {
  */
 function checkMove(dir, dataDir, env) {
   if (env.PPMA_BACKUP_DIR) {
-    return { ok: false, reason: "PPMA_BACKUP_DIR is set, and it decides where the backup goes. Unset it to choose here." };
+    return { ok: false, reason: t("PPMA_BACKUP_DIR is set, and it decides where the backup goes. Unset it to choose here.") };
   }
   const target = path.resolve(dir);
   const data = path.resolve(dataDir);
   if (within(target, data) || within(data, target)) {
-    return { ok: false, reason: "That folder is inside PPMA's data (or holds it). Choose a folder on another disk." };
+    return { ok: false, reason: t("That folder is inside PPMA's data (or holds it). Choose a folder on another disk.") };
   }
   // Probe without creating anything: PPMA makes the folder when it starts with it.
   const existing = nearestExisting(target);
   try {
     // The target, or a file standing where one of its folders should be.
     if (!fs.statSync(existing).isDirectory()) {
-      return { ok: false, reason: `${existing} exists and is not a folder.` };
+      return { ok: false, reason: t("{path} exists and is not a folder.", { path: existing }) };
     }
     fs.accessSync(existing, fs.constants.W_OK);
   } catch (error) {
-    return { ok: false, reason: `PPMA can't write to ${existing}: ${error.code ?? error.message}.` };
+    return { ok: false, reason: t("PPMA can't write to {path}: {error}.", { path: existing, error: error.code ?? error.message }) };
   }
   return { ok: true };
 }
@@ -106,10 +107,10 @@ function writeBackupDir(configDir, dir, { auth } = {}) {
   try {
     config = JSON.parse(fs.readFileSync(file, "utf8"));
   } catch (error) {
-    if (error.code !== "ENOENT") throw new Error(`${file} could not be read (${error.message}); it was left as it is.`);
+    if (error.code !== "ENOENT") throw new Error(t("{file} could not be read ({error}); it was left as it is.", { file, error: error.message }));
   }
   if (config === null || typeof config !== "object" || Array.isArray(config)) {
-    throw new Error(`${file} is not a JSON object; it was left as it is.`);
+    throw new Error(t("{file} is not a JSON object; it was left as it is.", { file }));
   }
   if (dir === null) delete config.backup_dir;
   else config.backup_dir = dir;
@@ -142,13 +143,13 @@ async function applyMove({ dir, previous, write, restart, removeEmpty = (folder)
   write(dir);
   const started = await attempt(restart);
   if (started.ok) return { ok: true };
-  let reverted = "it is back on the old one";
   let putBack = true;
+  let putBackError = null;
   try {
     write(previous);
   } catch (error) {
     putBack = false;
-    reverted = `and putting the old one back failed too (${error.message ?? error})`;
+    putBackError = String(error.message ?? error);
   }
   const back = await attempt(restart);
   if (putBack) {
@@ -158,10 +159,16 @@ async function applyMove({ dir, previous, write, restart, removeEmpty = (folder)
       /* not empty, or never created: leave it */
     }
   }
-  return {
-    ok: false,
-    reason: `PPMA didn't start with the new folder (${started.reason}); ${reverted}.${back.ok ? "" : ` It didn't restart either: ${back.reason}`}`,
-  };
+  const vars = { reason: started.reason, error: putBackError, again: back.reason };
+  // Whole sentences per outcome, so a language can word each its own way (#1042).
+  const reason = putBack
+    ? back.ok
+      ? t("PPMA didn't start with the new folder ({reason}); it is back on the old one.", vars)
+      : t("PPMA didn't start with the new folder ({reason}); it is back on the old one. It didn't restart either: {again}", vars)
+    : back.ok
+      ? t("PPMA didn't start with the new folder ({reason}); and putting the old one back failed too ({error}).", vars)
+      : t("PPMA didn't start with the new folder ({reason}); and putting the old one back failed too ({error}). It didn't restart either: {again}", vars);
+  return { ok: false, reason };
 }
 
 module.exports = { BACKUP_FOLDER, applyMove, backupFolder, checkMove, nearestExisting, sameDisk, writeBackupDir };

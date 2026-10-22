@@ -87,10 +87,10 @@ async def run_intake(
     Returns what the two-call path returns: the kept records with their notes, the jurisdiction
     answer (``unplaced`` always empty, rule 12) and the cost of the ask.
     """
-    external, internal = surfaces.blocks()
+    external, internal = surfaces.blocks(now=now, task=prompts.INTAKE)
     answer, raw = await asks.json(
         prompts.INTAKE,
-        prompts.resisted(prompts.USER_INTAKE_FRAMING, surfaces.resistance(external, internal)),
+        prompts.resisted(prompts.USER_INTAKE_FRAMING, surfaces.resistance()),
         prompts.INTAKE_QUESTION,
         IntakeAnswer,
         context=[

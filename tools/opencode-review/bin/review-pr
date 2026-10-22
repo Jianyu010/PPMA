@@ -81,6 +81,12 @@ os.environ.update(load_settings(HOME / "settings.env"))
 API = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
 MARKER = "<!-- opencode-review:sha={sha} -->"
 MARKER_RE = re.compile(r"<!--\s*opencode-review:sha=([0-9a-f]{40})\s*-->")
+RELEVANCE_MARKER = "<!-- opencode-review:relevance={verdict} since={since} -->"
+RELEVANCE_RE = re.compile(r"<!--\s*opencode-review:relevance=(current|stale|unknown) "
+                          r"since=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\s*-->")
+REQUEST_RE = re.compile(r"<!--\s*opencode-relevance:request sha=([0-9a-f]{40}) "
+                        r"since=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\s*-->")
+RELEVANCE_VERDICTS = ("current", "stale", "unknown")
 STATE_MARKER = "<!-- opencode-review:state={blob} -->"
 STATE_RE = re.compile(r"<!--\s*opencode-review:state=([A-Za-z0-9+/=_-]+)\s*-->")
 FINDING_MARKER = "<!-- opencode-review:finding={id} -->"
@@ -98,6 +104,13 @@ MAX_FEEDBACK = 12_000  # characters of author replies and PR comments sent to th
 MAX_FIELD = 1500
 MAX_PR_BODY = 20_000
 MAX_CONTEXT_FETCHES = 300  # full-file context API calls per review
+MAX_MERGED_PRS = 40  # merged PRs in the relevance context
+MAX_MERGED_PATHS = 60  # changed paths listed per merged PR
+MAX_MERGED_FILE_CALLS = 40  # file-list API calls for the relevance context
+MAX_LINKED_ISSUES = 32  # Issues in the relevance context: the gate's own traversal bound
+MAX_ISSUE_DEPTH = 5  # declared-dependency depth, as the gate follows it
+MAX_CLOSED_PAGES = 20  # closed-PR pages read back to the checkpoint, as the gate's MergeHistory
+MAX_ISSUE_BODY = 4_000  # characters of each linked Issue body
 
 # Size budget, in estimated tokens. The default model (DeepSeek-V4.1-Flash) accepts
 # 1,048,568 input tokens (measured 2026-10-16: larger requests get HTTP 400). Each request
@@ -269,6 +282,223 @@ class GitHub:
             return None
 
 
+# ---------------------------------------------------------------- relevance (#1027)
+#
+# Every PR review judges whether the PR still applies to current main and its linked Issues.
+# The gate asks for a fresh judgement by posting a request comment on the PR; the body carries
+# a relevance marker with the checkpoint (`since`) the judgement was made against. The context
+# the model reads is bounded and sits inside the bundle's untrusted-data delimiters.
+
+def normalize_time(value: object) -> str:
+    """GitHub timestamps to the marker's `YYYY-MM-DDTHH:MM:SSZ` shape; unreadable values kept."""
+    text = str(value or "")
+    try:
+        stamp = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return stamp.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _newer(left: object, right: object) -> bool:
+    a, b = str(left or ""), str(right or "")
+    try:
+        return datetime.fromisoformat(a.replace("Z", "+00:00")) > \
+            datetime.fromisoformat(b.replace("Z", "+00:00"))
+    except ValueError:
+        return a > b
+
+
+def relevance_since(pr: dict, request: dict | None) -> str:
+    """The checkpoint the relevance judgement starts from: the request's, else PR creation."""
+    return normalize_time((request or {}).get("since") or pr.get("created_at"))
+
+
+def relevance_comments(gh: GitHub, pr: int) -> list[dict]:
+    """Trusted (github-actions[bot]) re-check requests on the PR, oldest first."""
+    try:
+        comments = gh.paginate(f"/repos/{gh.repo}/issues/{pr}/comments", limit=500)
+    except ReviewError as exc:
+        log(f"  relevance requests not read: {exc}")
+        return []
+    found = []
+    for comment in comments:
+        user = comment.get("user") or {}
+        if (user.get("login") or "").lower() != "github-actions[bot]":
+            continue
+        match = REQUEST_RE.search(comment.get("body") or "")
+        if match:
+            found.append({"sha": match.group(1), "since": match.group(2),
+                          "created_at": comment.get("created_at") or ""})
+    return sorted(found, key=lambda c: c.get("created_at") or "")
+
+
+def newest_request(requests: list[dict], sha: str) -> dict | None:
+    mine = [r for r in requests if r.get("sha") == sha]
+    return max(mine, key=lambda r: r.get("created_at") or "") if mine else None
+
+
+def newest_review(reviews: list[dict], sha: str) -> dict | None:
+    mine = [r for r in reviews if sha in MARKER_RE.findall(r.get("body") or "")]
+    return max(mine, key=lambda r: r.get("submitted_at") or "") if mine else None
+
+
+def needs_review(force: bool, reviews: list[dict], requests: list[dict], sha: str) -> bool:
+    """Review unless this head was reviewed and no newer trusted request asks again."""
+    if force:
+        return True
+    last = newest_review(reviews, sha)
+    if last is None:
+        return True
+    request = newest_request(requests, sha)
+    return bool(request and _newer(request.get("created_at"), last.get("submitted_at")))
+
+
+def relevance_context(gh: GitHub, pr: dict, files: list[dict], since: str) -> dict:
+    """Bounded data about newer merged work and the linked Issues, for the relevance judgement.
+
+    It reads the evidence the gate judged staleness from (scripts/ci_pr_relevance.py): every
+    merge since the checkpoint, and the same-repo linked Issues with their declared
+    dependencies. When it cannot read all of it, `complete` is False and a `current` verdict
+    does not attest.
+    """
+    pr_files = {f.get("filename") for f in files if f.get("filename")}
+    merged: list[dict] = []
+    total = 0
+    complete = True  # False when evidence is missing: a verdict on partial evidence is not `current`
+    try:
+        url = (f"/repos/{gh.repo}/pulls?state=closed&base=main&sort=updated&direction=desc"
+               "&per_page=100")
+        closed: list[dict] = []
+        pages = 0
+        while url:
+            if pages >= MAX_CLOSED_PAGES:
+                log(f"  merged PRs since {since}: more than {MAX_CLOSED_PAGES} pages; incomplete")
+                complete = False
+                break
+            page, link = gh.request("GET", url)
+            pages += 1
+            closed.extend(page or [])
+            # Sorted by updated_at, newest first: once a row predates the checkpoint, no later
+            # page holds a merge after it.
+            if not page or str((page[-1] or {}).get("updated_at") or "") <= since:
+                break
+            match = re.search(r'<([^>]+)>;\s*rel="next"', link or "")
+            url = match.group(1) if match else None
+        closed = [p for p in closed if p.get("merged_at") and p["merged_at"] > since]
+        closed.sort(key=lambda p: p.get("merged_at") or "", reverse=True)
+        total = len(closed)
+        for pull in closed[:MAX_MERGED_PRS]:
+            paths: list[dict] = []
+            try:
+                changed, _ = gh.request(
+                    "GET", f"/repos/{gh.repo}/pulls/{pull['number']}/files?per_page=100")
+                paths = [{"path": f["filename"], "overlaps": f["filename"] in pr_files}
+                         for f in (changed or [])[:MAX_MERGED_PATHS]]
+            except ReviewError as exc:
+                log(f"  merged PR #{pull['number']} files not read: {exc}")
+                complete = False
+            merged.append({"number": pull["number"], "title": pull.get("title") or "",
+                           "merged_at": pull.get("merged_at") or "", "paths": paths})
+            if len(merged) >= MAX_MERGED_FILE_CALLS:
+                break
+    except ReviewError as exc:
+        log(f"  merged PRs since {since} not read: {exc}")
+        complete = False
+
+    issues: list[dict] = []
+    queue = [(number, 0) for number in linked_issue_numbers(pr.get("body") or "", gh.repo)]
+    seen: set[int] = set()
+    while queue:
+        number, depth = queue.pop(0)
+        if number in seen:
+            continue
+        if len(seen) >= MAX_LINKED_ISSUES:
+            log(f"  more than {MAX_LINKED_ISSUES} linked Issues; incomplete")
+            complete = False
+            break
+        seen.add(number)
+        try:
+            issue = gh.get(f"/repos/{gh.repo}/issues/{number}")
+        except ReviewError as exc:
+            log(f"  linked Issue #{number} not read: {exc}")
+            complete = False
+            continue
+        if issue.get("pull_request"):
+            continue  # a PR number shares the endpoint but is no Issue dependency
+        body = issue.get("body") or ""
+        issues.append({"number": number, "title": issue.get("title") or "",
+                       "state": issue.get("state") or "unknown", "depth": depth,
+                       "body": body[:MAX_ISSUE_BODY]})
+        deps, foreign = declared_dependencies(body, gh.repo)
+        if foreign or (deps and depth >= MAX_ISSUE_DEPTH):
+            complete = False  # the gate fails such a PR closed too
+        else:
+            queue.extend((dep, depth + 1) for dep in sorted(deps - seen))
+    return {"since": since, "merged": merged, "merged_total": total, "issues": issues,
+            "complete": complete}
+
+
+# The gate's own link rules (scripts/ci_pr_relevance.py ISSUE_LINK, DEPENDENCY): keep in step.
+LINKED_ISSUE_RE = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|part of|refs?)\s+"
+                             r"(?:(?P<repo>[\w.-]+/[\w.-]+))?#(?P<number>\d+)", re.IGNORECASE)
+DEPENDENCY_RE = re.compile(r"(?im)^\s*(?:depends on|blocked by|parent(?: issue)?)\s*:\s*([^;\n]+)")
+DEPENDENCY_REF_RE = re.compile(r"(?:(?P<repo>[\w.-]+/[\w.-]+))?#(?P<number>\d+)")
+
+
+def linked_issue_numbers(body: str, repo: str = "") -> list[int]:
+    """Same-repo Issues the PR body says it closes, fixes, resolves, refs or is part of."""
+    seen: list[int] = []
+    for match in LINKED_ISSUE_RE.finditer(body or ""):
+        if match.group("repo") and match.group("repo").casefold() != repo.casefold():
+            continue
+        number = int(match.group("number"))
+        if number not in seen:
+            seen.append(number)
+    return seen
+
+
+def declared_dependencies(body: str, repo: str) -> tuple[set[int], bool]:
+    """`Depends on:` / `Blocked by:` / `Parent:` Issues, and whether one is in another repo."""
+    refs: set[int] = set()
+    foreign = False
+    for clause in DEPENDENCY_RE.findall(body or ""):
+        for match in DEPENDENCY_REF_RE.finditer(clause):
+            if match.group("repo") and match.group("repo").casefold() != repo.casefold():
+                foreign = True
+            else:
+                refs.add(int(match.group("number")))
+    return refs, foreign
+
+
+def relevance_section(relevance: dict, begin: str, end: str) -> list[str]:
+    """The bundle's relevance context, inside the untrusted-data delimiters."""
+    since = relevance.get("since") or ""
+    merged = relevance.get("merged") or []
+    issues = relevance.get("issues") or []
+    out = ["", "## Relevance context",
+           f"Checkpoint: {since}. Judge whether this PR still applies to current main and its "
+           "linked Issues. Newer merged work that touches the same files may already do this, "
+           "conflict with it, or make this PR revert a newer design.",
+           begin, f"PRs merged into main since the checkpoint: "
+           f"{relevance.get('merged_total', len(merged))}"
+           + (f" (the newest {len(merged)} listed)"
+              if relevance.get("merged_total", len(merged)) > len(merged) else "")]
+    for pull in merged:
+        out.append(f"### #{pull['number']} {pull['title']} (merged {pull['merged_at']})")
+        out.append("Changed paths (`*` marks a path this PR also changes):")
+        for item in pull.get("paths") or []:
+            out.append(f"{'*' if item.get('overlaps') else '-'} {item['path']}")
+    out.append(f"Linked Issues: {len(issues)}")
+    for issue in issues:
+        via = " (a declared dependency)" if issue.get("depth") else ""
+        out.append(f"### #{issue['number']} {issue['title']} (state: {issue['state']}){via}")
+        out.append(issue.get("body") or "(no body)")
+    out.append(end)
+    return out
+
+
 # ---------------------------------------------------------------- diff handling
 
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
@@ -336,7 +566,7 @@ def mark_delta(rendered: list[str], changed: set[int]) -> list[str]:
 
 def build_bundle(pr: dict, files: list[dict], contexts: dict[str, str],
                  skipped: list[str], batch: tuple[int, int, list[str]] | None = None,
-                 followup: dict | None = None) -> str:
+                 followup: dict | None = None, relevance: dict | None = None) -> str:
     nonce = secrets.token_hex(8)
     begin, end = f"<<<UNTRUSTED-{nonce}", f"END-UNTRUSTED-{nonce}>>>"
     out = [
@@ -360,6 +590,8 @@ def build_bundle(pr: dict, files: list[dict], contexts: dict[str, str],
                 f"This PR is too large for one request, so it is reviewed in {total} batches. Review only "
                 "the files in this batch; the other changed files are reviewed separately. "
                 "All files changed in the PR:", begin, *all_files, end]
+    if relevance:
+        out += relevance_section(relevance, begin, end)
     delta = None
     if followup:
         out += followup_section(followup, begin, end)
@@ -593,6 +825,29 @@ def clean_path(value: object) -> str:
     return text.replace("<!--", "&lt;!--")[:400]
 
 
+def validate_relevance(data: dict) -> dict:
+    """The model's relevance judgement: current or stale with a clean reason, else unknown."""
+    raw = data.get("relevance")
+    verdict, reason = "unknown", ""
+    if isinstance(raw, dict):
+        candidate = str(raw.get("verdict", "")).strip().lower()
+        if candidate in ("current", "stale"):
+            verdict, reason = candidate, clean(raw.get("reason"), 500)
+    return {"verdict": verdict, "reason": reason}
+
+
+def merge_relevance(values: list) -> dict:
+    """One verdict for a batched review: stale wins, else current, else unknown."""
+    result = {"verdict": "unknown", "reason": ""}
+    for value in values:
+        verdict = validate_relevance({"relevance": value})
+        if verdict["verdict"] == "stale":
+            return verdict
+        if verdict["verdict"] == "current":
+            result = verdict
+    return result
+
+
 def validate(data: dict, valid_lines: dict[str, set[int]]) -> tuple[list[dict], list[dict], int]:
     """Split findings into (anchored, unanchored); count dropped malformed ones."""
     anchored, unanchored, dropped, seen = [], [], 0, set()
@@ -670,13 +925,26 @@ def verdict_line(blocking: list[dict]) -> str:
     return f"**Verdict: ⛔ {len(blocking)} blocking finding(s):** {ids}{more}."
 
 
+def relevance_line(relevance: dict) -> str:
+    verdict = relevance.get("verdict")
+    if verdict == "current":
+        return "**Relevance: ✅ still applies to current main and its linked Issues.**"
+    if verdict == "stale":
+        return f"**Relevance: ⚠️ may be stale: {relevance.get('reason') or 'no reason given'}**"
+    return "**Relevance: not judged.**"
+
+
 def review_body(sha: str, summary: str, anchored: list, unanchored: list, model: str,
-                skipped: list[str], note: str = "", outcome: dict | None = None) -> str:
+                skipped: list[str], note: str = "", outcome: dict | None = None,
+                relevance: dict | None = None) -> str:
     """The review's Markdown body; it carries the dedupe marker and, on PRs, the ledger state."""
     def render(short: bool) -> str:
         lines = ["### OpenCode review", ""]
         if outcome is not None:
-            lines += [verdict_line(outcome["blocking"]), ""]
+            lines.append(verdict_line(outcome["blocking"]))
+            if relevance is not None:
+                lines.append(relevance_line(relevance))
+            lines.append("")
         lines += [clean(summary, 3500) or "(no summary)", ""]
         if outcome and outcome.get("round_line"):
             lines += [outcome["round_line"], ""]
@@ -710,6 +978,9 @@ def review_body(sha: str, summary: str, anchored: list, unanchored: list, model:
             lines += ["", f"_{note}_"]
         lines += ["", f"<sub>Automated review by OpenCode ({model}) on the self-hosted runner, "
                   f"commit `{sha[:12]}`. Advisory only.</sub>", MARKER.format(sha=sha)]
+        if relevance is not None and relevance.get("since"):
+            lines.append(RELEVANCE_MARKER.format(verdict=relevance.get("verdict", "unknown"),
+                                                 since=relevance["since"]))
         if outcome and outcome.get("state"):
             lines.append(STATE_MARKER.format(blob=encode_state(outcome["state"])))
         return "\n".join(lines)
@@ -1158,7 +1429,7 @@ def generate(bundle: str, home: Path, model: str, label: str = "") -> dict:
 
 
 def review_batches(meta: dict, batches: list, skipped: list[str], home: Path, model: str,
-                   followup: dict | None = None) -> dict:
+                   followup: dict | None = None, relevance: dict | None = None) -> dict:
     """Review every batch (in parallel) and merge the replies into one result.
 
     If any batch fails, the whole review fails: publishing a partial review would leave
@@ -1181,7 +1452,8 @@ def review_batches(meta: dict, batches: list, skipped: list[str], home: Path, mo
         index, (group, contexts) = item
         bundle = build_bundle(meta, group, contexts, skipped,
                               batch=(index + 1, total, all_files) if total > 1 else None,
-                              followup=for_batch(index, {f["filename"] for f in group}))
+                              followup=for_batch(index, {f["filename"] for f in group}),
+                              relevance=relevance)
         label = f"batch {index + 1}/{total}: " if total > 1 else ""
         log(f"{label}{len(group)} file(s), {len(contexts)} context file(s), ~{est_tokens(bundle)} tokens")
         return generate(bundle, home, model, label)
@@ -1190,12 +1462,13 @@ def review_batches(meta: dict, batches: list, skipped: list[str], home: Path, mo
         results = list(pool.map(one, enumerate(batches)))
     findings = [f for r in results for f in r.get("findings", []) if isinstance(f, dict)]
     previous = [p for r in results if isinstance(r.get("previous"), list) for p in r["previous"]]
+    rel = merge_relevance([r.get("relevance") for r in results])
     if total == 1:
         summary = str(results[0].get("summary", ""))
     else:
         summary = f"Reviewed in {total} batches. " + " ".join(
             f"({i + 1}) {clean(r.get('summary'), 400)}" for i, r in enumerate(results))
-    return {"summary": summary, "findings": findings, "previous": previous}
+    return {"summary": summary, "findings": findings, "previous": previous, "relevance": rel}
 
 
 def report_timeout_pr(gh: GitHub, pr_num: int, sha: str, reason: str) -> int:
@@ -1245,7 +1518,7 @@ def start_followup(gh: GitHub, pr_num: int, state: dict) -> dict:
 
 
 def carry_forward(gh: GitHub, pr_num: int, sha: str, state: dict, model: str,
-                  resolved: set[str] = frozenset()) -> int:
+                  resolved: set[str] = frozenset(), since: str = "") -> int:
     """Nothing in the PR's own diff changed since the reviewed commit: restate its verdict
     (less any finding whose thread was resolved since)."""
     state = json.loads(json.dumps(state))
@@ -1260,7 +1533,8 @@ def carry_forward(gh: GitHub, pr_num: int, sha: str, state: dict, model: str,
     summary = (f"No line of this PR's diff changed since the reviewed commit `{prev[:12]}` (the new "
                "commits only merge the base branch or touch lines outside the PR), so that review stands.")
     outcome = {"blocking": blocking, "still_open": blocking, "state": state, "round_line": None}
-    body = review_body(sha, summary, [], [], model, [], outcome=outcome)
+    relevance = {"verdict": "unknown", "reason": "", "since": since}
+    body = review_body(sha, summary, [], [], model, [], outcome=outcome, relevance=relevance)
     current = gh.get(f"/repos/{gh.repo}/pulls/{pr_num}")
     if current["head"]["sha"] != sha and not os.environ.get("REVIEW_DRY_RUN"):
         notice(f"PR head moved to {current['head']['sha'][:12]}; not restating the verdict for a stale commit")
@@ -1280,18 +1554,23 @@ def review_pr(gh: GitHub, pr_num: int, force: bool, home: Path, model: str, base
         return 0
     # REVIEW_IGNORE_HISTORY=1 (diagnostics, with REVIEW_DRY_RUN) reviews as if for the first time.
     reviews = [] if os.environ.get("REVIEW_IGNORE_HISTORY") else marker_reviews(gh, pr_num)
-    if not force and already_reviewed(gh, pr_num, sha, reviews):
+    requests = [] if os.environ.get("REVIEW_IGNORE_HISTORY") else relevance_comments(gh, pr_num)
+    if not needs_review(force, reviews, requests, sha):
         notice(f"Commit {sha[:12]} already has an OpenCode review; skipping (use FORCE to re-review)")
         step_summary(f"Skipped: `{sha[:12]}` was already reviewed.")
         return 0
 
+    request = newest_request(requests, sha)
+    since = relevance_since(pr, request)
     preflight_llm(base_url)
     state = load_ledger(gh, pr_num, reviews)
     followup = start_followup(gh, pr_num, state) if state else None
+    files = gh.paginate(f"/repos/{repo}/pulls/{pr_num}/files")
+    relevance_context_data = relevance_context(gh, pr, files, since)
     meta_tokens = est_tokens(f"{pr.get('title') or ''}\n{(pr.get('body') or '')[:MAX_PR_BODY]}")
+    meta_tokens += est_tokens("\n".join(relevance_section(relevance_context_data, "", "")))
     if followup:
         meta_tokens += est_tokens("\n".join(followup_section(followup, "", "")))
-    files = gh.paginate(f"/repos/{repo}/pulls/{pr_num}/files")
     batches, valid_lines, skipped = plan_batches(gh, files, sha, meta_tokens)
     if followup and state:
         # A forced re-review of the reviewed commit looks at the whole diff again.
@@ -1302,15 +1581,18 @@ def review_pr(gh: GitHub, pr_num: int, force: bool, home: Path, model: str, base
             f"{len(followup['closed'])} closed earlier finding(s), delta="
             + ("unknown" if followup["delta"] is None else
                f"{sum(len(v) for v in followup['delta'].values())} line(s)"))
-        if followup["delta"] == {} and not force:
-            return carry_forward(gh, pr_num, sha, state, model, followup["resolved"])
+        # A gate re-check request needs a fresh relevance verdict, which a carried verdict lacks.
+        if followup["delta"] == {} and not force and request is None:
+            return carry_forward(gh, pr_num, sha, state, model, followup["resolved"], since)
     if not batches:
+        # No verdict line: the gate must not read an unexamined head as clean.
         body = review_body(sha, "This PR has no textual changes that can be reviewed.", [], [],
                            model, skipped)
         post_review(gh, pr_num, {"commit_id": sha, "event": "COMMENT", "body": body})
         return 0
     try:
-        data = review_batches(pr, batches, skipped, home, model, followup)
+        data = review_batches(pr, batches, skipped, home, model, followup,
+                              relevance_context_data)
     except ReviewNotRun as exc:
         return report_not_run(sha, str(exc))
     except ReviewTimeout as exc:
@@ -1321,20 +1603,28 @@ def review_pr(gh: GitHub, pr_num: int, force: bool, home: Path, model: str, base
     outcome = reconcile(state, sha, anchored, unanchored, data.get("previous"), followup,
                         {f["filename"] for f in files})
     inline, unanchored = outcome["inline"], outcome["unanchored"]
+    relevance = validate_relevance(data)
+    relevance["since"] = since
+    if relevance["verdict"] == "current" and not relevance_context_data.get("complete"):
+        # Missing evidence is no attestation: the gate reads only `current` as one.
+        relevance = {"verdict": "unknown", "reason": "", "since": since}
+    log(f"relevance: {relevance['verdict']}" + (f" ({relevance['reason']})" if relevance["reason"] else ""))
 
     # Do not publish for a commit that is no longer the PR head, or twice for one commit.
     current = gh.get(f"/repos/{repo}/pulls/{pr_num}")
     if current["head"]["sha"] != sha and not os.environ.get("REVIEW_DRY_RUN"):
         notice(f"PR head moved to {current['head']['sha'][:12]} during review; not publishing a stale review")
         return 0
-    if not force and not os.environ.get("REVIEW_DRY_RUN") and already_reviewed(gh, pr_num, sha):
+    if not os.environ.get("REVIEW_DRY_RUN") and not needs_review(
+            force, marker_reviews(gh, pr_num), requests, sha):
         notice("Another run already published a review for this commit; not posting a duplicate")
         return 0
 
     payload = {
         "commit_id": sha,
         "event": "COMMENT",  # never APPROVE or REQUEST_CHANGES
-        "body": review_body(sha, data.get("summary", ""), inline, unanchored, model, skipped, outcome=outcome),
+        "body": review_body(sha, data.get("summary", ""), inline, unanchored, model, skipped,
+                            outcome=outcome, relevance=relevance),
         "comments": [{"path": f["path"], "line": f["line"], "side": "RIGHT", "body": finding_body(f)}
                      for f in inline],
     }
@@ -1347,7 +1637,8 @@ def review_pr(gh: GitHub, pr_num: int, force: bool, home: Path, model: str, base
         log(f"inline review rejected ({exc}); posting findings in the review body instead")
         payload["comments"] = []
         payload["body"] = review_body(sha, data.get("summary", ""), [], inline + unanchored, model,
-                                      skipped, note="Inline placement was rejected by GitHub.", outcome=outcome)
+                                      skipped, note="Inline placement was rejected by GitHub.", outcome=outcome,
+                                      relevance=relevance)
         review = post_review(gh, pr_num, payload)
     log(f"published review {review.get('html_url')}")
     step_summary(f"Published [OpenCode review]({review.get('html_url')}) for `{sha[:12]}`: "

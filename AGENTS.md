@@ -531,5 +531,6 @@ is the source of truth (`scripts/sync-labels.sh` syncs it to GitHub). Rules for 
 5. Never add or remove `pr/hold`, `agent/human-only`, or `blocker` on your own judgment. File `priority/critical` only with concrete evidence and flag a human.
 6. Never set `pr/*` or `gate/*` labels by hand, **except** a maintainer may add or renew
    `pr/still-relevant` after reviewing the PR against current main and linked Issues. All other
-   PR gate labels belong to automation; agents must never issue their own relevance attestation.
+   PR gate labels belong to automation; agents must never issue their own relevance attestation
+   (the gate asks main's OpenCode review for it automatically, #1027).
 7. Do not create labels outside this standard. If a new `area/*` or `gate/*` value is needed, add it to the manifest below in the same PR.

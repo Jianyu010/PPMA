@@ -26,6 +26,10 @@ class PendingEcho(Exception):
     """A write is visible upstream before its SDK outcome committed; retry this page later."""
 
 
+class _InstallChanged(Exception):
+    """A move to another PPMA install reset sensing while this sync was running."""
+
+
 class CalendarConnector:
     """Own only this calendar; SDK owns policy, expiry, commands and outcome delivery."""
 
@@ -62,9 +66,42 @@ class CalendarConnector:
                 "CREATE TABLE IF NOT EXISTS gcal_echoes "
                 "(id TEXT, revision TEXT, outcome_id TEXT, PRIMARY KEY(id,revision))"
             )
+        self._generation = 0
+        """Bumped by a move to another PPMA install; a sync that overlapped one is dropped and
+        redone as the new install's first import (#1060)."""
+        self._sync_generation = 0
+        """The generation this running sync started with."""
+        runtime.on_new_install(self._reset_sensing)
         runtime.reconcile("gcal.add_block")(self.reconcile)
         runtime.tool("gcal.add_block")(self.add_block)
         runtime.resource("gcal://event/{id}")(self.resource)
+
+    def _reset_sensing(self, conn: sqlite3.Connection) -> None:
+        """Linked to another PPMA install: its memory has none of this calendar (#1060).
+
+        Runs inside the SDK's install-switch transaction, which also drops the old install's
+        commands, outcomes and pending events. Everything that remembers what the old install
+        was told is cleared, so the next sync is the first full import again: the sync token,
+        the seen revisions, the current facts, the retry queue and the write/echo bookkeeping
+        all belong to that import. Only ``gcal/instance`` is kept: it is pure local identity,
+        not sensing. The generation bump makes a sync that is mid-read discard its result
+        instead of committing it over the reset.
+        """
+        self._generation += 1
+        for table in (
+            "gcal_seen",
+            "gcal_current",
+            "gcal_pending",
+            "gcal_writes",
+            "gcal_echoes",
+        ):
+            conn.execute(f"DELETE FROM {table}")
+        conn.execute("DELETE FROM kv WHERE key=?", ("gcal/cursor",))
+
+    def _ensure_current(self) -> None:
+        """Abort a sync whose install was switched while it was reading."""
+        if self._generation != self._sync_generation:
+            raise _InstallChanged
 
     def upstream_id(self, command_id: str) -> str:
         """Google accepts base32hex event ids; a command always addresses the same one."""
@@ -165,34 +202,42 @@ class CalendarConnector:
     async def sync(self) -> bool:
         """Advance the cursor only with the page's facts/outbox; stable ids survive restart."""
         async with self._sync_lock:
-            retry_records, retry_errors = await self._retry_records()
-            for _ in range(2):  # One expired-token reset, never an unbounded full-sync loop.
-                with self.runtime.transaction() as conn:
-                    cursor = read_value(conn, "gcal/cursor") or None
-                try:
-                    await self._pages(cursor, retry_records)
+            self._sync_generation = self._generation
+            try:
+                retry_records, retry_errors = await self._retry_records()
+                for _ in range(2):  # One expired-token reset, never an unbounded full-sync loop.
+                    self._ensure_current()
                     with self.runtime.transaction() as conn:
-                        pending = conn.execute("SELECT 1 FROM gcal_pending LIMIT 1").fetchone()
-                    if retry_errors:
-                        status = retry_errors[0].status
-                        raise IncompleteSync(
-                            "Calendar retained-record refresh failed "
-                            f"(HTTP {status}); queued for retry.",
-                            status=status,
-                        )
-                    if pending:
-                        raise IncompleteSync("Calendar has invalid records queued for retry.")
-                    return True
-                except PendingEcho:
-                    return False
-                except IncompleteSync:
-                    raise
-                except ProviderError as exc:
-                    if exc.status != 410 or cursor is None:
+                        cursor = read_value(conn, "gcal/cursor") or None
+                    try:
+                        await self._pages(cursor, retry_records)
+                        with self.runtime.transaction() as conn:
+                            pending = conn.execute("SELECT 1 FROM gcal_pending LIMIT 1").fetchone()
+                        if retry_errors:
+                            status = retry_errors[0].status
+                            raise IncompleteSync(
+                                "Calendar retained-record refresh failed "
+                                f"(HTTP {status}); queued for retry.",
+                                status=status,
+                            )
+                        if pending:
+                            raise IncompleteSync("Calendar has invalid records queued for retry.")
+                        self._ensure_current()
+                        return True
+                    except PendingEcho:
+                        return False
+                    except IncompleteSync:
                         raise
-                    with self.runtime.transaction() as conn:
-                        write_value(conn, "gcal/cursor", "")
-            return False
+                    except ProviderError as exc:
+                        if exc.status != 410 or cursor is None:
+                            raise
+                        self._ensure_current()
+                        with self.runtime.transaction() as conn:
+                            write_value(conn, "gcal/cursor", "")
+                return False
+            except _InstallChanged:
+                # The new install's first import starts over on the next sync.
+                return False
 
     async def _retry_records(self) -> tuple[list[dict[str, Any]], list[ProviderError]]:
         with self.runtime.transaction() as conn:
@@ -259,6 +304,7 @@ class CalendarConnector:
                 if not following or following in pages:
                     raise ProviderError(502, "Calendar repeated a sync page.")
                 pages.add(following)
+            self._ensure_current()
             with self.runtime.transaction() as conn:
                 for identifier, pending_value in pending_changes.items():
                     if pending_value is None:

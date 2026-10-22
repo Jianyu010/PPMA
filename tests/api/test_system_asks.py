@@ -110,7 +110,8 @@ async def test_an_app_that_shows_no_questions_is_not_asked(tmp_path: Path) -> No
         tools = {item["app"]: item for item in v0.block(request, "TOOLS")["apps"]}
         assert tools["notes"]["ui_commands"] == ["ui.notify"]
         assert [m for m in await v0.ledger_messages(app) if m.type == UI_ASK] == []
-        assert await _on_record(app, "send 'ui.ask' to `inbox`")
+        # no inbox to point at in this space (#646): the way out names an app that takes it
+        assert await _on_record(app, "send 'ui.ask' to an app whose TOOLS entry takes it")
 
 
 def _decided_more_than(agent: FakeAgent, n: int) -> bool:

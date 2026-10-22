@@ -28,6 +28,10 @@ KEEPS_NOTE = frozenset({OwedReason.MODEL, OwedReason.CLEARANCE, OwedReason.PARTI
 """Reset reasons that may keep the note, if the new partition covers it; a trust generation
 change and topic drift always drop it (point 7)."""
 
+ENGINE = "roster"
+"""The partition's engine before a mission has run: the Core never picks one (ADR-0041 point 7).
+The first result's engine string replaces it; until then it is a placeholder, never a real name."""
+
 
 def covered(labels: Iterable[Sensitivity], partition: Partition) -> bool:
     """Whether the partition's labels cover ``labels`` (``general`` always is)."""
@@ -35,9 +39,11 @@ def covered(labels: Iterable[Sensitivity], partition: Partition) -> bool:
     return all(label in allowed for label in labels)
 
 
-def over_threshold(worker: WorkerRecord, factor: float) -> bool:
-    """Whether the transcript passed ``factor`` times its base (point 6)."""
-    return worker.size > factor * max(worker.base_tokens, 1)
+def over_threshold(worker: WorkerRecord, factor: float, floor: int) -> bool:
+    """Whether the transcript passed ``factor`` times its base, measured from at least ``floor``.
+
+    The floor keeps a small base from compacting on one or two missions alone (#1010, point 6)."""
+    return worker.size > factor * max(worker.base_tokens, floor, 1)
 
 
 def with_note(base: TranscriptMessage, note: TranscriptMessage | None) -> TranscriptMessage:
@@ -94,14 +100,42 @@ def reset(
 
 
 def reset_reason(old: Partition, new: Partition) -> OwedReason:
-    """Why a Worker in ``old`` must reset to run in ``new`` (point 7)."""
-    if (old.engine, old.model) != (new.engine, new.model):
-        return OwedReason.MODEL
+    """Why a Worker in ``old`` must reset to run in ``new`` (point 7).
+
+    Trust generation is checked before engine and model, because the engine string carries the
+    generation too: a trust change is reported as ``trust``, not as a model change.
+    """
     if old.trust_generation != new.trust_generation:
         return OwedReason.TRUST
+    if (old.engine, old.model) != (new.engine, new.model):
+        return OwedReason.MODEL
     if not set(old.labels) <= set(new.labels):
         return OwedReason.CLEARANCE
     return OwedReason.PARTITION
+
+
+def repartition(
+    partition: Partition, *, engine: str | None, model: str | None, trust_generation: int
+) -> tuple[Partition, OwedReason | None]:
+    """The partition after a mission ran on ``engine``, and the reset reason it asks for.
+
+    ``engine`` is the opaque string the roster recorded (ADR-0041 point 7); ``None`` (no roster,
+    a fallback engine) leaves the partition as it is. A partition that has never carried a real
+    engine — the ``ENGINE`` placeholder, no model, generation zero — is filled in without a
+    reset: the first write-back records, it does not reset. Otherwise a different engine, model
+    or trust generation is a reset, in ``reset_reason``'s order.
+    """
+    if engine is None:
+        return partition, None
+    filled = partition.model_copy(
+        update={"engine": engine, "model": model, "trust_generation": trust_generation}
+    )
+    if filled == partition:
+        return partition, None
+    placeholder = partition.engine == ENGINE and partition.model is None
+    if placeholder and partition.trust_generation == 0:
+        return filled, None
+    return filled, reset_reason(partition, filled)
 
 
 @dataclass(frozen=True, slots=True)

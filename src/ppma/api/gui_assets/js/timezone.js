@@ -3,6 +3,7 @@
 
 import { PpmaError, sources, timezone } from "./client.js";
 import { browserZone, fill, h, setDisplayZone } from "./dom.js";
+import { locale, t, tx } from "./i18n.js";
 import { busyLabel } from "./pending.js";
 
 /** Every IANA zone this browser knows, or just the given ones when it can't list them. */
@@ -19,7 +20,7 @@ function allZones(...known) {
 /** "19:56, UTC+08:00" now in `zone`, or "" when the browser doesn't know it. */
 function nowIn(zone) {
   try {
-    return new Intl.DateTimeFormat(undefined, { timeZone: zone, hour: "2-digit", minute: "2-digit", timeZoneName: "shortOffset" }).format(new Date());
+    return new Intl.DateTimeFormat(locale(), { timeZone: zone, hour: "2-digit", minute: "2-digit", timeZoneName: "shortOffset" }).format(new Date());
   } catch {
     return "";
   }
@@ -62,7 +63,7 @@ export function renderTimezone(root) {
     try {
       state.setting = await timezone.pin(state.choice === "pin" ? state.pinned : null);
       applyZone(state.setting);
-      state.message = { tone: "ok", text: `PPMA now writes times in ${state.setting.zone}.` };
+      state.message = { tone: "ok", text: t("PPMA now writes times in {zone}.", { zone: state.setting.zone }) };
     } catch (error) {
       state.message = { tone: "error", text: describe(error) };
     }
@@ -90,34 +91,34 @@ export function renderTimezone(root) {
 
   const draw = () => {
     if (!state.setting && !state.message) {
-      fill(root, h("p", { class: "panel-intro" }, "Reading your timezone…"));
+      fill(root, h("p", { class: "panel-intro" }, t("Reading your timezone…")));
       return;
     }
     const setting = state.setting;
     const automatic = setting?.detected ?? detected;
     fill(
       root,
-      h("p", { class: "panel-intro" }, "PPMA writes the times in its notes, briefs and questions in your timezone."),
+      h("p", { class: "panel-intro" }, t("PPMA writes the times in its notes, briefs and questions in your timezone.")),
       sources.timezone.mode === "preview" &&
-        h("div", { class: "note" }, h("strong", {}, "Preview. "), "PPMA isn't connected (", sources.timezone.reason, "), so nothing is saved."),
+        h("div", { class: "note" }, ...tx("{label}PPMA isn't connected ({reason}), so nothing is saved.", { label: h("strong", {}, t("Preview. ")), reason: sources.timezone.reason })),
       setting &&
         h(
           "section",
           { class: "slot", "data-timezone": "setting" },
-          h("h3", { class: "slot-title" }, "Timezone"),
-          h("p", { class: "slot-sub", "data-zone-current": "" }, `Now: ${setting.zone}${nowIn(setting.zone) ? ` (${nowIn(setting.zone)})` : ""}.`),
+          h("h3", { class: "slot-title" }, t("Timezone")),
+          h("p", { class: "slot-sub", "data-zone-current": "" }, nowIn(setting.zone) ? t("Now: {zone} ({time}).", { zone: setting.zone, time: nowIn(setting.zone) }) : t("Now: {zone}.", { zone: setting.zone })),
           option(
             "auto",
-            automatic ? `Automatic (detected: ${automatic})` : "Automatic",
-            "Follows this computer's timezone, so PPMA moves with you when you travel.",
+            automatic ? t("Automatic (detected: {zone})", { zone: automatic }) : t("Automatic"),
+            t("Follows this computer's timezone, so PPMA moves with you when you travel."),
           ),
-          option("pin", "Always use one timezone", "PPMA keeps it, wherever this computer is."),
+          option("pin", t("Always use one timezone"), t("PPMA keeps it, wherever this computer is.")),
           state.choice === "pin" &&
             h(
               "select",
               {
                 id: "zone-pin",
-                "aria-label": "Timezone to use",
+                "aria-label": t("Timezone to use"),
                 disabled: state.busy,
                 onchange: (event) => {
                   state.pinned = event.target.value;
@@ -128,7 +129,7 @@ export function renderTimezone(root) {
           h(
             "div",
             { class: "row" },
-            h("button", { class: "btn btn-primary", type: "button", disabled: state.busy || sources.timezone.mode !== "live", onclick: save }, busyLabel(state.busy, "Save", "Saving…")),
+            h("button", { class: "btn btn-primary", type: "button", disabled: state.busy || sources.timezone.mode !== "live", onclick: save }, busyLabel(state.busy, t("Save"), t("Saving…"))),
           ),
         ),
       state.message && h("p", { class: `message ${state.message.tone}`, "data-zone-message": "" }, state.message.text),

@@ -245,30 +245,38 @@ class Views:
         """Which of ``event_ids`` PPMA has finished deciding on (the feed's ``request`` items).
 
         An event is done once its intake committed (its skeleton node) and the Commander consumed
-        the wake record that intake left. The feed is polled, so this reads one node per event and
-        the few pending wakes, never every decision (#720 review).
+        the wake record that intake left. The node is read *before* the wake records: both land
+        in one commit (the intake's), so a poll that saw a node and then no wake for it saw the
+        Commander consume that wake — reading them the other way round, a poll whose reads
+        straddled the intake commit saw the node with no wake yet and called the request done
+        before the Commander was even asked (#1040). The feed is polled, so this reads one node
+        per event and the few pending wakes, never every decision (#720 review). A wake names every
+        event its commit recorded (``events``), so each event of a batch intake waits for it, not
+        only the batch's first, which a decision's ``trigger`` names.
         """
         wanted = [event_id for event_id in event_ids]
         if not wanted:
             return set()
+        committed = set()
+        for event_id in wanted:
+            if await self._state.get(space, f"{NODES_PREFIX}{event_id}") is not None:
+                committed.add(event_id)
         waking: set[str] = set()
         pending: set[tuple[str, str]] = set()
         for record in await self._state.list(space, prefix=WAKE_PREFIX):
             key = (space, record.key.removeprefix(WAKE_PREFIX))
             pending.add(key)
-            if key not in self._wake_triggers:
+            events = record.value.get("events")
+            if isinstance(events, (list, tuple)) and events:
+                waking.update(str(event_id) for event_id in events)  # every event of a batch
+                continue
+            if key not in self._wake_triggers:  # a record written before ``events``: its trigger
                 made = await self._state.get(space, f"decisions/{key[1]}")
                 self._wake_triggers[key] = str(made.value.get("trigger")) if made else ""
             waking.add(self._wake_triggers[key])
         for key in [k for k in self._wake_triggers if k[0] == space and k not in pending]:
             del self._wake_triggers[key]  # consumed: keep only the pending ones
-        done = set()
-        for event_id in wanted:
-            if event_id in waking:
-                continue
-            if await self._state.get(space, f"{NODES_PREFIX}{event_id}") is not None:
-                done.add(event_id)
-        return done
+        return {event_id for event_id in committed if event_id not in waking}
 
     async def recent_requests(
         self, space: str, app: str, *, limit: int

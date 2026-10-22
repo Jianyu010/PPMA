@@ -7,6 +7,7 @@ domain: that reaches the model through the plug-ins' descriptions.
 """
 
 from collections.abc import Iterable, Mapping, Sequence
+from datetime import datetime
 
 from pydantic import ValidationError
 
@@ -20,6 +21,11 @@ from ppma.core.surface.chunking import (
     render_event,
 )
 from ppma.core.surface.entry import Entry, JsonValue
+from ppma.core.surface.layout import (
+    SURFACE_EXTERNAL,
+    SURFACE_INTERNAL,
+    SurfaceLayouts,
+)
 from ppma.core.surface.render import OpenWorkItem, render_surface
 from ppma.core.surface.verb_types import ExtractRecord, Verb
 from ppma.core.surface.verbs import render_verbs
@@ -55,6 +61,21 @@ output tokens, nearly all reasoning (whether `asserted` holds, whether "my mothe
 relation). The framing's "extract without deliberating" shortened it with the same records
 (replays: p50 898/710 -> 641/516 tokens); its "include it" keeps such a relation, which a bare
 "pick the plainer reading" dropped."""
+
+GATE_BUDGET = AskBudget(max_tokens=4096, effort="low")
+"""``ingest.gate``'s output budget (prompts doc §1), a runaway bound like ``EXTRACT_BUDGET``.
+Without an effort the gate, the most frequent ask, ran at the engine's own default: on the owner's
+Codex install that was ``xhigh`` from ``~/.codex/config.toml`` (#677, 2026-10-21)."""
+
+TRIM_BUDGET = AskBudget(effort="low")
+"""``ingest.trim``'s effort, with no output cap: a trim's answer lists every retirement and is
+long by design (about 9k output tokens per ask live), so a cap would cut it off and re-ask. Without
+an effort it ran at the engine's own default, ``xhigh`` on the owner's Codex install (#677)."""
+
+BATCH_BUDGET = AskBudget(effort="low")
+"""``ingest.batch_extract`` and ``ingest.batch_jurisdiction``'s effort, with no output cap: one
+answer covers a whole history chunk (6k output tokens on one live chunk), so a cap sized for one
+event would cut it off and re-ask. Without an effort both ran at the engine's own default (#677)."""
 
 INTAKE_BUDGET = AskBudget(max_tokens=8192, effort="low")
 """``ingest.intake``'s output budget (prompts doc §2a), a runaway bound: extract's and
@@ -394,8 +415,34 @@ def surface_blocks(
 ) -> tuple[ContextBlock, ContextBlock]:
     """``SURFACE_EXTERNAL`` and ``SURFACE_INTERNAL``: the rendered entries, never the evidence."""
     return (
-        ContextBlock(label="SURFACE_EXTERNAL", content=render_surface(external, open_work)),
-        ContextBlock(label="SURFACE_INTERNAL", content=render_surface(internal, open_work)),
+        ContextBlock(label=SURFACE_EXTERNAL, content=render_surface(external, open_work)),
+        ContextBlock(label=SURFACE_INTERNAL, content=render_surface(internal, open_work)),
+    )
+
+
+def stable_surface_blocks(
+    space: str,
+    external: Sequence[Entry],
+    internal: Sequence[Entry],
+    open_work: Mapping[str, Sequence[OpenWorkItem]],
+    layouts: SurfaceLayouts,
+    now: datetime,
+    *,
+    task: str,
+) -> tuple[ContextBlock, ContextBlock]:
+    """The same two blocks through the stable, append-only layout (#677): the base as rendered
+    at base time, then the lines that changed since, so a provider's prompt cache holds across
+    asks. Only a task that shows a **full** surface renders this way; the gate's slice and a
+    trim slice keep :func:`surface_blocks`."""
+    return (
+        ContextBlock(
+            label=SURFACE_EXTERNAL,
+            content=layouts.render(space, SURFACE_EXTERNAL, external, open_work, now, task=task),
+        ),
+        ContextBlock(
+            label=SURFACE_INTERNAL,
+            content=layouts.render(space, SURFACE_INTERNAL, internal, open_work, now, task=task),
+        ),
     )
 
 

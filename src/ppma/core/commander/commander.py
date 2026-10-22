@@ -23,10 +23,12 @@ from ppma.core.expiry import ExpiryPolicy
 from ppma.core.ingestor import prompts as event_prompts
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.entry import EventSource
+from ppma.core.surface.layout import SurfaceLayouts
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.errors import TransientInferenceError
 from ppma.storage.ports.read import StateReader
 from ppma_contracts.envelope import Message
+from ppma_contracts.standard import UI_ASK
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +52,7 @@ class Commander:
         expiry: ExpiryPolicy,
         mission_seconds: int = 600,
         dispatch_capabilities: Callable[[frozenset[str]], Awaitable[str]] | None = None,
+        layouts: SurfaceLayouts | None = None,
     ) -> None:
         self._state = state
         self._asks = Asks(agent, clock=clock)
@@ -59,6 +62,7 @@ class Commander:
         self._expiry = expiry
         self._mission_seconds = mission_seconds
         self._dispatch_capabilities = dispatch_capabilities
+        self._layouts = layouts
 
     async def wake(
         self,
@@ -88,7 +92,7 @@ class Commander:
                 EventSource(app=event.source.app, type=event.type) for event in events
             ),
         )
-        blocks = call.decide_blocks(space_view, woke_by, now=now, fast=fast)
+        blocks = call.decide_blocks(space_view, woke_by, now=now, fast=fast, layouts=self._layouts)
         if events:
             event_blocks = tuple(event_prompts.event_block(event) for event in events)
             blocks = (
@@ -171,6 +175,7 @@ class Commander:
             now=now,
             ids=self._ids,
             default_deadline=self._expiry.default,
+            ask_lifetime=self._expiry.lifetime(UI_ASK),
             mission_seconds=self._mission_seconds,
         )
         if refresh is not None:
@@ -182,7 +187,13 @@ class Commander:
     async def exit_check(self, space: str, entry_id: str) -> exit_check.ExitVerdict:
         """One ``command.exit_check`` ask for the entry whose ``until`` passed."""
         return await exit_check.check(
-            self._asks, self._state, self._registry, space, entry_id, now=self._clock()
+            self._asks,
+            self._state,
+            self._registry,
+            space,
+            entry_id,
+            now=self._clock(),
+            layouts=self._layouts,
         )
 
     def effect_step(self, plan: Plan, step: Step, at: datetime) -> CommandDraft:

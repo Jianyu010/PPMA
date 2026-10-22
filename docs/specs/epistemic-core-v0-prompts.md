@@ -22,11 +22,40 @@ Surface entries sort by `(first_seen, entry_id)` so adding a later entry leaves 
 prefix alone. Prompts still have task-specific framing; caching across different tasks is
 not guaranteed. Verify savings with #782's real usage report, not FakeAgent counters.
 
+**The stable surface layout (#677).** A task that reads a **full** surface (jurisdiction,
+burst and batch jurisdiction, intake, trim, decide, exit check) does not re-render it from
+scratch: the Core remembers one rendered **base** per `(space, surface, task)` (a task's
+instructions come first, so tasks never share a cached prefix anyway) and sends the base
+byte-for-byte as it was, then — only when something differs — one fixed line and a second
+JSON-lines list of what changed since:
+
+```
+CHANGED SINCE THE LIST ABOVE (a line here replaces every earlier line with the same id, above or in this list):
+```
+
+The second list is a log: lines are only ever appended, and a later line for an `id`
+replaces every earlier one, so changing the same entry twice appends a second line instead
+of editing the first. Read both lists together: they are the surface now. Anything
+already sent that the ask's sensitivity labels no longer cover rebases at once (ADR-0033): an
+entry shown in the base or the log that left the surface, or answered open work a shown line
+carried (its answering app's information) that has since settled; a plan or an unanswered
+command ending only appends. The base also rebases to the plain rendering on the first
+render after a restart, when the
+provider's cache is cold anyway (10 minutes since the last render), when the log grows larger
+than the base, or **once re-sending the log has cost one rebase**. Each ask re-sends the log
+at the cached price, and a rebase sends everything once at the uncached price, so the base
+rebases when the log's accumulated cost reaches `PPMA_CACHE_PRICE_RATIO × base`, in cached
+tokens (default 10, OpenAI's ratio; about 50 for DeepSeek). For a log that grows at a steady
+rate this is the cost-optimal point, a log of about `√(2 × ratio × base × growth per ask)`.
+A rebase looks exactly like the old single list. The gate's slice (#950) and a sliced trim (#953) are partial views and always
+render the plain single list. Replay keys on the exact request, so a cassette recorded
+before #677 misses once a full-surface ask extends a base: re-record it.
+
 | Block | Contents |
 |---|---|
 | `NOW` | the current time (`time`: ISO 8601, in the user's zone with its offset; #668) and its weekday there (`weekday`, #688) |
-| `SURFACE_EXTERNAL` | rendered entries at or above the threshold (spec §5) |
-| `SURFACE_INTERNAL` | rendered entries below the threshold |
+| `SURFACE_EXTERNAL` | rendered entries at or above the threshold (spec §5); a full surface is the stable layout's base plus its changes (#677) |
+| `SURFACE_INTERNAL` | rendered entries below the threshold, same layout (#677) |
 | `EVENT` | one event envelope: type, source app, time, payload, resources; attachments travel with the request (§13.3) |
 | `CHUNK` | a batch intake chunk: events in time order |
 | `COMMAND` | for an outcome: the command it answers (id, target, type, args) |
@@ -37,7 +66,7 @@ not guaranteed. Verify savings with #782's real usage report, not FakeAgent coun
 | `TOOLS` | per app: its tools with their argument schemas and the app's usage instructions, `no_user` for an app no user sees, `connected: false` for one with no `ok` stream record in the space (#609), `ui_commands` for an app that takes only those `ui.*` (#738); plus the standard `ui.*` commands |
 | `GUIDE` | the suite guide (plain text) |
 | `OPEN_WORK` | commands and dispatches not yet settled (`open`, `answered` or `silent`, with answers so far) and active plans |
-| `ASKED` | the `ui.ask` commands of the last 14 days (at most 10, newest first, settled ones included) with how each ended: `answered`, `dismissed`, `expired` or `silent`; left out when there are none (#690) |
+| `ASKED` | the `ui.ask` commands of the last 14 days (at most 10, newest first, settled ones included) with how each ended: `answered`, `dismissed`, `expired` or `silent`, and the user's answer when it ended `answered` (#690, #1045); left out when there are none |
 
 ## Shared preamble
 
@@ -105,6 +134,9 @@ The Core never sends `user.*` events, answers to asks, outcomes of PPMA's comman
 reports to the gate (spec §14 rule 1); they go straight to extract with all categories (a
 `user.*` event to §2a's one ask instead, #858).
 
+Budget (#677): `max_tokens` 4096 and effort `low` (`GATE_BUDGET`), a runaway bound like extract's.
+With no effort the gate ran at the engine's own default (`xhigh` in an owner's Codex config).
+
 ## 2. Extract (`ingest.extract`)
 
 Context: `CATEGORIES` (full descriptions of the categories the gate picked), `EVENT`
@@ -142,8 +174,9 @@ Budget (#688): `max_tokens` 4096 and effort `low` (`EXTRACT_BUDGET`, both passes
 bound as for jurisdiction. On #688 extract's reasoning weighed `asserted` and whether "my
 mother" is also a relation; the "extract without deliberating" paragraph shortened it with the
 same records. It leaves `asserted` to its rule above, and says "include it" because a bare "pick
-the plainer reading" dropped such relations. `ingest.batch_extract` shares the framing and keeps
-the default budget.
+the plainer reading" dropped such relations. `ingest.batch_extract` shares the framing; it and
+`ingest.batch_jurisdiction` ask with effort `low` and no output cap (`BATCH_BUDGET`, #677): one
+answer covers a whole chunk.
 
 For a `command.outcome` that reaches extract (spec §6.1, #297), the framing adds:
 
@@ -420,7 +453,8 @@ changing the chain. No model inference is needed to run the regression.
 ## 5. Commander (`command.decide`)
 
 Context: `TOOLS`, `GUIDE` (when provided), `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_WORK`,
-`ASKED` (when PPMA asked anything lately), `NOW`.
+`ASKED` (when PPMA asked anything lately), `RECENT_FAILURES` (when a command or dispatch of
+the last two weeks failed or was rejected), `NOW`.
 
 > You decide what PPMA does next for the user, through the user's apps. Something changed
 > (`WOKE_BY`). Look at the whole surface and the open work, then decide: issue commands, ask the
@@ -442,6 +476,14 @@ Context: `TOOLS`, `GUIDE` (when provided), `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_
 >   have, explain the concrete capability to add and offer a useful next step; do not imply that
 >   collecting preferences alone will make the request executable.
 > - Ask the user (`ui.ask`) when the decision is theirs or you lack something only they know.
+>   Before asking, name to yourself the tool in `TOOLS` or the dispatch that will act on the
+>   answer; if none can, or the surface, `ASKED` or `RECENT_FAILURES` shows PPMA cannot do it
+>   (the user said so, or the same kind of command or dispatch failed or was rejected recently),
+>   do not ask: stay silent, or notify once if the user should know. Never ask the user to supply
+>   material PPMA could not use with the tools it has.
+> - Write what the user reads (every `ui.ask` and `ui.notify` text) in plain words: no internal
+>   code names, ids, entry wording or project jargon. When you refer to an issue or another item,
+>   say what it is (its repository and title), never just a number or a nickname.
 > - A `user_request` in `WOKE_BY` is answered in this decision, unless `answered_in_feed`
 >   already answers it: do what it asks, or `ui.ask` for the one input only the user can give.
 >   When a value a tool needs follows from the request or the surface ("something light"), use
@@ -455,6 +497,9 @@ Context: `TOOLS`, `GUIDE` (when provided), `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_
 >   too. When an answer puts a matter off or waves it away ("later", "don't worry about it"), the
 >   question is closed: leave it until the user raises it again. PPMA withholds an ask that repeats
 >   one the user left unanswered.
+> - When you ask a question similar to one the user answered before (`ASKED` shows each answer),
+>   offer their past answers as `options`, keeping `allow_free_text` true, so the user can choose
+>   instead of retyping. Drop the answers that no longer fit and put the most likely first.
 > - `target` is always an app id, never a command name. Every app accepts the standard `ui.*`
 >   commands, except an app that lists `ui_commands`: it takes only those. Send them to
 >   the app the event came in (`came_in`) when the matter is that app's own. Send them to
@@ -508,6 +553,12 @@ Context: `TOOLS`, `GUIDE` (when provided), `SURFACE_EXTERNAL`, `WOKE_BY`, `OPEN_
  "unmet": ["what you wanted to do that no tool allows"],
  "silence": "reason, if nothing is done"}
 ```
+
+`RECENT_FAILURES` (when a command or dispatch of the last two weeks failed or was rejected)
+lists each with the tool or mission goal, when, the entries it served and a short reason,
+at most eight, newest first. It is the evidence for the ask bullet above, so a question whose
+answer PPMA cannot act on is not asked (#1046); the Core withholds such an ask by itself too
+(spec §14 rule 17).
 
 Intake filters (ADR-0042): only when the space has an active filter or a rooted noise pattern, the
 context adds `FILTERS` (each active filter: `filter_id`, `holds`, `except`, `reason`, `about`,
@@ -569,6 +620,8 @@ then `NOW`.
 {"verdict": "keep | act | let_go", "until": "time if keep", "reason": "one sentence"}
 ```
 
+Budget (#677): `max_tokens` 4096 and effort `low` (`EXIT_BUDGET`).
+
 ## 7. Trimming (`ingest.trim`)
 
 Context: `VERBS`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`, the size (no threshold: a trim has
@@ -589,7 +642,8 @@ block (`{"part": n, "of": m}`) follows it, and the framing gains:
 > compressing further would lose something that matters. Do not retire what the user or an app
 > stated and still holds. Use only the verbs offered.
 
-Same answer shape as 3.
+Same answer shape as 3. Budget (#677): effort `low` and no output cap (`TRIM_BUDGET`): a trim's
+answer lists every retirement and is long by design, so a cap would cut it off and re-ask.
 
 ## 8. Mission (`mission.run`)
 

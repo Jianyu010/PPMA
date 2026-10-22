@@ -1,5 +1,6 @@
 // Model readiness is separate from reaching PPMA's HTTP API (#679).
 import { engines, sources } from "./client.js";
+import { t } from "./i18n.js";
 
 const listeners = new Set();
 let state = "unknown";
@@ -21,14 +22,14 @@ export function classifyModel(views, live) {
 
 export function modelCopy() {
   if (state === "waiting") return {
-    title: "PPMA is waiting for its model.",
-    detail: "Events are still recorded and will be processed when its model is back.",
+    title: t("PPMA is waiting for its model."),
+    detail: t("Events are still recorded and will be processed when its model is back."),
   };
   if (state === "preview") return {
-    title: "PPMA preview.", detail: "Connect PPMA to receive and process events from your apps.",
+    title: t("PPMA preview."), detail: t("Connect PPMA to receive and process events from your apps."),
   };
   if (state === "unknown") return {
-    title: "Model status unavailable.", detail: "Check your connection and model settings.",
+    title: t("Model status unavailable."), detail: t("Check your connection and model settings."),
   };
   return null;
 }

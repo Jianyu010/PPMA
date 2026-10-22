@@ -1,17 +1,29 @@
-"""Read-only Gmail full/history sync, with stable IDs and atomic outbox/cursor commits."""
+"""Read-only Gmail full/history sync, with stable IDs and atomic outbox/cursor commits.
+
+Besides the mail itself, the connector reports who holds each thread as ``app.holder`` (ADR-0039):
+one thread is ``gmail://thread/<threadId>`` and is closed when it is archived (INBOX gone from
+every message) or trashed, so a mail Worker retires (ADR-0041 point 8). A reply or a read is an
+ordinary delta, never a close, and silence is never one. The report is sent once per state change:
+a small per-thread memory of the last payload keeps later syncs silent.
+"""
 
 import asyncio
 import json
+import sqlite3
 import uuid
 from typing import Any
 
 from ppma_bridge.connector_specs import IncompleteSync
 from ppma_bridge.google.http import ProviderError
-from ppma_bridge.sdk import AppRuntime
+from ppma_bridge.sdk import AppRuntime, Clock, SystemClock
 from ppma_bridge.sync import read_value, stable_id, write_value
 
+from ppma_gmail import reconcile, state
 from ppma_gmail.api import GmailAPI
+from ppma_gmail.history import History, parse
 from ppma_gmail.models import Mail
+
+SKIPPED = frozenset({"SENT", "DRAFT", "TRASH", "SPAM"})
 
 
 def _cursor(value: Any) -> str:
@@ -20,11 +32,16 @@ def _cursor(value: Any) -> str:
     return value
 
 
+class _InstallChanged(Exception):
+    """A move to another PPMA install reset sensing while this sync was running."""
+
+
 class GmailConnector:
     """Only this authenticated mailbox is visible; SDK owns north transport and resources."""
 
-    def __init__(self, runtime: AppRuntime, api: GmailAPI) -> None:
+    def __init__(self, runtime: AppRuntime, api: GmailAPI, clock: Clock | None = None) -> None:
         self.runtime, self.api = runtime, api
+        self.clock = clock or SystemClock()
         self._lock = asyncio.Lock()
         with runtime.transaction() as conn:
             self.instance = read_value(conn, "gmail/instance") or uuid.uuid4().hex
@@ -35,7 +52,81 @@ class GmailConnector:
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS gmail_pending (id TEXT PRIMARY KEY, code INTEGER)"
             )
+            # An install from before thread state has seen mail but no threads: read the import
+            # window's threads once, or its open threads are never reported (#1007).
+            if (
+                conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='gmail_messages'"
+                ).fetchone()
+                is None
+                and conn.execute("SELECT 1 FROM gmail_seen LIMIT 1").fetchone() is not None
+            ):
+                write_value(conn, reconcile.BACKFILL, "1")
+            # Each message's labels and subject, so a thread's open/closed state recomputes from
+            # history label changes; and the app.holder payload last reported per thread
+            # (ADR-0041 point 8).
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS gmail_messages "
+                "(id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, labels TEXT NOT NULL, "
+                "title TEXT NOT NULL DEFAULT '')"
+            )
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS gmail_holder_state "
+                "(thread_id TEXT PRIMARY KEY, payload TEXT NOT NULL)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS gmail_messages_thread ON gmail_messages (thread_id)"
+            )
+            # Threads to read whole from Gmail again, e.g. after history expired (#1007), and
+            # threads changed since the last holder report.
+            # A refresh that failed counts its attempts, and is given up after a few (#1007).
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS gmail_refresh "
+                "(thread_id TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0)"
+            )
+            if "attempts" not in {
+                row[1] for row in conn.execute("PRAGMA table_info(gmail_refresh)").fetchall()
+            }:
+                conn.execute(
+                    "ALTER TABLE gmail_refresh ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0"
+                )
+            conn.execute("CREATE TABLE IF NOT EXISTS gmail_dirty (thread_id TEXT PRIMARY KEY)")
+        self._generation = 0
+        """Bumped by a move to another PPMA install; a sync that overlapped one is dropped and
+        redone as the new install's first import (#1060)."""
+        self._sync_generation = 0
+        """The generation this running sync started with."""
+        runtime.on_new_install(self._reset_sensing)
         runtime.resource("gmail://message/{id}")(self.resource)
+
+    def _reset_sensing(self, conn: sqlite3.Connection) -> None:
+        """Linked to another PPMA install: its memory has none of this mailbox (#1060).
+
+        Runs inside the SDK's install-switch transaction, which also drops the old install's
+        commands, outcomes and pending events. Everything that remembers what the old install
+        was told is cleared, so the next sync is the first import again: the cursor, the seen
+        ids, the failed reads and the thread/holder state all belong to that import. Only
+        ``gmail/instance`` is kept: it is pure local identity, not sensing. The generation bump
+        makes a sync that is mid-read discard its result instead of committing it over the
+        reset.
+        """
+        self._generation += 1
+        for table in (
+            "gmail_seen",
+            "gmail_pending",
+            "gmail_messages",
+            "gmail_holder_state",
+            "gmail_refresh",
+            "gmail_dirty",
+        ):
+            conn.execute(f"DELETE FROM {table}")
+        conn.execute("DELETE FROM kv WHERE key=?", ("gmail/cursor",))
+        conn.execute("DELETE FROM kv WHERE key=?", (reconcile.BACKFILL,))
+
+    def _ensure_current(self) -> None:
+        """Abort a sync whose install was switched while it was reading."""
+        if self._generation != self._sync_generation:
+            raise _InstallChanged
 
     async def resource(self, uri: str) -> Any:
         mail = await self._mail(uri.removeprefix("gmail://message/"))
@@ -120,18 +211,24 @@ class GmailConnector:
         cursor: str | None,
         failed: dict[str, int],
         finished: list[str],
+        history: History | None = None,
     ) -> None:
+        self._ensure_current()
         with self.runtime.transaction() as conn:
             conn.executemany("DELETE FROM gmail_pending WHERE id=?", ((id_,) for id_ in finished))
             # REPLACE moves failed retries to the end of rowid order, so 25 persistent
             # failures cannot starve later pending messages on subsequent polls.
             conn.executemany("INSERT OR REPLACE INTO gmail_pending VALUES (?,?)", failed.items())
             for mail in records:
+                state.remember(conn, mail)
+            if history is not None:
+                state.apply(conn, history)
+            for mail in records:
                 if not conn.execute(
                     "INSERT OR IGNORE INTO gmail_seen VALUES (?)", (mail.id,)
                 ).rowcount:
                     continue
-                if {"SENT", "DRAFT", "TRASH", "SPAM"}.intersection(mail.labelIds):
+                if SKIPPED.intersection(mail.labelIds):
                     continue
                 self.runtime.queue_event(
                     conn,
@@ -146,36 +243,74 @@ class GmailConnector:
 
     async def sync(self) -> bool:
         async with self._lock:
-            with self.runtime.transaction() as conn:
-                pending = [
-                    {"id": row[0]}
-                    for row in conn.execute(
-                        "SELECT id FROM gmail_pending ORDER BY rowid LIMIT 25"
-                    ).fetchall()
-                ]
-            if pending:
-                records, failed, finished = await self._records(pending)
-                self._commit(records, None, failed, finished)
-            with self.runtime.transaction() as conn:
-                cursor = read_value(conn, "gmail/cursor") or None
-            if cursor is not None:
+            self._sync_generation = self._generation
+            try:
+                with self.runtime.transaction() as conn:
+                    pending = [
+                        {"id": row[0]}
+                        for row in conn.execute(
+                            "SELECT id FROM gmail_pending ORDER BY rowid LIMIT 25"
+                        ).fetchall()
+                    ]
+                if pending:
+                    records, failed, finished = await self._records(pending)
+                    self._commit(records, None, failed, finished)
+                with self.runtime.transaction() as conn:
+                    cursor = read_value(conn, "gmail/cursor") or None
+                if cursor is not None:
+                    try:
+                        await self._pages(cursor)
+                    except ProviderError as exc:
+                        if exc.status != 404:
+                            raise
+                        # History expiry is not an empty mailbox. Retain seen IDs during
+                        # resync, and read every known thread again: label changes in the gap
+                        # are lost.
+                        self._ensure_current()
+                        with self.runtime.transaction() as conn:
+                            write_value(conn, "gmail/cursor", "")
+                            state.queue_refresh(conn, state.known_threads(conn))
+                        cursor = None
+                if cursor is None:
+                    await self._pages(None)
+                # A failure here is raised only after the holder report: one bad listing,
+                # thread or message must not hold back every close.
+                failure: ProviderError | None = None
                 try:
-                    await self._pages(cursor)
+                    await reconcile.backfill(self.runtime, self.api, guard=self._ensure_current)
                 except ProviderError as exc:
-                    if exc.status != 404:
-                        raise
-                    # History expiry is not an empty mailbox. Retain seen IDs during resync.
-                    with self.runtime.transaction() as conn:
-                        write_value(conn, "gmail/cursor", "")
-                    cursor = None
-            if cursor is None:
-                await self._pages(None)
-            with self.runtime.transaction() as conn:
-                unresolved = conn.execute("SELECT 1 FROM gmail_pending LIMIT 1").fetchone()
-            if unresolved:
-                # Availability remains degraded even though healthy mail can continue.
-                raise IncompleteSync("Gmail has unreadable messages queued for retry.")
-            return True
+                    failure = exc
+                round_ = reconcile.Round()
+                failure = (
+                    await reconcile.refresh(
+                        self.runtime, self.api, round_, guard=self._ensure_current
+                    )
+                    or failure
+                )
+                failure = (
+                    await reconcile.report(
+                        self.runtime, self.api, self.clock, round_, guard=self._ensure_current
+                    )
+                    or failure
+                )
+                if failure is not None:
+                    raise failure
+                with self.runtime.transaction() as conn:
+                    unresolved = conn.execute(
+                        "SELECT 1 FROM gmail_pending UNION ALL "
+                        "SELECT 1 FROM gmail_refresh WHERE attempts > 0 LIMIT 1"
+                    ).fetchone()
+                # A thread merely waiting its turn (the per-sync cap) is not a failure.
+                if unresolved:
+                    # Availability remains degraded even though healthy mail can continue.
+                    raise IncompleteSync(
+                        "Gmail has unreadable messages or threads queued for retry."
+                    )
+                self._ensure_current()
+                return True
+            except _InstallChanged:
+                # The new install's first import starts over on the next sync.
+                return False
 
     async def _pages(self, cursor: str | None) -> None:
         # Capture a checkpoint before listing, so mail arriving mid-snapshot is caught
@@ -189,22 +324,12 @@ class GmailConnector:
                 if cursor is None
                 else await self.api.history(cursor, page)
             )
-            if cursor is None:
-                references = answer.get("messages", [])
-            else:
-                history = answer.get("history", [])
-                if not isinstance(history, list):
-                    raise ProviderError(502, "Gmail returned invalid history.")
-                references = []
-                for change in history:
-                    if not isinstance(change, dict) or not isinstance(
-                        change.get("messagesAdded", []), list
-                    ):
-                        raise ProviderError(502, "Gmail returned invalid history records.")
-                    for added in change.get("messagesAdded", []):
-                        if not isinstance(added, dict):
-                            raise ProviderError(502, "Gmail returned an invalid added message.")
-                        references.append(added.get("message"))
+            history = None if cursor is None else parse(answer.get("history", []))
+            references = (
+                answer.get("messages", [])
+                if history is None
+                else [{"id": identifier} for identifier in history.added]
+            )
             records, failed, finished = await self._records(references)
             following = answer.get("nextPageToken")
             if following is not None:
@@ -214,7 +339,7 @@ class GmailConnector:
             final = None
             if following is None:
                 final = snapshot if cursor is None else _cursor(answer.get("historyId"))
-            self._commit(records, final, failed, finished)
+            self._commit(records, final, failed, finished, history)
             if following is None:
                 return
             page = following

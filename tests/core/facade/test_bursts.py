@@ -787,3 +787,50 @@ async def test_the_fallback_still_judges_the_holder_when_an_earlier_member_fails
     for message in events:
         assert len(triggers.get(message.id, [])) == 1, message.id
     assert built.core._bursts._spaces.get(SPACE, {}) == {}
+
+
+async def test_a_failed_stream_read_before_the_burst_commit_releases_the_members(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#603 review F8: the burst's stream-record read fails before its commit; the holder's call
+    raises, and the other members are released to handle themselves instead of hanging."""
+    from ppma.core.facade import events as events_module
+    from ppma.core.facade.streams import newer_stream_deltas as real
+
+    calls = 0
+
+    async def fails_once(*args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OSError("disk I/O error")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(events_module, "newer_stream_deltas", fails_once)
+    events = [meal(1), meal(2), meal(3)]
+    releases = {("ingest.extract", message.id): asyncio.Event() for message in events}
+    built = await _build(
+        Waiting(
+            {
+                "ingest.gate": GATE,
+                "ingest.extract": EXTRACT,
+                "ingest.burst_jurisdiction": burst_answer(2),
+                "ingest.jurisdiction": JURISDICTION,
+                "command.decide": SILENT,
+            },
+            releases=releases,
+        )
+    )
+    entries = [await built.core.ingest(message) for message in events]
+    tasks = [
+        asyncio.create_task(
+            built.core.handle(EventTrigger(SPACE, entry.entry.seq, message), BACKGROUND)
+        )
+        for message, entry in zip(events, entries, strict=True)
+    ]
+    await _until(built, {("ingest.extract", message.id) for message in events})
+    for message in reversed(events):
+        releases[("ingest.extract", message.id)].set()
+    results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=10)
+    assert sum(isinstance(result, OSError) for result in results) == 1
+    assert sum(isinstance(result, Handled) for result in results) == 2
