@@ -35,7 +35,7 @@ Inbox serves Host tests. Methods are new proposed names, not descriptions of cur
 | `type` | Discriminator of one documented typed payload; unknown types are rejected explicitly |
 | `space`, `task_id` | Mandatory; task ID created by Core; task creation occurs before outbound start |
 | `owner_epoch`, `task_revision` | Nonnegative integers; the committed owner generation and task revision the sender refers to |
-| `dispatch_id`, `attempt_id` | Required for execution-specific observations/ACKs; absent for task-level route proposals |
+| `dispatch_id`, `attempt_id` | Both are required on every execution-scoped message; absent only on task-scoped messages such as `route.request` |
 | `correlation_id` | Original request/control ID for a response, otherwise absent |
 | `causation_event_ids` | Ordered unique ledger IDs, empty when there is no external cause |
 | `occurred_at` | Timezone-aware UTC; never used instead of ledger sequence for ordering |
@@ -58,7 +58,7 @@ if attempt/epoch still match. Check deduplication before revision validation on 
 
 | Type | Required body | Core handling |
 |---|---|---|
-| `route.request` | `scope_id`, `operation: install/retire`, explicit matcher for install or `route_id` for retire, `reason`, requested expiry | Validate scope, revision, epoch and matcher; commit in-scope request mechanically; out-of-scope request creates a durable decision request, never an active route |
+| `route.request` | `scope_id`, `operation: install/retire`, explicit matcher for install or `route_id` for retire, `reason`, requested expiry; optional `backfill_start_sequence` and backfill range | Validate scope, revision, epoch and matcher; commit in-scope request mechanically; out-of-scope request creates a durable decision request, never an active route |
 | `execution.status` | `status: starting/running/waiting/stopped/failed/unknown`, `status_sequence`, optional wait reason, observed resource refs | Validate current attempt, epoch, monotonic per-attempt sequence and allowed transition; commit operational state without model calls |
 | `control.result` | `control_message_id`, `result: stopped/applied/unsupported/failed/unknown`, execution handle reference where applicable, bounded diagnostics ref | Correlate to current control and attempt; only verified `stopped` resolves pause; applied means the specific allowed control was applied, not external effects succeeded |
 | `input.progress` | Stable delivery keys, `phase: received/processing/processed/failed/unknown`, evidence refs for processed, resource versions | Track input progress. `processed` is an agent claim accepted only after Core validation/review; it does not prove external effects or task completion |
@@ -78,10 +78,10 @@ an explicit retryable block/rejection. References do not permit direct Missions 
 
 | Type | Required body | Missions behavior |
 |---|---|---|
-| `task.control` | `operation: start/update/pause/resume/revoke`, `commit_ref`, `control_id`, committed snapshot/ref; execution binding for start/resume | Dedupe and reconcile committed revision. Start only with authorized execution input. Pause blocks new sends and requests stop. Resume requires old execution confirmed gone. Revoke withdraws future authorization and requests termination |
+| `task.control` | `operation: start/resume` requires a newly allocated `dispatch_id` and `attempt_id`; `pause/update` requires the exact active pair; `revoke` is task-scoped and fences its `owner_epoch`. All include `commit_ref`, `control_id` and committed snapshot/ref | Dedupe and reconcile committed revision. Start/resume only with authorized execution binding. Pause/update target that attempt. Revoke withdraws future authorization for the epoch and requests termination of its attempts |
 | `task.snapshot` | Authorized TaskSnapshot | Refresh cache, preserve separate local progress, never execute merely because a snapshot was read/delivered |
-| `route.result` | Original request ID, `scope_id`, `route_id` if allocated, `state: committed/installed/active/retired/rejected`, route revision, reason | Track rule activation; committed alone does not establish Host installation/active delivery |
-| `event.input` | `delivery_key`, route IDs/revisions, `event_id`, ledger sequence, work/resource refs and versions, authorized labeled content/ref | Correlate task/epoch; dedupe; inject only when supported and allowed, otherwise retain pending intent through Core for a later turn; report progress separately |
+| `route.result` | Original request ID, `scope_id`, `route_id` if allocated, `state: committed/installed/active/retired/rejected`, route revision, committed `start_sequence`, reason | Track rule activation and exact scan boundary; committed alone does not establish Host installation/active delivery |
+| `event.input` | `delivery_key`, route IDs/revisions, `event_id`, ledger sequence, work/resource refs and versions, authorized labeled content/ref. If sent for immediate injection, it must name the target `dispatch_id` and `attempt_id`; task-inbox queued inputs have neither until assigned to an execution | Correlate task/epoch and, for live injection, the exact attempt; dedupe; inject only when supported/allowed or keep pending for a later turn; report progress separately |
 
 Host derives task.control only from committed intent; Missions checks freshness but does not
 accept arbitrary app-issued controls. Start/resume execution binding resolves through the Host
@@ -93,7 +93,7 @@ again immediately before an actual engine send. A received start is not a comple
 
 TaskSnapshot contains `space`, `task_id`, `work_key`, Worker key/partition reference,
 `task_revision`, `owner_epoch`, task lifecycle, current dispatch/attempt binding if any,
-scope/route summaries, pending count/backlog indicator, execution capabilities and last applied
+scope/route summaries including each route's revision and committed `start_sequence`, pending count/backlog indicator, execution capabilities and last applied
 control ID. Lifecycle is `ready/running/waiting/pausing/paused/revoked/completed/failed`;
 `unknown` is a separate execution condition, not a successful pause or a terminal task status.
 Worker's existing status enum is not silently replaced with this task enum. Scope summaries
@@ -143,11 +143,32 @@ available under the relevant revision. New permission decisions still come from 
 
 ## 7. Example: subscribe and pause
 
+Core captures the ledger sequence at which it durably records a route request as the default
+`start_sequence`. Host scans from that committed point before joining live delivery; it never
+infers the boundary from wall-clock time. Older history requires `backfill_start_sequence` and an
+explicit bounded range. Both must fit a grant that explicitly authorizes historical access. Core
+stores the chosen sequence in the route record and returns it in `route.result` and TaskSnapshot.
+No whole-history scan is implicit. A mission cannot extend its own grant to read older history.
+
+Every execution-scoped control and message carries both execution IDs. `start` and `resume` name
+the new pair allocated by Core/Host before delivery. A pause or execution-specific update names
+the pair it targets. `execution.status`, `input.progress`, and `control.result` always name their
+pair. Live-targeted `event.input` names the pair; queued task-inbox input remains task-scoped until
+a later authorized turn. Task-wide `revoke` is the sole lifecycle control without an attempt pair:
+it names the owner epoch it fences and applies to every attempt in that epoch. Old controls and
+ACKs therefore cannot be mistaken for work on a newer attempt.
+
+The first version serializes all assignments sharing one exact `work_key`, even when their
+proposed effect scopes appear disjoint. Such assignments queue. There is no trusted effect-scope
+registry yet; different work keys may proceed independently when their app-reported resource
+identities are distinct.
+
 The following values are illustrative aliases; production IDs use the envelope's ULID rule.
 
 1. Core has committed task T, revision 4, owner epoch 1 and scope G allowing repo A CI events.
-   Missions submits route.request M1 for PR42. Core returns committed, commit C5, revision 5.
-2. Host installs the route and recovers from its start sequence. route.result announces active.
+   Missions submits route.request M1 for PR42. Core captures ledger sequence 80 and returns
+   committed, commit C5, revision 5, route R and `start_sequence: 80`.
+2. Host installs R and scans from 80 before joining live delivery. route.result announces active.
    CI event E arrives normally at Core and independently as event.input D to Missions.
 3. Missions returns received for D. It later submits input.progress processing/processed with
    actual evidence. The receipt alone does not cause Commander to assume the CI was handled.

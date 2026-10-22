@@ -131,8 +131,10 @@ Use the app-reported exact work URI (or the existing entry fallback) as `work_ke
 ADR-0041. A Core-created `task_id` identifies a continuing assignment; it survives pause/resume
 and several bounded dispatches. It references the existing Worker by its key and partition; do
 not create another transcript/checkpoint store. The first version allows one active task and
-one active delegated execution per work key within a space. Additional assignments for that work
-queue until Core explicitly merges, supersedes or finishes the current one.
+one active delegated execution per work key within a space. All additional assignments for that
+same work key queue, including assignments whose effect scopes appear disjoint; only Core may
+explicitly merge, supersede or finish the current assignment before starting the next. This
+conservative rule makes ownership deterministic while v1 has no trusted effect-scope registry.
 
 Retain `dispatch_id` for each bounded delegation. Add `attempt_id` for an actual start/reattachment
 record, not a replacement wire term called job. Resume normally uses a new dispatch and attempt
@@ -220,7 +222,9 @@ expected resource version and input processing state. CI uses the reported commi
 run identity, not arrival time. Old-SHA outcomes remain evidence but do not start a repair of the
 current head. Compare versions through the connector's exact identifiers/order; opaque SHAs
 are not sortable. If the current version or owner is unknown, inspect or ask for a new observation
-instead of guessing. Different effect scopes may coexist only when explicitly declared disjoint.
+instead of guessing. This serialization rule applies to the exact same work key. Different work
+keys may proceed independently when their app-reported resource identities are distinct; declaring
+effect scopes disjoint does not permit concurrent tasks on one work key.
 
 For inspectable execution, the local supervisor emits a 30-second liveness heartbeat without
 model calls. After 90 seconds without evidence of liveness, mark the execution suspect and
@@ -277,7 +281,8 @@ and committed artifact/checkpoint references. Credentials and permissions are re
 ## Consequences
 
 Implementation follows #1030: review this proposal, accept an ADR and update the diagram, then
-publish the module split under #863 before claiming implementation issues. This draft does not
+post the agreed ownership/module summary on #1030 and create or link the implementation issues
+under #863. Claim the individual issues before starting. This draft does not
 authorize changes to existing accepted behavior before acceptance.
 
 Developer A is proposed to own Core/Host: scope/route commits, typed routing, durable fan-out and

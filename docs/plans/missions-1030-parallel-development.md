@@ -22,8 +22,10 @@ for the other's working implementation. Functional implementation starts after A
 
 ## Five implementation modules
 
-Each row is a proposed implementation issue under #863, linked to #1030. Actual issue numbers,
-claims and developer assignments must be agreed and posted to #1030 before implementation.
+Each row is a proposed implementation issue under #863, linked to #1030. First post the agreed
+ownership/module summary on #1030 as its author requests; then create or link individual
+implementation issues under #863. Actual issue numbers, claims and developer assignments must
+be agreed before implementation.
 
 | Module | Owner | Files/responsibility | Independent offline acceptance |
 |---|---|---|---|
@@ -76,5 +78,6 @@ and integration wiring?
 First, we can agree on the shared message contract and examples. Then each of us can develop
 against fake peers independently. You would own the shared protocol and Core/Host wiring;
 I would own Missions internals, so we avoid editing the same files. Once we agree, we can post
-the module split in #1030 and create or link the implementation issues under #863 before claiming
-them. Please review the task/Worker identity, resume semantics and configurable defaults first.
+the ownership/module summary on #1030, then create or link the implementation issues under #863
+before claiming them. Please review the task/Worker identity, resume semantics and configurable
+defaults first.
