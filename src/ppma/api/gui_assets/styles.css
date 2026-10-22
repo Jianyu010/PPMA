@@ -642,6 +642,10 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .sub-title { margin: 14px 0 10px; font-size: 18px; font-weight: 650; }
 .back { margin-bottom: 4px; }
 .pick-group { margin-top: 18px; }
+.slot[data-apps="filters"] { margin-top: 28px; }
+.filter-app { border-top: 1px solid var(--line); padding: 8px 0; }
+.filter-app summary { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; cursor: pointer; }
+.filter-app[open] summary { margin-bottom: 8px; }
 .pick { display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px 12px; margin-bottom: 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); text-align: left; cursor: pointer; color: var(--muted); }
 .pick:hover:not(:disabled) { border-color: var(--accent); }
 .pick:disabled { cursor: default; }
