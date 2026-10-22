@@ -478,7 +478,7 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
   or the PPMA inbox naming a shared `about` entry or none): the effect has not run yet, and the
   notice is withheld before any rule 2 or rule 12 bookkeeping counts it as told. When a command
   the user chose comes back `failed` or `rejected`, the Core sends one plain-words `ui.notify`
-  that names the user's own chosen answer and says nothing changed (never the app's error text).
+  that names the user's own chosen answer and the app, says the app did not confirm the change and how to go on (never the app's error text).
   "Chose" is read from the work record: the decision that issued the command woke on an
   answered ask (`answers_to`); a later command on the same work, issued on another trigger, is
   not told as their choice. `RECENT_FAILURES` is about asks, not notices.

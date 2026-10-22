@@ -146,9 +146,11 @@ def test_a_failed_command_the_user_chose_gets_one_plain_notice() -> None:
     assert draft.target == HEALTH
     assert draft.args["title"] == FAILED_EFFECT_TITLE
     assert draft.args["body"] == (
-        "PPMA could not do what you chose (\u201cyes, clear it\u201d). Nothing was changed."
+        "Health did not confirm the change you chose (\u201cyes, clear it\u201d). "
+        "Ask me to try again, or make the change yourself."
     )
     assert "refused" not in str(draft.args["body"])
+    assert "Nothing was changed" not in str(draft.args["body"])
     assert draft.args["severity"] == "warning"
     assert draft.about == ("s1",)
 
@@ -215,3 +217,38 @@ def test_an_inbox_notice_with_no_entry_cannot_claim_an_effect_either() -> None:
         )
     )
     assert [draft.type for draft in proposal.commands] == [RECORD_ECG]
+
+
+def test_a_bare_tool_name_is_an_effect_too() -> None:
+    """#1099 review F5: ``record_ecg`` is read as ``health.record_ecg`` and issued as an effect."""
+    claim = command(HEALTH, UI_NOTIFY, {"title": "Done", "body": "ECG recorded."}, about=("s1",))
+    proposal = asyncio.run(
+        _assemble(
+            decide(commands=[command(HEALTH, "record_ecg", {"lead": "I"}, about=("s1",)), claim])
+        )
+    )
+    assert [draft.type for draft in proposal.commands] == [RECORD_ECG]
+
+
+def test_a_notice_is_kept_when_the_effect_beside_it_is_withheld() -> None:
+    """#1099 review F7: an effect the Core withholds (here: its premise is not on the surface)
+    leaves the notice free to go out, so the user is not left with neither."""
+    bad = {**command(HEALTH, RECORD_ECG, {"lead": "I"}, about=("s1",)), "premises": ["gone"]}
+    notice = command(
+        HEALTH, UI_NOTIFY, {"title": "Heads up", "body": "Could not record."}, about=("s1",)
+    )
+    proposal = asyncio.run(_assemble(decide(commands=[bad, notice])))
+    assert [draft.type for draft in proposal.commands] == [UI_NOTIFY]
+
+
+def test_the_core_does_not_repeat_a_failure_the_model_already_tells() -> None:
+    """#1099 review F8: one notice about the failed work, not two."""
+    telling = command(
+        HEALTH,
+        UI_NOTIFY,
+        {"title": "Did not work", "body": "The ECG did not record."},
+        about=("s1",),
+    )
+    proposal = asyncio.run(_assemble(decide(commands=[telling]), _answered_ask(), _failed()))
+    assert [draft.type for draft in proposal.commands] == [UI_NOTIFY]
+    assert proposal.commands[0].args["title"] == "Did not work"

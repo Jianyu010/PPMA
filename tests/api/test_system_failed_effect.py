@@ -109,8 +109,8 @@ async def test_a_failed_user_chosen_command_is_told_and_an_unchosen_one_is_not(
         (notice,) = await _notices(app)
         assert notice.target == "notes"
         assert notice.payload["title"] == FAILED_EFFECT_TITLE
-        assert "could not do what you chose" in notice.payload["body"]
         assert "Yes, clear it" in notice.payload["body"]
+        assert "did not confirm the change you chose" in notice.payload["body"]
         assert "the calendar refused it" not in notice.payload["body"]
 
         # a later failure of a command nobody chose (issued on another trigger) is not told as
