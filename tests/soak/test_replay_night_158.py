@@ -24,6 +24,7 @@ import ppma.bootstrap as bootstrap
 import ppma.bootstrap.wiring as wiring
 import ppma.runtime.observe.liveness as liveness
 from ppma.bootstrap import build
+from ppma.core.commander.work import WORK_PREFIX
 from ppma.core.facade.bursts import Bursts
 from ppma.core.records import INBOX_APP
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
@@ -533,6 +534,28 @@ def test_dispatch_status_message_id_mapping_rejects_drift(changed: str) -> None:
         _dispatch_status_id_mapping(recorded, replayed)
 
 
+async def _wait_for_settled_work(app: Any) -> None:
+    """Wait until no command or dispatch is still owed a closing decision.
+
+    The commander wakes and closes finished work on the lane that answered it; a gate ask
+    composed while one of those wakes is still due renders a different ``open_work`` slice,
+    so the record and replay takes would ask different questions. Bounded, so a wake that
+    never closes its work names itself instead of hanging the night.
+    """
+    state = app.state.runtime._state
+    assert state is not None, "the soak app must keep state"
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + BARRIER_TIMEOUT
+    while True:
+        records = await state.list(scenario.SPACE, prefix=WORK_PREFIX)
+        pending = sorted(r.key for r in records if r.value.get("status") != "settled")
+        if not pending:
+            return
+        if loop.time() >= deadline:
+            raise AssertionError(f"work did not settle before the operations: {pending}")
+        await asyncio.sleep(0.01)
+
+
 def _pin_operation_ingress(monkeypatch: pytest.MonkeyPatch) -> None:
     """Accept concurrently scheduled app posts in the same event order on both takes.
 
@@ -551,6 +574,8 @@ def _pin_operation_ingress(monkeypatch: pytest.MonkeyPatch) -> None:
             return
         index = order[messages[0].id]
         stages = accepted.setdefault(self, [asyncio.Event() for _ in order])
+        if not index:
+            await _wait_for_settled_work(self._app)
         if index:
             try:
                 await asyncio.wait_for(stages[index - 1].wait(), timeout=BARRIER_TIMEOUT)
