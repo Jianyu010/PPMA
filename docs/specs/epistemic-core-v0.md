@@ -669,10 +669,10 @@ resource by media type and size (`data:image/jpeg (144525 bytes, attached)`), ne
 (#370). An ask that shows the block but sends no bytes names the resource `not attached` instead
 (§6.3), so no model is told to look at a picture it was not given. **Only the asks that look at
 the media carry it** (#601): the gate (§6.1), extract (§6.2), the one intake ask for the user's
-own words (§6.2a) and batch extract (§6.5).
-Jurisdiction (§6.3) and the burst ask (§6.3a) read the records extract wrote, never the raw
-event, so they carry no attachments; neither do trimming or the Commander. An attachment never
-lengthens an ask's budget (§15). An agent that can see an attached picture is asked, in words that know no domain, to look at
+own words (§6.2a), batch extract (§6.5) and the Commander, which carries the waking events'
+attachments. Jurisdiction (§6.3), the burst ask (§6.3a) and batch jurisdiction (§6.5) read the
+records extract wrote, never the raw event, so they carry no attachments; neither does trimming.
+An attachment never lengthens an ask's budget (§15). An agent that can see an attached picture is asked, in words that know no domain, to look at
 it and say what is in it (`_render.PICTURE_INSTRUCTION`). The app digests a photo into its own
 record (a diet app's kcal and items); PPMA records what the picture shows and estimates no numbers
 the event does not give. Claude Code reports which attachments it opened (`ModelProvenance.opened`,

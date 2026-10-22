@@ -385,9 +385,13 @@ def event_summary_block(message: Message, summary: str) -> ContextBlock:
     return json_block("EVENT", value)
 
 
-def chunk_block(messages: Sequence[Message]) -> ContextBlock:
-    """``CHUNK``: the events of one batch chunk in time order, as ``render_event`` shows them."""
-    lines = [render_event(message) for message in messages]
+def chunk_block(messages: Sequence[Message], *, attached: bool = True) -> ContextBlock:
+    """``CHUNK``: the events of one batch chunk in time order, as ``render_event`` shows them.
+
+    Batch extract carries the chunk's bytes; an ask that shows a chunk without them passes
+    ``attached=False`` (batch jurisdiction uses ``chunk_summary_block``, which names none).
+    """
+    lines = [render_event(message, attached=attached) for message in messages]
     content = "[\n" + ",\n".join(lines) + "\n]" if lines else "[]"
     return ContextBlock(label="CHUNK", content=content)
 
