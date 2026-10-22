@@ -57,8 +57,29 @@ ISSUE = 814
 SCHEMA = 1
 WORKERS = (1, 2)
 MIN_REPETITIONS = 3
+# Four rounds are eight runs; the workflow's 120-minute job budget covers that at the 600 s
+# per-run ceiling. More rounds would be cancelled mid-trial, which is what the cap prevents.
+MAX_REPETITIONS = 4
 SECRET_MARKERS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "AUTH")
 RSS_INTERVAL_S = 0.1
+# Passthrough arguments that would silently change the measurement's meaning: worker count,
+# report path, plugin loading, or the selected subset of tests.
+FORBIDDEN_PYTEST_ARGUMENTS = (
+    "-n",
+    "--numprocesses",
+    "-p",
+    "--junitxml",
+    "--junit-xml",
+    "-k",
+    "-m",
+    "--maxfail",
+    "--lf",
+    "--last-failed",
+    "--sw",
+    "--stepwise",
+    "--ignore",
+    "--deselect",
+)
 
 
 class MeasurementBusy(RuntimeError):
@@ -117,6 +138,23 @@ def plan(repetitions: int) -> list[TrialSpec]:
         for half, workers in (("a", first), ("b", second)):
             specs.append(TrialSpec(f"r{round_number}-{half}-{workers}w", workers))
     return specs
+
+
+def unsafe_pytest_args(args: Sequence[str]) -> list[str]:
+    """Why these passthrough arguments would make the measurement mean something else.
+
+    ``--pytest-arg`` exists for things like ``--durations=30``. It must not be able to turn the
+    two-worker run into a four-worker run, move the JUnit report, or select a subset: the
+    summary would still say "1 vs 2 workers, whole suite" and nothing would flag the lie.
+    """
+    problems: list[str] = []
+    for arg in args:
+        name = arg.split("=", 1)[0]
+        if name in FORBIDDEN_PYTEST_ARGUMENTS:
+            problems.append(f"{name} would change what the trial measures")
+        elif not arg.startswith("-"):
+            problems.append(f"{arg!r} selects a subset instead of the whole suite")
+    return problems
 
 
 def sanitized_env(environ: Mapping[str, str], *, home: Path, tmp: Path) -> dict[str, str]:
@@ -400,15 +438,25 @@ def run_trial(
             )
         with sampler(process.pid) as rss:
             try:
-                exit_code = process.wait(timeout=timeout_s)
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                _kill_tree(process)
                 try:
-                    exit_code = process.wait(timeout=30)
+                    exit_code = process.wait(timeout=timeout_s)
                 except subprocess.TimeoutExpired:
-                    exit_code = -int(getattr(signal, "SIGKILL", signal.SIGTERM))
-            peak = rss.peak
+                    timed_out = True
+                    _kill_tree(process)
+                    try:
+                        exit_code = process.wait(timeout=30)
+                    except subprocess.TimeoutExpired:
+                        exit_code = -int(getattr(signal, "SIGKILL", signal.SIGTERM))
+            except BaseException:
+                # Ctrl-C or SIGTERM of the harness: the detached suite would otherwise outlive
+                # us and keep the machine busy after the advisory lock is released.
+                _kill_tree(process)
+                with contextlib.suppress(Exception):
+                    process.wait(timeout=30)
+                raise
+        # Read the peak after the sampler has stopped: teardown is often the memory high point,
+        # and the last sample must be part of the measurement.
+        peak = rss.peak
     wall = time.monotonic() - started
     after = cpu()
     cpu_user: float | None = None
@@ -628,6 +676,8 @@ def summary_payload(
     started: str,
     trials: Sequence[Trial],
     planned: int,
+    pytest_args: Sequence[str] = (),
+    timeout_s: float | None = None,
 ) -> dict[str, Any]:
     """The evidence so far, honest about whether the trial actually finished."""
     complete = len(trials) == planned
@@ -643,6 +693,8 @@ def summary_payload(
         "head": head,
         "source_sha": source_sha,
         "started": started,
+        "pytest_args": list(pytest_args),
+        "timeout_s": timeout_s,
         "complete": complete,
         "valid": complete and not problems,
         "problems": problems,
@@ -670,6 +722,10 @@ def run(
 ) -> int:
     """Run the trial, write ``summary.json``, print the report, and fail closed on doubt."""
     specs = plan(repetitions)
+    unsafe = unsafe_pytest_args(pytest_args)
+    if unsafe:
+        print("INVALID: " + "; ".join(unsafe))
+        return 1
     # Resolve both once: the harness and the child (cwd=repo) must agree on where JUnit, HOME
     # and temp live, and a relative --out would otherwise mean two different directories.
     repo = repo.resolve()
@@ -691,6 +747,8 @@ def run(
             started=started,
             trials=trials,
             planned=len(specs),
+            pytest_args=pytest_args,
+            timeout_s=timeout_s,
         )
 
     try:
@@ -740,7 +798,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--repetitions",
         type=int,
         default=MIN_REPETITIONS,
-        help=f"AB/BA rounds (default {MIN_REPETITIONS}, minimum {MIN_REPETITIONS})",
+        help=(
+            f"AB/BA rounds (default {MIN_REPETITIONS}, allowed {MIN_REPETITIONS}-{MAX_REPETITIONS})"
+        ),
     )
     parser.add_argument(
         "--timeout",
@@ -752,7 +812,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--pytest-arg",
         action="append",
         default=[],
-        help="extra pytest argument, repeatable (the full suite is the default)",
+        help=(
+            "extra pytest argument, repeatable (the full suite is the default); arguments that "
+            "change the worker count, JUnit path or selection are refused"
+        ),
     )
     parser.add_argument("--require-sha", help="fail unless git HEAD is this commit")
     parser.add_argument(
@@ -762,6 +825,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.repetitions < MIN_REPETITIONS:
         parser.error(f"--repetitions must be at least {MIN_REPETITIONS}")
+    if args.repetitions > MAX_REPETITIONS:
+        parser.error(
+            f"--repetitions must be at most {MAX_REPETITIONS}: the job timeout cannot cover "
+            "more runs at the per-run ceiling"
+        )
     if not (args.repo / "pyproject.toml").is_file():
         parser.error(f"{args.repo} does not look like the PPMA checkout")
     try:

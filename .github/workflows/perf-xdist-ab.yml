@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
     inputs:
       repetitions:
-        description: AB/BA rounds (the minimum, 3, is three rounds of 1 and 2 workers)
+        description: AB/BA rounds, 3-4 (three rounds is six runs of 1 and 2 workers)
         type: number
         default: 3
 
@@ -29,10 +29,10 @@ permissions:
 jobs:
   measure:
     runs-on: [self-hosted, ppma-ci] # Linux, so CPU seconds and /proc peak RSS are measured
-    # Six runs at up to 600 s each plus install. The job must outlast the trial, or it would be
-    # cancelled mid-run; the script rewrites summary.json after every run, so even that keeps
-    # the completed measurements.
-    timeout-minutes: 90
+    # The maximum plan is 4 rounds = 8 runs at up to 600 s each, plus install and kill waits.
+    # The job must outlast the trial, or it would be cancelled mid-run; the script rewrites
+    # summary.json after every run, so even that keeps the completed measurements.
+    timeout-minutes: 120
     steps:
       - name: Perf fetch the tree (API tarball, no git)
         timeout-minutes: 5

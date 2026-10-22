@@ -359,6 +359,79 @@ def test_timeout_kills_the_trial_and_records_an_invalid_run(tmp_path: Path) -> N
     assert "no JUnit cases" in "; ".join(subject.trial_problems([result]))
 
 
+class ExitingProcess:
+    """A process that exits cleanly on the first wait."""
+
+    pid = 424242
+    returncode: int | None = None
+
+    def wait(self, timeout: float | None = None) -> int:
+        self.returncode = 0
+        return 0
+
+    def kill(self) -> None:
+        return None
+
+
+class ExitingSampler:
+    """A sampler whose last sample lands when it is asked to stop."""
+
+    def __init__(self, pid: int) -> None:
+        self.pid = pid
+        self.peak = 111
+
+    def __enter__(self) -> ExitingSampler:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.peak = 999
+
+
+def test_peak_is_read_after_the_sampler_stops(tmp_path: Path) -> None:
+    """Teardown is often the high point; reading before __exit__ would lose the last sample."""
+    result = subject.run_trial(
+        subject.TrialSpec("r1-a-1w", 1),
+        repo=tmp_path,
+        out=tmp_path / "out",
+        timeout_s=1,
+        popen=lambda *args, **kwargs: ExitingProcess(),
+        cpu=lambda: None,
+        sampler=ExitingSampler,
+    )
+    assert result.peak_rss_bytes == 999
+
+
+class InterruptedProcess:
+    """A process whose wait is interrupted by the operator."""
+
+    pid = 424242
+    returncode: int | None = None
+
+    def __init__(self) -> None:
+        self.killed = False
+
+    def wait(self, timeout: float | None = None) -> int:
+        raise KeyboardInterrupt
+
+    def kill(self) -> None:
+        self.killed = True
+
+
+def test_an_interrupt_kills_the_suite_before_it_propagates(tmp_path: Path) -> None:
+    process = InterruptedProcess()
+    with pytest.raises(KeyboardInterrupt):
+        subject.run_trial(
+            subject.TrialSpec("r1-a-1w", 1),
+            repo=tmp_path,
+            out=tmp_path / "out",
+            timeout_s=1,
+            popen=lambda *args, **kwargs: process,
+            cpu=lambda: None,
+            sampler=FakeSampler,
+        )
+    assert process.killed is True
+
+
 def test_launch_failure_is_a_recorded_failure_not_an_exception(tmp_path: Path) -> None:
     def refuse(*args: Any, **kwargs: Any) -> FakeProcess:
         raise FileNotFoundError("no interpreter")
@@ -397,6 +470,7 @@ def test_valid_runs_report_medians_and_true_ratios(tmp_path: Path) -> None:
             out=tmp_path / "out",
             repetitions=3,
             timeout_s=1,
+            pytest_args=["--durations=30"],
             trial_runner=runner,
             lock=False,
         )
@@ -405,6 +479,8 @@ def test_valid_runs_report_medians_and_true_ratios(tmp_path: Path) -> None:
     summary = json.loads((tmp_path / "out/summary.json").read_text(encoding="utf-8"))
     assert summary["valid"] is True
     assert summary["complete"] is True
+    assert summary["pytest_args"] == ["--durations=30"]
+    assert summary["timeout_s"] == 1
     assert summary["aggregate"]["1"]["wall_s"] == 170.0
     assert summary["aggregate"]["2"]["wall_s"] == 110.0
     assert summary["aggregate"]["2"]["cpu_s"] == 160.0
@@ -421,6 +497,27 @@ def test_require_sha_mismatch_stops_before_measuring(tmp_path: Path) -> None:
             repetitions=3,
             timeout_s=1,
             require_sha="0" * 40,
+            trial_runner=runner,
+            lock=False,
+        )
+        == 1
+    )
+    assert runner.calls == []
+
+
+def test_passthrough_arguments_that_change_the_measurement_are_refused(tmp_path: Path) -> None:
+    assert subject.unsafe_pytest_args(["--durations=30"]) == []
+    assert subject.unsafe_pytest_args(["-n", "4"])
+    assert subject.unsafe_pytest_args(["--numprocesses=4"])
+    assert subject.unsafe_pytest_args(["tests/soak"])
+    runner = FakeRunner([])
+    assert (
+        subject.run(
+            repo=tmp_path,
+            out=tmp_path / "out",
+            repetitions=3,
+            timeout_s=1,
+            pytest_args=["-n", "4"],
             trial_runner=runner,
             lock=False,
         )
@@ -472,6 +569,14 @@ def test_cli_rejects_a_short_trial(tmp_path: Path) -> None:
         )
 
 
+def test_cli_refuses_more_rounds_than_the_job_can_cover(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text("", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        subject.main(
+            ["--repo", str(tmp_path), "--out", str(tmp_path / "out"), "--repetitions", "5"]
+        )
+
+
 def test_manual_perf_job_is_not_a_required_check_and_cannot_alter_defaults() -> None:
     source = WORKFLOW.read_text(encoding="utf-8")
     assert "name: Perf xdist A/B\n" in source
@@ -481,8 +586,8 @@ def test_manual_perf_job_is_not_a_required_check_and_cannot_alter_defaults() -> 
     assert "schedule:" not in source
     assert "  measure:\n" in source
     assert "self-hosted, ppma-ci" in source
-    # Six runs at up to 600 s must fit inside the job, or a cancellation loses the last run.
-    assert "timeout-minutes: 90" in source
+    # The maximum plan (4 rounds = 8 runs) at up to 600 s must fit inside the job.
+    assert "timeout-minutes: 120" in source
     assert "scripts/ci_xdist_ab.py" in source
     assert "--with pytest-xdist==3.8.0" in source
     assert "continue-on-error" not in source
