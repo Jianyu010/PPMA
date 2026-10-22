@@ -646,8 +646,10 @@ retry such a refusal **once with less** (ADR-0033 Amendment 3, #447): the same a
 rendering of the permitted entries alone, labels recomputed from what the retry carries and
 checked again by `ClearedAgent`, and the withheld entry ids and labels recorded in the decision's
 basis as "decided with less context". Nothing fixed is dropped: an uncleared or untraceable
-event, an attachment, history, a sensitive wake ref or open-work answer, or a stable layout keeps
-the refusal. The fake agent is used by
+event, an attachment, history, a sensitive wake ref or open-work answer, or the Commander's
+stable layout keeps the refusal (an Ingestor stage wired with a layout still retries, from a
+plain rendering of the permitted entries: the retry neither inherits nor extends the layout's
+base). The fake agent is used by
 all tests and by `ppma serve --profile fake`, the mock backend app repos develop against. The
 ports are internal and unversioned until they need to be published.
 
