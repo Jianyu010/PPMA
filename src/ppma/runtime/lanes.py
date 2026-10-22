@@ -20,6 +20,7 @@ a live agent the lane then tries once more (``bootstrap.LLM_LANE_RETRY``).
 
 import asyncio
 import logging
+from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from hashlib import sha256
@@ -109,6 +110,74 @@ class LaneItem:
     on_delta: Callable[[str], Awaitable[None]] | None = None
 
 
+def _fair_key(trigger: Trigger) -> str:
+    """The source app of an app event; every other trigger shares the ``""`` key.
+
+    One app flooding the lane (``code.*`` PR/CI traffic, #1093) then takes turns with the others
+    instead of delaying them.
+    """
+    if isinstance(trigger, EventTrigger):
+        return trigger.message.source.app
+    return ""
+
+
+class _FairQueue[T]:
+    """FIFO per key, round-robin across keys: a key with a deep backlog cannot starve the rest."""
+
+    def __init__(self, key: Callable[[T], str]) -> None:
+        self._key = key
+        self._by_key: dict[str, deque[T]] = {}
+        self._ring: deque[str] = deque()
+        self._waiters: deque[asyncio.Future[None]] = deque()
+        self._unfinished = 0
+
+    def put_nowait(self, item: T) -> None:
+        key = self._key(item)
+        backlog = self._by_key.get(key)
+        if backlog is None:
+            backlog = self._by_key[key] = deque()
+            self._ring.append(key)
+        backlog.append(item)
+        self._unfinished += 1
+        self._wake_next()
+
+    def _wake_next(self) -> None:
+        """Wake the first getter still waiting, if any."""
+        while self._waiters:
+            waiter = self._waiters.popleft()
+            if not waiter.done():
+                waiter.set_result(None)
+                break
+
+    async def get(self) -> T:
+        while not self._ring:
+            waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+            self._waiters.append(waiter)
+            try:
+                await waiter
+            except BaseException:
+                waiter.cancel()
+                if waiter in self._waiters:
+                    self._waiters.remove(waiter)
+                # As ``asyncio.Queue.get``: ``put_nowait`` may already have woken (and popped)
+                # this getter; the item it was woken for is still queued, so pass the wakeup on
+                # rather than strand it until the next put (#1115 F1).
+                if self._ring and not waiter.cancelled():
+                    self._wake_next()
+                raise
+        key = self._ring.popleft()
+        backlog = self._by_key[key]
+        item = backlog.popleft()
+        if backlog:
+            self._ring.append(key)
+        else:
+            del self._by_key[key]
+        return item
+
+    def task_done(self) -> None:
+        self._unfinished -= 1
+
+
 class Lane:
     """A bound queue of ``LaneItem``s processed by ``concurrency`` workers under ``profile``."""
 
@@ -134,8 +203,9 @@ class Lane:
         self._sleep = retry_sleep
         self._on_retry = on_retry
         self._on_retry_end = on_retry_end
-        self._queue: asyncio.Queue[tuple[LaneItem, asyncio.Future[Handled], float]]
-        self._queue = asyncio.Queue()
+        self._queue = _FairQueue[tuple[LaneItem, asyncio.Future[Handled], float]](
+            lambda entry: _fair_key(entry[0].trigger)
+        )
         self._workers: list[asyncio.Task[None]] = []
         self._pending: set[asyncio.Future[Handled]] = set()
         self._handled = 0
