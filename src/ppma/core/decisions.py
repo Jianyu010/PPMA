@@ -121,6 +121,9 @@ class CommandDraft:
     asks_in_row: int = 0
     """For a ``ui.ask``: how many asks in a row, this one included, each decided on the answer to
     the one before (#494); stored on its work record. ``0`` for every other command."""
+    answers_to: tuple[str, ...] = ()
+    """The answered ``ui.ask`` work ids this decision woke on (#1091): the asks whose answer this
+    command follows, stored on its work record so a failure is told only for what the user chose."""
     origin: str = MODEL_ORIGIN
     """Who decided it, set by the Core (never a source): ``MODEL_ORIGIN`` or ``PLAN_ORIGIN``.
     The calibrator learns each origin from its own labels (#821)."""
