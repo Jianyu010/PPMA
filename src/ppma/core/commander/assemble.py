@@ -167,6 +167,10 @@ class Settings:
     ids: Callable[[], str]
     default_deadline: timedelta
     mission_seconds: int
+    ask_lifetime: timedelta = timedelta(hours=24)
+    """The most a Commander-set ``ui.ask`` deadline may reach (#1043): the expiry policy's own
+    lifetime for it, so a model may only shorten a question's life, never stretch it — the
+    desktop window closes at the expiry it is given, reads or no reads."""
 
 
 class _Assembly:
@@ -425,7 +429,7 @@ class _Assembly:
                 confidence=min(1.0, max(0.0, answered.confidence)),
                 calibrated=False,
                 rationale=rationale if rationale is not None else answered.reason,
-                expires_at=answered.expires_at,
+                expires_at=self._capped(answered),
                 about=self.bind(answered.about),
                 asks_in_row=asks_in_row,
             )
@@ -436,6 +440,20 @@ class _Assembly:
         for entry_id in self.rule15.released_by(answered.target, answered.type, bound):
             self.holds.append(HoldChange(entry_id, "release", index))
         return True
+
+    def _capped(self, answered: CommandAnswer) -> datetime | None:
+        """The answer's ``expires_at``, a ``ui.ask`` one capped at the default lifetime (#1043):
+        the desktop question window closes at the expiry it is given, even while the feed cannot
+        be read, so a Commander may only shorten a question's life, never stretch it."""
+        if answered.expires_at is None or answered.type != UI_ASK:
+            return answered.expires_at
+        cap = self._settings.now + self._settings.ask_lifetime
+        if answered.expires_at <= cap:
+            return answered.expires_at
+        self.notes.append(
+            f"ui.ask expires_at {answered.expires_at.isoformat()} capped at {cap.isoformat()}"
+        )
+        return cap
 
     def _for_user(self, answered: CommandAnswer) -> CommandAnswer:
         """A bare tool name gets its app's namespace (#1008); a ``ui.*`` in the owner's space goes

@@ -160,8 +160,8 @@ def _question(
     if value.get("target") != records.INBOX_APP or not isinstance(question, str):
         return None
     options = args.get("options")
+    expires = _instant(value.get("expires_at"))
     if status is None:
-        expires = _instant(value.get("expires_at"))
         state = "expired" if expires is not None and expires <= now else "pending"
     elif status in _ANSWERED:
         state = "answered"
@@ -177,6 +177,8 @@ def _question(
         "severity": "info",
         "options": [str(o) for o in options] if isinstance(options, list) else None,
         "allow_free_text": args.get("allow_free_text", True) is not False,
+        # #1043: the desktop question window closes at the expiry without reading the feed.
+        "expires_at": expires.isoformat() if expires is not None else None,
         "answer": dict(answer) if state == "answered" and answer is not None else None,
     }
 

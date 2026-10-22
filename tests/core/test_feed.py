@@ -44,6 +44,19 @@ def test_a_malformed_expiry_does_not_break_the_feed() -> None:
     assert [item["status"] for item in items] == ["pending", "expired"]  # naive reads as UTC
 
 
+def test_a_question_carries_its_expiry_for_the_window_to_close_at() -> None:
+    """#1043: the desktop question window closes at ``expires_at`` without reading the feed, so
+    the item carries it; a malformed one reads as none and the window falls back to idling."""
+    when = (NOW + timedelta(hours=2)).isoformat()
+    commands: list[tuple[Mapping[str, Any], datetime]] = [
+        (_command("q", UI_ASK, NOW, expires_at=when), NOW),
+        (_command("none", UI_ASK, NOW), NOW),
+        (_command("bad", UI_ASK, NOW, expires_at="not a time"), NOW),
+    ]
+    items = feed.feed_items(commands, {}, {}, NOW)
+    assert [item["expires_at"] for item in items] == [None, None, when]  # bad, none, then q
+
+
 def test_every_notice_to_the_user_shows_once_issued_whatever_its_app() -> None:
     """#738 (owner): anything PPMA tells the user shows in the feed, whichever app it went to,
     and whatever that app answered: a ``ui.notify`` to ``code`` reached only a desktop banner.

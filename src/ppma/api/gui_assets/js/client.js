@@ -573,7 +573,8 @@ export async function refusals() {
 // FeedItem     { id, kind: "notification"|"question"|"brief", title, body,
 //                status: "pending"|"answered"|"dismissed"|"expired"|"delivered",
 //                severity: "info"|"warning"|"critical", decision_id, created_at,
-//                options: string[]|null, allow_free_text, link, answer: {answer, option_index}|null }
+//                options: string[]|null, allow_free_text, link, answer: {answer, option_index}|null,
+//                expires_at: string|null (questions; the desktop window closes at it, #1043) }
 // Explanation  { decision_id, rationale, basis: [{ kind, ref, note }] }   (north contract)
 
 export const feed = {

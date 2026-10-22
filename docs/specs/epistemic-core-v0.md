@@ -431,6 +431,10 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
 - `premises` names what must be true for a command to be right: entries or open work. Each must
   resolve to an active, placed entry or a work record in view; a command with one that does not
   is withheld as unmet with the premise named (#262).
+- An `expires_at` the Commander sets for a `ui.ask` is capped at the expiry policy's lifetime for
+  it (24 h by default, ADR-0011): the desktop question window closes at the expiry it is given
+  even while the feed cannot be read, so a model may shorten a question's life, never stretch it
+  (#1043). Other commands keep the deadline they are given; none at all gets the policy's.
 - **Open work** (#377) is the Commander's record of what PPMA did and what came of it: one record
   per issued command or dispatch, written by the facade (never a model) and never on `about_me`.
   Its status is `open`, `answered` (an outcome or report came back), `silent` (the deadline passed

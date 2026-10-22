@@ -143,7 +143,8 @@ mega-entrance feed (`apps/megaentrance/ui/src/api.ts`).
 FeedItem { id, app, kind: notification | question | brief | request | answer, title, body,
            status: pending | answered | dismissed | expired | delivered | working | done | failed,
            severity: info | warning | critical, decision_id, created_at,
-           options: string[] | null, allow_free_text, link, answer: {answer, option_index} | null }
+           options: string[] | null, allow_free_text, link, answer: {answer, option_index} | null,
+           expires_at: ISO instant | null (questions; #1043) }
 ```
 
 - Human answers and dismissals from the built-in inbox go to the Runtime's `interactive` lane
@@ -212,7 +213,18 @@ FeedItem { id, app, kind: notification | question | brief | request | answer, ti
   A new open question also opens the question window (ADR-0038 Amendment 1). The window's answer
   is posted to `/_local/feed/{id}/answer` as the owner, and a question answered, dismissed or
   expired in the feed closes its window. *Ask me later* keeps the item open and opens the window
-  again in 10 minutes; closing the window is silence.
+  again in 10 minutes. A window the person closes on purpose — its × close mark, the Escape key
+  or the OS close button — dismisses the question at once (`POST /_local/feed/{id}/dismiss` as
+  the owner, once; a dismissal the feed did not take stays pending there, dismissable in PPMA):
+  PPMA takes it as the person's ignore signal, never asks that question again (a dismissed ask
+  counts as ended, #690), and the id's window never opens again; the app quitting closes without
+  dismissing (#1043, ADR-0038 Amendment 3). A window nobody touches closes itself after
+  3 minutes (`PPMA_ASK_IDLE_MS`) — not a dismissal and not *Ask me later*: the question stays
+  pending in the feed, answerable there, and its window never opens again — and every window
+  closes at its question's `expires_at` (the item carries it) even while the feed cannot be read;
+  typed-but-unsent text keeps a window open (#1043, ADR-0038 Amendment 2). In the Core, a
+  Commander-set `expires_at` for a `ui.ask` is capped at the expiry policy's lifetime for it, so
+  a window's own clock never outruns the question's.
   This replaces the `notify` connector (#548), which #650 removes.
 - The OS can hide PPMA's notifications while Electron still reports them shown (#891), and
   Electron cannot read that setting. So the owner checks (#908; `desktop/notifycheck.js`):

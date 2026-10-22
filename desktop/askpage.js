@@ -3,7 +3,9 @@
 // The title bar says only what kind of thing it is ("PPMA needs your decision"), so it is never
 // cropped; the body holds the whole matter, the details (scrolling when long), a *Why?* that
 // shows PPMA's explanation of the decision behind it, and one button per choice. Hovering or
-// focusing a button says what it does. *Ask me later* is always there. A click shows at once: the
+// focusing a button says what it does. *Ask me later* is always there. A close mark (×, top
+// right; the Escape key does the same) dismisses the question immediately: PPMA will not ask
+// it again (#1043). A click shows at once: the
 // button spins "Sending…" and the others lock until PPMA has the answer, then the window says
 // "Received" and closes; if PPMA did not take it, it says why and the buttons work again (#739). Plain node, no Electron:
 // askPage(q) returns the HTML, which main.js loads with askpreload.js; tested by
@@ -53,6 +55,8 @@ function askPage(q) {
     ? `<form id="free"><textarea id="answer" rows="3" placeholder="${escapeHtml(t("Your answer"))}" aria-label="${escapeHtml(t("Your answer"))}"></textarea><button type="submit" class="btn primary" data-effect="${escapeHtml(t("Sends your answer to PPMA."))}">${escapeHtml(t("Send"))}</button></form>`
     : "";
   const later = q.later === null ? "" : `<button type="button" class="btn quiet" data-later="1" data-effect="${escapeHtml(q.later.effect)}" title="${escapeHtml(q.later.effect)}">${escapeHtml(q.later.label)}</button>`;
+  const dismissEffect = t("Dismiss this question. PPMA will not ask it again.");
+  const dismiss = `<button type="button" id="dismiss" aria-label="${escapeHtml(t("Dismiss this question"))}" data-effect="${escapeHtml(dismissEffect)}" title="${escapeHtml(dismissEffect)}">&times;</button>`;
   return `<!doctype html><html lang="${htmlLang()}"><meta charset="utf-8"><title>${escapeHtml(q.title)}</title>
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
 <style>
@@ -78,11 +82,15 @@ footer{border-top:1px solid var(--line);padding:12px 24px 16px;background:var(--
 .spinner{display:inline-block;width:12px;height:12px;margin-right:6px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;vertical-align:-1px;animation:spin .7s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 #effect.ok{color:var(--accent)}#effect.error{color:#b5432f}
+#dismiss{position:fixed;top:14px;right:16px;width:26px;height:26px;padding:0;border-radius:8px;border:1px solid transparent;background:transparent;color:var(--muted);font:16px/1 -apple-system,system-ui,sans-serif;cursor:pointer}
+#dismiss:hover{color:var(--ink);border-color:var(--line);background:var(--card)}
+#dismiss:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#dismiss:disabled{opacity:.55;cursor:default}
 form{display:flex;flex-direction:column;gap:8px;margin:0 0 4px}
 textarea{font:inherit;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);resize:vertical}
 form .btn{align-self:flex-end}
 </style>
-<body><main>
+<body>${dismiss}<main>
 <p class="kind">${escapeHtml(q.title)}</p>
 <h1>${escapeHtml(q.heading)}</h1>${from}${prompt}${why}${field}
 </main><footer><p id="effect" aria-live="polite"></p><div class="row">${later}${buttons}</div></footer>
@@ -136,11 +144,27 @@ for (const el of document.querySelectorAll("[data-choice]")) {
 }
 const laterButton = document.querySelector("[data-later]");
 laterButton?.addEventListener("click", () => send(laterButton, () => window.ppmaAsk.later(), true));
+const dismissButton = document.getElementById("dismiss");
+const dismiss = () => {
+  // #1043: the × and the Escape key dismiss the question at once; PPMA will not ask it again.
+  if (dismissButton) send(dismissButton, () => window.ppmaAsk.dismiss(), true);
+};
+dismissButton?.addEventListener("click", dismiss);
+document.addEventListener?.("keydown", (event) => {
+  // an input method's Escape cancels its composition, not the question (#1077 review F2)
+  if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229) dismiss();
+});
 const free = document.getElementById("free");
 if (free) free.addEventListener("submit", (event) => {
   event.preventDefault();
   const value = document.getElementById("answer").value.trim();
   if (value) send(free.querySelector("button"), () => window.ppmaAsk.text(value));
+});
+const draft = document.getElementById("answer");
+if (draft) draft.addEventListener("input", () => {
+  // Typing restarts the unattended timeout and unsent text holds it (#1043); clearing the
+  // text lets it run again (#1077 review F1).
+  window.ppmaAsk.activity(Boolean(draft.value.trim()));
 });
 const why = document.getElementById("why");
 if (why) why.addEventListener("toggle", async () => {
