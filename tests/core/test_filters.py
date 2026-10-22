@@ -323,6 +323,9 @@ def test_a_requested_filter_installs_only_on_the_users_word_and_needs_no_root() 
         ("code", (), "is not a pattern"),
         ("code:*|colour=red", (), "unknown field"),
         (_ALL_CODE, ("gmail:*|label=x",), "not a narrower pattern"),
+        # #1130: an exception over the whole match would leave a filter that holds nothing
+        ("code:code.pr_updated", (_ALL_CODE,), "covers every event"),
+        ("code:code.pr_updated|label=x", ("code:code.pr_updated",), "covers every event"),
     ],
 )
 def test_a_requested_filter_still_needs_a_well_formed_pattern(
