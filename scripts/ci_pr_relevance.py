@@ -121,7 +121,7 @@ def _ai_attestation(gh: Reader, pull: dict[str, Any]) -> tuple[str, str, str] | 
             key="workflow_runs",
             limit=3,
         )
-    except (urllib.error.HTTPError, ValueError, KeyError, TypeError):
+    except (urllib.error.URLError, TimeoutError, ValueError, KeyError, TypeError):
         return None
     candidates: list[tuple[str, str, str]] = []
     for review in reviews:

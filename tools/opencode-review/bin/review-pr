@@ -107,7 +107,9 @@ MAX_CONTEXT_FETCHES = 300  # full-file context API calls per review
 MAX_MERGED_PRS = 40  # merged PRs in the relevance context
 MAX_MERGED_PATHS = 60  # changed paths listed per merged PR
 MAX_MERGED_FILE_CALLS = 40  # file-list API calls for the relevance context
-MAX_LINKED_ISSUES = 5  # linked Issues in the relevance context
+MAX_LINKED_ISSUES = 32  # Issues in the relevance context: the gate's own traversal bound
+MAX_ISSUE_DEPTH = 5  # declared-dependency depth, as the gate follows it
+MAX_CLOSED_PAGES = 20  # closed-PR pages read back to the checkpoint, as the gate's MergeHistory
 MAX_ISSUE_BODY = 4_000  # characters of each linked Issue body
 
 # Size budget, in estimated tokens. The default model (DeepSeek-V4.1-Flash) accepts
@@ -354,21 +356,39 @@ def needs_review(force: bool, reviews: list[dict], requests: list[dict], sha: st
 
 
 def relevance_context(gh: GitHub, pr: dict, files: list[dict], since: str) -> dict:
-    """Bounded data about newer merged work and the linked Issues, for the relevance judgement."""
+    """Bounded data about newer merged work and the linked Issues, for the relevance judgement.
+
+    It reads the evidence the gate judged staleness from (scripts/ci_pr_relevance.py): every
+    merge since the checkpoint, and the same-repo linked Issues with their declared
+    dependencies. When it cannot read all of it, `complete` is False and a `current` verdict
+    does not attest.
+    """
     pr_files = {f.get("filename") for f in files if f.get("filename")}
     merged: list[dict] = []
-    complete = True  # False when any read failed: a verdict on partial evidence is not `current`
+    total = 0
+    complete = True  # False when evidence is missing: a verdict on partial evidence is not `current`
     try:
-        url, calls = (f"/repos/{gh.repo}/pulls?state=closed&base=main&sort=updated&direction=desc"
-                      "&per_page=100"), 1
+        url = (f"/repos/{gh.repo}/pulls?state=closed&base=main&sort=updated&direction=desc"
+               "&per_page=100")
         closed: list[dict] = []
-        while url and calls <= 2:
+        pages = 0
+        while url:
+            if pages >= MAX_CLOSED_PAGES:
+                log(f"  merged PRs since {since}: more than {MAX_CLOSED_PAGES} pages; incomplete")
+                complete = False
+                break
             page, link = gh.request("GET", url)
+            pages += 1
             closed.extend(page or [])
+            # Sorted by updated_at, newest first: once a row predates the checkpoint, no later
+            # page holds a merge after it.
+            if not page or str((page[-1] or {}).get("updated_at") or "") <= since:
+                break
             match = re.search(r'<([^>]+)>;\s*rel="next"', link or "")
-            url, calls = (match.group(1) if match else None), calls + 1
+            url = match.group(1) if match else None
         closed = [p for p in closed if p.get("merged_at") and p["merged_at"] > since]
         closed.sort(key=lambda p: p.get("merged_at") or "", reverse=True)
+        total = len(closed)
         for pull in closed[:MAX_MERGED_PRS]:
             paths: list[dict] = []
             try:
@@ -388,31 +408,68 @@ def relevance_context(gh: GitHub, pr: dict, files: list[dict], since: str) -> di
         complete = False
 
     issues: list[dict] = []
-    for number in linked_issue_numbers(pr.get("body") or "")[:MAX_LINKED_ISSUES]:
+    queue = [(number, 0) for number in linked_issue_numbers(pr.get("body") or "", gh.repo)]
+    seen: set[int] = set()
+    while queue:
+        number, depth = queue.pop(0)
+        if number in seen:
+            continue
+        if len(seen) >= MAX_LINKED_ISSUES:
+            log(f"  more than {MAX_LINKED_ISSUES} linked Issues; incomplete")
+            complete = False
+            break
+        seen.add(number)
         try:
             issue = gh.get(f"/repos/{gh.repo}/issues/{number}")
         except ReviewError as exc:
             log(f"  linked Issue #{number} not read: {exc}")
             complete = False
             continue
+        if issue.get("pull_request"):
+            continue  # a PR number shares the endpoint but is no Issue dependency
+        body = issue.get("body") or ""
         issues.append({"number": number, "title": issue.get("title") or "",
-                       "state": issue.get("state") or "unknown",
-                       "body": (issue.get("body") or "")[:MAX_ISSUE_BODY]})
-    return {"since": since, "merged": merged, "issues": issues, "complete": complete}
+                       "state": issue.get("state") or "unknown", "depth": depth,
+                       "body": body[:MAX_ISSUE_BODY]})
+        deps, foreign = declared_dependencies(body, gh.repo)
+        if foreign or (deps and depth >= MAX_ISSUE_DEPTH):
+            complete = False  # the gate fails such a PR closed too
+        else:
+            queue.extend((dep, depth + 1) for dep in sorted(deps - seen))
+    return {"since": since, "merged": merged, "merged_total": total, "issues": issues,
+            "complete": complete}
 
 
-LINKED_ISSUE_RE = re.compile(r"(?i)(?<![\w/])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|part\s+of|refs?)"
-                             r"\s*:?\s*#(\d+)")
+# The gate's own link rules (scripts/ci_pr_relevance.py ISSUE_LINK, DEPENDENCY): keep in step.
+LINKED_ISSUE_RE = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|part of|refs?)\s+"
+                             r"(?:(?P<repo>[\w.-]+/[\w.-]+))?#(?P<number>\d+)", re.IGNORECASE)
+DEPENDENCY_RE = re.compile(r"(?im)^\s*(?:depends on|blocked by|parent(?: issue)?)\s*:\s*([^;\n]+)")
+DEPENDENCY_REF_RE = re.compile(r"(?:(?P<repo>[\w.-]+/[\w.-]+))?#(?P<number>\d+)")
 
 
-def linked_issue_numbers(body: str) -> list[int]:
+def linked_issue_numbers(body: str, repo: str = "") -> list[int]:
     """Same-repo Issues the PR body says it closes, fixes, resolves, refs or is part of."""
     seen: list[int] = []
     for match in LINKED_ISSUE_RE.finditer(body or ""):
-        number = int(match.group(1))
+        if match.group("repo") and match.group("repo").casefold() != repo.casefold():
+            continue
+        number = int(match.group("number"))
         if number not in seen:
             seen.append(number)
     return seen
+
+
+def declared_dependencies(body: str, repo: str) -> tuple[set[int], bool]:
+    """`Depends on:` / `Blocked by:` / `Parent:` Issues, and whether one is in another repo."""
+    refs: set[int] = set()
+    foreign = False
+    for clause in DEPENDENCY_RE.findall(body or ""):
+        for match in DEPENDENCY_REF_RE.finditer(clause):
+            if match.group("repo") and match.group("repo").casefold() != repo.casefold():
+                foreign = True
+            else:
+                refs.add(int(match.group("number")))
+    return refs, foreign
 
 
 def relevance_section(relevance: dict, begin: str, end: str) -> list[str]:
@@ -424,7 +481,10 @@ def relevance_section(relevance: dict, begin: str, end: str) -> list[str]:
            f"Checkpoint: {since}. Judge whether this PR still applies to current main and its "
            "linked Issues. Newer merged work that touches the same files may already do this, "
            "conflict with it, or make this PR revert a newer design.",
-           begin, f"PRs merged into main since the checkpoint: {len(merged)}"]
+           begin, f"PRs merged into main since the checkpoint: "
+           f"{relevance.get('merged_total', len(merged))}"
+           + (f" (the newest {len(merged)} listed)"
+              if relevance.get("merged_total", len(merged)) > len(merged) else "")]
     for pull in merged:
         out.append(f"### #{pull['number']} {pull['title']} (merged {pull['merged_at']})")
         out.append("Changed paths (`*` marks a path this PR also changes):")
@@ -432,7 +492,8 @@ def relevance_section(relevance: dict, begin: str, end: str) -> list[str]:
             out.append(f"{'*' if item.get('overlaps') else '-'} {item['path']}")
     out.append(f"Linked Issues: {len(issues)}")
     for issue in issues:
-        out.append(f"### #{issue['number']} {issue['title']} (state: {issue['state']})")
+        via = " (a declared dependency)" if issue.get("depth") else ""
+        out.append(f"### #{issue['number']} {issue['title']} (state: {issue['state']}){via}")
         out.append(issue.get("body") or "(no body)")
     out.append(end)
     return out

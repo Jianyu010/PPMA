@@ -136,8 +136,8 @@ class Context(unittest.TestCase):
         def __init__(self):
             self.pull_pages = 0
             self.file_calls = 0
-            self.merged = [{"number": n, "title": f"PR {n}", "merged_at": "2026-10-20T00:00:00Z"}
-                           for n in range(1, 46)]
+            self.merged = [{"number": n, "title": f"PR {n}", "merged_at": "2026-10-20T00:00:00Z",
+                            "updated_at": "2026-10-20T00:00:00Z"} for n in range(1, 46)]
 
         def request(self, method, path, body=None, **kw):
             if "pulls?state=closed" in path or "pulls?page=" in path:
@@ -166,13 +166,15 @@ class Context(unittest.TestCase):
                                  "fixes #6", "closes #7"])}
         files = [{"filename": "src/a.py"}]
         ctx = rp.relevance_context(gh, pr, files, SINCE)
-        self.assertEqual(gh.pull_pages, 2)  # at most two pages
+        self.assertEqual(gh.pull_pages, 2)  # read until the listing ends
         self.assertEqual(len(ctx["merged"]), rp.MAX_MERGED_PRS)
         self.assertEqual(gh.file_calls, rp.MAX_MERGED_FILE_CALLS)
         self.assertTrue(all(len(p["paths"]) <= rp.MAX_MERGED_PATHS for p in ctx["merged"]))
         self.assertTrue(any(item["overlaps"] and item["path"] == "src/a.py"
                             for item in ctx["merged"][0]["paths"]))
-        self.assertEqual([i["number"] for i in ctx["issues"]], [1, 2, 3, 4, 5])
+        self.assertEqual([i["number"] for i in ctx["issues"]], [1, 2, 3, 4, 5, 6, 7])
+        self.assertEqual(ctx["merged_total"], 45)
+        self.assertTrue(ctx["complete"])
         self.assertTrue(all(len(i["body"]) <= rp.MAX_ISSUE_BODY for i in ctx["issues"]))
 
         bundle = rp.build_bundle(
@@ -181,8 +183,56 @@ class Context(unittest.TestCase):
             {}, [], relevance=ctx)
         self.assertIn("## Relevance context", bundle)
         self.assertIn("* src/a.py", bundle)
-        self.assertIn(f"PRs merged into main since the checkpoint: {rp.MAX_MERGED_PRS}", bundle)
+        self.assertIn(f"PRs merged into main since the checkpoint: 45 (the newest "
+                      f"{rp.MAX_MERGED_PRS} listed)", bundle)
         self.assertIn("### #5 Issue 5 (state: open)", bundle)
+
+    def test_the_listing_is_read_back_to_the_checkpoint_or_marked_incomplete(self):
+        # F10: a merge past the second page is still seen; past the page cap it is incomplete.
+        class Endless(self.GH):
+            def request(self, method, path, body=None, **kw):
+                if "pulls?" in path:
+                    self.pull_pages += 1
+                    row = {"number": self.pull_pages, "title": "t", "merged_at": None,
+                           "updated_at": "2026-10-20T00:00:00Z"}
+                    return [row], '<https://api.github.com/repos/o/r/pulls?page=9>; rel="next"'
+                return super().request(method, path, body, **kw)
+
+        gh = Endless()
+        ctx = rp.relevance_context(gh, {"body": ""}, [], SINCE)
+        self.assertEqual(gh.pull_pages, rp.MAX_CLOSED_PAGES)
+        self.assertFalse(ctx["complete"])
+
+        class Old(self.GH):
+            def request(self, method, path, body=None, **kw):
+                if "pulls?" in path:
+                    self.pull_pages += 1
+                    row = {"number": 1, "title": "t", "merged_at": None,
+                           "updated_at": "2026-09-01T00:00:00Z"}
+                    return [row], '<https://api.github.com/repos/o/r/pulls?page=9>; rel="next"'
+                return super().request(method, path, body, **kw)
+
+        gh = Old()
+        ctx = rp.relevance_context(gh, {"body": ""}, [], SINCE)
+        self.assertEqual(gh.pull_pages, 1)  # the page predates the checkpoint: nothing older
+        self.assertTrue(ctx["complete"])
+
+    def test_issues_follow_the_gates_links_and_declared_dependencies(self):
+        # F9: the reviewer reads the Issues the gate judged: qualified links and dependencies.
+        bodies = {1: "Depends on: #8, #9", 8: "Blocked by: #10", 9: "", 10: "",
+                  11: "Parent: other/repo#3"}
+
+        class Linked(self.GH):
+            def get(self, path):
+                number = int(re.search(r"/issues/(\d+)$", path).group(1))
+                return {"title": f"Issue {number}", "state": "open", "body": bodies[number]}
+
+        ctx = rp.relevance_context(Linked(), {"body": "Closes o/r#1. Part of other/repo#2"}, [],
+                                   SINCE)
+        self.assertEqual([i["number"] for i in ctx["issues"]], [1, 8, 9, 10])
+        self.assertTrue(ctx["complete"])
+        ctx = rp.relevance_context(Linked(), {"body": "Refs #11"}, [], SINCE)
+        self.assertFalse(ctx["complete"])  # an external dependency the gate cannot verify
 
     def test_a_failed_read_marks_the_context_incomplete(self):
         # F4: a `current` verdict on partial evidence must not attest (review_pr downgrades it).

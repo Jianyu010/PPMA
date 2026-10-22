@@ -520,3 +520,17 @@ def test_a_stale_reason_quoting_a_recheckable_problem_is_still_a_stale_verdict()
     problem = relevance_problems(gh, pr())[0]
     assert is_stale_verdict(problem)
     assert not is_recheckable(problem)
+
+
+@pytest.mark.parametrize("error", [urllib.error.URLError("reset"), TimeoutError("slow")])
+def test_an_unreadable_ai_verdict_is_no_attestation_not_a_crash(error: Exception) -> None:
+    # F13: a network error reading reviews leaves this PR unattested; the sweep goes on.
+    gh = _stale_pr()
+
+    def pages(path: str, key: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
+        if key == "workflow_runs" or path.endswith("/reviews"):
+            raise error
+        return gh.events.get(int(path.split("/")[2]), [])
+
+    gh.pages = pages  # type: ignore[method-assign]  # a fake whose reads fail
+    assert f"{MERGE_THRESHOLD}+ PRs" in relevance_problems(gh, pr())[0]

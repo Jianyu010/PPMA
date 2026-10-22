@@ -209,3 +209,17 @@ def test_requests_against_an_earlier_checkpoint_do_not_spend_this_budget(
     )
     assert len(gh.posts) == 1
     assert "since=2026-10-19T06:00:00Z" in gh.posts[0][1]
+
+
+def test_a_failed_delete_does_not_hide_the_re_run_error() -> None:
+    # F14: the cleanup's own failure is printed; the request still reports nothing started.
+    class DeleteFails(Fake):
+        def call(self, method: str, path: str, body: Any = None) -> Any:
+            if method == "DELETE":
+                raise ci_gate.BudgetSpent(path)
+            return super().call(method, path, body)
+
+    gh = DeleteFails()
+    gh.runs = [run(7)]
+    gh.rerun_fails = True
+    assert request_relevance(cast(GitHub, gh), PULL, [PROBLEM], now=NOW) == ""

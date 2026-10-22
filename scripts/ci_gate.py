@@ -97,6 +97,7 @@ RELEVANCE_EXHAUSTED = (
     "the OpenCode relevance re-check gave no verdict for this head; push to have it reviewed again"
 )
 RELEVANCE_FAILED = "<!-- ppma-gate:relevance-failed sha={sha} -->"
+TIER1_CONCLUDED = re.compile(r"`[^`]+` concluded ")  # tier1_problems' failed-run wording
 CODEX = "chatgpt-codex-connector"
 CODEX_BLOCKING = re.compile(r"!\[P[01] Badge\]")
 MAINTAINER_ROLES = frozenset({"admin", "maintain"})
@@ -504,7 +505,10 @@ def request_relevance(
             gh.call("POST", f"/actions/runs/{run['id']}/rerun")
         except BaseException:
             if isinstance(posted, dict) and posted.get("id"):
-                gh.call("DELETE", f"/issues/comments/{posted['id']}")
+                try:
+                    gh.call("DELETE", f"/issues/comments/{posted['id']}")
+                except Exception as exc:  # never replaces the re-run's own error
+                    print(f"auto: request comment {posted['id']} not deleted: {exc}")
             raise
     except (urllib.error.URLError, TimeoutError, ValueError, KeyError, TypeError) as exc:
         print(f"auto: relevance re-check for {sha[:7]} failed: {exc}")
@@ -799,7 +803,8 @@ def _judge(
         if gh.gate_description(pull["head"]["sha"]) == AUTO_SUCCESS:
             return False  # identical periodic evaluations are a no-op
         return _post(gh, pull, "success", AUTO_SUCCESS, run_url, required)
-    if any("concluded" in p for p in problems):
+    # Only tier 1's own wording, never a model-written reason that happens to say "concluded".
+    if any(TIER1_CONCLUDED.match(p) for p in problems):
         print(f"auto: #{number}: {problems[0]} (revoke has failed the gate)")
         return False
     from scripts.ci_pr_relevance import is_stale_verdict
@@ -810,8 +815,8 @@ def _judge(
     description = f"{AUTO_PENDING}{problems[0]}"
     if gh.gate_description(pull["head"]["sha"]) != description[:140]:
         _post(gh, pull, "failure" if failed else "pending", description, run_url, required)
-        if failed:
-            relevance_failed(gh, pull, problems[0])
+    if failed:  # every judgement, so a comment whose first post failed is retried; it dedupes
+        relevance_failed(gh, pull, problems[0])
     return False
 
 

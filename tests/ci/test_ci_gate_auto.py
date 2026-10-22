@@ -1066,3 +1066,29 @@ def test_a_stale_pr_waiting_for_its_re_check_stays_pending(
     gh = _Commenting()
     assert _state(gh) == "pending"
     assert gh.comments == []
+
+
+def test_a_stale_reason_saying_concluded_still_fails_the_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # F11: only tier 1's own wording is a revoke; model text is not.
+    from scripts.ci_pr_relevance import STALE_VERDICT
+
+    _stale(monkeypatch, f"{STALE_VERDICT}: the work concluded in #55; update the PR or close it")
+    gh = _Commenting()
+    assert _state(gh) == "failure"
+
+
+def test_a_failure_comment_that_did_not_land_is_retried_by_the_next_judgement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # F12: the status is already the failure; the missing comment is still written.
+    from scripts.ci_pr_relevance import STALE_VERDICT
+
+    problem = f"{STALE_VERDICT}: #990 already does this; update the PR or close it"
+    _stale(monkeypatch, problem)
+    gh = _Commenting()
+    gh.gates[SHA] = f"automatic route: {problem}"[:140]
+    auto(gh, 7, REQUIRED, "run", wait=False)
+    assert gh.posted == []
+    assert len(gh.comments) == 1
