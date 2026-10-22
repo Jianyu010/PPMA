@@ -364,8 +364,8 @@ def event_value(message: Message, *, attached: bool = True) -> dict[str, JsonVal
 
 
 def event_block(message: Message, *, attached: bool = True) -> ContextBlock:
-    """``EVENT``: one event envelope (gate, extract, intake; ``attached=False`` for the
-    Commander, which reads events, not media)."""
+    """``EVENT``: one event envelope (gate, extract, intake and the Commander, which carries the
+    waking events' attachments; ``attached=False`` only where an ask sends none, #601)."""
     return json_block("EVENT", event_value(message, attached=attached))
 
 
