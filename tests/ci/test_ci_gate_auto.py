@@ -817,6 +817,23 @@ def test_open_pulls_fall_back_to_the_open_list_when_the_commit_route_keeps_faili
     assert "/pulls?state=open" in asked[-1].full_url
 
 
+def test_the_open_list_fallback_is_made_once_per_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+    pulls = json.dumps(
+        [
+            {"number": 7, "state": "open", "head": {"sha": SHA}},
+            {"number": 8, "state": "open", "head": {"sha": "f" * 40}},
+        ]
+    ).encode()
+    asked, urlopen = _serving(*([500] * 4), pulls, *([500] * 4))  # both shas lose the cheap route
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    gh = GitHub("o/r", "t")
+    assert gh.open_pulls_with_head(SHA) == [7]
+    assert gh.open_pulls_with_head("f" * 40) == [8]
+    listings = [request.full_url for request in asked if "/pulls?state=open" in request.full_url]
+    assert len(listings) == 1  # the second fallback reuses the run's one listing
+
+
 def test_open_pulls_do_not_hide_a_4xx(monkeypatch: pytest.MonkeyPatch) -> None:
     asked, urlopen = _serving(404)
     monkeypatch.setattr(urllib.request, "urlopen", urlopen)
@@ -833,6 +850,34 @@ def test_a_5xx_on_a_graphql_query_is_retried_too(monkeypatch: pytest.MonkeyPatch
     body = {"query": "query($n:Int!){repository{pullRequest(number:$n){id}}}", "variables": {}}
     assert gh.call("POST", "https://api.github.com/graphql", body) == {"data": {}}
     assert [request.get_method() for request in asked] == ["POST", "POST"]
+
+
+def test_a_5xx_on_an_anonymous_graphql_query_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked, urlopen = _serving(503, b'{"data": {}}')
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    gh = GitHub("o/r", "t")
+    body = {"query": "{ viewer { login } }", "variables": {}}
+    assert gh.call("POST", "https://api.github.com/graphql", body) == {"data": {}}
+    assert [request.get_method() for request in asked] == ["POST", "POST"]
+
+
+@pytest.mark.parametrize(
+    ("query", "reads"),
+    [
+        ("query($n:Int!){repository{pullRequest(number:$n){id}}}", True),
+        ("  \n query{viewer{login}}", True),
+        ("# a comment\nquery{viewer{login}}", True),
+        ("{ viewer { login } }", True),
+        ("mutation($n:Int!){updatePullRequest(input:$n){clientMutationId}}", False),
+        (" mutation{updatePullRequest(input:$n){clientMutationId}}", False),
+        ("subscription{pullRequest(number:7){id}}", False),
+        ("", False),
+    ],
+)
+def test_graphql_is_read_ignores_whitespace_and_comments_and_knows_shorthand(
+    query: str, reads: bool
+) -> None:
+    assert ci_gate._graphql_is_read(query) is reads
 
 
 def test_a_5xx_on_a_graphql_mutation_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
