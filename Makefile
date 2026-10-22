@@ -30,8 +30,14 @@ types: ## Static types (mypy --strict)
 arch: ## Import boundaries (AGENTS.md §4 invariants 3-7, layer order)
 	$(RUN) lint-imports
 
-test: ## Unit + integration tests, fake adapters only; emit 30 slowest for CI profiling
-	$(RUN) pytest --durations=30
+# Two workers is the count #814's self-hosted Linux runner trial measured (six green runs, same
+# test-case fingerprint: wall -41.0%, CPU +3.3%, peak tree RSS 600.4 -> 742.6 MB). Only Linux gets
+# it: no other platform was measured, and on Windows xdist's master does not observe the #660
+# watchdog's os._exit(124), so a stalled test would hang instead of failing closed. Never auto.
+XDIST_ARGS ?= $(if $(filter Linux,$(shell uname -s)),-n 2)
+
+test: ## Unit + integration tests, fake adapters only; the tested xdist count; emit 30 slowest
+	$(RUN) pytest --durations=30 $(XDIST_ARGS)
 
 review-tool-test: ## Unit tests of the OpenCode PR reviewer (tools/opencode-review, stdlib only)
 	cd tools/opencode-review && python3 -m unittest discover -q tests
