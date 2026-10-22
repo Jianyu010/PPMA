@@ -245,7 +245,7 @@ class Scanner:
                 pending is not None and tuple(pending.get("signature", ())) == meta.signature
             )
             if same_pending and pending is not None:
-                if float(pending.get("retry_after", 0)) > time.monotonic():
+                if float(pending.get("retry_after", 0)) > time.time():
                     new_pending[relative] = pending
                     if old is not None:
                         stable_notes[relative] = old
@@ -268,7 +268,7 @@ class Scanner:
                     "signature": list(meta.signature),
                     "seen": 2,
                     "failures": failures,
-                    "retry_after": time.monotonic() + min(2**min(failures, 6), 60),
+                    "retry_after": time.time() + min(2**min(failures, 6), 60),
                 }
                 if old is not None:
                     stable_notes[relative] = old
