@@ -785,7 +785,7 @@ def test_a_transient_5xx_on_a_read_is_retried_until_it_answers(
     assert [request.get_method() for request in asked] == ["GET", "GET"]
 
 
-def test_a_read_that_keeps_getting_5xx_raises_after_three_tries(
+def test_a_read_that_keeps_getting_5xx_raises_after_four_tries(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sleeps: list[float] = []
@@ -796,8 +796,34 @@ def test_a_read_that_keeps_getting_5xx_raises_after_three_tries(
     with pytest.raises(urllib.error.HTTPError) as raised:
         gh.call("GET", f"/commits/{SHA}/pulls?per_page=100")  # the call #1208 failed on
     assert raised.value.code == 500
-    assert len(asked) == 3
-    assert sleeps == [1.0, 2.0]
+    assert len(asked) == 4
+    assert sleeps == [1.0, 2.0, 4.0]
+
+
+def test_open_pulls_fall_back_to_the_open_list_when_the_commit_route_keeps_failing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+    pulls = json.dumps(
+        [
+            {"number": 7, "state": "open", "head": {"sha": SHA}},
+            {"number": 8, "state": "open", "head": {"sha": "f" * 40}},
+        ]
+    ).encode()
+    asked, urlopen = _serving(*([500] * 4), pulls)
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    gh = GitHub("o/r", "t")
+    assert gh.open_pulls_with_head(SHA) == [7]
+    assert "/pulls?state=open" in asked[-1].full_url
+
+
+def test_open_pulls_do_not_hide_a_4xx(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked, urlopen = _serving(404)
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    gh = GitHub("o/r", "t")
+    with pytest.raises(urllib.error.HTTPError):
+        gh.open_pulls_with_head(SHA)
+    assert len(asked) == 1
 
 
 def test_a_5xx_on_a_graphql_query_is_retried_too(monkeypatch: pytest.MonkeyPatch) -> None:

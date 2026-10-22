@@ -105,7 +105,7 @@ CODEX_BLOCKING = re.compile(r"!\[P[01] Badge\]")
 MAINTAINER_ROLES = frozenset({"admin", "maintain"})
 API = os.environ.get("GITHUB_API_URL", "https://api.github.com")
 RETRY_5XX = frozenset({500, 502, 503, 504})  # a transient server error, worth one more read
-RETRY_DELAYS_S = (1.0, 2.0)  # 3 tries in all for a read GitHub keeps answering with a 5xx
+RETRY_DELAYS_S = (1.0, 2.0, 4.0)  # 4 tries in all for a read GitHub keeps answering with a 5xx
 
 
 class BudgetSpent(Exception):
@@ -191,8 +191,17 @@ class GitHub:
         return data
 
     def open_pulls_with_head(self, sha: str) -> list[int]:
-        """Numbers of the open PRs whose head commit is ``sha``."""
-        data = self.call("GET", f"/commits/{sha}/pulls?per_page=100") or []
+        """Numbers of the open PRs whose head commit is ``sha``.
+
+        ``/commits/{sha}/pulls`` is the cheap read, but GitHub has answered it with a 5xx for
+        every try while other routes worked (#1208): then the open PRs are listed instead.
+        """
+        try:
+            data = self.call("GET", f"/commits/{sha}/pulls?per_page=100") or []
+        except urllib.error.HTTPError as exc:
+            if exc.code not in RETRY_5XX:
+                raise
+            data = self.pages("/pulls?state=open")
         return sorted(
             int(pr["number"])
             for pr in data
