@@ -22,9 +22,13 @@ $requested = @($env:PPMA_CONNECTORS -split '[,;\s]+' | Where-Object { $_ })
 $installed = Test-Path $codeExe
 if (-not $installed -and 'code' -notin $requested) { return }
 
-$null = & schtasks.exe /Query /TN $taskName 2>$null
+$schtasks = Join-Path $env:WINDIR 'System32\schtasks.exe'
+if (-not (Test-Path -LiteralPath $schtasks)) { throw "Task Scheduler CLI was not found: $schtasks" }
+# A missing task is the normal first-install case. Invoke schtasks through cmd so its localized
+# stderr text is treated as process output, while its exit code remains the source of truth.
+$null = & $env:ComSpec /d /c "`"$schtasks`" /Query /TN `"$taskName`" 2>nul"
 $taskWasInstalled = $LASTEXITCODE -eq 0
-if ($taskWasInstalled) { & schtasks.exe /End /TN $taskName 2>$null | Out-Null }
+if ($taskWasInstalled) { & $schtasks /End /TN $taskName 2>$null | Out-Null }
 
 $tempWheelDir = Join-Path ([IO.Path]::GetTempPath()) ("ppma-code-wheel-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $tempWheelDir | Out-Null
