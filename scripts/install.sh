@@ -23,9 +23,11 @@
 #   PPMA_REPO=<repo>     owner/name on GitHub (default: Jianyu010/PPMA)
 #   PPMA_PORT=<port>     loopback port PPMA listens on (default: 8765)
 #   PPMA_NO_OPEN=1       don't open PPMA at the end
-#   PPMA_CONNECTORS="eventkit code"
-#                        also install these standalone connectors, each as its own tool, started
-#                        at login on macOS (#627, ADR-0037). Installed ones upgrade on every re-run.
+#   PPMA_CONNECTORS="eventkit code obsidian"
+#                        also install these standalone connectors, each as its own tool (#627,
+#                        ADR-0037). Login-start connectors are configured on macOS; Obsidian is
+#                        manual-start because its vault must be explicitly selected. Installed
+#                        connectors upgrade on every re-run.
 # Flags:
 #   --uninstall          remove the app, the `ppma` command and standalone connectors; keeps
 #                        ~/.config/ppma and your data (also each connector's data and link)
