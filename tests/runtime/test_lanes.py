@@ -227,6 +227,43 @@ async def test_stop_cancels_queued_and_inflight_futures() -> None:
 
 
 @pytest.mark.anyio
+async def test_lane_reports_queued_items_and_counts_only_handled_ones() -> None:
+    """#1131: ``queued`` is true until a worker takes the item; ``handled`` skips failures."""
+    release = asyncio.Event()
+
+    async def handler(
+        trigger: Trigger,
+        profile: Profile,
+        on_delta: Callable[[str], Awaitable[None]] | None,
+    ) -> Handled:
+        assert isinstance(trigger, TimerTrigger)
+        if trigger.timer_id == "fails":
+            raise RuntimeError("boom")
+        await release.wait()
+        return _handled("d0")
+
+    lane = Lane("test", BACKGROUND, 1, handler)
+    await lane.start()
+    taken = lane.submit(_item("taken"))
+    behind = lane.submit(_item("behind"))
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert not lane.queued(taken)
+    assert lane.queued(behind)
+
+    failing = lane.submit(_item("fails"))
+    release.set()
+    await taken
+    await behind
+    with pytest.raises(RuntimeError, match="boom"):
+        await failing
+    await lane.stop()
+
+    assert not lane.queued(behind)
+    assert lane.handled == 2
+
+
+@pytest.mark.anyio
 async def test_detached_failure_emits_no_never_retrieved_warning(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
