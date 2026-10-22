@@ -331,6 +331,13 @@ async def test_a_user_request_is_answered(tmp_path: Path) -> None:
 
 
 _HAN = re.compile(r"[㐀-䶿一-鿿]")
+_LATIN_WORD = re.compile(r"[A-Za-z]+")
+
+
+def _latin_prose(body: str) -> bool:
+    """Whether a reply's prose is Latin: Latin words must carry it, quoted Han aside — an
+    English reply may quote the Chinese it was asked about (#931 review F9)."""
+    return len(_LATIN_WORD.findall(body)) > len(_HAN.findall(body))
 
 
 async def _wait_answers(app: Any, count: int, *, timeout: float = 240.0) -> list[Any]:
@@ -373,7 +380,7 @@ async def test_the_reply_matches_the_language_of_each_turn(tmp_path: Path) -> No
         assert "Simplified Chinese" in asked[2].instructions
         print("\n[live] replies:", [str(a["body"])[:80] for a in answers])
         assert _HAN.search(str(answers[0]["body"])), answers[0]["body"]
-        assert not _HAN.search(str(answers[1]["body"])), answers[1]["body"]
+        assert _latin_prose(str(answers[1]["body"])), answers[1]["body"]
         assert _HAN.search(str(answers[2]["body"])), answers[2]["body"]
     print(agent.report("reply_language", time.monotonic() - started))
 

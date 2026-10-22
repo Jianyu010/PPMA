@@ -698,9 +698,12 @@ async def test_the_answers_language_follows_each_turn_as_it_changes(tmp_path: Pa
     agent = _language_agent()
     async with v0.v0_backend(tmp_path, agent) as app:
         for text in ("我平时运动多吗？", "What about my sleep?", "再总结一下。"):  # noqa: RUF001
+            # The count is snapshotted before the ask: a converse that lands between the 202
+            # and the check must not raise the bar above what has already happened (#931 F8).
+            before = len(v0.requests_for(agent, "converse.reply"))
             assert (await _ask(app, helpers.json_body({"text": text}))).status == 202
             # Bind the count in a default: the check must not see the loop variable move (B023).
-            expected = len(v0.requests_for(agent, "converse.reply")) + 1
+            expected = before + 1
 
             def asked_for(expected: int = expected) -> bool:
                 return len(v0.requests_for(agent, "converse.reply")) >= expected

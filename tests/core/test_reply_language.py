@@ -105,6 +105,69 @@ def test_a_negation_far_above_the_request_does_not_govern_it() -> None:
     )
 
 
+def test_an_irregularly_spaced_english_name_still_selects() -> None:
+    """#931 review F5: a double space or a non-breaking space inside the language name must
+    not raise — the name is normalised before the lookup."""
+    assert select("Please respond in Simplified  Chinese") == Selection(HANS, "explicit")
+    assert select("Reply in Traditional\u00a0Chinese") == Selection(HANT, "explicit")
+
+
+def test_single_character_negations_inside_words_do_not_negate() -> None:
+    """#931 review F2, round 3: 别 as the end of 区别 and 不 as the end of 不得 are parts of
+    words, not negations — the request after them stands. 请别 and 决不 are real negations
+    still: the request is dropped and the turn's own Chinese wins."""
+    assert select("这两者的区别用英文回答") == Selection(ENGLISH, "explicit")
+    assert select("我不得不用英文回答") == Selection(ENGLISH, "explicit")
+    assert select("请别用英文回答") == Selection(HANS, "turn")
+    assert select("决不用英文回答") == Selection(HANS, "turn")
+
+
+def test_an_english_negation_completed_by_another_verb_does_not_reach_the_request() -> None:
+    """#931 review F6, round 3: "I don't know," and "Never mind," complete their own clause
+    before the comma — the request that follows is not theirs to void."""
+    assert select("I don't know, answer in Chinese") == Selection(HANS, "explicit")
+    assert select("Never mind, answer in Chinese") == Selection(HANS, "explicit")
+
+
+def test_characters_shared_with_simplified_do_not_read_as_traditional() -> None:
+    """#931 review F7: 乾 (乾隆), 徵 (宫商角徵羽) and stylistic 於 also occur in Simplified
+    text; only unambiguous Traditional forms may pick Traditional."""
+    assert select("介绍一下乾隆的历史") == Selection(HANS, "turn")
+    assert select("他於是完成了工作") == Selection(HANS, "turn")
+    assert select("宫商角徵羽是什么意思") == Selection(HANS, "turn")
+
+
+def test_more_english_request_shapes_are_honoured() -> None:
+    """#931 review F10: the common shapes — another verb, a verb with no "in", a verbless
+    fragment, a question — are requests too."""
+    assert select("Say it in Chinese.") == Selection(HANS, "explicit")
+    assert select("Speak Chinese, please.") == Selection(HANS, "explicit")
+    assert select("Chinese, please.") == Selection(HANS, "explicit")
+    assert select("Use English for the summary.") == Selection(ENGLISH, "explicit")
+    assert select("Can you give the answer in Chinese?") == Selection(HANS, "explicit")
+
+
+def test_a_statement_about_speaking_a_language_is_not_a_request() -> None:
+    """#931 review F10: a declarative sentence about someone (or oneself) speaking a
+    language never overrides the turn — only an ask does."""
+    assert select("My parents speak in Chinese at home.") == Selection(ENGLISH, "turn")
+    assert select("I speak Chinese.") == Selection(ENGLISH, "turn")
+
+
+def test_verb_first_chinese_requests_are_honoured() -> None:
+    """#931 review F11: 请说英文 puts the verb before the name; 请用英文 asks with no verb
+    after the name at all."""
+    assert select("请说英文") == Selection(ENGLISH, "explicit")
+    assert select("请用英文") == Selection(ENGLISH, "explicit")
+    assert select("麻烦写中文") == Selection(HANS, "explicit")
+
+
+def test_a_polite_instruction_to_use_english_for_something_else_is_not_a_request() -> None:
+    """#931 review F11's guard: 请用英文 only asks for the reply's language when the name
+    ends the ask — 请用英文词典查一下 is about the dictionary, not the reply."""
+    assert select("请用英文词典查一下这个词") == Selection(HANS, "turn")
+
+
 def test_negation_tokens_inside_unrelated_words_do_not_void_a_request() -> None:
     """#931 review F2: 别 inside 特别, a 不用 about something else, an English "not" in an
     earlier clause — none of them touch the request that follows. A Chinese negation must
