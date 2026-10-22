@@ -242,19 +242,31 @@ def test_signal_handler_helper_never_waits(
 def test_log_drain_retains_only_a_bounded_tail() -> None:
     tail = bytearray()
     errors: list[str] = []
-    source = BytesIO(b"a" * 300_000)
+    source = BytesIO(b"a" * 100_000 + b"\n" + b"b" * 100_000 + b"\n" + b"c" * 100_000)
 
     _drain_tail(source, tail, errors)
 
     assert errors == []
-    assert len(tail) == 250_000
+    assert tail == b"b" * 100_000 + b"\n" + b"c" * 100_000
+
+
+def test_log_drain_discards_an_oversized_partial_line() -> None:
+    tail = bytearray()
+    errors: list[str] = []
+    source = BytesIO(b"Authorization: Bearer " + b"secret" * 50_000 + b"\nkept\n")
+
+    _drain_tail(source, tail, errors)
+
+    assert errors == []
+    assert tail == b"kept\n"
 
 
 def test_soak_report_selection_excludes_cassette_and_partial_files(tmp_path: Path) -> None:
     report = tmp_path / "soak-20261021.json"
     cassette = tmp_path / "soak-20261021.cassette.json"
     partial = tmp_path / "soak-20261021.json.partial"
-    for path in (report, cassette, partial):
+    redacted = tmp_path / "soak-report.redacted.json"
+    for path in (report, cassette, partial, redacted):
         path.write_text("{}", encoding="utf-8")
     assert _new_soak_reports(tmp_path, set()) == [report]
 
@@ -285,7 +297,14 @@ def test_report_details_are_redacted_before_publication() -> None:
         "checks": [{"details": ["Authorization: Bearer reportsecret"]}],
         "headers": {"Authorization": "Bearer structuredsecret"},
         "api_key": "jsonsecret",
-        "nested": [{"password": "personal"}],
+        "nested": [
+            {"password": "personal"},
+            {"id_token": "idsecret"},
+            {"auth-token": "authsecret"},
+            {"sessionToken": "sessionsecret"},
+            {"client_secret": "clientsecret"},
+            {"private_key": "privatesecret"},
+        ],
     }
     clean = _redact_json(report)
     published = json.dumps(clean)
@@ -293,6 +312,11 @@ def test_report_details_are_redacted_before_publication() -> None:
     assert "structuredsecret" not in published
     assert "jsonsecret" not in published
     assert "personal" not in published
+    assert "idsecret" not in published
+    assert "authsecret" not in published
+    assert "sessionsecret" not in published
+    assert "clientsecret" not in published
+    assert "privatesecret" not in published
     assert "[REDACTED]" in published
 
 

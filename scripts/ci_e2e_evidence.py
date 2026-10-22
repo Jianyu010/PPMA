@@ -39,10 +39,6 @@ LIVE_CONFIRMATION = "RUN_BOUNDED_SYNTHETIC_SOAK"
 KILL_SIGNAL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SAFE_VALUE = re.compile(r"[A-Za-z0-9._:/+@-]{1,160}\Z")
 SHA = re.compile(r"[0-9a-f]{40}\Z")
-SENSITIVE_KEY = re.compile(
-    r"(?:authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password)\Z",
-    re.IGNORECASE,
-)
 MAX_LOG_BYTES = 250_000
 INPUT_ROOTS = ("src", "contracts/src", "bridge/src", "connectors", "tests/soak")
 INPUT_FILES = (
@@ -183,19 +179,40 @@ def _redact_json(value: Any) -> Any:
         return [_redact_json(item) for item in value]
     if isinstance(value, dict):
         return {
-            key: "[REDACTED]" if SENSITIVE_KEY.fullmatch(str(key)) else _redact_json(item)
+            key: "[REDACTED]" if _sensitive_key(str(key)) else _redact_json(item)
             for key, item in value.items()
         }
     return value
 
 
+def _sensitive_key(value: str) -> bool:
+    normalized = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", value)
+    words = re.sub(r"[^A-Za-z0-9]+", "_", normalized).strip("_").lower().split("_")
+    return bool(words) and (
+        words == ["authorization"] or words[-1] in {"key", "password", "secret", "token"}
+    )
+
+
 def _drain_tail(stream: BinaryIO, tail: bytearray, errors: list[str]) -> None:
     """Continuously drain output while retaining only a bounded byte tail."""
+    dropping_partial_line = False
     try:
         for block in iter(lambda: stream.read(64 * 1024), b""):
+            if dropping_partial_line:
+                newline = block.find(b"\n")
+                if newline < 0:
+                    continue
+                block = block[newline + 1 :]
+                dropping_partial_line = False
             tail.extend(block)
             if len(tail) > MAX_LOG_BYTES:
                 del tail[: len(tail) - MAX_LOG_BYTES]
+                newline = tail.find(b"\n")
+                if newline < 0:
+                    tail.clear()
+                    dropping_partial_line = True
+                else:
+                    del tail[: newline + 1]
     except OSError as exc:
         errors.append(f"test output could not be drained ({type(exc).__name__})")
     finally:
@@ -207,7 +224,7 @@ def _new_soak_reports(artifact: Path, before: set[Path]) -> list[Path]:
     return sorted(
         path
         for path in set(artifact.glob("soak-*.json")) - before
-        if not path.name.endswith((".cassette.json", ".partial"))
+        if not path.name.endswith((".cassette.json", ".partial", ".redacted.json"))
     )
 
 
