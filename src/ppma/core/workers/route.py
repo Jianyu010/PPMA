@@ -181,7 +181,7 @@ def render_base(
 
     The whole external surface when it is small (within ``SCOPE_FACTOR`` of the scoped set).
     An entry whose labels the partition does not cover is left out, never summarised."""
-    external, _ = split(entries.values(), thresholds)
+    external, _ = split(entries.values(), thresholds, {})
     on_surface = {entry.entry_id: entry for entry in external}
     scoped = _neighbours(entries, bound) & on_surface.keys()
     chosen = set(on_surface) if len(on_surface) <= SCOPE_FACTOR * max(len(scoped), 1) else scoped
