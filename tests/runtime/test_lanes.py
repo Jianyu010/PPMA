@@ -21,7 +21,7 @@ from ppma.core.triggers import (
     Trigger,
 )
 from ppma.hyper_agent.ports import TransientInferenceError
-from ppma.runtime.lanes import Lane, LaneItem, RetryPolicy, _trigger_token
+from ppma.runtime.lanes import Lane, LaneItem, RetryPolicy, _FairQueue, _trigger_token
 from tests.runtime import helpers
 
 _NOW = datetime(2026, 10, 9, 12, 0, 0, tzinfo=UTC)
@@ -424,3 +424,32 @@ async def test_one_app_flood_does_not_delay_another_app() -> None:
 
     assert order.index("mail") <= 1
     assert order.count("code") == 50
+
+
+@pytest.mark.anyio
+async def test_a_cancelled_woken_getter_passes_the_wakeup_on() -> None:
+    """``put_nowait`` wakes the first getter; cancelled before it runs, it hands the wakeup to
+    the next live getter, so the queued item is not stranded (#1115 F1)."""
+    queue = _FairQueue[str](lambda item: item)
+    first = asyncio.create_task(queue.get())
+    second = asyncio.create_task(queue.get())
+    await asyncio.sleep(0)  # both getters wait
+    queue.put_nowait("mail")
+    first.cancel()  # woken, but cancelled before it resumes
+    assert await asyncio.wait_for(second, timeout=1) == "mail"
+    with pytest.raises(asyncio.CancelledError):
+        await first
+
+
+@pytest.mark.anyio
+async def test_a_getter_cancelled_while_waiting_wakes_no_one() -> None:
+    """A getter cancelled before any put leaves the queue's waiters as they were (#1115 F1)."""
+    queue = _FairQueue[str](lambda item: item)
+    first = asyncio.create_task(queue.get())
+    second = asyncio.create_task(queue.get())
+    await asyncio.sleep(0)
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    queue.put_nowait("mail")
+    assert await asyncio.wait_for(second, timeout=1) == "mail"

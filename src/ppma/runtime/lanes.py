@@ -139,6 +139,10 @@ class _FairQueue[T]:
             self._ring.append(key)
         backlog.append(item)
         self._unfinished += 1
+        self._wake_next()
+
+    def _wake_next(self) -> None:
+        """Wake the first getter still waiting, if any."""
         while self._waiters:
             waiter = self._waiters.popleft()
             if not waiter.done():
@@ -152,8 +156,14 @@ class _FairQueue[T]:
             try:
                 await waiter
             except BaseException:
+                waiter.cancel()
                 if waiter in self._waiters:
                     self._waiters.remove(waiter)
+                # As ``asyncio.Queue.get``: ``put_nowait`` may already have woken (and popped)
+                # this getter; the item it was woken for is still queued, so pass the wakeup on
+                # rather than strand it until the next put (#1115 F1).
+                if self._ring and not waiter.cancelled():
+                    self._wake_next()
                 raise
         key = self._ring.popleft()
         backlog = self._by_key[key]
