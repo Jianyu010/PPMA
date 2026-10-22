@@ -1,6 +1,6 @@
 """The `ready` label and the merge gate (CI tiers 2 and 4, ADR-0021).
 
-Byte-identical in PPMA and ppma-health-suite (the suite's plan-sync check compares the copies).
+PPMA's own since the health suite retired (#1028).
 Runs from ``.github/workflows/gate.yml`` on ``pull_request_target``, so it always comes from
 ``main``: a PR cannot edit the rules that judge it. Standard library only; it talks to the GitHub
 REST API with the workflow's ``GITHUB_TOKEN``.

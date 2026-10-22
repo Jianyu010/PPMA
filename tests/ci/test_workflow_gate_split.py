@@ -106,6 +106,26 @@ def test_queue_jobs_start_only_on_runs_that_can_change_a_gate() -> None:
     assert merger_mark in merge
 
 
+def test_the_runner_timer_dispatches_just_the_sweep() -> None:
+    """hp-laptop's timer dispatches the sweep; GitHub's `schedule` stays the fallback (#943)."""
+    _, jobs = _parts("gate-queue.yml")
+    source = (WORKFLOWS / "gate-queue.yml").read_text(encoding="utf-8")
+    assert "sweep:\n        description:" in source
+    assert "default: true" in source  # a manual run with no input sweeps, as the schedule did
+    assert "required: false\n        type: number" in source  # a sweep dispatch has no PR
+    auto, merge = jobs.split("  auto:", 1)[1].split("  merge:", 1)
+    for section in (auto, merge):
+        assert "(inputs.sweep || inputs.pr)" in section, (
+            "a dispatch with neither input runs nothing"
+        )
+    assert "SWEEP: ${{ github.event_name == 'schedule' || inputs.sweep }}" in auto
+    assert "auto --all" in auto
+    assert 'cron: "*/15 * * * *"' in source
+    # `-f pr=<n>` names one PR even though the sweep input defaults to true (#943 review F1).
+    run = auto.split('if [ -n "$PR" ]', 1)[1]
+    assert run.index("auto --pr") < run.index("auto --all") < run.index("auto --sha")
+
+
 def test_relevance_label_provisioning_preserves_both_embedded_scripts() -> None:
     """Both github-script jobs must have balanced JS blocks (#924 review F6)."""
     source = (WORKFLOWS / "label-lint.yml").read_text(encoding="utf-8")

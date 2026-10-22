@@ -12,7 +12,7 @@ questions in the home feed. ``InboxUser`` stands in for that user (#758): it rea
 as the owner and answers each open question through ``POST /_local/feed/{id}/answer`` by the same
 rule (``answer_for``). The inbox app itself writes the outcome, so its id and time are its own.
 
-The health suite's apps are not used: the suite is not on ``main`` until the bridge (#137).
+The retired health suite's apps are not used (#1028).
 """
 
 import asyncio

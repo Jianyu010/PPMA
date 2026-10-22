@@ -336,6 +336,13 @@ def awaits_answer(target: str, type_: str, manifests: Mapping[str, AppManifest])
     return any(tool.name == type_ and tool.effect is ToolEffect.NONE for tool in manifest.tools)
 
 
+def changes_item(target: str, type_: str, manifests: Mapping[str, AppManifest]) -> bool:
+    """True for a manifest tool that updates or deletes an existing item (#1092)."""
+    manifest = manifests.get(target)
+    tool = manifest.tool(type_) if manifest is not None else None
+    return tool is not None and tool.effect in (ToolEffect.UPDATE, ToolEffect.DELETE)
+
+
 def holding_tool(
     target: str, type_: str, manifests: Mapping[str, AppManifest]
 ) -> ToolHolding | None:

@@ -82,19 +82,6 @@ def test_contract_version_is_a_generation_input_but_unrelated_metadata_is_not(
     assert any("never hand-edited" in error for error in unrelated.errors)
 
 
-def test_suite_personal_photos_fail(tmp_path: Path) -> None:
-    (tmp_path / "data" / "test-photos").mkdir(parents=True)
-    private = check(GOOD_TITLE, GOOD_BODY, ["data/photos/me.jpg"], tmp_path)
-    assert any("personal data" in e for e in private.errors)
-    stray = check(GOOD_TITLE, GOOD_BODY, ["scenarios/lunch.HEIC"], tmp_path)
-    assert any("personal data" in e for e in stray.errors)
-    ui_asset = check(GOOD_TITLE, GOOD_BODY, ["apps/diet/ui/public/icon.png"], tmp_path)
-    assert ui_asset.errors == []
-    unsourced = check(GOOD_TITLE, GOOD_BODY, ["data/test-photos/salad.jpg"], tmp_path)
-    assert unsourced.errors == []
-    assert any("SOURCES.md" in w for w in unsourced.warnings)
-
-
 def test_repo_specific_rules_stay_off_elsewhere(tmp_path: Path) -> None:
     changed = ["contracts/generated/openapi.json", "data/photos/me.jpg"]
     assert check(GOOD_TITLE, GOOD_BODY, changed, tmp_path).errors == []

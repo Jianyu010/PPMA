@@ -1,21 +1,18 @@
 """PR hygiene (CI tier 1, ADR-0021): the rules a PR's metadata and file list must keep.
 
-Byte-identical in PPMA and ppma-health-suite (the suite's plan-sync check compares the copies);
-rules that only apply to one repo switch on paths that exist only there. Standard library only.
+PPMA's own since the health suite retired (#1028); rules that only apply to some PRs switch on
+paths. Standard library only.
 
 Errors (fail the check):
 - the PR body links no issue (``Closes #n`` / ``Fixes owner/repo#n``): issue first, PR next;
 - the title is not a Conventional Commit (``type(scope): summary``, AGENTS.md §12);
 - PPMA: ``contracts/generated/`` changed without a contract model or package-version input
-  (generated files are never hand-edited);
-- suite: a file under ``data/photos/`` or an image outside ``data/test-photos/`` is committed
-  (personal data stays out of git, suite invariant 11).
+  (generated files are never hand-edited).
 
 Warnings (shown on the PR, never fail):
 - CI-sensitive files changed (workflows, Makefile, the CI scripts, lockfiles): they decide what the
   gate runs, so the reviewer reads them first;
-- PPMA: ``contracts/src/`` changed without ``docs/contract.md``;
-- suite: a new test photo without a ``data/test-photos/SOURCES.md`` change.
+- PPMA: ``contracts/src/`` changed without ``docs/contract.md``.
 
 In CI it reads the ``pull_request`` event (``GITHUB_EVENT_PATH``). Locally:
 ``python scripts/ci_hygiene.py --from-gh`` (the current branch's PR via ``gh``), or pass
@@ -53,8 +50,6 @@ CI_SENSITIVE = (
     "pnpm-lock.yaml",
     ".pre-commit-config.yaml",
 )
-SOURCES = "data/test-photos/SOURCES.md"
-IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".heic", ".webp", ".gif")
 
 
 @dataclass
@@ -95,23 +90,6 @@ def check(title: str, body: str, changed: list[str], root: Path = ROOT) -> Repor
             )
         if source and "docs/contract.md" not in changed:
             report.warnings.append("contracts/src/ changed without docs/contract.md (§6 step 3).")
-    if (root / "data" / "test-photos").is_dir():
-        private = [p for p in changed if p.startswith("data/photos/")]
-        stray = [
-            p
-            for p in changed
-            if p.lower().endswith(IMAGE_SUFFIXES)
-            and not p.startswith(("data/test-photos/", "data/photos/"))
-            and not p.startswith(("apps/", "shell/", "packages/", "tools/"))
-        ]
-        if private or stray:
-            report.errors.append(
-                "Images outside data/test-photos/ (personal data stays out of git, invariant "
-                "11): " + ", ".join(private + stray)
-            )
-        photos = [p for p in changed if p.startswith("data/test-photos/") and p != SOURCES]
-        if photos and SOURCES not in changed:
-            report.warnings.append(f"New test photos without a {SOURCES} entry.")
     return report
 
 

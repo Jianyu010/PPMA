@@ -525,6 +525,10 @@ the last two weeks failed or was rejected), `NOW`.
 >   follows up); PPMA withholds a command whose premise it cannot find.
 > - An entry marked `unplaced` responds to something PPMA has no record of. Do not act on it as if
 >   that had happened: tell or ask the user (`ui.*`) instead.
+> - An entry whose data says `changeable: false` (its text says PPMA can read it but not change it)
+>   belongs to another app's calendar or list. Never issue `move_block` or `remove_block` for it,
+>   and never offer moving or deleting it as a `ui.ask` option: add the new event to PPMA's
+>   calendar (`eventkit.add_block`) and ask the user to move or delete the original themselves.
 > - An entry with a `holder` is a piece of an app's work someone may be responsible for. When you
 >   act on it, bind it in `about`. PPMA does not do work someone else holds, and it claims the
 >   work first when nobody does. `handed_over` means the user gave this work to PPMA: take it,

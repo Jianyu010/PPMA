@@ -93,6 +93,7 @@ notices.
 """
 
 import logging
+import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -123,6 +124,7 @@ from ppma.core.commander.plans import PlanOp
 from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.tools import (
     awaits_answer,
+    changes_item,
     check_command,
     holding_tool,
     is_query,
@@ -136,7 +138,7 @@ from ppma.core.flow import check as flow_check
 from ppma.core.flow.content import ContentIndex
 from ppma.core.flow.labels import Pair, entry_sources, flow_of
 from ppma.core.records import INBOX_APP
-from ppma.core.surface.entry import EventSource, Unplaced
+from ppma.core.surface.entry import Entry, EventSource, Unplaced
 from ppma.core.surface.holding import INTERNAL_PREFIX
 from ppma.core.workers.bound import dispatch_work
 from ppma.hyper_agent.ports.harness import Budget, ContextItem
@@ -185,6 +187,125 @@ WAITING_FOR_EFFECT = (
 
 NOTICE_TYPES = frozenset({UI_NOTIFY, UI_DELIVER_BRIEF})
 """Commands that tell the user something, never change an app's data."""
+
+READ_ONLY_SELF = ("yourself", "myself", "on your own", "your self", "you do it")
+"""Words that leave the change to the user: asking that is the allowed fallback (#1092)."""
+
+READ_ONLY_REASON = (
+    "withheld: {entry_id} is {fact}; add the new event to PPMA's calendar "
+    "(`eventkit.add_block`) and ask the user to move or delete the original themselves"
+)
+"""Why a move/remove on a read-only item is dropped, and what to do instead (#1092)."""
+
+READ_ONLY_ASK_REASON = (
+    "withheld: {entry_id} is {fact}, so do not offer moving or deleting it; add the new event "
+    "to PPMA's calendar (`eventkit.add_block`) and ask the user to move or delete the original "
+    "themselves"
+)
+"""Why an ask that offers moving/deleting a read-only item is dropped (#1092)."""
+
+
+def _strings(value: object) -> list[str]:
+    """Every string in a command's arguments, however deep."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [text for item in value.values() for text in _strings(item)]
+    if isinstance(value, list):
+        return [text for item in value for text in _strings(item)]
+    return []
+
+
+def is_read_only(entry: Entry) -> bool:
+    """Whether the Core marked the entry's item as readable but not changeable (#1092)."""
+    return entry.claim.data.get("changeable") is False
+
+
+def read_only_fact(entry: Entry) -> str:
+    """The plain fact a read-only entry carries: where it lives and what PPMA may do."""
+    data = entry.claim.data
+    calendar = data.get("calendar")
+    if isinstance(calendar, str) and calendar.strip():
+        where = f"in your {calendar.strip()} calendar"
+    else:
+        listing = data.get("list")
+        where = (
+            f"in your {listing.strip()} list"
+            if isinstance(listing, str) and listing.strip()
+            else ""
+        )
+    ability = "PPMA can read it but not change it"
+    return f"{where}; {ability}" if where else ability
+
+
+def names_item(entry: Entry, item_id: str) -> bool:
+    """Whether the entry's data names this item (its id, or the work URI an app reports)."""
+    folded = item_id.casefold()
+    return any(
+        isinstance(value, str) and value.strip().casefold() == folded
+        for key, value in entry.claim.data.items()
+        if key in ("id", "work")
+    )
+
+
+_OFFER = re.compile(
+    r"\b(?:mov(?:e|es|ing)|delet(?:e|es|ing)|remov(?:e|es|ing)|reschedul(?:e|es|ing)"
+    r"|cancel(?:s|ing|ling)?)\b"
+)
+"""An action word as an offer ("move it", "moving it"), not a report of what happened
+("cancelled", "moved"): whole words only, gerunds included (#1092 review F10, F12)."""
+
+
+def _offers_change(text: str) -> bool:
+    """Whether a line offers PPMA changing the item: an action word, no hand-over to the user."""
+    folded = text.casefold()
+    if not _OFFER.search(folded):
+        return False
+    return not any(allowed in folded for allowed in READ_ONLY_SELF)
+
+
+def _ask_offers_change(answered: CommandAnswer) -> bool:
+    """Whether a ``ui.ask`` offers PPMA moving/deleting a read-only item (#1092).
+
+    Each option is judged on its own: one option handing the change to the user ("I'll move it
+    myself") never excuses another that offers PPMA doing it. The question is judged too:
+    "Move the tennis block to 3pm?" offers it even when the options are plain.
+    """
+    options = answered.args.get("options")
+    lines = [str(answered.args.get("question", ""))]
+    if isinstance(options, list):
+        lines.extend(str(option) for option in options)
+    return any(_offers_change(line) for line in lines)
+
+
+def _mentions(entry: Entry, text: str) -> bool:
+    """Whether ``text`` names the entry's item: a word of its claim, read without the read-only
+    fact (its container clause included) and without the container's own name."""
+    data = entry.claim.data
+    container = {
+        word
+        for key in ("calendar", "list")
+        if isinstance(data.get(key), str)
+        for word in re.findall(r"[\w']+", str(data[key]).casefold())
+    }
+    claim = _READ_ONLY_FACT.sub("", entry.claim.text).casefold()
+    words = {
+        w
+        for w in re.findall(r"[\w']+", claim)
+        if len(w) >= 4 and w not in _FACT_WORDS and w not in container
+    }
+    return bool(words & set(re.findall(r"[\w']+", text.casefold())))
+
+
+_READ_ONLY_FACT = re.compile(
+    r"\s*(?:In your [^.;]+ (?:calendar|list); )?PPMA can read it but not change it\.?",
+    re.IGNORECASE,
+)
+"""The sentence the ingestor appends to a read-only entry (``ingestor.changeability``)."""
+
+
+_FACT_WORDS = frozenset({"your", "calendar", "list", "that", "this", "with", "from"})
+"""Words of the read-only fact and filler that do not identify an item (#1092)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -384,6 +505,48 @@ class _Assembly:
             )
         return None
 
+    def _read_only_entries(self, answered: CommandAnswer) -> list[tuple[str, Entry]]:
+        """The read-only entries this command names: by ``about``/``premises``, by an item id in
+        any string argument, and, for an ask bound to nothing, by what its text mentions."""
+        found: list[tuple[str, Entry]] = []
+        named = (*answered.about, *answered.premises)
+        for entry_id in dict.fromkeys(named):
+            entry = self._view.entries.get(entry_id)
+            if entry is not None and entry.active and is_read_only(entry):
+                found.append((entry_id, entry))
+        values = [v.strip() for v in _strings(answered.args) if v.strip()]
+        text = " ".join(values) if answered.type == UI_ASK else ""
+        for entry_id, entry in sorted(self._view.entries.items()):
+            if not entry.active or not is_read_only(entry):
+                continue
+            if any(entry_id == seen for seen, _ in found):
+                continue
+            if any(names_item(entry, value) for value in values) or (
+                not named and text and _mentions(entry, text)
+            ):
+                found.append((entry_id, entry))
+        return found
+
+    def _read_only_note(self, answered: CommandAnswer) -> str | None:
+        """Why a change to a read-only item is withheld, or ``None`` (#1092).
+
+        Never move or delete what the app can only read: add the new event to PPMA's calendar
+        and ask the user to change the original themselves. An ask may offer that fallback, but
+        never PPMA moving or deleting the item.
+        """
+        found = self._read_only_entries(answered)
+        if not found:
+            return None
+        if answered.type == UI_ASK:
+            if not _ask_offers_change(answered):
+                return None
+            entry_id, entry = found[0]
+            return READ_ONLY_ASK_REASON.format(entry_id=entry_id, fact=read_only_fact(entry))
+        if not changes_item(answered.target, answered.type, self._view.manifests):
+            return None
+        entry_id, entry = found[0]
+        return READ_ONLY_REASON.format(entry_id=entry_id, fact=read_only_fact(entry))
+
     def command(
         self, answered: CommandAnswer, *, rationale: str | None = None, fixed_text: bool = False
     ) -> bool:
@@ -411,6 +574,8 @@ class _Assembly:
             reason = self._premise_note(answered.premises, to_user=to_user)
         if reason is None and not to_user:
             reason = self._effect_note(answered.about)
+        if reason is None:
+            reason = self._read_only_note(answered)
         bound = self.rule15.bound((*answered.about, *answered.premises), (answered.args,))
         if holding_tool(answered.target, answered.type, self._view.manifests) is None:
             # telling or asking about the work uses it too: only a claim or release does not
@@ -920,7 +1085,8 @@ class _Assembly:
             )
             if any(step.kind == "effect" for step in op.steps):
                 held = (
-                    self._effect_note(op.about)
+                    self._plan_read_only_note(op)
+                    or self._effect_note(op.about)
                     or self._plan_flow_note(op)
                     or self._plan_hold_note(op)
                 )
@@ -938,6 +1104,23 @@ class _Assembly:
                 )
             )
         return tuple(ops)
+
+    def _plan_read_only_note(self, op: PlanOp) -> str | None:
+        """Why a plan may not install an effect step on a read-only item, or ``None`` (#1092)."""
+        for step in op.steps:
+            command = step.command
+            if step.kind != "effect" or command is None:
+                continue
+            draft = CommandAnswer(
+                target=command.target,
+                type=command.type,
+                args=command.args,
+                about=list(dict.fromkeys(op.about)),
+            )
+            note = self._read_only_note(draft)
+            if note is not None:
+                return note
+        return None
 
     def _plan_flow_note(self, op: PlanOp) -> str | None:
         """Rule 13 for each effect step's command of a plan being installed or amended."""

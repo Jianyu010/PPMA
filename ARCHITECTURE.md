@@ -879,7 +879,10 @@ an ingestion commit is two calls, one commit each, and never a second commit per
   which showed the request when it came (#695) and answered it from memory beside its intake (a
   converse turn, ADR-0040), the Core adds nothing. An effect bound to an
   `unplaced` entry, or whose declared `premises` resolve to nothing on record, is withheld as
-  unmet (a `ui.*` command may name an unplaced entry as its premise); an unplaced entry no `ui.*` command names gets a Core `ui.notify` (rule 12, ADR-0032).
+  unmet (a `ui.*` command may name an unplaced entry as its premise); an unplaced entry no `ui.*` command names gets a Core `ui.notify` (rule 12, ADR-0032). A move or remove
+  command on an item its app can read but not change (entry data `changeable: false`, #1092),
+  and a `ui.ask` offering PPMA moving or deleting it, is withheld the same way: the new event
+  goes to PPMA's calendar and the user changes the original.
 - **Confidence** (invariant 10): every command passes the calibrator before it is emitted; the
   model's own number never leaves PPMA unchanged. `issue` gives it a configured prior (the suite's
   per command type, `--calibration`, ADR-0013; the `fast` prior on an early wake). For a normal
@@ -988,7 +991,8 @@ Apps are built against the north contract from day one, so the engine can be swa
 fast demos using existing harnesses + LLM APIs, possibly on Orbit (integration postponed until after the
 demo). Route B: PPMA on engines we own: System-1 (JEV-class) models + LLMs + memory-native models. The
 conformance suite is the referee: any backend that passes it can serve the apps. The first Route A target
-is the health suite demo (`docs/plans/2026-10-09-route-a-health-demo.md`).
+was the health suite demo (`docs/plans/2026-10-09-route-a-health-demo.md`); that suite is retired
+(#1028) and real apps link through the bridge and `connectors/`.
 
 ## 11. Invariants (enforced where possible)
 
