@@ -395,7 +395,7 @@ code{font:12px ui-monospace,Menlo,monospace;color:#6f6a60;word-break:break-all}
 }
 
 function showWindow() {
-  if (startupFailed) return;
+  if (quitting || startupFailed) return; // no window shows or takes focus while quitting (#1174)
   if (!win || win.isDestroyed()) createWindow();
   else if (pageSettled) pageSettled(); // reveal now, once: no later pop-up or focus steal (#1150 F3)
   else {
