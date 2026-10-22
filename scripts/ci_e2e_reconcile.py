@@ -15,6 +15,7 @@ import os
 import re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from dataclasses import dataclass
@@ -44,6 +45,7 @@ ASSERTION = re.compile(r"[A-Za-z0-9_.:/-]{1,160}\Z")
 ARTIFACT = re.compile(
     r"e2e-evidence-(?P<issue>[1-9][0-9]*)-(?P<route>[a-z-]+)-(?P<run>[1-9][0-9]*)-(?P<attempt>[1-9][0-9]*)\Z"
 )
+RUN_TITLE = re.compile(r"E2E #(?P<issue>[1-9][0-9]*) (?P<route>[a-z-]+)\Z")
 ROUTES = {
     "offline-check": "offline",
     "synthetic-soak": "soak",
@@ -77,6 +79,19 @@ class Evidence:
     run_id: int
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> None:
+        return None
+
+
 def _canonical(value: Any) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
 
@@ -85,13 +100,54 @@ def _digest(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
 
 
+def _bounded_read(response: Any) -> bytes:
+    raw = cast(bytes, response.read(MAX_ARTIFACT_BYTES + 1))
+    if len(raw) > MAX_ARTIFACT_BYTES:
+        raise ValueError("artifact archive exceeds the compressed size bound")
+    return raw
+
+
+def _download_artifact(api: Api, artifact_id: int) -> bytes:
+    """Follow GitHub's signed redirect without forwarding its bearer token."""
+    url = f"{api.base}/repos/{api.repo}/actions/artifacts/{artifact_id}/zip"
+    request = urllib.request.Request(url)
+    request.add_header("Accept", "application/vnd.github+json")
+    request.add_header("Authorization", f"Bearer {api.token}")
+    request.add_header("X-GitHub-Api-Version", "2022-11-28")
+    opener = urllib.request.build_opener(_NoRedirect())
+    try:
+        with opener.open(request, timeout=30) as response:
+            return _bounded_read(response)
+    except urllib.error.HTTPError as exc:
+        if exc.code not in {301, 302, 303, 307, 308}:
+            raise ApiError(f"GET artifact {artifact_id}: HTTP {exc.code}", exc.code) from exc
+        location = exc.headers.get("Location")
+    parsed = urllib.parse.urlsplit(location or "")
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+        raise ApiError(f"GET artifact {artifact_id}: unsafe redirect")
+    clean_request = urllib.request.Request(cast(str, location))
+    clean_request.add_header("Accept", "application/zip")
+    try:
+        with urllib.request.urlopen(clean_request, timeout=30) as response:
+            return _bounded_read(response)
+    except urllib.error.HTTPError as exc:
+        raise ApiError(f"GET artifact {artifact_id}: HTTP {exc.code}", exc.code) from exc
+
+
 def _objects(value: Any, name: str) -> list[dict[str, Any]]:
     if not isinstance(value, list) or not all(isinstance(row, dict) for row in value):
         raise ValueError(f"{name} must be a list of objects")
     return cast(list[dict[str, Any]], value)
 
 
-def _keyed_page(api: Api, path: str, key: str, *, pages: int = 1) -> list[dict[str, Any]]:
+def _keyed_page(
+    api: Api,
+    path: str,
+    key: str,
+    *,
+    pages: int = 1,
+    allow_truncated: bool = False,
+) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     total: int | None = None
     for page in range(1, pages + 1):
@@ -106,20 +162,24 @@ def _keyed_page(api: Api, path: str, key: str, *, pages: int = 1) -> list[dict[s
         rows.extend(batch)
         if len(batch) < PER_PAGE or (total is not None and len(rows) >= total):
             return rows
-    if total is not None and len(rows) < total:
+    if not allow_truncated and total is not None and len(rows) < total:
         raise ValueError(f"{path} exceeds its safety bound")
     return rows
 
 
 def _comment_page(api: Api, number: int, *, pages: int = 3) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
-    for page in range(1, pages + 1):
+    for page in range(1, pages + 2):
         value = api.json(f"/issues/{number}/comments?per_page={PER_PAGE}&page={page}")
         batch = _objects(value, "comments")
+        if page > pages:
+            if batch:
+                raise ValueError(f"Issue #{number} has more than {pages * PER_PAGE} comments")
+            return rows
         rows.extend(batch)
         if len(batch) < PER_PAGE:
             return rows
-    raise ValueError(f"Issue #{number} has more than {pages * PER_PAGE} comments")
+    raise AssertionError("unreachable")
 
 
 def _unpack(raw: bytes) -> dict[str, bytes]:
@@ -191,6 +251,9 @@ def validate_artifact(
         raise ValueError("receipt route binding is invalid")
     if result not in RESULTS:
         raise ValueError("receipt result is invalid")
+    title = RUN_TITLE.fullmatch(str(run.get("display_title") or ""))
+    if title is not None and (int(title.group("issue")) != issue or title.group("route") != route):
+        raise ValueError("workflow run title has a different target")
     if not isinstance(tested_sha, str) or SHA.fullmatch(tested_sha) is None:
         raise ValueError("receipt commit binding is invalid")
     if not isinstance(fingerprint, str) or DIGEST.fullmatch(fingerprint) is None:
@@ -278,14 +341,13 @@ def validate_artifact(
     )
 
 
-def collect_evidence(
-    api: Api, repo: str
-) -> tuple[dict[tuple[int, str], Evidence], dict[int, str]]:
+def collect_evidence(api: Api, repo: str) -> tuple[dict[tuple[int, str], Evidence], dict[int, str]]:
     """Read the newest artifact per Issue/route; never fall back past a malformed newer run."""
     runs = _keyed_page(
         api,
         "/actions/workflows/e2e-evidence.yml/runs?event=workflow_dispatch&status=completed",
         "workflow_runs",
+        allow_truncated=True,
     )
     runs.sort(
         key=lambda row: (str(row.get("created_at") or ""), int(row.get("id") or 0)),
@@ -312,12 +374,18 @@ def collect_evidence(
                 problems[key[0]] = f"{key[1]}: newest evidence artifact is unavailable"
                 continue
             try:
-                raw, _ = api.get(f"/actions/artifacts/{artifact_id}/zip")
+                raw = _download_artifact(api, artifact_id)
                 evidence = validate_artifact(raw, run=run, artifact=artifact, repo=repo)
             except (ApiError, OSError, ValueError, zipfile.BadZipFile) as exc:
                 problems[key[0]] = f"{key[1]}: newest evidence artifact is invalid ({exc})"
                 continue
             selected[key] = evidence
+        title = RUN_TITLE.fullmatch(str(run.get("display_title") or ""))
+        if title is not None:
+            key = (int(title.group("issue")), ROUTES.get(title.group("route"), ""))
+            if key[1] and key not in considered:
+                considered.add(key)
+                problems[key[0]] = f"{key[1]}: newest evidence run produced no artifact"
     return selected, problems
 
 
@@ -380,6 +448,7 @@ def render_summary(
     *,
     issue: dict[str, Any],
     evidence: dict[tuple[int, str], Evidence],
+    trusted_sha: str,
     problem: str | None = None,
 ) -> str:
     labels = _label_names(issue)
@@ -402,11 +471,12 @@ def render_summary(
     ]
     for route in result.routes:
         item = evidence.get((result.number, route))
-        detail = (
-            f"[{item.result}]({item.workflow_url}) at `{item.tested_sha[:12]}`"
-            if item
-            else "none"
-        )
+        if item is None:
+            detail = "none"
+        else:
+            current = item.tested_sha == trusted_sha and item.fingerprint == result.fingerprint
+            shown = item.result if current else f"STALE (recorded {item.result})"
+            detail = f"[{shown}]({item.workflow_url}) at `{item.tested_sha[:12]}`"
         lines.append(f"| `{route}` | {detail} |")
     blockers = ([problem] if problem else []) + list(result.reasons)
     if human_gate:
@@ -464,6 +534,8 @@ class CommentWriter:
         update = method == "PATCH" and re.fullmatch(r"/issues/comments/[1-9][0-9]*", path)
         if not (create or update):
             raise ValueError("coordinator may write only Issue comments")
+        if set(body) != {"body"} or not isinstance(body["body"], str) or len(body["body"]) > 20_000:
+            raise ValueError("coordinator comment body is invalid")
         request = urllib.request.Request(
             f"{self.base}/repos/{self.repo}{path}",
             json.dumps(body).encode(),
@@ -542,6 +614,7 @@ def run(
             by_number[number],
             issue=issues[number],
             evidence=evidence,
+            trusted_sha=trusted_sha,
             problem=problems.get(number),
         )
         outcomes[number] = upsert_comment(api, writer, number, body)

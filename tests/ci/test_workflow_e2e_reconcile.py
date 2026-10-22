@@ -4,9 +4,7 @@ from pathlib import Path
 
 import yaml  # type: ignore[import-untyped]
 
-WORKFLOW = (
-    Path(__file__).resolve().parents[2] / ".github/workflows/e2e-closure-coordinator.yml"
-)
+WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/e2e-closure-coordinator.yml"
 
 
 def test_workflow_has_every_required_reconciliation_trigger() -> None:
@@ -22,6 +20,7 @@ def test_workflow_has_every_required_reconciliation_trigger() -> None:
     }
     assert triggers["workflow_run"]["workflows"] == ["E2E evidence"]
     assert "github.event.pull_request.merged == true" in source
+    assert "github.ref == 'refs/heads/main'" in source
 
 
 def test_workflow_has_only_the_minimal_write_permission() -> None:

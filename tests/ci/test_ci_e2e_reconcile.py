@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import hashlib
 import json
+import urllib.error
 import zipfile
+from collections.abc import Callable
+from email.message import Message
 from io import BytesIO
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
 from scripts import ci_e2e_closure as closure
 from scripts import ci_e2e_reconcile as reconcile
+from scripts.ci_api import Api
 
 REPO = "Jianyu010/PPMA"
 TESTED_SHA = "a" * 40
@@ -80,6 +84,7 @@ def _run(**updates: Any) -> dict[str, Any]:
         "head_sha": TESTED_SHA,
         "status": "completed",
         "conclusion": "success",
+        "display_title": "E2E #7 offline-check",
         "html_url": f"https://github.com/{REPO}/actions/runs/{RUN_ID}",
     }
     value.update(updates)
@@ -129,6 +134,16 @@ def test_valid_artifact_is_bound_to_run_runner_budget_assertions_and_digests() -
     assert item.assertions == ("make-check",)
 
 
+def test_run_title_cannot_disagree_with_the_artifact_target() -> None:
+    with pytest.raises(ValueError, match="different target"):
+        reconcile.validate_artifact(
+            _zip(_receipt()),
+            run=_run(display_title="E2E #8 offline-check"),
+            artifact=_artifact(),
+            repo=REPO,
+        )
+
+
 @pytest.mark.parametrize(
     "mutate",
     [
@@ -138,10 +153,12 @@ def test_valid_artifact_is_bound_to_run_runner_budget_assertions_and_digests() -
         lambda item: item.update(assertions=[]),
     ],
 )
-def test_forged_or_incomplete_pass_receipt_is_rejected(mutate) -> None:
+def test_forged_or_incomplete_pass_receipt_is_rejected(
+    mutate: Callable[[dict[str, Any]], None],
+) -> None:
     receipt = _receipt()
     mutate(receipt)
-    with pytest.raises(ValueError, match=r"receipt|PASS"):
+    with pytest.raises(ValueError, match=r"receipt|PASS|executor"):
         reconcile.validate_artifact(_zip(receipt), run=_run(), artifact=_artifact(), repo=REPO)
 
 
@@ -153,6 +170,37 @@ def test_archive_rejects_paths_unknown_files_and_zip_bombs() -> None:
         reconcile._unpack(buffer.getvalue())
     with pytest.raises(ValueError, match="compressed size"):
         reconcile._unpack(b"x" * (reconcile.MAX_ARTIFACT_BYTES + 1))
+
+
+def test_artifact_redirect_does_not_forward_the_github_token() -> None:
+    headers = Message()
+    headers["Location"] = "https://objects.example.test/signed.zip?signature=one-time"
+    redirect = urllib.error.HTTPError("api", 302, "Found", headers, None)
+    opener = Mock()
+    opener.open.side_effect = redirect
+    response = Mock()
+    response.read.return_value = _zip(_receipt())
+    remote = MagicMock()
+    remote.__enter__.return_value = response
+    with (
+        patch("urllib.request.build_opener", return_value=opener),
+        patch("urllib.request.urlopen", return_value=remote) as urlopen,
+    ):
+        raw = reconcile._download_artifact(Api("secret", REPO), 99)
+    assert raw == response.read.return_value
+    authenticated = opener.open.call_args.args[0]
+    assert authenticated.get_header("Authorization") == "Bearer secret"
+    redirected = urlopen.call_args.args[0]
+    assert redirected.full_url.startswith("https://objects.example.test/")
+    assert redirected.get_header("Authorization") is None
+
+
+def test_artifact_is_bounded_while_streaming() -> None:
+    response = Mock()
+    response.read.return_value = b"x" * (reconcile.MAX_ARTIFACT_BYTES + 1)
+    with pytest.raises(ValueError, match="compressed size"):
+        reconcile._bounded_read(response)
+    response.read.assert_called_once_with(reconcile.MAX_ARTIFACT_BYTES + 1)
 
 
 def test_old_trusted_main_evidence_is_explicitly_stale() -> None:
@@ -173,7 +221,15 @@ def test_old_trusted_main_evidence_is_explicitly_stale() -> None:
     receipts = reconcile.verified_receipts(
         snapshot, inventory, {(7, "offline"): evidence}, "e" * 40
     )
-    assert closure.analyze(snapshot, verified_evidence=receipts)[0].state == closure.State.STALE
+    stale = closure.analyze(snapshot, verified_evidence=receipts)[0]
+    assert stale.state == closure.State.STALE
+    rendered = reconcile.render_summary(
+        stale,
+        issue=snapshot["issues"][0],
+        evidence={(7, "offline"): evidence},
+        trusted_sha="e" * 40,
+    )
+    assert "STALE (recorded PASS)" in rendered
 
 
 class FakeApi:
@@ -183,6 +239,30 @@ class FakeApi:
     def json(self, path: str) -> Any:
         assert path == "/issues/7/comments?per_page=100&page=1"
         return self.comments
+
+
+class BoundaryCommentApi:
+    def __init__(self, extra: bool) -> None:
+        self.extra = extra
+
+    def json(self, path: str) -> Any:
+        page = int(path.rsplit("page=", 1)[1])
+        if page <= 3:
+            return [
+                {"id": page * 100 + index, "body": "other", "user": {"login": "someone"}}
+                for index in range(100)
+            ]
+        return [{"id": 999, "body": "extra", "user": {"login": "someone"}}] if self.extra else []
+
+
+class MissingArtifactApi:
+    def json(self, path: str) -> Any:
+        if path.startswith("/actions/workflows/e2e-evidence.yml/runs?"):
+            run = _run(created_at="2026-10-22T00:00:00Z")
+            return {"total_count": 101, "workflow_runs": [run]}
+        if path == f"/actions/runs/{RUN_ID}/artifacts?per_page=100&page=1":
+            return {"total_count": 0, "artifacts": []}
+        raise AssertionError(path)
 
 
 class FakeWriter:
@@ -215,6 +295,18 @@ def test_existing_summary_is_updated_and_duplicate_markers_fail_closed() -> None
         reconcile.upsert_comment(FakeApi([old, old]), writer, 7, "x")  # type: ignore[arg-type]
 
 
+def test_exact_comment_bound_is_allowed_but_overflow_fails_closed() -> None:
+    assert len(reconcile._comment_page(BoundaryCommentApi(False), 7)) == 300  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="more than 300"):
+        reconcile._comment_page(BoundaryCommentApi(True), 7)  # type: ignore[arg-type]
+
+
+def test_latest_targeted_run_without_an_artifact_blocks_old_evidence() -> None:
+    evidence, problems = reconcile.collect_evidence(MissingArtifactApi(), REPO)  # type: ignore[arg-type]
+    assert evidence == {}
+    assert problems == {7: "offline: newest evidence run produced no artifact"}
+
+
 def test_write_client_refuses_close_labels_and_issue_body_mutations() -> None:
     writer = reconcile.CommentWriter("token", REPO)
     for method, path in [
@@ -224,6 +316,8 @@ def test_write_client_refuses_close_labels_and_issue_body_mutations() -> None:
     ]:
         with pytest.raises(ValueError, match="only Issue comments"):
             writer.write(method, path, {})
+    with pytest.raises(ValueError, match="body is invalid"):
+        writer.write("POST", "/issues/7/comments", {"state": "closed"})
     with patch("urllib.request.urlopen") as send:
         send.return_value.__enter__.return_value.read.return_value = b"{}"
         writer.write("POST", "/issues/7/comments", {"body": "safe"})
@@ -246,7 +340,7 @@ def test_human_only_requirement_prevents_a_close_recommendation() -> None:
     )
     issue = snapshot["issues"][0]
     issue["labels"] = [{"name": "agent/human-only"}, {"name": "blocker"}]
-    rendered = reconcile.render_summary(passed, issue=issue, evidence={})
+    rendered = reconcile.render_summary(passed, issue=issue, evidence={}, trusted_sha=TESTED_SHA)
     assert "**Recommendation:** keep open" in rendered
     assert "left unchanged" in rendered
     assert "agent/human-only requires" in rendered
