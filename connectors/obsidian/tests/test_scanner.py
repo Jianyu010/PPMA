@@ -48,8 +48,10 @@ def test_initial_scan_unicode_tags_and_link_provenance(tmp_path: Path) -> None:
     assert payload["relations"][0]["line"] == 3
     assert payload["relations"][0]["evidence"] == "[[线性代数]]"
     assert any(
-        relation["kind"] == "tagged_with" and relation["target"] == "#study"
-        and relation["source_path"] == "机器学习.md" and relation["line"] == 3
+        relation["kind"] == "tagged_with"
+        and relation["target"] == "#study"
+        and relation["source_path"] == "机器学习.md"
+        and relation["line"] == 3
         for relation in payload["relations"]
     )
     assert state.initialized
