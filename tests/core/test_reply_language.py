@@ -168,6 +168,44 @@ def test_a_polite_instruction_to_use_english_for_something_else_is_not_a_request
     assert select("请用英文词典查一下这个词") == Selection(HANS, "turn")
 
 
+def test_a_chinese_compound_of_name_and_verb_is_not_a_request() -> None:
+    """#931 review F12: 写 in 写作, a noun use of 回答, and a statement with a personal
+    subject are not asks — and a false match never defeats a real earlier request."""
+    assert select("英文写作怎么提高") == Selection(HANS, "turn")
+    assert select("他的英文回答很好") == Selection(HANS, "turn")
+    assert select("我使用英文回答") == Selection(HANS, "turn")
+    assert select("请用中文回答：他的英文回答很好") == Selection(HANS, "explicit")  # noqa: RUF001
+
+
+def test_a_quoted_request_is_not_the_users_own() -> None:
+    """#931 review F13: a language request inside quotes is talked about, not asked for —
+    the reply follows the turn's own language."""
+    assert select('Please write "in Chinese" on the board.') == Selection(ENGLISH, "turn")
+    assert select("他说“请用英文回答”是什么意思？") == Selection(HANS, "turn")  # noqa: RUF001
+
+
+def test_a_colon_or_semicolon_completes_a_clause_for_the_negation_too() -> None:
+    """#931 review F6, round 4: the cue check ends a clause at a colon or semicolon; the
+    negation check now does too, so Don't worry no longer voids the request after it."""
+    assert select("Don't worry: answer in Chinese") == Selection(HANS, "explicit")
+    assert select("Don't worry; answer in Chinese") == Selection(HANS, "explicit")
+
+
+def test_a_character_shared_by_both_scripts_is_not_traditional_either() -> None:
+    """#931 review F7, round 4: 魂 (灵魂, 魂魄) is shared with Simplified — only unambiguous
+    forms pick Traditional."""
+    assert select("魂魄还在吗") == Selection(HANS, "turn")
+
+
+def test_more_ask_shapes_are_honoured() -> None:
+    """#931 review F10, round 4: a please-led clause holding other work, a first-person
+    need, and a translation into a language are asks."""
+    assert select("Please summarize this and reply in Chinese") == Selection(HANS, "explicit")
+    assert select("Please take a look and answer in Chinese") == Selection(HANS, "explicit")
+    assert select("I need the answer in Chinese") == Selection(HANS, "explicit")
+    assert select("Translate this into Chinese") == Selection(HANS, "explicit")
+
+
 def test_negation_tokens_inside_unrelated_words_do_not_void_a_request() -> None:
     """#931 review F2: 别 inside 特别, a 不用 about something else, an English "not" in an
     earlier clause — none of them touch the request that follows. A Chinese negation must

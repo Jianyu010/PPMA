@@ -7,7 +7,7 @@ box's answer, #653/ADR-0040; the Commander's ``ui.*`` commands are a separate fo
    Chinese`` or ``Chinese, please.`` picks that language however the rest of the turn reads;
    the latest non-negated request wins when there are two. A negated request
    (``不要用英文回答``, ``Don't answer in English``) is not one, and a statement about a
-   language (``My parents speak in Chinese``) is not a request.
+   language (``My parents speak in Chinese``, ``他的英文回答很好``) is not a request.
 2. **Else the turn's own language.** Han characters carry the sentence: a turn with at least as
    many Han characters as Latin words is Chinese, embedded technical English (``GitHub PR``,
    ``CI failure``) included; a turn of two or more Latin words is English. Code spans, URLs,
@@ -68,7 +68,7 @@ _TRADITIONAL = frozenset(
     "趨躍踐車軌軒轉輪軟軸輕載較輔輛輸輩邊達遷過運還這進遠違連遲適選遞遜鄧陽陰陣階陸陳險"
     "隨隱難雛霧韓頁頂項順須顧頓頌預領頗頸頻題顏額風飛飯飲飾飽飼餅館馬驅駛驗騎驟魚鳥雞鳴"
     "鴨鴿鵝鷹麥龍龜學悶夢滿燙標業葉釋鹹鹽麵錢銀銅鐵錯錄鍵鍋鎖鏡鐘長門閃問間聞閱闊陝隸韋"
-    "韌顆髮鬆鬚鬧魂鮮麗驚駐騙餵餘齊齋齒廣慶應懲懶戲戶撲擇擋據擁攏攔黨億儲蘇蠻樣欄樓橋機"
+    "韌顆髮鬆鬚鬧鮮麗驚駐騙餵餘齊齋齒廣慶應懲懶戲戶撲擇擋據擁攏攔黨億儲蘇蠻樣欄樓橋機"
     "檢樹橫檔歐歡歲殘殺毀敵數斂斃觸諸豈豐豬趕趙轟辭辮辯遼邁鄭鄰醜鎮閒閑閏隊雖漢準溝滾潛"
     "澆潔潤濁濃濕濟濤濫濱灣無與舊舉聽麼開個國廢態構澤嚴龐驕蹤鑽鑒鑑鈔銘針釣鈴銷鋪錦鏈錶"
     "東幫腦師藥遊價報圍將牆腳螢儘複灑亞勝匯實專導層島幣揚損撐擴權獲獸盜紅約絲綠總縮續"
@@ -81,6 +81,18 @@ deliberately absent: only an unambiguous form may pick Traditional (#931 review 
 
 _CODE_SPAN = re.compile(r"`[^`]*`")
 _URL = re.compile(r"https?://\S+|www\.\S+")
+_QUOTED = re.compile(
+    r'"[^"\n]*"'
+    r"|(?<![A-Za-z])'[^'\n]*'"
+    r"|“[^”\n]*”"
+    r"|(?<![A-Za-z])‘[^’\n]*’"  # noqa: RUF001  (the curly single quotes, verbatim)
+    r"|「[^」\n]*」"
+    r"|『[^』\n]*』",
+)
+"""A quoted span: a language request inside quotes is talked about, not asked for — a
+reported 请用英文回答 inside a Chinese question, ``"in Chinese"`` written on the board. The
+single quotes open only after a non-letter, so the apostrophe of ``don't`` is never one
+(#931 review F13)."""
 _HAN = re.compile(r"[㐀-䶿一-鿿\U00020000-\U0002a6df]")
 _LATIN_WORD = re.compile(r"[A-Za-z]+")
 
@@ -102,7 +114,7 @@ def _own_language(text: str) -> str | None:
     one) makes the turn Chinese; otherwise two or more Latin words make it English. Fewer than
     two units in total (``OK``, ``123``, a URL, a code snippet) shows no language.
     """
-    words = _natural_language(text)
+    words = _natural_language(_QUOTED.sub(" ", text))
     han = len(_HAN.findall(words))
     latin = len(_LATIN_WORD.findall(words))
     if han + latin < 2:
@@ -126,11 +138,44 @@ _CHINESE_NAMES = (
 """The names a Chinese request can call a language by — the same names ``_NAMED`` maps."""
 
 _CHINESE_REQUEST = re.compile(
-    rf"(?:請|请|麻烦|麻煩)?(?:用|以|使用)?({_CHINESE_NAMES})"
+    rf"(?P<ask>請|请|麻烦|麻煩)?(?P<use>用|以|使用)?(?P<name>{_CHINESE_NAMES})"
     rf"(?:來|来|照)?"
-    rf"(?:回答|回覆|回复|答复|答覆|回应|回應|说|說|讲|講|写|寫|总结|總結|交流|沟通|溝通|介绍|介紹|聊)"
+    rf"(?P<verb>回答|回覆|回复|答复|答覆|回应|回應|说|說|讲|講|写|寫|总结|總結|交流|沟通|溝通|介绍|介紹|聊)"
 )
-"""A language request in Chinese: ``请用英文回答``, ``用简体中文总结一下``, ``英文回复即可``."""
+"""A language request in Chinese: ``请用英文回答``, ``用简体中文总结一下``, ``英文回复即可``.
+``_asked`` keeps only the matches that are asks — the bare pattern also fires on ordinary
+compounds and statements (``英文写作``, ``他的英文回答很好``, #931 review F12)."""
+
+_REPLY_VERBS = ("回答", "回覆", "回复", "答复", "答覆", "回应", "回應")
+"""The verbs that name the reply itself. Only they can carry a bare name-plus-verb ask with no
+请 and no 用 (``英文回复即可``): the others tail into ordinary nouns (写 in 写作, #931 F12)."""
+
+_PERSONAL_SUBJECT = frozenset(
+    (
+        "我",
+        "你",
+        "您",
+        "他",
+        "她",
+        "它",
+        "俺",
+        "咱",
+        "我们",
+        "我們",
+        "你们",
+        "你們",
+        "他们",
+        "他們",
+        "她们",
+        "她們",
+        "它们",
+        "它們",
+        "咱们",
+        "咱們",
+    )
+)
+"""A clause that is only a personal pronoun is a subject speaking of itself, not an ask:
+``我使用英文回答`` states what the speaker does; ``帮我用英文回答`` still asks (#931 F12)."""
 
 _CHINESE_SPOKEN = re.compile(
     rf"(?:請|请|麻烦|麻煩)(?:说|說|讲|講|写|寫)(?:成|为|為)?({_CHINESE_NAMES})"
@@ -153,7 +198,7 @@ _ENGLISH_NAMES = r"simplified\s+chinese|traditional\s+chinese|chinese|english|ma
 
 _ENGLISH_REQUEST = re.compile(
     rf"\b(?:{_VERBS})\b"
-    rf"(?:[^.!?\n;]{{0,40}}?\bin\s+(?P<named>{_ENGLISH_NAMES})"
+    rf"(?:[^.!?\n;]{{0,40}}?\b(?:in|into)\s+(?P<named>{_ENGLISH_NAMES})"
     rf"|[^\S\n]+(?P<bare>{_ENGLISH_NAMES})\b)",
     re.IGNORECASE,
 )
@@ -210,9 +255,11 @@ def _spaced(name: str) -> str:
     return " ".join(name.lower().split())
 
 
-_SENTENCE_END = re.compile("[.!?。！？；\n]")  # noqa: RUF001  (fullwidth sentence ends, verbatim)
-"""Where a sentence ends for the English negation check. A comma is not an end — ``do not,
-under any circumstances, answer in English`` is one request with a parenthetical inside."""
+_SENTENCE_END = re.compile("[.!?;:。！？；：\n]")  # noqa: RUF001  (fullwidth clause ends, verbatim)
+"""Where a clause ends for the English negation check — the same ends as ``_BOUNDARY`` minus
+the commas. A comma is not an end (``do not, under any circumstances, answer in English`` is
+one request with a parenthetical inside), but a colon or a semicolon is: ``Don't worry:`` and
+``Don't worry;`` complete their own clause before the request (#931 review F6)."""
 
 _CHINESE_NEGATED = ("不要", "不用", "無須", "无须", "請勿", "请勿")
 """A two-character Chinese negation counts directly before the request (``不要用英文回答``,
@@ -263,32 +310,47 @@ _BOUNDARY = re.compile(r"[,.!?;:，。！？；：\n]")  # noqa: RUF001  (fullwi
 """Where a clause ends: the English request check reads the clause its verb sits in."""
 
 _CUE = re.compile(
-    r"(?:please|kindly|just|simply|now|always)(?:\s+|$)"
-    r"|don'?t\s+you\s+think(?:\s+|$)"
-    r"|(?:can|could|would|will|do)\s+you(?:\s+|$)"
-    r"|why\s+not(?:\s+|$)"
-    r"|(?:it|this)\s+would\s+be\s+(?:nicer|better|good|great)\s+to(?:\s+|$)"
-    r"|i\s+(?:want|would\s+like|'?d\s+like)\s+you\s+to(?:\s+|$)"
-    r"|(?:should|could|would|might)(?:\s+(?:you|please))*(?:\s+|$)"
-    r"|don'?t(?:\s+|$)|do\s+not(?:\s+|$)|never(?:\s+|$)",
+    r"(?:please|kindly|just|simply|now|always)\b"
+    r"|don'?t\s+you\s+think\b"
+    r"|(?:can|could|would|will|do)\s+you\b"
+    r"|(?:should|could|would|might)\s+you\b"
+    r"|why\s+not\b"
+    r"|(?:it|this)\s+would\s+be\s+(?:nicer|better|good|great)\s+to\b"
+    r"|i\s+(?:want|need)\b"
+    r"|i\s+[’']?d\s+like\b"  # noqa: RUF001  (the curly apostrophe)
+    r"|i\s+would\s+like\b"
+    r"|don'?t\b|do\s+not\b|never\b",
     re.IGNORECASE,
 )
-"""The words that can lead an English ask: politeness, a question, a wish, or a negation the
-request check will judge itself. A clause made only of them — or no clause at all — precedes
-an ask; any other subject (``My parents``, ``I``) makes the verb a statement about someone
-(#931 review F10)."""
+"""The leads that open an English ask: politeness (which may hold other work in the same
+clause — ``Please summarize this and reply in Chinese``), a question, a first-person need or
+wish, or a negation the request check judges itself. A clause opening with any other subject
+makes the request a statement about someone — ``My parents speak in Chinese``, a bare ``I
+speak Chinese`` (#931 review F10, round 4)."""
 
 
 def _cued(clause: str) -> bool:
-    """Whether every word of ``clause`` is an ask-cue (an empty clause is one): the verb that
-    follows is asked of PPMA, not merely talked about."""
-    rest = clause.strip()
-    while rest:
-        match = _CUE.match(rest)
-        if match is None:
-            return False
-        rest = rest[match.end() :].lstrip()
-    return True
+    """Whether ``clause`` opens with an ask-cue, or is empty (a bare imperative): the verb
+    that follows is asked of PPMA, not merely talked about."""
+    return not clause.strip() or _CUE.match(clause.strip()) is not None
+
+
+def _clause_initial(text: str, start: int) -> bool:
+    """Whether ``start`` opens a clause: nothing before it, or a clause boundary character."""
+    return start == 0 or _BOUNDARY.match(text[start - 1]) is not None
+
+
+def _asked(text: str, match: re.Match[str]) -> bool:
+    """Whether a ``_CHINESE_REQUEST`` match is an ask, not a word or a statement: a leading
+    请 or 麻烦, or a 用 before the name — unless the clause before that 用 is only a personal
+    pronoun, a subject speaking of itself — or a reply verb whose name opens its own clause
+    (``英文回复即可``; ``他的英文回答很好`` and ``英文写作怎么提高`` are neither, #931 F12)."""
+    if match.group("ask") is not None:
+        return True
+    if match.group("use") is not None:
+        subject = _BOUNDARY.split(text[: match.start("use")])[-1].strip()
+        return subject not in _PERSONAL_SUBJECT
+    return match.group("verb") in _REPLY_VERBS and _clause_initial(text, match.start())
 
 
 def _negated(text: str, start: int) -> bool:
@@ -321,9 +383,15 @@ def _negated(text: str, start: int) -> bool:
 def _explicit(text: str) -> str | None:
     """The language the user explicitly asked to be answered in, if any: the latest
     non-negated request, whatever script or language the request itself is written in —
-    Chinese in any of its shapes, or an English ask (a statement is not one)."""
+    Chinese in any of its shapes, or an English ask (a statement is not one, and neither is
+    a request the turn merely quotes, #931 review F13)."""
+    text = _QUOTED.sub(" ", text)
     requests: list[tuple[int, str]] = []
-    for pattern in (_CHINESE_REQUEST, _CHINESE_SPOKEN, _CHINESE_BARE):
+    for match in _CHINESE_REQUEST.finditer(text):
+        if not _asked(text, match):
+            continue
+        requests.append((match.start(), str(match.group("name"))))
+    for pattern in (_CHINESE_SPOKEN, _CHINESE_BARE):
         for match in pattern.finditer(text):
             requests.append((match.start(), str(match.group(1))))
     for match in _ENGLISH_REQUEST.finditer(text):
