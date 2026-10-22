@@ -77,6 +77,32 @@ async def test_grace_recovery_and_upstream_degradation(tmp_path: Path) -> None:
 
 
 @pytest.mark.anyio
+async def test_simultaneous_first_observations_keep_one_ledger_order(tmp_path: Path) -> None:
+    """#1047: streams seen in one poll record their first status in a stable order.
+
+    Without the sort, the ledger order follows the set's arbitrary iteration order, so the
+    record and replay takes of the soak night disagreed about which stream came first.
+    """
+    built = build_runtime(tmp_path)
+    runtime = built.runtime
+    await runtime.start()
+    await runtime.liveness.stop()  # Drive the observation explicitly.
+    try:
+        # Insert in an order that differs from the expected one: the ledger must not follow it.
+        apps = ("workout", "mail", "diet", "calendar")
+        for app in apps:
+            runtime.delivery._streams[("me", app)] = 1
+        await runtime.liveness.poll()
+        transitions = [
+            entry for entry in await built.ledger.read("me") if entry.message.type == STREAM_STATUS
+        ]
+        assert [entry.message.payload["app"] for entry in transitions] == sorted(apps)
+        assert [entry.message.payload["initial"] for entry in transitions] == [True] * len(apps)
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.anyio
 async def test_status_cannot_forge_another_app_or_transport(tmp_path: Path) -> None:
     built = build_runtime(tmp_path)
     payload = {"state": "ok", "reason": "Recovered", "since": datetime.now(UTC).isoformat()}
