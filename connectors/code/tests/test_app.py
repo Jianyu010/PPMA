@@ -743,3 +743,33 @@ async def test_a_notice_names_its_command(tmp_path: Path) -> None:
         assert asker.refs == [note.id]
     finally:
         await close(runtime, client)
+
+
+@pytest.mark.anyio
+async def test_a_repository_edit_before_the_next_poll_keeps_a_pending_reset(
+    tmp_path: Path, repo: Repo, github: Any
+) -> None:
+    """#630 review F3: a repository edit after an install switch adopts the reset first, so it
+    never saves the old cursors over it; the next poll imports the history again."""
+    github.hit(7, title="Add thing")
+    repo.commit("work: base")
+    north, client, runtime, app = build(tmp_path, repos=[repo.root], github=github.client())
+    try:
+        runtime.prepare_install("http://127.0.0.1:8765")
+        assert await app.poll_once() >= 1
+        await runtime.deliver_outbox()
+        assert app.sensor.cursors
+        north.messages.clear()
+        assert runtime.prepare_install("http://127.0.0.1:9999") is True
+        app.set_repos([repo.root])  # before the next poll adopted the reset
+        assert app.first is True
+        with runtime.transaction() as conn:
+            assert json.loads(app_module._read(conn, SENSOR_KEY) or "{}").get("cursors") in (
+                None,
+                {},
+            )
+        assert await app.poll_once() >= 1
+        await runtime.deliver_outbox()
+        assert north.types().count("import.started") == 1
+    finally:
+        await close(runtime, client)

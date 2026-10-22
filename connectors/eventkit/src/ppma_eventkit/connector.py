@@ -152,9 +152,9 @@ class Connector:
         """
         if not self._pending_reset:
             return
-        self._pending_reset = False
         with self.runtime.transaction() as conn:
             fresh = load_state(conn)
+        self._pending_reset = False  # only once the read succeeded (review F4)
         self.state.snapshot = fresh.snapshot
         self.state.created_by = fresh.created_by
         self.state.imported = fresh.imported

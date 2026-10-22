@@ -150,8 +150,8 @@ class CodeApp:
     def _adopt_pending_reset(self) -> None:
         """Take a pending install-switch reset into memory once the switch settled (#630)."""
         if self._pending_reset:
-            self._pending_reset = False
             self._reload_saved_state()
+            self._pending_reset = False  # only once the read succeeded (review F4)
 
     def _reload_saved_state(self) -> None:
         """Re-read the saved sensing state: the store is the truth once a change settled.
@@ -181,6 +181,9 @@ class CodeApp:
         flight when this runs commits nothing (its cursors predate the change) and is redone.
         """
         self._generation += 1
+        # A committed install-switch reset reaches memory first, or the save below would write
+        # the old cursors over it and track new roots as if history were already sent (F3).
+        self._adopt_pending_reset()
         self._save_repos(repos)
 
     # ---------------------------------------------------------------- tools

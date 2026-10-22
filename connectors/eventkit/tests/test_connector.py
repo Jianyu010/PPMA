@@ -741,3 +741,31 @@ def test_a_previous_install_connection_json_is_renamed(tmp_path: Path) -> None:
         assert not (tmp_path / "connection.json").exists()
     finally:
         link.close()
+
+
+@pytest.mark.anyio
+async def test_a_failed_reset_adoption_is_retried_by_the_next_poll(
+    ppma: FakePpma, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#630 review F4: the pending reset is cleared only once its re-read succeeded."""
+    from ppma_eventkit import connector as connector_module
+    from ppma_eventkit.local_state import load_state
+
+    store = FakeStore(events=[dentist()])
+    link = _link(store, tmp_path, ppma)
+    try:
+        link.runtime.prepare_install("http://127.0.0.1:8765")
+        await link.sync()
+        assert link.runtime.prepare_install("http://127.0.0.1:9999") is True
+
+        def broken(conn: Any) -> Any:
+            raise OSError("disk I/O error")
+
+        monkeypatch.setattr(connector_module, "load_state", broken)
+        with pytest.raises(OSError, match="disk I/O"):
+            await link.sync()
+        monkeypatch.setattr(connector_module, "load_state", load_state)
+        await link.sync()
+        assert ppma.types().count("import.started") == 2  # history again for the new install
+    finally:
+        link.close()
