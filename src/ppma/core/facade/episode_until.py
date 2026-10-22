@@ -16,7 +16,7 @@ from ppma.core.decisions import Delta
 from ppma.core.ingestor.proposal import UNTIL_KIND, until_timer_id, until_timer_key
 from ppma.core.ingestor.surfaces import entry_key
 from ppma.core.surface.entry import Entries, Entry, Origin
-from ppma.core.surface.primitives import Actor, owner_backfill_until
+from ppma.core.surface.primitives import BACKFILL_ACTOR, Actor, owner_backfill_until
 from ppma.storage.ports.read import StateReader
 
 MIGRATION = "migrations/episode-until-v1"
@@ -33,10 +33,6 @@ CUTOFF = datetime(2026, 10, 23, tzinfo=UTC)
 jurisdiction to give every situation an ``until``. It keeps the backfill one-time by construction:
 a later episode without an ``until`` is never given one by it."""
 
-EXPIRES = CUTOFF + timedelta(days=38)
-"""After this the migration does nothing at all, not even read: an install it found nothing in
-never pays for it again (#1178 F2)."""
-
 MIN_DELAY = timedelta(hours=1)
 """The earliest end the backfill gives, so no exit check fires at start."""
 
@@ -44,7 +40,7 @@ STAGGER = timedelta(minutes=1)
 """The gap between clamped ends: episodes already past their natural end leave one a minute,
 in ``first_seen`` order, not all at ``now + MIN_DELAY`` (#1178 F1)."""
 
-ACTOR = f"migration:{MIGRATION}"
+ACTOR = BACKFILL_ACTOR
 """The event ref of the migration's Core actor: the only actor the rule-10 exemption accepts."""
 
 
@@ -84,7 +80,7 @@ async def backfill(state: StateReader, space: str, entries: Entries, now: dateti
         until = due(entry, now, clamped)
         if until > entry.times.first_seen + LIFETIME:
             clamped += 1
-        changed = owner_backfill_until(working, actor, entry.entry_id, until, migration=ACTOR)
+        changed = owner_backfill_until(working, actor, entry.entry_id, until)
         deltas.append(Delta(key=entry_key(changed.entry_id), value=changed.model_dump(mode="json")))
         deltas.append(
             Delta(
