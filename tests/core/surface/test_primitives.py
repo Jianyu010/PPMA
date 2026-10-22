@@ -290,6 +290,10 @@ def test_rule10_an_app_situation_stays_until_its_app_changes_it_or_its_time_pass
         with pytest.raises(NotAuthorized, match="give it an until"):
             set_until(entries, actor, "ep1", at(200))
     assert set_until(entries, app_actor("health"), "ep1", at(200)).until == at(200)
+    # An actor with no app (a PPMA-sourced event) is never an entry's own app (F6).
+    nobody = Actor(event_id="m1", at=at(300), source_app=None, user=False)
+    with pytest.raises(NotAuthorized):
+        retire(entries, nobody, "ep1", "a mission said so")
     assert not retire(entries, app_actor("health"), "ep1", "deleted in the app").active
 
 

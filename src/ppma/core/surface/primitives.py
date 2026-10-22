@@ -159,7 +159,9 @@ def _not_held(entry: Entry, actor: Actor) -> None:
 
 def _own_app(entry: Entry, actor: Actor) -> bool:
     """Whether ``actor`` is the app whose own record ``entry`` is."""
-    return not actor.user and not actor.core and actor.source_app == entry.source_app
+    if actor.user or actor.core or actor.source_app is None:
+        return False
+    return actor.source_app == entry.source_app
 
 
 def _app_record_stands(entry: Entry, actor: Actor) -> None:
