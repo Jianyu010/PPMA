@@ -59,11 +59,16 @@ A manifest that sets `default_threshold` keeps it. A tool that does not gets its
 | `create` | 0.6 | no | auto when raw ≥ 0.7, else asks |
 | `update`, reversible | 0.7 | no | auto when raw ≥ 0.9, else asks |
 | `update` not reversible, `delete` | 0.85 | no | always asks until labels lift confidence |
-| `external` | 0.9 | **yes** | always asks (the user lifts it, not PPMA, see 2) |
+| `external` | 0.85 | no | always asks until labels lift confidence |
+| `send` (#1033) | — | hard floor | always asks; only the user can change it |
 
-Why: creating is cheap to undo; an irreversible change is not; an `external` effect (a mail, a
-GitHub comment) is seen by other people and cannot be taken back. 0.85 sits above the cold-start
-ceiling (0.75), so a destructive tool asks until PPMA has earned it on that very tool. `reversible`
+Why: creating is cheap to undo; an irreversible change is not; an `external` effect (a GitHub
+draft comment, a claim) acts outside the user's machine and may not be taken back; a `send` (a
+mail or message delivered to other people in the user's name) cannot be taken back at all. 0.85
+sits above the cold-start ceiling (0.75), so a destructive or external tool asks until PPMA has
+earned it on that very tool. `send` is the additive effect the #1033 work adds (with its own
+Proposed ADR-0006 amendment): it is always asked, with no threshold, and that floor rule belongs
+to that change, not to this ADR; this table only records it. `reversible`
 is already in the manifest and the MCP bridge already treats an irreversible update as
 destructive, so the table follows the same line. The connectors' own lower numbers (0.5/0.7) stay
 theirs, but each connector re-checks them against this table in the code follow-up.
@@ -86,11 +91,11 @@ looser slow.**
   user in the feed.
 - **Looser slowly.** PPMA lowers a threshold by 0.05 only when, for that tool, the last 10 judged
   asks were at least 90 % `executed` as issued, at most once per 7 days, and never below the
-  effect's floor (create 0.5, update 0.6, irreversible update and delete 0.75). It tells the user
-  in the feed ("I'll now add calendar events without asking. Undo · Keep asking").
+  effect's floor (create 0.5, update 0.6, irreversible update, delete and external 0.75). It
+  tells the user in the feed ("I'll now add calendar events without asking. Undo · Keep asking").
 - **`always_ask` is the user's.** PPMA may set `always_ask: true` (after two corrected autos in a
-  row on one tool) but never clears it. An `external` tool therefore runs unasked only after the
-  user said so.
+  row on one tool) but never clears it. A `send` tool is outside learning altogether (its floor,
+  #1033); only the user changes it.
 - **The user's default changes reach them.** A row at `origin: default` follows its manifest
   default when the manifest changes (`seed_policy` updates such rows); a `learned` or `user` row
   does not.
