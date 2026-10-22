@@ -194,9 +194,12 @@ re-ingesting or re-executing already processed events.
 
 Use route states `committed -> installed -> active`; pending input has separate durable
 `pending -> delivered -> processed` progress, plus explicit blocked/rejected disposition.
-Core commits route revision and `start_sequence` with its publication intent. By default the
-start boundary is the subscription request's accepted ledger sequence. Older backfill is an
-explicit scope-bounded request, not an implicit whole-history scan. Host installs the committed
+Core commits route revision and `start_sequence` with its publication intent. For a route
+approved in the request's own commit, the default start boundary is that commit's ledger
+sequence. If Commander approval is deferred, the boundary is the later approval/activation
+commit's sequence; the original request-recording sequence never authorizes historical delivery.
+Older backfill is an explicit scope-bounded request with an explicit historical-access grant,
+not an implicit whole-history scan. Host installs the committed
 revision, records acknowledgement through Core, and scans from the boundary before joining
 live delivery. Use the same deduplication for backfill and live events. One atomic Host handoff
 or overlapping scan/live readers prevents a registration gap; merely catching up once is not

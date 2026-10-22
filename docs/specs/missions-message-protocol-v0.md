@@ -35,7 +35,7 @@ Inbox serves Host tests. Methods are new proposed names, not descriptions of cur
 | `type` | Discriminator of one documented typed payload; unknown types are rejected explicitly |
 | `space`, `task_id` | Mandatory; task ID created by Core; task creation occurs before outbound start |
 | `owner_epoch`, `task_revision` | Nonnegative integers; the committed owner generation and task revision the sender refers to |
-| `dispatch_id`, `attempt_id` | Both are required on every execution-scoped message; absent only on task-scoped messages such as `route.request` |
+| `dispatch_id`, `attempt_id` | Optional as a pair in the common envelope; both are required when a message targets a specific execution/attempt. Both are absent for task-scoped messages, including `route.request`, task-wide `revoke`, and queued task-inbox `event.input` |
 | `correlation_id` | Original request/control ID for a response, otherwise absent |
 | `causation_event_ids` | Ordered unique ledger IDs, empty when there is no external cause |
 | `occurred_at` | Timezone-aware UTC; never used instead of ledger sequence for ordering |
@@ -60,8 +60,8 @@ if attempt/epoch still match. Check deduplication before revision validation on 
 |---|---|---|
 | `route.request` | `scope_id`, `operation: install/retire`, explicit matcher for install or `route_id` for retire, `reason`, requested expiry; optional `backfill_start_sequence` and bounded backfill range | Validate scope, revision, epoch and matcher; commit an in-scope request mechanically; an out-of-scope request creates a durable decision request, never an active route |
 | `execution.status` | `status: starting/running/waiting/stopped/failed/unknown`, `status_sequence`, optional wait reason, observed resource refs | Validate current attempt, epoch, monotonic per-attempt sequence and allowed transition; commit operational state without model calls |
-| `control.result` | `control_message_id`, `result: stopped/applied/unsupported/failed/unknown`, execution handle reference where applicable, bounded diagnostics ref | Correlate to current control and attempt; only verified `stopped` resolves pause; applied means the specific allowed control was applied, not external effects succeeded |
-| `input.progress` | Stable delivery keys, `phase: received/processing/processed/failed/unknown`, evidence refs for processed, resource versions | Track input progress. `processed` is an agent claim accepted only after Core validation/review; it does not prove external effects or task completion |
+| `control.result` | `control_message_id`, `result: stopped/applied/unsupported/failed/unknown`, execution handle reference where applicable, bounded diagnostics ref. Execution-specific results require the target ID pair; a task-scoped revoke result omits the pair and includes the fenced `owner_epoch` plus per-attempt dispositions | Correlate to current control and attempt; only verified `stopped` resolves pause. Revoke is reconciled against every attempt in its fenced epoch; `applied` means the specific allowed control was applied, not external effects succeeded |
+| `input.progress` | Stable delivery keys, `phase: received/processing/processed/failed/unknown`, evidence refs for processed, resource versions. Queued task-inbox progress before assignment omits execution IDs; progress for an assigned/executing input requires the target ID pair | Track input progress. `processed` is an agent claim accepted only after Core validation/review; it does not prove external effects or task completion |
 | `mission.report` | `report_ref`, source/evidence refs, dispatch result reference when terminal, claimed processed input keys | Feed report/new facts through normal ingestion and review; reuse the existing staged DispatchResult path for terminal results |
 | `decision.request` | `request_id`, question/reason, optional structured permission request, new observation refs, `requires_commits` | Persist request idempotently; ingest new facts first, then wake Commander when dependencies are committed; return request outcome on the normal committed control path |
 
@@ -78,10 +78,10 @@ an explicit retryable block/rejection. References do not permit direct Missions 
 
 | Type | Required body | Missions behavior |
 |---|---|---|
-| `task.control` | `operation: start/resume` requires a newly allocated `dispatch_id` and `attempt_id`; `pause/update` requires the exact active pair; `revoke` is task-scoped and fences its `owner_epoch`. All include `commit_ref`, `control_id` and committed snapshot/ref | Dedupe and reconcile committed revision. Start/resume only with authorized execution binding. Pause/update target that attempt. Revoke withdraws future authorization for the epoch and requests termination of its attempts |
+| `task.control` | `operation: start/resume` requires a newly allocated `dispatch_id` and `attempt_id`; `pause/update` requires the exact active pair; task-scoped `revoke` omits both and fences its `owner_epoch`. All include `commit_ref`, `control_id` and committed snapshot/ref | Dedupe and reconcile committed revision. Start/resume only with authorized execution binding. Pause/update target that attempt. Revoke withdraws future authorization for the epoch and requests termination of its attempts |
 | `task.snapshot` | Authorized TaskSnapshot | Refresh cache, preserve separate local progress, never execute merely because a snapshot was read/delivered |
-| `route.result` | Original request ID, `scope_id`, `route_id` if allocated, `state: committed/installed/active/retired/rejected`, route revision, committed `start_sequence`, reason | Track rule activation and exact scan boundary; committed alone does not establish Host installation/active delivery |
-| `event.input` | `delivery_key`, route IDs/revisions, `event_id`, ledger sequence, work/resource refs and versions, authorized labeled content/ref. If sent for immediate injection, it must name the target `dispatch_id` and `attempt_id`; task-inbox queued inputs have neither until assigned to an execution | Correlate task/epoch and, for live injection, the exact attempt; dedupe; inject only when supported/allowed or keep pending for a later turn; report progress separately |
+| `route.result` | Original request ID, `scope_id`, `state: committed/installed/active/retired/rejected`, reason; `route_id` when allocated; route revision and committed `start_sequence` when a route record was committed (omitted for `rejected`) | Track rule activation and exact scan boundary; committed alone does not establish Host installation/active delivery |
+| `event.input` | `delivery_key`, route IDs/revisions, `event_id`, ledger sequence, work/resource refs and versions, authorized labeled content/ref. Task-inbox queued inputs omit both execution IDs until assigned; immediate injection requires the target `dispatch_id` and `attempt_id` pair | Correlate task/epoch and, for live injection, the exact attempt; dedupe; inject only when supported/allowed or keep pending for a later turn; report progress separately |
 
 Host derives task.control only from committed intent; Missions checks freshness but does not
 accept arbitrary app-issued controls. Start/resume execution binding resolves through the Host
@@ -168,13 +168,15 @@ Unknown/un-normalizable identities take a space-wide unknown-resource lock that 
 every active task. Known disjoint lock sets may proceed independently. Missions cannot declare
 their own lock sets disjoint.
 
-Every execution-scoped control and message carries both execution IDs. `start` and `resume` name
-the new pair allocated by Core/Host before delivery. A pause or execution-specific update names
-the pair it targets. `execution.status`, `input.progress`, and `control.result` always name their
-pair. Live-targeted `event.input` names the pair; queued task-inbox input remains task-scoped until
-a later authorized turn. Task-wide `revoke` is the sole lifecycle control without an attempt pair:
-it names the owner epoch it fences and applies to every attempt in that epoch. Old controls and
-ACKs therefore cannot be mistaken for work on a newer attempt.
+Every execution-scoped control and message carries both execution IDs; task-scoped messages omit
+both. `start` and `resume` name the new pair allocated by Core/Host before delivery. A pause or
+execution-specific update names the pair it targets. `execution.status` always names its pair.
+`input.progress` and `control.result` carry the pair when execution-scoped; queued-input progress
+and a task-wide revoke result are task-scoped. A revoke result names the owner epoch it fences
+and includes each attempt's disposition, so Core can reconcile termination without inventing a
+single execution target. Live-targeted `event.input` names the pair; queued task-inbox input
+remains task-scoped until a later authorized turn. Old controls and ACKs therefore cannot be
+mistaken for work on a newer attempt.
 
 The first version serializes all assignments sharing one exact `work_key`, even when their
 proposed effect scopes appear disjoint. Such assignments queue. There is no trusted effect-scope
