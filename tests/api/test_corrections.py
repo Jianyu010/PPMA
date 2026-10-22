@@ -601,3 +601,20 @@ async def test_forget_after_an_edit_forgets_the_edited_statement(tmp_path: Path)
         mine = next(e for e in entries.values() if e["claim"]["text"] == edited)
         assert mine["lifecycle"]["state"] == "retired"
         assert "forget" in mine["lifecycle"]["reason"]
+
+
+@pytest.mark.anyio
+async def test_forget_after_an_edit_the_model_superseded_forgets_the_edit(tmp_path: Path) -> None:
+    """#1202 review F1: the Edit's intake superseded the statement with its own paraphrase, which
+    rule 18 retired into the user's words; *Forget this* naming the original still finds them."""
+    edited = "Runs Mon-Sat at 06:00"
+    intake = [_supersedes_with("Runs at about six"), v0.intake()]
+    async with v0.v0_backend(tmp_path, _agent(intake)) as app:
+        await v0.register(app, v0.manifest())
+        statement_id = await _learned(app)
+        await v0.post(app, _correction(statement_id, "replace", edited))
+        await v0.wait_for(lambda: _is(app, {edited: "user"}))
+
+        await v0.post(app, _correction(statement_id, "forget", "Forget this"))
+
+        await v0.wait_for(lambda: _is(app, {}))

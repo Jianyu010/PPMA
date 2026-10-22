@@ -24,8 +24,9 @@ the app in line by a command; ``forget`` leaves it to its app.
 
 A correction naming a statement an earlier correction already replaced (the user corrected it
 again before the first one committed, or acts on what the view showed before) applies to that
-replacement instead, following the chain to its end (#1144): the user's latest word wins, however
-slow the model is. Only replacements this rule made are followed, never another ``replaced_by``.
+replacement instead, following the chain to its end (#1144), through the model's stand-in this
+rule retired into it: the user's latest word wins, however slow the model is. Only replacements
+this rule made are followed, never another ``replaced_by``.
 
 A correction with no ``action`` (or one PPMA does not know, ADR-0024) stays plain user input. A
 statement that is not an entry, is already gone, or is held work (rule 9), or a ``replace`` or
@@ -107,17 +108,33 @@ def _beside(
     return add_evidence(entries, actor, new.entry_id, text)
 
 
+def _next(entries: Entries, entry: Entry) -> Entry | None:
+    """The entry a correction of the retired ``entry`` moves on to, if this rule replaced it.
+
+    Rule 18 retires a corrected statement into its own user entry (``CORRECTED``), and retires
+    the model's stand-in for it there too (``RESTATED``, #1202 review F1): a statement the model
+    superseded first is followed through that stand-in."""
+    successor = entry.lifecycle.replaced_by
+    nxt = entries.get(successor) if successor is not None and not entry.active else None
+    if nxt is None:
+        return None
+    if entry.lifecycle.reason in (CORRECTED, RESTATED):
+        return nxt if nxt.origin is Origin.USER else None
+    # The model's stand-in counts only once this rule has retired it into the user's words.
+    stand_in = not nxt.active and nxt.lifecycle.reason == RESTATED
+    return nxt if stand_in and _next(entries, nxt) is not None else None
+
+
 def _current(entries: Entries, statement_id: str) -> str:
     """The statement a correction of ``statement_id`` applies to (#1144).
 
-    While it is retired by this rule's own correction (reason ``CORRECTED``, replaced by a user
-    entry), the user's word applies to its replacement, to the end of the chain."""
+    While it is retired by this rule's own correction (see ``_next``), the user's word applies
+    to its replacement, to the end of the chain."""
     seen = {statement_id}
     entry = entries.get(statement_id)
-    while entry is not None and not entry.active and entry.lifecycle.reason == CORRECTED:
-        successor = entry.lifecycle.replaced_by
-        nxt = entries.get(successor) if successor is not None else None
-        if nxt is None or nxt.origin is not Origin.USER or nxt.entry_id in seen:
+    while entry is not None:
+        nxt = _next(entries, entry)
+        if nxt is None or nxt.entry_id in seen:
             break
         seen.add(nxt.entry_id)
         entry = nxt
