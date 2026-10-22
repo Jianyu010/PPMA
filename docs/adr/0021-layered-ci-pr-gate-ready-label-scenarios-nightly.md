@@ -595,7 +595,32 @@ safe `issue_comment` path for PR conversation comments.
 acceptance test is a reply on a pending finding turning `merge-gate` green within 15 minutes
 without a manual dispatch (issue #943).
 
-## Amendment 9 (Accepted 2026-10-20, owner, #594): the nightly files findings, and they never gate
+## Amendment 9 (Accepted 2026-10-22, #943): a conversation answer wakes any finding
+
+**Why.** Amendment 7 point 1 let a finding be answered in its inline thread, and a finding with no
+inline thread by a PR conversation comment. Inline replies do not run trusted main code
+(Amendment 8), so an author who did the first waited for the sweep: on #921 an answer at 08:03 UTC
+left `merge-gate` pending until a manual dispatch at 09:21. The route that does wake the gate,
+#986's `issue_comment` path, was described only for findings without a thread, and the gate's own
+pending text asked for "the fix or reason" without naming that route, so the instruction led
+authors to the slow path.
+
+1. **Any open finding may be answered by a PR conversation comment** starting with its ID,
+   `F2: <fix or reason>`, not only one without an inline thread. The actor and freshness rules of
+   Amendment 7 point 3 are unchanged: the PR author or the repository owner, on a comment posted
+   after the review that lists the finding.
+2. **A conversation comment is the immediate route.** Its `issue_comment` event wakes the
+   automatic route directly (#986). An inline reply or a resolved thread stays valid evidence and
+   is picked up by the 15-minute sweep (Amendment 8); nothing about the ledger changes.
+3. **The pending status names it.** `review_finding_problems` keeps the IDs and the instruction
+   inside the 140-character status description, so the action an author reads first is the one
+   that re-evaluates without waiting for the sweep.
+
+**Verification.** `tests/ci/test_ci_gate_auto.py` covers an inline finding answered in the
+conversation and the status text's wording and length, beside the existing untrusted-actor,
+stale-comment and malformed-ledger cases.
+
+## Amendment 10 (Accepted 2026-10-20, owner, #594): the nightly files findings, and they never gate
 
 **Why.** The first scheduled nightly ran green (#330), and reading its output by hand still turned
 up real problems (#595, #596). A passing night can hide a wrong command, a lost item or a notice

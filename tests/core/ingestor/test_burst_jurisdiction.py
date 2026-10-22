@@ -9,6 +9,7 @@ burst indexed across it (each naming its ``event_id``), and one output budget. A
 as the event of the record they bind, else as the first event's; ``unplaced`` is per event.
 """
 
+import base64
 from collections.abc import Mapping
 from typing import Any
 
@@ -21,6 +22,7 @@ from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.adapters.agents.fake import block_value as _block_value
 from ppma.hyper_agent.ports.ask import AskRequest
 from ppma.hyper_agent.ports.errors import PermanentInferenceError
+from ppma_contracts.envelope import ResourceRef
 from tests.core.ingestor.helpers import (
     DECISION,
     EVENT,
@@ -149,6 +151,41 @@ async def test_one_burst_ask_carries_every_event_and_record() -> None:
     assert asked.budget.max_tokens == 8192
     assert asked.budget.effort == "low"
     assert proposal.cost.calls == 5, "two gates, two extracts, one burst jurisdiction"
+
+
+async def test_a_burst_ask_carries_no_attachments_even_when_its_events_have_pictures() -> None:
+    """#601, §13.3: the burst reads the records extract wrote, so the photos stop at extract."""
+    ingestor, agent, _ = build(
+        {
+            "ingest.gate": GATE,
+            "ingest.extract": EXTRACT,
+            "ingest.burst_jurisdiction": burst(observe(0, 0.7), observe(1, 0.7)),
+        }
+    )
+    photo = "data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8" + b"x" * 16).decode()
+    resource = ResourceRef(uri=photo, mime_type="image/jpeg", title="lunch.jpg")
+    first = await ingestor.prepare(
+        SPACE, message(message_id=EVENT, resources=[resource]), decision_id=DECISION
+    )
+    second = await ingestor.prepare(
+        SPACE,
+        message(
+            message_id=EVENT2,
+            kind="workout.session_done",
+            app="workout",
+            resources=[resource],
+        ),
+        decision_id=DECISION,
+    )
+    assert isinstance(first, Prepared)
+    assert isinstance(second, Prepared)
+    await ingestor.judge(SPACE, (first, second), decision_id=DECISION)
+
+    assert [len(request.attachments) for request in _of(agent, "ingest.gate")] == [1, 1]
+    assert [len(request.attachments) for request in _of(agent, "ingest.extract")] == [1, 1]
+    (asked,) = _of(agent, "ingest.burst_jurisdiction")
+    assert asked.attachments == ()
+    assert asked.budget.max_seconds == 120.0
 
 
 async def test_an_application_acts_as_the_event_of_the_record_it_binds() -> None:

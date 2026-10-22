@@ -676,7 +676,13 @@ VLM → text → LLM.
 
 The bytes travel once, as the attachment: the `EVENT` and `CHUNK` blocks name an inline `data:`
 resource by media type and size (`data:image/jpeg (144525 bytes, attached)`), never its base64
-(#370). An agent that can see an attached picture is asked, in words that know no domain, to look at
+(#370). An ask that shows the block but sends no bytes names the resource `not attached` instead
+(§6.3), so no model is told to look at a picture it was not given. **Only the asks that look at
+the media carry it** (#601): the gate (§6.1), extract (§6.2), the one intake ask for the user's
+own words (§6.2a), batch extract (§6.5) and the Commander, which carries the waking events'
+attachments. Jurisdiction (§6.3), the burst ask (§6.3a) and batch jurisdiction (§6.5) read the
+records extract wrote, never the raw event, so they carry no attachments; neither does trimming.
+An attachment never lengthens an ask's budget (§15). An agent that can see an attached picture is asked, in words that know no domain, to look at
 it and say what is in it (`_render.PICTURE_INSTRUCTION`). The app digests a photo into its own
 record (a diet app's kcal and items); PPMA records what the picture shows and estimates no numbers
 the event does not give. Claude Code reports which attachments it opened (`ModelProvenance.opened`,
@@ -854,8 +860,25 @@ These hold whatever the model answers. They are the guarantee tests (§17).
   retrying on their own, and the lane keeps a trigger-level retry with two attempts for live
   agents, only for outages longer than one call's budget.
   *Done 2026-10-17 (#331, part of #157):* `CallPolicyAgent` retries a transient failure of one
-  call up to five attempts (waits of 2, 4, 8, 16 s, never past the request's deadline);
-  `LLMClient` no longer retries; `LLM_LANE_RETRY` is two attempts, 60 s apart.
+  call up to five attempts (waits of 2, 4, 8, 16 s), bounded by the ask's one wall bound — its
+  deadline, else `AskBudget.max_seconds` (the next bullet); `LLMClient` no longer retries;
+  `LLM_LANE_RETRY` is two attempts, 60 s apart.
+- **One wall bound per ask, not per event** (#601). An ask has one wall bound: its `deadline`
+  when it has one, else its `AskBudget.max_seconds` (120 s by default). Every attempt gets
+  `min(max_seconds, what remains)`, so retries, backoff and a shape re-ask spend from that bound
+  and never multiply it (ADR-0028 §6). A deadline may exceed 120 s — a dispatch's does — and then
+  `max_seconds` caps one attempt, not the ask. A request that sets only a deadline keeps the
+  120 s default per attempt; the mission and dispatch path sets `max_seconds` from its envelope's
+  wall budget, so it is not cut at the default. Running out raises `BudgetExhaustedError`, which is
+  permanent, so the lane's two attempts 60 s apart (`LLM_LANE_RETRY`) are for an engine that is
+  unavailable (`EngineUnavailableError`, an outage that outlasts one call's budget), never for a
+  spent budget. What adds up is the number of asks: a photo's gate, each extract pass (one or two when
+  extract names additional categories), and jurisdiction are each bounded separately (a user's
+  own words are one `ingest.intake` ask), and the Commander's asks follow. The bound covers one ask, not the wait a user sees for one meal;
+  `Profile.latency_budget_s` is not applied to asks today. An attachment never lengthens the
+  bound, and the asks that do not read the media carry none (§13.3). *Decided 2026-10-22
+  (#601): the rules stand as written; the 120 s timeout and the attachment boundary are
+  intentional, and a live re-run decides whether any stage needs a tighter budget.*
 - No failure inside one stage, event, chunk or wake may stop the lanes, the scheduler or the server.
 - **Cost:** each decision records its calls and tokens in its basis (#225).
 

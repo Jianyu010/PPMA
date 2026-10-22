@@ -56,7 +56,7 @@ before #677 misses once a full-surface ask extends a base: re-record it.
 | `NOW` | the current time (`time`: ISO 8601, in the user's zone with its offset; #668) and its weekday there (`weekday`, #688) |
 | `SURFACE_EXTERNAL` | rendered entries at or above the threshold (spec §5); a full surface is the stable layout's base plus its changes (#677) |
 | `SURFACE_INTERNAL` | rendered entries below the threshold, same layout (#677) |
-| `EVENT` | one event envelope: type, source app, time, payload, resources; attachments travel with the request (§13.3) |
+| `EVENT` | one event envelope: type, source app, time, payload, resources; the gate, extract, intake and Commander asks carry the attachments, jurisdiction names none as "not attached" (§13.3, #601) |
 | `CHUNK` | a batch intake chunk: events in time order |
 | `COMMAND` | for an outcome: the command it answers (id, target, type, args) |
 | `CATEGORIES` | the descriptions of the categories offered (built-in and plug-in) |

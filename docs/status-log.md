@@ -56,6 +56,10 @@ night they are folded into one summary in AGENTS.md §2 and moved here
 - 2026-10-12 — **Demo take stability**: the Core never issues a command already past its deadline
   (in the demo: past a clock move's destination); the demo doorbell holds concurrent app messages
   and records each batch in a canonical order, so two takes record the same ledger.
+- 2026-10-12 — **Since the last nightly** (3 changes, in `docs/status-log.md`): The fixture-backed
+  health demo profile (#54) was built: SQLite stores, committed timers with restart reconciliation,
+  deterministic takes. The demo profile and its fixtures are gone since #278 and #113; the SQLite
+  stores and committed timers remain.
 - 2026-10-13 — **Demo notification severity**: built-in demo `ui.notify` commands now set
   `severity` explicitly rather than encoding it in the title. The S2 wake alert and the Friday
   training watch are `warning`; routine reminders and info notices are `info`. Titles no longer
@@ -1354,6 +1358,16 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   and `workers/track/` state keys; `core/surface/delta.py` renders a committed surface change as
   "field is now Y (was Z)", deterministic and blind to bookkeeping (confidence, counts, times).
   `PPMA_WORKERS` (default off) is read by nothing yet; no behaviour change.
+- 2026-10-20 — **PR relevance review gate (#924):** after five merged PRs
+  or a material linked Issue/dependency change, an old PR requires a fresh
+  maintainer `pr/still-relevant` attestation. Gate auto, the merge planner and
+  the pre-merge verification check current evidence; the 15-minute sweep
+  deduplicates repeated evaluations while each preflight reads fresh facts.
+  Body edits use GraphQL `lastEditedAt`, and declared same-repository
+  dependency chains have bounded cycle-safe traversal. New Issues receive model-ranked,
+  allowlisted candidate links only as nonbinding suggestions.
+  See ADR-0043 and LABELING.md. The label is provisioned by the existing
+  label-lint workflow on manifest push or maintainer dispatch.
 - 2026-10-21 — **Core CLI asks share one stable working dir (#951)**: codex and opencode ran
   every Core ask in a fresh `tempfile.mkdtemp(prefix="ppma-cli-")`, so codex's environment
   context (which carries `cwd`, sent before PPMA's prompt) changed each time and the provider's
@@ -1433,3 +1447,265 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   Anything that falls due while a mission runs is owed until its review, applied as retire >
   reset > compact > next mission, and counted in `workers/stats`. Keep the switch off until the
   lifecycle (#917) retires and archives Workers.
+- 2026-10-21 — **ADR-0042 accepted (owner, #952)**: intake filters are PPMA's own state, earned
+  from the gate's noise verdicts (20 at 90% or more), installed and lifted by the Commander, and
+  applied by the Runtime before any model call, as built in #966.
+- 2026-10-21 — **PPMA asks only answerable questions, in plain words (#1046, #1048)**: every
+  decide sees `RECENT_FAILURES` (the failed and rejected commands and dispatches of the last
+  14 days), the framing has the model name the tool or dispatch that will act on an answer
+  before asking (never asking for material PPMA could not use, and writing `ui.ask`/`ui.notify`
+  text without internal names or jargon), and fixed rule 17 withholds an ask that repeats one
+  the user answered when its follow-up failed on the same entry, until a newer successful
+  outcome of the same tool; rule 15's ask now says what the user is working on in the app's own
+  words instead of echoing the entry's claim text.
+- 2026-10-21 — **A similar question offers the user's past answers as quick choices (#1045)**: an answered ask keeps the user's answer (shown in `ASKED`), and from the second similar `ui.ask` on the window carries up to three buttons with the user's own earlier answers — ranked by question overlap times a 30-day-half-life recency decay, not raw counts; the framing tells the model to offer them, and the Core fills them in when the model sends none, keeping free text.
+- 2026-10-21 — **An unattended question window goes away by itself (#1043)**: a desktop question
+  window with no interaction closes after 3 minutes (`PPMA_ASK_IDLE_MS`) — neither a dismissal
+  nor *Ask me later*: the question stays pending in the feed, answerable there, and its window
+  never opens again; typed-but-unsent text keeps it open. Every window also closes at its
+  question's `expires_at` (the feed item now carries it) even while the feed cannot be read, and
+  the Core caps a Commander-set `ui.ask` deadline at the expiry policy's lifetime (ADR-0038
+  Amendment 2).
+- 2026-10-21 — **Incremental backups detect budget-only changes (#157 B4)**: the
+  snapshot fingerprint now includes budget limits, reservations and terminal/unknown
+  liabilities, so periodic copies cannot be skipped merely because no Core event or
+  space version advanced. No production S2 hard-cost admission is claimed.
+- 2026-10-21 — **Stage B4 budget backup revision tracking (#157):** a
+  transactionally maintained SQLite budget revision counter and nine mutation
+  triggers avoid rescanning all historical reservations at every periodic backup.
+  The marker advances atomically with budget ceiling/reservation INSERT, UPDATE
+  and DELETE; idempotent and rolled-back work cannot advance it. Existing files
+  without the complete revision schema continue to use the previous full-row hash
+  until the budget adapter's atomic upgrade, so untracked liabilities are not
+  silently dropped. This is storage/backup work only: real B2 provider cost
+  admission, end-to-end money caps, and full application schema versioning
+  remain open.
+  The budget portion of the fingerprint is now O(1), but the existing Core
+  event COUNT(*) and space_version SUM remain O(events + spaces), tracked
+  separately rather than making an incorrect end-to-end O(1) claim.
+  Repairing absent budget revision triggers rotates a durable generation and
+  advances the revision before enabling the fast path; recreating a missing
+  tracking table assigns a fresh generation. Both cases prevent a stale
+  pre-gap backup marker from hiding writes made while tracking was disabled.
+- 2026-10-21 — **The connectors run on the App SDK without its old workarounds (#630)**: the
+  eventkit, code and outlook connectors use the SDK's plain `ContractClient` (it skips an
+  unreadable stream frame itself, #550), answer domain refusals with `Refused` so PPMA sees
+  `rejected` instead of `failed` (#551/#898), and reset their sensing state through the SDK's
+  `on_new_install` hook when linked to another PPMA (#554) instead of their own `linked_to`
+  tracking. EventKit's writes stay `local_tool` (EventKit has no marker field a `reconcile()`
+  hook could find a create by, #935), the code connector's GitHub writes stay `tool()` without
+  reconcile hooks (a pending review's comments cannot be read back), and the per-connector
+  confirmation loops stay (the SDK exposes `pending_confirmations()`/`confirm()` but no loop
+  that asks, #552); eventkit's migration still records the earlier install's outcomes as
+  terminal rows so a redelivered command cannot run twice.
+- 2026-10-21 — **Every ingest and command ask names its reasoning effort (#677)**: `ingest.gate`
+  and `command.exit_check` ask with effort `low` and a 4096-token runaway cap (`GATE_BUDGET`,
+  `EXIT_BUDGET`). `ingest.trim`, `ingest.batch_extract` and `ingest.batch_jurisdiction` ask with
+  effort `low` and no cap (`TRIM_BUDGET`, `BATCH_BUDGET`). `converse.reply` keeps the engine's
+  default. Before this they
+  ran at the engine's own default, which on the owner's Codex install was `xhigh` from
+  `~/.codex/config.toml`, for the most frequent ask of all.
+- 2026-10-21 — **Oversized data URI attachments fail before engine egress (#992)**: Base64 and percent-encoded `data:` references now enforce the existing 20 MiB inline cap with typed zero-call preflight errors and offline boundary tests.
+- 2026-10-21 — **A request's feed item is done only once its Commander ask has run (#1040)**:
+  `Views.decided_on` read the wake records before the event's node, so a poll whose reads
+  straddled the intake commit saw the node with no wake yet and called the request done before the
+  Commander was asked; the nodes are read first now. Each event of a batch intake also waits for
+  the wake (its `events`), not only the batch's first.
+- 2026-10-21 — **The default model is DeepSeek-V4.1-Flash-1017 (#1036)**: `DEFAULT_LLM_MODEL`
+  (`PPMA_LLM_MODEL` unset), the OpenCode review (`tools/opencode-review`), the nightly status
+  summary and the `AUTOLABEL_MODEL` fallbacks moved from `DeepSeek-V4.1-Flash`, matching the
+  hp-laptop box's default. Measurements in earlier docs were taken on the old model.
+- 2026-10-21 — **The desktop app speaks the GUI's language (#1042)**: the tray, the notifications
+  the shell composes, question windows, the startup screen and native dialogs follow Settings →
+  Language. The page reports the pick over `ppmaShell.setLanguage`; the shell keeps it in
+  `~/.local/share/ppma-desktop/language.json`, so the tray is right before a window opens, and
+  follows the system when nothing was picked. Strings go through `desktop/i18n.js`'s `t()`,
+  keyed by English as in the GUI; the Chinese is `desktop/i18n-zh.js`. PPMA's, models' and apps'
+  words are shown as they came; English is unchanged.
+- 2026-10-21 — **E2E closure inventory is read-only (#988)**: a manual main-only workflow reports open Issues as implementation remaining, not run, disabled, skipped, failed, blocked, stale or verified; Stage A accepts no evidence files, a later producer must independently verify Issue/SHA/fingerprint/route-bound receipts, and the inventory never mutates Issues.
+- 2026-10-21 — **A slot's API key is bound to its base URL in the keychain (#936)**: the keychain entry stores `{"base_url", "key"}` and the key is handed out — on load, for draft probes, for the health probe and for `has_api_key` — only when the entry was saved for the URL the request targets; a plain pre-#936 entry is bound once, on first load, to the URL `engines.json` names for its slot and rewritten right away.
+- 2026-10-21 — **A near-miss entry id no longer drops the user's words (#961)**: before an intake
+  verb applies, an entry id that is a near miss of exactly one existing entry (a stripped `:n`
+  suffix, case, or edit distance at most two) is repaired to the real id and the repair is named
+  in the rationale; an ambiguous near miss is still dropped as before.
+- 2026-10-21 — **Gate replies wake immediately (#943)**: PR conversation comment changes now re-evaluate the automatic `merge-gate` directly; the scheduled sweep remains a fallback for inline review replies and thread resolutions, whose Actions events do not run trusted main code.
+- 2026-10-21 — **The gate no longer crashes on a queued check run (#1019)**: `ci_gate.py` orders
+  the runs of one check by GitHub's check run `id` (`latest_runs`), so a queued re-run of a green
+  check keeps tier 1 pending ("`check` is still queued") instead of raising `TypeError`, and a
+  run that has not started is never read as having run before the PR's base changed (#1021).
+- 2026-10-21 — **Gmail and Calendar import again after a move to another install (#1060)**: both
+  connectors register an `on_new_install` hook that clears the old install's cursor and every
+  seen/thread/holder/write table inside the SDK's switch transaction, so the next sync is a first
+  import again; a sync that overlapped the switch is discarded by a generation guard.
+- 2026-10-21 — **Gmail's events are personal (#1034)**: `gmail.message_received` is declared
+  `sensitivity=personal` (ADR-0033), so an incoming message is no longer treated as health,
+  financial and personal at once; a manifest test keeps every emitted type labelled. The other
+  connectors (code, eventkit, gcal, outlook) already declared `personal` and were left as they
+  were.
+- 2026-10-21 — **Gmail reports `app.holder` per mail thread so mail Workers retire (#1007)**: the
+  connector keys a thread as `gmail://thread/<threadId>` (the same URI its message events now
+  carry) and reports it once when its state changes — open as `holder: none`, `closed: true` when
+  the thread is archived (INBOX gone from every message) or trashed, while a reply, a read or
+  silence never closes it. The history sync now requests `labelAdded`, `labelRemoved` and
+  `messageDeleted` beside `messageAdded`, and a small per-thread memory keeps repeat syncs silent;
+  a close is reported only once Gmail's whole thread (`threads.get`, metadata) confirms it, and a
+  thread it cannot read stays as last reported. After history expires every known thread is read
+  whole again, so an archive or a restore in the gap is seen; an install upgraded from before
+  thread state reads the import window's threads once.
+- 2026-10-21 — **The GUI speaks Chinese (#946)**: Settings → Language picks English or 简体中文
+  (first run follows the browser; the choice is kept in the page's local storage). Every string
+  the GUI writes itself goes through `t()` in `gui_assets/js/i18n.js`, keyed by its English
+  text, so an untranslated string shows in English; catalogs live in `js/i18n/<code>.js`, and
+  `python -m scripts.i18n_report` lists what is untranslated. Dates and numbers follow the chosen
+  language. What PPMA, its models and apps write stays in the language it was written in.
+- 2026-10-21 — **Unverifiable hard-money requests stay local (#157 B3)**: The live OpenAI-compatible, Claude Code, Codex and OpenCode adapters refuse `AskBudget.max_cost_usd` before any HTTP POST or CLI spawn (`UnverifiableBudgetError.calls=0`). OpenAI-compatible HTTP 400 fallback cannot remove an unverified monetary bound. This is only a zero-egress safety guard; production Space/day plus Dispatch monetary admission and verified provider ceilings remain open on #157.
+- 2026-10-21 — **An HTTP 400 compatibility resend counts as another model call (#157)**: OpenAI-compatible asks report both physical HTTP sends on success, error, shape re-ask and CallPolicy retry; the tally and take cap reconcile the same counts. A request with an explicit monetary ceiling raises `UnverifiableBudgetError(calls=0)` before OpenAI-compatible HTTP egress until a trusted provider cap and Space/day/Dispatch reservations exist. This does not complete #157 B2–B4.
+- 2026-10-21 — **HyperAgent shape validation (#155)**: blank non-truncated text is re-asked
+  once in plain text, then rejected; JSON arrays with `items: false` reject every uncovered
+  element even without `prefixItems`. Offline regressions cover parsing and HTTP adapters.
+- 2026-10-21 — **Minimal HyperAgent protocol semantics (#412)**: documented existing Core ask
+  and Mission harness field ownership, untrusted output context and no hidden continuation;
+  added offline Core/Missions contract regressions without introducing another port.
+- 2026-10-21 — **HyperAgent physical re-ask conformance (#161)**: Offline OpenAI HTTP and Claude Code runner probes independently assert exactly two physical invocations on repaired and terminal double-invalid answers, so a misleading `AskAnswer.calls` cannot conceal extra engine work.
+- 2026-10-21 — **The inbox is a tool only in the space it reads (#646)**: the PPMA inbox
+  follows one stream, the owner's space `me`; in any other space TOOLS leaves it out and a
+  `ui.*` to it (a command, a plan step, or a Core notice) is unmet with a reason naming the
+  space, instead of a command nobody follows waiting unseen for its expiry.
+- 2026-10-21 — **The inbox's space rule neither misdirects nor hides a reason (#646)**: in a
+  space the inbox does not read, the TOOLS note sends a `ui.*` its app does not take to an app
+  that takes it (never to the absent inbox), a command to the inbox there reports its type or
+  payload problem first with the space note appended, and `space` is a required argument of
+  `check_command`, `render_tools` and `validate_op`, so no caller silently skips the check.
+- 2026-10-21 — **Unbindable and malformed keychain entries fail closed (#936)**: a plain pre-#936 entry that no load can bind (its slot names no openai URL) is deleted on load, on a save that supplies no key and on Disconnect, never left in the vault to be bound to a later saved URL; a keychain value that is a JSON object but not the bound shape is malformed — never a key, never rewritten; and the once-only bound-form rewrite is best-effort, so a keychain that refuses it still hands out the key for the session and retries on the next load.
+- 2026-10-21 — **A follow-up mission's request extends the previous one verbatim (#1009)**:
+  DeepSeek-V4.1-Flash caches whole earlier requests and hits only when a new request starts with
+  an entire one, but a Worker's transcript kept a re-rendered `Mission:` summary instead of the
+  body the harness sent, so every follow-up mission got 0 cached tokens. `DispatchResult` now
+  carries `sent_input` — the exact text of the last user message of the mission's request (the
+  rendered body, `NOW` included; `None` when not known, e.g. attachments or a recovered review) —
+  set by `MissionHarness` on completed and post-request failures alike, and the Core's review
+  appends it as the mission's INPUT message (same kind, labels and sources), so mission n+1's
+  wire request extends mission n's byte for byte; with a transcript the answer schema rides in
+  the stable instructions (`AskRequest.shape_in_instructions`) and the body closes with a short
+  pointer to it, so a kept input is only the mission's own sections (ADR-0041 Amendment 1).
+  Pending inputs that never ran keep the rendered text. No contract change.
+- 2026-10-21 — **Mission timeout regression waits for process readiness (#843)**: the process-tree cleanup test now expires its injected timer only after both the stand-in CLI and its child have started, so loaded machines no longer spend the test's wall budget waiting for process scheduling.
+- 2026-10-21 — **Invalid model usage is normalized (#991)**: HTTP and Claude Code adapters treat non-finite provider token counts as invalid usage rather than raising `OverflowError`; offline regressions cover malformed usage and physical-call accounting.
+- 2026-10-21 — **A relink during a poll still reimports (#630)**: the `on_new_install` hooks no
+  longer lose a history reimport to a poll that is mid-read — the code connector bumps its
+  existing generation counter and the eventkit and outlook connectors gained one their `sync`
+  checks like the existing `writes` check, so an in-flight poll discards its result instead of
+  committing `first=False`/`imported=True` over the reset. Each hook only writes the reset inside
+  the install-switch transaction and marks it pending; the next poll re-reads the saved state, so
+  a switch that rolls back after the hook leaves memory and the database as they were.
+- 2026-10-21 — **A request gets the action or a question, never PPMA's reasoning (#1008)**: the
+  live request test got a `ui.notify` "Request received" whose body was the Commander's review
+  ("Nothing else is open, so no dispatch or plan is needed"): the model issued nothing for the
+  request and rule 2's fallback sent the review as the answer. The fallback now writes its own
+  words ("About your request": looking into it, or could not act yet), never the review, and
+  adds nothing when the requesting app's own tool answered (`diet.suggest_meal` in diet). The
+  decide framing says a `user_request` is answered in the decision: the action, a sensible value
+  from the request, or a `ui.ask` for the one missing input; `review` is never shown to the user.
+  A second cause showed live (3 of 5 answers on DeepSeek-V4.1-Flash): the model wrote
+  `suggest_meal` for `diet.suggest_meal`, the Core dropped it as an unknown tool, and the request
+  went unanswered; a bare tool name is now read as the target app's own declared tool. The live
+  test now requires `diet.suggest_meal` or `ui.ask` and prints the decide answer. No contract
+  change.
+- 2026-10-21 — **Required CI parity (#163)**: Tier-1 `check` now executes the reviewer-tool, connector-linking, and offline connector-upstream gates already required by local `make check`; structural negative tests reject omitted or nonblocking steps.
+- 2026-10-21 — **PPMA no longer needs the health suite (#1028)**: `tests/native_app/` is a
+  minimal native App on the bridge SDK. `make conformance-linking` always starts it, so the
+  native-app link, fact and unlink test runs in every `make check` instead of being skipped
+  without `--suite`. `scripts/bridge_smoke.py` runs on it with no suite checkout. The suite-only
+  user demo (`scripts/bridge_demo*.py`, `start-demo.cmd`) and `ci_hygiene.py`'s suite photo
+  rules are gone. The suite repo is archived, its hp-laptop runners are removed, and its four
+  still-relevant issues moved to PPMA (#1031–#1034).
+- 2026-10-21 — **A Worker's roster keeps its engine and model (#1006)**: a dispatch carries the Worker's partition engine, model and trust generation as an opaque `DispatchEnvelope.preferred_engine`; the roster keeps it when it is checked in, available, trust-cleared, at its old generation and at or above the difficulty's tier (a hard dispatch is never downgraded), so a follow-up stops paying a cross-model cache miss. The engine the mission actually ran is written back to the partition at review, so a differing engine or model resets with reason `model` and a changed trust generation with reason `trust`, counted in `/_local/status.workers.resets`.
+- 2026-10-21 — **S1 engine-version cassette key foundation (#158)**: An opt-in replay key combines complete canonical ask identity with explicit engine identity and immutable version, so different engines, revisions, trust contexts and legacy S2 cassettes cannot silently reuse the same recorded answer. Missing versions are rejected. Runtime S1 selection, complete scenario zero-network replay and ledger equality remain open on #158.
+- 2026-10-21 — **Full-surface asks render an append-only layout, so the prompt cache hits
+  (part of #677)**: `core/surface/layout.py` keeps one rendered base per `(space, surface,
+  task)` and sends it byte-for-byte, then a fixed separator and an append-only log of the lines
+  that changed since (a later line for an id wins). A rebase is plain `render_surface`: when an
+  entry shown in the base or log left the surface, or answered open work a shown line carried settled
+  (the ask's sensitivity labels must cover every line sent, ADR-0033),
+  on the first render, after 10 idle minutes, when the log outgrows the base, or once re-sending
+  the log at the cached price has cost one rebase at the uncached price
+  (`PPMA_CACHE_PRICE_RATIO`, default 10 for OpenAI; about 50 for DeepSeek). One registry per
+  Core, shared by the Ingestor and the Commander (`bootstrap/wiring.py`), serves jurisdiction,
+  burst and batch jurisdiction, intake, whole-surface trim, decide and exit check; the gate's
+  slice, sliced trims and size measurement stay plain. Framings and block sets are unchanged;
+  replay cassettes recorded before this re-record once a full-surface ask extends a base.
+- 2026-10-21 — **A reconnected command stream retires its "disconnected" entry (#603)**: a
+  confirmed outage still goes through ordinary memory intake (the entry is the model's), but the
+  Core now records the entries a disconnect event created under `outages/<app>` and
+  retires them deterministically, as the Core actor with the reconnect event as provenance, when
+  an `ok` stream status for that app is ingested — in the same run as the disconnect, or at once
+  when the ok was ingested first — never by deleting rows, and without trusting the model to do
+  it. A repeat disconnect merges what the previous record still names into the new record.
+- 2026-10-21 — **The usage panel splits cached and uncached tokens (#677)**: each row of the
+  GUI's usage dock reads `<uncached> new · <cached> cached · <output> out · <calls> calls` in
+  compact numbers (`/_local/status`'s `input_tokens` includes the cached part; the uncached
+  part is `input_tokens - cache_read_tokens`, clamped at zero), with a line saying why cached
+  input is cheap and
+  a note line for asks whose engine did not report cache use. The warning threshold now
+  applies to billable-equivalent tokens — uncached input plus output; cached input is
+  excluded — and the threshold setting in the GUI says so. A session baseline stores the
+  per-field counts (`input`, `output`, `cache_read`, `calls`); a tokens-only baseline (an
+  older browser) shows the session total only until the next session begins, and a backend
+  without the cache fields falls back to today's single total. Restart detection covers the
+  new fields.
+- 2026-10-21 — **A Worker only compacts from a floor, not a tiny base (#1010)**: the size
+  threshold is `factor × max(base_tokens, floor)`, floor `COMPACT_FLOOR` = 2000 tokens
+  (`PPMA_WORKERS_COMPACT_FLOOR`), so a base near 250 tokens no longer compacts after every mission
+  and the next mission reuses its transcript.
+- 2026-10-21 — **Mission Workers are on by default and visible (#918)**: `PPMA_WORKERS` defaults
+  to on (`off` runs every mission fresh, as before). `/_local/status` has a read-only `workers`
+  block per space, present with zeros when no Worker exists: live counts by status, pending
+  inputs, retired and archived today, compactions and resets by reason, routing by rule (each
+  routed dispatch is counted in `workers/stats`), the delta track's length and size, how far the
+  oldest live watermark trails, and the prompt-cache read/write tokens of `mission.run` calls
+  (the tally now counts cache tokens per task). The soak report carries the block and prints a
+  `workers` line. ADR-0041's eight steps under #910 are all in.
+- 2026-10-22 — **Old PRs are re-checked by the AI review, not a person (#1027, #1057, #1063)**: the relevance
+  gate waits for twenty merges (was five) or a linked Issue change, then the sweep asks main's
+  OpenCode review to re-judge the head against what merged since and the Issues' current text.
+  "Still relevant" clears it; "may be stale" fails `merge-gate` with the reason and a PR
+  comment saying what to do (#1063). The maintainer `pr/still-relevant` label is an optional override (ADR-0043 Amendment 1).
+- 2026-10-22 — **A question window's close mark dismisses it at once (#1043)**: every desktop
+  question window has a × (top right; the Escape key and the OS close button mean the same) that
+  posts the feed's dismiss route once — the person's immediate ignore signal, so PPMA never asks
+  that question again and its window never opens again — while the unattended close, the expiry,
+  a question closed in the feed, *Ask me later*, "Received" and the app quitting are not
+  dismissals (ADR-0038 Amendment 3).
+- 2026-10-22 — **The merge-gate sweep comes from hp-laptop's timer (#943)**: the 15 minutes that
+  AGENTS.md §11 promises are now dispatched by a systemd user timer (`tools/ci/gate-sweep.timer`,
+  running `tools/ci/gate-sweep`) that issues `gh workflow run gate-queue.yml -f sweep=true` from
+  `main`, one dispatch at a time; GitHub's `schedule` of the same workflow fired only every few
+  hours and is now the fallback (ADR-0021 Amendment 8). Inline review replies and thread
+  resolutions no longer wait on GitHub's scheduler; PR conversation replies still wake the gate
+  directly (#986).
+- 2026-10-22 — **Missions routing and lifecycle ADR drafted (#1030)**: ADR-0044 is Proposed,
+  recording scoped subscriptions, Core-owned state, confirmed pause, event fan-out and typed
+  reporting; interface details and project acceptance remain open. No runtime behavior changed.
+- 2026-10-22 — **HyperAgent completion redirects are refused (#1062)**: the standard-library
+  OpenAI-compatible HTTP POST transport no longer follows any 3xx redirect, preventing a provider
+  endpoint from forwarding a stored API key or request body to another URL. Offline tests cover
+  cross-origin host/port, TLS downgrade, same-origin redirects, and direct completion responses.
+- 2026-10-22 — **Stream observations land in a fixed order (#1047)**: the liveness observer
+  walks its streams sorted, so the first `ppma.app_stream_status` events of streams observed
+  together no longer take an order — and ULIDs — that follow the observer's insertion history.
+  The record/replay night pins that one observation before the history import, so both takes
+  ask the same gate questions and carry the same entries in the same places.
+- 2026-10-22 — **The operations begin on settled work (#1047)**: a commander wake that closes a
+  finished command or dispatch can still be due when the operations are posted; the gate's
+  `open_work` slice would then differ between the two takes. The night now waits until no work
+  record is owed a closing decision before the first operation, so both takes compose the same
+  gate question.
+- 2026-10-22 — **The OpenCode review can read linked Issues (#1095)**: `opencode-review.yml`
+  grants `issues: read`, so the relevance judgement from #1069 sees the PR's linked Issues
+  instead of getting HTTP 403 and answering "Relevance: not judged". PRs blocked only by
+  staleness get a real `current`/`stale` verdict again, without a maintainer label.
+- 2026-10-22 — **A stored attachment refused before egress spends no call (#1085)**: a
+  `files://` attachment whose file is gone or over the inline cap now raises `AttachmentError`
+  with `calls = 0`, like the `data:` preflight failures in the same module. A capped take keeps
+  the call it never sent, and a failed mission records no `sent_input` for a body the engine
+  never received.
