@@ -9,7 +9,7 @@ from the event, never from a model's arguments (spec §14 rules 4-6; plan §4.2 
 2. ``origin``/``source_app`` are consistent with the actor (``derive_origin``);
 3. USER and APP entries have confidence 1 whatever was asked;
 4. an APP entry's claim and confidence change only by that app or the user; a USER entry's only
-   by the user; the Core actor (``core=True``: an ``until`` timer, a trimming pass) may retire a
+   by the user (it gives way to an app's newer record only by rule 11); the Core actor (``core=True``: an ``until`` timer, a trimming pass) may retire a
    situation with a reason and move its ``until`` whatever its origin, because letting go retires
    attention, not truth (spec §9, plan §12 deviation 2); links and evidence may be added by anyone;
 5. ``until`` only on situations; confidence in [0, 1];
@@ -28,6 +28,11 @@ from the event, never from a model's arguments (spec §14 rules 4-6; plan §4.2 
    once its ``until`` has passed (a let-go, a trim letting go of what has run its course),
    never earlier; only its app gives it an ``until`` or brings it forward. The user's wish
    to change what the app holds is a request for a command, not a retirement of the app's fact.
+11. a claim is ``stated`` when it is made or changed to something else, never when it is seen
+   again (#1143): of a contradiction between the user's explicit correction and an app's record,
+   or two apps' records, the claim stated last prevails (``challenges``). A user's entry that
+   contradicts an app's record gives way (``give_way``) only to that app, once the app states its
+   record anew after the user's entry was stated: the app reported a change since.
 """
 
 import math
@@ -274,7 +279,7 @@ def create_entry(
         if link not in kept:
             kept.append(link)
     fixed = 1.0 if origin in (Origin.USER, Origin.APP) else value
-    times = Times(first_seen=actor.at, last_seen=actor.at, last_changed=actor.at)
+    times = Times(first_seen=actor.at, last_seen=actor.at, last_changed=actor.at, stated=actor.at)
     entry = Entry(
         entry_id=entry_id,
         category=category,
@@ -301,7 +306,11 @@ def set_claim(entries: Entries, actor: Actor, entry_id: str, claim: Claim) -> En
         # the work URI is the held entry's identity: its own app may retitle it, never move it
         raise InvalidValue(f"entry {entry_id!r} holds {entry.hold.work}; its work cannot change")
     _not_held_work(entries, claim, other_than=entry_id)
-    return _changed(entries, entry, actor, claim=claim)
+    changed = _changed(entries, entry, actor, claim=claim)
+    if claim == entry.claim:
+        return changed
+    times = changed.times.model_copy(update={"stated": actor.at})  # rule 11: a new claim
+    return _put(entries, changed.model_copy(update={"times": times}))
 
 
 def set_confidence(entries: Entries, actor: Actor, entry_id: str, value: float) -> Entry:
@@ -400,6 +409,43 @@ def retire(
         _get(entries, replaced_by)
     lifecycle = Lifecycle(state="retired", replaced_by=replaced_by, reason=reason)
     return _changed(entries, entry, actor, lifecycle=lifecycle)
+
+
+APP_CHANGED = "its app reported a change since"
+"""Why a user's entry gave way to the app's record it contradicted (rule 11)."""
+
+
+def give_way(entries: Entries, actor: Actor, entry_id: str, record_id: str) -> Entry:
+    """Rule 11: retire the user's ``entry_id``, replaced by ``record_id``, the app's record it
+    contradicts (or the one that replaced it), once that app stated the record anew after it."""
+    entry = _changeable(entries, entry_id)
+    record = _changeable(entries, record_id)
+    if entry.origin is not Origin.USER or record.origin is not Origin.APP:
+        raise NotAuthorized(f"{entry_id!r} gives way only as a user's entry to an app's record")
+    if not _own_app(record, actor):
+        raise NotAuthorized(f"only {record.source_app!r} makes {entry_id!r} give way")
+    if not any(
+        link.kind is LinkKind.CONTRADICTS and _leads_to(entries, link.to, record_id)
+        for link in entry.links
+    ):
+        raise NotAuthorized(f"{entry_id!r} does not contradict {record_id!r}")
+    if record.times.stated_at <= entry.times.stated_at:
+        raise NotAuthorized(f"{record_id!r} was not stated after {entry_id!r}")
+    lifecycle = Lifecycle(state="retired", replaced_by=record_id, reason=APP_CHANGED)
+    return _changed(entries, entry, actor, lifecycle=lifecycle)
+
+
+def _leads_to(entries: Entries, start: str, target: str) -> bool:
+    """Whether ``start`` is ``target`` or was replaced, through a chain, by it."""
+    seen: set[str] = set()
+    current: str | None = start
+    while current is not None and current not in seen:
+        if current == target:
+            return True
+        seen.add(current)
+        found = entries.get(current)
+        current = None if found is None else found.lifecycle.replaced_by
+    return False
 
 
 def set_holder(entries: Entries, actor: Actor, entry_id: str, hold: Hold | None) -> Entry:

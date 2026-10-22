@@ -355,6 +355,13 @@ The primitives enforce the only memory rules:
 - An entry stated by an app about its own record (`origin: app`) can be changed only by that app
   or by the user, and retired only by that app; the Core lets go of it only once its `until` has
   passed, and never brings that `until` forward (rule 10, ADR-0025 Amendment 1, #1122).
+- A contradicted entry is not removed: of the user's explicit correction (an entry a
+  `user.correction` shaped) and apps' records joined by an active `contradicts` link, the claim
+  stated last (`times.stated`: made, or changed to something else; evidence never moves it)
+  prevails, and every surface marks the other `challenged` with `by` and a note (rule 11,
+  `core/surface/challenges.py`, derived, never stored, #1143). A user's wish (`user.request`)
+  and PPMA's own extractions and inferences mark nothing. A user's entry that contradicts an
+  app's record gives way (`give_way`) only to that app stating its record anew after it.
 - `origin` is derived from the event's real source, never from the model's answer: a model cannot
   claim user or app authority (as today, PPMA#139).
 - Ids must exist; a retired entry cannot be changed, only replaced by a new one.
@@ -852,10 +859,18 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     (7 days) away. `forget` retires the entry with nothing in its place, and every entry the
     model made from the forget itself. An app's own record is never retired by this rule (rule
     10 of the primitives, ADR-0025 Amendment 1): `replace` and `wrong` put the user's entry
-    beside it, linked `contradicts`, and `forget` leaves it to its app. Rule 5's user half then
+    beside it, linked `contradicts`, and `forget` puts a user entry "The user asked PPMA not to
+    rely on this: …" beside it, linked the same way; the newer user entry prevails, so the record
+    is marked `challenged` (#1143) while the app itself is unchanged. Rule 5's user half then
     keeps every later app event and the Core's own passes from changing the user's entry. A correction with no `action` (or an
     unknown one) stays plain user input; a statement that is not an active entry, or is held
     work (rule 15), is left alone with the reason on the rationale.
+19. **An app's changed report takes back what the user said against it** (#1143,
+    `core/ingestor/prevailing.py`). When an app states its record anew (a changed claim, or a
+    new record that replaced it) after a user's entry that contradicts it was stated, that user
+    entry is retired, `replaced_by` the record ("its app reported a change since"). An app
+    restating the record unchanged adds evidence only, so the user's correction keeps
+    prevailing; another app, the user and the Core never take it back this way.
 
 ## 15. Concurrency, ordering, failures
 

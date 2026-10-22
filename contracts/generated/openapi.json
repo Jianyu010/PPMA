@@ -1379,6 +1379,17 @@
       "Statement": {
         "description": "One belief inside a memory view.",
         "properties": {
+          "challenged_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Challenged By"
+          },
           "confidence": {
             "maximum": 1.0,
             "minimum": 0.0,

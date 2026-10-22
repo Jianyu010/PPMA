@@ -23,6 +23,7 @@ from ppma.core.flow.import_labels import import_label
 from ppma.core.ingestor.surfaces import load_open_work
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.skeleton.explain import explain
+from ppma.core.surface.challenges import challenges
 from ppma.core.surface.entry import Entry, Origin
 from ppma.core.surface.render import split
 from ppma.storage.ports.read import EventLedgerReader, StateReader, StateRecord
@@ -110,6 +111,8 @@ class Views:
     @staticmethod
     def statements(entries: Iterable[Entry]) -> list[Statement]:
         """Entries as the owner reads them, oldest change first (``about_me``'s statements)."""
+        shown = list(entries)
+        marks = challenges(shown)
         return [
             Statement(
                 id=entry.entry_id,
@@ -118,8 +121,9 @@ class Views:
                 origin=_ORIGINS.get(entry.origin, StatementOrigin.INFERRED),
                 editable=entry.hold is None,
                 updated_at=entry.times.last_changed,
+                challenged_by=mark.by if (mark := marks.get(entry.entry_id)) else None,
             )
-            for entry in sorted(entries, key=lambda entry: entry.times.last_changed)
+            for entry in sorted(shown, key=lambda entry: entry.times.last_changed)
         ]
 
     @classmethod

@@ -6,6 +6,9 @@
 // Each editable statement offers Edit, That's wrong and Forget this (#1032). Each is reported as a
 // user.correction naming the statement (POST /_local/corrections, posted by the inbox); the Core
 // applies it (rule 18), so the panel shows the change once a fresh read has it, never before.
+// An app's own record stays until its app changes it (rule 10): a correction of one challenges it
+// (#1143), so the panel shows the user's statement, notes that the app itself is unchanged, and
+// hides the record the correction prevails over.
 //
 // The four sections show as compact cards (#778): title, count, and a one-line preview of the first
 // item (or the empty text). A card is a button; opening it shows that section's full list with a
@@ -53,14 +56,12 @@ export function renderKnows(root) {
     state.error = errors.length ? errors.join(" ") : null;
     state.loaded = true;
     // A sent correction is done once the statement it named has left the view (rule 18 retires it)
-    // or, for an app's record that stays (rule 10), once the user's own words are beside it.
-    const held = new Set(state.statements.map((s) => s.id));
-    const apps = new Set(state.statements.filter((s) => s.origin === "app").map((s) => s.id));
-    const said = new Set(state.statements.filter((s) => s.origin === "user").map((s) => s.text));
+    // or, for an app's record that stays (rule 10), once a new statement challenges it (#1143).
+    const byId = new Map(state.statements.map((s) => [s.id, s]));
     for (const [id, fix] of fixing) {
       if (fix.mode !== "sent") continue;
-      // The words alone count only beside an app's record, which stays (review F15).
-      if (!held.has(id) || (apps.has(id) && said.has(fix.text))) fixing.delete(id);
+      const now = byId.get(id);
+      if (!now || (now.origin === "app" && now.challenged_by && now.challenged_by !== fix.before)) fixing.delete(id);
     }
     draw();
   };
@@ -93,7 +94,7 @@ export function renderKnows(root) {
     draw();
     try {
       await memory.correct(s.id, action, text);
-      fixing.set(s.id, { mode: "sent", action, text });
+      fixing.set(s.id, { mode: "sent", action, text, before: s.challenged_by ?? null });
       reread();
     } catch (error) {
       fixing.set(s.id, { mode: action === "replace" ? "edit" : null, draft: text, error: t("Couldn't send your correction: {reason}", { reason: error?.message ?? error }) });
@@ -129,8 +130,14 @@ export function renderKnows(root) {
       fill(root, h("p", { class: "panel-intro" }, t("Reading what PPMA knows…")));
       return;
     }
-    const told = state.statements.filter((s) => s.origin === "user");
-    const learned = state.statements.filter((s) => s.origin !== "user");
+    // A statement another one prevails over is not shown: the prevailing one is (#1143).
+    const shown = new Set(state.statements.map((s) => s.id));
+    const visible = state.statements.filter((s) => !(s.challenged_by && shown.has(s.challenged_by)));
+    const overrides = new Set(
+      state.statements.filter((s) => s.origin === "app" && s.challenged_by).map((s) => s.challenged_by),
+    );
+    const told = visible.filter((s) => s.origin === "user");
+    const learned = visible.filter((s) => s.origin !== "user");
     const activePlans = state.plans
       .filter((p) => p.status === ACTIVE_PLAN)
       .map((p) => ({ ...p, kind: "plan" }));
@@ -154,7 +161,7 @@ export function renderKnows(root) {
         empty: t("Nothing yet. When you correct PPMA or tell it something, it shows up here and PPMA never overrides it."),
         preview: told[0]?.text ?? null,
         items: told,
-        row: (s) => statement(s, null, corrections),
+        row: (s) => statement(s, null, corrections, overrides.has(s.id)),
       },
       {
         key: "learned",
@@ -239,7 +246,7 @@ function openList(section, back) {
 }
 
 // The card preview is the first item; for a statement that is its text, for work its title.
-function statement(s, tag, corrections) {
+function statement(s, tag, corrections, overridesApp = false) {
   // The bar's width goes through the CSSOM: the page's CSP refuses style attributes.
   const fillBar = h("span", { class: "confidence-fill" });
   if (fillBar.style) fillBar.style.width = `${Math.round(s.confidence * 100)}%`;
@@ -255,6 +262,8 @@ function statement(s, tag, corrections) {
       tag && h("span", { class: "confidence", title: t("{n}% sure", { n: Math.round(s.confidence * 100) }) }, fillBar),
       ago(s.updated_at),
     ),
+    overridesApp &&
+      h("p", { class: "knows-sub" }, t("You corrected an app's record. PPMA goes by your word; the app itself is unchanged until PPMA changes it there.")),
     corrections.allowed(s) && fixActions(s, fix, corrections),
     fix?.error && h("p", { class: "message error" }, fix.error),
   );
@@ -298,7 +307,13 @@ function fixActions(s, fix, corrections) {
     return h(
       "div",
       { class: "knows-fix" },
-      h("span", { class: "knows-sub" }, t("PPMA will no longer hold this.")),
+      h(
+        "span",
+        { class: "knows-sub" },
+        s.origin === "app"
+          ? t("PPMA will stop relying on this. The app itself keeps it.")
+          : t("PPMA will no longer hold this."),
+      ),
       button(t("Forget this"), () => corrections.forget(s), "btn danger"),
       button(t("Cancel"), () => corrections.cancel(s)),
     );
@@ -307,8 +322,8 @@ function fixActions(s, fix, corrections) {
     { class: "knows-fix" },
     button(t("Edit"), () => corrections.edit(s)),
     button(t("That's wrong"), () => corrections.wrong(s)),
-    // An app's record stays until its app changes it (rule 10): PPMA cannot forget it here.
-    s.origin !== "app" && button(t("Forget this"), () => corrections.askForget(s)),
+    // On an app's record, PPMA stops relying on it; the record stays in the app (#1143).
+    button(t("Forget this"), () => corrections.askForget(s)),
   );
 }
 

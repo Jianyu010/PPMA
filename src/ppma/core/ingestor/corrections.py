@@ -34,7 +34,7 @@ from pydantic import ValidationError
 
 from ppma.core.ingestor.user_words import made_by
 from ppma.core.readable import readable
-from ppma.core.surface.entry import Claim, Entries, Entry, Link, LinkKind, Origin, Tier
+from ppma.core.surface.entry import Claim, Entries, Entry, JsonValue, Link, LinkKind, Origin, Tier
 from ppma.core.surface.primitives import Actor, add_evidence, create_entry, retire
 from ppma_contracts.envelope import Message
 from ppma_contracts.standard import USER_CORRECTION, CorrectionAction, UserCorrectionPayload
@@ -43,6 +43,8 @@ FORGOTTEN = "the user asked PPMA to forget this"
 CORRECTED = "corrected by the user"
 MADE_FROM_FORGET = "made from a correction asking PPMA to forget"
 RESTATED = "the user's own words replace it"
+NOT_RELIED_ON = "The user asked PPMA not to rely on this"
+"""How *Forget this* on an app's record reads: the user's entry that challenges it (#1143)."""
 
 CORRECTED_TTL = timedelta(days=7)
 """The least time a corrected situation stays before its ``until`` (the old one may be due)."""
@@ -69,6 +71,33 @@ def _until(target: Entry, at: datetime) -> datetime | None:
     return floor if target.until is None or target.until < floor else target.until
 
 
+def _beside(
+    entries: Entries,
+    actor: Actor,
+    target: Entry,
+    text: str,
+    data: dict[str, JsonValue],
+    *,
+    ids: Callable[[], str],
+    contradicts: bool = True,
+) -> Entry:
+    """The user's entry for a correction of ``target``, in its category and tier."""
+    new = create_entry(
+        entries,
+        actor,
+        entry_id=ids(),
+        category=target.category,
+        claim=Claim(text=text, data=data),
+        confidence=1.0,
+        tier=target.tier,
+        until=_until(target, actor.at),
+        origin=Origin.USER,
+        source_app=None,
+        links=(Link(kind=LinkKind.CONTRADICTS, to=target.entry_id),) if contradicts else (),
+    )
+    return add_evidence(entries, actor, new.entry_id, text)
+
+
 def apply_correction(
     entries: Entries,
     before: Mapping[str, Entry],
@@ -93,9 +122,14 @@ def apply_correction(
     app_record = target.origin is Origin.APP
     if payload.action is CorrectionAction.FORGET:
         if app_record:
+            # #1143: the record stays (rule 10); the user's word against it challenges it, so
+            # PPMA stops relying on it while the app itself is unchanged.
+            mine = _beside(
+                entries, actor, target, f"{NOT_RELIED_ON}: {target.claim.text}", {}, ids=ids
+            )
             lines = [
                 f"rule 18: {statement_id} is {target.source_app}'s record; it stays until "
-                f"{target.source_app} changes it"
+                f"{target.source_app} changes it, challenged by {mine.entry_id}"
             ]
         else:
             if target.active:
@@ -115,20 +149,7 @@ def apply_correction(
     data = dict(payload.structured or {})
     # Beside an app's record the user's word contradicts it, whatever the action: the record stays.
     contradicts = app_record or payload.action is CorrectionAction.WRONG
-    new = create_entry(
-        entries,
-        actor,
-        entry_id=ids(),
-        category=target.category,
-        claim=Claim(text=text, data=data),
-        confidence=1.0,
-        tier=target.tier,
-        until=_until(target, actor.at),
-        origin=Origin.USER,
-        source_app=None,
-        links=(Link(kind=LinkKind.CONTRADICTS, to=statement_id),) if contradicts else (),
-    )
-    new = add_evidence(entries, actor, new.entry_id, text)
+    new = _beside(entries, actor, target, text, data, ids=ids, contradicts=contradicts)
     lines = [f"rule 18: {new.entry_id} is the user's correction of {statement_id}"]
     if target.active and not app_record:
         retire(entries, actor, statement_id, CORRECTED, replaced_by=new.entry_id)
