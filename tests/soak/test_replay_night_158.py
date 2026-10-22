@@ -12,6 +12,7 @@ import json
 import re
 import socket
 import ssl
+import sys
 from collections import Counter
 from datetime import UTC, datetime
 from functools import partial
@@ -124,15 +125,27 @@ def _canon(value: Any) -> Any:
     return value
 
 
-def _burst_names(rows: list[dict[str, Any]]) -> dict[str, str]:
+def _burst_names(
+    rows: list[dict[str, Any]], states: dict[str, Any] | None = None
+) -> dict[str, str]:
     """Name a burst by the events it took in, not by the ULID slot it took.
 
     A burst's own work record is not in the ledger: the decisions it took in name it in
     ``basis``, one per event, and the text they were stamped with names it too. Which slot a
     burst draws from follows the lanes' interleaving exactly as a scheduling NOOP's slot does
     (#1083), but the events a burst took in are the night's, so they name it here.
+
+    The ``decisions/`` state is read as well as the ledger: a decision committed after the
+    tap's snapshot keeps its burst ref there, and a burst the snapshot missed would otherwise
+    keep the lane-chosen ULID the ledger pairing exists to rename.
     """
     members: dict[str, set[str]] = {}
+
+    def take(burst: Any, event: Any) -> None:
+        assert isinstance(burst, str), "burst basis without a ref"
+        assert isinstance(event, str), "burst-folded decision without an event trigger"
+        members.setdefault(burst, set()).add(event)
+
     for row in rows:
         trigger = row.get("trigger")
         if row.get("kind") != "decision" or not isinstance(trigger, dict):
@@ -141,8 +154,18 @@ def _burst_names(rows: list[dict[str, Any]]) -> dict[str, str]:
             continue
         for ref in row.get("basis") or ():
             if isinstance(ref, dict) and ref.get("kind") == "burst":
-                assert isinstance(ref.get("ref"), str), "burst basis without a ref"
-                members.setdefault(ref["ref"], set()).add(trigger["ref"])
+                take(ref.get("ref"), trigger["ref"])
+    for value in (states or {}).values():
+        if not isinstance(value, dict):
+            continue
+        event = value.get("trigger")
+        # A state record's trigger is the bare ref the tap classifies: everything without a
+        # known prefix reads as an event there, which is exactly the membership test here.
+        if not isinstance(event, str) or event.startswith(("timer:", "dispatch:", "surface:")):
+            continue
+        for ref in value.get("basis") or ():
+            if isinstance(ref, dict) and ref.get("kind") == "burst":
+                take(ref.get("ref"), event)
     return {burst: "+".join(sorted(events)) for burst, events in members.items()}
 
 
@@ -225,8 +248,14 @@ def _scheduling(row: Any) -> bool:
     into a wake (``SCHEDULING_NOOPS``). Both takes of the night record the same text, but
     whether one is recorded at all, and which ID it takes, follows the lanes' interleaving —
     so it is not an identity two isolated cores must agree on (#1083).
+
+    The NOOP kind is required as well as the text: the ledger row carries it as
+    ``activation``, a ``decisions/`` record as ``kind``, and a genuine decision that happens
+    to share one of these sentences must stay in the comparison.
     """
-    return isinstance(row, dict) and row.get("rationale") in SCHEDULING_NOOPS
+    if not isinstance(row, dict) or row.get("rationale") not in SCHEDULING_NOOPS:
+        return False
+    return row.get("activation", row.get("kind")) == "noop"
 
 
 def _without_scheduling(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -586,11 +615,13 @@ def test_burst_names_identify_a_burst_by_the_events_it_took_in() -> None:
     )
 
 
-def _state_decision(identifier: str, rationale: str = "silence: nothing worth doing") -> Any:
+def _state_decision(
+    identifier: str, rationale: str = "silence: nothing worth doing", kind: str = "update_state"
+) -> Any:
     """One ``decisions/`` record, as the state dump holds it."""
     return {
         f"decisions/{identifier}": {
-            "kind": "update_state",
+            "kind": kind,
             "rationale": rationale,
             "trigger": "surface:3",
             "basis": [],
@@ -619,7 +650,7 @@ def test_state_id_mapping_ignores_a_scheduling_noop_slot() -> None:
     recorded = _state_decision("d-1")
     replayed = {
         **_state_decision("d-1"),
-        **_state_decision("d-2", min(SCHEDULING_NOOPS)),
+        **_state_decision("d-2", min(SCHEDULING_NOOPS), kind="noop"),
     }
     assert _state_id_mapping(recorded, replayed, {}) == {}
 
@@ -637,6 +668,38 @@ def test_burst_names_keep_membership_drift_visible() -> None:
     recorded = [_taken_in("event-a", "burst-1", "d1"), _taken_in("event-b", "burst-1", "d2")]
     replayed = [_taken_in("event-a", "burst-2", "d1")]
     assert sorted(_burst_names(recorded).values()) != sorted(_burst_names(replayed).values())
+
+
+def test_burst_names_read_a_burst_the_tap_snapshot_missed() -> None:
+    """A decision only the state dump kept still names the burst it took in (#1083)."""
+    taken_in = {
+        "kind": "update_state",
+        "rationale": "taken in with burst burst-1",
+        "trigger": "event-a",
+        "basis": [{"kind": "burst", "ref": "burst-1"}],
+    }
+    states = {"decisions/d-1": taken_in}
+    assert _burst_names([], states) == {"burst-1": "event-a"}
+    states["decisions/d-2"] = {
+        **taken_in,
+        "trigger": "surface:3",
+        "basis": [{"kind": "burst", "ref": "burst-9"}],
+    }
+    # A surface change is not an event the burst took in: it names no membership.
+    assert _burst_names([], states) == {"burst-1": "event-a"}
+
+
+def test_a_decision_that_only_shares_the_scheduling_text_is_kept() -> None:
+    """The NOOP kind is what makes a decision scheduling, never the sentence alone (#1083)."""
+    text = min(SCHEDULING_NOOPS)
+    noop_row = {"kind": "decision", "activation": "noop", "rationale": text}
+    noop_state = {"kind": "noop", "rationale": text}
+    genuine_row = {"kind": "decision", "activation": "update_state", "rationale": text}
+    genuine_state = {"kind": "update_state", "rationale": text}
+    assert _scheduling(noop_row)
+    assert _scheduling(noop_state)
+    assert not _scheduling(genuine_row)
+    assert not _scheduling(genuine_state)
 
 
 @pytest.mark.parametrize(
@@ -1045,6 +1108,13 @@ async def _between_wakes(core: _WakeGate, space: str, run: Any, *, surface: str)
     loop = asyncio.get_running_loop()
     deadline = loop.time() + BARRIER_TIMEOUT
     while True:
+        # Checked before every pass, including a fold that committed a record of its own:
+        # work that never settles must name itself here, not hang until the driver's timeout.
+        if loop.time() >= deadline:
+            raise AssertionError(
+                f"an answer waited for work that never settled: "
+                f"{await _open_work(core, space) + await _due_wakes(core, space)}"
+            )
         async with lock:
             owed = await _open_work(core, space)
             if not owed:
@@ -1056,11 +1126,6 @@ async def _between_wakes(core: _WakeGate, space: str, run: Any, *, surface: str)
                     handled.dispatches() or handled.released or handled.continuations()
                 ), f"the pin folded work only the Runtime can finish: {handled}"
                 continue
-        if loop.time() >= deadline:
-            raise AssertionError(
-                f"an answer waited for work that never settled: "
-                f"{owed + await _due_wakes(core, space)}"
-            )
         await asyncio.sleep(0.01)
 
 
@@ -1215,6 +1280,35 @@ async def test_between_wakes_holds_the_fold_while_a_dispatch_is_still_open() -> 
     assert await asyncio.wait_for(task, timeout=BARRIER_TIMEOUT) == "committed"
     assert core._wake.folded == ["surface:1"]
     assert ran.is_set()
+
+
+class _StuckWake(_GateWake):
+    """A wake loop that leaves the record it read due (work that never settles)."""
+
+    async def run(self, space: str, *, trigger: str) -> Any:
+        self.folded.append(trigger)
+        return None
+
+
+@pytest.mark.anyio
+async def test_between_wakes_names_a_fold_that_never_settles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fold that leaves the record due names it, instead of spinning past the barrier (#1083)."""
+    monkeypatch.setattr(sys.modules[__name__], "BARRIER_TIMEOUT", 0.05)
+    core = _GateCore()
+    core._wake = _StuckWake(core._commit)
+    core._commit.state.due = [_due("A")]
+    ran = asyncio.Event()
+
+    async def run() -> str:
+        ran.set()
+        return "committed"
+
+    with pytest.raises(AssertionError, match="never settled"):
+        await asyncio.wait_for(_between_wakes(core, "me", run, surface="surface:7"), timeout=5.0)
+    assert not ran.is_set()
+    assert core._wake.folded
 
 
 @pytest.mark.anyio
@@ -1541,8 +1635,8 @@ async def test_four_app_soak_history_parallel_dispatch_outcomes_replay_exactly(
     # Production IDs may be allocated in a different order by independent lanes, so compare the
     # story: name each burst by the events it took in, prove every decision equal in content
     # before renaming its slot, then preserve every reference through all three comparisons.
-    record_bursts = _burst_names(record_observed.ledger)
-    replay_bursts = _burst_names(replay_observed.ledger)
+    record_bursts = _burst_names(record_observed.ledger, recorded[3])
+    replay_bursts = _burst_names(replay_observed.ledger, replayed[3])
     assert sorted(record_bursts.values()) == sorted(replay_bursts.values()), (
         "burst membership diverged: "
         f"record={sorted(record_bursts.values())} replay={sorted(replay_bursts.values())}"
@@ -1577,7 +1671,10 @@ async def test_four_app_soak_history_parallel_dispatch_outcomes_replay_exactly(
             # A scheduling NOOP keeps the slot it took, not the ID: drop it before renaming,
             # or its slot collides with the decision the rename moved into it (#1083).
             rec = _without_scheduling_records(rec)
-            rep = _rekey_outcomes(_without_scheduling_records(rep), id_map)
+            rep = _without_scheduling_records(rep)
+        # A dispatch, a plan step or a surface entry can name the decision that made it, so
+        # every dump is rekeyed: only `decision_id` fields and `decisions/<id>` keys move.
+        rep = _rekey_outcomes(rep, id_map)
         if rec != rep:
             raise AssertionError(
                 f"{label} state diverged between isolated cores: "
