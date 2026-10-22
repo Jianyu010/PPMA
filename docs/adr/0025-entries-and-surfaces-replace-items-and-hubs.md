@@ -1,9 +1,11 @@
 # ADR-0025: Entries and surfaces replace memory items and hubs
 
 - Status: Accepted (2026-10-16, owner, #305)
-- Amended: 2026-10-22 (Amendment 1, proposed, #1122, revised #1143: an app's record stays until
-  its app changes it; a contradicted one is marked `challenged` by the claim stated last); 2026-10-22 (Amendment 2, accepted by the owner 2026-10-22, #1032: a correction that names
-  its statement is applied by the Core; `about_me` statements are editable)
+- Amended: 2026-10-22 (Amendment 1, accepted by the owner 2026-10-22, #1122, revised #1143:
+  an app's record stays until its app changes it; a contradicted one is marked `challenged` by
+  the claim stated last); 2026-10-22 (Amendment 2, accepted by the owner 2026-10-22, #1032: a
+  correction that names its statement is applied by the Core; `about_me` statements are
+  editable)
 - Date: 2026-10-16
 - Supersedes: ADR-0016 (memory model: items, tiers, fixed shape), ADR-0018 (the
   surface: hubs and attention); amends ADR-0013 and ADR-0017's scope rule (categories and verbs
@@ -54,7 +56,9 @@ is the default since #307; the pipeline and its memory kernel go with #278.
   as stated and everything else to `inferred` (ADR-0024's tolerant reader covers the values).
 - ARCHITECTURE.md §4–§5 (memory, surface) are rewritten around entries and surfaces (#278 S5).
 
-## Amendment 1 (Proposed 2026-10-22; #1122): an app's record stays until its app changes it
+## Amendment 1 (Accepted 2026-10-22; #1122, #1143): an app's record stays until its app changes it
+
+Accepted by the owner: "Accept ADR-0025 Amendment 1 as revised in #1154."
 
 Context: on 2026-10-22 EventKit reported "Tennis match with friends" 16:30–17:30 (`origin: app`,
 with its `event_id`). The user chose to move it to 17:30–18:30. Two `ingest.trim` passes then
@@ -78,7 +82,7 @@ and no `event_id`, could not issue `eventkit.move_block`.
 3. User-stated and inferred situations are unchanged: the Core may still retire their attention
    at any time with a reason.
 
-**Revised 2026-10-22 (#1143; still Proposed).** The owner kept points 1–3 and weighed loosening
+**Revised 2026-10-22 (#1143).** The owner kept points 1–3 and weighed loosening
 them so a correction retires the app's record, then decided against it: "user correction =
 contradiction on the old item, but does not remove it. The old, challenged entry should be more
 clearly marked, so the Commander makes fewer mistakes." Added:
@@ -142,8 +146,9 @@ the user's.
 **With Amendment 1 (#1122).** An app's own record (`origin: app`) states what its app holds and
 stays until that app changes it (primitives rule 10), so rule 18 never retires one: `replace`
 and `wrong` keep the app's record and add the user's entry beside it, linked `contradicts`, for
-the Commander to bring the app in line by a command; `forget` leaves it alone (the panel offers
-no *Forget this* on an app's record). Everything above holds for every other statement.
+the Commander to bring the app in line by a command. Since Amendment 1's revision (#1143)
+`forget` adds a user entry against the record too, so the record is marked `challenged`, and the
+panel offers *Forget this* on it again. Everything above holds for every other statement.
 
 **Consequences.** Spec §4 ("no pins") and §14 rule 18, `docs/contract.md` §4 and §8,
 `ARCHITECTURE.md` and `docs/specs/ppma-app.md` describe the change.
