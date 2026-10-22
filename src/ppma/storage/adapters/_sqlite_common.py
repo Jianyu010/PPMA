@@ -30,7 +30,8 @@ _T = TypeVar("_T")
 _WAL_SWITCH_RETRY_DELAYS: tuple[float, ...] = (0.01, 0.02, 0.05, 0.1, 0.2, 0.4, 0.8)
 """Backoff between WAL-switch retries (#1133). ``PRAGMA journal_mode = WAL`` can return
 SQLITE_BUSY at once, regardless of ``busy_timeout``, while another connection holds the
-database; these sleeps bound the total retry window to ~1.6s."""
+database; these sleeps bound the total retry window to ~1.6s, further capped by the
+connection's ``busy_timeout`` (#1216)."""
 
 
 def _is_busy(exc: sqlite3.Error) -> bool:
@@ -82,6 +83,9 @@ class SqliteStoreBase:
     provide synchronous ``_sync_*`` methods run through :meth:`_run`. ``path`` defaults to a
     per-instance in-memory database; pass a file path (the same one to several adapters) for
     durability. An injected ``connection`` is caller-owned and is **not** closed here.
+
+    Constructing a store may block for up to about ``busy_timeout`` seconds: the busy handler
+    waits under it and the WAL-switch retry sleeps are capped by it (#1216).
     """
 
     _SCHEMA_SQL: str = ""
@@ -113,21 +117,25 @@ class SqliteStoreBase:
         with self._db_lock:
             self._conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout * 1000)}")
             self._conn.execute("PRAGMA foreign_keys = ON")
-            self._switch_to_wal()
+            self._switch_to_wal(busy_timeout)
             self._create_schema()
 
-    def _switch_to_wal(self) -> None:
-        """Switch to WAL, retrying BUSY with a bounded backoff (#1133).
+    def _switch_to_wal(self, busy_timeout: float) -> None:
+        """Switch to WAL, retrying BUSY with a backoff bounded by ``busy_timeout`` (#1133, #1216).
 
         The journal-mode switch needs exclusive access and can return SQLITE_BUSY at
         once, regardless of ``busy_timeout``, while another connection holds the
         database — typically several processes opening one fresh file. Dropping the
         switch there used to leave the file in rollback mode, where concurrent opens
         starve each other's schema statements past the busy timeout. Retry a bounded
-        number of times, then keep the old tolerance: other failures (in-memory
-        databases, filesystems without WAL support) stay suppressed, either mode works.
+        number of times — the fixed schedule totals ~1.6s — but stop once the
+        cumulative sleep would exceed the connection's configured ``busy_timeout``
+        (0 means no retry sleep), so an open blocks at most about ``busy_timeout``;
+        other failures (in-memory databases, filesystems without WAL support) stay
+        suppressed, either mode works.
         """
         delays = _WAL_SWITCH_RETRY_DELAYS
+        slept = 0.0
         while True:
             try:
                 self._conn.execute("PRAGMA journal_mode = WAL")
@@ -135,7 +143,10 @@ class SqliteStoreBase:
             except sqlite3.DatabaseError as exc:
                 if not delays or not _is_busy(exc):
                     return
+                if slept + delays[0] > busy_timeout:
+                    return
                 time.sleep(delays[0])
+                slept += delays[0]
                 delays = delays[1:]
 
     def _create_schema(self) -> None:
@@ -157,13 +168,13 @@ class SqliteStoreBase:
             for statement in self._SCHEMA_SQL.split(";"):
                 if statement.strip():
                     self._conn.execute(statement)
+            if began:
+                self._conn.execute("COMMIT")
         except BaseException:
             if began:
                 with contextlib.suppress(sqlite3.Error):
                     self._conn.execute("ROLLBACK")
             raise
-        if began:
-            self._conn.execute("COMMIT")
 
     async def _run(self, fn: Callable[..., _T], *args: Any) -> _T:
         """Run synchronous ``fn(conn, *args)`` in a worker thread, serialized and close-safe.

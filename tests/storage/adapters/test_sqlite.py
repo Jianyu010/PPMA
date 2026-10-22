@@ -6,6 +6,7 @@ racing one file, lock contention, cross-connection ``follow`` and cancellation/c
 """
 
 import asyncio
+import contextlib
 import sqlite3
 import time
 from collections.abc import Callable, Coroutine
@@ -318,6 +319,68 @@ def test_open_waits_for_a_released_write_lock_and_reaches_wal(tmp_path: Path) ->
     assert elapsed >= 0.4
     assert mode == "wal"
     assert version == 1
+
+
+def test_open_wal_retry_sleep_stays_within_busy_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The WAL-switch retry sleeps never total more than the configured busy_timeout (#1216).
+
+    ``PRAGMA journal_mode = WAL`` fails BUSY at once while another connection holds the
+    write lock, and the retry backoff used to run its full fixed ~1.6s sleep schedule
+    no matter how small the configured ``busy_timeout`` was. The open's total retry
+    sleep must stay within the bound the store sets at connect. ``time.sleep`` is
+    patched to record sleeps instead of passing time, so the assertion measures the
+    schedule itself, not wall time.
+    """
+    path = str(tmp_path / "ppma.db")
+    sleeps: list[float] = []
+
+    def record_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr("ppma.storage.adapters._sqlite_common.time.sleep", record_sleep)
+
+    holder = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+    holder.execute("PRAGMA busy_timeout = 5000")
+    holder.execute("BEGIN IMMEDIATE")
+    try:
+        # The schema's BEGIN IMMEDIATE also meets the held lock and raises after its
+        # own busy-handler wait; the recorded retry sleeps are what is asserted on.
+        with contextlib.suppress(sqlite3.Error):
+            SqliteStateStore(path, busy_timeout=0.05)
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+    assert sleeps
+    assert sum(sleeps) <= 0.05
+
+
+class _CommitLockedConnection(sqlite3.Connection):
+    """Injected connection whose COMMIT fails like a lock that outlived the busy handler (#1216)."""
+
+    def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
+        if sql.strip().upper() == "COMMIT":
+            raise sqlite3.OperationalError("database is locked")
+        return super().execute(sql, parameters)
+
+
+def test_failed_schema_commit_rolls_back_and_raises(tmp_path: Path) -> None:
+    """A schema COMMIT that fails leaves the constructor's transaction rolled back (#1216).
+
+    The final COMMIT of the schema transaction used to sit outside the try that rolls
+    the constructor's ``BEGIN IMMEDIATE`` back, so a locked COMMIT escaped with the
+    connection still mid-transaction. The constructor must raise and afterwards leave
+    ``in_transaction`` false.
+    """
+    path = str(tmp_path / "ppma.db")
+    conn = sqlite3.connect(
+        path, check_same_thread=False, isolation_level=None, factory=_CommitLockedConnection
+    )
+    with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+        SqliteStateStore(connection=conn)
+    assert conn.in_transaction is False
+    conn.close()
 
 
 # ---------------------------------------------------------------- follow across connections
