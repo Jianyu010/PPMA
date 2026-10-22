@@ -376,8 +376,10 @@ def test_the_workflow_gates_findings_and_files_them_after_the_report() -> None:
     assert "ci_nightly_findings.py" in findings_fetch
     assert "the findings step will skip" in findings_fetch
     # A failed fetch leaves no file behind, and the step that runs regardless demands content:
-    # a truncated body would otherwise reach python3 (#594 review F17).
-    assert "--remove-on-error" in findings_fetch
+    # a truncated body would otherwise reach python3 (#594 review F17). The cleanup is the two
+    # `rm`s, not `--remove-on-error`, which an older curl rejects before fetching (#594 F18).
+    curl_line = next(line for line in findings_fetch.splitlines() if "curl -fsSL" in line)
+    assert "--remove-on-error" not in curl_line
     assert findings_fetch.count('rm -f "$script"') == 2
     # Every attempt is downloaded unmerged, and the script reads only the newest attempt, so a
     # partial re-run still finds the night and two attempts are never mixed (#594 reviews F2, F6).

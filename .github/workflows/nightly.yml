@@ -442,10 +442,12 @@ jobs:
         run: |
           # The findings step runs even when this one fails (`always()`), so a failed fetch must
           # leave no file at all: a truncated body would still pass the step's existence check and
-          # run python3 on half a script (#594 review F17).
+          # run python3 on half a script (#594 review F17). The `rm` before and after curl does
+          # that without `--remove-on-error`, which only exists in curl 7.76 and would make an
+          # older runner skip findings every night (#594 review F18).
           script="$RUNNER_TEMP/nightly/scripts/ci_nightly_findings.py"
           rm -f "$script"
-          if curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors --remove-on-error \
+          if curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
             -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
             -o "$script" \
             "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/ci_nightly_findings.py?ref=$REF"; then
@@ -456,7 +458,7 @@ jobs:
 
       - name: Open, update or close the nightly issue
         id: report
-        # Bounded too (2 + 4 of the job's 14 minutes; each API call has a 30 s timeout): a stalled
+        # Bounded too (2 + 4 of the job's 21 minutes; each API call has a 30 s timeout): a stalled
         # call fails this step, and the last step still runs (#895 review).
         timeout-minutes: 4
         env:
