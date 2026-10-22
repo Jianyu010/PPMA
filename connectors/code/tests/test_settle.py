@@ -17,7 +17,7 @@ from ppma_code.changes import Change
 from ppma_code.github import GitHub
 from ppma_code.manifest import APP, MANIFEST
 from ppma_code.sensor import Sensor
-from ppma_code.settle import MAX_HOLD, QUIET, Settler, fold
+from ppma_code.settle import MAX_ALSO, MAX_HOLD, QUIET, Settler, fold
 
 from .conftest import Repo
 from .test_app import ME, FakeAsker, North
@@ -164,6 +164,46 @@ def test_local_commits_fold_into_the_newest_with_their_subjects() -> None:
     jsonschema.validate(report.payload, declared(report.type))
 
 
+def test_a_report_over_the_also_cap_says_how_many_it_left_out() -> None:
+    changes = [local("commit_made", i, f"a{i}", f"subject {i}") for i in range(26)]
+    folded = fold(changes)
+    report = folded.report
+    assert len(report.payload["also"]) == MAX_ALSO
+    assert report.payload["also_omitted"] == 5
+    assert [a["sha"] for a in report.payload["also"]] == [f"a{i}" for i in range(5, 25)]
+    assert [c.payload["sha"] for c in folded.omitted] == [f"a{i}" for i in range(5)]
+    jsonschema.validate(report.payload, declared(report.type))
+
+
+def test_a_github_report_over_the_cap_counts_its_omitted_too() -> None:
+    round_ = [
+        pr(
+            "review_submitted",
+            i,
+            reviewer=f"r{i}",
+            review="COMMENTED",
+            review_id=i,
+            body="note",
+            truncated=False,
+        )
+        for i in range(26)
+    ]
+    report = fold(round_).report
+    assert len(report.payload["also"]) == MAX_ALSO
+    assert report.payload["also_omitted"] == 5
+    jsonschema.validate(report.payload, declared(report.type))
+
+
+def test_a_fold_within_the_also_cap_leaves_nothing_out() -> None:
+    changes = [local("commit_made", i, f"a{i}", f"subject {i}") for i in range(21)]
+    folded = fold(changes)
+    report = folded.report
+    assert len(report.payload["also"]) == MAX_ALSO
+    assert "also_omitted" not in report.payload
+    assert folded.omitted == ()
+    jsonschema.validate(report.payload, declared(report.type))
+
+
 def test_the_settler_holds_until_quiet_or_too_long_and_lets_urgent_through() -> None:
     settler = Settler()
     settler.add([pr("pr_updated", 0)], T0)
@@ -305,6 +345,18 @@ def test_the_replay_counts_a_day_before_and_after(tmp_path: Path) -> None:
     path = tmp_path / "events.json"
     path.write_text(json.dumps(events))
     assert replay.main([str(path), "--asks-per-event", "2"]) == 0
+
+
+def test_the_replay_counts_what_the_also_cap_left_out() -> None:
+    day = [local("commit_made", i, f"a{i}", f"subject {i}") for i in range(26)]
+    result = replay.replay(day)
+    assert sum(result.before.values()) == 26
+    assert sum(result.after.values()) == 1
+    assert sum(result.folded.values()) == 20
+    assert result.omitted == {f"{APP}.commit_made": 5}
+    assert sum(result.folded.values()) + sum(result.omitted.values()) == 25
+    text = replay.render(result, asks_per_event=2.62, entries_per_event=0.56)
+    assert "| **all** | **26** | **1** | **20** | **5** | **0** | **0** |" in text
 
 
 def test_a_failure_on_an_older_head_does_not_name_the_report() -> None:
