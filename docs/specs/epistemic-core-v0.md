@@ -584,7 +584,7 @@ Growth meets two soft forces, never a wall: trims that compress, and resistance 
   not the Commander: only the Ingestor changes entries (ADR-0019 keeps action from changing
   memory).
 - **One ask carries at most a slice** (#953): the surface has no limit, but one trimming ask
-  does. A surface within `TRIM_SLICE_TOKENS` (32k) is shown whole in one `ingest.trim` ask. A
+  does. A surface within `TRIM_SLICE_TOKENS` (16k, #1148) is shown whole in one `ingest.trim` ask. A
   larger one is cut into slices that each fit: the active entries grouped by category (so merges
   within a category stay possible), whole categories packed into slices in name order, a category
   too large for one slice split by `last_seen`, least recently seen first. Each slice gets its own
@@ -597,11 +597,18 @@ Growth meets two soft forces, never a wall: trims that compress, and resistance 
   and the unit of the resistance levels. Every jurisdiction and Commander call carries the whole
   surface (the gate reads a budgeted slice, §6.1, #950), so the base sets where the soft forces
   start.
-- **The trigger moves** (#953): each trimming pass records the size it left (`surface/size`,
-  `{"after": tokens}`), also when it changed nothing. The next trigger is the base or that size
-  plus 25% (`TRIM_HEADROOM`), whichever is larger. A surface made mostly of lasting entries is
-  then trimmed again only after it has grown by the headroom, not on every commit. One trimming
-  pass at a time; each is recorded with the size before and after.
+- **The trigger moves** (#953): each trimming pass whose every ask answered records the size it left
+  (`surface/size`, `{"after": tokens, "complete": true}`), also when it changed nothing. The next
+  trigger is the base or that size plus 25% (`TRIM_HEADROOM`), whichever is larger. A surface made
+  mostly of lasting entries is then trimmed again only after it has grown by the headroom, not on
+  every commit. **A failure never moves it** (#1148): a pass with a failed ask keeps the last
+  complete pass's result and records `retry_at`, an hour ahead (`TRIM_RETRY`); no trim runs before
+  then, and the next one aims at the same trigger. (Before #1148 a failed pass recorded the size it
+  measured, and live the trigger climbed from 64k to 337k in a day of timed-out asks. A record from
+  then carries no `complete` mark, so its size is not trusted and the trigger is the base until a
+  complete pass.) One trimming pass at a time; each is recorded with the size before and after. A
+  trim ask has 240 s (`TRIM_BUDGET`), twice the default: it runs off the user's path and its answer
+  is long.
 - **The Core's own trim** (#835, #953): whether the asks failed or answered, the Core
   then retires, with no model, every situation whose `until` has passed and that nothing holds:
   it has run its course. It retires nothing still in its time and nothing lasting to make the

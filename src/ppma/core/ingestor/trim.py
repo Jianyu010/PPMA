@@ -11,6 +11,10 @@ ask, at most ``TRIM_CONCURRENCY`` at a time; every answer is applied to the one 
 slice whose ask fails is noted and the others still apply. Whatever the asks did, the Core then
 lets go of the overdue situations itself (``shrink``, #835). The pass is skipped only when every
 ask failed and nothing changed.
+
+Only a trim whose every ask answered records the size it left, which moves the next trigger
+(#953). A trim with a failed ask records the last complete trim's result unchanged and a retry
+time instead (``size.failed_record``, #1148), so failures never ratchet the trigger up.
 """
 
 import asyncio
@@ -31,6 +35,7 @@ from ppma.core.ingestor.surfaces import Surfaces
 from ppma.core.ingestor.trim_slices import TRIM_CONCURRENCY, TRIM_SLICE_TOKENS, slice_ids
 from ppma.core.surface.entry import EventSource
 from ppma.core.surface.render import on_surface
+from ppma.core.surface.size import SIZE_KEY, failed_record
 from ppma.hyper_agent.ports.errors import InferenceError
 
 
@@ -80,6 +85,10 @@ async def trim(
         for a in item.answer.apply
     ]
     deviations = [line for item in asked for line in item.answer.deviations]
+    previous = await runner.state.get(space, SIZE_KEY) if failures else None
+    failed = (
+        failed_record(previous.value if previous is not None else None, now) if failures else None
+    )
 
     def size_basis(after: Surfaces) -> tuple[BasisRef, ...]:
         return (BasisRef("size", f"before={measured} after={after.size()} threshold={threshold}"),)
@@ -99,6 +108,7 @@ async def trim(
         ],
         extra_basis=size_basis,
         trim_threshold=threshold,
+        trim_failed=failed,
     )
     if len(failures) == len(asked) and not proposal.changed:
         return skipped(

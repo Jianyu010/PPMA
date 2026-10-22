@@ -67,10 +67,12 @@ GATE_BUDGET = AskBudget(max_tokens=4096, effort="low")
 Without an effort the gate, the most frequent ask, ran at the engine's own default: on the owner's
 Codex install that was ``xhigh`` from ``~/.codex/config.toml`` (#677, 2026-10-21)."""
 
-TRIM_BUDGET = AskBudget(effort="low")
-"""``ingest.trim``'s effort, with no output cap: a trim's answer lists every retirement and is
-long by design (about 9k output tokens per ask live), so a cap would cut it off and re-ask. Without
-an effort it ran at the engine's own default, ``xhigh`` on the owner's Codex install (#677)."""
+TRIM_BUDGET = AskBudget(max_seconds=240.0, effort="low")
+"""``ingest.trim``'s effort and time, with no output cap: a trim's answer lists every retirement
+and is long by design, so a cap would cut it off and re-ask. Without an effort it ran at the
+engine's own default, ``xhigh`` on the owner's Codex install (#677). A trim runs off the user's
+path, so it gets twice the default 120 s (#1148): live, the slice answers that timed out were
+still writing at 120 s (13-22k output tokens at about 180 tokens/s)."""
 
 BATCH_BUDGET = AskBudget(effort="low")
 """``ingest.batch_extract`` and ``ingest.batch_jurisdiction``'s effort, with no output cap: one
@@ -198,8 +200,11 @@ For every entry you create or change, set:
 - `confidence` (0–1): how sure PPMA should be. What the user or an app stated about itself is
   certain; your own inferences are not, and should rise only with evidence.
 - for situations, `until`: when it will probably stop mattering. Choose a real time from the
-  content (a deadline, the end of the week, the next morning), not a default.
-- `tier` only to override the category default, with the reason.
+  content (a deadline, the end of the week, the next morning), not a default. Every situation
+  gets one, an episode or a status included: without an `until` it never leaves the surface.
+  When the content names no end, give the time by which what follows from it will be done.
+- `tier` only to override the category default, with the reason. Never make a situation, an
+  episode included, `profile` just to keep it: what lasts from it is a pattern, fact or decision.
 
 Apply only verbs that are listed, with their arguments. Give each a short reason.
 
@@ -315,7 +320,9 @@ you can without losing what matters: retire situations that no longer matter, me
 say the same thing, replace many narrow entries with one broader one that keeps their meaning,
 and bring `until` forward where the content allows. There is no size to reach: stop where
 compressing further would lose something that matters. Do not retire what the user or an app
-stated and still holds. Use only the verbs offered."""
+stated and still holds. An app's own record (`origin: app`) stays until its `until` has passed,
+and only its app moves that `until`: leave one with a later `until`, or with none, untouched.
+Use only the verbs offered, and list only the changes you make, a few words per reason."""
 
 TRIM_QUESTION = "Which verb applications compress the surface without losing what matters?"
 

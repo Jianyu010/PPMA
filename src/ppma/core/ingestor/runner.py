@@ -10,7 +10,7 @@ trim, ``shrink``); ``Ingestor.reapply`` runs it again
 on fresh entries from a proposal's replay, with no model call.
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -162,6 +162,7 @@ class Runner:
         may_wake: bool = True,
         unplaced: UnplacedEvent | Sequence[UnplacedEvent] | None = None,
         trim_threshold: int | None = None,
+        trim_failed: Mapping[str, Any] | None = None,
     ) -> SurfaceProposal:
         """Apply the pending applications and the fallback, then build the proposal.
 
@@ -185,6 +186,7 @@ class Runner:
             unplaced=_unplaced_of(unplaced),
             asked=surfaces.asked,
             trim_threshold=trim_threshold,
+            trim_failed=trim_failed,
         )
         return await self.replay(replay, surfaces, registered)
 

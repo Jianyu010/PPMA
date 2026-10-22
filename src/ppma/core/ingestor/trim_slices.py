@@ -16,8 +16,11 @@ from collections.abc import Mapping, Sequence
 from ppma.core.surface.entry import Entry
 from ppma.core.surface.render import OpenWorkItem, estimate_tokens, on_surface, render_entry
 
-TRIM_SLICE_TOKENS = 32_000
-"""The most rendered surface one ``ingest.trim`` ask carries, in estimated tokens."""
+TRIM_SLICE_TOKENS = 16_000
+"""The most rendered surface one ``ingest.trim`` ask carries, in estimated tokens. A trim's
+answer grows with what it sees: live on Codex (``gpt-6-luna``, 2026-10-22) a 32k slice answered
+with 13-22k output tokens at about 180 tokens/s, and the slices whose answer passed 120 s timed
+out (#1148); half the slice halves the answer."""
 
 TRIM_CONCURRENCY = 4
 """How many slice asks of one trim run at a time."""

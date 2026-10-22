@@ -4,10 +4,13 @@ from typing import Any
 
 import pytest
 
+from ppma.core.decisions import Delta
 from ppma.core.ingestor import trim as trim_module
+from ppma.core.ingestor.surfaces import load as load_surfaces
 from ppma.core.ingestor.trim_slices import entry_tokens, slice_ids
 from ppma.core.surface.entry import Entry, EventSource, Hold, Lifecycle, Origin, Tier, Times
-from ppma.core.surface.size import SIZE_KEY
+from ppma.core.surface.render import DEFAULT_THRESHOLD
+from ppma.core.surface.size import SIZE_KEY, TRIM_RETRY, complete_record, next_trigger, trigger_of
 from ppma.hyper_agent.ports.ask import AskRequest
 from ppma.hyper_agent.ports.errors import BudgetExhaustedError, PermanentInferenceError
 from ppma_contracts.flow import Sensitivity
@@ -22,6 +25,7 @@ from tests.core.ingestor.helpers import (
     entry,
     seed,
     tasks,
+    write,
 )
 
 pytestmark = pytest.mark.anyio
@@ -76,7 +80,7 @@ async def test_trim_retires_moves_until_and_records_the_size() -> None:
     assert size.ref.endswith("threshold=64000")
     # #953: what the trim left moves the next trigger.
     after = int(size.ref.split("after=")[1].split()[0])
-    assert delta(proposal, SIZE_KEY)["after"] == after
+    assert delta(proposal, SIZE_KEY) == complete_record(after, at(0))
     decision = delta(proposal, f"skeleton/nodes/{DECISION}")
     assert {"kind": "caused", "to": OVERSIZE} in decision["links"]
     assert proposal.external_changed is True
@@ -142,7 +146,65 @@ async def test_a_timed_out_trim_retires_only_the_overdue_situations() -> None:
     assert "time had passed" in (changed["old1"].lifecycle.reason or "")
     assert "ask time budget exhausted" in proposal.rationale
     assert "core trim: retired 2 overdue situations" in proposal.rationale
-    assert "after" in delta(proposal, SIZE_KEY)
+    # #1148: a trim with a failed ask records no size, so the trigger stays; it retries later.
+    assert delta(proposal, SIZE_KEY) == {"retry_at": (at(0) + TRIM_RETRY).isoformat()}
+
+
+async def test_a_failed_trim_keeps_the_last_complete_trims_result() -> None:
+    """#1148: the size the last complete trim left, and so the trigger, survive a failed trim."""
+    overdue = _aged(entry("old1", until=at(-2), text="A situation whose time passed"), -80)
+    ingestor, _, state = build({"ingest.trim": BudgetExhaustedError("ask time budget exhausted")})
+    await seed(state, overdue)
+    last = complete_record(100_000, at(-5))
+    await write(state, SPACE, [Delta(SIZE_KEY, last)])
+
+    proposal = await ingestor.trim(
+        SPACE, measured=200_000, threshold=125_000, decision_id=DECISION, caused_by=OVERSIZE
+    )
+
+    assert not entries_of(proposal)["old1"].active
+    recorded = delta(proposal, SIZE_KEY)
+    assert recorded == {**last, "retry_at": (at(0) + TRIM_RETRY).isoformat()}
+    assert trigger_of(recorded, 64_000) == next_trigger(100_000, 64_000)
+
+
+async def test_episodes_past_their_until_bring_an_oversize_surface_below_the_trigger() -> None:
+    """A surface made of app episodes over the trigger, the trim ask timing out: every episode
+    whose ``until`` has passed leaves (#835), the ones still in their time and the held one stay,
+    and what is left is under the trigger. ``until`` alone decides (owner, #1148)."""
+    episodes = [
+        _aged(
+            entry(
+                f"ep{n:02}",
+                category="episode",
+                text=f"PR #{n} was pushed again with checks pending, a routine round of review",
+                origin=Origin.APP,
+                source_app="code",
+                until=at(-1 - n / 10),
+            ),
+            -10,
+        )
+        for n in range(30)
+    ]
+    current = _aged(entry("now1", category="episode", text="PR #99 merged", until=at(6)), -1)
+    held = _held("h1")
+    ingestor, _, state = build({"ingest.trim": BudgetExhaustedError("ask time budget exhausted")})
+    await seed(state, *episodes, current, held)
+    loaded = await load_surfaces(state, SPACE, thresholds={}, default=DEFAULT_THRESHOLD)
+    measured = loaded.size()
+    threshold = measured // 2
+
+    proposal = await ingestor.trim(
+        SPACE, measured=measured, threshold=threshold, decision_id=DECISION, caused_by=OVERSIZE
+    )
+
+    changed = entries_of(proposal)
+    assert sorted(changed) == sorted(item.entry_id for item in episodes)
+    assert not any(item.active for item in changed.values())
+    size = next(ref for ref in proposal.basis if ref.kind == "size")
+    after = int(size.ref.split("after=")[1].split()[0])
+    assert after < threshold
+    assert "core trim: retired 30 overdue situations" in proposal.rationale
 
 
 async def test_the_core_trim_never_retires_what_it_may_not() -> None:
@@ -277,6 +339,9 @@ async def test_a_failed_slice_is_noted_and_the_others_apply(
     assert proposal.skipped is None
     assert sorted(entries_of(proposal)) == ["f1"]
     assert "ingest.trim slice 2/2: too slow" in proposal.rationale
+    # #1148: one failed slice is enough to keep the trigger where it was.
+    assert "after" not in delta(proposal, SIZE_KEY)
+    assert "retry_at" in delta(proposal, SIZE_KEY)
 
 
 async def test_a_sliced_trim_is_skipped_only_when_every_slice_failed(

@@ -9,9 +9,10 @@ or an entry became ``unplaced`` (rule 12, #262). The facade commits them; the In
 does.
 """
 
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -24,7 +25,7 @@ from ppma.core.skeleton.links import node_key, skeleton_deltas
 from ppma.core.skeleton.nodes import Node, decision_node, entry_node, event_node
 from ppma.core.surface.entry import AwareUtc, Entry
 from ppma.core.surface.primitives import Actor
-from ppma.core.surface.size import SIZE_KEY
+from ppma.core.surface.size import SIZE_KEY, complete_record
 from ppma.storage.ports.read import StateReader
 from ppma_contracts.base import RESERVED_NAMESPACES
 from ppma_contracts.envelope import Message
@@ -107,6 +108,9 @@ class Replay:
     """A trimming pass's trigger (the size it passed): once the applications ran, the Core lets
     go of what has run its course itself (``shrink``, #835), and the proposal records the size
     the trim left (``SIZE_KEY``), which moves the next trigger (#953)."""
+    trim_failed: Mapping[str, Any] | None = None
+    """For a trim with a failed ask, the ``SIZE_KEY`` value it records instead of its size: the
+    last complete trim's result and a retry time, so a failure never moves the trigger (#1148)."""
 
 
 @dataclass(frozen=True)
@@ -239,8 +243,11 @@ async def build(
     deltas.extend(await _timer_deltas(state, replay.space, surfaces, changed))
     deltas.extend(extra_deltas)
     if replay.trim_threshold is not None:
-        # #953: what the trim left moves the next trigger, so it is not repeated every commit.
-        deltas.append(Delta(key=SIZE_KEY, value={"after": surfaces.size(), "at": now.isoformat()}))
+        # #953: what a complete trim left moves the next trigger, so it is not repeated every
+        # commit; a trim with a failed ask leaves the trigger and waits to retry (#1148).
+        failed = replay.trim_failed
+        size = dict(failed) if failed is not None else complete_record(surfaces.size(), now)
+        deltas.append(Delta(key=SIZE_KEY, value=size))
 
     nodes: list[Node] = [
         event_node(message, summary, at=message.occurred_at)

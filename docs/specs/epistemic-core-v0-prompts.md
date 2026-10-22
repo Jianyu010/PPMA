@@ -275,8 +275,11 @@ Context: `CATEGORIES`, `VERBS`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`,
 > - `confidence` (0–1): how sure PPMA should be. What the user or an app stated about itself is
 >   certain; your own inferences are not, and should rise only with evidence.
 > - for situations, `until`: when it will probably stop mattering. Choose a real time from the
->   content (a deadline, the end of the week, the next morning), not a default.
-> - `tier` only to override the category default, with the reason.
+>   content (a deadline, the end of the week, the next morning), not a default. Every situation
+>   gets one, an episode or a status included: without an `until` it never leaves the surface.
+>   When the content names no end, give the time by which what follows from it will be done.
+> - `tier` only to override the category default, with the reason. Never make a situation, an
+>   episode included, `profile` just to keep it: what lasts from it is a pattern, fact or decision.
 >
 > Apply only verbs that are listed, with their arguments. Give each a short reason.
 >
@@ -294,6 +297,11 @@ Context: `CATEGORIES`, `VERBS`, `SURFACE_EXTERNAL`, `SURFACE_INTERNAL`,
 The last paragraph is single-event only (`RESPONDS_ADDITION`); batch intake (§4) keeps the
 paragraphs above it. A non-empty `unplaced` on an app event marks the entries the event created,
 or an `episode` the Core creates (spec §14 rule 12, #262).
+
+The `until` and `tier` lines are strict about leaving `until` out (#1148, owner): `until` is the
+only thing that lets a situation leave the surface (no age-out, no size limit), and live on
+2026-10-22, 740 of 816 episodes on the surface had none, 478 of them because jurisdiction had
+moved them to `profile` ("dated project history").
 
 For a `user.*` event that still reaches this stage — §2a's one ask replaced it elsewhere; a
 continuation resuming from a gate checkpoint (#405) keeps it — the last paragraph is this one
@@ -669,10 +677,16 @@ block (`{"part": n, "of": m}`) follows it, and the framing gains:
 > say the same thing, replace many narrow entries with one broader one that keeps their meaning,
 > and bring `until` forward where the content allows. There is no size to reach: stop where
 > compressing further would lose something that matters. Do not retire what the user or an app
-> stated and still holds. Use only the verbs offered.
+> stated and still holds. An app's own record (`origin: app`) stays until its `until` has passed,
+> and only its app moves that `until`: leave one with a later `until`, or with none, untouched.
+> Use only the verbs offered, and list only the changes you make, a few words per reason.
 
 Same answer shape as 3. Budget (#677): effort `low` and no output cap (`TRIM_BUDGET`): a trim's
-answer lists every retirement and is long by design, so a cap would cut it off and re-ask.
+answer lists every retirement and is long by design, so a cap would cut it off and re-ask. It has
+240 s, twice the default (#1148): live on Codex the 32k slices answered with 13-22k output tokens
+at about 180 tokens/s, and the ones still writing at 120 s timed out. Slices are now 16k, and the
+framing names rule 10 (an app's record stays until its `until`), because most of the dropped
+verbs in those answers were retirements of app records still in their time or without one.
 
 ## 8. Mission (`mission.run`)
 

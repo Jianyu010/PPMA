@@ -22,8 +22,9 @@ from ppma.core.surface.size import (
     DEFAULT_TRIM_THRESHOLD,
     RESISTANCE_STICKS,
     SIZE_KEY,
-    next_trigger,
+    last_after,
     resistance_level,
+    trigger_of,
 )
 from ppma.storage.ports.read import StateReader, StateRecord
 
@@ -148,10 +149,8 @@ class SurfaceGrowth:
 
     async def _trigger(self, space: str) -> tuple[int | None, int]:
         record = await self._state.get(space, SIZE_KEY)
-        after = record.value.get("after") if record is not None else None
-        if not isinstance(after, int) or isinstance(after, bool) or after < 0:
-            return None, self._base
-        return after, next_trigger(after, self._base)
+        value = record.value if record is not None else None
+        return last_after(value), trigger_of(value, self._base)
 
     async def snapshot(self, space: str, *, days: int = 7) -> dict[str, Any]:
         """Last ``days`` UTC calendar days through now (today is partial), at most 366."""
