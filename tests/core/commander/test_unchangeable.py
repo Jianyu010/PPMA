@@ -159,3 +159,61 @@ def test_an_ask_may_offer_adding_it_and_the_user_changing_the_original() -> None
     proposal = asyncio.run(_wake([ask]))
     assert [draft.type for draft in proposal.commands] == ["ui.ask"]
     assert _unmet(proposal) == []
+
+
+def test_one_hand_over_option_does_not_excuse_another_that_offers_the_change() -> None:
+    ask = _tool(
+        "ui.ask",
+        {
+            "question": "What now with the tennis block?",
+            "options": ["Move it to 3pm", "I'll move it myself"],
+        },
+    )
+    proposal = asyncio.run(_wake([ask]))
+    assert proposal.commands == ()
+    assert [ref for ref, _ in _unmet(proposal)] == [f"{EVENTKIT}.ui.ask"]
+
+
+def test_an_ask_naming_the_item_without_binding_it_is_still_dropped() -> None:
+    ask = command(
+        EVENTKIT,
+        "ui.ask",
+        {"question": "Move or delete tennis?", "options": ["Move tennis", "Delete tennis"]},
+        about=(),
+    )
+    proposal = asyncio.run(_wake([ask]))
+    assert proposal.commands == ()
+    assert [ref for ref, _ in _unmet(proposal)] == [f"{EVENTKIT}.ui.ask"]
+
+
+def test_a_move_naming_the_item_under_another_argument_is_dropped() -> None:
+    move = command(EVENTKIT, MOVE, {"event": ITEM, "start": "2026-10-17T14:00:00Z"}, about=())
+    proposal = asyncio.run(_wake([move]))
+    assert proposal.commands == ()
+    assert [ref for ref, _ in _unmet(proposal)] == [f"{EVENTKIT}.{MOVE}"]
+
+
+def test_a_plan_may_not_install_a_move_of_a_read_only_item() -> None:
+    async def scenario() -> None:
+        state = InMemoryStateStore(clock=clock)
+        await seed_system(state, (eventkit_manifest(),))
+        await seed(state, SPACE, [entry_delta(read_only())])
+        plan = {
+            "op": "install",
+            "plan_id": "shift-tennis",
+            "about": ["s1"],
+            "steps": [
+                {
+                    "step_id": "move",
+                    "kind": "effect",
+                    "at": "2026-10-23T09:00:00+00:00",
+                    "command": {"target": EVENTKIT, "type": MOVE, "args": {"id": ITEM}},
+                }
+            ],
+        }
+        agent = FakeAgent({"command.decide": decide(plans=[plan])}, clock=clock)
+        proposal = await commander(state, agent).wake(SPACE, woke())
+        assert proposal.plans == ()
+        assert any("not change" in (ref.note or "") for ref in proposal.basis)
+
+    asyncio.run(scenario())

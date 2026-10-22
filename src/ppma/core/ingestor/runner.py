@@ -190,6 +190,7 @@ class Runner:
     ) -> SurfaceProposal:
         """Run a replay's applications on ``surfaces`` and build its proposal."""
         now = self.clock()
+        before = frozenset(surfaces.entries)
         applications = apply_all(
             surfaces.entries,
             replay.pending,
@@ -199,7 +200,7 @@ class Runner:
         )
         lines = [*replay.notes, *applications.lines()]
         # #1092: an item the app can read but not change says so on the entry it shaped.
-        lines.extend(mark_unchangeable(surfaces.entries, replay.events))
+        lines.extend(mark_unchangeable(surfaces.entries, replay.events, before))
         # ADR-0039: who holds a piece of work, from the events' typed facts alone.
         lines.extend(
             apply_holding(

@@ -6,7 +6,7 @@ import json
 import pytest
 
 from ppma.core.ingestor import prompts
-from ppma.core.surface.entry import Origin, Tier
+from ppma.core.surface.entry import Claim, Origin, Tier
 from ppma.hyper_agent.ports.ask import JsonShape
 from ppma.hyper_agent.ports.errors import PermanentInferenceError, TransientInferenceError
 from ppma_contracts.envelope import ResourceRef
@@ -995,3 +995,60 @@ async def test_a_ppma_event_names_no_app_it_came_in() -> None:
     proposal = await ingestor.ingest(SPACE, report, skip_gate=True, decision_id=DECISION)
     wake = delta(proposal, f"surface/wake/{DECISION}")
     assert not [ref for ref in wake["refs"] if ref.startswith("from:")]
+
+
+async def test_an_older_entry_the_event_only_reinforced_is_not_marked_read_only() -> None:
+    """#1092 review F2: only the item's own entry carries the fact, never a reinforced one."""
+    from ppma.core.ingestor.changeability import mark_unchangeable
+
+    event = message(
+        kind="eventkit.event_added",
+        app="eventkit",
+        payload={"id": "ev-1", "title": "Tennis", "calendar": "Gmail", "ppma": False},
+    )
+    ingestor, _, _ = build(
+        {
+            "ingest.gate": gate("digest", ["commitment"], "a new tennis block"),
+            "ingest.extract": extract(record("commitment", "Tennis with Alex")),
+            "ingest.jurisdiction": jurisdiction(observe(0, 0.8)),
+        }
+    )
+    proposal = await ingestor.ingest(SPACE, event, skip_gate=False, decision_id=DECISION)
+    entries = dict(entries_of(proposal))
+    created = entries["e0001"]
+    plain = created.model_copy(update={"claim": Claim(text="Tennis with Alex.", data={})})
+    # Present before this replay, only reinforced by the event: never the item's own entry.
+    assert mark_unchangeable({"e0001": plain}, [event], before=frozenset({"e0001"})) == ()
+    # New in this replay and shaped by the event: it is the item's own entry.
+    assert mark_unchangeable({"e0001": plain}, [event], before=frozenset())
+
+
+async def test_a_calendar_switched_on_later_takes_the_mark_off() -> None:
+    """#1094/#1092 review F3: a `writable` event clears the mark an earlier read-only one set."""
+    from ppma.core.ingestor.changeability import mark_unchangeable
+
+    ingestor, _, _ = build(
+        {
+            "ingest.gate": gate("digest", ["commitment"], "a new tennis block"),
+            "ingest.extract": extract(record("commitment", "Tennis with Alex")),
+            "ingest.jurisdiction": jurisdiction(observe(0, 0.8)),
+        }
+    )
+    event = message(
+        kind="eventkit.event_added",
+        app="eventkit",
+        payload={"id": "ev-1", "title": "Tennis", "calendar": "Gmail", "ppma": False},
+    )
+    proposal = await ingestor.ingest(SPACE, event, skip_gate=False, decision_id=DECISION)
+    entries = dict(entries_of(proposal))
+    assert entries["e0001"].claim.data["changeable"] is False
+
+    later = message(
+        kind="eventkit.event_changed",
+        app="eventkit",
+        payload={"id": "ev-1", "calendar": "Gmail", "ppma": False, "writable": True},
+    )
+    notes = mark_unchangeable(entries, [later])
+    assert notes
+    assert "changeable" not in entries["e0001"].claim.data
+    assert "not change it" not in entries["e0001"].claim.text

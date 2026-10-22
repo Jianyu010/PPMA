@@ -83,6 +83,7 @@ this rule is the Core's backstop, recorded like any held-back ask.
 """
 
 import logging
+import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -162,7 +163,18 @@ RULE_2_TITLE = "About your request"
 READ_ONLY_ACTIONS = ("move", "delete", "remove", "reschedule", "cancel")
 """Words in a ``ui.ask`` that offer changing a read-only item (#1092)."""
 
-READ_ONLY_SELF = ("yourself", "myself", "on your own", "your self")
+READ_ONLY_SELF = (
+    "yourself",
+    "myself",
+    "on your own",
+    "your self",
+    "could you",
+    "can you",
+    "will you",
+    "would you",
+    "you move",
+    "you delete",
+)
 """Words that leave the change to the user: asking that is the allowed fallback (#1092)."""
 
 READ_ONLY_REASON = (
@@ -177,6 +189,17 @@ READ_ONLY_ASK_REASON = (
     "themselves"
 )
 """Why an ask that offers moving/deleting a read-only item is dropped (#1092)."""
+
+
+def _strings(value: object) -> list[str]:
+    """Every string in a command's arguments, however deep."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [text for item in value.values() for text in _strings(item)]
+    if isinstance(value, list):
+        return [text for item in value for text in _strings(item)]
+    return []
 
 
 def is_read_only(entry: Entry) -> bool:
@@ -211,21 +234,38 @@ def names_item(entry: Entry, item_id: str) -> bool:
     )
 
 
+def _offers_change(text: str) -> bool:
+    """Whether a line offers PPMA changing the item: an action word, no hand-over to the user."""
+    folded = text.casefold()
+    if not any(action in folded for action in READ_ONLY_ACTIONS):
+        return False
+    return not any(allowed in folded for allowed in READ_ONLY_SELF)
+
+
 def _ask_offers_change(answered: CommandAnswer) -> bool:
     """Whether a ``ui.ask`` offers PPMA moving/deleting a read-only item (#1092).
 
-    The user changing the original is the allowed fallback: an option saying "yourself" or
-    "myself" is not PPMA doing it. The question is read too: "move or delete the tennis block?"
-    offers it even without options.
+    Each option is judged on its own: one option handing the change to the user ("I'll move it
+    myself") never excuses another that offers PPMA doing it. With no options the question is
+    judged: "move or delete the tennis block?" offers it. With options, they are what PPMA acts
+    on, so a question that also asks the user ("or will you do it yourself?") does not decide.
     """
-    parts = [str(answered.args.get("question", ""))]
     options = answered.args.get("options")
-    if isinstance(options, list):
-        parts.extend(str(option) for option in options)
-    text = " ".join(parts).casefold()
-    if not any(action in text for action in READ_ONLY_ACTIONS):
-        return False
-    return not any(allowed in text for allowed in READ_ONLY_SELF)
+    lines = [str(option) for option in options] if isinstance(options, list) else []
+    if not lines:
+        lines = [str(answered.args.get("question", ""))]
+    return any(_offers_change(line) for line in lines)
+
+
+def _mentions(entry: Entry, text: str) -> bool:
+    """Whether ``text`` names the entry's item: a word of its claim (before the read-only fact)."""
+    claim = entry.claim.text.casefold().split("ppma can read it")[0]
+    words = {w for w in re.findall(r"[\w']+", claim) if len(w) >= 4 and w not in _FACT_WORDS}
+    return bool(words & set(re.findall(r"[\w']+", text.casefold())))
+
+
+_FACT_WORDS = frozenset({"your", "calendar", "list", "that", "this", "with", "from"})
+"""Words of the read-only fact and filler that do not identify an item (#1092)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -421,23 +461,25 @@ class _Assembly:
         return None
 
     def _read_only_entries(self, answered: CommandAnswer) -> list[tuple[str, Entry]]:
-        """The read-only entries this command names, by ``about``/``premises`` or item id."""
+        """The read-only entries this command names: by ``about``/``premises``, by an item id in
+        any string argument, and, for an ask bound to nothing, by what its text mentions."""
         found: list[tuple[str, Entry]] = []
         named = (*answered.about, *answered.premises)
         for entry_id in dict.fromkeys(named):
             entry = self._view.entries.get(entry_id)
             if entry is not None and entry.active and is_read_only(entry):
                 found.append((entry_id, entry))
-        item_id = answered.args.get("id")
-        if isinstance(item_id, str) and item_id.strip():
-            for entry_id, entry in sorted(self._view.entries.items()):
-                if (
-                    entry.active
-                    and is_read_only(entry)
-                    and names_item(entry, item_id.strip())
-                    and all(entry_id != seen for seen, _ in found)
-                ):
-                    found.append((entry_id, entry))
+        values = [v.strip() for v in _strings(answered.args) if v.strip()]
+        text = " ".join(values) if answered.type == UI_ASK else ""
+        for entry_id, entry in sorted(self._view.entries.items()):
+            if not entry.active or not is_read_only(entry):
+                continue
+            if any(entry_id == seen for seen, _ in found):
+                continue
+            if any(names_item(entry, value) for value in values) or (
+                not named and text and _mentions(entry, text)
+            ):
+                found.append((entry_id, entry))
         return found
 
     def _read_only_note(self, answered: CommandAnswer) -> str | None:
@@ -820,7 +862,8 @@ class _Assembly:
             )
             if any(step.kind == "effect" for step in op.steps):
                 held = (
-                    self._effect_note(op.about)
+                    self._plan_read_only_note(op)
+                    or self._effect_note(op.about)
                     or self._plan_flow_note(op)
                     or self._plan_hold_note(op)
                 )
@@ -838,6 +881,23 @@ class _Assembly:
                 )
             )
         return tuple(ops)
+
+    def _plan_read_only_note(self, op: PlanOp) -> str | None:
+        """Why a plan may not install an effect step on a read-only item, or ``None`` (#1092)."""
+        for step in op.steps:
+            command = step.command
+            if step.kind != "effect" or command is None:
+                continue
+            draft = CommandAnswer(
+                target=command.target,
+                type=command.type,
+                args=command.args,
+                about=list(dict.fromkeys(op.about)),
+            )
+            note = self._read_only_note(draft)
+            if note is not None:
+                return note
+        return None
 
     def _plan_flow_note(self, op: PlanOp) -> str | None:
         """Rule 13 for each effect step's command of a plan being installed or amended."""
