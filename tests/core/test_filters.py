@@ -253,3 +253,83 @@ def test_a_filter_is_lifted_once_and_a_repeated_exception_counts_once() -> None:
     assert ops[1].root is not None
     assert ops[1].root.noise == 24
     assert [str(ref.note) for ref in unmet] == ["filter 'old' is lifted twice in this answer"]
+
+
+_ALL_CODE = "code:*"
+_NIGHTLY = "code:*|label=nightly-failure"
+
+
+def _requested(match: str, *exceptions: str, filter_id: str = "mine") -> dict[str, Any]:
+    return {
+        "op": "install",
+        "filter_id": filter_id,
+        "match": match,
+        "except": list(exceptions),
+        "reason": "the user asked",
+        "requested": True,
+    }
+
+
+def test_an_app_wide_pattern_matches_every_type_of_its_app() -> None:
+    review = _message("code", "code.review_submitted", {"repo": "o/r", "kind": "pr"})
+    nightly = _message("code", "code.issue_opened", {"labels": ["nightly-failure"]})
+    mail = _message("gmail", "gmail.message_received", {})
+    assert filters.hit(_ALL_CODE, filters.patterns_of(review))
+    assert not filters.hit(_ALL_CODE, filters.patterns_of(mail))
+    assert filters.hit(_NIGHTLY, filters.patterns_of(nightly))
+    assert not filters.hit(_NIGHTLY, filters.patterns_of(review))
+    item = _filter("mine", _ALL_CODE).model_copy(
+        update={"exceptions": (_NIGHTLY,), "set_by": "user", "root": None}
+    )
+    assert item.matches(filters.patterns_of(review))
+    assert not item.matches(filters.patterns_of(nightly))
+    assert filters.covered("code:code.pr_updated|repo=o/r", (item,))
+    assert filters.describe(_NIGHTLY) == "code events labelled nightly-failure"
+
+
+def test_a_requested_filter_installs_only_on_the_users_word_and_needs_no_root() -> None:
+    """#1116: the user's request is the filter's ground; a learned wake cannot claim it."""
+    answer = CommanderAnswer.model_validate({"filters": [_requested(_ALL_CODE, _NIGHTLY)]})
+    ops, unmet = validate(answer.filters, FilterView(), ids=lambda: "generated")
+    assert ops == ()
+    assert "only on the user's own request" in str(unmet[0].note)
+    ops, unmet = validate(answer.filters, FilterView(), ids=lambda: "generated", by_user=True)
+    assert unmet == ()
+    (op,) = ops
+    assert op.set_by == "user"
+    assert op.root is None
+    assert op.exceptions == (_NIGHTLY,)
+
+
+@pytest.mark.parametrize(
+    ("match", "exceptions", "problem"),
+    [
+        ("inbox:*", (), "always reach PPMA"),
+        ("notes:user.request", (), "always reach PPMA"),
+        ("code", (), "is not a pattern"),
+        ("code:*|colour=red", (), "unknown field"),
+        (_ALL_CODE, ("gmail:*|label=x",), "not a narrower pattern"),
+    ],
+)
+def test_a_requested_filter_still_needs_a_well_formed_pattern(
+    match: str, exceptions: tuple[str, ...], problem: str
+) -> None:
+    answer = CommanderAnswer.model_validate({"filters": [_requested(match, *exceptions)]})
+    ops, unmet = validate(answer.filters, FilterView(), ids=lambda: "generated", by_user=True)
+    assert ops == ()
+    assert problem in str(unmet[0].note)
+
+
+def test_a_users_filter_is_lifted_only_on_their_word() -> None:
+    """Invariant 11: learning (a noise or probe wake) never lifts what the user set."""
+    pinned = _filter("mine", _ALL_CODE).model_copy(update={"set_by": "user", "root": None})
+    view = FilterView(filters={"mine": pinned})
+    answer = CommanderAnswer.model_validate(
+        {"filters": [{"op": "lift", "filter_id": "mine", "reason": "probes digested"}]}
+    )
+    ops, unmet = validate(answer.filters, view, ids=lambda: "generated")
+    assert ops == ()
+    assert "only their word lifts it" in str(unmet[0].note)
+    ops, _ = validate(answer.filters, view, ids=lambda: "generated", by_user=True)
+    assert [(op.op, op.filter_id) for op in ops] == [("lift", "mine")]
+    assert filters.gate_block_rows((pinned,), {}, _NOW)[0]["set_by"] == "user"

@@ -99,3 +99,40 @@ connectors (rejected: invariant 1, apps report facts and PPMA decides).
   per event.
 - Tallies grow with distinct senders; they are small records, and pruning them is future work if
   a space shows it matters.
+
+## Amendment 1 (2026-10-22, PPMA#1116)
+
+- Status: Accepted (owner, 2026-10-22, #1116: "the Core installs a real pipeline filter (ADR-0042
+  intake filters …) … pinned as user-set (invariant 11)")
+
+**Why.** The owner asked PPMA "stop paying attention to regular PRs and Issue updates. Only tell
+me if a nightly run fails". PPMA answered "Noted" and changed nothing: point 3 lets a filter rest
+only on the gate's noise verdicts, so a request had no state to change, and the PR notices went on.
+A user's standing request is better ground than any root, and it is theirs, not learned.
+
+1. **A user's filter.** On a wake that carries the user's own words (`user_request` or `answer`),
+   the Commander may answer `filters[]` op `install` with `requested: true`. The Core installs it
+   with no root (`root: null`, `set_by: user`). Its `match` need not have been seen yet, and may
+   name every type of an app (`code:*`); an exception may too (`code:*|label=nightly-failure`),
+   and only needs to be of the same app. Every other check stands: a well-formed pattern, an app's
+   own facts only (point 2), one filter per pattern. A `requested` install on any other wake is
+   unmet.
+2. **Pinned (invariant 11).** A lift of a user's filter is accepted only on a wake that carries
+   the user's own words; on a `noise_pattern`, `filter_probe` or any other wake it is unmet with
+   the reason. It has no probe (point 6): the user asked not to hear of those events, so none goes
+   to the gate, and the gate's verdicts never wake the Commander over it.
+3. **The Core says what it set.** When a user's filter is installed or lifted, the Core adds its
+   own `ui.notify` to the app the request came in (the inbox otherwise): what PPMA will no longer
+   tell the user about, what it still will, the filter's id, and that asking lifts it. It goes out
+   after the rule 2 repeat check, so the Core's exact words are never dropped as a repeat. An early
+   (fast) wake changes no filter, so it drops that notice too.
+4. **Known everywhere it is read.** The record (`filters/active/<id>`, `set_by: user`) is the one
+   copy: the Runtime holds by it, the Commander's `FILTERS` rows show it with `set_by: user` and
+   `pinned: true`, the gate's rows with `set_by: user`, `explain` on a held event names it, and
+   `GET /_local/filters` lists it. Installing, lifting and narrowing go through `filters[]` and the
+   Committer only.
+5. **Facts to group by.** The `code` connector's events carry the item's `labels`, so a nightly
+   failure issue (`nightly-failure`) is a pattern of its own.
+
+Point 8's "an owner pin on a filter is not part of v0" is superseded for filters the user asks for;
+a learned filter is still lifted by the Commander on its own wakes.

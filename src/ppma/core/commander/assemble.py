@@ -98,6 +98,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
+from ppma.core import filters as intake
 from ppma.core.asking import Cost
 from ppma.core.commander import allowlist, asked, failures
 from ppma.core.commander.answers import (
@@ -107,7 +108,7 @@ from ppma.core.commander.answers import (
     PlanOpAnswer,
 )
 from ppma.core.commander.call import SpaceView, entry_key
-from ppma.core.commander.filter_ops import FilterOp
+from ppma.core.commander.filter_ops import FILTER_NOTICE_RATIONALE, USER_WAKE_KINDS, FilterOp
 from ppma.core.commander.filter_ops import validate as validate_filters
 from ppma.core.commander.holding import (
     CLAIM_CONFIDENCE,
@@ -1049,7 +1050,12 @@ class _Assembly:
 
     def filters(self, answered: CommanderAnswer) -> tuple[FilterOp, ...]:
         """The valid intake filter ops (ADR-0042); each dropped one is unmet with its reason."""
-        ops, unmet = validate_filters(answered.filters, self._view.filters, ids=self._settings.ids)
+        ops, unmet = validate_filters(
+            answered.filters,
+            self._view.filters,
+            ids=self._settings.ids,
+            by_user=bool(USER_WAKE_KINDS.intersection(self._woke_by.kinds)),
+        )
         for ref in unmet:
             self.unmet.append(f"{ref.ref}: {ref.note}")
             self.unmet_refs.append(ref)
@@ -1307,6 +1313,43 @@ class _Assembly:
                 fixed_text=True,
             )
 
+    def tell_filters(self, ops: Sequence[FilterOp]) -> None:
+        """A user's filter installed or lifted is told to the user in the Core's own words: what
+        PPMA will no longer tell them, what it still will, and how to undo it (#1116)."""
+        lines: list[str] = []
+        about: list[str] = []
+        for op in ops:
+            if op.op == "install" and op.set_by == "user":
+                line = f"I will no longer tell you about {intake.describe(op.match)}"
+                if op.exceptions:
+                    kept = ", ".join(intake.describe(item) for item in op.exceptions)
+                    line += f"; I will still tell you about {kept}"
+                lines.append(f"{line} (filter {op.filter_id}).")
+                about.extend(op.about)
+            elif op.op == "lift" and (found := self._view.filters.filters.get(op.filter_id)):
+                if found.pinned:
+                    lines.append(
+                        f"I will tell you about {intake.describe(found.match)} again "
+                        f"(filter {op.filter_id} lifted)."
+                    )
+        if not lines:
+            return
+        if any(op.op == "install" and op.set_by == "user" for op in ops):
+            lines.append("Ask me to lift it whenever you want to hear about them again.")
+        # Where the user asked; the inbox when the words came from no app they use here.
+        target = next(iter(self._woke_by.requesting_apps), INBOX_APP)
+        self.command(
+            CommandAnswer(
+                target=target,
+                type=UI_NOTIFY,
+                args={"title": "Intake filter", "body": " ".join(lines), "severity": "info"},
+                about=list(dict.fromkeys(about)),
+                confidence=1.0,
+            ),
+            rationale=FILTER_NOTICE_RATIONALE,
+            fixed_text=True,
+        )
+
     def relied_on(self, review: str) -> tuple[str, ...]:
         keys = [entry_key(entry_id) for entry_id in self.about]
         keys.extend(entry_key(entry_id) for entry_id in sorted(self.content_dependencies))
@@ -1411,6 +1454,8 @@ def assemble(
                 "rule 2: the PPMA inbox already answered this request in the feed; not told twice",
             )
         work.commands.clear()
+    # After the repeat check: the Core's exact words on the filter replace a model's "Noted".
+    work.tell_filters(filter_ops)
     for wanted in answer.unmet:
         if wanted.strip():
             work.miss("wanted", wanted.strip())

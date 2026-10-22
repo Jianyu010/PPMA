@@ -26,6 +26,7 @@ from ppma.hyper_agent.ports.harness import Harness
 from ppma.missions.sandbox import Sandbox
 from ppma.runtime.ingress.router import Router
 from ppma.runtime.service import Runtime
+from ppma.runtime.timers.activation import ParkingSleep, default_sleep
 from ppma.storage.adapters.memory import InMemoryEventLedger, InMemoryStateStore
 from ppma.storage.ports.read import LedgerEntry, StateRecord
 from ppma_contracts.envelope import Kind, Message, Source
@@ -108,13 +109,16 @@ def build_runtime(
     fast_events: bool = False,
     workers: bool = False,
     worker_settings: WorkerSettings | None = None,
+    parking: bool = False,
 ) -> Built:
     """Wire the real Core + Runtime over fresh in-memory stores and the fake agent.
 
     ``agent`` is the (scripted) ``FakeAgent`` behind every model question; ``expiry`` overrides
     the Core's command-deadline policy (its ``grace`` delays the committed expiry timer, ADR-0011);
     ``fast_events`` is the bootstrap's ``PPMA_FAST_EVENTS`` switch (#405, off); ``workers`` its
-    ``PPMA_WORKERS`` switch (ADR-0041, off); ``worker_settings`` its Workers tunables.
+    ``PPMA_WORKERS`` switch (ADR-0041, off); ``worker_settings`` its Workers tunables;
+    ``parking`` sleeps timers on a ``ParkingSleep`` as the bootstrap does, so ``settle`` treats a
+    command's pending expiry as idle.
     """
     ledger = InMemoryEventLedger(clock=clock)
     state = InMemoryStateStore(clock=clock)
@@ -133,6 +137,8 @@ def build_runtime(
         expiry=expiry,
         fast_events=fast_events,
     )
+    sleeper = ParkingSleep() if parking else None
+    parked = sleeper.parked if sleeper is not None else (lambda task: False)
     runtime = Runtime(
         wired.core,
         wired.router,
@@ -141,6 +147,8 @@ def build_runtime(
         Sandbox(root),
         clock=clock,
         state=state,
+        sleep=sleeper if sleeper is not None else default_sleep,
+        parked=parked,
     )
     return Built(
         runtime=runtime,

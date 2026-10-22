@@ -135,7 +135,14 @@ class Commander:
                     space_view.proactivity.framing,
                     dispatch_capabilities=capabilities,
                     filters_line=(
-                        filter_ops.FRAMING_LINE if space_view.filters.shown and not fast else ""
+                        ""
+                        if fast
+                        else (filter_ops.FRAMING_LINE if space_view.filters.shown else "")
+                        + (
+                            filter_ops.REQUEST_LINE
+                            if filter_ops.USER_WAKE_KINDS.intersection(woke_by.kinds)
+                            else ""
+                        )
                     ),
                 ),
                 prompts.DECIDE_QUESTION,
