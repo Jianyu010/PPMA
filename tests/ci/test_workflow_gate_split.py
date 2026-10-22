@@ -121,6 +121,9 @@ def test_the_runner_timer_dispatches_just_the_sweep() -> None:
     assert "SWEEP: ${{ github.event_name == 'schedule' || inputs.sweep }}" in auto
     assert "auto --all" in auto
     assert 'cron: "*/15 * * * *"' in source
+    # `-f pr=<n>` names one PR even though the sweep input defaults to true (#943 review F1).
+    run = auto.split('if [ -n "$PR" ]', 1)[1]
+    assert run.index("auto --pr") < run.index("auto --all") < run.index("auto --sha")
 
 
 def test_relevance_label_provisioning_preserves_both_embedded_scripts() -> None:

@@ -36,9 +36,11 @@ def test_the_script_dispatches_main_only_and_just_the_sweep() -> None:
 
 def test_one_unfinished_dispatch_is_not_doubled() -> None:
     # A dispatch that never finishes means the ppma-gate runner is down; a new one every 15 minutes
-    # would only queue runs behind it. The workflow's own concurrency handles the rest.
+    # would only queue runs behind it. The workflow's own concurrency handles the rest. The check
+    # looks at the last five, not only the newest: an older dispatch can still be running.
     source = SCRIPT.read_text(encoding="utf-8")
-    assert "queued | pending | requested | waiting | in_progress" in source
+    assert "--limit 5 --json status" in source
+    assert """select(.status != "completed")""" in source
     assert "not queueing another" in source
 
 
@@ -60,3 +62,6 @@ def test_the_timer_replaces_githubs_best_effort_schedule() -> None:
     assert "Type=oneshot" in service
     assert "ExecStart=%h/ppma-ci/gate-sweep" in service  # next to the job-started hook (#624)
     assert "EnvironmentFile=-%h/.config/ppma-ci/gate-sweep.env" in service
+    # A user manager has no network-online.target, and `gh` may live in ~/.local/bin or /snap/bin.
+    assert "network-online.target" not in service
+    assert "Environment=PATH=%h/.local/bin:/usr/local/bin:/snap/bin:/usr/bin:/bin" in service
