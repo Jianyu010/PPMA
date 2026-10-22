@@ -10,6 +10,7 @@ from ppma.core.surface.entry import Unplaced
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskRequest
 from ppma.storage.adapters.memory import InMemoryStateStore
+from ppma_contracts.envelope import Kind, Message, ResourceRef, Source
 from tests.core.commander.helpers import (
     DECISION,
     HEALTH,
@@ -38,7 +39,7 @@ def _block(request: AskRequest, label: str) -> Any:
     return block.content if block.media_type == "text/plain" else json.loads(block.content)
 
 
-async def _request(woke_by: WokeBy | None = None) -> AskRequest:
+async def _request(woke_by: WokeBy | None = None, events: tuple[Message, ...] = ()) -> AskRequest:
     state = InMemoryStateStore(clock=clock)
     await seed_system(
         state,
@@ -78,7 +79,7 @@ async def _request(woke_by: WokeBy | None = None) -> AskRequest:
         ],
     )
     agent = FakeAgent({"command.decide": decide(silence="quiet")}, clock=clock)
-    await commander(state, agent).wake(SPACE, woke_by or woke())
+    await commander(state, agent).wake(SPACE, woke_by or woke(), events=events)
     return agent.requests[0]
 
 
@@ -171,3 +172,22 @@ def test_woke_by_from_folds_wake_records_without_duplicates() -> None:
         assert woke_by.plain_refs == ("s1", "ev1", "ev2")
 
     asyncio.run(scenario())
+
+
+def test_a_waking_events_photo_travels_with_the_decide_ask() -> None:
+    """#601: the Commander carries the waking events' attachments, and its EVENT block says so,
+    unlike jurisdiction's event summary."""
+    photo = "data:image/jpeg;base64," + "A" * 8
+    event = Message(
+        id="01J0000000000000000000EV01",
+        kind=Kind.EVENT,
+        type="diet.meal_logged",
+        space=SPACE,
+        source=Source(app="diet", app_version="0.1.0"),
+        occurred_at=NOW,
+        payload={"kcal": 1200},
+        resources=[ResourceRef(uri=photo, mime_type="image/jpeg", title="lunch.jpg")],
+    )
+    request = asyncio.run(_request(events=(event,)))
+    assert [attachment.uri for attachment in request.attachments] == [photo]
+    assert _block(request, "EVENT")["resources"][0]["uri"] == "data:image/jpeg (6 bytes, attached)"
