@@ -14,7 +14,7 @@ from ppma_bridge.sdk import AppRuntime
 
 from ppma_obsidian.connector import Connector
 from ppma_obsidian.manifest import APP, MANIFEST, VERSION
-from ppma_obsidian.scanner import Scanner
+from ppma_obsidian.scanner import ScanError, Scanner
 
 
 def test_cursor_and_event_commit_together_and_resume_without_duplicates(
@@ -82,6 +82,63 @@ def test_cursor_and_event_commit_together_and_resume_without_duplicates(
     finally:
         runtime.close()
         asyncio.run(client.aclose())
+
+
+def test_unchanged_scan_does_not_write_or_serialize_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "note.md").write_text("# Same\n", encoding="utf-8")
+    client = ContractClient(
+        "http://127.0.0.1:8765", "unpaired",
+        space=DEFAULT_SPACE, app=APP, app_version=VERSION, trust_env=False,
+    )
+    runtime = AppRuntime(MANIFEST, client, tmp_path / "runtime" / "app.db")
+    try:
+        connector = Connector(runtime, [Scanner(vault)])
+        assert asyncio.run(connector.sync_once()) == 0
+        assert asyncio.run(connector.sync_once()) == 1
+
+        def fail_transaction() -> None:
+            raise AssertionError("idle scan must not open a write transaction")
+
+        def fail_dump(self: object) -> None:
+            raise AssertionError("idle scan must not reserialize a snapshot")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(runtime, "transaction", fail_transaction)
+            patch.setattr("ppma_obsidian.connector.VaultState.dump", fail_dump)
+            assert asyncio.run(connector.sync_once()) == 0
+    finally:
+        runtime.close()
+        asyncio.run(client.aclose())
+
+
+def test_repeated_scanner_errors_back_off_without_log_spam(
+    monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connector = object.__new__(Connector)
+    connector.poll_seconds = 2.0
+    attempts = 0
+    delays: list[float] = []
+
+    async def always_fail() -> int:
+        nonlocal attempts
+        attempts += 1
+        raise ScanError("test failure")
+
+    async def fake_sleep(seconds: float) -> None:
+        delays.append(seconds)
+        if len(delays) >= 5:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(connector, "sync_once", always_fail)
+    monkeypatch.setattr("ppma_obsidian.connector.asyncio.sleep", fake_sleep)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(connector.run())
+    assert attempts == 5
+    assert delays == [4.0, 8.0, 16.0, 32.0, 60.0]
 
 
 def test_switching_ppma_install_reimports_history_into_new_outbox(tmp_path: Path) -> None:
