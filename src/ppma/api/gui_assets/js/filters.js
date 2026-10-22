@@ -19,7 +19,7 @@ export const appOf = (row) => String(row.match ?? "").split(":")[0];
  * Render the filters into ``root`` and keep them current. With ``app``, only that app's filters;
  * without, every filter grouped by app, each group named by ``appName(app)``. Returns ``redraw``,
  * for when the names change, and ``reload``, which reads the filters again (skipped while a lift
- * is on its way: the lift reloads when it answers).
+ * is on its way, since the lift reloads when it answers, and while a read is pending, #1167).
  */
 export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
   const state = {
@@ -34,12 +34,16 @@ export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
     // The newest read (#1156 F4): an older read that answers later is dropped.
     reads: 0,
     seen: null,
+    // The read a poll waits for (#1167): a slow route never stacks reads. A lift's read starts
+    // anyway and takes its place, so a hung older read does not stop the polls after it.
+    pending: null,
   };
 
   // Reads the filters; draws only when they changed, so a poll never rebuilds what the owner is
   // using (F3). ``force`` draws anyway: a lift's answer is shown with the rows it changed.
   const load = async ({ force = false } = {}) => {
     const read = ++state.reads;
+    state.pending = read;
     let rows = state.rows;
     let error = null;
     try {
@@ -47,6 +51,8 @@ export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
       rows = app === null ? found : found.filter((row) => appOf(row) === app);
     } catch (failure) {
       error = describe(failure);
+    } finally {
+      if (state.pending === read) state.pending = null;
     }
     if (read !== state.reads) return;
     const seen = JSON.stringify([rows, error]);
@@ -198,7 +204,7 @@ export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
   return {
     redraw: draw,
     reload: () => {
-      if (state.busy === null) load();
+      if (state.busy === null && state.pending === null) load();
     },
   };
 }
