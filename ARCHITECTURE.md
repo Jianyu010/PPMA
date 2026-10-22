@@ -880,6 +880,12 @@ an ingestion commit is two calls, one commit each, and never a second commit per
   converse turn, ADR-0040), the Core adds nothing. An effect bound to an
   `unplaced` entry, or whose declared `premises` resolve to nothing on record, is withheld as
   unmet (a `ui.*` command may name an unplaced entry as its premise); an unplaced entry no `ui.*` command names gets a Core `ui.notify` (rule 12, ADR-0032).
+- **Health copy** (#1033): every text the user reads is the model's words, so the rule lives in
+  the framings: the decide framing (prompts doc §5) and the converse and request-box framings
+  (§10, `HEALTH_WORDING`) say that text about the user's health describes what was observed and
+  suggests a doctor, and never diagnoses or names a condition. `tests/api/test_system_health_copy.py`
+  checks the framings reach the model; `tests/live` checks a real model's copy. It is an
+  instruction, not a fixed rule (spec §14): no Core post-check rewrites the model's text.
 - **Confidence** (invariant 10): every command passes the calibrator before it is emitted; the
   model's own number never leaves PPMA unchanged. `issue` gives it a configured prior (the suite's
   per command type, `--calibration`, ADR-0013; the `fast` prior on an early wake). For a normal

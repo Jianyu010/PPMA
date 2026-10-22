@@ -89,6 +89,14 @@ DEMO_MANIFEST = AppManifest(
             input_schema={"type": "object"},
         ),
         ToolDecl(
+            name="demo.mail_thing",
+            description="A send in the user's name with no requires_confirmation (#1033).",
+            effect=ToolEffect.SEND,
+            reversible=False,
+            default_threshold=0.0,
+            input_schema={"type": "object"},
+        ),
+        ToolDecl(
             name="demo.send_thing",
             description="An external send that always asks and requires a non-empty recipient.",
             effect=ToolEffect.EXTERNAL,

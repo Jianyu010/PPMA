@@ -99,7 +99,7 @@
       "type": "string"
     },
     "ToolDecl": {
-      "description": "A tool the app implements; its shape mirrors MCP's Tool.\n\nThe MCP bridge derives tool annotations from ``effect`` and ``reversible``:\n``readOnlyHint = (effect == none)``;\n``destructiveHint = (effect == delete) or (effect == update and not reversible)``;\n``openWorldHint = (effect == external)``; ``idempotentHint`` is not derived.",
+      "description": "A tool the app implements; its shape mirrors MCP's Tool.\n\nThe MCP bridge derives tool annotations from ``effect`` and ``reversible``:\n``readOnlyHint = (effect == none)``;\n``destructiveHint = (effect == delete) or (effect == update and not reversible)``;\n``openWorldHint = (effect in (external, send))``; ``idempotentHint`` is not derived.",
       "properties": {
         "default_threshold": {
           "default": 0.8,
@@ -117,7 +117,7 @@
         },
         "effect": {
           "$ref": "#/$defs/ToolEffect",
-          "description": "PPMA extension: the tool's side effect. MCP bridge sets readOnlyHint = (effect == none); destructiveHint = (effect == delete) or (effect == update and not reversible); openWorldHint = (effect == external); idempotentHint is not derived."
+          "description": "PPMA extension: the tool's side effect. MCP bridge sets readOnlyHint = (effect == none); destructiveHint = (effect == delete) or (effect == update and not reversible); openWorldHint = (effect in (external, send)); idempotentHint is not derived. `send` (a message to other people in the user's name) is always asked."
         },
         "holding": {
           "anyOf": [
@@ -186,7 +186,8 @@
         "create",
         "update",
         "delete",
-        "external"
+        "external",
+        "send"
       ],
       "title": "ToolEffect",
       "type": "string"

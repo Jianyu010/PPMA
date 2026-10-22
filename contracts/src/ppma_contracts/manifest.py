@@ -37,6 +37,8 @@ class ToolEffect(StrEnum):
     UPDATE = "update"
     DELETE = "delete"
     EXTERNAL = "external"
+    SEND = "send"
+    """A message to other people in the user's name (mail, chat): always asked (§6, PPMA#1033)."""
 
 
 class EventTypeDecl(ContractModel):
@@ -78,7 +80,7 @@ class ToolDecl(ContractModel):
     The MCP bridge derives tool annotations from ``effect`` and ``reversible``:
     ``readOnlyHint = (effect == none)``;
     ``destructiveHint = (effect == delete) or (effect == update and not reversible)``;
-    ``openWorldHint = (effect == external)``; ``idempotentHint`` is not derived.
+    ``openWorldHint = (effect in (external, send))``; ``idempotentHint`` is not derived.
     """
 
     name: MessageType = Field(description="Namespaced tool name; the command type.")
@@ -94,7 +96,8 @@ class ToolDecl(ContractModel):
             "PPMA extension: the tool's side effect. MCP bridge sets "
             "readOnlyHint = (effect == none); "
             "destructiveHint = (effect == delete) or (effect == update and not reversible); "
-            "openWorldHint = (effect == external); idempotentHint is not derived."
+            "openWorldHint = (effect in (external, send)); idempotentHint is not derived. "
+            "`send` (a message to other people in the user's name) is always asked."
         )
     )
     reversible: bool = Field(
@@ -261,9 +264,14 @@ def should_auto_execute(confidence: float, entry: PolicyEntry, tool: ToolDecl) -
 
     True iff the tool has ``effect: none`` (e.g. ``resources.read``), OR the command's confidence
     meets the tool's threshold and neither ``always_ask`` nor ``requires_confirmation`` apply.
+    ``effect: send`` is a hard floor like ``requires_confirmation``: always asked, whatever the
+    confidence or the entry, learned or pinned (PPMA#1033: PPMA never sends in the user's name
+    without asking).
     """
     if tool.effect == ToolEffect.NONE:
         return True
+    if tool.effect == ToolEffect.SEND:
+        return False
     return confidence >= entry.threshold and not entry.always_ask and not tool.requires_confirmation
 
 

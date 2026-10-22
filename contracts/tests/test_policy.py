@@ -83,3 +83,34 @@ def test_apply_learned_threshold_leaves_pinned_entry_unchanged() -> None:
     assert updated is entry
     assert updated.threshold == 0.8
     assert updated.origin == PolicyOrigin.USER
+
+
+def test_send_always_asks_whatever_the_confidence_or_threshold() -> None:
+    # #1033: a message in the user's name (mail, chat) is never auto-executed, even when the tool
+    # forgot requires_confirmation and its entry sits at threshold 0.
+    tool = _tool(effect=ToolEffect.SEND, default_threshold=0.0)
+    entry = PolicyEntry.from_tool(tool)
+    assert should_auto_execute(1.0, entry, tool) is False
+
+
+def test_a_learned_threshold_cannot_make_a_send_auto() -> None:
+    tool = _tool(effect=ToolEffect.SEND, default_threshold=0.9)
+    learned = apply_learned_threshold(PolicyEntry.from_tool(tool), threshold=0.0, always_ask=False)
+    assert learned.origin == PolicyOrigin.LEARNED
+    assert should_auto_execute(1.0, learned, tool) is False
+
+
+def test_a_user_pinned_entry_cannot_make_a_send_auto() -> None:
+    tool = _tool(effect=ToolEffect.SEND)
+    entry = PolicyEntry(
+        tool=tool.name, threshold=0.0, always_ask=False, pinned=True, origin=PolicyOrigin.USER
+    )
+    assert should_auto_execute(1.0, entry, tool) is False
+
+
+def test_external_stays_threshold_routed() -> None:
+    # `external` (an upstream write such as a private draft) is not a send: confidence decides.
+    tool = _tool(effect=ToolEffect.EXTERNAL, default_threshold=0.5)
+    entry = PolicyEntry.from_tool(tool)
+    assert should_auto_execute(0.9, entry, tool) is True
+    assert should_auto_execute(0.4, entry, tool) is False
