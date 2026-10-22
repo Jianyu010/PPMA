@@ -112,7 +112,8 @@ def test_an_older_unanswered_ask_still_stops_a_repeat() -> None:
         )
         for i in range(12)
     ]
-    ok = _at(work_delta("f1", about=("s9",), status="settled", answer={"status": "executed"}), -4, -3)
+    done = work_delta("f1", about=("s9",), status="settled", answer={"status": "executed"})
+    ok = _at(done, -4, -3)
     proposal = asyncio.run(_wake(ok, ("s1",), silent, *newer))
     assert proposal.commands == ()
     assert any("left silent" in (ref.note or "") for ref in proposal.basis)
