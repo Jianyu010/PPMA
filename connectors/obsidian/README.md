@@ -41,14 +41,17 @@ cursor, rather than producing mass false deletions.
   fields and bearer tokens are redacted before an excerpt is emitted.
 - Events carry the relative path, stable note identity, modification time, explicit tags and
   Markdown/Wikilinks. Link and tag relations are emitted only when the source text supports them;
-  each includes source path, line number, and a bounded exact source line as provenance. No
-  model-derived concept is claimed.
+  each includes the physical source line number and only its bounded, redacted link/tag token
+  as evidence (not unrelated text on that line). No model-derived concept is claimed.
 - All event types are labelled personal under PPMA's flow policy. PPMA's existing app/engine
   clearance rules still decide where that data may flow. There is no implicit whole-vault prompt.
 - Initial files are reported as note_observed at their original modification times. File changes
   require two stable polls, unchanged content is not re-reported, missing paths require two scans,
   and the snapshot plus queued events commit atomically to the SDK outbox. A stable note identity
   survives renames where the filesystem identity or a unique content fingerprint permits matching.
+  Rename and deletion events use detection time; note `modified_at` stays the original content
+  timestamp. Idle scans do not rewrite unchanged SQLite snapshots; stable exclusions are cached,
+  and transient read failures retry with bounded backoff.
 
 The pairing-key-protected /_obsidian/status route reports link/connection state, last successful
 scan, per-vault counts, and the last error without returning note content. The connector stores only
