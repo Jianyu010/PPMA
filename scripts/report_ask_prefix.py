@@ -196,13 +196,19 @@ def _summary(result: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _nights(row: dict[str, Any]) -> int | None:
-    """How many nights a row's ratio rests on; a report before F2 has only the asked count."""
-    for key in ("runs_repeated", "runs_asked", "runs"):
-        value = row.get(key)
-        if isinstance(value, int):
-            return value
-    return None
+def _nights(row: dict[str, Any]) -> tuple[int | None, int | None]:
+    """The nights a ratio rests on, and the nights asked, when the row carries that older count.
+
+    A report written before ``runs_repeated`` exists says only how many nights asked the task,
+    an upper bound on the nights the ratio rests on. The two counts stay apart, so the exact one
+    is never replaced by the bound.
+    """
+    repeated = row.get("runs_repeated")
+    asked = row.get("runs_asked", row.get("runs"))
+    return (
+        repeated if isinstance(repeated, int) else None,
+        asked if isinstance(asked, int) else None,
+    )
 
 
 def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
@@ -215,21 +221,28 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
         second_row = current.get(task, {})
         first = first_row.get("repeat_ratio")
         second = second_row.get("repeat_ratio")
+        # How many nights the median on each side rests on: a ratio from one repeated night is not
+        # the same evidence as one from three. An older report has no repeated count, only an
+        # asked one, which says how many nights could have contributed at most.
+        before_nights, before_asked = _nights(first_row)
+        after_nights, after_asked = _nights(second_row)
         rows[task] = {
             "before_ratio": first,
             "after_ratio": second,
             "delta": round(second - first, 4)
             if isinstance(first, (int, float)) and isinstance(second, (int, float))
             else None,
-            # How many nights the median on each side rests on: a ratio from one repeated night
-            # is not the same evidence as one from three.
-            "before_nights": _nights(first_row),
-            "after_nights": _nights(second_row),
+            "before_nights": before_nights,
+            "after_nights": after_nights,
+            "before_nights_asked": before_asked,
+            "after_nights_asked": after_asked,
         }
     previous_totals = _summary(before)["totals"]
     current_totals = _summary(after)["totals"]
     first_total = previous_totals.get("repeat_ratio")
     second_total = current_totals.get("repeat_ratio")
+    before_nights, before_asked = _nights(previous_totals)
+    after_nights, after_asked = _nights(current_totals)
     return {
         "tasks": rows,
         "totals": {
@@ -238,8 +251,10 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
             "delta": round(second_total - first_total, 4)
             if isinstance(first_total, (int, float)) and isinstance(second_total, (int, float))
             else None,
-            "before_nights": _nights(previous_totals),
-            "after_nights": _nights(current_totals),
+            "before_nights": before_nights,
+            "after_nights": after_nights,
+            "before_nights_asked": before_asked,
+            "after_nights_asked": after_asked,
         },
     }
 

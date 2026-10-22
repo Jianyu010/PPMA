@@ -96,14 +96,17 @@ def test_compare_reports_the_delta_and_how_many_nights_each_side_used() -> None:
         "delta": 0.5,
         "before_nights": 1,
         "after_nights": 1,
+        "before_nights_asked": 1,
+        "after_nights_asked": 1,
     }
     assert compared["totals"]["delta"] == 0.5
     assert compared["totals"]["after_nights"] == 1
+    assert compared["totals"]["after_nights_asked"] == 1
 
 
-def test_compare_reads_the_night_count_of_a_report_written_before_it_was_reported() -> None:
-    # A report from an earlier revision has the ratios but not `runs_repeated`: fall back to the
-    # asked count rather than reporting no evidence at all.
+def test_compare_reads_the_asked_count_of_a_report_written_before_it_was_reported() -> None:
+    # A report from an earlier revision has the ratios but not `runs_repeated`: keep the exact
+    # count null and report the asked count separately, so a bound is never read as exact.
     legacy = {
         "median": {
             "tasks": {"ingest.gate": {"repeat_ratio": 0.1, "runs_asked": 2}},
@@ -112,9 +115,11 @@ def test_compare_reads_the_night_count_of_a_report_written_before_it_was_reporte
     }
     current = medians([report([("ingest.gate", "aaaa"), ("ingest.gate", "aabb")])])
     compared = compare(legacy, current)
-    assert compared["tasks"]["ingest.gate"]["before_nights"] == 2
+    assert compared["tasks"]["ingest.gate"]["before_nights"] is None
+    assert compared["tasks"]["ingest.gate"]["before_nights_asked"] == 2
     assert compared["tasks"]["ingest.gate"]["after_nights"] == 1
-    assert compared["totals"]["before_nights"] == 2
+    assert compared["totals"]["before_nights"] is None
+    assert compared["totals"]["before_nights_asked"] == 2
     assert compared["totals"]["after_nights"] == 1
 
 
