@@ -68,8 +68,9 @@ and no `event_id`, could not issue `eventkit.move_block`.
    a new entry linked to the record, and the record stays.
 2. **The Core lets go of an app's situation only after its `until`.** The exit check's let-go
    and a trim (the model's or `shrink`) may retire it once its `until` has passed, never
-   earlier. Only the app brings its record's `until` forward or into the past (neither the Core
-   nor the user's words may, or the next let-go would retire it early). The model's verbs that would are
+   earlier. Only the app gives its record an `until` it did not have, or brings its `until`
+   forward or into the past (neither the Core nor the user's words may, or the next let-go would
+   retire it early); a user's correction that carries such an `until` applies without it. The model's verbs that would are
    dropped and named in the rationale, as every refused primitive is.
 3. User-stated and inferred situations are unchanged: the Core may still retire their attention
    at any time with a reason.

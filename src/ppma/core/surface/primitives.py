@@ -26,7 +26,7 @@ from the event, never from a model's arguments (spec §14 rules 4-6; plan §4.2 
 10. an APP entry states what its app holds, so it stays active until that app changes it
    (#1122): neither the user nor another app retires it, and the Core actor retires it only
    once its ``until`` has passed (a let-go, a trim letting go of what has run its course),
-   never earlier; only its app brings that ``until`` forward or into the past. The user's wish
+   never earlier; only its app gives it an ``until`` or brings it forward. The user's wish
    to change what the app holds is a request for a command, not a retirement of the app's fact.
 """
 
@@ -331,12 +331,13 @@ def set_until(entries: Entries, actor: Actor, entry_id: str, until: datetime | N
         entry.origin is Origin.APP
         and not _own_app(entry, actor)
         and until is not None
-        and (until <= actor.at or (entry.until is not None and until < entry.until))
+        and (entry.until is None or until <= actor.at or until < entry.until)
     ):
-        # Rule 10: only its app brings an app's situation forward, so none lets it go early.
+        # Rule 10: only its app gives its record an end or brings it forward, so none lets it
+        # go early.
         raise NotAuthorized(
             f"entry {entry.entry_id!r} is {entry.source_app!r}'s own record: only "
-            f"{entry.source_app!r} may bring its until forward"
+            f"{entry.source_app!r} may give it an until or bring its until forward"
         )
     return _changed(entries, entry, actor, until=until)
 

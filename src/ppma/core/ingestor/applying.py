@@ -17,7 +17,8 @@ exactly one existing entry (a stripped ``:n`` suffix, case, or edit distance at 
 repaired before the verb applies and the repair is named in the rationale (#961). A user's
 ``supersede`` of an app's own record becomes a ``contradict`` (primitives rule 10, #1122): the
 user's words are kept as a new entry, and the app's record stays until the app changes it; a
-user's ``until`` that would bring an app record's forward is left out and the rest applies.
+user's ``until`` that would give an app record an end or bring it forward is left out and the
+rest applies.
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -252,10 +253,11 @@ def _user_contradicts_app(
 def _user_keeps_app_until(
     application: VerbApplication, actor: Actor, entries: Entries, verb: Verb
 ) -> VerbApplication:
-    """A user's application without the ``until`` that would bring an app record's forward.
+    """A user's application without the ``until`` only an app record's own app may set.
 
-    Rule 10 refuses that ``until`` (the next let-go would retire the record early), which would
-    drop the whole application and the user's correction with it; the rest still applies.
+    Rule 10 refuses an ``until`` that gives the record an end it did not have or brings its end
+    forward (the next let-go would retire it early), which would drop the whole application and
+    the user's correction with it; the rest still applies.
     """
     target = entries.get(str(application.args.get("entry")))
     if not actor.user or target is None or target.origin is not Origin.APP:
@@ -277,7 +279,7 @@ def _user_keeps_app_until(
             continue  # apply_verb names a malformed until
         if until is None or until.tzinfo is None:
             continue
-        if until <= actor.at or (target.until is not None and until < target.until):
+        if target.until is None or until <= actor.at or until < target.until:
             del args[name]
             stripped = True
     if not stripped:

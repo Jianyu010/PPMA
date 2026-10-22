@@ -328,7 +328,7 @@ async def test_a_trim_never_retires_an_app_event_still_in_its_time() -> None:
     )
     assert "tennis" not in entries_of(proposal)
     assert "states what 'eventkit' holds" in proposal.rationale
-    assert "may bring its until forward" in proposal.rationale
+    assert "bring its until forward" in proposal.rationale
 
 
 async def test_a_trim_lets_go_of_an_app_event_whose_time_has_passed() -> None:

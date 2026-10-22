@@ -197,8 +197,10 @@ def test_rule4_an_app_entry_changes_only_by_its_app_or_the_user(name: str) -> No
         with pytest.raises(NotAuthorized):
             PROTECTED[name](entries, actor, "g1")
         assert entries["g1"] == before
-    # Rule 10: the user changes an app's record but never retires it (#1122).
-    owners = (app_actor("health"),) if name == "retire" else (app_actor("health"), user_actor())
+    # Rule 10: the user corrects an app's record but never retires it, nor gives it an end
+    # (#1122).
+    only_app = name in ("retire", "set_until")
+    owners = (app_actor("health"),) if only_app else (app_actor("health"), user_actor())
     for actor in owners:
         entries = {}
         add(entries, core_actor(), entry_id="other")
@@ -283,8 +285,11 @@ def test_rule10_an_app_situation_stays_until_its_app_changes_it_or_its_time_pass
     assert entries["ep1"] == before
     assert set_until(entries, user_actor(), "ep1", at(96)).until == at(96)
     assert set_until(entries, core_actor(), "ep1", None).until is None
-    with pytest.raises(NotAuthorized):
-        set_until(entries, core_actor(when=at(3)), "ep1", at(2))
+    # With no end, only the app gives it one (F5): the next let-go would retire it.
+    for actor in (core_actor(), user_actor()):
+        with pytest.raises(NotAuthorized, match="give it an until"):
+            set_until(entries, actor, "ep1", at(200))
+    assert set_until(entries, app_actor("health"), "ep1", at(200)).until == at(200)
     assert not retire(entries, app_actor("health"), "ep1", "deleted in the app").active
 
 
