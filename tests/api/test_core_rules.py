@@ -435,7 +435,7 @@ async def test_rule_5_an_apps_record_changes_only_by_that_app_or_the_user(tmp_pa
         assert dropped, "the intruder's applications are named as dropped"
         assert "dropped resolve" in dropped[0]["rationale"]
 
-        # the user: the same answer changes the record
+        # the user: the same answer changes the record's claim
         await v0.post(app, v0.event("user.correction", payload={"text": "fix", "title": "fix"}))
 
         async def corrected() -> bool:
@@ -447,7 +447,8 @@ async def test_rule_5_an_apps_record_changes_only_by_that_app_or_the_user(tmp_pa
         changed = (await v0.records(app, "surface/entries/"))[
             f"surface/entries/{entry['entry_id']}"
         ]
-        assert changed["lifecycle"]["state"] == "retired"  # the user's resolve applied too
+        # Primitives rule 10 (#1122): the user corrects the app's record but never retires it.
+        assert changed["lifecycle"]["state"] == "active"
         assert changed["origin"] == "app"
         assert changed["source_app"] == "notes"
 

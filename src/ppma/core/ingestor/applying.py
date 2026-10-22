@@ -14,7 +14,11 @@ is applied: an ``observe`` whose record names an existing entry's identity is re
 ``reinforce`` (#389), so the same thing is never observed twice; one naming held work (ADR-0039)
 always is, so the work keeps one entry and its holder (#792). An entry id that is a near miss of
 exactly one existing entry (a stripped ``:n`` suffix, case, or edit distance at most two) is
-repaired before the verb applies and the repair is named in the rationale (#961).
+repaired before the verb applies and the repair is named in the rationale (#961). A user's
+``supersede`` of an app's own record becomes a ``contradict`` (primitives rule 10, #1122): the
+user's words are kept as a new entry, and the app's record stays until the app changes it; a
+user's ``until`` that would give an app record an end or bring it forward is left out and the
+rest applies.
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -201,6 +205,11 @@ def apply_all(
                 # The redirect keeps only the record, so no repaired id reaches the verb.
                 application, repairs = redirect, ()
                 verb = verbs["reinforce"]
+        if application.verb == "supersede" and "contradict" in verbs:
+            kept = _user_contradicts_app(application, item.actor, entries, verbs["contradict"])
+            if kept is not None:
+                application, verb = kept, verbs["contradict"]
+        application = _user_keeps_app_until(application, item.actor, entries, verb)
         for spec in verb.args:
             if spec.type != "entry_id":
                 continue
@@ -222,6 +231,61 @@ def apply_all(
             result = Dropped(result.verb, f"{result.reason} ({'; '.join(repairs)})")
         results.append(result)
     return Applications(tuple(results), tuple(relied))
+
+
+def _user_contradicts_app(
+    application: VerbApplication, actor: Actor, entries: Entries, contradict: Verb
+) -> VerbApplication | None:
+    """A user's ``supersede`` of an app's own record, as the ``contradict`` that keeps both.
+
+    Rule 10 forbids the retirement, which would drop the whole application and the user's words
+    with it; ``contradict`` keeps the arguments it takes and links the two entries instead.
+    """
+    target = entries.get(str(application.args.get("entry")))
+    if not actor.user or target is None or target.origin is not Origin.APP:
+        return None
+    names = {spec.name for spec in contradict.args}
+    args = {name: value for name, value in application.args.items() if name in names}
+    reason = f"{application.reason}; rule 10: kept {target.source_app}'s record, contradicted"
+    return VerbApplication(verb=contradict.name, args=args, reason=reason)
+
+
+def _user_keeps_app_until(
+    application: VerbApplication, actor: Actor, entries: Entries, verb: Verb
+) -> VerbApplication:
+    """A user's application without the ``until`` only an app record's own app may set.
+
+    Rule 10 refuses an ``until`` that gives the record an end it did not have or brings its end
+    forward (the next let-go would retire it early), which would drop the whole application and
+    the user's correction with it; the rest still applies.
+    """
+    target = entries.get(str(application.args.get("entry")))
+    if not actor.user or target is None or target.origin is not Origin.APP:
+        return application
+    names = [
+        str(effect.args["until"]).removeprefix("$")
+        for effect in verb.effects
+        if effect.primitive == "set_until"
+        and effect.args.get("entry_id") == "$entry"
+        and str(effect.args.get("until", "")).startswith("$")
+    ]
+    args = dict(application.args)
+    stripped = False
+    for name in names:
+        value = args.get(name)
+        try:
+            until = datetime.fromisoformat(str(value)) if isinstance(value, str) else None
+        except ValueError:
+            continue  # apply_verb names a malformed until
+        if until is None or until.tzinfo is None:
+            continue
+        if target.until is None or until <= actor.at or until < target.until:
+            del args[name]
+            stripped = True
+    if not stripped:
+        return application
+    reason = f"{application.reason}; rule 10: kept {target.source_app}'s until"
+    return application.model_copy(update={"args": args, "reason": reason})
 
 
 _ORIGIN_RANK = {Origin.INFERRED: 0, Origin.EXTRACTED: 1, Origin.APP: 2, Origin.USER: 3}

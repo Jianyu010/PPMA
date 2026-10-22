@@ -1,1 +1,0 @@
-- 2026-10-21 — **Mission timeout regression waits for process readiness (#843)**: the process-tree cleanup test now expires its injected timer only after both the stand-in CLI and its child have started, so loaded machines no longer spend the test's wall budget waiting for process scheduling.

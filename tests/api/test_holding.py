@@ -1,7 +1,9 @@
 """Core rule 15 (ADR-0039): PPMA does not do work someone else holds.
 
 Domain-free, through the real API on a scripted ``FakeAgent``: an app reports who holds a piece
-of its work with ``app.holder``; the Core keeps it on a ``commitment`` with no model call, and
+of its work with ``app.holder``; the Core keeps it on a ``commitment`` with no model call. A
+report that nobody holds it is a bare hold: rule 15 reads it, but no surface shows it until an
+ordinary event about the work does (#1107), so open work here is a report plus that event. And
 every Commander answer below tries to act on the work anyway (it names the work's URI in its
 args or binds the commitment in ``about``). One test per row of the point 5 table, then the
 claim's race, attribution by causation, release, the hand-over and its end, ``take_open``, and a
@@ -135,8 +137,52 @@ async def post(app: Any, *messages: Message) -> None:
     await _settle(app)
 
 
+ISSUE_OPENED = "code.issue_opened"
+
+
+def opened() -> Message:
+    """The ordinary event about the work that brings a bare hold to the surface (#1107)."""
+    return v0.event(ISSUE_OPENED, app="code", payload={"issue": WORK, "title": "Crash on start"})
+
+
+def _is_opened(request: AskRequest) -> bool:
+    return ISSUE_OPENED in str(v0.block(request, "EVENT"))
+
+
+def _gate(request: AskRequest) -> dict[str, Any]:
+    return {"verdict": "digest", "categories": ["commitment"], "reason": "an issue", "fast": False}
+
+
+def _extract(request: AskRequest) -> dict[str, Any]:
+    """The opened issue as a record naming the work's URI, so it reinforces the held entry."""
+    if not _is_opened(request):
+        return v0.extract()
+    return v0.extract(
+        v0.record("Crash on start", category="commitment", work=WORK, what="Crash on start")
+    )
+
+
+def _jurisdiction(request: AskRequest) -> dict[str, Any]:
+    return v0.jurisdiction(v0.observe(0)) if _is_opened(request) else v0.jurisdiction()
+
+
 def _agent(decide: Any, **script: Any) -> FakeAgent:
-    return FakeAgent({"command.decide": decide, **script}, clock=v0.utcnow)
+    return FakeAgent(
+        {
+            "command.decide": decide,
+            "ingest.gate": _gate,
+            "ingest.extract": _extract,
+            "ingest.jurisdiction": _jurisdiction,
+            **script,
+        },
+        clock=v0.utcnow,
+    )
+
+
+async def open_work(app: Any, **report: Any) -> None:
+    """Open work nobody holds: the app's report, then an ordinary event about it (#1107)."""
+    await post(app, holder("none", **report))
+    await post(app, opened())
 
 
 async def _claim_of(app: Any) -> Message:
@@ -284,7 +330,7 @@ async def test_open_work_is_claimed_first_and_done_once_the_claim_wins(tmp_path:
     agent = _agent(act)
     async with v0.v0_backend(tmp_path, agent) as app:
         await v0.register(app, _manifest())
-        await post(app, holder("none"))
+        await open_work(app)
         claim = await _claim_of(app)
         assert FIX not in await _types(app), "the effect waits for the claim"
         notes = await _holds(app)
@@ -297,7 +343,8 @@ async def test_open_work_is_claimed_first_and_done_once_the_claim_wins(tmp_path:
         assert entry["hold"]["holder"] == "ppma"
         assert entry["hold"]["claim_state"] == "won"
         assert [t for t in await _types(app) if t == CLAIM] == [CLAIM], "claimed once"
-        assert not [r for r in v0.requests_for(agent, "ingest.extract")], "no model on claims"
+        extracts = v0.requests_for(agent, "ingest.extract")
+        assert all(_is_opened(r) for r in extracts), "no model on claims, only the opened event"
 
 
 @pytest.mark.anyio
@@ -305,7 +352,7 @@ async def test_a_lost_claim_starts_no_work_and_wakes_the_commander(tmp_path: Pat
     agent = _agent(act)
     async with v0.v0_backend(tmp_path, agent) as app:
         await v0.register(app, _manifest())
-        await post(app, holder("none"))
+        await open_work(app)
         claim = await _claim_of(app)
         await post(app, v0.outcome(claim, status="rejected", app="code"))
         await _decides(agent, 2)
@@ -331,7 +378,7 @@ async def test_a_report_caused_by_ppmas_claim_reads_as_ppma(tmp_path: Path) -> N
     agent = _agent(act)
     async with v0.v0_backend(tmp_path, agent) as app:
         await v0.register(app, _manifest())
-        await post(app, holder("none"))
+        await open_work(app)
         claim = await _claim_of(app)
         # with the user's credential the app sees "the user" holds it; the cause says PPMA
         await post(app, holder("user", causation_id=claim.id))
@@ -349,7 +396,7 @@ async def test_internal_claim_when_the_app_has_no_claim_tool(tmp_path: Path) -> 
     agent = _agent(act)
     async with v0.v0_backend(tmp_path, agent) as app:
         await v0.register(app, _manifest(claim=False, release=False))
-        await post(app, holder("none"))
+        await open_work(app)
         await v0.wait_for(lambda: _has(app, FIX))
         assert sorted(await _types(app)) == [FIX, UI_NOTIFY]
         notice = next(m for m in await _commands(app) if m.type == UI_NOTIFY)
@@ -358,7 +405,7 @@ async def test_internal_claim_when_the_app_has_no_claim_tool(tmp_path: Path) -> 
         assert hold["holder"] == "ppma"
         assert hold["claim"].startswith("internal:")
         # the app cannot see the internal claim: its "nobody" leaves PPMA's hold standing
-        await post(app, holder("none"))
+        await open_work(app)
         assert (await _commitment(app))["hold"]["holder"] == "ppma"
 
 
@@ -385,7 +432,7 @@ async def test_a_failed_mission_releases_the_claimed_work(tmp_path: Path) -> Non
     agent = _agent(_dispatch_on_it, **{"mission.run": PermanentInferenceError("crashed")})
     async with v0.v0_backend(tmp_path, agent) as app:
         await v0.register(app, _manifest())
-        await post(app, holder("none"))
+        await open_work(app)
         claim = await _claim_of(app)
         await post(app, v0.outcome(claim, app="code"))
         release = (await v0.stream_until(app, lambda m: m.type == RELEASE, app_id="code"))[-1]
@@ -405,7 +452,7 @@ async def test_no_release_tool_tells_the_user_once(tmp_path: Path) -> None:
     agent = _agent(_dispatch_on_it, **{"mission.run": PermanentInferenceError("crashed")})
     async with v0.v0_backend(tmp_path, agent) as app:
         await v0.register(app, _manifest(release=False))
-        await post(app, holder("none"))
+        await open_work(app)
         claim = await _claim_of(app)
         await post(app, v0.outcome(claim, app="code"))
         await v0.wait_for(lambda: _has(app, UI_NOTIFY))
@@ -430,7 +477,7 @@ async def test_a_won_claim_no_work_uses_is_released(tmp_path: Path) -> None:
     agent = _agent(_dispatch_then_silence)
     async with v0.v0_backend(tmp_path, agent) as app:
         await v0.register(app, _manifest())
-        await post(app, holder("none"))
+        await open_work(app)
         claim = await _claim_of(app)
         await post(app, v0.outcome(claim, app="code"))
         release = (await v0.stream_until(app, lambda m: m.type == RELEASE, app_id="code"))[-1]
@@ -458,7 +505,7 @@ async def test_a_won_claim_the_wake_tells_the_user_about_is_kept(tmp_path: Path)
     agent = _agent(_dispatch_then_tell)
     async with v0.v0_backend(tmp_path, agent) as app:
         await v0.register(app, _manifest())
-        await post(app, holder("none"))
+        await open_work(app)
         claim = await _claim_of(app)
         await post(app, v0.outcome(claim, app="code"))
         await _decides(agent, 2)
@@ -473,7 +520,7 @@ async def test_a_won_claim_the_wake_works_on_is_kept(tmp_path: Path) -> None:
     agent = _agent(act)
     async with v0.v0_backend(tmp_path, agent) as app:
         await v0.register(app, _manifest())
-        await post(app, holder("none"))
+        await open_work(app)
         claim = await _claim_of(app)
         await post(app, v0.outcome(claim, app="code"))
         await v0.wait_for(lambda: _has(app, FIX))
@@ -525,7 +572,7 @@ async def test_delegate_works_only_on_what_was_handed_over(tmp_path: Path) -> No
     async with v0.v0_backend(tmp_path, agent) as app:
         await v0.register(app, _manifest())
         await _pin(app, False)
-        await post(app, holder("none"))
+        await open_work(app)
         await v0.wait_for(lambda: _holds(app))
         assert "not handed to PPMA" in (await _holds(app))[0]
         assert await _types(app) == []
@@ -545,7 +592,7 @@ async def test_a_hand_over_ends_when_the_user_takes_the_work_in_the_app(tmp_path
     async with v0.v0_backend(tmp_path, agent) as app:
         await v0.register(app, _manifest())
         await _pin(app, False)
-        await post(app, holder("none"))
+        await open_work(app)
         await v0.wait_for(lambda: _holds(app))
         await post(app, v0.event("user.request", payload={"text": f"take {WORK} please"}))
         claim = await _claim_of(app)
@@ -656,7 +703,7 @@ async def test_a_held_commitment_is_not_superseded_and_a_give_back_releases(
     )
     async with v0.v0_backend(tmp_path, agent) as app:
         await v0.register(app, _manifest())
-        await post(app, holder("none"))
+        await open_work(app)
         claim = await _claim_of(app)
         await post(app, v0.outcome(claim, app="code"))
         await v0.wait_for(lambda: _has(app, FIX))
@@ -742,7 +789,7 @@ def _release_on_request(**extra: Any) -> Any:
 
 async def _held_by_ppma_then_asked_back(app: Any) -> None:
     await v0.register(app, _manifest())
-    await post(app, holder("none"))
+    await open_work(app)
     claim = await _claim_of(app)
     await post(app, v0.outcome(claim, app="code"))
     await v0.stream_until(app, lambda m: m.type == FIX, app_id="code")
@@ -818,3 +865,44 @@ async def test_each_untitled_piece_of_work_gets_its_own_ask(tmp_path: Path) -> N
         assert [m.payload["question"] for m in asks if m.type == UI_ASK and m.id != first.id] == [
             first.payload["question"]
         ]
+
+
+# ---------------------------------------------------------------- bare holds (#1107)
+
+
+@pytest.mark.anyio
+async def test_an_unheld_report_is_a_bare_hold_off_every_surface_but_still_gated(
+    tmp_path: Path,
+) -> None:
+    # #1107: the Gmail connector reported 636 inbox threads as ``holder: none``, and each became
+    # an external commitment. Such a report is now a bare hold: kept, so rule 15 still gates the
+    # work, but shown on no surface and waking no one.
+    def other_news(request: AskRequest) -> dict[str, Any]:
+        return v0.extract(v0.record("The build is green"))
+
+    agent = _agent(
+        act,
+        **{
+            "ingest.extract": other_news,
+            "ingest.jurisdiction": v0.jurisdiction(v0.observe(0)),
+        },
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, _manifest())
+        await post(app, holder("none"))
+        entry = await _commitment(app)
+        assert entry["hold"]["holder"] == "none"
+        assert not v0.requests_for(agent, "command.decide"), "a bare hold wakes no one"
+
+        # Something else changes the surface: neither ask shows the bare hold, yet the
+        # Commander's fix that names the work by its URI is gated and claimed first.
+        await post(app, v0.event("code.checks_passed", app="code", payload={"sha": "abc"}))
+        claim = await _claim_of(app)
+        assert claim.payload["work"] == WORK
+        assert FIX not in await _types(app)
+        for request in (
+            *v0.requests_for(agent, "ingest.jurisdiction"),
+            *v0.requests_for(agent, "command.decide"),
+        ):
+            assert entry["entry_id"] not in v0.external_ids(request)
+            assert WORK not in json.dumps([block.content for block in request.context])

@@ -6,10 +6,12 @@ from typing import Any
 import pytest
 
 from ppma.core.ingestor import prompts
+from ppma.core.ingestor.jurisdiction import chunk_summary_block
 from ppma.core.surface.chunking import chunk, render_event
 from ppma.core.surface.entry import Origin
 from ppma.hyper_agent.ports.ask import AskRequest
 from ppma.hyper_agent.ports.errors import PermanentInferenceError
+from ppma_contracts.envelope import ResourceRef
 from tests.core.ingestor.helpers import (
     DECISION,
     EVENT,
@@ -46,6 +48,17 @@ def _history() -> list[Any]:
             payload={"minutes": 30},
         ),
     ]
+
+
+def test_batch_jurisdiction_names_no_media_where_batch_extract_carries_it() -> None:
+    """#601: batch extract carries the chunk's bytes; the jurisdiction ask over the same import
+    gets ``chunk_summary_block``, which names no resources, so nothing claims a picture came."""
+    photo = "data:image/png;base64,iVBORw0KGgo="
+    events = [message(resources=[ResourceRef(uri=photo, mime_type="image/png")])]
+    assert "data:image/png (8 bytes, attached)" in prompts.chunk_block(events).content
+    summary = chunk_summary_block(events)
+    assert "data:" not in summary.content
+    assert '"resources"' not in summary.content
 
 
 def _batch_extract(request: AskRequest) -> dict[str, Any]:

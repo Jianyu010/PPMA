@@ -7,7 +7,7 @@ raised: one bad record must not stop intake (spec §14 rule 11).
 """
 
 import logging
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -17,7 +17,7 @@ from pydantic import ValidationError
 from ppma.core.ingestor.prompts import stable_surface_blocks, surface_blocks
 from ppma.core.surface.entry import Entries, Entry, ensure_utc
 from ppma.core.surface.layout import SurfaceLayouts
-from ppma.core.surface.render import OpenWorkItem, render_surface, split
+from ppma.core.surface.render import OpenWorkItem, on_surface, render_surface, split
 from ppma.core.surface.size import DEFAULT_TRIM_THRESHOLD, measure, resistance_level
 from ppma.hyper_agent.ports.ask import ContextBlock
 from ppma.storage.ports.read import StateReader
@@ -95,8 +95,16 @@ async def load_entries(state: StateReader, space: str) -> Entries:
 
 async def load_open_work(state: StateReader, space: str) -> dict[str, list[OpenWorkItem]]:
     """The open work (commands, dispatches not yet settled) per entry it is ``about``."""
+    return open_work_of(await state.list(space, prefix=WORK_PREFIX))
+
+
+def open_work_of(records: Iterable[Any]) -> dict[str, list[OpenWorkItem]]:
+    """``load_open_work`` over records already read (an export's snapshot); records outside
+    ``surface/work/`` are skipped."""
     found: dict[str, list[OpenWorkItem]] = {}
-    for record in await state.list(space, prefix=WORK_PREFIX):
+    for record in records:
+        if not str(record.key).startswith(WORK_PREFIX):
+            continue
         value = record.value
         if value.get("status") == SETTLED:
             continue
@@ -136,7 +144,7 @@ class Surfaces:
 
     def split(self) -> tuple[list[Entry], list[Entry]]:
         """The active entries by surface, ``(external, internal)``."""
-        return split(self.entries.values(), self.thresholds)
+        return split(self.entries.values(), self.thresholds, self.open_work)
 
     def blocks(
         self, now: datetime | None = None, *, task: str = ""
@@ -181,7 +189,8 @@ class Surfaces:
 
     def is_external(self, entry: Entry) -> bool:
         """Whether ``entry`` is (or was) on the external surface."""
-        return entry.active and entry.confidence >= self.thresholds[entry.category]
+        shown = on_surface(entry, self.open_work.get(entry.entry_id, ()))
+        return shown and entry.confidence >= self.thresholds[entry.category]
 
     def changed_ids(self) -> tuple[str, ...]:
         """The ids created or changed since the working copy was taken, in id order."""

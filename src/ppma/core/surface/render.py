@@ -32,14 +32,61 @@ class OpenWorkItem(BaseModel):
     since: AwareUtc
 
 
+HOLDER_REPORT = "app.holder"
+"""The event type of an app's holder report (ADR-0039), the only shaping a bare hold has."""
+
+UNHELD = frozenset({"none", "unknown"})
+"""Holders that say nobody holds the work."""
+
+
+PENDING_KINDS = frozenset({"command", "dispatch"})
+"""Open work that keeps an entry off bare: a command or dispatch on it. A plan is not counted:
+the Ingestor's view of open work holds no plans, and both sides must agree (#1112 F4)."""
+
+
+def is_bare_hold(entry: Entry, open_work: Sequence[OpenWorkItem]) -> bool:
+    """Whether ``entry`` is only an app's report that nobody holds a piece of its work (#1107).
+
+    Such a commitment (an inbox thread, an unassigned issue) carries rule 15's gate, so it stays
+    active and the Commander's rule 15 reads it, but it says nothing PPMA knows or has to do, so
+    no surface shows it. It shows the moment anything else is true: an event other than
+    ``app.holder`` shaped it, someone holds it, it was offered or handed over, PPMA claims it, or
+    a command or dispatch is open on it (``open_work``, the entry's own items, required so no
+    caller forgets it; #1112 F3, F5).
+    """
+    hold = entry.hold
+    return (
+        not any(item.kind in PENDING_KINDS for item in open_work)
+        and hold is not None
+        and hold.holder in UNHELD
+        and not hold.offered
+        and hold.handover is None
+        and hold.claim is None
+        and not entry.links
+        and entry.unplaced is None
+        and bool(entry.shaped_by)
+        and all(source.type == HOLDER_REPORT for source in entry.shaped_by or ())
+    )
+
+
+def on_surface(entry: Entry, open_work: Sequence[OpenWorkItem]) -> bool:
+    """Whether ``entry`` belongs on a surface at all: active and not a bare hold (#1107)."""
+    return entry.active and not is_bare_hold(entry, open_work)
+
+
 def split(
-    entries: Iterable[Entry], thresholds: Mapping[str, float]
+    entries: Iterable[Entry],
+    thresholds: Mapping[str, float],
+    open_work: Mapping[str, Sequence[OpenWorkItem]],
 ) -> tuple[list[Entry], list[Entry]]:
-    """Active entries by surface, ``(external, internal)``: per-category or default threshold."""
+    """Entries on a surface by side, ``(external, internal)``: per-category or default
+    threshold. Bare holds (``is_bare_hold``) are on neither (#1107); an entry with open work in
+    ``open_work`` is never bare. ``open_work`` is required: pass ``{}`` only where none is
+    loaded."""
     external: list[Entry] = []
     internal: list[Entry] = []
     for entry in entries:
-        if not entry.active:
+        if not on_surface(entry, open_work.get(entry.entry_id, ())):
             continue
         threshold = thresholds.get(entry.category, DEFAULT_THRESHOLD)
         (external if entry.confidence >= threshold else internal).append(entry)

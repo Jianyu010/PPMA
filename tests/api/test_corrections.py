@@ -392,3 +392,61 @@ async def test_a_blank_correction_leaves_the_statement_alone(
         assert any(
             "says nothing to put there" in str(d.get("rationale")) for d in decisions.values()
         )
+
+
+def _app_record_agent() -> FakeAgent:
+    """The app asserts its record (``origin: app``), as a calendar does for its own events."""
+
+    def extract(request: AskRequest) -> dict[str, Any]:
+        return v0.extract(v0.record(RUNS, asserted=True))
+
+    return FakeAgent(
+        {
+            "ingest.extract": extract,
+            "ingest.jurisdiction": v0.jurisdiction(v0.observe(0)),
+            "ingest.intake": v0.intake(),
+            "command.decide": v0.SILENT_DECIDE,
+        },
+        clock=v0.utcnow,
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("action", ["replace", "wrong"])
+async def test_an_apps_record_stays_and_the_users_correction_stands_beside_it(
+    tmp_path: Path, action: str
+) -> None:
+    """Rule 10 (ADR-0025 Amendment 1): only its app retires an app's record. The user's
+    correction lands as the user's own entry, linked ``contradicts``, beside the record."""
+    said = "Runs Mon-Sat at 06:00" if action == "replace" else f"Not true: {RUNS}"
+    async with v0.v0_backend(tmp_path, _app_record_agent()) as app:
+        await v0.register(app, v0.manifest())
+        statement_id = await _learned(app)
+        assert (await _statements(app))[RUNS] == "app"
+        await v0.post(app, _correction(statement_id, action, said))
+
+        async def corrected() -> bool:
+            return (await _statements(app)) == {RUNS: "app", said: "user"}
+
+        await v0.wait_for(corrected)
+        entries = await v0.records(app, "surface/entries/")
+        assert entries[f"surface/entries/{statement_id}"]["lifecycle"]["state"] == "active"
+        mine = next(e for e in entries.values() if e["claim"]["text"] == said)
+        assert {"kind": "contradicts", "to": statement_id} in mine["links"]
+
+
+@pytest.mark.anyio
+async def test_forget_leaves_an_apps_record_to_its_app(tmp_path: Path) -> None:
+    async with v0.v0_backend(tmp_path, _app_record_agent()) as app:
+        await v0.register(app, v0.manifest())
+        statement_id = await _learned(app)
+        forget = _correction(statement_id, "forget", f"Forget: {RUNS}")
+        await v0.post(app, forget)
+
+        async def done() -> bool:
+            return f"skeleton/nodes/{forget.id}" in await v0.records(app, "skeleton/nodes/")
+
+        await v0.wait_for(done)
+        assert (await _statements(app)) == {RUNS: "app"}
+        decisions = await v0.records(app, "decisions/")
+        assert any("stays until" in str(d.get("rationale")) for d in decisions.values())

@@ -52,9 +52,12 @@ export function renderKnows(root) {
     else errors.push(t("Couldn't read your requests: {reason}", { reason: items.reason?.message ?? items.reason }));
     state.error = errors.length ? errors.join(" ") : null;
     state.loaded = true;
-    // A sent correction is done once the statement it named has left the view (rule 18 retires it).
+    // A sent correction is done once the statement it named has left the view (rule 18 retires it)
+    // or, for an app's record that stays (rule 10), once the user's own words are beside it.
     const held = new Set(state.statements.map((s) => s.id));
-    for (const [id, fix] of fixing) if (fix.mode === "sent" && !held.has(id)) fixing.delete(id);
+    const said = new Set(state.statements.filter((s) => s.origin === "user").map((s) => s.text));
+    for (const [id, fix] of fixing)
+      if (fix.mode === "sent" && (!held.has(id) || said.has(fix.text))) fixing.delete(id);
     draw();
   };
 
@@ -84,7 +87,7 @@ export function renderKnows(root) {
     draw();
     try {
       await memory.correct(s.id, action, text);
-      fixing.set(s.id, { mode: "sent", action });
+      fixing.set(s.id, { mode: "sent", action, text });
       reread();
     } catch (error) {
       fixing.set(s.id, { mode: action === "replace" ? "edit" : null, draft: text, error: t("Couldn't send your correction: {reason}", { reason: error?.message ?? error }) });
@@ -295,7 +298,8 @@ function fixActions(s, fix, corrections) {
     { class: "knows-fix" },
     button(t("Edit"), () => corrections.edit(s)),
     button(t("That's wrong"), () => corrections.wrong(s)),
-    button(t("Forget this"), () => corrections.askForget(s)),
+    // An app's record stays until its app changes it (rule 10): PPMA cannot forget it here.
+    s.origin !== "app" && button(t("Forget this"), () => corrections.askForget(s)),
   );
 }
 

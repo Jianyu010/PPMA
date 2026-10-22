@@ -142,12 +142,13 @@ async def view(state: StateReader, registry: PluginRegistry, space: str) -> Spac
     work = {work_id: record for work_id, record in every.items() if record.open}
     plans = await load_plans(state, space)
     thresholds = await registry.thresholds()
-    external, _ = split(entries.values(), thresholds)
+    open_work = open_work_items(work, plan_items(plans.values()))
+    external, _ = split(entries.values(), thresholds, open_work)
     return SpaceView(
         space=space,
         entries=entries,
         external=tuple(external),
-        open_work=open_work_items(work, plan_items(plans.values())),
+        open_work=open_work,
         work=work,
         plans=plans,
         manifests=await load_manifests(state),

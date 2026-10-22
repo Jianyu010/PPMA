@@ -1,8 +1,9 @@
 # ADR-0025: Entries and surfaces replace memory items and hubs
 
 - Status: Accepted (2026-10-16, owner, #305)
-- Amended: 2026-10-22 (Amendment 1, accepted by the owner 2026-10-22, #1032: a correction that
-  names its statement is applied by the Core; `about_me` statements are editable)
+- Amended: 2026-10-22 (Amendment 1, proposed, #1122: an app's record stays until its app changes
+  it); 2026-10-22 (Amendment 2, accepted by the owner 2026-10-22, #1032: a correction that names
+  its statement is applied by the Core; `about_me` statements are editable)
 - Date: 2026-10-16
 - Supersedes: ADR-0016 (memory model: items, tiers, fixed shape), ADR-0018 (the
   surface: hubs and attention); amends ADR-0013 and ADR-0017's scope rule (categories and verbs
@@ -53,9 +54,34 @@ is the default since #307; the pipeline and its memory kernel go with #278.
   as stated and everything else to `inferred` (ADR-0024's tolerant reader covers the values).
 - ARCHITECTURE.md §4–§5 (memory, surface) are rewritten around entries and surfaces (#278 S5).
 
-## Amendment 1 (Accepted 2026-10-22, owner, #1032)
+## Amendment 1 (Proposed 2026-10-22; #1122): an app's record stays until its app changes it
 
-Accepted by the owner: "Accept ADR-0025 Amendment 1 as proposed in #1109."
+Context: on 2026-10-22 EventKit reported "Tennis match with friends" 16:30–17:30 (`origin: app`,
+with its `event_id`). The user chose to move it to 17:30–18:30. Two `ingest.trim` passes then
+retired the app's entry as "stale" hours before its `until`, although the calendar still held the
+event and EventKit had reported no change. Point 5 let the Core retire any situation ("the Core
+may retire attention"), so the trim's model could. The Commander, left with an extracted entry
+and no `event_id`, could not issue `eventkit.move_block`.
+
+1. **An app's record states what the app holds** (primitives rule 10). Neither the user nor
+   another app retires an `origin: app` entry; only its own app does (or a typed rule acting on
+   that app's report, such as rule 15's `closed`). The user's wish to change what the app holds
+   is a request for a command to that app, not a retirement of the app's fact: a user's
+   `supersede` of an app's record is applied as a `contradict`, so the user's words are kept as
+   a new entry linked to the record, and the record stays.
+2. **The Core lets go of an app's situation only after its `until`.** The exit check's let-go
+   and a trim (the model's or `shrink`) may retire it once its `until` has passed, never
+   earlier. Only the app gives its record an `until` it did not have, or brings its `until`
+   forward or into the past (neither the Core nor the user's words may, or the next let-go would
+   retire it early); a user's correction that carries such an `until` applies without it. The model's verbs that would are
+   dropped and named in the rationale, as every refused primitive is.
+3. User-stated and inferred situations are unchanged: the Core may still retire their attention
+   at any time with a reason.
+
+## Amendment 2 (Accepted 2026-10-22, owner, #1032)
+
+Accepted by the owner: "Accept ADR-0025 Amendment 1 as proposed in #1109." (Proposed in #1109 as
+Amendment 1; numbered 2 because #1122's Amendment 1 reached `main` first.)
 
 **Context.** Decision 1 says "no pins: a `user.correction` is user input at confidence 1", and the
 consequences keep `editable` always false. The owner now corrects memory from *What PPMA knows*
@@ -81,6 +107,12 @@ nothing, and nothing in the contract told *forget* apart from *wrong*.
 **Unchanged.** A correction with no `action` stays plain user input weighed by the model. An app
 that later reports the old fact again creates its own entry beside the user's; it never changes
 the user's.
+
+**With Amendment 1 (#1122).** An app's own record (`origin: app`) states what its app holds and
+stays until that app changes it (primitives rule 10), so rule 18 never retires one: `replace`
+and `wrong` keep the app's record and add the user's entry beside it, linked `contradicts`, for
+the Commander to bring the app in line by a command; `forget` leaves it alone (the panel offers
+no *Forget this* on an app's record). Everything above holds for every other statement.
 
 **Consequences.** Spec §4 ("no pins") and §14 rule 18, `docs/contract.md` §4 and §8,
 `ARCHITECTURE.md` and `docs/specs/ppma-app.md` describe the change.

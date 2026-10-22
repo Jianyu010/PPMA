@@ -30,6 +30,18 @@ them verbatim to `docs/status-log.md` and deletes the files. The ten newest summ
 changes since the last night are in `docs/status/`. Each entry describes what was true on its
 date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
 
+- 2026-10-22 — **Since the last nightly** (52 changes, in `docs/status-log.md`): The PR relevance
+  gate (#924, #1027) now waits twenty merges or linked Issue changes and lets main's OpenCode review
+  re-judge; `pr/still-relevant` is an optional override. `PPMA_WORKERS` defaults on and
+  `/_local/status` has a `workers` block (#918). The default model moved to
+  `DeepSeek-V4.1-Flash-1017` via `DEFAULT_LLM_MODEL`/`PPMA_LLM_MODEL` (#1036), and full-surface asks
+  render append-only to hit prompt cache (#677). The GUI and desktop shell speak 简体中文 via Settings →
+  Language and `gui_assets/js/i18n.js`/`desktop/i18n.js` (#946, #1042). Connectors run on the App
+  SDK's plain `ContractClient` (#630); inbox `ui.*` only works in space `me` (#646). Budget and
+  attachment bounds fail closed (#157, #1085). Desktop question windows close after 3 minutes
+  (`PPMA_ASK_IDLE_MS`), similar asks offer up to three past answers (#1043, #1045), and Gmail
+  reports `app.holder` per thread (#1007).
+
 - 2026-10-21 — **Since the last nightly** (28 changes, in `docs/status-log.md`): With
   PPMA_WORKERS=on, Workers now have ADR-0041 foundations (#911), dispatch routing (#915),
   per-mission review (#916), and retire/archive lifecycle (#917); Committer.apply writes
@@ -146,11 +158,6 @@ date; `ARCHITECTURE.md`, the ADRs and the specs say what is true now.
   commands record the memory they relied on. Layered CI drafted (ADR-0021). The package layout
   follows the component map (ADR-0023): `api/`, `runtime/`, `core/`, `missions/`, `storage/`,
   `hyper_agent/`, `common/`, `bootstrap/`; `ARCHITECTURE.md` §2 has the system map.
-
-- 2026-10-12 — **Since the last nightly** (3 changes, in `docs/status-log.md`): The fixture-backed
-  health demo profile (#54) was built: SQLite stores, committed timers with restart reconciliation,
-  deterministic takes. The demo profile and its fixtures are gone since #278 and #113; the SQLite
-  stores and committed timers remain.
 
 ## 3. Read before working
 
@@ -362,9 +369,10 @@ failure locally with the same target.
      CI files, ADRs, AGENTS.md §4 and the release PR take it too
      (Amendment 6, #545).
      Re-evaluated when tier 1 or the review finishes, on `pr/hold` and draft changes, on PR
-     conversation comment changes, and every 15 minutes for the PRs it posted (inline review
-     replies and thread resolutions do not run trusted main code): hp-laptop's own systemd timer
-     dispatches that sweep (`tools/ci/gate-sweep.timer`; install it with the script at
+     conversation comment changes — which include the answer to a finding that has an inline
+     thread (#943, ADR-0021 Amendment 9) — and every 15 minutes for the PRs it posted (inline
+     review replies and thread resolutions do not run trusted main code): hp-laptop's own systemd
+     timer dispatches that sweep (`tools/ci/gate-sweep.timer`; install it with the script at
      `~/ppma-ci/gate-sweep`, #943, ADR-0021 Amendment 8). Until that timer is installed, GitHub's
      `schedule` is the only sweep and it runs best-effort, not every 15 minutes. Re-run by hand
      with the Gate queue workflow's dispatch from `main`
@@ -394,7 +402,7 @@ failure locally with the same target.
 | hygiene: generated | `contracts/generated/` changed without `contracts/src/` | change the models, `make contracts` |
 | hygiene: secrets | gitleaks finds a secret in the PR's commits | remove it from history, rotate the secret |
 | `ready` removed | not a maintainer / draft / conflicts (or not computed yet) / tier 1 not green / new commits / title, body or base edited | nothing to do: the automatic route judges the PR; fix what it names and push |
-| `merge-gate` pending: "automatic route: …" | the reason named: no review of this head yet, blocking or unanswered OpenCode findings, an open Codex P0/P1, or `pr/hold` | fix must-fix findings and push; answer every suggestion in its inline thread, or for body-only findings post a PR conversation comment starting `F2: <fix or reason>`; resolving an inline thread also counts. PR conversation comments wake the gate directly; hp-laptop's 15-minute sweep picks up inline replies and thread resolutions. For Codex, fix or resolve the blocking thread. |
+| `merge-gate` pending: "automatic route: …" | the reason named: no review of this head yet, blocking or unanswered OpenCode findings, an open Codex P0/P1, or `pr/hold` | fix must-fix findings and push; answer every finding in a PR conversation comment starting `F2: <fix or reason>`, which wakes the gate directly, or reply in its inline thread or resolve the thread, which hp-laptop's 15-minute sweep picks up. For Codex, fix or resolve the blocking thread. |
 
 | Step | Fails when | Fix |
 |---|---|---|
@@ -439,14 +447,13 @@ failure locally with the same target.
      as "nothing ran". The billing-blocked Actions of early October are gone: CI runs on the
      self-hosted runners (#342).
   3. Answers every OpenCode review finding **before automatic merge** (#670): fixes each must-fix
-     finding and pushes (the new head is reviewed again); for every suggestion replies in its
-     inline finding thread with the fix or reason not to, or resolves the thread. A finding
-     listed only in the review body needs a PR conversation comment starting with its ID,
-     e.g. `F2: not applicable because …`. The author/owner's response is recorded, even for
-     suggestions that the reviewer considers non-blocking. An unanswered finding keeps the
-     automatic `merge-gate` pending; a PR conversation reply re-evaluates directly, while an inline
-     reply or thread resolution waits for the next sweep (hp-laptop's 15-minute timer, or a Gate
-     queue dispatch).
+     finding and pushes (the new head is reviewed again); for every suggestion posts a PR
+     conversation comment starting with its ID, e.g. `F2: not applicable because …`, with the fix
+     or reason. That comment is what wakes the automatic route directly (ADR-0021 Amendment 9).
+     An inline reply in the finding's thread and a resolved thread are accepted too, but they
+     wait for the next sweep (hp-laptop's 15-minute timer, or a Gate queue dispatch). The
+     author/owner's response is recorded, even for suggestions that the reviewer considers
+     non-blocking. An unanswered finding keeps the automatic `merge-gate` pending.
   4. Never merges by hand: no `gh pr merge`, no web merge button, no `--admin`, no merging on a
      red or missing `merge-gate`. The merger merges a green PR on its own. When it is stuck, the
      agent reads the Gate queue run's `merge` job and tells the owner; only a person merges by

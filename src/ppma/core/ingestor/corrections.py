@@ -17,6 +17,11 @@ the model answered (no model call):
 - ``forget``: the entry is retired with nothing in its place, and so is every entry the model
   made from the correction itself.
 
+An app's own record (``origin: app``) is never retired here: it states what its app holds and
+stays until that app changes it (primitives rule 10, ADR-0025 Amendment 1). ``replace`` and
+``wrong`` then put the user's entry beside it, linked ``contradicts``, for the Commander to bring
+the app in line by a command; ``forget`` leaves it to its app.
+
 A correction with no ``action`` (or one PPMA does not know, ADR-0024) stays plain user input. A
 statement that is not an entry, is already gone, or is held work (rule 9), or a ``replace`` or
 ``wrong`` with a blank text, is left alone, with the reason on the decision's rationale.
@@ -84,10 +89,18 @@ def apply_correction(
     if held.hold is not None:
         return [f"rule 18: {statement_id} is work its app holds; it changes only there"]
     made = made_by(entries, before, actor.event_id)
+    # Rule 10 (ADR-0025 Amendment 1): an app's own record stays until its app changes it.
+    app_record = target.origin is Origin.APP
     if payload.action is CorrectionAction.FORGET:
-        if target.active:
-            retire(entries, actor, statement_id, FORGOTTEN)
-        lines = [f"rule 18: {statement_id} forgotten at the user's word"]
+        if app_record:
+            lines = [
+                f"rule 18: {statement_id} is {target.source_app}'s record; it stays until "
+                f"{target.source_app} changes it"
+            ]
+        else:
+            if target.active:
+                retire(entries, actor, statement_id, FORGOTTEN)
+            lines = [f"rule 18: {statement_id} forgotten at the user's word"]
         for entry in made:
             if not entries[entry.entry_id].active:
                 continue
@@ -100,7 +113,8 @@ def apply_correction(
         # replacement needs words (#1109 review F8, F12).
         return [f"rule 18: {statement_id} left alone; the correction says nothing to put there"]
     data = dict(payload.structured or {})
-    wrong = payload.action is CorrectionAction.WRONG
+    # Beside an app's record the user's word contradicts it, whatever the action: the record stays.
+    contradicts = app_record or payload.action is CorrectionAction.WRONG
     new = create_entry(
         entries,
         actor,
@@ -112,12 +126,14 @@ def apply_correction(
         until=_until(target, actor.at),
         origin=Origin.USER,
         source_app=None,
-        links=(Link(kind=LinkKind.CONTRADICTS, to=statement_id),) if wrong else (),
+        links=(Link(kind=LinkKind.CONTRADICTS, to=statement_id),) if contradicts else (),
     )
     new = add_evidence(entries, actor, new.entry_id, text)
     lines = [f"rule 18: {new.entry_id} is the user's correction of {statement_id}"]
-    if target.active:
+    if target.active and not app_record:
         retire(entries, actor, statement_id, CORRECTED, replaced_by=new.entry_id)
+    elif app_record:
+        lines.append(f"rule 18: {statement_id} is {target.source_app}'s record; it stays beside it")
     # What the model put in the statement's place, or said again in the user's words, gives way
     # to the rule's own entry: one entry holds the correction, on the rule's terms.
     stand_in = target.lifecycle.replaced_by

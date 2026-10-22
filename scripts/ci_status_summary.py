@@ -309,7 +309,10 @@ def fold(
         dates = [str(_date(item)) for item in moved] + [str(_date(blocks[i])) for i in summaries]
         day = date.fromisoformat(max(d for d in dates if _real_date(d)))
     summary = summary_entry(day, text, ["\n".join(item) for item in moved])
-    gone = set(moving) | set(summaries[max(keep - 1, 0) :])
+    # §2 keeps the newest summaries; the ones it drops move into the log verbatim, so the
+    # oldest night's record is not lost (the trim is a move, never a delete).
+    dropped = summaries[max(keep - 1, 0) :]
+    gone = set(moving) | set(dropped)
     # Above the newest summary; with none yet, where the first entry was.
     bullets = [i for i, b in enumerate(blocks) if _is_bullet(b)]
     at = summaries[0] if summaries else (bullets[0] if bullets else len(blocks))
@@ -322,7 +325,11 @@ def fold(
     log_head, log_items = _items((log if log is not None else LOG_HEADER).split("\n"))
     while log_head and not log_head[-1].strip():
         log_head.pop()
-    entries = [_strip(item) for item in log_items] + moved
+    entries = (
+        [_strip(item) for item in log_items]
+        + moved
+        + [_strip(blocks[i]) for i in dropped if i not in set(moving)]
+    )
     entries.sort(key=lambda item: _date(item) or "")  # stable: one date keeps its order
     new_log = "\n".join([*log_head, "", *(line for item in entries for line in item), ""])
     removed = tuple(name for name, _ in from_files)

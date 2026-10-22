@@ -635,3 +635,100 @@ async def test_an_empty_feed_answer_lets_the_commander_tell(tmp_path: Path) -> N
         assert "answered_in_feed" not in v0.block(decide, "WOKE_BY")
         told = [i["title"] for i in feed if i["kind"] == "notification"]
         assert "Your latest achievement" in told
+
+
+# ---------------------------------------------------------------- the reply's language (#931)
+
+
+def _language_agent(reply: str = "你每周跑步三次。") -> FakeAgent:
+    return FakeAgent(
+        {
+            "ingest.intake": v0.intake_title,
+            "converse.reply": reply,
+            DECIDE: v0.SILENT_DECIDE,
+        },
+        clock=v0.utcnow,
+    )
+
+
+async def _answers(app: FastAPI) -> list[dict[str, Any]]:
+    return [i for i in await _feed(app) if i["kind"] == "answer"]
+
+
+@pytest.mark.anyio
+async def test_the_answer_is_asked_for_in_the_language_of_the_turn(tmp_path: Path) -> None:
+    """#931: the request box's answer follows the user's turn. The converse framing tells the
+    model to write the whole reply in the turn's language whatever language the rest of the
+    request — the surface, the memories, the app data — is written in, without translating the
+    turn or anything internal."""
+    agent = _language_agent()
+    async with v0.v0_backend(tmp_path, agent) as app:
+        body = helpers.json_body({"text": "我平时运动多吗？"})  # noqa: RUF001
+        assert (await _ask(app, body)).status == 202, body
+
+        async def answered() -> list[dict[str, Any]]:
+            return await _answers(app)
+
+        await v0.wait_for(answered)
+        (turn,) = v0.requests_for(agent, "converse.reply")
+        assert "Simplified Chinese" in turn.instructions
+        assert "whatever language the rest of this request" in turn.instructions
+        assert v0.block(turn, "TURN") == "我平时运动多吗？"  # noqa: RUF001
+
+
+@pytest.mark.anyio
+async def test_a_traditional_turn_is_asked_for_in_traditional(tmp_path: Path) -> None:
+    agent = _language_agent("好的，我幫你整理。")  # noqa: RUF001
+    async with v0.v0_backend(tmp_path, agent) as app:
+        body = helpers.json_body({"text": "請幫我整理明天的行程。"})
+        assert (await _ask(app, body)).status == 202, body
+
+        async def answered() -> list[dict[str, Any]]:
+            return await _answers(app)
+
+        await v0.wait_for(answered)
+        (turn,) = v0.requests_for(agent, "converse.reply")
+        assert "Traditional Chinese" in turn.instructions
+
+
+@pytest.mark.anyio
+async def test_the_answers_language_follows_each_turn_as_it_changes(tmp_path: Path) -> None:
+    """#931: switching language between turns switches the answer's language at once — and
+    back."""
+    agent = _language_agent()
+    async with v0.v0_backend(tmp_path, agent) as app:
+        for text in ("我平时运动多吗？", "What about my sleep?", "再总结一下。"):  # noqa: RUF001
+            # The count is snapshotted before the ask: a converse that lands between the 202
+            # and the check must not raise the bar above what has already happened (#931 F8).
+            before = len(v0.requests_for(agent, "converse.reply"))
+            assert (await _ask(app, helpers.json_body({"text": text}))).status == 202
+            # Bind the count in a default: the check must not see the loop variable move (B023).
+            expected = before + 1
+
+            def asked_for(expected: int = expected) -> bool:
+                return len(v0.requests_for(agent, "converse.reply")) >= expected
+
+            await v0.wait_for(asked_for)
+
+        first, second, third = v0.requests_for(agent, "converse.reply")
+        assert "Simplified Chinese" in first.instructions
+        assert "English" in second.instructions
+        assert "Chinese" not in second.instructions
+        assert "Simplified Chinese" in third.instructions
+
+
+@pytest.mark.anyio
+async def test_an_ambiguous_turn_falls_back_to_the_last_clear_turn(tmp_path: Path) -> None:
+    """#931: a turn that shows no language of its own ("OK") is answered in the language of
+    the conversation's last clear turn, read back from the space's own ledger."""
+    agent = _language_agent()
+    async with v0.v0_backend(tmp_path, agent) as app:
+        assert (await _ask(app, helpers.json_body({"text": "我平时运动多吗？"}))).status == 202  # noqa: RUF001
+        await v0.wait_for(lambda: v0.requests_for(agent, "converse.reply"))
+        assert (await _ask(app, helpers.json_body({"text": "OK"}))).status == 202
+        await v0.wait_for(lambda: len(v0.requests_for(agent, "converse.reply")) >= 2)
+
+        first, second = v0.requests_for(agent, "converse.reply")
+        assert "The user's turn is written in" in first.instructions
+        assert "earlier turns" in second.instructions
+        assert "Simplified Chinese" in second.instructions

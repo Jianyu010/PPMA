@@ -23,6 +23,11 @@ from the event, never from a model's arguments (spec §14 rules 4-6; plan §4.2 
    (nor an existing one, rewritten) may name the same ``work``. So the model's verbs reinforce
    held work but never supersede, replace, retire or duplicate it, and the hold never strays
    from the work it names.
+10. an APP entry states what its app holds, so it stays active until that app changes it
+   (#1122): neither the user nor another app retires it, and the Core actor retires it only
+   once its ``until`` has passed (a let-go, a trim letting go of what has run its course),
+   never earlier; only its app gives it an ``until`` or brings it forward. The user's wish
+   to change what the app holds is a request for a command, not a retirement of the app's fact.
 """
 
 import math
@@ -149,6 +154,26 @@ def _not_held(entry: Entry, actor: Actor) -> None:
     raise NotAuthorized(
         f"entry {entry.entry_id!r} carries who holds {entry.hold.work}: it changes only by "
         f"{entry.source_app!r} (it ends when the work is closed there)"
+    )
+
+
+def _own_app(entry: Entry, actor: Actor) -> bool:
+    """Whether ``actor`` is the app whose own record ``entry`` is."""
+    if actor.user or actor.core or actor.source_app is None:
+        return False
+    return actor.source_app == entry.source_app
+
+
+def _app_record_stands(entry: Entry, actor: Actor) -> None:
+    """Rule 10: an APP entry is retired by its own app, or by the Core once its time is past."""
+    if entry.origin is not Origin.APP or _own_app(entry, actor):
+        return
+    if actor.core and entry.until is not None and entry.until <= actor.at:
+        return
+    raise NotAuthorized(
+        f"entry {entry.entry_id!r} states what {entry.source_app!r} holds: it stays until "
+        f"{entry.source_app!r} reports a change"
+        + (" or its until has passed" if actor.core else "")
     )
 
 
@@ -304,6 +329,18 @@ def set_until(entries: Entries, actor: Actor, entry_id: str, until: datetime | N
     _authorized(entry, actor, attention=True)
     _not_held(entry, actor)
     _check_until(entry.tier, until)
+    if (
+        entry.origin is Origin.APP
+        and not _own_app(entry, actor)
+        and until is not None
+        and (entry.until is None or until <= actor.at or until < entry.until)
+    ):
+        # Rule 10: only its app gives its record an end or brings it forward, so none lets it
+        # go early.
+        raise NotAuthorized(
+            f"entry {entry.entry_id!r} is {entry.source_app!r}'s own record: only "
+            f"{entry.source_app!r} may give it an until or bring its until forward"
+        )
     return _changed(entries, entry, actor, until=until)
 
 
@@ -356,6 +393,7 @@ def retire(
         raise InvalidValue("the Core retires an entry only with a reason")
     _authorized(entry, actor, attention=True)
     _not_held(entry, actor)
+    _app_record_stands(entry, actor)
     if replaced_by is not None:
         if replaced_by == entry_id:
             raise InvalidValue("an entry cannot replace itself")

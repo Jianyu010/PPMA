@@ -761,16 +761,19 @@ Three levels, raw to meaning:
    replicas. There are no hubs, no importance score and no pins: a `user.correction` is user input
    at confidence 1. One that names its statement and an `action` (*What PPMA knows*' Edit,
    That's wrong, Forget this, #1032) the Core applies itself after the model's verbs
-   (`core/ingestor/corrections.py`, spec §14 rule 18, ADR-0025 Amendment 1, accepted): the
+   (`core/ingestor/corrections.py`, spec §14 rule 18, ADR-0025 Amendment 2, accepted): the
    entry is retired, replaced by a user entry (or by nothing, for `forget`), which no app
-   changes after.
+   changes after. An app's own record stays (rule 10): the user's entry stands beside it,
+   linked `contradicts`, and *Forget this* is not offered on it.
 3. **Skeleton** — the permanent record of what PPMA did and why: a node per event, entry,
    decision, command, outcome, mission, plan and plug-in version, with typed links and a one-line
    summary, written in the same commit as the change. `explain` reads it.
 
 **Two surfaces, derived by confidence.** The external surface is every active entry at or above
-the threshold (0.5 by default; a category plug-in may override); the internal surface is the rest,
-held as hypotheses. The split is a view, not state. The external surface is what the Commander
+the threshold (0.5 by default; a category plug-in may override); the internal surface is the
+other active entries, held as hypotheses. Bare holds are on neither: an app's report that nobody
+holds a piece of work, with nothing else true of it, which rule 15 reads but no surface shows
+(ADR-0039 Amendment 1, #1107). The split is a view, not state. The external surface is what the Commander
 acts on and the only thing an outsider sees (missions, chat agents, `about_me`); the Ingestor's
 gate and jurisdiction see both. Rendering shows id, category, claim, key data, origin, confidence,
 tier, `until`, links, open work, evidence count and times, **never the replicas** (spec §14 rule 6).
@@ -788,7 +791,9 @@ sliced trim are partial views and always render plain.
 `create_entry`, `set_claim`, `set_confidence`, `set_tier`, `set_until`, `add_evidence`,
 `add_link`, `remove_link`, `retire`. Ids must exist; a retired entry is read-only; an app's own
 record (`origin: app`) and the user's (`origin: user`) change only by that app or the user, while
-the Core may retire a situation's attention; `until` exists only on situations. **Verbs are data**
+the Core may retire a situation's attention, an app's only once its `until` has passed (an app's
+record is retired only by its app until then: rule 10, ADR-0025 Amendment 1, #1122); `until`
+exists only on situations. **Verbs are data**
 over the primitives (the built-in nine: `observe`, `reinforce`, `replace`, `supersede`,
 `contradict`, `promote`, `link`, `resolve`, `deactivate`), and **categories are data** the model
 reads (the built-in ten: `fact`, `goal`, `preference`, `pattern`, `relation`, `commitment`,

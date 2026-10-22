@@ -6,8 +6,11 @@ conforms); each names the JSON path it is about (``$.records[0].category``). Cov
 ``prefixItems``, ``minItems``/``maxItems``, ``enum``, ``const``, ``anyOf``/``oneOf``/``allOf``,
 ``$ref`` into ``$defs`` (or ``definitions``), ``minimum``/``maximum`` and their exclusive forms,
 ``minLength``/``maxLength``. A nullable field is the ``anyOf [..., {"type": "null"}]`` Pydantic
-emits. Unknown keywords (``format``, ``description``, ``title``, ...) are ignored, so a value that
-passes here may still be refined by the Pydantic model that owns the schema.
+emits. A ``$ref`` with siblings composes them as ``allOf`` (JSON Schema 2019-09+ scoping), so an
+assertional sibling such as ``additionalProperties`` does not see properties declared by the
+referenced schema; Pydantic emits only annotations (title, description, default) beside a ``$ref``.
+Unknown keywords (``format``, ``description``, ``title``, ...) are ignored, so a value that passes
+here may still be refined by the Pydantic model that owns the schema.
 """
 
 from __future__ import annotations
@@ -23,7 +26,7 @@ def validate(schema: Mapping[str, Any], value: Any) -> list[str]:
     _check_finite(value, "$", problems, set())
     if not problems:
         _check(schema, value, "$", schema, problems)
-    return problems
+    return list(dict.fromkeys(problems))
 
 
 def _check_finite(value: Any, path: str, out: list[str], active: set[int]) -> None:
@@ -47,12 +50,14 @@ def _check_finite(value: Any, path: str, out: list[str], active: set[int]) -> No
     active.remove(identity)
 
 
-def _resolve(schema: Mapping[str, Any], root: Mapping[str, Any]) -> Mapping[str, Any] | None:
+def _resolve(schema: Mapping[str, Any], root: Mapping[str, Any]) -> Mapping[str, Any] | bool | None:
     """Follow local ``$ref`` references; missing or cyclic refs must fail closed."""
     seen = 0
-    while "$ref" in schema and seen < 32:
+    siblings_to_check: list[Mapping[str, Any]] = []
+    resolved: Mapping[str, Any] | bool = schema
+    while isinstance(resolved, Mapping) and "$ref" in resolved and seen < 32:
         seen += 1
-        ref = schema["$ref"]
+        ref = resolved["$ref"]
         if not isinstance(ref, str) or not ref.startswith("#/"):
             return None
         target: Any = root
@@ -62,11 +67,17 @@ def _resolve(schema: Mapping[str, Any], root: Mapping[str, Any]) -> Mapping[str,
                 target = target[part]
             else:
                 return None
-        if not isinstance(target, Mapping):
+        if not isinstance(target, Mapping | bool):
             return None
-        siblings = {key: item for key, item in schema.items() if key != "$ref"}
-        schema = {**target, **siblings}
-    return None if "$ref" in schema else schema
+        siblings = {key: item for key, item in resolved.items() if key != "$ref"}
+        if siblings:
+            siblings_to_check.append(siblings)
+        resolved = target
+    if isinstance(resolved, Mapping) and "$ref" in resolved:
+        return None
+    # Referenced and sibling constraints are conjunctive, not overwrites.
+    # Resolve the chain first to keep direct cycles fail-closed.
+    return {"allOf": [resolved, *siblings_to_check]} if siblings_to_check else resolved
 
 
 def _is_type(value: Any, name: str) -> bool:
@@ -108,19 +119,34 @@ def _alternative_name(schema: Mapping[str, Any]) -> str:
 
 
 def _check(
-    raw: Mapping[str, Any] | bool, value: Any, path: str, root: Mapping[str, Any], out: list[str]
+    raw: Mapping[str, Any] | bool,
+    value: Any,
+    path: str,
+    root: Mapping[str, Any],
+    out: list[str],
+    visiting: frozenset[tuple[int, str]] = frozenset(),
 ) -> None:
-    if isinstance(raw, bool):
-        if not raw:
-            out.append(f"{path}: rejected by false JSON Schema")
-        return
-    schema = _resolve(raw, root)
+    if isinstance(raw, Mapping) and "$ref" in raw:
+        # A ``$ref`` reached again at the same value path without descending into the value is a
+        # cycle: direct ref chains are caught in ``_resolve``, this catches the ones that go
+        # through ``allOf``/``anyOf``/``oneOf``, which would otherwise recurse forever (#155 F4).
+        key = (id(raw), path)
+        if key in visiting:
+            out.append(f"{path}: cyclic JSON Schema $ref")
+            return
+        visiting |= {key}
+    schema = _resolve(raw, root) if isinstance(raw, Mapping) else raw
     if schema is None:
         out.append(f"{path}: unresolved JSON Schema $ref")
         return
+    if schema is False:
+        out.append(f"{path}: rejected by false JSON Schema")
+        return
+    if schema is True:
+        return
     if not schema:
         return
-    if "const" in schema and value != schema["const"]:
+    if "const" in schema and not _in_enum(value, (schema["const"],)):
         out.append(f"{path}: {_describe(value)} is not the constant {schema['const']!r}")
         return
     if "enum" in schema and not _in_enum(value, schema["enum"]):
@@ -134,15 +160,19 @@ def _check(
             return
     if "allOf" in schema:
         for branch in schema["allOf"]:
-            _check(branch, value, path, root, out)
-    if "anyOf" in schema and not _any_match(schema["anyOf"], value, path, root, out, exactly=False):
+            _check(branch, value, path, root, out, visiting)
+    if "anyOf" in schema and not _any_match(
+        schema["anyOf"], value, path, root, out, exactly=False, visiting=visiting
+    ):
         return
-    if "oneOf" in schema and not _any_match(schema["oneOf"], value, path, root, out, exactly=True):
+    if "oneOf" in schema and not _any_match(
+        schema["oneOf"], value, path, root, out, exactly=True, visiting=visiting
+    ):
         return
     if isinstance(value, Mapping):
-        _check_object(schema, value, path, root, out)
+        _check_object(schema, value, path, root, out, visiting)
     elif isinstance(value, list | tuple):
-        _check_array(schema, value, path, root, out)
+        _check_array(schema, value, path, root, out, visiting)
     elif isinstance(value, str):
         _check_string(schema, value, path, out)
     elif isinstance(value, int | float) and not isinstance(value, bool):
@@ -150,12 +180,28 @@ def _check(
 
 
 def _in_enum(value: Any, allowed: Any) -> bool:
-    for candidate in allowed:
-        if isinstance(value, bool) != isinstance(candidate, bool):
-            continue
-        if value == candidate:
-            return True
-    return False
+    return any(_json_equal(value, candidate) for candidate in allowed)
+
+
+def _json_equal(left: Any, right: Any) -> bool:
+    """JSON value equality: boolean is not numeric, including inside arrays/objects."""
+    if isinstance(left, bool) or isinstance(right, bool):
+        return isinstance(left, bool) and isinstance(right, bool) and left == right
+    if isinstance(left, Mapping) or isinstance(right, Mapping):
+        return (
+            isinstance(left, Mapping)
+            and isinstance(right, Mapping)
+            and left.keys() == right.keys()
+            and all(_json_equal(item, right[key]) for key, item in left.items())
+        )
+    if isinstance(left, list | tuple) or isinstance(right, list | tuple):
+        return (
+            isinstance(left, list | tuple)
+            and isinstance(right, list | tuple)
+            and len(left) == len(right)
+            and all(_json_equal(a, b) for a, b in zip(left, right, strict=True))
+        )
+    return bool(left == right)
 
 
 def _any_match(
@@ -166,12 +212,13 @@ def _any_match(
     out: list[str],
     *,
     exactly: bool,
+    visiting: frozenset[tuple[int, str]],
 ) -> bool:
     matched = 0
     names: list[str] = []
     for branch in branches:
         errors: list[str] = []
-        _check(branch, value, path, root, errors)
+        _check(branch, value, path, root, errors, visiting)
         if not errors:
             matched += 1
         names.append(_alternative_name(branch) if isinstance(branch, Mapping) else "schema")
@@ -190,6 +237,7 @@ def _check_object(
     path: str,
     root: Mapping[str, Any],
     out: list[str],
+    visiting: frozenset[tuple[int, str]],
 ) -> None:
     properties = schema.get("properties")
     properties = properties if isinstance(properties, Mapping) else {}
@@ -199,13 +247,13 @@ def _check_object(
     for name, item in value.items():
         child = f"{path}.{name}"
         if name in properties:
-            _check(properties[name], item, child, root, out)
+            _check(properties[name], item, child, root, out, visiting)
             continue
         extra = schema.get("additionalProperties", True)
         if extra is False:
             out.append(f"{path}: unexpected property {name!r}")
         elif isinstance(extra, Mapping):
-            _check(extra, item, child, root, out)
+            _check(extra, item, child, root, out, visiting)
 
 
 def _check_array(
@@ -214,6 +262,7 @@ def _check_array(
     path: str,
     root: Mapping[str, Any],
     out: list[str],
+    visiting: frozenset[tuple[int, str]],
 ) -> None:
     minimum = schema.get("minItems")
     if isinstance(minimum, int) and len(value) < minimum:
@@ -227,9 +276,9 @@ def _check_array(
     for index, item in enumerate(value):
         child = f"{path}[{index}]"
         if index < len(prefix):
-            _check(prefix[index], item, child, root, out)
+            _check(prefix[index], item, child, root, out, visiting)
         elif isinstance(items, Mapping):
-            _check(items, item, child, root, out)
+            _check(items, item, child, root, out, visiting)
         elif items is False:
             out.append(f"{child}: unexpected extra item")
 

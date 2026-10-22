@@ -356,15 +356,17 @@ def resisted(framing: str, level: int) -> str:
 
 
 # ------------------------------------------------------------------ block builders
-def event_value(message: Message) -> dict[str, JsonValue]:
+def event_value(message: Message, *, attached: bool = True) -> dict[str, JsonValue]:
     """The EVENT block's value: id, type, source app, time, payload, resources; an inline
-    ``data:`` resource is named by type and size, its bytes are the attachment (#370)."""
-    return event_body(message)
+    ``data:`` resource is named by type and size, its bytes are the attachment (#370), or says
+    ``not attached`` where the ask does not carry them (#601)."""
+    return event_body(message, attached=attached)
 
 
-def event_block(message: Message) -> ContextBlock:
-    """``EVENT``: one event envelope (gate, extract)."""
-    return json_block("EVENT", event_value(message))
+def event_block(message: Message, *, attached: bool = True) -> ContextBlock:
+    """``EVENT``: one event envelope (gate, extract, intake and the Commander, which carries the
+    waking events' attachments; ``attached=False`` only where an ask sends none, #601)."""
+    return json_block("EVENT", event_value(message, attached=attached))
 
 
 def command_block(command: Mapping[str, JsonValue]) -> ContextBlock:
@@ -373,16 +375,23 @@ def command_block(command: Mapping[str, JsonValue]) -> ContextBlock:
 
 
 def event_summary_block(message: Message, summary: str) -> ContextBlock:
-    """``EVENT`` as jurisdiction sees it: the envelope without its payload, plus a summary."""
-    value = event_value(message)
+    """``EVENT`` as jurisdiction sees it: the envelope without its payload, plus a summary.
+
+    Jurisdiction carries no attachment (§13.3, #601), so a picture is named ``not attached``.
+    """
+    value = event_value(message, attached=False)
     del value["payload"]
     value["summary"] = summary
     return json_block("EVENT", value)
 
 
-def chunk_block(messages: Sequence[Message]) -> ContextBlock:
-    """``CHUNK``: the events of one batch chunk in time order, as ``render_event`` shows them."""
-    lines = [render_event(message) for message in messages]
+def chunk_block(messages: Sequence[Message], *, attached: bool = True) -> ContextBlock:
+    """``CHUNK``: the events of one batch chunk in time order, as ``render_event`` shows them.
+
+    Batch extract carries the chunk's bytes; an ask that shows a chunk without them passes
+    ``attached=False`` (batch jurisdiction uses ``chunk_summary_block``, which names none).
+    """
+    lines = [render_event(message, attached=attached) for message in messages]
     content = "[\n" + ",\n".join(lines) + "\n]" if lines else "[]"
     return ContextBlock(label="CHUNK", content=content)
 
