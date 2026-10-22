@@ -946,6 +946,7 @@ function showAsk(question, signal, deliver = null, activity = null) {
     };
     let delivering = false;
     let taken = false; // PPMA took the person's answer: "Received" shows until the window closes
+    let closedWhileDelivering = false; // the person closed it while the answer was on its way
     const submit = async (result) => {
       if (settled || delivering) return { ok: false, error: t("Already sent.") };
       if (!deliver || result.status !== "answered") {
@@ -959,6 +960,13 @@ function showAsk(question, signal, deliver = null, activity = null) {
         taken = false;
       }
       delivering = false;
+      // #1077 review F6: the window went while the answer was on its way. A taken answer is
+      // delivered; one PPMA did not take goes back to the watcher, which retries it and reopens
+      // the window while the question is still open, so the answer is not lost.
+      if (closedWhileDelivering) {
+        settle(taken ? { ...result, delivered: true } : result);
+        return { ok: taken };
+      }
       if (!taken) return { ok: false, error: t("PPMA did not take your answer: it may be restarting, or the question was answered in PPMA. Try again, or open PPMA.") };
       setTimeout(() => settle({ ...result, delivered: true }), RECEIVED_SHOWN_MS);
       return { ok: true };
@@ -968,9 +976,13 @@ function showAsk(question, signal, deliver = null, activity = null) {
     // #1043: this line only ever names a close nothing else settled: the person's (the OS close
     // button, a dismissal like the page's ×) or the quitting app's (not a dismissal). A close
     // while an answer is on its way or was just taken is no dismissal either (#1077 review F5).
-    window.on("closed", () =>
-      settle({ status: quitting || delivering || taken ? "closed" : "dismissed" }),
-    );
+    window.on("closed", () => {
+      if (delivering && !quitting) {
+        closedWhileDelivering = true; // submit settles once the answer is taken or refused
+        return;
+      }
+      settle({ status: quitting || taken ? "closed" : "dismissed" });
+    });
     window.webContents.on("will-navigate", (event) => event.preventDefault());
     window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     window.once("ready-to-show", () => {

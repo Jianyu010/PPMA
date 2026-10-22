@@ -424,7 +424,9 @@ IDLE = 3 * 60 * 1000
 
 
 def test_the_unattended_timeout_is_three_minutes_and_env_overridable() -> None:
-    assert _node("console.log(i.IDLE_MS)") == IDLE
+    # blank, not inherited: a PPMA_ASK_IDLE_MS in the test's own environment must not leak in
+    # (#1077 review F7)
+    assert _node("console.log(i.IDLE_MS)", env={"PPMA_ASK_IDLE_MS": ""}) == IDLE
     assert _node("console.log(i.IDLE_MS)", env={"PPMA_ASK_IDLE_MS": "12000"}) == 12000
 
 
@@ -602,7 +604,11 @@ def test_main_wires_the_feed_reader_and_opens_the_item() -> None:
     # app quitting is not, and a dismissal reaches the feed's dismiss route once
     assert "dismiss: dismissFeed" in main
     assert "/dismiss`" in main
-    assert 'settle({ status: quitting || delivering || taken ? "closed" : "dismissed" })' in main
+    assert 'settle({ status: quitting || taken ? "closed" : "dismissed" })' in main
+    # #1077 review F6: a close during delivery waits for it; a refused answer goes back to the
+    # watcher (which retries and reopens), never lost
+    assert "closedWhileDelivering = true" in main
+    assert "settle(taken ? { ...result, delivered: true } : result)" in main
     assert "answer.dismiss === true" in main
     assert "dismiss" in (DESKTOP / "askpreload.js").read_text()
     # #1077 review F2: an input method's Escape cancels its composition, never the question
