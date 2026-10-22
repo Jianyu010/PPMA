@@ -6,6 +6,7 @@ over the ASGI test client. No model call, no clock move.
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,9 @@ import pytest
 
 import ppma.cli as cli
 from ppma.bootstrap import build
+from ppma.core import filters
+from ppma.storage.ports.read import CommitProvenance
+from ppma.storage.ports.write import StateChange
 from ppma_contracts.ingest import MessageBatch
 from tests.api import helpers
 
@@ -122,6 +126,73 @@ async def test_filters_lists_the_intake_filters_and_starts_empty(tmp_path: Path)
     async with running(tmp_path) as app:
         body = await _get(app, "/_local/filters")
     assert body == {"space": "me", "filters": []}
+
+
+async def _set_filter(app: Any, filter_id: str = "mine") -> None:
+    """A user's filter, as the Commander would have installed it (#1116)."""
+    record = filters.IntakeFilter(
+        filter_id=filter_id,
+        match="code:*",
+        exceptions=("code:*|label=nightly-failure",),
+        reason="the user asked to hear only of nightly failures",
+        installed_at=datetime(2026, 10, 22, 9, tzinfo=UTC),
+        installed_by="01J0000000000000000000DC01",
+        set_by="user",
+    )
+    await app.state.views._state.commit(
+        SPACE,
+        [StateChange(filters.active_key(filter_id), record.model_dump(mode="json"))],
+        CommitProvenance(
+            actor="test", trigger="install", decision_id=None, basis=(), at=datetime.now(UTC)
+        ),
+    )
+
+
+async def _lift(app: Any, filter_id: str, body: dict[str, Any] | None = None) -> Any:
+    return await helpers.request(
+        app,
+        "POST",
+        f"/_local/filters/{filter_id}/lift",
+        headers={**AUTH, **JSON},
+        body=helpers.json_body(body) if body is not None else b"",
+    )
+
+
+@pytest.mark.anyio
+async def test_the_owner_lifts_a_filter_and_explain_reads_their_action(tmp_path: Path) -> None:
+    """#1149: Stop filtering commits a decision; the filter shows lifted, in plain words."""
+    async with running(tmp_path) as app:
+        await _set_filter(app)
+        listed = (await _get(app, "/_local/filters"))["filters"]
+        assert [row["status"] for row in listed] == ["active"]
+        assert listed[0]["holds"] == "code events"
+        assert listed[0]["except"] == ["code events labelled nightly-failure"]
+
+        response = await _lift(app, "mine", {"reread": 0})
+        assert response.status == 200, response.body
+        lifted = response.json()
+        assert (lifted["filter_id"], lifted["released"]) == ("mine", 0)
+
+        row = (await _get(app, "/_local/filters"))["filters"][0]
+        assert row["status"] == "lifted"
+        assert row["lifted_by"] == lifted["decision_id"]
+        explained = await _get(app, f"/v0/spaces/{SPACE}/decisions/{lifted['decision_id']}/explain")
+        assert "the owner stopped intake filter mine" in explained["rationale"]
+        again = await _lift(app, "mine")
+        assert again.status == 409, "a lifted filter is lifted once"
+
+
+@pytest.mark.anyio
+async def test_a_lift_reads_again_at_most_fifty_and_knows_no_unknown_filter(
+    tmp_path: Path,
+) -> None:
+    async with running(tmp_path, "fake") as app:
+        assert (await _lift(app, "nope")).status == 404
+        await _set_filter(app)
+        assert (await _lift(app, "mine", {"reread": filters.MAX_REREAD + 1})).status == 422
+        assert (await _lift(app, "mine", {"reread": -1})).status == 422
+        stored = await app.state.views._state.get(SPACE, filters.active_key("mine"))
+        assert stored.value["status"] == "active", "a refused request lifts nothing"
 
 
 @pytest.mark.anyio

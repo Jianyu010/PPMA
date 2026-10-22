@@ -15,6 +15,7 @@ import pytest
 
 from ppma.core import filters, records
 from ppma.core.facade.recovery import CURSOR
+from ppma.core.skeleton.explain import explain
 from ppma.core.triggers import BACKGROUND, EventTrigger, SurfaceChangedTrigger
 from ppma.hyper_agent.adapters.agents.fake import block_value
 from ppma.hyper_agent.ports.ask import AskRequest
@@ -381,6 +382,98 @@ async def test_a_hold_after_a_lift_records_nothing_and_leaves_no_lock(tmp_path: 
         decisions = await built.state.list(_SPACE, prefix="decisions/")
         assert all(row.value.get("trigger") != mail.id for row in decisions)
         assert filtering._holding == {}
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_the_owner_lifts_a_filter_with_one_decision_and_no_model_call(
+    tmp_path: Path,
+) -> None:
+    """#1149, ADR-0042 Amendment 2: Stop filtering commits a lift the Committer applies."""
+    built, _ = await _installed(tmp_path, _gate)
+    try:
+        held = [_mail("deals@shop.example", f"later sale {n}") for n in range(3)]
+        await _send(built, *held)
+        asked = len(built.agent.requests)
+
+        lift = await built.core.lift_filter(_SPACE, "shop-promos", reread=2)
+
+        assert lift is not None
+        assert len(built.agent.requests) == asked, "the owner's lift asks no model"
+        assert [trigger.message.id for trigger in lift.released] == [held[1].id, held[2].id]
+        record = await built.state.get(_SPACE, filters.active_key("shop-promos"))
+        assert record is not None
+        lifted = filters.parse_filter(record.value)
+        assert lifted is not None
+        assert lifted.status == "lifted"
+        assert lifted.lifted_by == lift.decision_id
+        assert "owner" in lifted.lifted_reason
+        assert lifted.released == (held[1].id, held[2].id)
+        explanation = await explain(built.state, _SPACE, lift.decision_id)
+        assert explanation is not None
+        assert "the owner stopped intake filter shop-promos" in explanation.rationale
+        assert {(item.kind, item.ref) for item in explanation.basis} >= {
+            ("owner", "filter:shop-promos"),
+            ("filter", "shop-promos"),
+        }
+        assert await built.core.lift_filter(_SPACE, "shop-promos") is None, "lifted once"
+        assert await built.core.lift_filter(_SPACE, "no-such-filter") is None
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_the_runtime_reads_an_owner_lifts_held_events_again(tmp_path: Path) -> None:
+    built, _ = await _installed(tmp_path, _gate)
+    try:
+        held = [_mail("deals@shop.example", f"later sale {n}") for n in range(3)]
+        await _send(built, *held)
+        before = _gate_calls(built)
+
+        lifted = await built.runtime.lift_filter(_SPACE, "shop-promos", reread=filters.MAX_REREAD)
+        assert await built.runtime.settle(10.0)
+
+        assert lifted is not None
+        assert lifted["released"] == 3
+        reread = {
+            (block_value(request, "EVENT") or {}).get("id")
+            for request in built.agent.requests
+            if request.task == Task.INGEST_GATE
+        }
+        assert {message.id for message in held} <= reread, "every held event reaches the gate"
+        assert _gate_calls(built) == before + 3
+        assert await built.runtime.lift_filter(_SPACE, "shop-promos") is None
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_the_owner_lifts_a_users_pinned_filter(tmp_path: Path) -> None:
+    """A filter the user set is lifted on their own word (invariant 11 holds)."""
+    built, _ = await _installed(tmp_path, _gate)
+    try:
+        await built.runtime.stop()
+        record = await built.state.get(_SPACE, filters.active_key("shop-promos"))
+        assert record is not None
+        await built.state.commit(
+            _SPACE,
+            (
+                StateChange(
+                    filters.active_key("mine"),
+                    dict(record.value, filter_id="mine", set_by="user", root=None),
+                ),
+            ),
+            CommitProvenance(
+                actor="test", trigger="install", decision_id=None, basis=(), at=helpers.utcnow()
+            ),
+        )
+        lift = await built.core.lift_filter(_SPACE, "mine")
+        assert lift is not None
+        assert lift.released == ()
+        stored = await built.state.get(_SPACE, filters.active_key("mine"))
+        assert stored is not None
+        assert stored.value["status"] == "lifted"
     finally:
         await built.runtime.stop()
 

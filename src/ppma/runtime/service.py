@@ -347,6 +347,23 @@ class Runtime:
         """Every intake filter of ``space``, active and lifted, with what each held (ADR-0042)."""
         return await self._core.filter_report(space)
 
+    async def lift_filter(
+        self, space: str, filter_id: str, *, reread: int = 0
+    ) -> dict[str, Any] | None:
+        """The owner's *Stop filtering* (ADR-0042 Amendment 2, #1149): the Core commits the
+        lift, then its released events are queued as ordinary background events, the same as a
+        Commander lift's; ``None`` when no active filter has that id."""
+        lift = await self._core.lift_filter(space, filter_id, reread=reread)
+        if lift is None:
+            return None
+        for released in lift.released:
+            self._lanes[BACKGROUND.name].submit_detached(LaneItem(trigger=released))
+        return {
+            "filter_id": filter_id,
+            "decision_id": lift.decision_id,
+            "released": len(lift.released),
+        }
+
     async def reread_available(self, space: str) -> int:
         """Number of refused app events the owner can ask to re-read (#560)."""
         return await self._core.available_refusals(space)

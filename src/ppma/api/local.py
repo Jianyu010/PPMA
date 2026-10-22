@@ -24,6 +24,10 @@ routes read only; the explicitly requested event re-read below commits recovery 
   originals on the background intake lane in bounded waves. Owner-only, never a doorbell resend.
 - ``GET /_local/filters`` — the intake filters PPMA set and lifted (ADR-0042): each one's
   pattern, reason, root, and what it held back (counts and the newest held event ids).
+- ``POST /_local/filters/{filter_id}/lift`` ``{reread}`` — the owner's *Stop filtering*
+  (ADR-0042 Amendment 2, #1149): the Core commits one decision that lifts the filter and reads
+  its newest ``reread`` held events again (0 to 50); ``409`` when it is already lifted, ``404``
+  when no filter has that id.
 - ``GET /_local/flow/event-types`` — every event type the registered manifests declare, with its
   declared sensitivity label: what the app's Privacy area offers to relabel (ADR-0033, #433).
 
@@ -44,6 +48,7 @@ from fastapi.params import Depends
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from ppma.core.filters import MAX_REREAD
 from ppma.core.records import OWNER_SPACE
 from ppma.core.views import Views
 from ppma.runtime.observe.activity import ActivityBoard
@@ -178,6 +183,14 @@ class SettleRequest(BaseModel):
     timeout: float | None = Field(default=None, gt=0)
 
 
+class FilterLiftRequest(BaseModel):
+    """How many of the filter's newest held events a lift reads again (ADR-0042 point 7)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reread: int = Field(default=0, ge=0, le=MAX_REREAD)
+
+
 def local_router(dependencies: Sequence[Depends]) -> APIRouter:
     """The ``/_local`` observation routes behind ``dependencies`` (loopback, then owner auth)."""
     router = APIRouter(tags=["local"], dependencies=list(dependencies))
@@ -258,6 +271,25 @@ def local_router(dependencies: Sequence[Depends]) -> APIRouter:
     async def intake_filters(request: Request, space: str = LOCAL_SPACE) -> dict[str, Any]:
         """The intake filters PPMA set in ``space`` and what each held back (ADR-0042)."""
         return {"space": space, "filters": list(await _runtime(request).intake_filters(space))}
+
+    @router.post("/_local/filters/{filter_id}/lift")
+    async def lift_intake_filter(
+        request: Request,
+        filter_id: str,
+        space: str = LOCAL_SPACE,
+        body: FilterLiftRequest | None = None,
+    ) -> dict[str, Any]:
+        """Stop ``filter_id`` on the owner's word, optionally reading its held events again."""
+        reread = body.reread if body is not None else 0
+        runtime = _runtime(request)
+        lifted = await runtime.lift_filter(space, filter_id, reread=reread)
+        if lifted is None:
+            rows = await runtime.intake_filters(space)
+            if any(row["filter_id"] == filter_id for row in rows):
+                detail = f"filter {filter_id!r} is already stopped"
+                raise HTTPException(status_code=409, detail=detail)
+            raise HTTPException(status_code=404, detail=f"no intake filter {filter_id!r}")
+        return {"space": space, **lifted}
 
     @router.get("/_local/events/refusals")
     async def event_refusals(request: Request, space: str = LOCAL_SPACE) -> dict[str, int]:

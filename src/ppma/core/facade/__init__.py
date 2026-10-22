@@ -26,7 +26,7 @@ from ppma.core.commit import (
     Committer,
     emitted_id,
 )
-from ppma.core.core import Handled, Ingested, ResumedDispatch
+from ppma.core.core import FilterLift, Handled, Ingested, ResumedDispatch
 from ppma.core.credentials import Credentials, Issued, Revoked
 from ppma.core.decisions import ActivationDecision, BasisRef, Delta, Refusal
 from ppma.core.expiry import ExpiryPolicy
@@ -565,6 +565,11 @@ class EpistemicCore:
 
     async def filter_report(self, space: str) -> list[dict[str, Any]]:
         return await self._filtering.report(space)
+
+    async def lift_filter(
+        self, space: str, filter_id: str, *, reread: int = 0
+    ) -> FilterLift | None:
+        return await self._filtering.lift(space, filter_id, reread=reread)
 
     async def unhandled(self, space: str) -> list[LedgerEntry]:
         """Accepted events a restart must still handle (``recovery``); no model call. Their

@@ -66,6 +66,15 @@ class Handled:
 
 
 @dataclass(frozen=True, slots=True)
+class FilterLift:
+    """The owner's lift of an intake filter (ADR-0042 Amendment 2, #1149): the decision that
+    lifted it and the held events it reads again, which the Runtime queues once it is in."""
+
+    decision_id: str
+    released: tuple[EventTrigger, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class ResumedDispatch:
     """A dispatch a restart cut off, re-queued by ``start`` for the Runtime to run again (#171).
 
@@ -180,6 +189,13 @@ class Core(Protocol):
 
     async def filter_report(self, space: str) -> Sequence[Mapping[str, Any]]:
         """Every intake filter of ``space`` with what it held (``GET /_local/filters``)."""
+        ...
+
+    async def lift_filter(
+        self, space: str, filter_id: str, *, reread: int = 0
+    ) -> FilterLift | None:
+        """Lift ``filter_id`` on the owner's word, reading its newest ``reread`` held events
+        again; ``None`` when no active filter has that id (ADR-0042 Amendment 2)."""
         ...
 
     async def unhandled(self, space: str) -> Sequence[LedgerEntry]: ...

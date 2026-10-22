@@ -6,6 +6,7 @@
 import { engines, flow, PpmaError, sources, writeScope } from "./client.js";
 import { ago, fill, h } from "./dom.js";
 import { listOf, t, tn, tx } from "./i18n.js";
+import { renderFilters } from "./filters.js";
 import { busyLabel, spinner } from "./pending.js";
 
 export const LABELS = ["health", "financial", "personal"];
@@ -81,6 +82,9 @@ export function renderPrivacy(root) {
     draft: { label: "health", target: "", level: "full" },
     trust: {},
   };
+  // What PPMA holds back (#1149) keeps its own state; each draw only places it.
+  const filters = h("section", { class: "slot", "data-privacy": "filters" });
+  renderFilters(filters);
 
   const appNames = () => {
     const names = new Map();
@@ -127,6 +131,7 @@ export function renderPrivacy(root) {
       clearancesSection(),
       changesSection(),
       labelsSection(),
+      filters,
       enginesSection(),
     );
   };

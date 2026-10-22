@@ -205,7 +205,9 @@ The persistent, doorbell-triggered daemon.
   verdicts on its pattern (`core/filters.py`, counted by `core/facade/filtering.py`); a lift reads
   the newest held events again. A filter the user asks for (ADR-0042 Amendment 1) rests on their
   request instead, may name a whole app (`code:*`), has no probe, is pinned (only the user's word
-  lifts it) and is told to them in the Core's own words.
+  lifts it) and is told to them in the Core's own words. The owner sees every filter on the GUI's
+  Privacy page and stops one directly (`POST /_local/filters/{id}/lift`, `Filtering.lift`: one
+  decision through the Committer, no model call; ADR-0042 Amendment 2, proposed).
 - **Router** — sorts recorded messages into lanes by kind; no model call (whether an event matters
   is the Ingestor's gate, ADR-0026). `user.*` events are never triaged away: a user is waiting, so
   they go to the `interactive` lane. The built-in inbox's human `ui.ask` answers and dismissals
