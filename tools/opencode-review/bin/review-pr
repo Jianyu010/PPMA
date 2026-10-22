@@ -59,7 +59,7 @@ from pathlib import Path
 # start). Values there override the process environment. Only the keys below are accepted.
 TUNABLE = {"OPENCODE_REVIEW_MODEL", "OPENCODE_REVIEW_TIMEOUT", "REVIEW_DEADLINE", "REVIEW_OUTPUT_TOKENS",
            "REVIEW_CONTEXT_TOKENS", "REVIEW_BATCH_TOKENS", "REVIEW_MAX_BATCHES", "REVIEW_PARALLEL",
-           "REVIEW_MAX_FINDINGS", "REVIEW_SLOTS", "REVIEW_RATE_LIMIT_WAIT"}
+           "REVIEW_MAX_FINDINGS", "REVIEW_SLOTS", "REVIEW_SLOTS_SCHEDULE", "REVIEW_RATE_LIMIT_WAIT"}
 
 
 def load_settings(path: Path) -> dict[str, str]:
@@ -142,7 +142,49 @@ _deadline = time.monotonic() + REVIEW_DEADLINE
 # jails), and a 429 waits and retries without spending an attempt, for at most
 # REVIEW_RATE_LIMIT_WAIT seconds. When neither clears before the deadline the review is
 # reported as not run yet, not as failed.
-MAX_SLOTS = 10  # the gateway key's max_parallel_requests: more slots could never help
+#
+# The key's limit changes with the time of day (#1132): 10 parallel requests before 17:00 and 20
+# from 17:00, box local time (Asia/Shanghai). REVIEW_SLOTS_SCHEDULE gives an install's count per
+# window ("00:00=4,17:00=10"), read at every slot acquisition; each install's count is capped by
+# the key's limit at that moment. A review that holds slot n keeps it when the count drops, so
+# right after 00:00 in-flight runs can briefly exceed the morning limit; the 429 retry covers it.
+MAX_SLOTS = 20  # the key's evening max_parallel_requests, and the files shipped in slots/
+
+
+def parse_schedule(raw: str, name: str = "REVIEW_SLOTS_SCHEDULE") -> list[tuple[int, int]] | None:
+    """"HH:MM=N,..." as [(minute of day, N)] sorted by time, or None when unset or unreadable.
+
+    The last window wraps past midnight to the first. An unreadable schedule is a typo: it warns
+    and the caller falls back to REVIEW_SLOTS, as slot_count does."""
+    raw = raw.strip().strip("'\"")
+    if not raw:
+        return None
+    windows = {}
+    try:
+        for part in raw.split(","):
+            start, sep, count = part.strip().partition("=")
+            hours, colon, minutes = start.strip().partition(":")
+            if not (sep and colon and len(minutes) == 2):
+                raise ValueError(part)
+            minute, value = int(hours) * 60 + int(minutes), int(count)
+            if not (0 <= int(hours) < 24 and 0 <= int(minutes) < 60) or value < 1 or minute in windows:
+                raise ValueError(part)
+            windows[minute] = value
+    except ValueError:
+        print(f"::warning::{name}={raw!r} is not a schedule like '00:00=4,17:00=10'; "
+              "using REVIEW_SLOTS", flush=True)
+        return None
+    return sorted(windows.items())
+
+
+def scheduled(schedule: list[tuple[int, int]], now: datetime) -> int:
+    """The count of the window that contains now (the last window wraps past midnight)."""
+    minute = now.hour * 60 + now.minute
+    current = schedule[-1][1]
+    for start, value in schedule:
+        if start <= minute:
+            current = value
+    return current
 
 
 def slot_count(raw: str, default: int = 6) -> int:
@@ -158,7 +200,19 @@ def slot_count(raw: str, default: int = 6) -> int:
     return min(value, MAX_SLOTS)
 
 
+KEY_LIMITS = parse_schedule("00:00=10,17:00=20")  # the gateway key's parallel requests
 SLOTS = slot_count(os.environ.get("REVIEW_SLOTS", "6"))
+SLOTS_SCHEDULE = parse_schedule(os.environ.get("REVIEW_SLOTS_SCHEDULE", ""))
+
+
+def current_slots(now: datetime | None = None) -> int:
+    """This install's slot count now: the schedule's window, else REVIEW_SLOTS (0 = unbounded),
+    capped by the key's limit in this window."""
+    now = now or datetime.now()  # box local time; the jail binds /etc, so its localtime too
+    count = scheduled(SLOTS_SCHEDULE, now) if SLOTS_SCHEDULE else SLOTS
+    return min(count, scheduled(KEY_LIMITS, now)) if count > 0 else 0
+
+
 SLOT_DIR = HOME / "slots"
 SLOT_POLL_SECONDS = 5
 try:
@@ -727,10 +781,10 @@ def rate_limit_pause(exc: RateLimited, retries: int) -> float:
     return min(RATE_LIMIT_MAX_PAUSE, base + secrets.randbelow(10_000) / 1000)
 
 
-def _slot_files() -> list[Path]:
-    """The host's slot files, slots/1 … slots/REVIEW_SLOTS, created where the dir is writable."""
+def _slot_files(count: int) -> list[Path]:
+    """The host's slot files, slots/1 … slots/<count>, created where the dir is writable."""
     found = []
-    for n in range(1, SLOTS + 1):
+    for n in range(1, count + 1):
         path = SLOT_DIR / str(n)
         if not path.is_file():
             try:
@@ -747,19 +801,22 @@ def review_slot(label: str = ""):
     """Hold one of the host-wide review slots while calling the gateway; queue while all are busy.
 
     A slot is an exclusive flock on its file, released when the file is closed or the process
-    dies, so a killed review never keeps one. Raises ReviewNotRun when no slot frees up before
-    too little of the deadline is left for an attempt."""
-    if SLOTS <= 0:
-        yield
-        return
-    paths = _slot_files()
-    if not paths:
-        # Fail closed: without slots the host-wide bound is gone and #927 comes back.
-        raise ReviewError(f"no review slot files in {SLOT_DIR}: deploy the tool with its slots/ "
-                          "(README, step 2), or set REVIEW_SLOTS=0 to run unbounded")
+    dies, so a killed review never keeps one. The count is read again on every try
+    (current_slots), so a queued review gets the evening's extra slots at 17:00, and a held slot
+    above a lower new count is kept until its run ends. Raises ReviewNotRun when no slot frees up
+    before too little of the deadline is left for an attempt."""
     queued = time.monotonic()
     noted = False
     while True:
+        count = current_slots()
+        if count <= 0:
+            yield
+            return
+        paths = _slot_files(count)
+        if not paths:
+            # Fail closed: without slots the host-wide bound is gone and #927 comes back.
+            raise ReviewError(f"no review slot files in {SLOT_DIR}: deploy the tool with its slots/ "
+                              "(README, step 2), or set REVIEW_SLOTS=0 to run unbounded")
         for path in paths:
             try:
                 fd = os.open(path, os.O_RDONLY)
@@ -771,8 +828,8 @@ def review_slot(label: str = ""):
                 os.close(fd)
                 continue
             try:
-                if noted:
-                    log(f"{label}got review slot {path.name} after {time.monotonic() - queued:.0f}s")
+                waited = f" after {time.monotonic() - queued:.0f}s" if noted else ""
+                log(f"{label}got review slot {path.name} of {count}{waited}")
                 yield
             finally:
                 os.close(fd)

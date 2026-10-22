@@ -29,7 +29,7 @@ PR opened / pushed ──► GitHub Actions ──(runner long-poll, outbound HT
 | `runner/runner-sandbox` | `~/opencode-review/runner/` | bwrap jail for the runner and all its jobs |
 | `runner/runner-ctl` | `~/opencode-review/runner/` | supervisor, cron entry points, status, logs |
 | `runner/install-runner` | `~/opencode-review/runner/` | download (sha256-checked) and register a runner |
-| `slots/` | `~/opencode-review/slots/` | empty lock files, one per host-wide gateway slot (#927) |
+| `slots/` | `~/opencode-review/slots/` | empty lock files `1`…`20`, one per gateway slot (#927, #1132) |
 | `tests/` | | unit tests for diff parsing, validation, sanitizing |
 | (npm) | `~/opencode-review/opencode/` | pinned `opencode-ai@1.18.32` (the box's snap opencode cannot run in bwrap) |
 | | `~/gh-runner/<instance>/` | one runner per repo (`gpu-daemon`, `ppma`) |
@@ -307,7 +307,8 @@ and runners read that file only at start.
 | workflow `timeout-minutes` | 35 | deadline plus setup |
 | `OPENCODE_REVIEW_MODEL` | `csi/DeepSeek-V4.1-Flash-1017` | must also be declared in `config/opencode.json` |
 | `REVIEW_MAX_FINDINGS` | 50 | findings kept per review; 15 cut one-pass reviews short (#394) |
-| `REVIEW_SLOTS` | 6 | `opencode run`s at once across all reviews on the box; leaves 4 of the key's 10 parallel requests (#927) |
+| `REVIEW_SLOTS` | 4 | this install's `opencode run`s at once when no schedule is set (#927); 0 = unbounded |
+| `REVIEW_SLOTS_SCHEDULE` | `00:00=4,17:00=10` | this install's slot count by box local time, capped by the key's window (10 / 20); see below (#1132) |
 | `REVIEW_RATE_LIMIT_WAIT` | 900 | seconds a review retries gateway 429s before it is reported as not run yet (#927) |
 
 Provider timeouts in `config/opencode.json` are raised to 1 h (`timeout`, `headerTimeout`,
@@ -327,10 +328,34 @@ at once used all 10, and each spent both attempts (~5 minutes each, opencode ret
 on `Rate limit exceeded`, failing correct PRs. Now:
 
 - **Slots.** Before each `opencode run`, `review-pr` takes an exclusive `flock` on one of
-  `slots/1` … `slots/<REVIEW_SLOTS>` (default 6; capped at 10, the key's limit and the files shipped in `slots/`).
-  The jail mounts the tool read-only, and a lock on a read-only file works across jails; the lock
-  goes with the process, so a killed review never keeps a slot. When all are busy the review
-  queues (`all 6 review slots are busy; queueing` in the job log).
+  `slots/1` … `slots/<count>`, and logs `got review slot 3 of 4`. The jail mounts the tool
+  read-only, and a lock on a read-only file works across jails; the lock goes with the process,
+  so a killed review never keeps a slot. When all are busy the review queues (`all 4 review
+  slots are busy; queueing` in the job log).
+- **Schedule (#1132).** The key allows 10 parallel requests before 17:00 and 20 from 17:00, box
+  local time (hp-laptop is Asia/Shanghai, UTC+8; the jail binds `/etc`, so it sees the same
+  clock). `REVIEW_SLOTS_SCHEDULE=00:00=4,17:00=10` gives an install's count per window (the last
+  window wraps past midnight); without it, `REVIEW_SLOTS` is the count. Either is capped by the
+  key's limit in the current window, and `slots/` ships 20 files. The count is read again at every
+  acquisition, so a queued review takes an evening slot at 17:00. A bad schedule logs a
+  `::warning::` and falls back to `REVIEW_SLOTS`.
+- **Shrinking count.** A review holding slot n keeps it when the count drops below n (at 00:00);
+  only new acquisitions are limited to 1 … count. So for the length of an in-flight run (at most
+  `OPENCODE_REVIEW_TIMEOUT`) the box can briefly use more than the morning limit; a 429 then is
+  retried like any other (below).
+- **Installs.** Each install has its own `slots/` and `settings.env`, and their counts together
+  must stay within the key's limit, with headroom for oc-task jobs:
+
+  | Install | Repos | Schedule | Before 17:00 / from 17:00 |
+  |---|---|---|---|
+  | `~/opencode-review` | PPMA, gpu-daemon | `00:00=4,17:00=10` | 4 / 10 |
+  | `~/opencode-review-nrpg` | novel_to_rpg | `00:00=2,17:00=4` | 2 / 4 |
+  | `~/opencode-review-tweakie` | tweakie | `00:00=2,17:00=4` | 2 / 4 |
+  | total | | | 8 of 10 / 18 of 20 |
+
+  The nrpg and tweakie copies live inside their runners' sandbox homes, and their `slots/<n>` are
+  hardlinks of one shared set (`~/gh-runner/<x>-review-slots/<n>`, one flock set for all their
+  runners): create `1` … the evening count there when the schedule grows.
 - **429s.** A rate-limit error is retried after a pause and does not count as one of the two
   attempts: until "Limit resets at" when that is at most 5 minutes off, else 30, 60, 120, 240 s.
   The gateway labels its local time (UTC+8) as UTC, so whole hours are dropped from that

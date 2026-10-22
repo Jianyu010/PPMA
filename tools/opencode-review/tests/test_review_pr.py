@@ -375,7 +375,60 @@ class RateLimit(unittest.TestCase):
         self.assertNotIsInstance(caught.exception, rp.ReviewNotRun)
 
 
+def at(hhmm):
+    from datetime import datetime
+    hours, minutes = map(int, hhmm.split(":"))
+    return datetime(2026, 10, 22, hours, minutes)
+
+
+class SlotSchedule(unittest.TestCase):
+    def test_parses_windows_sorted_and_quoted(self):
+        self.assertEqual(rp.parse_schedule("17:00=10, 00:00=4"), [(0, 4), (17 * 60, 10)])
+        self.assertEqual(rp.parse_schedule('"00:00=4,17:00=10"'), [(0, 4), (17 * 60, 10)])
+        self.assertIsNone(rp.parse_schedule(""))
+
+    def test_bad_schedules_warn_and_fall_back(self):
+        for raw in ("00:00=4,17:00", "0=4", "24:00=4", "07:60=4", "7:5=4", "00:00=-1", "00:00=0",
+                    "00:00=x", "00:00=4,00:00=6", "00:00=4,,17:00=10"):
+            with self.subTest(raw=raw), mock.patch("builtins.print") as printed:
+                self.assertIsNone(rp.parse_schedule(raw))
+                self.assertIn("::warning::", printed.call_args.args[0])
+
+    def test_window_boundaries(self):
+        schedule = rp.parse_schedule("00:00=4,17:00=10")
+        self.assertEqual(rp.scheduled(schedule, at("00:00")), 4)
+        self.assertEqual(rp.scheduled(schedule, at("16:59")), 4)
+        self.assertEqual(rp.scheduled(schedule, at("17:00")), 10)
+        self.assertEqual(rp.scheduled(schedule, at("23:59")), 10)
+        # A schedule without 00:00: the last window wraps past midnight.
+        wraps = rp.parse_schedule("08:00=2,20:00=5")
+        self.assertEqual(rp.scheduled(wraps, at("07:59")), 5)
+        self.assertEqual(rp.scheduled(wraps, at("08:00")), 2)
+
+    def test_count_follows_the_schedule_capped_by_the_key(self):
+        with Patched(SLOTS_SCHEDULE=rp.parse_schedule("00:00=4,17:00=10"), SLOTS=6):
+            self.assertEqual(rp.current_slots(at("16:59")), 4)
+            self.assertEqual(rp.current_slots(at("17:00")), 10)
+        with Patched(SLOTS_SCHEDULE=rp.parse_schedule("00:00=15,17:00=25")):
+            self.assertEqual(rp.current_slots(at("09:00")), 10)  # the key's daytime limit
+            self.assertEqual(rp.current_slots(at("18:00")), 20)  # its evening limit
+        with Patched(SLOTS_SCHEDULE=None, SLOTS=15):
+            self.assertEqual(rp.current_slots(at("09:00")), 10)  # no schedule: REVIEW_SLOTS
+            self.assertEqual(rp.current_slots(at("18:00")), 15)
+        with Patched(SLOTS_SCHEDULE=None, SLOTS=0):
+            self.assertEqual(rp.current_slots(at("09:00")), 0)  # still opts out
+
+    def test_shipped_slot_files_cover_the_evening_limit(self):
+        shipped = {p.name for p in (Path(rp.__file__).resolve().parent.parent / "slots").iterdir()}
+        self.assertEqual(shipped, {str(n) for n in range(1, rp.MAX_SLOTS + 1)})
+
+
 class Slots(unittest.TestCase):
+    def setUp(self):
+        patched = Patched(SLOTS_SCHEDULE=None)  # settings.env's schedule must not leak in
+        patched.__enter__()
+        self.addCleanup(patched.__exit__)
+
     def test_slots_are_exclusive_across_holders_and_freed_on_exit(self):
         with tempfile.TemporaryDirectory() as tmp, Patched(SLOT_DIR=Path(tmp), SLOTS=2):
             with rp.review_slot(), rp.review_slot():
@@ -415,6 +468,35 @@ class Slots(unittest.TestCase):
         self.assertEqual(rp.slot_count("0"), 0)
         self.assertEqual(rp.slot_count("-1"), 6)
         self.assertEqual(rp.slot_count("6.0"), 6)
+
+    def test_a_held_slot_is_kept_when_the_count_drops(self):
+        counts = [3]
+        with tempfile.TemporaryDirectory() as tmp, \
+                Patched(SLOT_DIR=Path(tmp), current_slots=lambda now=None: counts[0]):
+            with rp.review_slot(), rp.review_slot(), rp.review_slot():
+                counts[0] = 2  # e.g. 00:00: the evening's slot 3 stays held until its run ends
+                fd = os.open(Path(tmp) / "3", os.O_RDONLY)
+                try:
+                    with self.assertRaises(OSError):
+                        rp.fcntl.flock(fd, rp.fcntl.LOCK_EX | rp.fcntl.LOCK_NB)
+                finally:
+                    os.close(fd)
+            # Slot 3 is free now, but a new review only uses 1..2.
+            with rp.review_slot(), rp.review_slot():
+                with Patched(_deadline=rp.time.monotonic() + rp.MIN_ATTEMPT_SECONDS), \
+                        self.assertRaises(rp.ReviewNotRun):
+                    with rp.review_slot():
+                        self.fail("took a slot above the current count")
+
+    def test_a_queued_review_gets_a_slot_when_the_count_grows(self):
+        counts = [1]
+        with tempfile.TemporaryDirectory() as tmp, \
+                Patched(SLOT_DIR=Path(tmp), SLOT_POLL_SECONDS=0,
+                        current_slots=lambda now=None: counts[0]):
+            with rp.review_slot():
+                threading.Timer(0.2, lambda: counts.__setitem__(0, 2)).start()
+                with rp.review_slot():  # queues until 17:00 (here: the timer) opens slot 2
+                    self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ["1", "2"])
 
     def test_missing_slot_files_fail_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
