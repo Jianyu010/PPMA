@@ -87,7 +87,8 @@ waited for (#1131)."""
 REREAD_MAX_WINDOWS = 6
 """Windows in a row a re-read wave a worker has taken may finish nothing while the lane handles
 other work (#1131): past this it counts as parked anyway, so a wave stuck in its handler is handed
-back too. A wave still queued behind live work is starved, not stuck, and has no such cap."""
+back too. A wave none of whose re-reads a worker has taken yet is starved, not stuck, and has no
+such cap."""
 
 _UNKNOWN_APP_VERSION = "0.0.0"
 
@@ -414,12 +415,13 @@ class Runtime:
                     # Slow is not parked: keep waiting while the lane handles anything within a
                     # window, a re-read of the wave or the live work it is queued behind (#1131).
                     # A whole window in which the lane handles nothing counts as parked, and so
-                    # does a wave that workers have taken but that finishes nothing for
-                    # REREAD_MAX_WINDOWS windows in a row; a wave still queued only waits its turn.
+                    # does a wave that finishes nothing for REREAD_MAX_WINDOWS windows in a row
+                    # while a worker holds one of its re-reads; a wave none of whose re-reads a
+                    # worker has taken only waits its turn.
                     handled = lane.handled
                     done, waiting = await asyncio.wait(waiting, timeout=REREAD_WAVE_TIMEOUT)
-                    queued = any(lane.queued(future) for future in waiting)
-                    idle = 0 if done or queued else idle + 1
+                    taken = any(not lane.queued(future) for future in waiting)
+                    idle = idle + 1 if taken and not done else 0
                     if not done and (lane.handled == handled or idle >= REREAD_MAX_WINDOWS):
                         stalled = True
                         break

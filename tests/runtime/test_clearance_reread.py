@@ -1,6 +1,7 @@
 """A clearance-refused app event can be read again without doorbell redelivery (#560)."""
 
 import asyncio
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -629,26 +630,30 @@ async def _behind_live_work(
     monkeypatch: pytest.MonkeyPatch,
     delays: list[float | None],
     *,
-    queued: bool = False,
+    queued: Sequence[bool] = (),
     live_work: bool = True,
 ) -> tuple[list[str], list[str]]:
     """Drain two claimed re-reads while live app events keep being handled on the same lane.
 
-    Re-read ``n`` finishes ``delays[n]`` seconds after it is handed on (``None``: never); with
-    ``queued`` it waits in the lane's queue until then, else a worker holds it. Without
-    ``live_work`` the lane handles nothing else. Returns the claims and the re-reads handed on.
+    One event is claimed per entry of ``delays``. Re-read ``n`` finishes ``delays[n]`` seconds
+    after it is handed on (``None``: never); with ``queued[n]`` it waits in the lane's queue until
+    then, else a worker holds it. Without ``live_work`` the lane handles nothing else. Returns the
+    claims and the re-reads handed on.
     """
-    events = [helpers.event("s1", "notes.page_saved", payload={"title": str(n)}) for n in range(2)]
+    events = [
+        helpers.event("s1", "notes.page_saved", payload={"title": str(n)})
+        for n in range(len(delays))
+    ]
     for message in events:
         await built.runtime.doorbell.ingest("s1", MessageBatch(messages=[message]))
         await _refused(built, message.id)
     claimed = await built.core.claim_refusals("s1", limit=None)
-    assert len(claimed) == 2
+    assert len(claimed) == len(delays)
 
     lane = built.runtime._lanes[BACKGROUND.name]
     loop = asyncio.get_running_loop()
     submitted: list[str] = []
-    rereads: set[asyncio.Future[Any]] = set()
+    rereads: dict[asyncio.Future[Any], int] = {}
     live = lane.submit
     in_queue = lane.queued
 
@@ -658,15 +663,16 @@ async def _behind_live_work(
             return live(item)
         submitted.append(item.trigger.message.id)
         future: asyncio.Future[Any] = loop.create_future()
-        rereads.add(future)
-        delay = delays[len(submitted) - 1]
+        rereads[future] = len(submitted) - 1
+        delay = delays[rereads[future]]
         if delay is not None:
             loop.call_later(delay, future.set_result, None)
         return future
 
     def waits(future: asyncio.Future[Any]) -> bool:
         if future in rereads:
-            return queued and not future.done()
+            index = rereads[future]
+            return index < len(queued) and queued[index] and not future.done()
         return in_queue(future)
 
     async def traffic() -> None:
@@ -687,7 +693,7 @@ async def _behind_live_work(
     return claimed, submitted
 
 
-def _two_refusals() -> FakeAgent:
+def _refusals(n: int = 2) -> FakeAgent:
     return helpers.fake_agent(
         {
             "ingest.gate": [
@@ -699,7 +705,7 @@ def _two_refusals() -> FakeAgent:
                         missing=frozenset({"health"}),
                     )
                 ]
-                * 2,
+                * n,
                 default_answer,
             ]
         }
@@ -717,12 +723,14 @@ async def test_a_wave_queued_behind_live_work_is_not_parked(
     monkeypatch.setattr(service, "REREAD_BATCH", 1)
     monkeypatch.setattr(service, "REREAD_WAVE_TIMEOUT", 0.2)
     monkeypatch.setattr(service, "REREAD_MAX_WINDOWS", 2)
-    built = helpers.build_runtime(tmp_path, agent=_two_refusals())
+    built = helpers.build_runtime(tmp_path, agent=_refusals())
     await built.runtime.start()
     try:
         # The first wave stays queued for five windows, more than the cap; parked, the drain
         # would never hand on the second re-read.
-        claimed, submitted = await _behind_live_work(built, monkeypatch, [1.0, 0.0], queued=True)
+        claimed, submitted = await _behind_live_work(
+            built, monkeypatch, [1.0, 0.0], queued=[True, True]
+        )
         assert submitted == claimed
         assert await built.runtime.reread_available("s1") == 0
     finally:
@@ -739,11 +747,11 @@ async def test_a_queued_wave_on_a_lane_that_handles_nothing_is_parked(
     monkeypatch.setattr(service, "REREAD_BATCH", 1)
     monkeypatch.setattr(service, "REREAD_WAVE_TIMEOUT", 0.05)
     monkeypatch.setattr(service, "REREAD_MAX_WINDOWS", 1_000)
-    built = helpers.build_runtime(tmp_path, agent=_two_refusals())
+    built = helpers.build_runtime(tmp_path, agent=_refusals())
     await built.runtime.start()
     try:
         claimed, submitted = await _behind_live_work(
-            built, monkeypatch, [None, 0.0], queued=True, live_work=False
+            built, monkeypatch, [None, 0.0], queued=[True, True], live_work=False
         )
         assert submitted == claimed[:1]
         assert await built.runtime.reread_available("s1") == 1
@@ -761,7 +769,7 @@ async def test_a_wave_stuck_on_a_busy_lane_is_handed_back_in_the_end(
     monkeypatch.setattr(service, "REREAD_BATCH", 1)
     monkeypatch.setattr(service, "REREAD_WAVE_TIMEOUT", 0.1)
     monkeypatch.setattr(service, "REREAD_MAX_WINDOWS", 3)
-    built = helpers.build_runtime(tmp_path, agent=_two_refusals())
+    built = helpers.build_runtime(tmp_path, agent=_refusals())
     await built.runtime.start()
     try:
         # A worker holds the re-read, which never finishes.
@@ -769,6 +777,29 @@ async def test_a_wave_stuck_on_a_busy_lane_is_handed_back_in_the_end(
         # The stuck re-read stays owed; the one never handed on is offered again.
         assert submitted == claimed[:1]
         assert await built.core.queued_refusals("s1") == [claimed[0]]
+        assert await built.runtime.reread_available("s1") == 1
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_a_partly_taken_stuck_wave_is_handed_back_in_the_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1131 review F5: one re-read of the wave still queued never lifts the cap on a taken one."""
+    from ppma.runtime import service
+
+    monkeypatch.setattr(service, "REREAD_BATCH", 2)
+    monkeypatch.setattr(service, "REREAD_WAVE_TIMEOUT", 0.1)
+    monkeypatch.setattr(service, "REREAD_MAX_WINDOWS", 3)
+    built = helpers.build_runtime(tmp_path, agent=_refusals(3))
+    await built.runtime.start()
+    try:
+        # A worker holds the first re-read, which never finishes; the second stays queued.
+        claimed, submitted = await _behind_live_work(
+            built, monkeypatch, [None, None, 0.0], queued=[False, True]
+        )
+        assert submitted == claimed[:2]
         assert await built.runtime.reread_available("s1") == 1
     finally:
         await built.runtime.stop()
