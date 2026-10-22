@@ -5,42 +5,24 @@ only its own. Their events already say so in the payload (``ppma: false``). The 
 fact into an entry fact the Commander reads: the claim says, in plain words, where the item lives
 and that PPMA can read it but not change it, and its data carries ``changeable: false`` (with the
 item's id and container) so the deterministic command guard never has to guess from wording.
+
+The newest report wins (#1123): each event's report gives way to the newest one recorded for its
+item (``ppma.core.changeability``), and the Commander's view applies the newest reports too.
 """
 
 import re
-from collections.abc import Collection, Sequence
-from datetime import datetime
+from collections.abc import Collection, Mapping, Sequence
 
+from ppma.core.changeability import Report, newer, report_of
 from ppma.core.surface.entry import Claim, Entries, Entry, JsonValue
 from ppma_contracts.envelope import Message
 
 
-def item_fact(message: Message) -> tuple[str, str | None, str | None, str] | None:
-    """``(item id, container, kind, fact)`` for a read-only event, else ``None``.
-
-    ``kind`` is ``calendar`` or ``list`` when the event names the container. Only an explicit
-    ``false`` counts: a missing flag leaves the item's changeability unknown. An event's
-    ``writable`` (the owner switched its calendar on, #1094) wins over ``ppma`` when it is there.
-    """
-    payload = message.payload
-    if payload.get("writable", payload.get("ppma")) is not False:
-        return None
-    item_id = payload.get("id")
-    if not isinstance(item_id, str) or not item_id.strip():
-        return None
-    container: str | None = None
-    kind: str | None = None
-    for field, name in (("calendar", "calendar"), ("list", "list")):
-        value = payload.get(field)
-        if isinstance(value, str) and value.strip():
-            container, kind = value.strip(), name
-            break
-    fact = (
-        f"in your {container} {kind}; PPMA can read it but not change it"
-        if container is not None
-        else "PPMA can read it but not change it"
-    )
-    return item_id.strip(), container, kind, fact
+def _fact(report: Report) -> str:
+    """The plain sentence of a read-only report: where the item lives and what PPMA may do."""
+    if report.container is not None and report.kind is not None:
+        return f"in your {report.container} {report.kind}; PPMA can read it but not change it"
+    return "PPMA can read it but not change it"
 
 
 def _names_item(entry: Entry, item_id: str) -> bool:
@@ -98,51 +80,25 @@ def _cleared(entry: Entry) -> Entry:
     return entry.model_copy(update={"claim": Claim(text=text, data=data)})
 
 
-def report_of(message: Message) -> tuple[str, bool] | None:
-    """``(item id, writable)`` when the event says whether PPMA may change its item, else
-    ``None``. ``writable`` (the owner's switch, #1094) wins over ``ppma`` when it is a boolean."""
-    payload = message.payload
-    item_id = payload.get("id")
-    if not isinstance(item_id, str) or not item_id.strip():
-        return None
-    writable = payload.get("writable")
-    if not isinstance(writable, bool):
-        writable = payload.get("ppma")
-    if not isinstance(writable, bool):
-        return None
-    return item_id.strip(), writable
+def _clear(entries: Entries, entry_id: str, entry: Entry, notes: list[str]) -> None:
+    if entry.claim.data.get("changeable") is False:
+        entries[entry_id] = _cleared(entry)
+        notes.append(f"changeable: {entry_id} may now be changed")
 
 
-REPORTED_AT = "changeable_at"
-"""The entry data key holding when the newest changeability report it took in happened (#1123)."""
-
-
-def _newer(entry: Entry, message: Message) -> bool:
-    """Whether ``message`` is no older than the newest changeability report the entry took in.
-
-    Intake can reach reports out of order (a lagging lane, a re-read, #1123): an older report
-    never undoes what a newer one said.
-    """
-    seen = entry.claim.data.get(REPORTED_AT)
-    if not isinstance(seen, str):
-        return True
-    try:
-        return message.occurred_at >= datetime.fromisoformat(seen)
-    except ValueError:
-        return True
-
-
-def _reported(entry: Entry, message: Message) -> Entry:
-    """The entry stamped with the report's time, so an older report cannot override it."""
-    at = message.occurred_at.isoformat()
-    if entry.claim.data.get(REPORTED_AT) == at:
-        return entry
-    data: dict[str, JsonValue] = {**entry.claim.data, REPORTED_AT: at}
-    return entry.model_copy(update={"claim": Claim(text=entry.claim.text, data=data)})
+def _stamp(entries: Entries, entry_id: str, entry: Entry, report: Report, notes: list[str]) -> None:
+    fact = _fact(report)
+    updated = _annotated(entry, report.item_id, report.container, report.kind, fact)
+    if updated is not None:
+        entries[entry_id] = updated
+        notes.append(f"read-only: {entry_id} is {fact}")
 
 
 def mark_unchangeable(
-    entries: Entries, events: Sequence[Message], before: Collection[str] = ()
+    entries: Entries,
+    events: Sequence[Message],
+    before: Collection[str] = (),
+    newest: Mapping[str, Report] | None = None,
 ) -> tuple[str, ...]:
     """Put each read-only event's fact on the entries it shaped; return one note per entry.
 
@@ -151,40 +107,58 @@ def mark_unchangeable(
     event of PPMA's own calendar) is never stamped, and one naming a different item never is.
     Annotating is idempotent; a command guard then reads ``changeable: false`` rather than
     inferring it from the model's wording. An event of an item the owner allowed since
-    (``writable``) takes the mark off the entries that name it. The newest report wins: an
-    entry records when its newest report happened, and an older one is ignored (#1123).
+    (``writable``) takes the mark off the entries that name it.
+
+    ``newest`` is the newest report recorded per item id: an event older than it gives way to
+    it, so intake reaching reports out of order (a lagging lane, a re-read) never lets an older
+    one win (#1123).
     """
     notes: list[str] = []
     for message in events:
         report = report_of(message)
         if report is None:
             continue
-        item_id, writable = report
-        if writable:
-            for entry_id, entry in sorted(entries.items()):
-                if not (entry.active and _names_item(entry, item_id) and _newer(entry, message)):
-                    continue
-                if entry.claim.data.get("changeable") is False:
-                    entry = _cleared(entry)
-                    notes.append(f"changeable: {entry_id} may now be changed")
-                entries[entry_id] = _reported(entry, message)
-            continue
-        found = item_fact(message)
-        if found is None:
-            continue
-        item_id, container, kind, fact = found
+        recorded = (newest or {}).get(report.item_id)
+        if recorded is not None and not newer(report, recorded):
+            report = recorded
         for entry_id, entry in sorted(entries.items()):
-            if not entry.active or not _newer(entry, message):
+            if not entry.active:
+                continue
+            known = _names_item(entry, report.item_id)
+            if report.writable:
+                if known:
+                    _clear(entries, entry_id, entry, notes)
                 continue
             shaped = entry_id not in before and any(
                 replica.event_id == message.id for replica in entry.evidence
             )
-            known = _names_item(entry, item_id)
-            other = entry.claim.data.get("id") not in (None, item_id)
-            if not (shaped or known) or (other and not known):
-                continue
-            updated = _annotated(entry, item_id, container, kind, fact)
-            if updated is not None:
-                notes.append(f"read-only: {entry_id} is {fact}")
-            entries[entry_id] = _reported(updated or entry, message)
+            other = entry.claim.data.get("id") not in (None, report.item_id)
+            if (shaped or known) and not (other and not known):
+                _stamp(entries, entry_id, entry, report, notes)
+    return tuple(notes)
+
+
+def apply_newest(entries: Entries, reports: Sequence[Report]) -> tuple[str, ...]:
+    """Make each active entry naming a reported item read as its newest report says (#1123).
+
+    One pass indexes the entries by the item they name; only those are touched.
+    """
+    by_item: dict[str, list[str]] = {}
+    for entry_id, entry in sorted(entries.items()):
+        if not entry.active:
+            continue
+        for key in ("id", "work"):
+            value = entry.claim.data.get(key)
+            if isinstance(value, str) and value.strip():
+                named = by_item.setdefault(value.strip().casefold(), [])
+                if entry_id not in named:
+                    named.append(entry_id)
+    notes: list[str] = []
+    for report in reports:
+        for entry_id in by_item.get(report.item_id.casefold(), ()):
+            entry = entries[entry_id]
+            if report.writable:
+                _clear(entries, entry_id, entry, notes)
+            else:
+                _stamp(entries, entry_id, entry, report, notes)
     return tuple(notes)

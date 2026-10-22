@@ -498,11 +498,12 @@ entry, or naming its item id, is withheld as unmet with the reason; so is an ask
 or options offer moving or deleting it. The way forward is adding the new event to PPMA's
 calendar and asking the user to change the original themselves.
 
-The newest report wins (#1123). An app event with a boolean `writable` (or `ppma`) for an item
-marks or clears it, and the entry records when that report happened (`changeable_at`): intake
-that reaches an older report later (a lagging lane, a re-read) never undoes a newer one. A
-Commander wake also reads the newest report per item among the ledger's newest 1000 entries,
-taken in or not, and sees each entry as that report says; intake commits it when it gets there.
+The newest report wins (#1123). An app event with an item `id` and a boolean `writable` (or
+`ppma`) is a changeability report. When the event is recorded, before any lane takes it in, the
+Core keeps the newest report per item in `SYSTEM_SPACE` (`changeability/<space>/<item id>`).
+Intake applies that newest report in place of an older one it reaches later (a lagging lane, a
+re-read), and the Commander's view shows each entry naming the item as the newest report says,
+however far intake lags behind. An entry changes only when its mark flips.
 
 ### 8.4 Confidence on commands
 

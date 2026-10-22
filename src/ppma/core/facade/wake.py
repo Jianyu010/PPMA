@@ -59,7 +59,6 @@ from ppma.core.facade.commits import Commit, decision, decision_kind
 from ppma.core.flow import state as flow_state
 from ppma.core.flow.load import load_labeller
 from ppma.core.ingestor.applying import core_actor
-from ppma.core.ingestor.changeability import report_of
 from ppma.core.ingestor.progress import FAST_WAKE, progress_key
 from ppma.core.ingestor.progress import parse as parse_progress
 from ppma.core.ingestor.proposal import USER_REQUEST_WAKE, until_timer_key
@@ -80,7 +79,6 @@ from ppma.core.surface.primitives import set_holder
 from ppma.core.triggers import EventTrigger
 from ppma.core.workers.route import Routed, route
 from ppma.storage.ports.read import EventLedgerReader, StateRecord
-from ppma_contracts.envelope import Message
 from ppma_contracts.manifest import AppManifest
 from ppma_contracts.standard import UI_ASK, USER_REQUEST
 
@@ -90,10 +88,6 @@ RERUNS = 3
 """How often a wake reruns its ask because a relied-on key changed meanwhile (spec §15)."""
 
 COMMAND_EXPIRY = "command_expiry"
-
-REPORT_SCAN = 1000
-"""How many of the newest ledger entries a wake reads for changeability reports intake may not
-have reached yet (#1123): the background lane lagged ten minutes behind a ``code.*`` flood."""
 
 ANSWER_SCAN = 2000
 """How many ledger entries after a request ``Wake._feed_answers`` reads for its converse reply:
@@ -341,7 +335,6 @@ class Wake:
             proposal = await self._commander.wake(
                 space,
                 woke_by,
-                reports=await self._changeability_reports(space),
                 refresh=partial(self._late_answers, space, woke_by, _events_of(wakes), wakes),
                 fast=phase == FAST,
                 events=original_events,
@@ -385,33 +378,6 @@ class Wake:
             except ReliedOnChanged:
                 logger.info("v0 wake on %s: a relied-on entry changed; asking again", trigger)
         raise AssertionError("unreachable")
-
-    async def _changeability_reports(self, space: str) -> tuple[Message, ...]:
-        """The newest changeability report per item among the ledger's newest entries (#1123).
-
-        Whether PPMA may change an app's item is a typed fact on the app's event, so the newest
-        report wins even while intake lags behind: the Commander reads it at once, and intake
-        commits it when it gets there. A read that fails leaves the entries as intake left them.
-        """
-        if self._ledger is None:
-            return ()
-        newest: dict[str, Message] = {}
-        try:
-            head = await self._ledger.head(space)
-            page = await self._ledger.read(
-                space, after=max(0, head - REPORT_SCAN), limit=REPORT_SCAN
-            )
-        except Exception:
-            logger.warning("could not read the newest changeability reports", exc_info=True)
-            return ()
-        for entry in page:
-            report = report_of(entry.message)
-            if report is None:
-                continue
-            seen = newest.get(report[0])
-            if seen is None or entry.message.occurred_at >= seen.occurred_at:
-                newest[report[0]] = entry.message
-        return tuple(newest.values())
 
     async def _late_answers(
         self,

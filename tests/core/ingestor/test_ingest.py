@@ -118,7 +118,6 @@ async def test_a_read_only_app_item_says_so_on_the_entry_it_shaped() -> None:
         "changeable": False,
         "ppma": False,
         "calendar": "Gmail",
-        "changeable_at": NOW.isoformat(),
     }
     assert "read-only: e0001 is in your Gmail calendar" in proposal.rationale
 
@@ -1057,9 +1056,10 @@ async def test_a_calendar_switched_on_later_takes_the_mark_off() -> None:
 
 async def test_an_older_report_taken_in_late_never_overrides_a_newer_one() -> None:
     """#1123: intake can reach reports out of order (a lagging lane, a re-read); the newest
-    ``writable`` report wins in both directions."""
+    report recorded for the item wins in both directions."""
     from datetime import timedelta
 
+    from ppma.core.changeability import Report, report_of
     from ppma.core.ingestor.changeability import mark_unchangeable
 
     def report(writable: bool, minutes: int) -> Message:
@@ -1071,20 +1071,39 @@ async def test_an_older_report_taken_in_late_never_overrides_a_newer_one() -> No
             occurred_at=NOW + timedelta(minutes=minutes),
         )
 
-    tennis = entry("e0001", text="Tennis with Alex.", data={"id": "ev-1"})
-    entries = {"e0001": tennis}
-    assert mark_unchangeable(entries, [report(False, 0)], before=frozenset(entries))
-    assert mark_unchangeable(entries, [report(True, 1)], before=frozenset(entries))
-    # The read-only report again, re-read after the switch went back on: the switch stays on.
-    assert mark_unchangeable(entries, [report(False, 0)], before=frozenset(entries)) == ()
-    assert entries["e0001"].claim.data.get("changeable") is not False
-    assert "not change it" not in entries["e0001"].claim.text
+    def newest(event: Message) -> dict[str, Report]:
+        found = report_of(event)
+        assert found is not None
+        return {found.item_id: found}
 
-    # The switch-on report taken in before the older read-only one: it still wins.
-    fresh = {"e0001": tennis}
-    mark_unchangeable(fresh, [report(True, 1)], before=frozenset(fresh))
-    assert mark_unchangeable(fresh, [report(False, 0)], before=frozenset(fresh)) == ()
-    assert fresh["e0001"].claim.data.get("changeable") is not False
+    tennis = entry("e0001", text="Tennis with Alex.", data={"id": "ev-1"})
+    switched_on = report(True, 1)
+
+    # The read-only report reached after the switch went back on: the switch stays on.
+    entries = {"e0001": tennis}
+    notes = mark_unchangeable(
+        entries, [report(False, 0)], before=frozenset(entries), newest=newest(switched_on)
+    )
+    assert notes == ()
+    assert entries["e0001"] == tennis
+
+    # A mark an older read-only report set comes off when intake reaches it late, too.
+    marked = {"e0001": tennis}
+    assert mark_unchangeable(marked, [report(False, 0)], before=frozenset(marked))
+    mark_unchangeable(
+        marked, [report(False, 0)], before=frozenset(marked), newest=newest(switched_on)
+    )
+    assert marked["e0001"].claim.data.get("changeable") is not False
+    assert "not change it" not in marked["e0001"].claim.text
+
+    # The newest report is read-only: an older switch-on report does not clear the mark.
+    later_off = report(False, 2)
+    assert mark_unchangeable(marked, [later_off], before=frozenset(marked))
+    assert (
+        mark_unchangeable(marked, [switched_on], before=frozenset(marked), newest=newest(later_off))
+        == ()
+    )
+    assert marked["e0001"].claim.data["changeable"] is False
 
 
 async def test_an_item_moved_into_ppmas_own_calendar_loses_the_mark() -> None:

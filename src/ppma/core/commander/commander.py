@@ -74,7 +74,6 @@ class Commander:
         receipt_text: str = "",
         deadline: datetime | None = None,
         refresh: Callable[[], Awaitable[WokeBy]] | None = None,
-        reports: Sequence[Message] = (),
     ) -> CommandProposal:
         """One ``command.decide`` ask over the space; the proposal the facade commits.
 
@@ -84,11 +83,9 @@ class Commander:
 
         ``fast`` is an early wake (#405): the ask is offered the restricted ``TOOLS`` block and
         answers for it, so it is never asked for a command the allowlist would withhold.
-
-        ``reports`` are the newest changeability reports on the ledger (:func:`call.view`, #1123).
         """
         now = self._clock()
-        space_view = await call.view(self._state, self._registry, space, reports)
+        space_view = await call.view(self._state, self._registry, space)
         space_view = replace(
             space_view,
             event_sources=tuple(

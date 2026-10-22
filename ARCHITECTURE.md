@@ -886,7 +886,7 @@ an ingestion commit is two calls, one commit each, and never a second commit per
   command on an item its app can read but not change (entry data `changeable: false`, #1092),
   and a `ui.ask` offering PPMA moving or deleting it, is withheld the same way: the new event
   goes to PPMA's calendar and the user changes the original. The newest `writable` report wins,
-  even one intake has not reached yet: a wake reads it off the ledger (#1123).
+  even one intake has not reached yet: it is kept per item when the event is recorded (#1123).
 - **Health copy** (#1033): every text the user reads is the model's words, so the rule lives in
   the framings: the decide framing (prompts doc §5) and the converse and request-box framings
   (§10, `HEALTH_WORDING`) say that text about the user's health describes what was observed and

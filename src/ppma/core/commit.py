@@ -24,7 +24,7 @@ from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 from urllib.parse import unquote
 
-from ppma.core import records
+from ppma.core import changeability, records
 from ppma.core.calibration import tally_deltas
 from ppma.core.decisions import (
     ActivationDecision,
@@ -269,7 +269,26 @@ class Committer:
         result = await self._ledger.append(message.space, message)
         if not result.duplicate:
             self._observed(LedgerObserved(entry=result.entry))
+            await self._note_changeability(message)
         return result
+
+    async def _note_changeability(self, message: Message) -> None:
+        """Keep the newest changeability report of the event's item, before any lane takes the
+        event in, so the newest report wins however far intake lags behind (#1123)."""
+        report = changeability.report_of(message)
+        if report is None:
+            return
+        key = changeability.record_key(message.space, report.item_id)
+        existing = await self._state.get(records.SYSTEM_SPACE, key)
+        if existing is not None and not changeability.newer(
+            report, changeability.parse(existing.value)
+        ):
+            return
+        await self.commit_system(
+            (Delta(key=key, value=changeability.record_value(report)),),
+            trigger=f"event:{message.id}",
+            basis=(message.id,),
+        )
 
     async def store_file(
         self, space: str, data: bytes, *, mime_type: str, origin_uri: str | None = None

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from ppma.core import changeability
 from ppma.core import filters as intake
 from ppma.core.asking import Asks, Cost
 from ppma.core.commander.work import answer_sources, load_work
@@ -38,6 +39,7 @@ from ppma.core.ingestor.shrink import shrink
 from ppma.core.ingestor.surfaces import Surfaces, Thresholds, load, load_open_work
 from ppma.core.ingestor.user_words import merge_restatements, supersede_contradicted, user_actors
 from ppma.core.plugins.registry import PluginRegistry
+from ppma.core.records import SYSTEM_SPACE
 from ppma.core.surface.categories import Category
 from ppma.core.surface.entry import Entries, EventSource
 from ppma.core.surface.layout import SurfaceLayouts
@@ -185,6 +187,23 @@ class Runner:
         )
         return await self.replay(replay, surfaces, registered)
 
+    async def _newest_reports(
+        self, space: str, events: Sequence[Message]
+    ) -> dict[str, changeability.Report]:
+        """The newest recorded changeability report of each item the events report (#1123)."""
+        found: dict[str, changeability.Report] = {}
+        for message in events:
+            report = changeability.report_of(message)
+            if report is None or report.item_id in found:
+                continue
+            record = await self.state.get(
+                SYSTEM_SPACE, changeability.record_key(space, report.item_id)
+            )
+            recorded = changeability.parse(record.value) if record is not None else None
+            if recorded is not None:
+                found[report.item_id] = recorded
+        return found
+
     async def replay(
         self, replay: Replay, surfaces: Surfaces, registered: Registered
     ) -> SurfaceProposal:
@@ -200,7 +219,14 @@ class Runner:
         )
         lines = [*replay.notes, *applications.lines()]
         # #1092: an item the app can read but not change says so on the entry it shaped.
-        lines.extend(mark_unchangeable(surfaces.entries, replay.events, before))
+        lines.extend(
+            mark_unchangeable(
+                surfaces.entries,
+                replay.events,
+                before,
+                newest=await self._newest_reports(replay.space, replay.events),
+            )
+        )
         # ADR-0039: who holds a piece of work, from the events' typed facts alone.
         lines.extend(
             apply_holding(

@@ -196,3 +196,27 @@ async def test_the_newest_read_only_report_still_wins_over_an_older_writable_one
     assert [draft.type for draft in woken.decision.commands] == []
     unmet = [ref.note or "" for ref in woken.decision.basis if ref.kind == "unmet"]
     assert any("not change it" in note for note in unmet)
+
+
+async def test_the_newest_report_wins_however_many_events_came_after_it() -> None:
+    """Review F1: no ledger window; a flood of other events after the report changes nothing."""
+    built = await _build()
+    read_only = _report(False, NOW)
+    handled = await _handle(built, read_only)
+    await built.core.ingest(_report(True, NOW + timedelta(minutes=1)))
+    for n in range(1100):
+        await built.core.ingest(
+            Message(
+                id=new_ulid(),
+                kind=Kind.EVENT,
+                type="code.commented",
+                space=SPACE,
+                source=Source(app="code", app_version="0.1.0"),
+                occurred_at=NOW + timedelta(minutes=2),
+                payload={"n": n},
+            )
+        )
+
+    woken = await _wake(built, handled, read_only)
+    assert woken is not None
+    assert [draft.type for draft in woken.decision.commands] == [MOVE]
