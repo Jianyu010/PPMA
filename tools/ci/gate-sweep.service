@@ -1,0 +1,24 @@
+# Dispatches the merge-gate sweep from hp-laptop (#943), started by gate-sweep.timer.
+# Install for the runner's user, with the script at %h/ppma-ci/gate-sweep, once the workflow's
+# `sweep` input is on main (before that, a dispatch is refused for an unknown input):
+#   install -m 755 tools/ci/gate-sweep ~/ppma-ci/gate-sweep
+#   install -m 644 tools/ci/gate-sweep.service tools/ci/gate-sweep.timer ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now gate-sweep.timer
+# `loginctl enable-linger "$USER"` keeps the user timer running with no section open.
+# `gh workflow run` needs a token with Actions write: `gh auth login` as the owner, or GH_TOKEN in
+# %h/.config/ppma-ci/gate-sweep.env (systemd reads it when present; it holds no key PPMA reads).
+# No boot ordering: a user manager has no system network target, and a tick at boot that finds
+# no network fails harmlessly — the next one is 15 minutes away.
+[Unit]
+Description=Dispatch the PPMA merge-gate sweep (#943)
+Documentation=https://github.com/Jianyu010/PPMA/issues/943
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/snap/bin:/usr/bin:/bin
+EnvironmentFile=-%h/.config/ppma-ci/gate-sweep.env
+ExecStart=%h/ppma-ci/gate-sweep
+TimeoutStartSec=2min
+
+[Install]
+WantedBy=default.target
