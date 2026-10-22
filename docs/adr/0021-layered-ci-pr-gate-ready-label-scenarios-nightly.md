@@ -681,3 +681,23 @@ the tier that can move without a credential.
 **Verification.** `tests/ci/test_ci_hosts.py` reads each workflow and checks the labels per job:
 tier 1 on the CN pool, the model pools unchanged, the nightly's `check` reusing `ci.yml` rather
 than pinning a pool, and no job listing both pools.
+
+## Amendment 12 (Accepted 2026-10-22, owner, #1163): one pool per stage, six runners each
+
+**Why.** With a single shared `ppma-ci-cn` label, a slow `check` and a quick `hygiene` competed for
+the same workers, so a burst of pull requests queued hygiene behind tests. The owner asked for six
+runners per stage on the CN host.
+
+1. **`check` and `hygiene` get their own pools.** `ci.yml`'s `check` runs on
+   `[self-hosted, ppma-ci-cn-check]`; `hygiene.yml`'s `hygiene` runs on
+   `[self-hosted, ppma-ci-cn-hygiene]`. The nightly's `check` call follows `ci.yml`.
+2. **Six instances per pool.** The CN host runs `ppma-ci-cn-check-01`…`-06` and
+   `ppma-ci-cn-hygiene-01`…`-06`, each in its own runner directory under a systemd template
+   instance, so either stage can saturate six jobs without waiting on the other.
+3. **The common label stays for the changeover.** Every instance also carries `ppma-ci-cn`, so a
+   run whose workflow still targets the old label (or an operator pinning it) still finds a runner
+   on the same host. It reaches no model pool.
+4. **Unchanged.** Model credentials, the model pools, and Amendment 11's no-fallback rule.
+
+**Verification.** `tests/ci/test_ci_hosts.py` checks the label of each tier-1 job, that no other job
+joins a CN pool, and that the model pools are untouched.
