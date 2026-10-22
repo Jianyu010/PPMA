@@ -9,6 +9,8 @@ from scripts.ci_e2e_evidence import (
     INPUT_FILES,
     INPUT_ROOTS,
     SCHEMA,
+    _new_soak_reports,
+    _redact_json,
     _soak_assertions,
     gateway_problem,
     redact,
@@ -137,18 +139,40 @@ def test_changed_sha_or_inputs_make_an_old_pass_stale() -> None:
     assert (
         verify_current({"schema": "forged", "result": "PASS"}, sha=SHA, source="one") == "BLOCKED"
     )
+    assert verify_current({"schema": SCHEMA, "result": []}, sha=SHA, source="one") == "BLOCKED"
+
+
+def test_soak_report_selection_excludes_cassette_and_partial_files(tmp_path: Path) -> None:
+    report = tmp_path / "soak-20261021.json"
+    cassette = tmp_path / "soak-20261021.cassette.json"
+    partial = tmp_path / "soak-20261021.json.partial"
+    for path in (report, cassette, partial):
+        path.write_text("{}", encoding="utf-8")
+    assert _new_soak_reports(tmp_path, set()) == [report]
 
 
 def test_redacted_log_removes_common_credentials_and_is_bounded() -> None:
     clean = redact(
         "x" * 210_000
         + "\nAuthorization: Bearer topsecret\napi_key=abc\n"
+        + "{'Authorization': 'Bearer quotedsecret', \"api_key\": \"jsonsecret\"}\n"
+        + "https://example.test/v1?token=querysecret&safe=yes\n"
         + "https://name:password@example.test/v1\n"
     )
     assert "topsecret" not in clean
     assert "api_key=abc" not in clean
+    assert "quotedsecret" not in clean
+    assert "jsonsecret" not in clean
+    assert "querysecret" not in clean
     assert "name:password" not in clean
     assert len(clean) == 200_000
+
+
+def test_report_details_are_redacted_before_publication() -> None:
+    report = {"checks": [{"details": ["Authorization: Bearer reportsecret"]}]}
+    clean = _redact_json(report)
+    assert "reportsecret" not in json.dumps(clean)
+    assert "[REDACTED]" in json.dumps(clean)
 
 
 def test_receipt_shape_is_json_serializable() -> None:

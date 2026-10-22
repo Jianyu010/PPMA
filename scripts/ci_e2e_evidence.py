@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import urllib.error
@@ -132,12 +133,36 @@ def route_problem(route: str, runner_os: str) -> str | None:
 
 def redact(text: str) -> str:
     """Bound and redact a log before it may leave the executor."""
-    text = re.sub(r"(?im)(authorization\s*[:=]\s*)(?:bearer\s+)?\S+", r"\1[REDACTED]", text)
     text = re.sub(
-        r"(?im)((?:api[_-]?key|token|secret|password)\s*[:=]\s*)\S+", r"\1[REDACTED]", text
+        r"""(?im)((?:["']?)(?:authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password)(?:["']?)\s*[:=]\s*(?:["']?)(?:(?:bearer|basic)\s+)?)[^\s"',}\]]+""",
+        r"\1[REDACTED]",
+        text,
+    )
+    text = re.sub(
+        r"(?i)([?&](?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|key|secret|password)=)[^&#\s]+",
+        r"\1[REDACTED]",
+        text,
     )
     text = re.sub(r"(?i)(https?://)[^/@\s]+@", r"\1[REDACTED]@", text)
     return text[-200_000:]
+
+
+def _redact_json(value: Any) -> Any:
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, list):
+        return [_redact_json(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _redact_json(item) for key, item in value.items()}
+    return value
+
+
+def _new_soak_reports(artifact: Path, before: set[Path]) -> list[Path]:
+    return sorted(
+        path
+        for path in set(artifact.glob("soak-*.json")) - before
+        if not path.name.endswith((".cassette.json", ".partial"))
+    )
 
 
 def _soak_assertions(
@@ -189,7 +214,7 @@ def verify_current(receipt: Any, *, sha: str, source: str) -> str:
     if not isinstance(receipt, dict) or receipt.get("schema") != SCHEMA:
         return "BLOCKED"
     result = receipt.get("result")
-    if result not in RESULTS:
+    if not isinstance(result, str) or result not in RESULTS:
         return "BLOCKED"
     if receipt.get("tested_sha") != sha or receipt.get("source_digest") != source:
         return "STALE"
@@ -293,16 +318,28 @@ def _run(args: argparse.Namespace) -> int:
     timed_out = False
     with raw.open("wb") as output:
         try:
-            done = subprocess.run(
+            popen_options: dict[str, Any] = {}
+            if os.name == "posix":
+                popen_options["start_new_session"] = True
+            elif os.name == "nt":
+                popen_options["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            process = subprocess.Popen(
                 command,
                 cwd=args.root,
                 env=env,
                 stdout=output,
                 stderr=subprocess.STDOUT,
-                check=False,
-                timeout=args.timeout_seconds,
+                **popen_options,
             )
-            exit_code = done.returncode
+            try:
+                exit_code = process.wait(timeout=args.timeout_seconds)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                if os.name == "posix":
+                    os.killpg(process.pid, signal.SIGKILL)
+                else:
+                    process.kill()
+                process.wait()
         except subprocess.TimeoutExpired:
             timed_out = True
         except OSError as exc:
@@ -321,7 +358,7 @@ def _run(args: argparse.Namespace) -> int:
     if args.route == "offline-check":
         assertions = [{"id": "make-check", "passed": exit_code == 0 and not timed_out}]
     else:
-        reports = sorted(set(args.artifact.glob("soak-*.json")) - before)
+        reports = _new_soak_reports(args.artifact, before)
         if len(reports) != 1:
             problems.append(f"expected exactly one new soak report, found {len(reports)}")
         else:
@@ -335,6 +372,10 @@ def _run(args: argparse.Namespace) -> int:
                     report, sha=args.sha, max_calls=args.max_calls
                 )
                 problems.extend(report_problems)
+                report_path.write_text(
+                    json.dumps(_redact_json(report), indent=2, sort_keys=True) + "\n",
+                    encoding="utf-8",
+                )
     result = "FAIL" if problems else "PASS"
     reason = "; ".join(dict.fromkeys(problems)) if problems else "all routed assertions passed"
     receipt = _write_receipt(

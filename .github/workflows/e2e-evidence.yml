@@ -43,21 +43,32 @@ jobs:
     runs-on: [self-hosted, ppma-gate]
     timeout-minutes: 180
     env:
-      RUN_ROOT: ${{ runner.temp }}/e2e-${{ github.run_id }}-${{ github.run_attempt }}
-      SOURCE: ${{ runner.temp }}/e2e-${{ github.run_id }}-${{ github.run_attempt }}/source
-      ARTIFACT: ${{ runner.temp }}/e2e-${{ github.run_id }}-${{ github.run_attempt }}/artifact
-      BOOTSTRAP: ${{ runner.temp }}/e2e-${{ github.run_id }}-${{ github.run_attempt }}/bootstrap/ci_e2e_evidence.py
       TESTED_SHA: ${{ github.workflow_sha }}
       ISSUE_INPUT: ${{ inputs.issue }}
       ROUTE_INPUT: ${{ inputs.route }}
       MAX_CALLS_INPUT: ${{ inputs.max_calls }}
       CONFIRM_INPUT: ${{ inputs.confirm_live_spend }}
       WORKFLOW_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      RUNNER_NAME_INPUT: ${{ runner.name }}
-      RUNNER_OS_INPUT: ${{ runner.os }}
-      RUNNER_ARCH_INPUT: ${{ runner.arch }}
-      RUNNER_ENV_INPUT: ${{ runner.environment }}
     steps:
+      - name: Define executor-local paths and runner identity
+        env:
+          RUN_ROOT_INPUT: ${{ runner.temp }}/e2e-${{ github.run_id }}-${{ github.run_attempt }}
+          RUNNER_NAME_VALUE: ${{ runner.name }}
+          RUNNER_OS_VALUE: ${{ runner.os }}
+          RUNNER_ARCH_VALUE: ${{ runner.arch }}
+          RUNNER_ENV_VALUE: ${{ runner.environment }}
+        run: |
+          {
+            echo "RUN_ROOT=$RUN_ROOT_INPUT"
+            echo "SOURCE=$RUN_ROOT_INPUT/source"
+            echo "ARTIFACT=$RUN_ROOT_INPUT/artifact"
+            echo "BOOTSTRAP=$RUN_ROOT_INPUT/bootstrap/ci_e2e_evidence.py"
+            echo "RUNNER_NAME_INPUT=$RUNNER_NAME_VALUE"
+            echo "RUNNER_OS_INPUT=$RUNNER_OS_VALUE"
+            echo "RUNNER_ARCH_INPUT=$RUNNER_ARCH_VALUE"
+            echo "RUNNER_ENV_INPUT=$RUNNER_ENV_VALUE"
+          } >> "$GITHUB_ENV"
+
       - name: Fetch the trusted stdlib receipt writer first
         timeout-minutes: 2
         env:
@@ -185,10 +196,10 @@ jobs:
         with:
           name: e2e-evidence-${{ inputs.issue }}-${{ inputs.route }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            ${{ env.ARTIFACT }}/receipt.json
-            ${{ env.ARTIFACT }}/redacted.log
-            ${{ env.ARTIFACT }}/soak-*.json
-            !${{ env.ARTIFACT }}/soak-*.cassette.json
+            ${{ runner.temp }}/e2e-${{ github.run_id }}-${{ github.run_attempt }}/artifact/receipt.json
+            ${{ runner.temp }}/e2e-${{ github.run_id }}-${{ github.run_attempt }}/artifact/redacted.log
+            ${{ runner.temp }}/e2e-${{ github.run_id }}-${{ github.run_attempt }}/artifact/soak-*.json
+            !${{ runner.temp }}/e2e-${{ github.run_id }}-${{ github.run_attempt }}/artifact/soak-*.cassette.json
           retention-days: 30
           if-no-files-found: error
 

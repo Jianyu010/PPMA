@@ -17,6 +17,10 @@ def test_workflow_is_manual_trusted_main_and_never_pr_code() -> None:
     assert "runs-on: [self-hosted, ppma-gate]" in source
     assert parsed["permissions"] == {"contents": "read"}
     assert "issues: write" not in source
+    assert all(
+        "${{ runner." not in str(value) for value in parsed["jobs"]["evidence"]["env"].values()
+    )
+    assert "Define executor-local paths and runner identity" in source
 
 
 def test_workflow_cold_starts_exact_trusted_source_without_git() -> None:
@@ -51,6 +55,9 @@ def test_workflow_publishes_only_redacted_evidence_not_the_cassette() -> None:
     source = WORKFLOW.read_text(encoding="utf-8")
     assert "redacted.log" in source
     assert "receipt.json" in source
-    assert "!${{ env.ARTIFACT }}/soak-*.cassette.json" in source
+    assert (
+        "!${{ runner.temp }}/e2e-${{ github.run_id }}-${{ github.run_attempt }}"
+        "/artifact/soak-*.cassette.json" in source
+    )
     assert "retention-days: 30" in source
     assert "issue_acceptance_verified" not in source  # coordinator fixes it false in code
