@@ -88,9 +88,11 @@ integration) and make the permission per calendar, grouped by account, every one
    off closes the calendar within seconds. If PPMA cannot be read for two minutes, every calendar
    but PPMA's own closes (fail closed).
 4. **The Commander plans with the fact.** Each event carries `writable` (PPMA's own calendar, or
-   a calendar the owner switched on). A change of the switch is not reported as news of every
-   event in the calendar; the next ordinary report of an event carries the new value. The
-   connector's guard is what enforces the rule, so a stale `writable` is at worst a refused write.
+   a calendar the owner switched on). A flip is not reported as news of every event in the
+   calendar; only events starting within the next 14 days are reported again with the new value,
+   once, so what PPMA is about to plan around is right. Later events carry it at their next
+   ordinary report. The connector's guard enforces the rule, so a stale `writable` is at worst a
+   refused write.
 5. **Deleting.** No separate switch. Removing an event keeps `eventkit.remove_block`'s threshold
    (0.7), so it asks the user first until PPMA has earned the confidence to act alone; the
    owner's switch only decides *where* PPMA may act.

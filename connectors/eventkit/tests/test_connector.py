@@ -855,17 +855,49 @@ async def test_switches_close_when_ppma_cannot_be_read_for_a_while(
 
 
 @pytest.mark.anyio
-async def test_flipping_a_switch_is_not_reported_as_a_change_of_every_event(
-    ppma: FakePpma, tmp_path: Path
-) -> None:
-    store = FakeStore(events=[dentist(calendar_id="cal-1")])
+async def test_a_flip_corrects_soon_events_only_and_once(ppma: FakePpma, tmp_path: Path) -> None:
+    soon = dentist(calendar_id="cal-1")
+    later = dentist(id="u2", calendar_id="cal-1", start=NOW + 30 * 24 * H, end=NOW + 31 * 24 * H)
+    store = FakeStore(events=[soon, later])
     store.calendar_infos = [CalendarInfo("cal-1", "Xiaohuolong008", "Gmail")]
     link = _link(store, tmp_path, ppma)
     link.pairing.client = ppma.client()
     try:
+        await link.refresh_scope()
         await link.sync()
         ppma.switched_on = {"cal-1"}
         await link.refresh_scope()
+        assert await link.sync() == 1  # only the event starting soon says writable now
+        assert ppma.posted[-1]["payload"]["writable"] is True
         assert await link.sync() == 0
+    finally:
+        link.close()
+
+
+@pytest.mark.anyio
+async def test_a_new_install_hears_the_calendars_again(ppma: FakePpma, tmp_path: Path) -> None:
+    store = FakeStore()
+    store.calendar_infos = [CalendarInfo("cal-1", "Xiaohuolong008", "Gmail")]
+    link = _link(store, tmp_path, ppma)
+    link.pairing.client = ppma.client()
+    try:
+        await link.refresh_scope()
+        ppma.reported_targets = []  # another install: it holds none of them
+        await link.refresh_scope()
+        assert [t["id"] for t in ppma.reported_targets] == ["cal-1"]
+    finally:
+        link.close()
+
+
+@pytest.mark.anyio
+async def test_an_over_long_calendar_name_is_cut_not_fatal(ppma: FakePpma, tmp_path: Path) -> None:
+    store = FakeStore()
+    store.calendar_infos = [CalendarInfo("cal-1", "N" * 500, "A" * 500)]
+    link = _link(store, tmp_path, ppma)
+    link.pairing.client = ppma.client()
+    try:
+        await link.refresh_scope()
+        assert len(ppma.reported_targets[0]["title"]) == 200
+        assert len(ppma.reported_targets[0]["group"]) == 200
     finally:
         link.close()

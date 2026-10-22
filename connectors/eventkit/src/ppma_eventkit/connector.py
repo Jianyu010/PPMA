@@ -60,6 +60,10 @@ SCOPE_INTERVAL = 5.0
 within a few seconds."""
 SCOPE_STALE = 120.0
 """After this long without reading PPMA's switches, every calendar but PPMA's own is closed."""
+REVEAL = timedelta(days=14)
+"""After a switch flips, events starting within this long are reported again with ``writable``."""
+MAX_TARGETS = 500
+"""The most calendars the contract lets one report carry."""
 MAX_DIALOG = 3600.0
 """Longest a confirmation dialog waits: an hour, however far off the deadline."""
 
@@ -129,6 +133,9 @@ class Connector:
         """Bumped by a move to another PPMA install; a poll that overlapped one is dropped and
         redone (#630)."""
         self._reported: list[WriteTargetInfo] | None = None
+        self._allowed: set[str] = set()
+        self._writable_changed = False
+        """A switch flipped: events starting soon are reported again with their new ``writable``."""
         self._scope_read_at: datetime | None = None
         self._pending_reset = False
         """Set by the reset hook; the next poll takes the reset into memory only if the
@@ -147,6 +154,7 @@ class Connector:
         committing it over the reset.
         """
         self._generation += 1
+        self._reported = None  # the new install has not heard this machine's calendars
         reset = State()  # no snapshot, no created items: the new install knows none of it
         save_state(conn, reset)
         self._pending_reset = True
@@ -279,6 +287,7 @@ class Connector:
         async with self.lock:
             self._adopt_pending_reset()
             first = not self.state.imported
+            reveal = self._writable_changed
             now = self.clock()
             writes = self.state.writes
             generation = self._generation
@@ -297,6 +306,7 @@ class Connector:
                     still_exists=self._exists,
                     created_by=created_by,
                     now=now,
+                    reveal_until=now + REVEAL if self._writable_changed else None,
                 )
             if self.state.writes != writes:
                 # A command changed the store while this pass read it: its snapshot may predate
@@ -315,6 +325,8 @@ class Connector:
                 self.state.snapshot = current
                 self.state.imported = True
                 save_state(conn, self.state)
+            if first or reveal:
+                self._writable_changed = False
             await self.runtime.deliver_outbox()
             return len(changes)
 
@@ -348,17 +360,21 @@ class Connector:
         try:
             if client is None:
                 raise ConnectionError("not linked")
-            calendars = await asyncio.to_thread(self.store.calendars)
+            async with self.lock:  # EventKit calls are serialized with the poll's reads
+                calendars = await asyncio.to_thread(self.store.calendars)
             infos = [
-                WriteTargetInfo(id=c.id, title=c.title, group=c.account or None)
+                WriteTargetInfo(id=c.id, title=c.title[:200], group=c.account[:200] or None)
                 for c in calendars
                 if c.id and c.title and len(c.id) <= 128
-            ]
+            ][:MAX_TARGETS]
             if infos != self._reported:
                 scope = await client.report_write_targets(infos)
                 self._reported = infos
             else:
                 scope = await client.write_scope()
+                if infos and not any(a.app == APP and a.targets for a in scope.apps):
+                    # PPMA holds none of them (another install, or its state was reset).
+                    scope = await client.report_write_targets(infos)
         except Exception:
             if self._scope_read_at is None or (now - self._scope_read_at).total_seconds() > (
                 SCOPE_STALE
@@ -367,6 +383,9 @@ class Connector:
             logger.info("Could not read PPMA's calendar switches; keeping the last ones.")
             return
         allowed = {t.id for a in scope.apps if a.app == APP for t in a.targets if t.allowed}
+        if self._scope_read_at is not None and allowed != self._allowed:
+            self._writable_changed = True
+        self._allowed = allowed
         self.store.set_allowed(allowed)
         self._scope_read_at = now
 
@@ -443,4 +462,5 @@ class Connector:
 
     async def run(self) -> None:
         """Poll and ask until cancelled."""
+        await self.refresh_scope()  # the first history import already knows what is writable
         await asyncio.gather(self.poll_loop(), self.confirm_loop(), self.scope_loop())
