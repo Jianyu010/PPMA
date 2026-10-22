@@ -206,6 +206,58 @@ def test_more_ask_shapes_are_honoured() -> None:
     assert select("Translate this into Chinese") == Selection(HANS, "explicit")
 
 
+def test_a_statement_subject_before_the_name_is_not_an_ask() -> None:
+    """#931 review F12, round 5: a mailbox that replies in English and a reported tomorrow are
+    statements, not asks — only an empty subject, an addressee (你用英文回答) or a clause that
+    itself demands (这个特别要求) still asks."""
+    assert select("我的邮箱用英文回复客户") == Selection(HANS, "turn")
+    assert select("他说明天用英文回答") == Selection(HANS, "turn")
+    assert select("你用英文回答") == Selection(ENGLISH, "explicit")
+    assert select("这个特别要求用英文回答") == Selection(ENGLISH, "explicit")
+
+
+def test_a_quoted_language_name_still_names_the_language() -> None:
+    """#931 review F15: when only the name is quoted the ask words around it are the user's
+    own — the quotes are emphasis, not a report."""
+    assert select("请用“英文”回答") == Selection(ENGLISH, "explicit")
+    assert select('Please respond in "Chinese"') == Selection(HANS, "explicit")
+
+
+def test_a_fully_quoted_turn_still_has_its_own_language() -> None:
+    """#931 review F16: a question quoted whole is still the turn's language — quoting it does
+    not make it technical text."""
+    assert select("“今天天气怎么样？”") == Selection(HANS, "turn")  # noqa: RUF001
+
+
+def test_a_longer_parenthetical_between_negation_and_request_still_negates() -> None:
+    """#931 review F6, round 5: a parenthetical of any length interrupts the negation without
+    ending its reach — four words are no different from three."""
+    assert select("Please do not, under any circumstances whatsoever, answer in Chinese.") == (
+        Selection(ENGLISH, "turn")
+    )
+
+
+def test_an_embedded_question_about_others_is_not_an_ask() -> None:
+    """#931 review F10, round 5: a clause whose request verb belongs to my parents, or to the
+    user's own practice, talks about others — however politely it opens."""
+    assert select("Do you know if my parents speak Chinese?") == Selection(ENGLISH, "turn")
+    assert select("Please tell me how you use Chinese at work") == Selection(ENGLISH, "turn")
+
+
+def test_more_ask_shapes_still_land() -> None:
+    """#931 review F10, round 5: ``do it in Chinese`` and an appreciated reply are asks."""
+    assert select("Can you do it in Chinese?") == Selection(HANS, "explicit")
+    assert select("I'd appreciate it if you could reply in Chinese") == Selection(HANS, "explicit")
+
+
+def test_common_traditional_surnames_read_as_traditional() -> None:
+    """#931 review F14: 張 and 黃 are Traditional-only forms. The shared 廖 stays out: only an
+    unambiguous form may pick Traditional (#931 review F7)."""
+    assert select("張先生你好") == Selection(HANT, "turn")
+    assert select("黃先生你好") == Selection(HANT, "turn")
+    assert select("廖先生你好") == Selection(HANS, "turn")
+
+
 def test_negation_tokens_inside_unrelated_words_do_not_void_a_request() -> None:
     """#931 review F2: 别 inside 特别, a 不用 about something else, an English "not" in an
     earlier clause — none of them touch the request that follows. A Chinese negation must
