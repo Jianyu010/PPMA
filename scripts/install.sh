@@ -85,7 +85,7 @@ if [ "${1:-}" = "--uninstall" ]; then
     for dist in $(uv tool list 2>/dev/null | sed -n 's/^\(ppma-connector-[a-z0-9-]*\) v.*/\1/p'); do
       name="${dist#ppma-connector-}"
       say "Removing the $name connector (its data and link are kept)"
-      if [ "$PLATFORM" = darwin ] && [ -x "$(uv tool dir --bin)/ppma-$name" ]; then
+      if [ "$PLATFORM" = darwin ] && [ "$name" != obsidian ] && [ -x "$(uv tool dir --bin)/ppma-$name" ]; then
         "$(uv tool dir --bin)/ppma-$name" --login off || warn "could not stop the $name connector"
       fi
       uv tool uninstall "$dist" >/dev/null 2>&1 || warn "could not remove $dist"
