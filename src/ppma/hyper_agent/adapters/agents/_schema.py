@@ -178,7 +178,7 @@ def _json_equal(left: Any, right: Any) -> bool:
             and len(left) == len(right)
             and all(_json_equal(a, b) for a, b in zip(left, right, strict=True))
         )
-    return left == right
+    return bool(left == right)
 
 
 def _any_match(
