@@ -658,15 +658,18 @@ def review_finding_problems(
     if not missing:
         return []
     # Show as many IDs as fit with the instruction, which names the one route that re-evaluates
-    # at once: a status description keeps STATUS_LIMIT characters, and three-digit IDs must not
-    # push it over.
+    # at once: a status description keeps STATUS_LIMIT characters, and longer IDs take more of it.
     instruction = "answer in a PR comment 'F<n>: <fix or reason>' or resolve its thread"
     count = len(missing)
     while True:
         shown = ", ".join(missing[:count]) + (", …" if count < len(missing) else "")
         message = f"{len(missing)} unanswered OpenCode finding(s): {shown}; {instruction}"
-        if count == 1 or len(AUTO_PENDING + message) <= STATUS_LIMIT:
+        if len(AUTO_PENDING + message) <= STATUS_LIMIT:
             return [message]
+        if count == 1:
+            # The ledger's IDs have no length cap (F[1-9][0-9]*), so drop the IDs, not the
+            # instruction: the author acts on the route, and the review lists every ID anyway.
+            return [f"{len(missing)} unanswered OpenCode finding(s); {instruction}"]
         count -= 1
 
 

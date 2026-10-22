@@ -312,6 +312,13 @@ def test_the_pending_status_names_the_route_that_wakes_the_gate() -> None:
         assert f"F{first}, F{first + 1}" in reason
         assert ", …" in reason  # the rest of the IDs are elided, never the instruction
 
+    gh = FakeGitHub()  # the ledger caps no ID's length, so even one can exhaust the budget
+    gh.review_list = [_findings_review("F" + "9" * 60)]
+    reason = _reason(gh)
+    assert len(reason) <= 140
+    assert reason.endswith(tail)
+    assert "F" + "9" * 60 not in reason
+
 
 def test_all_open_findings_need_acknowledgment_not_just_one() -> None:
     gh = FakeGitHub()
