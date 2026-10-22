@@ -210,8 +210,22 @@ async function boot() {
 
   // With an app linked, the home screen splits: the feed left, the orbit of linked apps right.
   let linked = null; // unknown until the orbit's first app list
+
+  // The desktop shell keeps its startup screen up until the first paint settles (#1146): the feed
+  // and the app list have both answered (or stopped being waited for), so nothing jumps after it.
+  let feedListed = false;
+  let settled = false;
+  const settle = () => {
+    if (settled || !feedListed || linked === null || !shell?.pageReady) return;
+    settled = true;
+    shell.pageReady(); // no animation frame: the window is hidden until this arrives (#1150 F1)
+  };
   const feedView = renderFeed(feedRoot, {
     openApps: () => openSheet("apps"), linked: () => linked, notice: h("div", {}, activityRoot, notifyRoot, blocksRoot),
+    onFirstList: () => {
+      feedListed = true;
+      settle();
+    },
   });
   const notifyCard = renderNotifyCard(notifyRoot);
   renderActivity(activityRoot);
@@ -234,6 +248,7 @@ async function boot() {
     if (linked === null) {
       linked = 0;
       feedView.redraw();
+      settle();
     }
   }, FIRST_LIST_WAIT_MS);
   renderOrbit(orbitRoot, {
@@ -242,6 +257,7 @@ async function boot() {
       linked = count;
       home.classList.toggle("linked", count > 0);
       feedView.redraw();
+      settle();
     },
   });
   // A click on a desktop notification of a feed item (#629): the shell sends its id.

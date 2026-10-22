@@ -566,29 +566,40 @@ def test_desktop_authenticates_attached_server_before_loading_gui() -> None:
     }
 
 
-def test_desktop_shows_a_skippable_startup_screen_before_starting_ppma() -> None:
+def test_desktop_shows_the_startup_screen_while_ppma_loads_behind_it() -> None:
     main = (DESKTOP / "main.js").read_text(encoding="utf-8")
     startup = main.index("if (!hidden) showStartup();")
     ensure = main.index("const started = await ensurePpma();", startup)
     assert startup < ensure
     assert "function startupPage()" in main
-    assert 'onclick="window.ppmaStartup.skip()"' in main
     assert "function closeStartup()" in main
     assert "closeStartup();\n      if (win && !win.isDestroyed()) win.destroy();" in main
     assert 'process.argv.includes("--hidden")' in main
-    assert "event.sender !== splash.webContents" in main
-    assert "createWindow();" in main
-    assert "if (win && !win.isDestroyed()) win.loadURL(HOME_URL);" in main
-    assert "else if (!hidden) createWindow();" in main
     assert "if (startupFailed) return;" in main
     assert "startupFailed = true;" in main
     assert "if (win && !win.isDestroyed()) return win;" in main
     assert 'win.loadURL("data:text/html;charset=utf-8,"' in main
     assert "}).catch((error) => {" in main
     assert "showStartError({ reason: String(error) });" in main
-    preload = (DESKTOP / "startuppreload.js").read_text(encoding="utf-8")
-    assert 'contextBridge.exposeInMainWorld("ppmaStartup", {' in preload
-    assert 'ipcRenderer.send("ppma-startup:skip")' in preload
+    # #1146: no Skip; the home window loads hidden behind the animation and shows once settled.
+    assert "skip" not in main.lower()
+    assert not (DESKTOP / "startuppreload.js").exists()
+    assert "else if (splash) createWindow({ behindStartup: true });" in main
+    assert "if (behindStartup) revealWhenSettled(win);" in main
+    assert 'ipcMain.on("ppma:page-ready", (event) => {' in main
+    assert "event.sender === win.webContents && fromPage(event)" in main
+    assert "timer = setTimeout(reveal, PAGE_SETTLE_MS);" in main
+    assert 'once("did-finish-load"' not in main[main.index("function revealWhenSettled(") :][:900]
+    assert "else if (pageSettled) pageSettled();" in main
+    gui = (DESKTOP.parent / "src/ppma/api/gui_assets/js/main.js").read_text(encoding="utf-8")
+    assert "shell.pageReady();" in gui
+    assert "requestAnimationFrame(() => shell.pageReady" not in gui
+    reveal = main[main.index("function revealWhenSettled(") :]
+    assert reveal.index("closeStartup();") < reveal.index("target.show();")
+    preload = (DESKTOP / "preload.js").read_text(encoding="utf-8")
+    assert 'pageReady: () => ipcRenderer.send("ppma:page-ready"),' in preload
+    zh = (DESKTOP / "i18n-zh.js").read_text(encoding="utf-8")
+    assert '"Skip"' not in zh
 
 
 def test_desktop_only_releases_the_setup_token_after_authentication() -> None:

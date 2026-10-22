@@ -87,7 +87,6 @@ module.exports = {
   "Sending your answer to PPMA…": "正在把你的回答发给 PPMA…",
   "Sending…": "正在发送…",
   "Sends your answer to PPMA.": "把你的回答发给 PPMA。",
-  "Skip": "跳过",
   "That folder is inside PPMA's data (or holds it). Choose a folder on another disk.": "这个文件夹在 PPMA 的数据目录里（或者包含了数据目录）。请选另一块磁盘上的文件夹。",
   "That is not an answer this question takes.": "这个问题不能这样回答。",
   "The backend uses the requested isolation setting. {detail}": "后台已经在用所选的隔离设置了。{detail}",
