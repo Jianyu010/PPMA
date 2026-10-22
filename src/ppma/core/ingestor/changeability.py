@@ -13,7 +13,7 @@ item (``ppma.core.changeability``), and the Commander's view applies the newest 
 import re
 from collections.abc import Collection, Mapping, Sequence
 
-from ppma.core.changeability import Report, newer, report_of
+from ppma.core.changeability import Report, item_key, newer, report_of
 from ppma.core.surface.entry import Claim, Entries, Entry, JsonValue
 from ppma_contracts.envelope import Message
 
@@ -98,7 +98,7 @@ def mark_unchangeable(
     entries: Entries,
     events: Sequence[Message],
     before: Collection[str] = (),
-    newest: Mapping[str, Report] | None = None,
+    newest: Mapping[tuple[str, str], Report] | None = None,
 ) -> tuple[str, ...]:
     """Put each read-only event's fact on the entries it shaped; return one note per entry.
 
@@ -109,16 +109,16 @@ def mark_unchangeable(
     inferring it from the model's wording. An event of an item the owner allowed since
     (``writable``) takes the mark off the entries that name it.
 
-    ``newest`` is the newest report recorded per item id: an event older than it gives way to
-    it, so intake reaching reports out of order (a lagging lane, a re-read) never lets an older
-    one win (#1123).
+    ``newest`` is the newest report recorded per ``(app, item_key)``: an event older than it
+    gives way to it, so intake reaching reports out of order (a lagging lane, a re-read) never
+    lets an older one win (#1123).
     """
     notes: list[str] = []
     for message in events:
         report = report_of(message)
         if report is None:
             continue
-        recorded = (newest or {}).get(report.item_id)
+        recorded = (newest or {}).get((report.app, item_key(report.item_id)))
         if recorded is not None and not newer(report, recorded):
             report = recorded
         for entry_id, entry in sorted(entries.items()):
@@ -141,7 +141,9 @@ def mark_unchangeable(
 def apply_newest(entries: Entries, reports: Sequence[Report]) -> tuple[str, ...]:
     """Make each active entry naming a reported item read as its newest report says (#1123).
 
-    One pass indexes the entries by the item they name; only those are touched.
+    One pass indexes the entries by the item they name; only those are touched. An entry an app
+    shaped matches only that app's reports, and of several matching reports (an ``id`` and a
+    ``work`` both reported) the newest wins.
     """
     by_item: dict[str, list[str]] = {}
     for entry_id, entry in sorted(entries.items()):
@@ -150,15 +152,22 @@ def apply_newest(entries: Entries, reports: Sequence[Report]) -> tuple[str, ...]
         for key in ("id", "work"):
             value = entry.claim.data.get(key)
             if isinstance(value, str) and value.strip():
-                named = by_item.setdefault(value.strip().casefold(), [])
+                named = by_item.setdefault(item_key(value), [])
                 if entry_id not in named:
                     named.append(entry_id)
-    notes: list[str] = []
+    chosen: dict[str, Report] = {}
     for report in reports:
-        for entry_id in by_item.get(report.item_id.casefold(), ()):
-            entry = entries[entry_id]
-            if report.writable:
-                _clear(entries, entry_id, entry, notes)
-            else:
-                _stamp(entries, entry_id, entry, report, notes)
+        for entry_id in by_item.get(item_key(report.item_id), ()):
+            source = entries[entry_id].source_app
+            if source is not None and source != report.app:
+                continue
+            if newer(report, chosen.get(entry_id)):
+                chosen[entry_id] = report
+    notes: list[str] = []
+    for entry_id, report in sorted(chosen.items()):
+        entry = entries[entry_id]
+        if report.writable:
+            _clear(entries, entry_id, entry, notes)
+        else:
+            _stamp(entries, entry_id, entry, report, notes)
     return tuple(notes)

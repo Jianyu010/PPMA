@@ -189,19 +189,22 @@ class Runner:
 
     async def _newest_reports(
         self, space: str, events: Sequence[Message]
-    ) -> dict[str, changeability.Report]:
+    ) -> dict[tuple[str, str], changeability.Report]:
         """The newest recorded changeability report of each item the events report (#1123)."""
-        found: dict[str, changeability.Report] = {}
+        found: dict[tuple[str, str], changeability.Report] = {}
         for message in events:
             report = changeability.report_of(message)
-            if report is None or report.item_id in found:
+            if report is None:
+                continue
+            scope = (report.app, changeability.item_key(report.item_id))
+            if scope in found:
                 continue
             record = await self.state.get(
-                SYSTEM_SPACE, changeability.record_key(space, report.item_id)
+                SYSTEM_SPACE, changeability.record_key(space, report.app, report.item_id)
             )
             recorded = changeability.parse(record.value) if record is not None else None
             if recorded is not None:
-                found[report.item_id] = recorded
+                found[scope] = recorded
         return found
 
     async def replay(

@@ -1059,7 +1059,7 @@ async def test_an_older_report_taken_in_late_never_overrides_a_newer_one() -> No
     report recorded for the item wins in both directions."""
     from datetime import timedelta
 
-    from ppma.core.changeability import Report, report_of
+    from ppma.core.changeability import Report, item_key, report_of
     from ppma.core.ingestor.changeability import mark_unchangeable
 
     def report(writable: bool, minutes: int) -> Message:
@@ -1071,10 +1071,10 @@ async def test_an_older_report_taken_in_late_never_overrides_a_newer_one() -> No
             occurred_at=NOW + timedelta(minutes=minutes),
         )
 
-    def newest(event: Message) -> dict[str, Report]:
+    def newest(event: Message) -> dict[tuple[str, str], Report]:
         found = report_of(event)
         assert found is not None
-        return {found.item_id: found}
+        return {(found.app, item_key(found.item_id)): found}
 
     tennis = entry("e0001", text="Tennis with Alex.", data={"id": "ev-1"})
     switched_on = report(True, 1)

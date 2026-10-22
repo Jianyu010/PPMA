@@ -11,17 +11,20 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
+from urllib.parse import quote
 
 from ppma_contracts.envelope import Message
 
 PREFIX = "changeability/"
-"""Key prefix of the newest-report records, ``changeability/<space>/<item id>``."""
+"""Key prefix of the newest-report records, ``changeability/<space>/<app>/<item id>``: each
+part quoted, the item id case-folded, as entries match it (#1123 review F7, F8)."""
 
 
 @dataclass(frozen=True, slots=True)
 class Report:
-    """One changeability report: the item, whether PPMA may change it, where it lives, when."""
+    """One changeability report: an app's item, whether PPMA may change it, where, and when."""
 
+    app: str
     item_id: str
     writable: bool
     at: datetime
@@ -54,6 +57,7 @@ def report_of(message: Message) -> Report | None:
             container, kind = value.strip(), field
             break
     return Report(
+        app=message.source.app,
         item_id=item_id.strip(),
         writable=writable,
         at=message.occurred_at,
@@ -63,19 +67,25 @@ def report_of(message: Message) -> Report | None:
     )
 
 
+def item_key(item_id: str) -> str:
+    """How an item id is compared: case-folded, as entries name it (``_names_item``)."""
+    return item_id.strip().casefold()
+
+
 def space_prefix(space: str) -> str:
     """The prefix of ``space``'s records in ``SYSTEM_SPACE``."""
-    return f"{PREFIX}{space}/"
+    return f"{PREFIX}{quote(space, safe='')}/"
 
 
-def record_key(space: str, item_id: str) -> str:
-    """The key of the newest report of ``item_id`` in ``space``."""
-    return f"{space_prefix(space)}{item_id}"
+def record_key(space: str, app: str, item_id: str) -> str:
+    """The key of the newest report of ``app``'s item ``item_id`` in ``space``."""
+    return f"{space_prefix(space)}{quote(app, safe='')}/{quote(item_key(item_id), safe='')}"
 
 
 def record_value(report: Report) -> dict[str, Any]:
     """The stored form of a report."""
     return {
+        "app": report.app,
         "item_id": report.item_id,
         "writable": report.writable,
         "at": report.at.isoformat(),
@@ -88,11 +98,15 @@ def record_value(report: Report) -> dict[str, Any]:
 def parse(value: Mapping[str, Any]) -> Report | None:
     """A stored report, or ``None`` for a record this version cannot read."""
     try:
-        item_id, writable, at = value["item_id"], value["writable"], value["at"]
-        if not isinstance(item_id, str) or not isinstance(writable, bool):
+        app, item_id = value["app"], value["item_id"]
+        writable, at = value["writable"], value["at"]
+        if not isinstance(app, str) or not isinstance(item_id, str):
+            return None
+        if not isinstance(writable, bool):
             return None
         container, kind = value.get("container"), value.get("kind")
         return Report(
+            app=app,
             item_id=item_id,
             writable=writable,
             at=datetime.fromisoformat(str(at)),
