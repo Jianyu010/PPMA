@@ -295,6 +295,71 @@ async def test_a_failed_ledger_read_degrades_a_card_instead_of_the_route(
 
 
 @pytest.mark.anyio
+async def test_listed_cards_report_each_directions_real_traffic(tmp_path: Path) -> None:
+    """A card says when PPMA last heard from the app and last told it to act (#1137).
+
+    The home orbit draws one dot per direction only when traffic actually happened, so the
+    ledger's projection of newest event and command reaches the GUI on the card itself.
+    """
+    from datetime import UTC, datetime
+
+    from fastapi import FastAPI
+
+    from ppma.api.app_links import AppCandidate, AppLink, LinkRequest
+    from ppma.api.apps import apps_router
+    from tests.runtime.helpers import event, issued_command
+
+    card = AppLink(
+        app_id="notes",
+        name="Notes",
+        shares=[],
+        status_detail="Linked; waiting for the App command stream.",
+        contract_version="0.1",
+        linked_at=datetime.now(UTC),
+    )
+
+    class MetadataOnly:
+        """An app service that never probes the app, as the bridge's does."""
+
+        def __init__(self, card: AppLink) -> None:
+            self._card = card
+
+        async def available(self) -> list[AppCandidate]:
+            return []
+
+        async def list_links(self) -> list[AppLink]:
+            return [self._card.model_copy(deep=True)]
+
+        async def link(self, selection: LinkRequest, ppma_url: str, owner: str) -> AppLink:
+            return self._card.model_copy(deep=True)
+
+        async def unlink(self, app_id: str, ppma_url: str, owner: str) -> None:
+            return None
+
+    built = helpers.build_app(tmp_path)
+    runtime = built.runtime
+    await runtime.start()
+    try:
+        received = (await built.ledger.append("me", event("me", "notes.page_saved"))).entry
+        commanded = (
+            await built.ledger.append("me", issued_command("me", "notes.open_page", "notes"))
+        ).entry
+        app = FastAPI()
+        app.include_router(apps_router(MetadataOnly(card), [], liveness=runtime.liveness))
+        listed = await helpers.request(app, "GET", "/_local/apps", headers={"host": "localhost"})
+        assert listed.status == 200
+        # The card's stamps match the ledger's recorded instants (JSON renders UTC as "Z").
+        assert listed.json()[0]["last_event_at"] == received.recorded_at.isoformat().replace(
+            "+00:00", "Z"
+        )
+        assert listed.json()[0]["last_command_at"] == commanded.recorded_at.isoformat().replace(
+            "+00:00", "Z"
+        )
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.anyio
 async def test_connector_routes_follow_the_bridge_and_its_refusals() -> None:
     """The GUI adds and removes shipped connectors through the owner-only local routes (#543)."""
     import httpx

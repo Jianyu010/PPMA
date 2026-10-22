@@ -4,6 +4,9 @@
 //
 // Bubbles are kept across updates, keyed by app: a new app grows out of the dot, an unlinked one
 // shrinks away, and the others glide to their new places around the circle.
+//
+// A dot travelling a line is one real message (#1137): out to the app when PPMA issues it a
+// command, back in when an event from it is recorded. A link with nothing happening shows none.
 
 import { apps } from "./client.js";
 import { fill, h } from "./dom.js";
@@ -11,7 +14,8 @@ import { listOf, t, tn } from "./i18n.js";
 import { modelCopy, onModelChange } from "./readiness.js";
 
 const SVG = "http://www.w3.org/2000/svg";
-const POLL_MS = 10_000;
+const POLL_MS = 2_500; // fresh enough that a dot lands soon after the traffic it stands for
+const TRAVEL_MS = 1_400; // one dot's trip along its line
 const SIZE = 440; // the orbit's square, in CSS pixels
 const RADIUS = 150; // the apps' resting distance from the dot
 const GLIDE_MS = 1100; // time constant of a bubble gliding to its new place
@@ -60,24 +64,26 @@ export function renderOrbit(root, { onCount, openApps }) {
     const line = document.createElementNS(SVG, "line");
     const cross = document.createElementNS(SVG, "path");
     cross.setAttribute("class", "orbit-cross");
-    const pulse = document.createElementNS(SVG, "circle");
-    pulse.setAttribute("class", "orbit-pulse");
-    pulse.setAttribute("r", "3.5");
-    pulse.setAttribute("cx", String(SIZE / 2));
-    pulse.setAttribute("cy", String(SIZE / 2));
-    pulse.style.opacity = "0";
-    svg.append(line, cross, pulse);
+    svg.append(line, cross);
     const logo = h("span", { class: `orbit-logo hue-${hue(link.app_id)}` }, monogram(link.name));
     const name = h("span", { class: "orbit-name" }, link.name);
     const el = h("button", { class: "orbit-app", type: "button", onclick: openApps }, logo, name);
     field.append(el);
     const seed = hue(link.app_id) + link.app_id.length;
-    // Hash the full id for a stable per-app offset rather than its six-bucket hue.
-    let pulseHash = 2166136261;
-    for (const ch of String(link.app_id)) {
-      pulseHash = Math.imul(pulseHash ^ ch.charCodeAt(0), 16777619) >>> 0;
-    }
-    return { el, name, line, cross, pulse, pulseOffset: pulseHash % 2400, angle: slot, target: slot, presence: 0, leaving: false, phase: seed * 1.7, speed: 0.00011 + (seed % 3) * 0.00003 };
+    return {
+      el,
+      name,
+      line,
+      cross,
+      pulses: [],
+      stamps: undefined, // the traffic stamps this page has already shown (none yet)
+      angle: slot,
+      target: slot,
+      presence: 0,
+      leaving: false,
+      phase: seed * 1.7,
+      speed: 0.00011 + (seed % 3) * 0.00003,
+    };
   };
 
   const update = (links) => {
@@ -92,7 +98,7 @@ export function renderOrbit(root, { onCount, openApps }) {
         node?.el.remove();
         node?.line.remove();
         node?.cross.remove();
-        node?.pulse.remove();
+        for (const pulse of node?.pulses ?? []) pulse.el.remove();
         node = makeNode(link, slots[index]);
         nodes.set(link.app_id, node);
       }
@@ -101,10 +107,14 @@ export function renderOrbit(root, { onCount, openApps }) {
       node.el.classList.toggle("is-bad", !node.ok);
       node.line.setAttribute("class", node.ok ? "orbit-line ok" : "orbit-line bad");
       node.cross.style.display = node.ok ? "none" : "";
-      node.pulse.style.display = node.ok && !still ? "" : "none";
       node.el.title = t("{name}: {status}", { name: link.name, status: node.ok ? t("connected") : link.status_detail ?? link.status.replace("_", " ") });
       node.el.setAttribute("aria-label", t("{name}, {status}. Open Link your apps.", { name: link.name, status: node.ok ? t("connected") : t("not connected") }));
       fill(node.name, link.name);
+      // Real traffic only (#1137): a new event stamp fires one dot in from the app, a new
+      // command stamp one out to it, and a poll that reports nothing new leaves the line still.
+      const stamps = { event: link.last_event_at ?? null, command: link.last_command_at ?? null };
+      if (!still) for (const direction of traffic(node.stamps, stamps)) firePulse(node, direction);
+      node.stamps = stamps;
     });
     for (const [id, node] of nodes) if (!seen.has(id)) node.leaving = true;
     const first = count === null;
@@ -134,12 +144,21 @@ export function renderOrbit(root, { onCount, openApps }) {
     node.el.remove();
     node.line.remove();
     node.cross.remove();
-    node.pulse.remove();
+    for (const pulse of node.pulses) pulse.el.remove();
     nodes.delete(id);
   };
 
   const start = () => {
     if (frame === null) frame = requestAnimationFrame(tick);
+  };
+
+  // One dot per real message: born on the line when the traffic is seen, gone when its trip ends.
+  const firePulse = (node, direction) => {
+    const dot = document.createElementNS(SVG, "circle");
+    dot.setAttribute("class", "orbit-pulse");
+    dot.setAttribute("r", "3.5");
+    svg.append(dot);
+    node.pulses.push({ direction, start: performance.now(), el: dot });
   };
 
   const tick = (t) => {
@@ -194,14 +213,22 @@ export function renderOrbit(root, { onCount, openApps }) {
       node.line.setAttribute("y2", String(SIZE / 2 + dy * endAt));
       node.line.style.opacity = String(p);
       node.cross.style.opacity = String(p);
-      if (node.ok && !still) {
-        // Travel from the app towards PPMA; keep the marker on the trimmed, drifting line.
-        // Each app has a stable offset so multiple connections do not pulse in lockstep.
-        const progress = ((t + node.pulseOffset) % 2400) / 2400;
-        const along = endAt + (startAt - endAt) * progress;
-        node.pulse.setAttribute("cx", String(SIZE / 2 + dx * along));
-        node.pulse.setAttribute("cy", String(SIZE / 2 + dy * along));
-        node.pulse.style.opacity = String(p * Math.min(1, progress * 8, (1 - progress) * 8));
+      if (node.pulses.length > 0) {
+        // Each dot makes one trip along the trimmed, drifting line: "out" leaves PPMA for the
+        // app (a command PPMA issued), "in" arrives from it (an event PPMA recorded). A dot
+        // whose trip is over is removed, so a quiet link shows none.
+        node.pulses = node.pulses.filter((pulse) => {
+          const progress = (t - pulse.start) / TRAVEL_MS;
+          if (progress < 0 || progress >= 1) {
+            pulse.el.remove();
+            return false;
+          }
+          const along = travel(startAt, endAt, progress, pulse.direction);
+          pulse.el.setAttribute("cx", String(SIZE / 2 + dx * along));
+          pulse.el.setAttribute("cy", String(SIZE / 2 + dy * along));
+          pulse.el.style.opacity = String(p * Math.min(1, progress * 8, (1 - progress) * 8));
+          return true;
+        });
       }
       if (!node.ok) {
         // Center the failure marker on the trimmed line segment. Its center point
@@ -235,7 +262,10 @@ export function renderOrbit(root, { onCount, openApps }) {
       }
       return;
     }
-    const json = JSON.stringify(next.map((l) => [l.app_id, l.name, l.status, l.status_detail]));
+    // The traffic stamps belong in the key: a poll that cannot see them cannot fire dots.
+    const json = JSON.stringify(
+      next.map((l) => [l.app_id, l.name, l.status, l.status_detail, l.last_event_at ?? null, l.last_command_at ?? null]),
+    );
     if (json === shown) return;
     shown = json;
     update(next);
@@ -255,6 +285,29 @@ export function renderOrbit(root, { onCount, openApps }) {
 /** The signed shortest turn from one angle to another, in (-π, π]. */
 function shortest(delta) {
   return Math.atan2(Math.sin(delta), Math.cos(delta));
+}
+
+/**
+ * Which dots a poll fires, given the stamps it saw last and the stamps it sees now: one per
+ * direction whose stamp moved ("in" for a recorded event, "out" for an issued command). The
+ * first sight of an app fires none — history, whenever it happened, is not traffic now.
+ */
+export function traffic(before, after) {
+  if (before === undefined) return [];
+  const directions = [];
+  if (after.event !== before.event) directions.push("in");
+  if (after.command !== before.command) directions.push("out");
+  return directions;
+}
+
+/**
+ * A dot's place on the trimmed line: ``progress`` 0→1 runs from PPMA to the app ("out", a
+ * command PPMA issued) or from the app back to PPMA ("in", an event PPMA recorded).
+ */
+export function travel(startAt, endAt, progress, direction) {
+  return direction === "out"
+    ? startAt + (endAt - startAt) * progress
+    : endAt + (startAt - endAt) * progress;
 }
 
 function ease(p) {

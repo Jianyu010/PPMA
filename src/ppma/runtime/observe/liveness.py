@@ -24,6 +24,11 @@ class Liveness:
     full history of each known space, so its cost grows with the ledger size.
     ``last_seen_at`` is freshness, which only a running observer knows: a restarted
     observer reports the recorded instant until a poll sees the stream itself.
+
+    Beside availability, the projection carries each app's newest traffic stamps
+    (``last_event_at``: the newest event received from it, ``last_command_at``: the
+    newest command issued to it), so the home orbit's moving dots can follow real
+    traffic instead of a clock (#1137).
     """
 
     def __init__(
@@ -49,6 +54,8 @@ class Liveness:
         self._upstream: dict[tuple[str, str], AppStatusPayload] = {}
         self._lost: dict[tuple[str, str], datetime] = {}
         self._seen: dict[tuple[str, str], datetime] = {}
+        self._last_event: dict[tuple[str, str], datetime] = {}
+        self._last_command: dict[tuple[str, str], datetime] = {}
         self._behind: set[str] = set()
         self._lock = asyncio.Lock()
         self._poll_lock = asyncio.Lock()
@@ -58,6 +65,13 @@ class Liveness:
         while page := await self.ledger.read(space, after=self._after.get(space, 0), limit=500):
             for entry in page:
                 message = entry.message
+                # Traffic stamps (#1137): one dot per direction on the home orbit. An event
+                # from an app is traffic towards PPMA; a command PPMA issued is traffic out.
+                # PPMA's own records (stream status, failures) are neither.
+                if message.kind is Kind.EVENT and message.source.app != "ppma":
+                    self._last_event[(space, message.source.app)] = entry.recorded_at
+                elif message.kind is Kind.COMMAND and message.target is not None:
+                    self._last_command[(space, message.target)] = entry.recorded_at
                 try:
                     if message.type == STREAM_STATUS and message.source.app == "ppma":
                         status = StreamStatus.model_validate(message.payload)
@@ -196,4 +210,6 @@ class Liveness:
                 "status": "connected" if connected else "disconnected",
                 "status_detail": reason,
                 "last_seen_at": last_seen,
+                "last_event_at": self._last_event.get((space, app)),
+                "last_command_at": self._last_command.get((space, app)),
             }
