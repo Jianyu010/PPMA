@@ -18,7 +18,7 @@ _STRINGS = {"type": "array", "items": _STRING, "maxItems": 100}
 _RELATION = {
     "type": "object",
     "properties": {
-        "kind": {"const": "links_to"},
+        "kind": {"enum": ["links_to", "tagged_with"]},
         "target": _STRING,
         "source_path": _STRING,
         "line": {"type": "integer", "minimum": 1},
