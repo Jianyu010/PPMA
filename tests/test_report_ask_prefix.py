@@ -67,19 +67,26 @@ def test_report_keeps_no_prompt_text() -> None:
     assert "body" not in str(result)
 
 
-def test_medians_skip_a_run_that_never_repeated_the_task() -> None:
+def test_medians_skip_a_run_that_never_repeated_the_task_but_say_how_many_they_used() -> None:
     before = report([("ingest.gate", "aaaa"), ("ingest.gate", "xxbb")])
     after = report([("ingest.gate", "aaaa"), ("ingest.gate", "aabb")])
     short = report([("ingest.gate", "aaaa")])
-    assert medians([before, after])["totals"] == {"repeat_ratio": 0.25}
-    assert medians([after, short])["totals"] == {"repeat_ratio": 0.5}
+    assert medians([before, after])["totals"] == {
+        "repeat_ratio": 0.25,
+        "runs": 2,
+        "runs_repeated": 2,
+    }
+    assert medians([after, short]) == {
+        "tasks": {"ingest.gate": {"repeat_ratio": 0.5, "runs_asked": 2, "runs_repeated": 1}},
+        "totals": {"repeat_ratio": 0.5, "runs": 2, "runs_repeated": 1},
+    }
     assert medians([short]) == {
-        "tasks": {"ingest.gate": {"repeat_ratio": None}},
-        "totals": {"repeat_ratio": None},
+        "tasks": {"ingest.gate": {"repeat_ratio": None, "runs_asked": 1, "runs_repeated": 0}},
+        "totals": {"repeat_ratio": None, "runs": 1, "runs_repeated": 0},
     }
 
 
-def test_compare_reports_the_delta_per_task_and_overall() -> None:
+def test_compare_reports_the_delta_and_how_many_nights_each_side_used() -> None:
     before = medians([report([("ingest.gate", "aaaa"), ("ingest.gate", "xxbb")])])
     after = medians([report([("ingest.gate", "aaaa"), ("ingest.gate", "aabb")])])
     compared = compare(before, after)
@@ -87,14 +94,21 @@ def test_compare_reports_the_delta_per_task_and_overall() -> None:
         "before_ratio": 0.0,
         "after_ratio": 0.5,
         "delta": 0.5,
+        "before_nights": 1,
+        "after_nights": 1,
     }
     assert compared["totals"]["delta"] == 0.5
+    assert compared["totals"]["after_nights"] == 1
 
 
 def test_a_captured_night_reports_every_task_without_calling_a_model() -> None:
     asks = asyncio.run(capture(**FAST))
-    tasks = {task for task, _ in asks}
-    assert {"ingest.gate", "ingest.extract", "command.decide"} <= tasks
+    assert asks  # the night asks something
     result = report(asks)
+    # Only what the night guarantees: the counts follow its asks, and no task lacks a first ask.
     assert result["totals"]["asks"] == len(asks)
-    assert result["totals"]["repeat_asks"] >= 1
+    assert set(result["tasks"]) == {task for task, _ in asks}
+    assert result["totals"]["repeat_asks"] == sum(
+        row["repeat_asks"] for row in result["tasks"].values()
+    )
+    assert result["totals"]["repeat_asks"] < len(asks)

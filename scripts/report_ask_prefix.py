@@ -13,8 +13,10 @@ cache, never the provider's reported hit rate.
 
 The night plays differently from run to run (its operations go out in parallel), so a task may be
 asked a different number of times; each repeated ask's share is stable, the count is not. This
-reports both, and takes the median over ``--runs`` nights for the ref-level number. Run it once
-per ref and compare, since only the checked-out code is measured:
+reports both, and takes the median over ``--runs`` nights for the ref-level number, saying how
+many nights asked the task and how many repeated it, so a night that never repeated it is visibly
+dropped rather than read as zero reuse. Run it once per ref and compare, since only the checked-out
+code is measured:
 
     # on the ref before the change
     uv run python -m scripts.report_ask_prefix --out before.json
@@ -159,18 +161,30 @@ def _median(values: Sequence[Any]) -> float | None:
 
 
 def medians(runs: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """Per task and overall, the median ``repeat_ratio`` over several nights of one ref."""
-    tasks: dict[str, dict[str, float | None]] = {}
+    """Per task and overall, the median ``repeat_ratio`` over several nights of one ref.
+
+    A median is taken only over nights that repeated the task, so each row also says how many
+    nights asked it (``runs_asked``) and how many contributed a ratio (``runs_repeated``): a
+    night that never repeated a task is dropped, not counted as zero reuse.
+    """
+    tasks: dict[str, dict[str, Any]] = {}
     names = sorted({task for run in runs for task in run["tasks"]})
     for task in names:
+        rows = [run["tasks"][task] for run in runs if task in run["tasks"]]
+        ratios = [row["repeat_ratio"] for row in rows]
         tasks[task] = {
-            "repeat_ratio": _median(
-                [run["tasks"].get(task, {}).get("repeat_ratio") for run in runs]
-            )
+            "repeat_ratio": _median(ratios),
+            "runs_asked": len(rows),
+            "runs_repeated": sum(1 for ratio in ratios if isinstance(ratio, (int, float))),
         }
+    totals = [run["totals"]["repeat_ratio"] for run in runs]
     return {
         "tasks": tasks,
-        "totals": {"repeat_ratio": _median([run["totals"]["repeat_ratio"] for run in runs])},
+        "totals": {
+            "repeat_ratio": _median(totals),
+            "runs": len(runs),
+            "runs_repeated": sum(1 for ratio in totals if isinstance(ratio, (int, float))),
+        },
     }
 
 
@@ -186,16 +200,22 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
     """How the repeat-ask prefix share moved from one ref to the other, per task and overall."""
     previous = _summary(before)["tasks"]
     current = _summary(after)["tasks"]
-    rows: dict[str, dict[str, float | None]] = {}
+    rows: dict[str, dict[str, Any]] = {}
     for task in sorted(set(previous) | set(current)):
-        first = previous.get(task, {}).get("repeat_ratio")
-        second = current.get(task, {}).get("repeat_ratio")
+        first_row = previous.get(task, {})
+        second_row = current.get(task, {})
+        first = first_row.get("repeat_ratio")
+        second = second_row.get("repeat_ratio")
         rows[task] = {
             "before_ratio": first,
             "after_ratio": second,
             "delta": round(second - first, 4)
             if isinstance(first, (int, float)) and isinstance(second, (int, float))
             else None,
+            # How many nights the median on each side rests on: a ratio from one repeated night
+            # is not the same evidence as one from three.
+            "before_nights": first_row.get("runs_repeated"),
+            "after_nights": second_row.get("runs_repeated"),
         }
     first_total = _summary(before)["totals"].get("repeat_ratio")
     second_total = _summary(after)["totals"].get("repeat_ratio")
@@ -207,6 +227,8 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
             "delta": round(second_total - first_total, 4)
             if isinstance(first_total, (int, float)) and isinstance(second_total, (int, float))
             else None,
+            "before_nights": _summary(before)["totals"].get("runs_repeated"),
+            "after_nights": _summary(after)["totals"].get("runs_repeated"),
         },
     }
 
