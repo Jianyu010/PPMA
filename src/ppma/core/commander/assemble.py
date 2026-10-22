@@ -634,7 +634,12 @@ class _Assembly:
             self.told.update(entry_id for entry_id in named if entry_id in self.unplaced)
             if meant_for != answered.target:
                 self.told_for.add(meant_for)
-        bound_about = self.bind(answered.about)
+        about = answered.about
+        if answered.type == UI_ASK:
+            # An ask naming an unplaced entry only as a premise is still about it, so the
+            # user's answer can account for it (ADR-0032 Amendment 2; #1119 F11).
+            about = [*about, *(p for p in answered.premises if p in self.unplaced)]
+        bound_about = self.bind(about)
         self.commands.append(
             CommandDraft(
                 target=answered.target,
