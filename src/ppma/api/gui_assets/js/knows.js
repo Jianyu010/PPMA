@@ -55,9 +55,13 @@ export function renderKnows(root) {
     // A sent correction is done once the statement it named has left the view (rule 18 retires it)
     // or, for an app's record that stays (rule 10), once the user's own words are beside it.
     const held = new Set(state.statements.map((s) => s.id));
+    const apps = new Set(state.statements.filter((s) => s.origin === "app").map((s) => s.id));
     const said = new Set(state.statements.filter((s) => s.origin === "user").map((s) => s.text));
-    for (const [id, fix] of fixing)
-      if (fix.mode === "sent" && (!held.has(id) || said.has(fix.text))) fixing.delete(id);
+    for (const [id, fix] of fixing) {
+      if (fix.mode !== "sent") continue;
+      // The words alone count only beside an app's record, which stays (review F15).
+      if (!held.has(id) || (apps.has(id) && said.has(fix.text))) fixing.delete(id);
+    }
     draw();
   };
 
@@ -264,6 +268,9 @@ function editor(s, fix, corrections) {
     "data-knows-edit": s.id,
     oninput: (event) => corrections.draft(s, event.target.value),
     onkeydown: (event) => {
+      // Enter also confirms an input method's candidate (Chinese, Japanese, Korean): never save
+      // the half-composed text (#1109 review F14).
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Enter") corrections.save(s);
       else if (event.key === "Escape") corrections.cancel(s);
     },

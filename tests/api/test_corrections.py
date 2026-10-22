@@ -394,7 +394,7 @@ async def test_a_blank_correction_leaves_the_statement_alone(
         )
 
 
-def _app_record_agent() -> FakeAgent:
+def _app_record_agent(intake: Any = None) -> FakeAgent:
     """The app asserts its record (``origin: app``), as a calendar does for its own events."""
 
     def extract(request: AskRequest) -> dict[str, Any]:
@@ -404,7 +404,7 @@ def _app_record_agent() -> FakeAgent:
         {
             "ingest.extract": extract,
             "ingest.jurisdiction": v0.jurisdiction(v0.observe(0)),
-            "ingest.intake": v0.intake(),
+            "ingest.intake": intake if intake is not None else v0.intake(),
             "command.decide": v0.SILENT_DECIDE,
         },
         clock=v0.utcnow,
@@ -450,3 +450,24 @@ async def test_forget_leaves_an_apps_record_to_its_app(tmp_path: Path) -> None:
         assert (await _statements(app)) == {RUNS: "app"}
         decisions = await v0.records(app, "decisions/")
         assert any("stays until" in str(d.get("rationale")) for d in decisions.values())
+
+
+@pytest.mark.anyio
+async def test_the_models_paraphrase_beside_an_apps_record_gives_way(tmp_path: Path) -> None:
+    """Review F16: the model's ``supersede`` of an app's record lands as its own entry linked
+    ``contradicts`` (#1125); it gives way to the user's exact words, so one statement holds
+    the correction."""
+    said = "Runs Mon-Sat at 06:00"
+    agent = _app_record_agent(_supersedes_with("Runs at about six"))
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        statement_id = await _learned(app)
+        await v0.post(app, _correction(statement_id, "replace", said))
+
+        async def corrected() -> bool:
+            return (await _statements(app)) == {RUNS: "app", said: "user"}
+
+        await v0.wait_for(corrected)
+        entries = await v0.records(app, "surface/entries/")
+        paraphrase = next(e for e in entries.values() if e["claim"]["text"] == "Runs at about six")
+        assert paraphrase["lifecycle"]["state"] == "retired"

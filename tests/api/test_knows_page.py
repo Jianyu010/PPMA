@@ -552,3 +552,42 @@ assert.deepEqual(labels(itemOf("Race on Saturday.")), ["Edit", "That's wrong"]);
     assert sent == [
         {"statement_id": "l4", "action": "wrong", "text": "Not true: Race on Saturday."}
     ]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_enter_that_confirms_an_input_method_candidate_does_not_save() -> None:
+    """Review F14: Enter while an input method composes picks a candidate; only a plain Enter
+    saves."""
+    sent = _correct_run(
+        """
+buttonIn(itemOf("Runs at 07:00."), "Edit").events.click();
+const field = root.flatten().find((n) => n.tag === "input");
+field.events.input({ target: { value: "每周一到六" } });
+field.events.keydown({ key: "Enter", isComposing: true, keyCode: 229 });
+for (let i = 0; i < 4; i++) await settle();
+assert.equal(sent.length, 0, "nothing sent while composing");
+field.events.input({ target: { value: "每周一到六早上六点跑步" } });
+field.events.keydown({ key: "Enter", isComposing: false, keyCode: 13 });
+for (let i = 0; i < 4; i++) await settle();
+"""
+    )
+    assert sent == [{"statement_id": "l1", "action": "replace", "text": "每周一到六早上六点跑步"}]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_words_that_match_another_statement_do_not_end_a_correction_early() -> None:
+    """Review F15: an edit whose text equals another user statement is done only once its own
+    statement has left the view (the text shortcut is for an app's record alone)."""
+    sent = _correct_run(
+        """
+const later = globalThis.setTimeout;
+globalThis.setTimeout = (fn) => later(fn, 0);
+buttonIn(itemOf("Runs at 07:00."), "Edit").events.click();
+root.flatten().find((n) => n.tag === "input").events.input({ target: { value: "Vegetarian." } });
+buttonIn(root, "Save").events.click();
+for (let i = 0; i < 400; i++) await settle();
+// "Vegetarian." is already a user statement, but l1 never left: never silently done.
+assert.ok(itemOf("Runs at 07:00.").textContent.includes("hasn't taken this in yet"));
+"""
+    )
+    assert sent == [{"statement_id": "l1", "action": "replace", "text": "Vegetarian."}]

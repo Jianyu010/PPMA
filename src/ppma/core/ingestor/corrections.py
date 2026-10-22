@@ -139,8 +139,11 @@ def apply_correction(
     stand_in = target.lifecycle.replaced_by
     for entry in made:
         current = entries[entry.entry_id]
+        # Beside an app's record the model's stand-in is the entry it linked against the record
+        # (#1125's shape for the user's word on an app's fact), review F16.
+        contra = app_record and current.has_link(LinkKind.CONTRADICTS, statement_id)
         if not current.active or not (
-            entry.entry_id == stand_in or current.claim.text.strip() == text
+            entry.entry_id == stand_in or current.claim.text.strip() == text or contra
         ):
             continue
         retire(entries, actor, entry.entry_id, RESTATED, replaced_by=new.entry_id)
