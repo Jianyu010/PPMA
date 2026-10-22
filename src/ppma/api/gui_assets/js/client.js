@@ -194,7 +194,7 @@ export const appEvents = {
 // What PPMA holds back before reading (ADR-0042, #1149): the Core's intake filters. A lift is the
 // owner's word, committed by the Core as one decision; never a preview.
 export const intakeFilters = {
-  list: () => call("GET", "/_local/filters"),
+  list: ({ signal } = {}) => call("GET", "/_local/filters", undefined, { signal }),
   lift: (id, reread = 0) => call("POST", `/_local/filters/${encodeURIComponent(id)}/lift`, { reread }),
 };
 

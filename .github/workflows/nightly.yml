@@ -14,10 +14,12 @@
 #   DEFAULT_LLM_MODEL, openai only; unset, the meal photo checks no picture path (a warning says
 #   so): set one that can see pictures; another SOAK_AGENT needs SOAK_MODEL set],
 #   SOAK_MAX_CALLS [300] (the night's cap on model calls: past it asks are refused and the night
-#   fails on `call_cap`), SOAK_DIR [$HOME/ppma-soak] (reports and cassettes stay on the box, 30
-#   days; each night is compared with the previous one of the same agent and model), SOAK_RUNNER
-#   (a JSON list of runner labels) [["self-hosted","ppma-gate"]]. A failed night's summary goes
-#   into the issue below.
+#   fails on `call_cap`), SOAK_LLM_TIMEOUT [unset: 120 s] (a longer per-ask wall limit for a slow
+#   model; the soak's `--agent-timeout`, and the live tests' `PPMA_AGENT_TIMEOUT`, #564),
+#   SOAK_DIR [$HOME/ppma-soak] (reports and cassettes stay on the
+#   box, 30 days; each night is compared with the previous one of the same agent and model),
+#   SOAK_RUNNER (a JSON list of runner labels) [["self-hosted","ppma-gate"]]. A failed night's
+#   summary goes into the issue below.
 #   What the night produced is published so a developer without access to this box can read it
 #   (#900, ADR-0035 Amendment 1): the report JSON, `soak.log`, and the night's cassette only when
 #   its header marks it synthetic (`--synthetic`, #463; a night whose cassette is not marked
@@ -77,7 +79,12 @@ jobs:
   soak:
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ${{ fromJSON(vars.SOAK_RUNNER || '["self-hosted","ppma-gate"]') }}
-    timeout-minutes: 180
+    # The job must outlast both of the night's phases (history and operations), each with its own
+    # phase and drain guard, or the driver's own guard can never fire before GitHub cancels it: 60
+    # asks at the configured limit plus two hours of setup, 300 min when the guards' own floors
+    # (60 + 30 min, twice) already exceed that. Expressions have no max(), hence the comparison:
+    # 300 min at today's 120 s; 720 at 600 (#564 F11, F15).
+    timeout-minutes: ${{ fromJSON(vars.SOAK_LLM_TIMEOUT || '120') >= 180 && fromJSON(vars.SOAK_LLM_TIMEOUT || '120') + 120 || 300 }}
     permissions:
       contents: read
     outputs:
@@ -124,6 +131,7 @@ jobs:
           SOAK_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
           SOAK_MODEL: ${{ vars.SOAK_MODEL }}
           SOAK_MAX_CALLS: ${{ vars.SOAK_MAX_CALLS || '300' }}
+          SOAK_LLM_TIMEOUT: ${{ vars.SOAK_LLM_TIMEOUT }}
           SOAK_DIR_VAR: ${{ vars.SOAK_DIR }}
           PPMA_LLM_BASE_URL: ${{ vars.SOAK_LLM_BASE_URL || 'http://127.0.0.1:18081/v1' }}
         run: |
@@ -142,15 +150,20 @@ jobs:
             echo "::warning::SOAK_MODEL unset: PPMA's default $SOAK_MODEL; set SOAK_MODEL to a model that can see pictures to check the meal photo"
           fi
           export PPMA_LLM_MODEL="$SOAK_MODEL"
+          # A per-ask limit longer than 120 s, only when the owner set SOAK_LLM_TIMEOUT (#564).
+          TIMEOUT_ARGS=""
+          if [ -n "${SOAK_LLM_TIMEOUT:-}" ]; then
+            TIMEOUT_ARGS="--agent-timeout $SOAK_LLM_TIMEOUT"
+          fi
           set +e
-          make soak SOAK_ARGS="--agent $SOAK_AGENT --agent-model $SOAK_MODEL --max-calls $SOAK_MAX_CALLS --out $out" \
+          make soak SOAK_ARGS="--agent $SOAK_AGENT --agent-model $SOAK_MODEL --max-calls $SOAK_MAX_CALLS --out $out $TIMEOUT_ARGS" \
             2>&1 | tee "$RUNNER_TEMP/soak.log"
           status=${PIPESTATUS[0]}
           set -e
           # The report's summary lines (the last ones the soak prints), for the nightly issue.
           {
             echo "summary<<SOAK_SUMMARY_END"
-            echo "agent \`$SOAK_AGENT\`, model \`$SOAK_MODEL\`, cap $SOAK_MAX_CALLS calls; exit $status"
+            echo "agent \`$SOAK_AGENT\`, model \`$SOAK_MODEL\`, cap $SOAK_MAX_CALLS calls, ask limit ${SOAK_LLM_TIMEOUT:-120}s; exit $status"
             echo '```'
             if grep -q '^soak: ' "$RUNNER_TEMP/soak.log"; then
               sed -n '/^soak: /,$p' "$RUNNER_TEMP/soak.log" | tail -n 40
@@ -253,7 +266,12 @@ jobs:
     needs: [soak]
     if: ${{ always() && github.ref == 'refs/heads/main' }}
     runs-on: ${{ fromJSON(vars.SOAK_RUNNER || '["self-hosted","ppma-gate"]') }}
-    timeout-minutes: 60
+    # The job runs every live test in order, so it must outlast the sum of their own outer waits:
+    # meal 3 x WAIT, request WAIT, language 3 x WAIT + SETTLE, moved reminder 6 x SETTLE, health
+    # SETTLE, with WAIT = max(240, 5 * limit + 60) and SETTLE = max(600, 5 * limit + 180) seconds
+    # (tests/live). That sum is 7 x WAIT + 8 x SETTLE, i.e. (75 * limit + 1860) / 60 minutes plus
+    # 20 min of setup; the comparison keeps the floor the guards set below 84 s (#564 F9, F12, F14).
+    timeout-minutes: ${{ fromJSON(vars.SOAK_LLM_TIMEOUT || '120') >= 84 && (75 * fromJSON(vars.SOAK_LLM_TIMEOUT || '120') + 1860) / 60 + 20 || 156 }}
     permissions:
       contents: read
     outputs:
@@ -300,6 +318,8 @@ jobs:
           PPMA_LIVE_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
           SOAK_MODEL: ${{ vars.SOAK_MODEL }}
           PPMA_LIVE_MAX_CALLS: ${{ vars.LIVE_MAX_CALLS || '60' }}
+          # The soak's ask limit, so a model the soak can use is not cut at 120 s here (#564).
+          PPMA_AGENT_TIMEOUT: ${{ vars.SOAK_LLM_TIMEOUT }}
           PPMA_LLM_BASE_URL: ${{ vars.SOAK_LLM_BASE_URL || 'http://127.0.0.1:18081/v1' }}
         run: |
           # The soak's model: SOAK_MODEL, else PPMA's default (a gateway model, openai only).
@@ -318,7 +338,7 @@ jobs:
           set -e
           {
             echo "summary<<LIVE_SUMMARY_END"
-            echo "agent \`$PPMA_LIVE_AGENT\`, model \`$SOAK_MODEL\`, cap $PPMA_LIVE_MAX_CALLS calls per test; exit $status"
+            echo "agent \`$PPMA_LIVE_AGENT\`, model \`$SOAK_MODEL\`, cap $PPMA_LIVE_MAX_CALLS calls per test, ask limit ${PPMA_AGENT_TIMEOUT:-120}s; exit $status"
             echo '```'
             if grep -qE '^\[live\]|PASSED|FAILED|ERROR|passed|failed' "$RUNNER_TEMP/live.log"; then
               grep -E '^\[live\]|PASSED|FAILED|ERROR|passed|failed' "$RUNNER_TEMP/live.log" | tail -n 40

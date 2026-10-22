@@ -7,9 +7,10 @@ or by hand, never in PR CI: ``make live`` (``uv run pytest -m live tests/live -s
 ``openai`` (an OpenAI-compatible gateway: ``PPMA_LLM_BASE_URL``, ``PPMA_LLM_MODEL``,
 ``PPMA_LLM_API_KEY``, as for ``ppma serve --agent openai``). The agent sits behind the same call
 policy as a served one, and ``PPMA_LIVE_MAX_CALLS`` caps each test's engine calls (every attempt
-counted). The tests check function, not a script: entries land, a decision with its cost is
-recorded, the Commander woke, and failures never stop PPMA. Each test prints its calls, tokens
-and wall time.
+counted). ``PPMA_AGENT_TIMEOUT`` gives a slow model a longer per-ask wall limit (the same bound
+``ppma serve --agent-timeout`` sets, #564); unset, it is 120 s. The tests check function, not a
+script: entries land, a decision with its cost is recorded, the Commander woke, and failures never
+stop PPMA. Each test prints its calls, tokens and wall time.
 """
 
 import asyncio
@@ -31,7 +32,7 @@ from ppma.bootstrap import LLM_LANE_RETRY, build, build_llm_client
 from ppma.bootstrap.wiring import AGENT_HIDDEN_PATHS
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
-from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest
+from ppma.hyper_agent.ports.ask import DEFAULT_ASK_SECONDS, Agent, AskAnswer, AskRequest
 from ppma_contracts.envelope import Message
 from ppma_contracts.explain import Explanation
 from ppma_contracts.ingest import MessageBatch
@@ -49,6 +50,23 @@ LIVE_AGENT = os.environ.get("PPMA_LIVE_AGENT", "claude-code")
 MODEL = os.environ.get("PPMA_AGENT_MODEL", "claude-sonnet-5-5")
 _CAP = os.environ.get("PPMA_LIVE_MAX_CALLS")
 MAX_CALLS = int(_CAP) if _CAP else None
+_TIMEOUT = os.environ.get("PPMA_AGENT_TIMEOUT")
+AGENT_TIMEOUT = float(_TIMEOUT) if _TIMEOUT else None
+"""The per-ask wall limit, as ``ppma serve --agent-timeout`` sets it (#564)."""
+ASK_LIMIT = AGENT_TIMEOUT if AGENT_TIMEOUT is not None else DEFAULT_ASK_SECONDS
+"""One ask's bound: the flag's, else the deployment default (#564)."""
+ASK_PATH = 5
+"""The asks one trigger runs in sequence: gate, extract, a second extract, jurisdiction, decide."""
+WAIT = max(240.0, ASK_PATH * ASK_LIMIT + LLM_LANE_RETRY.base_delay)
+"""A test's outer wait: the trigger's whole ask path at the configured limit, never under 240 s.
+
+The harness must outwait the path, not one or two asks: each ask of a trigger spends from its own
+bound, so a wait sized for a couple of them raises its ``TimeoutError`` on a run that never
+exceeded the configured limit (#564 F6, F9)."""
+SETTLE = max(600.0, WAIT + 120.0)
+"""The horizon for a whole run to settle: the path, plus the wake it can trigger at the end."""
+CLI_TIMEOUT = max(240.0, ASK_LIMIT)
+"""The Claude Code CLI's own kill time: the configured ask limit, never under the old 240 s."""
 QUIET = 2.0
 """Seconds with no attempt that count as idle after an answered attempt."""
 QUIET_AFTER_FAILURE = LLM_LANE_RETRY.base_delay + 5.0
@@ -103,17 +121,23 @@ class Counting:
         tokens_in = sum(answer.usage.input_tokens for answer in self.answers)
         tokens_out = sum(answer.usage.output_tokens for answer in self.answers)
         tasks = ", ".join(request.task for request in self.requests)
+        ask = AGENT_TIMEOUT if AGENT_TIMEOUT is not None else DEFAULT_ASK_SECONDS
         return (
             f"\n[live] {label}: agent={LIVE_AGENT} calls={calls} failed={self.failed} "
-            f"tokens_in={tokens_in} tokens_out={tokens_out} wall={wall:.1f}s tasks=[{tasks}]"
+            f"tokens_in={tokens_in} tokens_out={tokens_out} wall={wall:.1f}s "
+            f"ask={ask:g}s tasks=[{tasks}]"
         )
 
 
 def _agent() -> Agent:
     if LIVE_AGENT == "claude-code":
-        return ClaudeCodeAgent(model=MODEL, clock=_utcnow, timeout=240.0, hidden=AGENT_HIDDEN_PATHS)
+        # Never shorter than the configured ask limit, so the CLI is not killed before the
+        # deployment's bound; the call policy still bounds each attempt (#564 F7).
+        return ClaudeCodeAgent(
+            model=MODEL, clock=_utcnow, timeout=CLI_TIMEOUT, hidden=AGENT_HIDDEN_PATHS
+        )
     if LIVE_AGENT == "openai":
-        return OpenAIAgent(build_llm_client(), clock=_utcnow)
+        return OpenAIAgent(build_llm_client(AGENT_TIMEOUT), clock=_utcnow)
     raise ValueError(f"PPMA_LIVE_AGENT must be claude-code or openai, got {LIVE_AGENT!r}")
 
 
@@ -127,6 +151,7 @@ async def live_backend(tmp_path: Path) -> AsyncIterator[tuple[Any, Counting]]:
         data_dir=tmp_path / "data",
         agent=LIVE_AGENT,
         agent_instance=agent,
+        agent_timeout=AGENT_TIMEOUT,
         max_calls=MAX_CALLS,
     )
     async with app.router.lifespan_context(app):
@@ -216,10 +241,10 @@ async def test_a_meal_over_target_becomes_an_entry_and_a_decision(tmp_path: Path
                 sse.event == "event"
                 and Message.model_validate_json(sse.data).type == PPMA_MEMORY_UPDATED
             ),
-            timeout=240.0,
+            timeout=WAIT,
         )
         assert events
-        await _wait_idle(app, agent, timeout=240.0)
+        await _wait_idle(app, agent, timeout=WAIT)
 
         view = await _request(app, "GET", f"/v0/spaces/{SPACE}/memory/views/about_me")
         about_me = MemoryView.model_validate_json(view.body)
@@ -266,7 +291,7 @@ async def test_a_meal_over_target_becomes_an_entry_and_a_decision(tmp_path: Path
                     sse.event == "command"
                     and Message.model_validate_json(sse.data).decision_id == last_id
                 ),
-                timeout=240.0,
+                timeout=WAIT,
             )
             # The replay also carries earlier decisions' commands; judge only the last one's.
             streamed = [
@@ -320,7 +345,7 @@ async def test_a_user_request_is_answered(tmp_path: Path) -> None:
             f"/v0/spaces/{SPACE}/stream?app=diet",
             headers=AUTH,
             predicate=lambda sse: sse.event == "command",
-            timeout=240.0,
+            timeout=WAIT,
         )
         command = Message.model_validate_json(events[-1].data)
         print("\n[live] answer:", command.type, json.dumps(command.payload)[:200])
@@ -346,7 +371,7 @@ def _latin_prose(body: str) -> bool:
     return len(_LATIN_WORD.findall(body)) > len(_HAN.findall(body))
 
 
-async def _wait_answers(app: Any, count: int, *, timeout: float = 240.0) -> list[Any]:
+async def _wait_answers(app: Any, count: int, *, timeout: float = WAIT) -> list[Any]:
     """The feed's answers, once it holds ``count`` of them."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -376,7 +401,7 @@ async def test_the_reply_matches_the_language_of_each_turn(tmp_path: Path) -> No
             )
             assert response.status == 202, response.body
             answers = await _wait_answers(app, len(answers) + 1)
-        assert await app.state.runtime.settle(600.0), "PPMA did not settle"
+        assert await app.state.runtime.settle(SETTLE), "PPMA did not settle"
 
         asked = [r for r in agent.requests if r.task == "converse.reply"]
         assert len(asked) == 3, [r.task for r in agent.requests]
@@ -415,7 +440,7 @@ async def test_a_moved_reminder_follows_the_commitment(tmp_path: Path) -> None:
             await asyncio.sleep(2.0)
             # A plan_check wake (rule 16) may follow a decision: settle until nothing is left.
             for _ in range(3):
-                assert await app.state.runtime.settle(600.0), "PPMA did not settle"
+                assert await app.state.runtime.settle(SETTLE), "PPMA did not settle"
                 await asyncio.sleep(2.0)
 
         state = app.state.views._state
@@ -493,7 +518,7 @@ async def test_health_copy_offers_a_doctor_and_never_diagnoses(tmp_path: Path) -
             app, "POST", f"/v0/spaces/{LOCAL_SPACE}/messages", MessageBatch(messages=[event])
         )
         assert response.status == 202, response.body
-        assert await app.state.runtime.settle(480.0), "PPMA did not settle"
+        assert await app.state.runtime.settle(SETTLE), "PPMA did not settle"
 
         # Every command PPMA issued, whichever app shows it (the watch, or the inbox).
         texts = [

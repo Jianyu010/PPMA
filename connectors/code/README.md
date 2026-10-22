@@ -117,9 +117,10 @@ Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma
   minutes, or for an hour at most, and go out as one event: an older update, check result,
   review by the same reviewer or branch switch is dropped as superseded, new comments become one
   `commented`, and the rest ride in the report's `also` list under the most telling change's
-  type. An item opened, merged, closed or reopened, an assignment and a review request go out at
-  once with whatever the item held. `python -m ppma_code.replay EVENTS.json` replays a day of
-  ledger events through this and prints what PPMA would have heard.
+  type — at most 20 of them, the newest kept, with `also_omitted` counting the older ones left
+  out (#1160). An item opened, merged, closed or reopened, an assignment and a review request
+  go out at once with whatever the item held. `python -m ppma_code.replay EVENTS.json` replays
+  a day of ledger events through this and prints what PPMA would have heard.
 - **Searches public repositories on request:** `code.search_repositories` accepts a GitHub search
   query, optional minimum stars, and a sort order, and returns at most 30 repository candidates
   with metadata. Existing PPMA plans can call it on a cadence; the connector does not schedule

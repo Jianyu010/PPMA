@@ -174,7 +174,8 @@ async def run_trim(
 ) -> tuple[JurisdictionAnswer, Cost]:
     """One ``ingest.trim`` ask: both surfaces, the verbs and the size; no target (#953).
 
-    ``max_seconds`` lowers ``TRIM_BUDGET``'s wall time to what is left of the pass (#1148 F1).
+    ``max_seconds`` bounds ``TRIM_BUDGET`` to what is left of the pass (#1148 F1); without one the
+    deployment's per-ask limit applies (#564).
 
     ``part`` is ``(part, of)`` when ``surfaces`` is one slice of a larger surface: the ask is
     told so and gets a ``SLICE`` block; ``measured`` stays the whole surface's size.
@@ -196,10 +197,7 @@ async def run_trim(
         budget=(
             prompts.TRIM_BUDGET
             if max_seconds is None
-            else replace(
-                prompts.TRIM_BUDGET,
-                max_seconds=min(prompts.TRIM_BUDGET.max_seconds, max_seconds),
-            )
+            else replace(prompts.TRIM_BUDGET, max_seconds=max_seconds)
         ),
     )
     return answer, Cost().plus(raw)

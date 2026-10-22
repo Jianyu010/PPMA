@@ -660,7 +660,11 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
 .pick-group { margin-top: 18px; }
 .slot[data-apps="filters"] { margin-top: 28px; }
 .filter-app { border-top: 1px solid var(--line); padding: 8px 0; }
-.filter-app summary { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; cursor: pointer; }
+.filter-app summary { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; cursor: pointer; list-style: none; }
+.filter-app summary::-webkit-details-marker { display: none; }
+/* #1188: display: flex removed the details' default triangle, so the fold carries its own chevron. */
+.filter-app summary::after { content: "▸"; color: var(--muted); }
+.filter-app[open] summary::after { content: "▾"; }
 .filter-app[open] summary { margin-bottom: 8px; }
 /* #1172: a filter's match can be one long unbroken token; wrap it inside the panel. */
 .filter-text { min-width: 0; overflow-wrap: anywhere; }

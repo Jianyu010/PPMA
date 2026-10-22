@@ -285,6 +285,41 @@ def test_lock_contention_waits_for_busy_timeout(tmp_path: Path) -> None:
     assert elapsed >= 0.15
 
 
+def test_open_waits_for_a_released_write_lock_and_reaches_wal(tmp_path: Path) -> None:
+    """A store opening while another connection writes waits, then still lands in WAL (#1133).
+
+    ``PRAGMA journal_mode = WAL`` returns SQLITE_BUSY at once under a held write lock — the
+    busy timeout does not apply to the journal-mode switch — so the switch used to be
+    dropped silently: the store opened in rollback mode, where concurrent opens can starve
+    the schema statements past the busy timeout. The open must wait for the release and the
+    file must still reach WAL mode.
+    """
+    path = str(tmp_path / "ppma.db")
+
+    async def scenario() -> tuple[float, str, int]:
+        holder = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        holder.execute("PRAGMA busy_timeout = 5000")
+        holder.execute("BEGIN IMMEDIATE")
+        started = time.monotonic()
+        opening = asyncio.ensure_future(asyncio.to_thread(SqliteStateStore, path, busy_timeout=5.0))
+        await asyncio.sleep(0.5)
+        holder.execute("COMMIT")
+        store = await asyncio.wait_for(opening, timeout=10.0)
+        elapsed = time.monotonic() - started
+        result = await store.commit("space1", [StateChange(key="a", value={"n": 1})], _provenance())
+        mode_reader = sqlite3.connect(path)
+        mode = str(mode_reader.execute("PRAGMA journal_mode").fetchone()[0])
+        mode_reader.close()
+        holder.close()
+        await store.close()
+        return elapsed, mode, result.version
+
+    elapsed, mode, version = asyncio.run(scenario())
+    assert elapsed >= 0.4
+    assert mode == "wal"
+    assert version == 1
+
+
 # ---------------------------------------------------------------- follow across connections
 
 

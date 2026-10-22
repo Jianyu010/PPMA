@@ -487,7 +487,8 @@ async def test_a_photo_reaches_only_the_asks_that_look_at_it() -> None:
     assert [attachment.uri for attachment in gate_asked.attachments] == [photo]
     assert [attachment.uri for attachment in extract_asked.attachments] == [photo]
     assert jurisdiction_asked.attachments == ()
-    assert [request.budget.max_seconds for request in agent.requests] == [120.0, 120.0, 120.0]
+    # Each ask leaves its wall bound to the deployment, so each still has exactly one (#564).
+    assert [request.budget.max_seconds for request in agent.requests] == [None, None, None]
     for request, marker in ((gate_asked, "attached"), (jurisdiction_asked, "not attached")):
         event = json.loads(
             next(block for block in request.context if block.label == "EVENT").content

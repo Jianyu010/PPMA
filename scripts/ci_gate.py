@@ -104,6 +104,8 @@ CODEX = "chatgpt-codex-connector"
 CODEX_BLOCKING = re.compile(r"!\[P[01] Badge\]")
 MAINTAINER_ROLES = frozenset({"admin", "maintain"})
 API = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+RETRY_5XX = frozenset({500, 502, 503, 504})  # a transient server error, worth one more read
+RETRY_DELAYS_S = (1.0, 2.0, 4.0)  # 4 tries in all for a read GitHub keeps answering with a 5xx
 
 
 class BudgetSpent(Exception):
@@ -119,37 +121,58 @@ class GitHub:
         self.deadline: float | None = None  # ``time.monotonic()`` after which no call is made
 
     def call(self, method: str, path: str, body: Any = None) -> Any:
-        """One REST call; returns parsed JSON (None for an empty body)."""
+        """One REST call; returns parsed JSON (None for an empty body).
+
+        A read GitHub answers with a transient 5xx is retried with a short backoff: reads are
+        idempotent (every ``GET``, and a GraphQL ``query``, never a ``mutation``), so another
+        try cannot double an effect. A write is never retried — it may have landed — and nor is
+        a 4xx: GitHub answered, and the answer stands.
+        """
         url = path if path.startswith("http") else f"{API}/repos/{self.repo}{path}"
         data = json.dumps(body).encode() if body is not None else None
-        request = urllib.request.Request(url, data=data, method=method)
-        request.add_header("Authorization", f"Bearer {self.token}")
-        request.add_header("Accept", "application/vnd.github+json")
-        request.add_header("X-GitHub-Api-Version", "2022-11-28")
-        timeout = 30.0
         # A fail-closed status write is never held back by the deadline: the verdict must land.
         # Under a deadline its own short timeout keeps the sweep inside the job (150 + 10 < 180 s).
         # Every other call is bounded by it: GraphQL reads (POST) and a success write too, which
         # must not land without the read that checks it afterwards.
         fail_closed = path.startswith("/statuses/") and (body or {}).get("state") != "success"
         deadline = None if fail_closed else self.deadline
-        if self.deadline is not None and deadline is None:
-            timeout = WRITE_TIMEOUT_S
-        elif deadline is not None:
-            timeout = min(timeout, deadline - time.monotonic())
-            if timeout <= 0:
-                raise BudgetSpent(f"{method} {path}")
-        try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                raw = response.read()
-        except urllib.error.HTTPError:
-            raise  # GitHub answered: a real error, whatever the time left
-        except (TimeoutError, urllib.error.URLError) as exc:
-            # A call clipped to the time left that runs out is the budget, not a GitHub failure.
-            if deadline is not None and time.monotonic() >= deadline - 1:
-                raise BudgetSpent(f"{method} {path}") from exc
-            raise
-        return json.loads(raw) if raw else None
+        query = str(body.get("query") or "") if isinstance(body, dict) else ""
+        reads = method == "GET" or query.startswith("query")
+        backoffs = RETRY_DELAYS_S if reads else ()
+        attempt = 0
+        while True:
+            if attempt:
+                # The backoff is part of the sweep's budget: it never sleeps past the deadline.
+                if deadline is not None and time.monotonic() + backoffs[attempt - 1] >= deadline:
+                    raise BudgetSpent(f"{method} {path}")
+                time.sleep(backoffs[attempt - 1])
+            timeout = 30.0
+            if self.deadline is not None and deadline is None:
+                timeout = WRITE_TIMEOUT_S
+            elif deadline is not None:
+                timeout = min(timeout, deadline - time.monotonic())
+                if timeout <= 0:
+                    raise BudgetSpent(f"{method} {path}")
+            request = urllib.request.Request(url, data=data, method=method)
+            request.add_header("Authorization", f"Bearer {self.token}")
+            request.add_header("Accept", "application/vnd.github+json")
+            request.add_header("X-GitHub-Api-Version", "2022-11-28")
+            try:
+                with urllib.request.urlopen(request, timeout=timeout) as response:
+                    raw = response.read()
+            except urllib.error.HTTPError as exc:
+                # GitHub answered: a real error, whatever the time left. A transient 5xx on a
+                # read is the one exception — it still has a try coming.
+                if attempt < len(backoffs) and exc.code in RETRY_5XX:
+                    attempt += 1
+                    continue
+                raise
+            except (TimeoutError, urllib.error.URLError) as exc:
+                # A call clipped to the time left that runs out is the budget, not a GitHub failure.
+                if deadline is not None and time.monotonic() >= deadline - 1:
+                    raise BudgetSpent(f"{method} {path}") from exc
+                raise
+            return json.loads(raw) if raw else None
 
     def role(self, user: str) -> str:
         """The user's repository role name (``admin``, ``maintain``, ``write``, ...)."""
@@ -168,8 +191,17 @@ class GitHub:
         return data
 
     def open_pulls_with_head(self, sha: str) -> list[int]:
-        """Numbers of the open PRs whose head commit is ``sha``."""
-        data = self.call("GET", f"/commits/{sha}/pulls?per_page=100") or []
+        """Numbers of the open PRs whose head commit is ``sha``.
+
+        ``/commits/{sha}/pulls`` is the cheap read, but GitHub has answered it with a 5xx for
+        every try while other routes worked (#1208): then the open PRs are listed instead.
+        """
+        try:
+            data = self.call("GET", f"/commits/{sha}/pulls?per_page=100") or []
+        except urllib.error.HTTPError as exc:
+            if exc.code not in RETRY_5XX:
+                raise
+            data = self.pages("/pulls?state=open")
         return sorted(
             int(pr["number"])
             for pr in data

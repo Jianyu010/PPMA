@@ -26,6 +26,7 @@ from typing import Any
 
 from ppma.bootstrap import build
 from ppma.bootstrap.wiring import AGENTS
+from ppma.hyper_agent.ports.ask import DEFAULT_ASK_SECONDS
 from tests.soak import driver
 from tests.soak.checks import run_checks
 from tests.soak.metrics import measure
@@ -33,11 +34,23 @@ from tests.soak.report import PREFIX, build_report, git_head, previous_report, s
 
 DEFAULT_OUT = Path(".ppma/soak")
 
+PHASE_ASKS = 20
+"""The asks one phase may run: the night's three imports and three operations, each gated,
+extracted and judged, with a burst on top. Its timeout is that many at the configured limit."""
+DRAIN_ASKS = 10
+"""The asks a drain may still finish after the last post, at the configured limit."""
+
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m tests.soak", description=__doc__)
     parser.add_argument("--agent", choices=AGENTS, default="claude-code")
     parser.add_argument("--agent-model", default=None, help="model for claude-code")
+    parser.add_argument(
+        "--agent-timeout",
+        type=float,
+        default=None,
+        help="per-ask wall limit in seconds for asks that set none (default 120; #564)",
+    )
     parser.add_argument("--inference", choices=("record", "replay", "live"), default="record")
     parser.add_argument("--cassette", type=Path, default=None, help="default: next to the report")
     parser.add_argument(
@@ -47,14 +60,52 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="report directory")
     parser.add_argument("--previous", type=Path, default=None, help="default: newest in --out")
-    # Above two 120 s asks (one re-ask) plus a lane backoff, so one slow answer is not a stall.
-    parser.add_argument("--stall-seconds", type=float, default=600.0)
-    parser.add_argument("--phase-timeout", type=float, default=3600.0)
-    parser.add_argument("--drain-timeout", type=float, default=1800.0)
+    # Derived from the configured ask limit (see ``_stall_seconds`` and ``_phase_seconds``), so one
+    # slow answer is not a stall and a phase of slow answers is not a timeout. ``--agent-timeout``
+    # is parsed above, so all three follow it (#564).
+    parser.add_argument("--stall-seconds", type=float, default=None)
+    parser.add_argument("--phase-timeout", type=float, default=None)
+    parser.add_argument("--drain-timeout", type=float, default=None)
     parser.add_argument(
         "--max-calls", type=int, default=None, help="cap on the night's live model calls"
     )
     return parser
+
+
+def _ask_seconds(args: argparse.Namespace) -> float:
+    """The bound one ask may take: ``--agent-timeout``, else the deployment default (#564)."""
+    return args.agent_timeout if args.agent_timeout is not None else DEFAULT_ASK_SECONDS
+
+
+def _stall_seconds(args: argparse.Namespace) -> float:
+    """The driver's stall guard: above two asks (one re-ask) plus a lane backoff (#564).
+
+    At the 120 s default that is 600 s; a longer ``--agent-timeout`` raises it with the ask, so a
+    model answering within its configured bound is never reported as stalled.
+    """
+    if args.stall_seconds is not None:
+        return float(args.stall_seconds)
+    return max(600.0, 2 * _ask_seconds(args) + 120.0)
+
+
+def _phase_seconds(args: argparse.Namespace) -> float:
+    """How long one phase may take: its asks at the configured limit (#564 F10).
+
+    The night's three imports and three operations are each gated, extracted and judged, and a
+    burst can stand in for one of them, so a phase can run about ``PHASE_ASKS`` asks. At the 120 s
+    default that is under the old hour; a slower model raises the cap with its asks instead of
+    failing the phase first.
+    """
+    if args.phase_timeout is not None:
+        return float(args.phase_timeout)
+    return max(3600.0, PHASE_ASKS * _ask_seconds(args))
+
+
+def _drain_seconds(args: argparse.Namespace) -> float:
+    """How long a phase's drain may take: the asks still in flight, at the configured limit."""
+    if args.drain_timeout is not None:
+        return float(args.drain_timeout)
+    return max(1800.0, DRAIN_ASKS * _ask_seconds(args))
 
 
 async def night(args: argparse.Namespace, *, report_path: Path) -> dict[str, Any]:
@@ -66,12 +117,16 @@ async def night(args: argparse.Namespace, *, report_path: Path) -> dict[str, Any
         report_path.parent, before=report_path, agent=args.agent, agent_model=args.agent_model
     )
     started = datetime.now(UTC)
+    stall_seconds = _stall_seconds(args)
+    phase_seconds = _phase_seconds(args)
+    drain_seconds = _drain_seconds(args)
     with tempfile.TemporaryDirectory(prefix="ppma-soak-") as data:
         app = build(
             "default",
             data_dir=Path(data),
             agent=args.agent,
             agent_model=args.agent_model,
+            agent_timeout=args.agent_timeout,
             inference=args.inference,
             cassette=cassette if args.inference != "live" else None,
             synthetic=args.synthetic and args.inference == "record",
@@ -82,9 +137,9 @@ async def night(args: argparse.Namespace, *, report_path: Path) -> dict[str, Any
         async with app.router.lifespan_context(app):
             seen = await driver.play(
                 app,
-                stall_seconds=args.stall_seconds,
-                phase_timeout=args.phase_timeout,
-                drain_timeout=args.drain_timeout,
+                stall_seconds=stall_seconds,
+                phase_timeout=phase_seconds,
+                drain_timeout=drain_seconds,
             )
     run = {
         "started_at": started.isoformat(),
@@ -92,6 +147,10 @@ async def night(args: argparse.Namespace, *, report_path: Path) -> dict[str, Any
         "agent": args.agent,
         "agent_model": args.agent_model,
         "max_calls": args.max_calls,
+        "agent_timeout": args.agent_timeout,
+        "stall_seconds": stall_seconds,
+        "phase_timeout": phase_seconds,
+        "drain_timeout": drain_seconds,
         "inference": args.inference,
         "cassette": str(cassette) if args.inference != "live" else None,
         "git_head": git_head(),

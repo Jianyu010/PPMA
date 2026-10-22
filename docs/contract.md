@@ -537,7 +537,9 @@ the guide plug-in: plug-in text in every Commander prompt, versioned in the skel
 each decision's basis, never an entry or an `about_me` statement. Replicas (an event's raw text,
 such as a mail body) never reach a surface or a view.
 `--agent {fake,claude-code,openai}` names the agent behind every model question (default
-`fake`; `--agent-model` for Claude Code; `openai` reads `PPMA_LLM_*`), `--plugins <dir>` registers
+`fake`; `--agent-model` for Claude Code; `openai` reads `PPMA_LLM_*`), `--agent-timeout <seconds>`
+sets the per-ask wall limit of every ask that names none (default 120; a task with its own bound,
+such as a dispatch's envelope, keeps it — #564), `--plugins <dir>` registers
 a suite's plug-ins at startup, and `--inference record|replay --cassette <file>` records the
 agent's answers or replays them with no model call (a miss fails the trigger loudly). `record`
 starts a fresh cassette, so every answer is live; an existing cassette with records is refused

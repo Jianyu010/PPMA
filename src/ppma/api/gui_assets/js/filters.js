@@ -12,6 +12,10 @@ import { busyLabel } from "./pending.js";
 
 export const MAX_REREAD = 50; // ppma.core.filters.MAX_REREAD
 
+/** How long one filters read may hang before it is abandoned (#1190): a slow route must not
+ *  stop the polls forever. */
+export const FILTER_READ_TIMEOUT_MS = 30_000;
+
 /** The app a filter belongs to: the part of its match before the colon (`code:*` → `code`). */
 export const appOf = (row) => String(row.match ?? "").split(":")[0];
 
@@ -20,8 +24,10 @@ export const appOf = (row) => String(row.match ?? "").split(":")[0];
  * without, every filter grouped by app, each group named by ``appName(app)``. Returns ``redraw``,
  * for when the names change, and ``reload``, which reads the filters again (skipped while a lift
  * is on its way, since the lift reloads when it answers, and while a read is pending, #1167).
+ * Every read is bounded by ``readTimeoutMs`` (#1190), so even one that never answers lets go of
+ * the polls.
  */
-export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
+export function renderFilters(root, { app = null, appName = (id) => id, readTimeoutMs = FILTER_READ_TIMEOUT_MS } = {}) {
   const state = {
     loaded: false,
     rows: [],
@@ -37,7 +43,8 @@ export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
     reads: 0,
     seen: null,
     // The read a poll waits for (#1167): a slow route never stacks reads. A lift's read starts
-    // anyway and takes its place, so a hung older read does not stop the polls after it.
+    // anyway and takes its place, so a hung older read does not stop the polls after it; each
+    // read is bounded (#1190), so even one that never answers lets go of the polls in time.
     pending: null,
   };
 
@@ -49,7 +56,7 @@ export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
     let rows = state.rows;
     let error = null;
     try {
-      const found = (await intakeFilters.list())?.filters ?? [];
+      const found = (await intakeFilters.list({ signal: AbortSignal.timeout(readTimeoutMs) }))?.filters ?? [];
       rows = app === null ? found : found.filter((row) => appOf(row) === app);
     } catch (failure) {
       error = describe(failure);
@@ -76,6 +83,15 @@ export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
   };
 
   const draw = () => {
+    // #1188: the toggle event is a queued task, so a poll can redraw between the owner's click
+    // and it. Read each group's open state from the DOM before rebuilding, or that redraw would
+    // fold the group back to where the last toggle event left it.
+    for (const group of root.querySelectorAll?.(".filter-app") ?? []) {
+      const name = group.getAttribute?.("data-filters-app");
+      if (!name) continue;
+      if (group.open) state.openApps.add(name);
+      else state.openApps.delete(name);
+    }
     const active = state.rows.filter((row) => row.status === "active");
     const lifted = state.rows.filter((row) => row.status !== "active");
     const groups = [...new Set(active.map(appOf))].sort();
