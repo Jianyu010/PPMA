@@ -101,8 +101,8 @@ class WriteScopes:
 
     async def pin(self, space: str, app: str, target: str, allowed: bool) -> WriteTarget:
         """Pin whether PPMA may change items in ``target`` of ``app``."""
-        known = {t.id for t in (await self._reported(space)).get(app, [])}
-        if target not in known:
+        info = next((t for t in (await self._reported(space)).get(app, []) if t.id == target), None)
+        if info is None:
             raise UnknownTarget(f"{app} has not reported a target {target!r}")
         at = self._commit.clock()
         delta = Delta(
@@ -122,8 +122,5 @@ class WriteScopes:
             )
 
         await self._commit.apply(space, build, trigger=OWNER_TRIGGER)
-        for scoped in (await self.scope(space, only_app=app)).apps:
-            for item in scoped.targets:
-                if item.id == target:
-                    return item
-        raise UnknownTarget(target)
+        # Answered from what was pinned, not re-read: a report in between cannot turn it into a 404.
+        return WriteTarget(**info.model_dump(), allowed=allowed, pinned=True, set_at=at)
