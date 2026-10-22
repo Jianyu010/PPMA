@@ -140,10 +140,10 @@ def test_fake_connector_link_status_disconnect_recover_unlink(
     assert connector.connection is None
 
 
-def test_suite_native_app_links_reports_fact_and_unlinks(owner: httpx.Client) -> None:
-    address = os.environ.get("PPMA_CONFORMANCE_SUITE_HEALTH_URL")
+def test_native_app_links_reports_fact_and_unlinks(owner: httpx.Client) -> None:
+    address = os.environ.get("PPMA_CONFORMANCE_NATIVE_APP_URL")
     if address is None:
-        pytest.skip("suite App acceptance needs --suite on the linking runner (#391 step 3)")
+        pytest.skip("native App acceptance needs the linking runner's native App (#1028)")
     wait_for(
         owner,
         "/_local/apps/available",

@@ -197,8 +197,9 @@ HISTORY_FILES: tuple[tuple[str, str, bytes], ...] = (
 MEAL_PHOTO = (Path(__file__).parent / "lunch.jpg").read_bytes()
 """The lunch the diet app logged: a real meal photo, so a night shows whether the model looked.
 
-``chicken_avocado_salad.jpg`` of ppma-health-suite's ``data/test-photos`` ("A vibrant salad served
-on a dark blue plate", Fatima, wordpress.org/photos, CC0 1.0), resized to 512 px, metadata removed.
+``chicken_avocado_salad.jpg`` of the retired ppma-health-suite's ``data/test-photos`` ("A vibrant
+salad served on a dark blue plate", Fatima, wordpress.org/photos, CC0 1.0), resized to 512 px,
+metadata removed.
 """
 
 

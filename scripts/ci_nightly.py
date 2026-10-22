@@ -1,6 +1,6 @@
 """Nightly report (CI tier 5, ADR-0021): one `nightly-failure` issue, opened, updated or closed.
 
-Byte-identical in PPMA and ppma-health-suite (the suite's plan-sync check compares the copies).
+PPMA's own since the health suite retired (#1028).
 Runs last in ``.github/workflows/nightly.yml`` with the results of the other jobs:
 
 - something failed and no nightly report issue (``source/nightly``, titled ``Nightly failed (…``)
