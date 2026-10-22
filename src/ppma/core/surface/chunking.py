@@ -50,8 +50,9 @@ def data_media_type(uri: str) -> str:
 def data_summary(uri: str, *, attached: bool = True) -> str:
     """``data:<media type> (<n> bytes, attached)`` for an inline ``data:`` URI (RFC 2397).
 
-    ``not attached`` where the ask does not carry the bytes (#601): jurisdiction and the
-    Commander read records and events, not media, and must not be told a picture came with them.
+    ``not attached`` where the ask does not carry the bytes (#601), such as jurisdiction's
+    event summary. The caller decides whether bytes travel; the Commander carries its waking
+    events' attachments.
     """
     media_type, is_base64, payload = _header(uri)
     if is_base64:
