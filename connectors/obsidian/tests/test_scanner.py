@@ -40,9 +40,15 @@ def test_initial_scan_unicode_tags_and_link_provenance(tmp_path: Path) -> None:
     assert payload["title"] == "机器学习"
     assert payload["tags"] == ["study"]
     assert payload["links"] == ["线性代数", "概率.md"]
+    assert payload["relations"][0]["kind"] == "links_to"
     assert payload["relations"][0]["source_path"] == "机器学习.md"
     assert payload["relations"][0]["line"] == 3
     assert "关联 [[线性代数]]" in payload["relations"][0]["evidence"]
+    assert any(
+        relation["kind"] == "tagged_with" and relation["target"] == "#study"
+        and relation["source_path"] == "机器学习.md" and relation["line"] == 3
+        for relation in payload["relations"]
+    )
     assert state.initialized
 
 
@@ -66,6 +72,26 @@ def test_unchanged_content_is_not_repeated_and_edit_is_debounced(tmp_path: Path)
     assert second.changes[0].payload["title"] == "Second"
     assert second.changes[0].payload["note_id"] == initial[0].payload["note_id"]
     assert scanner.observe(second.state).changes == ()
+
+
+def test_older_source_timestamp_still_updates_same_note_identity(tmp_path: Path) -> None:
+    root = tmp_path / "vault"
+    root.mkdir()
+    note = root / "note.md"
+    note.write_text("# First\n", encoding="utf-8")
+    scanner = Scanner(root)
+    state, initial = _stable(scanner, VaultState())
+    original_time = initial[0].occurred_at
+
+    note.write_text("# Second\n", encoding="utf-8")
+    older = original_time.timestamp() - 3600
+    os.utime(note, (older, older))
+    first = scanner.observe(state)
+    assert first.changes == ()
+    second = scanner.observe(first.state)
+    assert _types(second.changes) == ["obsidian.note_updated"]
+    assert second.changes[0].occurred_at.timestamp() < original_time.timestamp()
+    assert second.changes[0].payload["note_id"] == initial[0].payload["note_id"]
 
 
 def test_rename_preserves_identity_and_atomic_identical_replace_is_noop(tmp_path: Path) -> None:
