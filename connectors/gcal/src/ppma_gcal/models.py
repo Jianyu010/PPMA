@@ -54,9 +54,11 @@ def _instant(value: Any) -> datetime | None:
     if not isinstance(text, str):
         return None
     try:
-        return datetime.fromisoformat(text)  # Python 3.12 reads Google's trailing ``Z``
+        parsed = datetime.fromisoformat(text)  # Python 3.12 reads Google's trailing ``Z``
     except ValueError:
         return None
+    # A time with no offset cannot be compared with an aware instant; read it as none.
+    return parsed if parsed.tzinfo is not None else None
 
 
 class BlockMove(BaseModel):

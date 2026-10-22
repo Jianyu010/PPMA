@@ -15,7 +15,7 @@ from ppma_bridge.sdk import AppRuntime, ManualClock
 from ppma_bridge.sync import read_value, write_value
 from ppma_gcal import CalendarConnector
 from ppma_gcal.api import CalendarAPI
-from ppma_gcal.models import CalendarEvent, manifest
+from ppma_gcal.models import BlockMove, CalendarEvent, manifest
 
 from ppma_conformance.fake_calendar import FAKE_TOKEN, FakeCalendar
 from ppma_contracts.envelope import Kind, Message, Source
@@ -95,6 +95,17 @@ def test_minimal_calendar_tombstone_with_empty_etag_stays_readable() -> None:
     event = CalendarEvent(id="a", status="cancelled", etag="")
     assert event.revision
     assert event.fact()["status"] == "cancelled"
+
+
+def test_a_move_does_not_match_a_time_without_an_offset() -> None:
+    """An offset-less ``dateTime`` is unreadable rather than a ``TypeError`` in verification."""
+    move = BlockMove(upstream_id="a", start="2026-10-18T10:00:00Z", end="2026-10-18T11:00:00Z")
+    assert not move.matches(
+        {
+            "start": {"dateTime": "2026-10-18T10:00:00"},
+            "end": {"dateTime": "2026-10-18T11:00:00"},
+        }
+    )
 
 
 def test_add_block_declares_its_upstream_create() -> None:
@@ -598,3 +609,129 @@ def test_move_block_declares_an_upstream_update() -> None:
     assert tool.effect is ToolEffect.UPDATE
     assert tool.reversible
     assert "upstream_id" in tool.input_schema["properties"]
+
+
+@pytest.mark.anyio
+async def test_move_refuses_when_the_block_changed_since_it_was_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A user's edit between the ownership read and the PATCH is not overwritten (#1001 F6)."""
+    north, upstream = North(), FakeCalendar()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        identifier = await _add(upstream, runtime, connector)
+        read = connector.api.get
+
+        async def racing_read(upstream_id: str) -> dict[str, Any]:
+            record = await read(upstream_id)
+            upstream.edit(identifier, summary="User drag")
+            return record
+
+        monkeypatch.setattr(connector.api, "get", racing_read)
+        request = move_command(identifier)
+        await runtime._handle_command(request)
+        outcome = runtime.recorded_outcome(request.id)
+        assert outcome is not None
+        assert outcome.payload["status"] == "rejected"
+        assert "changed while the move was prepared" in outcome.payload["detail"]
+        # The user's block keeps its original time: the conditional write wrote nothing.
+        assert upstream.records[identifier]["start"]["dateTime"] == "2026-10-18T08:00:00+00:00"
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_sync_waits_for_a_move_so_its_echo_is_never_a_user_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sync cannot read the PATCH's revision before the receipt is committed (#1001 F1)."""
+    north, upstream = North(), FakeCalendar()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        identifier = await _add(upstream, runtime, connector)
+        assert await connector.sync()  # a cursor after the add
+        await runtime.deliver_outbox()
+        started, release = asyncio.Event(), asyncio.Event()
+        update = connector.api.update
+
+        async def slow_update(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            started.set()
+            await release.wait()
+            return await update(*args, **kwargs)
+
+        monkeypatch.setattr(connector.api, "update", slow_update)
+        moving = asyncio.create_task(runtime._handle_command(move_command(identifier)))
+        await started.wait()
+        syncing = asyncio.create_task(connector.sync())
+        await asyncio.sleep(0)
+        # The move holds the sync off while its write is in flight.
+        assert connector._sync_lock.locked()
+        assert not syncing.done()
+        release.set()
+        await moving
+        assert await syncing
+        await runtime.deliver_outbox()
+        assert not [m for m in north.messages.values() if m["type"] == "gcal.event_changed"]
+        assert upstream.records[identifier]["start"]["dateTime"] == "2026-10-18T10:00:00+00:00"
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_replayed_pre_move_revision_is_not_a_user_edit(tmp_path: Path) -> None:
+    """A cursor from before the block existed replays every PPMA revision, none as a fact."""
+    north, upstream = North(), FakeCalendar()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        assert await connector.sync()  # the cursor predates the block
+        identifier = await _add(upstream, runtime, connector)
+        await runtime._handle_command(move_command(identifier))
+        await runtime.deliver_outbox()
+        assert await connector.sync()  # replays the added revision and the moved one
+        await runtime.deliver_outbox()
+        assert not [m for m in north.messages.values() if m["type"] == "gcal.event_changed"]
+        assert upstream.records[identifier]["start"]["dateTime"] == "2026-10-18T10:00:00+00:00"
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_recovery_does_not_execute_a_move_of_an_event_ppma_did_not_create(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Recovery repeats the ownership rule: an interrupted move of another's event fails."""
+    north, upstream = North(), FakeCalendar()
+    upstream.edit(
+        "personal",
+        summary="Personal meeting",
+        start={"dateTime": "2026-10-18T10:00:00Z"},
+        end={"dateTime": "2026-10-18T11:00:00Z"},
+    )
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    request = move_command("personal")
+
+    async def crash(_upstream_id: str) -> dict[str, Any]:
+        raise asyncio.CancelledError
+
+    try:
+        monkeypatch.setattr(connector.api, "get", crash)
+        with pytest.raises(asyncio.CancelledError):
+            await runtime._handle_command(request)
+        assert runtime.recorded_outcome(request.id) is None
+    finally:
+        runtime.close()
+        await client.aclose()
+    runtime, client, _ = build(tmp_path / "app.db", north, upstream)
+    try:
+        await runtime._recover()
+        outcome = runtime.recorded_outcome(request.id)
+        assert outcome is not None
+        assert outcome.payload["status"] == "failed"
+        assert "not created by PPMA" in outcome.payload["detail"]
+        assert upstream.records["personal"]["start"]["dateTime"] == "2026-10-18T10:00:00Z"
+    finally:
+        runtime.close()
+        await client.aclose()

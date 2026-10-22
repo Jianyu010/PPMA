@@ -108,6 +108,10 @@ class FakeCalendar:
             identifier = path.removeprefix(root + "/")
             if identifier not in self.records:
                 return httpx.Response(404, json={"error": "not found"})
+            conditional = request.headers.get("If-Match")
+            if conditional is not None and conditional != self.records[identifier].get("etag"):
+                # Google refuses a conditional write whose etag is stale: someone else changed it.
+                return httpx.Response(412, json={"error": "precondition failed"})
             record = self.edit(identifier, **json.loads(request.content))
             if self.crash_after_update:
                 self.crash_after_update = False
@@ -152,6 +156,9 @@ class FakeCalendar:
 
             def do_POST(self) -> None:
                 self._respond("POST")
+
+            def do_PATCH(self) -> None:
+                self._respond("PATCH")
 
             def _respond(self, method: str) -> None:
                 body = self.rfile.read(int(self.headers.get("Content-Length", "0")))

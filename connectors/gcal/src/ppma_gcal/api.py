@@ -32,8 +32,17 @@ class CalendarAPI:
     async def insert(self, record: dict[str, Any]) -> dict[str, Any]:
         return await self.http.request("POST", self.path, body=record)
 
-    async def update(self, identifier: str, record: dict[str, Any]) -> dict[str, Any]:
-        """``PATCH``: the fields named change, the event's other fields and tags stay."""
+    async def update(
+        self, identifier: str, record: dict[str, Any], *, etag: str | None = None
+    ) -> dict[str, Any]:
+        """``PATCH``: the fields named change, the event's other fields and tags stay.
+
+        ``etag`` makes the write conditional: Google refuses it with 412 if the event changed
+        since the caller read it, so a user's edit is never overwritten silently (#1001).
+        """
         if not re.fullmatch(r"[a-zA-Z0-9_-]+", identifier):
             raise ValueError("invalid Calendar event id")
-        return await self.http.request("PATCH", self.path + "/" + identifier, body=record)
+        headers = {"If-Match": etag} if etag is not None else None
+        return await self.http.request(
+            "PATCH", self.path + "/" + identifier, body=record, headers=headers
+        )
