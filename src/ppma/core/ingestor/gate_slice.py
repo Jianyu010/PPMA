@@ -47,8 +47,8 @@ _MIN_WORD = 3
 """Shorter words carry too little to be a closeness signal (the, a, id, …)."""
 
 _FILLER_WORDS = (
-    "a an and as at be by for from i in is it me my of on or our please ppma said says so that "
-    "the their they this to told user was we with you your"
+    "a about an and as at be by for from i in is it its me my of on or our please ppma said says "
+    "so that the their they this to told user was we with you your"
 )
 _FILLER = frozenset(_FILLER_WORDS.split())
 
@@ -71,8 +71,10 @@ def _strings(value: object) -> Iterable[str]:
             yield from _strings(child)
 
 
-def _tokens(texts: Iterable[str]) -> frozenset[str]:
-    """Content words and ids of ``texts``: case/width folded, filler and short words dropped."""
+def content_words(texts: Iterable[str]) -> frozenset[str]:
+    """Content words and ids of ``texts``: case/width folded, filler and short words dropped.
+
+    Shared with the exit check's slice (``commander.exit_slice``, #1177)."""
     found: set[str] = set()
     for text in texts:
         for word in _WORD.findall(unicodedata.normalize("NFKC", text).casefold()):
@@ -83,7 +85,7 @@ def _tokens(texts: Iterable[str]) -> frozenset[str]:
 
 def _event_tokens(message: Message) -> frozenset[str]:
     """What the event talks about: its type, app and payload text (keys and values)."""
-    return _tokens((message.type, message.source.app, *_strings(message.payload)))
+    return content_words((message.type, message.source.app, *_strings(message.payload)))
 
 
 def _event_ids(message: Message) -> frozenset[str]:
@@ -93,7 +95,7 @@ def _event_ids(message: Message) -> frozenset[str]:
 
 def _entry_tokens(entry: Entry) -> frozenset[str]:
     """What an entry talks about: its category, claim text and claim data."""
-    return _tokens((entry.category, entry.claim.text, *_strings(entry.claim.data)))
+    return content_words((entry.category, entry.claim.text, *_strings(entry.claim.data)))
 
 
 def _score(
@@ -116,7 +118,7 @@ def _score(
     for item in open_work.get(entry.entry_id, ()):
         if item.id in event_ids:
             score += 3
-        if _tokens((item.title,)) & event_tokens:
+        if content_words((item.title,)) & event_tokens:
             score += 2
     return score
 

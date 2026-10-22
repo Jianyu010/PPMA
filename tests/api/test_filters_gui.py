@@ -320,3 +320,17 @@ def test_a_poll_starts_no_second_read_while_one_is_pending() -> None:
     assert seen["afterLift"] == 2, "the poll's read, then the lift's own read despite it"
     assert seen["resumed"] == 3, "once the lift's read answered, a poll reads again"
     assert "Holding back code events" not in seen["text"], "the lift's read is shown"
+
+
+def test_a_long_filter_wraps_inside_the_panel() -> None:
+    """#1172: a stopped filter's text sits in a flex row; without min-width 0 and a wrap
+    anywhere, a long unbroken match (a sender domain, a query) runs past the panel."""
+    styles = (ASSETS / "styles.css").read_text(encoding="utf-8")
+    filters = (ASSETS / "js" / "filters.js").read_text(encoding="utf-8")
+    rule = styles.split(".filter-text {", 1)[1].split("}", 1)[0]
+    assert "min-width: 0" in rule
+    assert "overflow-wrap: anywhere" in rule
+    lifted = filters.split("const liftedRow", 1)[1].split("const message", 1)[0]
+    assert '"span",\n        { class: "filter-text" }' in lifted
+    active = filters.split("const activeRow", 1)[1].split("const liftedRow", 1)[0]
+    assert '{ class: "ask-row filter-text", "data-filter": row.filter_id }' in active

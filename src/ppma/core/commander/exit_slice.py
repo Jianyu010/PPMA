@@ -13,10 +13,9 @@ the same slice.
 """
 
 import json
-import re
-import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 
+from ppma.core.ingestor.gate_slice import content_words
 from ppma.core.surface.entry import Entry
 from ppma.core.surface.render import (
     OpenWorkItem,
@@ -35,16 +34,12 @@ than the gate's 4000: the exit check weighs one entry against its whole neighbou
 _FRAME_TOKENS = 4
 """Reserve for the ``[]`` wrapper and the joins, so the additive budget never overshoots."""
 
-_MIN_WORD = 3
-_WORD = re.compile(r"[\w']+", re.UNICODE)
-
 Work = Mapping[str, Sequence[OpenWorkItem]]
 
 
 def _words(entry: Entry) -> frozenset[str]:
-    """The content words of an entry's claim text, case/width folded, short words dropped."""
-    text = unicodedata.normalize("NFKC", entry.claim.text).casefold()
-    return frozenset(word for word in _WORD.findall(text) if len(word) >= _MIN_WORD)
+    """The content words of an entry's claim text: the gate's, filler words dropped (#1177)."""
+    return content_words((entry.claim.text,))
 
 
 def _work_ids(entry: Entry, open_work: Work) -> frozenset[str]:
@@ -96,17 +91,19 @@ def select(entry: Entry, external: Iterable[Entry], open_work: Work) -> list[Ent
             other.entry_id,
         ),
     )
+    if not ranked:
+        return []
+    # The closest (the entry itself, when external) always stays, even alone over the budget
+    # (#1177): the rest fill what is left of it.
     budget = EXIT_SLICE_TOKENS - _FRAME_TOKENS
-    selected: list[Entry] = []
-    used = 0
-    for other in ranked:
+    selected = [ranked[0]]
+    used = _cost(ranked[0], open_work)
+    for other in ranked[1:]:
         cost = _cost(other, open_work)
         if used + cost > budget:
             continue
         selected.append(other)
         used += cost
-    if not selected and ranked:  # every close entry is over the budget: keep the closest
-        selected = [ranked[0]]
     # The exact render can differ from the sum of the lines (a challenge mark): drop from the end.
     while (
         len(selected) > 1
