@@ -848,18 +848,21 @@ These hold whatever the model answers. They are the guarantee tests (§17).
   retrying on their own, and the lane keeps a trigger-level retry with two attempts for live
   agents, only for outages longer than one call's budget.
   *Done 2026-10-17 (#331, part of #157):* `CallPolicyAgent` retries a transient failure of one
-  call up to five attempts (waits of 2, 4, 8, 16 s, never past the request's deadline);
-  `LLMClient` no longer retries; `LLM_LANE_RETRY` is two attempts, 60 s apart.
-- **One wall budget per ask, not per event** (#601). An ask is bounded by one wall budget: its
-  `AskBudget.max_seconds` (120 s unless the request sets one), or its `deadline` when that is
-  earlier. Retries, backoff and a shape re-ask inside `ask` spend from that budget and never
-  multiply it (ADR-0028 §6). Running out of it raises `BudgetExhaustedError`, which is permanent:
-  the lane's two attempts 60 s apart (`LLM_LANE_RETRY`) cover a transient failure, never a spent
-  budget, so no ask exceeds its own budget. What adds up is the number of asks: a photo's gate,
-  extract and jurisdiction are each up to 120 s (a user's own words are one `ingest.intake` ask),
-  and the Commander's asks follow. The budget bounds one ask, not the wait a user sees for one
-  meal; `Profile.latency_budget_s` is not applied to asks today. An attachment never lengthens the
-  budget, and the asks that do not read the media carry none (§13.3). *Decided 2026-10-22
+  call up to five attempts (waits of 2, 4, 8, 16 s), bounded by the ask's one wall bound — its
+  deadline, else `AskBudget.max_seconds` (the next bullet); `LLMClient` no longer retries;
+  `LLM_LANE_RETRY` is two attempts, 60 s apart.
+- **One wall bound per ask, not per event** (#601). An ask has one wall bound: its `deadline`
+  when it has one, else its `AskBudget.max_seconds` (120 s by default). Every attempt gets
+  `min(max_seconds, what remains)`, so retries, backoff and a shape re-ask spend from that bound
+  and never multiply it (ADR-0028 §6). A deadline may exceed 120 s — a dispatch's does — and then
+  `max_seconds` caps one attempt, not the ask. Running out raises `BudgetExhaustedError`, which is
+  permanent, so the lane's two attempts 60 s apart (`LLM_LANE_RETRY`) are for an engine that is
+  unavailable (`EngineUnavailableError`, an outage that outlasts one call's budget), never for a
+  spent budget. What adds up is the number of asks: a photo's gate, extract and jurisdiction are
+  each bounded separately (a user's own words are one `ingest.intake` ask), and the Commander's
+  asks follow. The bound covers one ask, not the wait a user sees for one meal;
+  `Profile.latency_budget_s` is not applied to asks today. An attachment never lengthens the
+  bound, and the asks that do not read the media carry none (§13.3). *Decided 2026-10-22
   (#601): the rules stand as written; the 120 s timeout and the attachment boundary are
   intentional, and a live re-run decides whether any stage needs a tighter budget.*
 - No failure inside one stage, event, chunk or wake may stop the lanes, the scheduler or the server.
