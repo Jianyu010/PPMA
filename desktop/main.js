@@ -89,6 +89,7 @@ let win = null;
 let splash = null;
 let ppmaReady = false;
 let startupFailed = false;
+let pageSettled = null; // reveals the home window hidden behind the startup screen (#1146)
 let tray = null;
 let refreshTray = () => {}; // rebuilds the tray menu once it exists
 const notifyState = notifyCheck(); // the owner's answer to "Did you see the test notification?" (#908)
@@ -235,7 +236,7 @@ async function ensurePpma() {
   return { ok: false, logPath, reason: exited ?? t("PPMA didn't answer within 30 seconds") };
 }
 
-function createWindow({ waitForPpma = !ppmaReady } = {}) {
+function createWindow({ waitForPpma = !ppmaReady, behindStartup = false } = {}) {
   if (win && !win.isDestroyed()) return win;
   win = new BrowserWindow({
     width: 1100,
@@ -253,7 +254,8 @@ function createWindow({ waitForPpma = !ppmaReady } = {}) {
       nodeIntegration: false,
     },
   });
-  win.once("ready-to-show", () => win.show());
+  if (behindStartup) revealWhenSettled(win);
+  else win.once("ready-to-show", () => win.show());
   // Stay on PPMA's origin; anything else opens in the user's browser.
   win.webContents.on("will-navigate", (event, url) => {
     if (!url.startsWith(ORIGIN + "/")) {
@@ -293,12 +295,9 @@ function startupPage() {
 .glow:after{inset:50px;animation-delay:.5s}.mark{z-index:1;width:18px;height:18px;border-radius:50%;background:#bed18b;
   box-shadow:0 0 32px 10px #b5ca7950}.content{position:absolute;top:calc(50% + 150px);text-align:center;letter-spacing:.12em}
 h1{font:400 25px/1.2 ui-serif,Georgia,serif;letter-spacing:.22em;margin:0 0 10px}.status{color:#b9b8aa;font-size:11px;letter-spacing:.16em}
-button{position:absolute;right:22px;bottom:18px;color:#c7c5b8;background:transparent;border:0;padding:8px 10px;
-  font:inherit;font-size:12px;cursor:pointer;opacity:.75}button:hover{opacity:1}
 @keyframes breathe{50%{transform:scale(1.06);opacity:.65}}
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important}}
-</style><main class="scene"><div class="glow"></div><div class="mark"></div><div class="content"><h1>PPMA</h1><div class="status">${escapeHtml(t("A MOMENT, THEN WE BEGIN"))}</div></div>
-<button type="button" onclick="window.ppmaStartup.skip()">${escapeHtml(t("Skip"))}</button></main>`;
+</style><main class="scene"><div class="glow"></div><div class="mark"></div><div class="content"><h1>PPMA</h1><div class="status">${escapeHtml(t("A MOMENT, THEN WE BEGIN"))}</div></div></main>`;
 }
 
 function showStartup() {
@@ -312,19 +311,14 @@ function showStartup() {
     resizable: false,
     show: false,
     backgroundColor: "#171914",
-    webPreferences: {
-      preload: path.join(__dirname, "startuppreload.js"),
-      contextIsolation: true,
-      sandbox: true,
-      nodeIntegration: false,
-    },
+    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
   splash.webContents.on("will-navigate", (event) => event.preventDefault());
   splash.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   splash.on("closed", () => {
     const dismissedByUser = splash === splashWindow;
     if (dismissedByUser) splash = null;
-    if (dismissedByUser && !quitting && !win) createWindow();
+    if (dismissedByUser && !quitting) showWindow();
   });
   const splashWindow = splash;
   splash.once("ready-to-show", () => splash?.show());
@@ -337,10 +331,31 @@ function closeStartup() {
   if (current && !current.isDestroyed()) current.close();
 }
 
-ipcMain.on("ppma-startup:skip", (event) => {
-  if (!splash || event.sender !== splash.webContents) return;
-  closeStartup();
-  createWindow();
+// The home page loads behind the startup screen, which stays until the page's first paint has
+// settled (#1146): the page says so (ppma:page-ready), or the wait runs out.
+const PAGE_SETTLE_MS = 8000;
+
+function revealWhenSettled(target) {
+  let timer = null;
+  const reveal = () => {
+    if (pageSettled !== reveal) return;
+    pageSettled = null;
+    clearTimeout(timer);
+    closeStartup();
+    if (!target.isDestroyed()) {
+      target.show();
+      target.focus();
+    }
+  };
+  pageSettled = reveal;
+  target.webContents.once("did-finish-load", () => {
+    timer = setTimeout(reveal, PAGE_SETTLE_MS);
+  });
+  target.webContents.once("did-fail-load", reveal);
+}
+
+ipcMain.on("ppma:page-ready", (event) => {
+  if (win && event.sender === win.webContents && fromPage(event)) pageSettled?.();
 });
 
 const escapeHtml = (text) =>
@@ -1117,9 +1132,10 @@ if (!app.requestSingleInstanceLock()) {
     });
     // Started at login: stay in the tray. (Electron 44 dropped openAsHidden/wasOpenedAsHidden;
     // macOS reports wasOpenedAtLogin, Windows passes the --hidden arg we registered.)
-    closeStartup();
-    if (win && !win.isDestroyed()) win.loadURL(HOME_URL);
-    else if (!hidden) createWindow();
+    if (win && !win.isDestroyed()) {
+      closeStartup();
+      win.loadURL(HOME_URL);
+    } else if (splash) createWindow({ behindStartup: true });
   }).catch((error) => {
     startupFailed = true;
     closeStartup();

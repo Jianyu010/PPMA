@@ -17,7 +17,7 @@ const POSTED_KEPT_MS = 60000;
 
 // The pill on a warning or critical card; an unknown severity shows as it came.
 const SEVERITY_TEXT = { warning: t("warning"), critical: t("critical") };
-export function renderFeed(root, { openApps, linked = () => 0, notice = null }) {
+export function renderFeed(root, { openApps, linked = () => 0, notice = null, onFirstList = () => {} }) {
   // linked() is null until the app list first answers: the feed then shows no empty state yet,
   // so a returning user never sees "Link your apps" flash before their apps are known.
   let items = [];
@@ -554,7 +554,12 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
   };
 
   draw();
-  const unsubscribe = feed.subscribe((next) => update(next, false));
+  let first = true;
+  const unsubscribe = feed.subscribe((next) => {
+    update(next, false);
+    if (first) onFirstList();
+    first = false;
+  });
   const unsubscribeModel = onModelChange(draw);
   /** Scroll to one item and mark it, once the feed lists it (a notification was clicked). */
   const focus = (id) => {

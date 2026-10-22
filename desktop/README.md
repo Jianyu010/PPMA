@@ -5,8 +5,7 @@ A thin Electron window around the GUI PPMA serves at `/app/` (ADR-0027). The GUI
 
 | File | Role |
 |---|---|
-| `main.js` | attach to PPMA or start it as a sidecar; window; hide on close; tray (Open, version and channel, Update, Open at login, Quit) |
-| `startuppreload.js` | exposes only the startup screen's `skip()` action over IPC; the main process checks that it came from the splash window |
+| `main.js` | attach to PPMA or start it as a sidecar; startup screen, with the window loading behind it until the page's first paint settles (#1146); window; hide on close; tray (Open, version and channel, Update, Open at login, Quit) |
 | `sidecar.js` | the sidecar's `ppma serve` arguments (`--auth strict` by default) and the owner-token lookup; plain node, tested by `tests/api/test_gui_auth.py` |
 | `logfile.js` | the sidecar's log, rotated at 5 MB with 5 files kept; plain node, tested by `tests/api/test_desktop_logfile.py` |
 | `update.js` | what is installed (`desktop.json` `install`) and the installer's environment for an update within its channel; plain node, tested by `tests/api/test_install_channels.py` |
