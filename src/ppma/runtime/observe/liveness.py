@@ -66,11 +66,16 @@ class Liveness:
             for entry in page:
                 message = entry.message
                 # Traffic stamps (#1137): one dot per direction on the home orbit. An event
-                # from an app is traffic towards PPMA; a command PPMA issued is traffic out.
+                # from an app is traffic towards PPMA; a command is traffic out only when
+                # PPMA itself issued it — another source's command record is not (#1137 F6).
                 # PPMA's own records (stream status, failures) are neither.
                 if message.kind is Kind.EVENT and message.source.app != "ppma":
                     self._last_event[(space, message.source.app)] = entry.recorded_at
-                elif message.kind is Kind.COMMAND and message.target is not None:
+                elif (
+                    message.kind is Kind.COMMAND
+                    and message.source.app == "ppma"
+                    and message.target is not None
+                ):
                     self._last_command[(space, message.target)] = entry.recorded_at
                 try:
                     if message.type == STREAM_STATUS and message.source.app == "ppma":

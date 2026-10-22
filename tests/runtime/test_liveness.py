@@ -11,7 +11,7 @@ from ppma.core.liveness import STREAM_STATUS
 from ppma.runtime.ingress.doorbell import IngestRejected
 from ppma.runtime.observe.liveness import Liveness
 from ppma.storage.ports.read import LedgerEntry
-from ppma_contracts.envelope import Message
+from ppma_contracts.envelope import Message, Source
 from ppma_contracts.ingest import MessageBatch
 from tests.runtime.helpers import build_runtime, event, issued_command
 
@@ -240,6 +240,12 @@ async def test_snapshot_reports_each_directions_latest_traffic(tmp_path: Path) -
     now += timedelta(seconds=30)
     again = (await built.ledger.append("me", event("me", "notes.page_saved"))).entry
     assert (await observer.snapshot("me", "notes"))["last_event_at"] == again.recorded_at
+    # A command another source recorded is not PPMA issuing one: the outbound stamp stands (F6).
+    foreign = issued_command("me", "notes.open_page", "notes").model_copy(
+        update={"source": Source(app="notes", app_version="0.0.0")}
+    )
+    await built.ledger.append("me", foreign)
+    assert (await observer.snapshot("me", "notes"))["last_command_at"] == commanded.recorded_at
     restored = Liveness(built.ledger, built.runtime.delivery, built.runtime.doorbell, lambda: now)
     assert await restored.snapshot("me", "notes") == await observer.snapshot("me", "notes")
 

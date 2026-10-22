@@ -18,4 +18,7 @@
   still-loading home to its empty state (PR review F1, F2, F4). The card carries
   ``traffic_known`` so the orbit can tell the two apart: an overlaid card's stamps are the
   ledger's truth even when null, which seeds a quiet app's baseline — its first message is a
-  delta and fires a dot, where before it was swallowed as first sight (PR review F3).
+  delta and fires a dot, where before it was swallowed as first sight (PR review F3). Only a
+  card the ledger vouches for may fire a dot at all, and only a command PPMA itself issued
+  counts as outbound traffic — another source's command record is not PPMA sending (PR review
+  F5, F6).

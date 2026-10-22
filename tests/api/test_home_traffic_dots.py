@@ -21,6 +21,17 @@ def test_the_poll_key_carries_the_traffic_stamps() -> None:
     assert "l.last_event_at ?? null, l.last_command_at ?? null" in source
 
 
+def test_a_card_without_known_traffic_fires_no_dots() -> None:
+    """Dots fire only from a card whose stamps the ledger vouches for (#1137 review F5).
+
+    The firing rule and the baseline rule must agree about "unknown": a card the projection
+    never touched may carry stamp-shaped data (a bridge that starts sending them, a cached
+    overlay), and animating it would show traffic no one vouched for.
+    """
+    source = (ASSETS / "js" / "orbit.js").read_text(encoding="utf-8")
+    assert "if (link.traffic_known && !still)" in source
+
+
 def test_a_stale_refresh_cannot_draw() -> None:
     """Only the newest poll's answer may draw (#1137 review F2, F4).
 

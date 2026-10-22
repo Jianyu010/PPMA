@@ -113,8 +113,10 @@ export function renderOrbit(root, { onCount, openApps }) {
       fill(node.name, link.name);
       // Real traffic only (#1137): a new event stamp fires one dot in from the app, a new
       // command stamp one out to it, and a poll that reports nothing new leaves the line still.
+      // Only a card whose stamps the ledger vouches for may fire anything (F5).
       const stamps = { event: link.last_event_at ?? null, command: link.last_command_at ?? null };
-      if (!still) for (const direction of traffic(node.stamps, stamps)) firePulse(node, direction);
+      if (link.traffic_known && !still)
+        for (const direction of traffic(node.stamps, stamps)) firePulse(node, direction);
       node.stamps = knownStamps(link, node.stamps);
     });
     for (const [id, node] of nodes) if (!seen.has(id)) node.leaving = true;
