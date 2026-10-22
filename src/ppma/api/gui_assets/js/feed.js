@@ -1,6 +1,6 @@
 // The home screen: PPMA's feed (#286). Questions that need you on top, everything else below.
 
-import { feed, sources } from "./client.js";
+import { feed, sources, interruptions } from "./client.js";
 import { ago, fill, h, icon, inZone } from "./dom.js";
 import { locale, t, tn, tx } from "./i18n.js";
 import { busyLabel, busyProps, spinner } from "./pending.js";
@@ -34,6 +34,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
   let shown = null; // the item list last drawn, as JSON
   let wanted = null; // the item a desktop notification's click asked to see (#629)
   const asking = { draft: "", sending: false, note: null, failed: false }; // the request box (#653)
+  let proposedBudget = null;
   const posted = new Map(); // request id -> its card, shown before the feed lists it (#739)
 
   const draw = () => {
@@ -110,6 +111,24 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
       },
       h("div", { class: "request-row" }, input,
         h("button", { class: "btn btn-primary", type: "submit", ...busyProps(asking.sending) }, busyLabel(asking.sending, t("Ask"), t("Sending…")))),
+      proposedBudget && h("div", { class: "note", role: "status" },
+        h("p", {}, t("Pin quiet hours from {start} to {end}?", proposedBudget.pinned_quiet_hours)),
+        h("button", { type: "button", class: "btn btn-primary", disabled: asking.sending, onclick: async () => {
+          asking.sending = true;
+          draw();
+          try {
+            // Preserve a cap pin changed in another window since the proposal was shown.
+            const current = await interruptions.get();
+            await interruptions.set({ ...proposedBudget, pinned_cap: current.pinned_cap ?? null });
+            proposedBudget = null;
+            asking.note = t("Interruption settings saved.");
+            asking.failed = false;
+          } catch (error) { asking.note = String(error?.message ?? error); asking.failed = true; }
+          asking.sending = false;
+          draw();
+        } }, t("Confirm quiet hours")),
+        h("button", { type: "button", class: "btn", disabled: asking.sending, onclick: () => { proposedBudget = null; draw(); } }, t("Cancel")),
+      ),
       asking.note && h("p", { class: asking.failed ? "message error" : "fineprint" }, asking.note),
     );
   };
@@ -122,7 +141,11 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null, on
     const timer = window.setTimeout(() => wait.abort(), SEND_WAIT_MS);
     try {
       const sent = await feed.ask(text, { signal: wait.signal });
-      if (sent?.preview) {
+      if (sent?.proposal) {
+        proposedBudget = sent.proposal;
+        asking.draft = "";
+        asking.failed = false;
+      } else if (sent?.preview) {
         asking.failed = true; // nothing left: keep the text, like a failed send
         asking.note = t("Preview: not sent. Open PPMA from its desktop app to ask it.");
       } else {

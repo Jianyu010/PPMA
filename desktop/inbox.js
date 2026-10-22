@@ -1,11 +1,12 @@
 // PPMA's inbox on this computer (#629, ADR-0038 point 4): the desktop app announces new feed
 // items as PPMA notifications, and a click opens PPMA at that item.
 //
-// The shell reads `GET /_local/feed` as the owner, like the page, every few seconds. An item is
+// The shell polls `POST /_local/interruptions/poll` as the owner every few seconds; the page
+// keeps reading the complete GET feed. The Core releases only budgeted display candidates. An item is
 // news once: the ids of the items seen (every listed one, and the newest 1000 no longer listed) are
 // kept per space in ~/.local/share/ppma-desktop/inbox-seen.json (0600, folder 0700), so a restart
-// announces nothing twice, and the first look at a space announces nothing (what is already there
-// is not news).
+// announces nothing twice. A budgeted release is news even on the first poll after a restart;
+// legacy, unbudgeted snapshots still use the first look as their silent baseline.
 // Ids, not the newest item: a notice is listed only once its app reported it delivered, so it can
 // join the feed after a newer item and still be news.
 //
@@ -13,8 +14,8 @@
 // a question's notification only says there is one and opens the feed at it.
 //
 // Every place, once (#738, ADR-0038 Amendment 1): the feed lists a connector's notice too, and the
-// connector also shows it through notices.js with its command id. `claim(id)` is shared with
-// notices.js, so each command id is shown once, whichever path came first.
+// connector passes its command id to notices.js, which defers it to this budgeted watcher.
+// Unreferenced, app-local questions retain their separate app policy.
 // A new open question also opens the question window (`ask`). Its answer is the feed's answer
 // (`answer`, POST /_local/feed/{id}/answer as the owner). A question that stops being open in the
 // feed (answered there, dismissed, expired) closes its window. *Ask me later* closes the window,
@@ -59,13 +60,14 @@ const byFeedOrder = (a, b) => {
 
 /** Is this item something to tell the person about: an open question, or a delivered notice? */
 function announceable(item) {
+  if (item.interruption === "held") return false;
   if (item.kind === "question") return item.status === "pending";
   return (item.kind === "notification" || item.kind === "brief") && item.status === "delivered";
 }
 
 /**
  * The items not among `seen` (the ids seen so far) worth a notification, in the feed's order, and
- * the ids to remember now: every item listed, announced or not, and up to MAX_SEEN of the newest
+ * the ids to remember now: released items (held ones remain unseen), and up to MAX_SEEN of the newest
  * seen before that are not listed now. An item that leaves the feed (an empty read while PPMA
  * starts) stays seen, and a listed item is never forgotten, however long the feed is.
  * With no `seen` yet (never looked), nothing is fresh; a first look at an empty feed still
@@ -76,11 +78,11 @@ function freshItems(items, seen) {
     (item) => item && typeof item === "object" && typeof item.id === "string" && item.id,
   );
   const known = seen ? new Set(seen) : null;
-  const fresh = known ? list.filter((item) => !known.has(item.id) && announceable(item)) : [];
+  const fresh = list.filter((item) => announceable(item) && (known ? !known.has(item.id) : item.interruption === "ready"));
   fresh.sort(byFeedOrder);
   const listed = new Set(list.map((item) => item.id));
   const departed = (seen ?? []).filter((id) => !listed.has(id)).slice(-MAX_SEEN);
-  return { fresh, seen: [...departed, ...[...list].sort(byFeedOrder).map((item) => item.id)] };
+  return { fresh, seen: [...departed, ...[...list].filter((item) => item.interruption !== "held").sort(byFeedOrder).map((item) => item.id)] };
 }
 
 const clip = (value, max) => (typeof value === "string" ? value.slice(0, max) : "");
@@ -271,7 +273,7 @@ function watchInbox({
   };
   const sync = (space, items, fresh) => {
     const pending = new Map(
-      items.filter((item) => item?.kind === "question" && item.status === "pending").map((item) => [item.id, item]),
+      items.filter((item) => item?.kind === "question" && announceable(item)).map((item) => [item.id, item]),
     );
     for (const [key, win] of windows) {
       const [where, id] = key.split("\n");
@@ -287,7 +289,7 @@ function watchInbox({
     for (const item of fresh) if (item.kind === "question") open(space, item);
     for (const [key, at] of later) {
       const [where, id] = key.split("\n");
-      if (where === space && at <= now() && pending.has(id)) open(space, pending.get(id));
+      if (where === space && at <= now() && pending.has(id) && announceable(pending.get(id))) open(space, pending.get(id));
     }
   };
   const look = async () => {

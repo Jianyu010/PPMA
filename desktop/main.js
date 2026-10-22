@@ -873,7 +873,8 @@ async function readFeed() {
     if (!feedTrusted) return null;
   }
   try {
-    const response = await fetch(`${ORIGIN}/_local/feed`, {
+    const response = await fetch(`${ORIGIN}/_local/interruptions/poll`, {
+      method: "POST",
       headers: { Accept: "application/json", Authorization: `Bearer ${token}`, "X-PPMA-Setup-Token": token },
       signal: AbortSignal.timeout(5000),
     });
@@ -1122,7 +1123,7 @@ if (!app.requestSingleInstanceLock()) {
     }
     ppmaReady = true;
     try {
-      notices = await startNotices({ notify: showNotice, ask: showAsk, claim: claimOnce });
+      notices = await startNotices({ notify: showNotice, ask: showAsk, claim: claimOnce, defer: (notice) => Boolean(notice.ref) });
     } catch (error) {
       // Connectors then use macOS's own dialogs; PPMA itself is unaffected.
       console.error(`Connector notices are off: ${error?.message ?? error}`);

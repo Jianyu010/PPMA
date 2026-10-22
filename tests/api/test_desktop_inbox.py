@@ -613,3 +613,47 @@ def test_main_wires_the_feed_reader_and_opens_the_item() -> None:
     assert "dismiss" in (DESKTOP / "askpreload.js").read_text()
     # #1077 review F2: an input method's Escape cancels its composition, never the question
     assert "!event.isComposing" in (DESKTOP / "askpage.js").read_text()
+
+
+def test_held_items_are_not_seen_until_the_core_releases_them(tmp_path: Path) -> None:
+    seen = tmp_path / "seen.json"
+    held = _item(1, interruption="held")
+    ready = _item(1, interruption="ready")
+    shown = _watch(seen, [[held], [held], [ready], [ready]])
+    assert [n["itemId"] for n in shown if isinstance(n, dict)] == [ready["id"]]
+    # Persistent local display receipts still prevent another banner after a desktop restart.
+    assert [n for n in _watch(seen, [[ready]]) if isinstance(n, dict)] == []
+
+
+def test_a_released_item_on_the_first_poll_is_news(tmp_path: Path) -> None:
+    ready = _item(1, interruption="ready")
+    shown = _watch(tmp_path / "seen.json", [[ready]])
+    assert [n["itemId"] for n in shown if isinstance(n, dict)] == [ready["id"]]
+
+
+def test_a_held_question_opens_only_after_release_and_closes_at_expiry(tmp_path: Path) -> None:
+    question = _item(1, kind="question", status="pending", options=["Yes"], interruption="held")
+    out = _node(
+        """
+      (async () => {
+        let item = __QUESTION__, opened = 0, closed = 0;
+        const w = i.watchInbox({
+          read: async () => [item], announce: () => {}, timers:false, seen:__SEEN__,
+          ask: (_question, signal) => { opened++; signal.addEventListener("abort", () => closed++);
+            return new Promise(() => {}); },
+        });
+        await w.tick(); await new Promise(r=>setImmediate(r));
+        const held = opened;
+        item = {...item, interruption:"ready"};
+        await w.tick(); await new Promise(r=>setImmediate(r));
+        const released = opened;
+        item = {...item, status:"expired", interruption:"held"};
+        await w.tick();
+        w.stop();
+        console.log(JSON.stringify({held, released, closed}));
+      })();
+    """.replace("__QUESTION__", json.dumps(question)).replace(
+            "__SEEN__", json.dumps(str(tmp_path / "seen.json"))
+        )
+    )
+    assert out == {"held": 0, "released": 1, "closed": 1}

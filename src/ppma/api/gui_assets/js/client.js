@@ -751,3 +751,9 @@ export const memory = {
     }
   },
 };
+
+// Interruption settings have no writable preview: only the owner can pin the real policy.
+export const interruptions = {
+  get: () => call("GET", "/_local/interruptions"),
+  set: (setting) => call("PUT", "/_local/interruptions", setting),
+};

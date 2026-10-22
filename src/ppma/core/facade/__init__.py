@@ -41,6 +41,7 @@ from ppma.core.facade.filtering import Filtering
 from ppma.core.facade.flow import Flows
 from ppma.core.facade.holding_policy import HoldingPolicies
 from ppma.core.facade.imports import IMPORT_IDLE, LATE_OPEN, Imports
+from ppma.core.facade.interruptions import Interruptions
 from ppma.core.facade.locks import UrgentFirstLock
 from ppma.core.facade.proactivity import Proactivity
 from ppma.core.facade.reads import INTAKE_RESUME, IntakeReads
@@ -56,6 +57,7 @@ from ppma.core.filters import HoldResult, IntakeFilter
 from ppma.core.history import legacy_deltas
 from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.ingestor.surfaces import load_entries
+from ppma.core.interruptions import OwnerSetting, QuietHours
 from ppma.core.plugins.records import PluginKind, plugin_key
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.records import SPACES_PREFIX, SYSTEM_SPACE
@@ -183,6 +185,7 @@ class EpistemicCore:
         self._write_scopes = WriteScopes(commit, ids=ids)
         self._zones = Zones(commit, ids=ids, default=default_zone)
         self._proactivity = Proactivity(commit, ids=ids)
+        self._interruptions = Interruptions(commit, self._zones, ids=ids)
         self._timers = Timers(commit, ingestor, commander, self._wake, ids=ids, reads=reads)
         self._catch_up = CatchUp(commit, self._timers)
         self._imports = Imports(
@@ -344,6 +347,16 @@ class EpistemicCore:
         result = await self._committer.record_inbound(message)
         if not result.duplicate:
             self._imports.note_recorded(message, seq=result.entry.seq)
+        # An explicitly reported daily sleep interval is detected data, never an owner pin.
+        # Replayed inbound events retry this hook; the ledger sequence rejects older patterns.
+        message = result.entry.message  # retries use the ledger copy, never a re-sent payload
+        if message.type.endswith(".sleep_pattern") and "quiet_hours" in message.payload:
+            try:
+                hours = QuietHours.model_validate(message.payload["quiet_hours"])
+            except ValueError:
+                pass  # malformed optional pattern does not discard the observation
+            else:
+                await self._interruptions.detect(message.space, hours, message.id, result.entry.seq)
         return Ingested(entry=result.entry, duplicate=result.duplicate)
 
     async def register_manifest(self, manifest: AppManifest) -> ManifestReceipt:
@@ -416,6 +429,18 @@ class EpistemicCore:
     async def pin_timezone(self, space: str, name: str | None) -> UserZone:
         """Pin the user's zone in ``space`` (``None`` unpins; owner only)."""
         return await self._zones.pin(space, name)
+
+    async def interruption_budget(self, space: str) -> dict[str, Any]:
+        """The owner's effective quiet hours and daily interruption cap."""
+        return await self._interruptions.get(space)
+
+    async def pin_interruptions(self, space: str, setting: OwnerSetting) -> dict[str, Any]:
+        """Pin or unpin fields only on an owner action."""
+        return await self._interruptions.pin(space, setting)
+
+    async def release_interruptions(self, space: str) -> dict[str, Any]:
+        """The durable, budgeted allowances for the desktop's release timer."""
+        return await self._interruptions.release(space)
 
     async def proactivity(self, space: str) -> dict[str, Any]:
         """How readily PPMA acts on its own in ``space``, and the last week's counts (#820)."""

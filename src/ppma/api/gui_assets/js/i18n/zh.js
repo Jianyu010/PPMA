@@ -4,6 +4,23 @@
 // The body between the braces is strict JSON (double quotes, no trailing comma):
 // scripts/i18n_report.py and tests/api/test_i18n.py read it as JSON.
 export default {
+  "Interruptions": "打扰设置",
+  "The feed always updates. Banners and question windows wait during quiet hours or after your daily limit.": "动态会照常更新。安静时段或达到每日上限后，通知横幅和提问窗口将推迟显示。",
+  "Timezone: {zone}. Reserved today: {used}. Quiet hours: {source}.": "时区：{zone}。今日已占用：{used} 次。安静时段来源：{source}。",
+  "Quiet hours start": "安静时段开始",
+  "Quiet hours end": "安静时段结束",
+  "Daily interruption limit": "每日打扰上限",
+  "Equal start and end times turn quiet hours off. A limit of zero holds all interruptions.": "开始与结束相同则关闭安静时段。上限为零则暂停所有打扰。",
+  "Save and pin": "保存并固定",
+  "Use detected quiet hours": "使用检测到的安静时段",
+  "Use the dial's daily limit": "使用主动程度对应的上限",
+  "Interruption settings saved.": "打扰设置已保存。",
+  "Pin quiet hours from {start} to {end}?": "将安静时段固定为 {start} 至 {end}？",
+  "Confirm quiet hours": "确认安静时段",
+  "pinned": "你固定的设置",
+  "detected": "自动检测",
+  "default": "默认值",
+
   " (ref: {ref})": "（编号：{ref}）",
   " Finish in your browser with the Google address you added as a test user. You can close this panel: PPMA keeps waiting. ": "请在浏览器里用你加为测试用户的 Google 账号完成登录。这个面板可以先关掉，PPMA 会一直等着。",
   " Starting {name}; it shows up above to link in a moment.": "正在启动 {name}，稍后会出现在上方，届时即可连接。",

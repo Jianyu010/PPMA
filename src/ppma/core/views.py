@@ -221,7 +221,9 @@ class Views:
                 found.extend(entry.message.resources)
         return found
 
-    async def feed_items(self, space: str, *, now: datetime | None = None) -> list[dict[str, Any]]:
+    async def feed_items(
+        self, space: str, *, now: datetime | None = None, full: bool = False
+    ) -> list[dict[str, Any]]:
         """The PPMA app's home feed (``core.feed``): every notice PPMA issued for the user and
         the inbox's questions (#738). Only PPMA's own command records are read, never an app's
         feed contents. An answered question's answer is read from its ``command.outcome`` on
@@ -246,6 +248,7 @@ class Views:
             labels,
             answers,
             now if now is not None else datetime.now(UTC),
+            **({"limit": None} if full else {}),
         )
 
     async def decided_on(self, space: str, event_ids: Iterable[str]) -> set[str]:

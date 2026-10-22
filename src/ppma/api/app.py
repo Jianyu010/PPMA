@@ -30,6 +30,7 @@ from ppma.api.feed import feed_router
 from ppma.api.gui import mount_gui
 from ppma.api.imports import imports_router
 from ppma.api.inbox import Inbox
+from ppma.api.interruptions import interruptions_router
 from ppma.api.local import LocalState, local_router, loopback_only
 from ppma.api.proactivity import proactivity_router
 from ppma.api.sse import frame, with_heartbeats
@@ -613,6 +614,7 @@ def create_app(
         app.include_router(local_router(guards))
         app.include_router(timezone_router(guards))
         app.include_router(proactivity_router(guards))
+        app.include_router(interruptions_router(views, guards, inbox))
         app.include_router(imports_router(guards))
         app.include_router(feed_router(views, guards, inbox))
         if apps is not None:
