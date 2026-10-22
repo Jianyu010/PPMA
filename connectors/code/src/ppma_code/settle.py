@@ -201,6 +201,7 @@ def fold(changes: Sequence[Change]) -> Folded:
     view = {k: v for k, v in newest.payload.items() if k in COMMON and _github(newest)}
     payload = {**{k: v for k, v in lead.payload.items() if k not in view}, **view}
     rest = [change for change in kept if change is not lead]
+    payload.pop("also_omitted", None)  # a re-folded settled report's count is stale (#1213)
     payload["also"] = [_also(change) for change in rest[-MAX_ALSO:]]
     if len(rest) > MAX_ALSO:
         payload["also_omitted"] = len(rest) - MAX_ALSO

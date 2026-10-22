@@ -204,6 +204,18 @@ def test_a_fold_within_the_also_cap_leaves_nothing_out() -> None:
     jsonschema.validate(report.payload, declared(report.type))
 
 
+def test_a_refold_drops_the_settled_leads_stale_also_omitted() -> None:
+    settled = fold([local("commit_made", i, f"a{i}", f"subject {i}") for i in range(26)]).report
+    assert settled.payload["also_omitted"] == 5
+    folded = fold([local("commit_made", 10, "z1", "older"), settled])
+    report = folded.report
+    assert report.type == f"{APP}.commit_made"
+    assert [a["sha"] for a in report.payload["also"]] == ["z1"]
+    assert "also_omitted" not in report.payload
+    assert folded.omitted == ()
+    jsonschema.validate(report.payload, declared(report.type))
+
+
 def test_the_settler_holds_until_quiet_or_too_long_and_lets_urgent_through() -> None:
     settler = Settler()
     settler.add([pr("pr_updated", 0)], T0)
@@ -357,6 +369,69 @@ def test_the_replay_counts_what_the_also_cap_left_out() -> None:
     assert sum(result.folded.values()) + sum(result.omitted.values()) == 25
     text = replay.render(result, asks_per_event=2.62, entries_per_event=0.56)
     assert "| **all** | **26** | **1** | **20** | **5** | **0** | **0** |" in text
+
+
+def test_the_replay_counts_a_settled_reports_own_omitted() -> None:
+    settled = fold([local("commit_made", i, f"a{i}", f"subject {i}") for i in range(26)]).report
+    result = replay.replay([settled])
+    assert sum(result.before.values()) == 1
+    assert result.after == {f"{APP}.commit_made": 1}
+    assert sum(result.folded.values()) == MAX_ALSO
+    assert result.omitted == {f"{APP}.commit_made": 5}
+    counted = sum(result.after.values()) + sum(result.folded.values())
+    assert counted + sum(result.omitted.values()) == 26
+
+
+def test_a_refold_does_not_double_count_a_settled_reports_omitted() -> None:
+    settled = fold(
+        [
+            pr(
+                "review_submitted",
+                i,
+                reviewer=f"r{i}",
+                review="COMMENTED",
+                review_id=i,
+                body="note",
+                truncated=False,
+            )
+            for i in range(26)
+        ]
+    ).report
+    assert settled.payload["also_omitted"] == 5
+    more = [
+        pr(
+            "review_submitted",
+            26 + i,
+            reviewer=f"s{i}",
+            review="COMMENTED",
+            review_id=100 + i,
+            body="more",
+            truncated=False,
+        )
+        for i in range(25)
+    ]
+    result = replay.replay([settled, *more])
+    assert sum(result.before.values()) == 26
+    assert sum(result.after.values()) == 1
+    assert result.omitted == {f"{APP}.review_submitted": 5}
+    counted = sum(result.after.values()) + sum(result.folded.values())
+    assert counted + sum(result.omitted.values()) == 26
+
+
+def test_render_names_urgent_changes_the_also_cap_left_out() -> None:
+    changes = [pr("checks_failed", 0, checks="failing", failing=["t"])] + [
+        pr("assignees_changed", i, assignees=[f"u{i}"], added=[f"u{i}"], removed=[])
+        for i in range(1, 26)
+    ]
+    folded = fold(changes)
+    assert folded.report.type == f"{APP}.checks_failed"
+    assert [c.type for c in folded.omitted] == [f"{APP}.assignees_changed"] * 5
+    result = replay.Replay()
+    replay._count(result, folded)
+    text = replay.render(result, asks_per_event=2.62, entries_per_event=0.56)
+    line = next(row for row in text.splitlines() if row.startswith("Urgent changes"))
+    assert "Urgent changes dropped: none" in line
+    assert f"{APP}.assignees_changed" in line
 
 
 def test_a_failure_on_an_older_head_does_not_name_the_report() -> None:
