@@ -57,10 +57,12 @@ async def check(
     if entry is None:
         raise ValueError(f"no entry {entry_id!r} in space {space!r}")
     whole = exit_slice.fits(space_view.external, space_view.open_work)
+    # ``fits`` already rendered the whole surface, the check's biggest cost: when it does not
+    # fit, the neighbourhood is picked without asking again (#1228).
     shown_entries = (
         list(space_view.external)
         if whole
-        else exit_slice.select(entry, space_view.external, space_view.open_work)
+        else exit_slice.slice_neighbours(entry, space_view.external, space_view.open_work)
     )
     if whole and layouts is not None:
         surface = prompts.stable_surface_block(
