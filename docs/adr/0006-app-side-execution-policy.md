@@ -44,7 +44,10 @@ which should stay threshold-routed. A send cannot be taken back.
    `external`.
 2. **`send` is a hard floor.** `should_auto_execute` returns false for it whatever the
    confidence and the entry: learned (`policy.set_threshold`) or user-pinned. The user approves
-   each send. Changing that would need a superseding decision, not a policy row.
+   each send. Changing that would need a superseding decision, not a policy row. The rule is
+   default-deny: only `create`, `update`, `delete` and `external` are threshold-routed. An app
+   SDK registers a send handler only with a reconcile hook, so an interrupted send is checked,
+   never retried blind.
 3. `external` is unchanged: auto-execute iff confidence ≥ threshold and nothing else forbids it.
    This amendment sets only the floor; defaults per effect belong to ADR-0045 (#1031).
 4. **Future candidates, not changed now:** posting a non-draft GitHub review or issue comment is

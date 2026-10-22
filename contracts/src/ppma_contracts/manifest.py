@@ -276,9 +276,15 @@ def should_auto_execute(confidence: float, entry: PolicyEntry, tool: ToolDecl) -
     """
     if tool.effect == ToolEffect.NONE:
         return True
-    if tool.effect == ToolEffect.SEND:
+    if tool.effect not in _THRESHOLD_ROUTED:  # default-deny: `send`, and any effect added later
         return False
     return confidence >= entry.threshold and not entry.always_ask and not tool.requires_confirmation
+
+
+_THRESHOLD_ROUTED = frozenset(
+    {ToolEffect.CREATE, ToolEffect.UPDATE, ToolEffect.DELETE, ToolEffect.EXTERNAL}
+)
+"""The effects confidence may auto-execute; every other effect but ``none`` is always asked."""
 
 
 def apply_learned_threshold(entry: PolicyEntry, threshold: float, always_ask: bool) -> PolicyEntry:

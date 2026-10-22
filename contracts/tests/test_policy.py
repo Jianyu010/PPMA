@@ -146,3 +146,13 @@ def test_a_reader_from_before_send_refuses_it_rather_than_reading_it_as_external
 
     with pytest.raises(ValidationError):
         OldTool.model_validate({"effect": "send"})
+
+
+def test_the_rule_is_default_deny_for_effects_it_does_not_route() -> None:
+    # #1033 review F2: only create/update/delete/external are threshold-routed; `none` always runs
+    # and anything else (today `send`) is always asked, so a later effect starts out asked.
+    routed = {ToolEffect.CREATE, ToolEffect.UPDATE, ToolEffect.DELETE, ToolEffect.EXTERNAL}
+    for effect in ToolEffect:
+        tool = _tool(effect=effect, default_threshold=0.0)
+        auto = should_auto_execute(1.0, PolicyEntry.from_tool(tool), tool)
+        assert auto is (effect is ToolEffect.NONE or effect in routed), effect

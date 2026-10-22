@@ -186,7 +186,8 @@ PPMA emits instructions + confidence. **The app decides auto-execute vs ask** (A
 - Tools with `effect: send` are **always asked**, whatever the confidence, a learned threshold or
   a user-pinned entry (PPMA#1033, ADR-0006 Amendment 1: PPMA never sends in the user's name
   without asking). Like
-  `requires_confirmation`, it is a hard floor no `policy.set_threshold` can lower.
+  `requires_confirmation`, it is a hard floor no `policy.set_threshold` can lower. The threshold
+  rule applies only to `create`, `update`, `delete` and `external`: any other effect is asked.
 - Always report a `command.outcome`, including `path: auto|asked`. Outcomes are the labels
   PPMA calibrates confidence and learns thresholds from.
 - Defaults come from the manifest. PPMA updates learned entries with `policy.set_threshold`.
