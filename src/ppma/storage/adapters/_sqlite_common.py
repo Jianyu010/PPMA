@@ -17,6 +17,7 @@ import json
 import os
 import sqlite3
 import threading
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from types import TracebackType
@@ -25,6 +26,16 @@ from typing import Any, Self, TypeVar
 from ppma.storage.ports.read import CommitProvenance
 
 _T = TypeVar("_T")
+
+_WAL_SWITCH_RETRY_DELAYS: tuple[float, ...] = (0.01, 0.02, 0.05, 0.1, 0.2, 0.4, 0.8)
+"""Backoff between WAL-switch retries (#1133). ``PRAGMA journal_mode = WAL`` can return
+SQLITE_BUSY at once, regardless of ``busy_timeout``, while another connection holds the
+database; these sleeps bound the total retry window to ~1.6s."""
+
+
+def _is_busy(exc: sqlite3.Error) -> bool:
+    """Whether ``exc`` is a BUSY-class error (primary code SQLITE_BUSY, #1133)."""
+    return (exc.sqlite_errorcode & 0xFF) == sqlite3.SQLITE_BUSY
 
 
 class StorageClosedError(RuntimeError):
@@ -85,7 +96,14 @@ class SqliteStoreBase:
         self._owns_connection = connection is None
         if connection is None:
             db_path = ":memory:" if path is None else str(path)
-            connection = sqlite3.connect(db_path, check_same_thread=False, isolation_level=None)
+            # timeout installs the busy handler before the first statement runs, so the
+            # pragmas, the WAL switch and the schema below all wait under it (#1133).
+            connection = sqlite3.connect(
+                db_path,
+                check_same_thread=False,
+                isolation_level=None,
+                timeout=busy_timeout,
+            )
         self._conn = connection
         self._db_lock = threading.Lock()
         self._gate = asyncio.Lock()
@@ -95,12 +113,57 @@ class SqliteStoreBase:
         with self._db_lock:
             self._conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout * 1000)}")
             self._conn.execute("PRAGMA foreign_keys = ON")
-            with contextlib.suppress(sqlite3.DatabaseError):
-                # :memory: and some filesystems do not support WAL; either is fine here.
+            self._switch_to_wal()
+            self._create_schema()
+
+    def _switch_to_wal(self) -> None:
+        """Switch to WAL, retrying BUSY with a bounded backoff (#1133).
+
+        The journal-mode switch needs exclusive access and can return SQLITE_BUSY at
+        once, regardless of ``busy_timeout``, while another connection holds the
+        database — typically several processes opening one fresh file. Dropping the
+        switch there used to leave the file in rollback mode, where concurrent opens
+        starve each other's schema statements past the busy timeout. Retry a bounded
+        number of times, then keep the old tolerance: other failures (in-memory
+        databases, filesystems without WAL support) stay suppressed, either mode works.
+        """
+        delays = _WAL_SWITCH_RETRY_DELAYS
+        while True:
+            try:
                 self._conn.execute("PRAGMA journal_mode = WAL")
+                return
+            except sqlite3.DatabaseError as exc:
+                if not delays or not _is_busy(exc):
+                    return
+                time.sleep(delays[0])
+                delays = delays[1:]
+
+    def _create_schema(self) -> None:
+        """Apply ``_SCHEMA_SQL`` inside one BEGIN IMMEDIATE transaction (#1133).
+
+        Plain autocommit DDL reads the schema and only then upgrades each statement to
+        a write lock, so under contention every statement risks the upgrade path SQLite
+        refuses at once (it skips the busy handler to avoid a read/write deadlock) and
+        burns its own wait. BEGIN IMMEDIATE takes the write lock up front — through the
+        busy handler — before any schema read, and one wait covers the whole schema. An
+        injected connection that is already inside a transaction keeps it: the DDL joins
+        the caller's transaction, which stays theirs to commit.
+        """
+        began = False
+        if not self._conn.in_transaction:
+            self._conn.execute("BEGIN IMMEDIATE")
+            began = True
+        try:
             for statement in self._SCHEMA_SQL.split(";"):
                 if statement.strip():
                     self._conn.execute(statement)
+        except BaseException:
+            if began:
+                with contextlib.suppress(sqlite3.Error):
+                    self._conn.execute("ROLLBACK")
+            raise
+        if began:
+            self._conn.execute("COMMIT")
 
     async def _run(self, fn: Callable[..., _T], *args: Any) -> _T:
         """Run synchronous ``fn(conn, *args)`` in a worker thread, serialized and close-safe.
