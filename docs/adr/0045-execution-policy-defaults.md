@@ -96,13 +96,13 @@ the bridge already does; #1102 and #1103 keep a test for each side. The refusal 
 owner command of point 3, which the refusal does not apply to.
 
 - **Stricter at once.** Calibration cannot see a wrong `auto` command (it is not a label). So the
-  threshold is what learns from them: when the user undoes or corrects a command that ran `auto`
-  (a `user.correction`, or an app event saying the user reverted or edited its effect, either
-  linked to that command's id), PPMA raises that tool's threshold by 0.1 (capped at 0.95), at once, and tells the
-  user in the feed. The penalty is keyed to the auto-executed command's id: one wrong command is
-  penalised once, however many of those signals it produces. A later, separate command on the
-  same object that the user rejects says nothing about the earlier one and is not counted
-  against it: it is an ordinary judged label for its own tool.
+  threshold is what learns from them: when the user undoes or corrects a command that ran `auto` (a
+  `user.correction`, or an app event saying the user reverted or edited its effect, either linked to
+  that command's id), PPMA raises that tool's threshold by 0.1 (capped at 0.95), at once, and tells
+  the user in the feed. The penalty is keyed to the auto-executed command's id: one wrong command is
+  penalised once, however many of those signals it produces. A later, separate command on the same
+  object that the user rejects says nothing about the earlier one and is not counted against it: it
+  is an ordinary judged label for its own tool.
 - **Looser slowly.** PPMA lowers a threshold by 0.05 only when, for that tool, the last 10 judged
   asks were at least 90 % `executed` as issued, at most once per 7 days, and never below the
   effect's floor (create 0.5, update 0.6, irreversible update, delete and external 0.75). It
@@ -143,11 +143,12 @@ its own settings screen may also show and edit its table; either way the app emi
 
 Getting the user's edit to the app needs a contract addition: the apps report their table (a
 `policy.changed` per row on link, or a `policy` resource), and the owner's edit in PPMA's GUI
-reaches the app as an owner command, distinct from `policy.set_threshold`, that carries the
-whole row: `origin: user, pinned: true` for an edit, and `origin: learned, pinned: false` with the
-clamped values above for an unpin. The app applies it to a pinned row too, since it is the pin's
-owner speaking. That command is issued only from an owner action on `/_local`, never from a model
-decision, so it is not a way around invariant 11; #1104 tests that a pinned row can be unpinned. Its shape is the follow-up's design work (a contract change: minor bump).
+reaches the app as an owner command, distinct from `policy.set_threshold`, that carries the whole
+row: `origin: user, pinned: true` for an edit, and `origin: learned, pinned: false` with the clamped
+values above for an unpin. The app applies it to a pinned row too, since it is the pin's owner
+speaking. That command is issued only from an owner action on `/_local`, never from a model
+decision, so it is not a way around invariant 11; #1104 tests that a pinned row can be unpinned. Its
+shape is the follow-up's design work (a contract change: minor bump).
 
 Alternatives: each app shows its own (ADR-0006's picture; impossible for headless connectors);
 numbers only (precise, unreadable); no pin, only edit (then learning overwrites the user's edit
@@ -176,17 +177,16 @@ bug and could auto-execute).
   - `pinned_quiet_hours`, `pinned_cap`: written only by an owner action, like the dial
     (`settings/proactivity`). Detection and learning never write or clear them (invariant 11),
     and a pinned value always wins over a detected one.
-- **What it governs.** What reaches the user *with a sound or a window*: Notification Center
-  banners and question windows from `ui.notify`, `ui.ask` and briefs. During quiet hours, or once
-  the cap is reached, PPMA still decides and the feed still lists the item at once (ADR-0038
-  Amendment 1 is kept for the feed), but the banner and window are held until the next allowed
-  moment: the end of quiet hours for an item held by them, and for an item held by the cap, the
-  next day's first moment outside quiet hours (the cap counts per day in the user's zone and
-  resets at local midnight). Held items are then shown in order, only up to what is left of the
-  new day's cap; the rest stay held for the next allowed moment, so a busy night never ends in a
-  burst above the cap. An item whose deadline passes while held is not shown: a question expires as silence
-  (ADR-0011), a notice stays only in the feed. Commands that run `auto` in an app interrupt no
-  one and are not counted.
+- **What it governs.** What reaches the user *with a sound or a window*: Notification Center banners
+  and question windows from `ui.notify`, `ui.ask` and briefs. During quiet hours, or once the cap is
+  reached, PPMA still decides and the feed still lists the item at once (ADR-0038 Amendment 1 is
+  kept for the feed), but the banner and window are held until the next allowed moment: the end of
+  quiet hours for an item held by them, and for an item held by the cap, the next day's first moment
+  outside quiet hours (the cap counts per day in the user's zone and resets at local midnight). Held
+  items are then shown in order, only up to what is left of the new day's cap; the rest stay held
+  for the next allowed moment, so a busy night never ends in a burst above the cap. An item whose
+  deadline passes while held is not shown: a question expires as silence (ADR-0011), a notice stays
+  only in the feed. Commands that run `auto` in an app interrupt no one and are not counted.
 - **Defaults.** Quiet hours detected, else 22:00–07:00; cap 10 per day at Balanced. The cap is
   per proactivity level (Quiet 3, Active 15, Eager 20) unless pinned.
 - **No bypass in v0.** An answer to the user's own request is not an interruption (they are
