@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -228,6 +229,30 @@ def test_symlink_escape_is_skipped(tmp_path: Path) -> None:
     _state, changes = _stable(scanner, VaultState())
     assert [change.payload["path"] for change in changes] == ["visible.md"]
     assert all("secret" not in str(change.payload) for change in changes)
+
+
+def test_windows_junction_outside_approved_vault_is_not_traversed(tmp_path: Path) -> None:
+    if os.name != "nt":
+        pytest.skip("Windows junction behavior is Windows-specific")
+    root = tmp_path / "vault"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / ".gitignore").write_text("*.md\n", encoding="utf-8")
+    (outside / "secret.md").write_text("# Outside secret\n", encoding="utf-8")
+    junction = root / "linked"
+    result = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(junction), str(outside)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode:
+        pytest.skip("this Windows runner cannot create a directory junction")
+    (root / "visible.md").write_text("# Visible\n", encoding="utf-8")
+    _, changes = _stable(Scanner(root), VaultState())
+    assert [change.payload["path"] for change in changes] == ["visible.md"]
+    assert "Outside secret" not in str(changes)
 
 
 def test_scan_limit_fails_without_partial_results(tmp_path: Path) -> None:
