@@ -289,6 +289,37 @@ def test_unanchored_suggestion_requires_explicit_eligible_conversation_reply() -
         assert "F2" in _reason(gh)
 
 
+def test_an_inline_finding_is_answered_by_a_pr_conversation_comment() -> None:
+    """The answer the gate wakes on is a conversation comment, with or without a thread (#943)."""
+    gh = FakeGitHub()
+    gh.review_list = [_findings_review("F1")]
+    gh.thread_list = [_thread("F1")]
+    assert "F1" in _reason(gh)
+    gh.discussion_list = [_comment("F1: the contract already covers it, no code change needed.")]
+    gh.posted.clear()
+    assert _state(gh) == "success"
+
+
+def test_the_pending_status_names_the_route_that_wakes_the_gate() -> None:
+    """The instruction fits the 140-character status, so truncation never hides it (#943)."""
+    tail = "answer in a PR comment 'F<n>: <fix or reason>' or resolve its thread"
+    for first in (1, 1000):  # three- and four-digit IDs take more of the budget
+        gh = FakeGitHub()
+        gh.review_list = [_findings_review(*(f"F{i}" for i in range(first, first + 9)))]
+        reason = _reason(gh)
+        assert len(reason) <= 140
+        assert reason.endswith(tail)
+        assert f"F{first}, F{first + 1}" in reason
+        assert ", …" in reason  # the rest of the IDs are elided, never the instruction
+
+    gh = FakeGitHub()  # the ledger caps no ID's length, so even one can exhaust the budget
+    gh.review_list = [_findings_review("F" + "9" * 60)]
+    reason = _reason(gh)
+    assert len(reason) <= 140
+    assert reason.endswith(tail)
+    assert "F" + "9" * 60 not in reason
+
+
 def test_all_open_findings_need_acknowledgment_not_just_one() -> None:
     gh = FakeGitHub()
     gh.review_list = [_findings_review("F1", "F2", closed_ids=("F3",))]

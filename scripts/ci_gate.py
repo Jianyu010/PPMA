@@ -40,9 +40,10 @@ only when ``github-actions[bot]`` posted it with the head's marker while a succe
 missing keeps the gate pending (fail closed); ``ready`` stays the route a person can always take.
 It runs when a tier-1 run or the review finishes (``workflow_run``), when ``pr/hold`` changes or the
 PR becomes or stops being a draft, when a PR conversation comment changes, on a manual dispatch
-from ``main``, and periodically over the PRs it posted (``--all``). The sweep is still needed for
-inline review replies and thread resolution because their Actions events do not run trusted main
-code.
+from ``main``, and periodically over the PRs it posted (``--all``). A finding is answered by a
+conversation comment beginning ``F2: <fix or reason>``, which wakes this route at once (ADR-0021
+Amendment 9); an inline review reply or a resolved thread is accepted too, but only the sweep
+catches those, because their Actions events do not run trusted main code.
 A base change makes the earlier tier 1 and review stale until a new push, so ``guard`` sets the
 gate of a retargeted PR the automatic route made green to pending at once, and ``auto`` posts
 success only when a fresh read shows the head and base it judged. The sweep does not wait for
@@ -79,6 +80,7 @@ HOLD = "pr/hold"
 HOLD_NAMES = frozenset({HOLD, "hold"})
 CONTEXT = "merge-gate"
 WAITING = "waiting for tier 1 and the AI review on this commit"
+STATUS_LIMIT = 140  # GitHub keeps 140 characters of a commit status description
 REVIEW_WORKFLOW = "opencode-review.yml"
 REVIEW_AUTHOR = "github-actions[bot]"
 REVIEW_MARKER = re.compile(r"<!--\s*opencode-review:sha=([0-9a-f]{40})\s*-->")
@@ -311,7 +313,7 @@ class GitHub:
         body: dict[str, str] = {
             "state": state,
             "context": CONTEXT,
-            "description": description[:140],
+            "description": description[:STATUS_LIMIT],
         }
         if url:
             body["target_url"] = url
@@ -598,8 +600,11 @@ def review_finding_problems(
 
     The review is authenticated separately by review_problems. The reviewer's own ledger
     identifies F1/F2 across rounds; random PR text or a verdict line cannot erase findings.
-    Thread replies must come from the PR author or repository owner; body-only findings are
-    answered by a conversation comment beginning with 'F2: <reason or fix>'.
+    Any finding, with or without an inline thread, is answered by a resolved thread, an
+    author/owner reply in its thread, or a conversation comment beginning with
+    'F2: <reason or fix>' posted after the review (ADR-0021 Amendment 9). Only the conversation
+    comment runs trusted main code and wakes the gate at once; a reply or resolution waits for
+    the 15-minute sweep.
     """
     sha, number = pull["head"]["sha"], int(pull["number"])
     own = [
@@ -650,14 +655,22 @@ def review_finding_problems(
             matches = FINDING_REPLY.findall(str(comment.get("body") or ""))
             answered.update(fid.upper() for fid in matches)
     missing = sorted(outstanding - answered, key=lambda fid: int(fid[1:]))
-    return (
-        [
-            f"{len(missing)} unanswered OpenCode finding(s): {', '.join(missing[:8])}; "
-            "reply with the fix or reason, or resolve each inline thread"
-        ]
-        if missing
-        else []
-    )
+    if not missing:
+        return []
+    # Show as many IDs as fit with the instruction, which names the one route that re-evaluates
+    # at once: a status description keeps STATUS_LIMIT characters, and longer IDs take more of it.
+    instruction = "answer in a PR comment 'F<n>: <fix or reason>' or resolve its thread"
+    count = len(missing)
+    while True:
+        shown = ", ".join(missing[:count]) + (", …" if count < len(missing) else "")
+        message = f"{len(missing)} unanswered OpenCode finding(s): {shown}; {instruction}"
+        if len(AUTO_PENDING + message) <= STATUS_LIMIT:
+            return [message]
+        if count == 1:
+            # The ledger's IDs have no length cap (F[1-9][0-9]*), so drop the IDs, not the
+            # instruction: the author acts on the route, and the review lists every ID anyway.
+            return [f"{len(missing)} unanswered OpenCode finding(s); {instruction}"]
+        count -= 1
 
 
 def verdict(body: str) -> str:
@@ -813,7 +826,7 @@ def _judge(
     # author or agent sees a red check to act on (#1063); everything else waits as pending.
     failed = is_stale_verdict(problems[0]) or problems[0].startswith(RELEVANCE_EXHAUSTED)
     description = f"{AUTO_PENDING}{problems[0]}"
-    if gh.gate_description(pull["head"]["sha"]) != description[:140]:
+    if gh.gate_description(pull["head"]["sha"]) != description[:STATUS_LIMIT]:
         _post(gh, pull, "failure" if failed else "pending", description, run_url, required)
     if failed:  # every judgement, so a comment whose first post failed is retried; it dedupes
         relevance_failed(gh, pull, problems[0])
@@ -943,7 +956,8 @@ SWEEP_SLOT_S = 900  # the schedule's interval; the starting PR moves on by one e
 def sweep(gh: GitHub, required: list[str], run_url: str, budget_s: float = SWEEP_BUDGET_S) -> None:
     """Re-evaluate every open PR whose ``merge-gate`` the automatic route posted.
 
-    PR conversation comment changes wake the trusted main workflow directly. Inline review replies
+    PR conversation comment changes wake the trusted main workflow directly, and that includes the
+    answer to a finding that has an inline thread (ADR-0021 Amendment 9). Inline review replies
     and thread resolution do not run trusted main code, so the scheduled sweep catches them. The
     sweep never waits for ``mergeable``, starts no PR after
     ``budget_s`` seconds and makes no API
@@ -1096,7 +1110,7 @@ def finish(
 
         stale = relevance_problems(gh, pr)
         if stale:
-            gh.status(sha, "pending", stale[0][:140], run_url)
+            gh.status(sha, "pending", stale[0][:STATUS_LIMIT], run_url)
         else:
             gh.status(sha, "success", "reviewed, tier 1 and scenario gate passed", run_url)
     else:
