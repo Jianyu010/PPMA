@@ -38,7 +38,7 @@ from ppma_contracts.envelope import Message
 
 NOISE_WAKE_EVERY = timedelta(days=1)
 
-OWNER_LIFT_REASON = "the owner stopped this filter on the Privacy page"
+OWNER_LIFT_REASON = "the owner stopped this filter (Stop filtering)"
 """``lifted_reason`` of a filter the owner lifted (ADR-0042 Amendment 2)."""
 
 
@@ -259,8 +259,8 @@ class Filtering:
             return decision(
                 decision_id,
                 rationale=(
-                    f"the owner stopped intake filter {filter_id} ({found.match}) on the "
-                    "Privacy page" + (f", reading {again} held event(s) again" if again else "")
+                    f"the owner stopped intake filter {filter_id} ({found.match})"
+                    + (f", reading {again} held event(s) again" if again else "")
                 ),
                 basis=(BasisRef("owner", f"filter:{filter_id}"), BasisRef("filter", filter_id)),
                 deltas=lifted.deltas,
@@ -276,7 +276,7 @@ class Filtering:
     async def report(self, space: str) -> list[dict[str, Any]]:
         """Every filter of ``space``, active first, with what it held: the owner's answer to
         "why did PPMA not read X?" (``GET /_local/filters``). ``holds`` and ``except`` are its
-        match and exceptions in the user's words, as the Privacy page shows them (#1149)."""
+        match and exceptions in the user's words, as Configure app shows them (#1149)."""
         state = self._commit.state
         found = await filters.load_filters(state, space)
         held = await filters.load_held(state, space)

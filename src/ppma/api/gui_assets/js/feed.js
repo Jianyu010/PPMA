@@ -19,7 +19,7 @@ const POSTED_KEPT_MS = 60000;
 const SEVERITY_TEXT = { warning: t("warning"), critical: t("critical") };
 export function renderFeed(root, { openApps, linked = () => 0, notice = null }) {
   // linked() is null until the app list first answers: the feed then shows no empty state yet,
-  // so a returning user never sees "Link your apps" flash before their apps are known.
+  // so a returning user never sees "Configure app" flash before their apps are known.
   let items = [];
   const openWhy = new Set();
   const openDetails = new Set();
@@ -201,7 +201,7 @@ export function renderFeed(root, { openApps, linked = () => 0, notice = null }) 
       ),
       h("p", { class: "empty-title", role: "status" }, modelCopy()?.title ?? t("PPMA is listening.")),
       h("p", { class: "empty-text" }, modelCopy()?.detail ?? t("Link an app and what PPMA notices, suggests and asks will show up here.")),
-      h("button", { class: "btn btn-primary", type: "button", onclick: openApps }, icon("link", 16), t("Link your apps")),
+      h("button", { class: "btn btn-primary", type: "button", onclick: openApps }, icon("link", 16), t("Configure app")),
       sources.feed.mode === "preview" &&
         h("p", { class: "fineprint" }, ...tx("Feed not connected yet: {reason}.", { reason: sources.feed.reason })),
     );

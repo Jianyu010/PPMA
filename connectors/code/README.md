@@ -16,7 +16,7 @@ With none saved and none given, the connector exits with a clear message.
 
 ## Change the repositories later (#663)
 
-- **In PPMA:** *Link your apps* → **Git & GitHub** → *Repositories* lists the watched ones, with
+- **In PPMA:** *Configure app* → **Git & GitHub** → *Repositories* lists the watched ones, with
   *Add a folder…* (the desktop app's folder picker; a path field in a browser) and *Remove*. The
   request goes PPMA `/_local/apps/code/folders` → the bridge (which holds the pairing key) → the
   connector's own `/_ppma/folders` routes on its pairing port, behind that key.
@@ -30,7 +30,7 @@ while it was stopped. A repository added after the first report is watched **fro
 reflog lines are not imported (only the first link imports 30 days). One added before the first
 report joins that history import. A removed one's cursors are dropped, so adding it back later also
 starts from then. Then open PPMA →
-*Link your apps* → **Git & GitHub** → Link. Linking imports the last 30 days of each reflog and
+*Configure app* → **Git & GitHub** → Link. Linking imports the last 30 days of each reflog and
 every issue or pull request involving the user as one import session; after that it polls every
 `--poll` seconds (default 60).
 
@@ -72,7 +72,7 @@ ppma-code.exe --repo 'E:\code\project' --login on
 ```
 
 The second command saves the repository and starts the connector now and at the next user login.
-Open PPMA → *Link your apps* → **Git & GitHub** → Link. To add another repository later, use
+Open PPMA → *Configure app* → **Git & GitHub** → Link. To add another repository later, use
 *Repositories* on the linked app, or `ppma-code.exe --add-repo 'E:\code\another-project'`.
 `ppma-code.exe --login off` stops the connector and removes its login task; it keeps the saved
 token, repositories, connector data and link. Re-running `scripts/install.ps1` upgrades the

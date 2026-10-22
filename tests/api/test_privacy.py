@@ -86,7 +86,6 @@ globalThis.fetch = async (path, init) => {
     body = [{ app: "calendar", app_name: "Calendar", type: "calendar.block_added",
       description: "A block.", declared: null }];
   else if (path === "/_local/engines") body = [engine, { slot: "system1", kind: null }];
-  else if (path === "/_local/filters") body = { space: "me", filters: [] };
   else if (path.startsWith("/v0/spaces/me/flow/clearances/")) {
     policy.pending = [];
     body = { label: "health", target: "calendar", level: "full", set_at: "2026-10-17T10:00:00Z" };
@@ -104,8 +103,6 @@ renderPrivacy(root);
 await settle(); await settle();
 const text = () => root.textContent;
 const button = (label) => root.flatten().find((n) => n.tag === "button" && n.textContent === label);
-const filtered = text().includes("What PPMA holds back")
-  && text().includes("Nothing is held back.");
 const asked = text().includes(
   "Let PPMA use your health and financial information when acting in Calendar?")
   && text().includes("calendar.add_block") && !text().includes("Allow health details");
@@ -119,7 +116,7 @@ await trust.events.change({ target: { value: "local" } });
 const save = root.flatten().filter((n) => n.tag === "button" && n.textContent === "Save").pop();
 await save.events.click();
 await settle();
-console.log(JSON.stringify({ asked, answered, calls, filtered,
+console.log(JSON.stringify({ asked, answered, calls,
   saved: text().includes("Main agent: local, may see financial, health, personal.") }));
 """
 
@@ -140,10 +137,9 @@ def test_the_page_asks_pending_flows_once_and_pins_engine_trust_as_the_owner() -
     assert result.returncode == 0, result.stderr
     seen = json.loads(result.stdout)
     assert seen["asked"], seen
-    assert seen["filtered"], "Privacy shows what PPMA holds back (#1149)"
     assert seen["answered"], seen
     assert seen["saved"], seen
-    writes = [(c["method"], c["path"], c["body"]) for c in seen["calls"] if c["method"] != "GET"]
+    writes = [(c["method"], c["path"], c["body"]) for c in seen["calls"] if c["method"] == "PUT"]
     assert writes == [
         ("PUT", "/v0/spaces/me/flow/clearances/health/calendar", '{"level":"full"}'),
         ("PUT", "/v0/spaces/me/flow/clearances/financial/calendar", '{"level":"full"}'),

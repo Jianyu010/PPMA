@@ -151,18 +151,19 @@ and answers a lift. That costs a model call, is slower, and can be refused or mi
 screen shows a filter PPMA learned, so a learned filter is invisible unless the owner reads
 `GET /_local/filters`.
 
-1. **The owner sees every filter.** The GUI's Privacy page lists the active filters from
-   `GET /_local/filters`: what each holds and still reads, in the user's words (`describe` of the
-   match and the exceptions, served as `holds` and `except`), the reason, *Set by you* (`set_by:
-   user`) or *Learned by PPMA*, when it was set, and how many events it held. Lifted filters show
-   collapsed, with when and why.
+1. **The owner sees every filter.** The GUI's *Configure app* (formerly *Link your apps*) lists
+   the active filters from `GET /_local/filters`, each under the app it belongs to (the app part
+   of its `match`: `code:*` under the code app); an app's details list its own. It shows what
+   each holds and still reads, in the user's words (`describe` of the match and the exceptions,
+   served as `holds` and `except`), the reason, *Set by you* (`set_by: user`) or *Learned by
+   PPMA*, when it was set, and how many events it held. Lifted filters show
+   collapsed, with when and why. The owner placed it there, beside the app, not on Privacy.
 2. **The owner lifts one directly.** *Stop filtering* is `POST /_local/filters/{id}/lift`
    `{reread}` (loopback and owner only, like every `/_local` route). The Core
    (`Filtering.lift`, beside `Filtering.hold`) commits one decision with no model call: the
    Commander's own `lift` op, applied through the Committer, so the record keeps one copy
-   (Amendment 1 point 4). The decision's rationale says the owner stopped the filter on the
-   Privacy page and its basis names `owner` `filter:<id>` and the filter, so `explain` reads the
-   owner's action; the record carries `lifted_by` (that decision) and `lifted_reason`.
+   (Amendment 1 point 4). The decision's rationale says the owner stopped the filter and its
+   basis names `owner` `filter:<id>` and the filter, so `explain` reads the owner's action; the record carries `lifted_by` (that decision) and `lifted_reason`.
 3. **Read again, bounded as before.** `reread` is at most 50 (point 7). The lift names the
    released events and the Runtime queues them as ordinary background events once it commits, the
    same as a Commander lift; recovery owes every released event not yet read.

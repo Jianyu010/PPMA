@@ -1,4 +1,4 @@
-"""The EventKit connector (PPMA#402) links through *Link your apps* and works end to end.
+"""The EventKit connector (PPMA#402) links through *Configure app* and works end to end.
 
 Real PPMA (strict auth, SQLite, fake agent) and the real connector over HTTP; only Calendar and
 Reminders are faked (``FakeStore``). Covers: discover and link, history import, a user's change

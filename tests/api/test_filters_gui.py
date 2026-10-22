@@ -1,8 +1,9 @@
-"""#1149: Privacy → What PPMA holds back — the intake filters (ADR-0042) and Stop filtering.
+"""#1149: Configure app → What PPMA holds back — the intake filters (ADR-0042), Stop filtering.
 
-Runs ``filters.js`` in node against a stubbed ``fetch`` (skipped without node): the section lists
-active filters in plain words with who set them and what they held, shows stopped ones collapsed,
-and Stop filtering posts the owner's lift with the chosen re-read.
+Runs ``filters.js`` and ``apps.js`` in node against a stubbed ``fetch`` (skipped without node):
+the section lists active filters in plain words under their app, with who set them and what they
+held, shows stopped ones collapsed, and Stop filtering posts the owner's lift with the chosen
+re-read. Under the app tiles every app's filters show; an app's details show only its own.
 """
 
 import json
@@ -17,6 +18,7 @@ PAGE = """
 class TestNode {
   constructor(tag, text = null) {
     this.tag = tag; this.text = text; this.children = []; this.events = {}; this.attrs = {};
+    this.dataset = {};
     this.isConnected = true;
   }
   setAttribute(k, v) { this.attrs[k] = v; }
@@ -111,3 +113,64 @@ def test_the_section_lists_filters_and_stop_filtering_posts_the_owners_lift() ->
     assert "2 stopped filters" in after
     assert "code events: stopped just now" in seen["stopped"]
     assert "the user plans to write again" in seen["stopped"]
+
+
+APPS = (
+    PAGE.split("const calls = [];")[0]
+    + """
+document.createElementNS = (_ns, tag) => new TestNode(tag);
+const calls = [];
+globalThis.fetch = async (path, init) => {
+  calls.push({ path, method: init.method });
+  let body = [];
+  if (path === "/_local/filters") body = { space: "me", filters: rows };
+  else if (path === "/_local/apps") body = [
+    { app_id: "code", name: "Git & GitHub", status: "connected", kind: "native", shares: [] }];
+  else if (path.startsWith("/v0/spaces/me/holding")) body = { space: "me", apps: [] };
+  else if (path.includes("/folders")) body = null;
+  return new Response(JSON.stringify(body), { status: 200 });
+};
+const settle = () => new Promise((r) => setTimeout(r, 0));
+const client = await import(__CLIENT__);
+client.setSetupToken("owner-token");
+const { renderApps } = await import(__APPS__);
+const root = new TestNode("div");
+root.querySelector = () => null;
+const stop = renderApps(root);
+for (let i = 0; i < 5; i++) await settle();
+const all = root.flatten().find((n) => n.attrs["data-apps"] === "filters");
+const groups = all.flatten().map((n) => n.attrs["data-filters-app"]).filter(Boolean);
+const grid = all.textContent;
+const tile = root.flatten()
+  .find((n) => n.tag === "button" && n.textContent.includes("Git & GitHub"));
+await tile.events.click();
+for (let i = 0; i < 5; i++) await settle();
+const own = root.flatten().find((n) => n.attrs["data-apps"] === "app-filters");
+console.log(JSON.stringify({ grid, groups, detail: own ? own.textContent : null }));
+if (typeof stop === "function") stop();
+process.exit(0);
+"""
+)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_configure_app_lists_filters_under_their_app_and_in_its_details() -> None:
+    script = APPS.replace("__CLIENT__", json.dumps((ASSETS / "js" / "client.js").as_uri()))
+    script = script.replace("__APPS__", json.dumps((ASSETS / "js" / "apps.js").as_uri()))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    seen = json.loads(result.stdout)
+    assert seen["groups"] == ["code", "gmail"], "one group per app, by the app part of the match"
+    assert "Git & GitHub" in seen["grid"], "a linked app's group carries its name"
+    assert "Holding back code events" in seen["grid"]
+    assert "Holding back gmail.message_received events from shop.example" in seen["grid"]
+    assert seen["detail"] is not None, "an app's details show what PPMA holds back from it"
+    assert "Holding back code events" in seen["detail"]
+    assert "shop.example" not in seen["detail"], "only the app's own filters"

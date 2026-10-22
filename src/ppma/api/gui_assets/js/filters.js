@@ -1,7 +1,9 @@
-// Privacy → What PPMA holds back (#1149): the intake filters (ADR-0042) that keep app events from
-// PPMA before any model reads them, the ones the owner set and the ones PPMA learned. Read from
-// GET /_local/filters; Stop filtering is POST /_local/filters/{id}/lift, which the Core commits as
-// one decision (ADR-0042 Amendment 2). The page never edits a filter itself.
+// Configure app → What PPMA holds back (#1149): the intake filters (ADR-0042) that keep app events
+// from PPMA before any model reads them, the ones the owner set and the ones PPMA learned. The app
+// grid lists every filter under the app it belongs to (the app part of its match); an app's
+// details list its own. Read from GET /_local/filters; Stop filtering is
+// POST /_local/filters/{id}/lift, which the Core commits as one decision (ADR-0042 Amendment 2).
+// The page never edits a filter itself.
 
 import { intakeFilters, PpmaError } from "./client.js";
 import { ago, fill, h } from "./dom.js";
@@ -10,13 +12,21 @@ import { busyLabel } from "./pending.js";
 
 export const MAX_REREAD = 50; // ppma.core.filters.MAX_REREAD
 
-/** Render the filters section into ``root`` and keep it current. */
-export function renderFilters(root) {
+/** The app a filter belongs to: the part of its match before the colon (`code:*` → `code`). */
+export const appOf = (row) => String(row.match ?? "").split(":")[0];
+
+/**
+ * Render the filters into ``root`` and keep them current. With ``app``, only that app's filters;
+ * without, every filter grouped by app, each group named by ``appName(app)``. Returns ``redraw``,
+ * for when the names change.
+ */
+export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
   const state = { loaded: false, rows: [], error: null, busy: null, reread: {}, message: null };
 
   const load = async () => {
     try {
-      state.rows = (await intakeFilters.list())?.filters ?? [];
+      const rows = (await intakeFilters.list())?.filters ?? [];
+      state.rows = app === null ? rows : rows.filter((row) => appOf(row) === app);
       state.error = null;
     } catch (error) {
       state.error = describe(error);
@@ -25,20 +35,33 @@ export function renderFilters(root) {
     draw();
   };
 
+  const intro = (active) => {
+    if (!state.loaded) return t("Reading the filters…");
+    if (state.error) return t("PPMA could not show its filters: {reason}", { reason: state.error });
+    if (active.length > 0) return t("PPMA does not read these events when they come in. Stop a filter to have PPMA read them again.");
+    return app === null
+      ? t("Nothing is held back. PPMA reads every event your apps send.")
+      : t("Nothing from {name} is held back.", { name: appName(app) });
+  };
+
   const draw = () => {
     const active = state.rows.filter((row) => row.status === "active");
     const lifted = state.rows.filter((row) => row.status !== "active");
+    const groups = [...new Set(active.map(appOf))].sort();
     fill(
       root,
       h("h3", { class: "slot-title" }, t("What PPMA holds back")),
-      !state.loaded
-        ? h("p", { class: "slot-sub" }, t("Reading the filters…"))
-        : state.error
-          ? h("p", { class: "slot-sub" }, t("PPMA could not show its filters: {reason}", { reason: state.error }))
-          : active.length === 0
-            ? h("p", { class: "slot-sub" }, t("Nothing is held back. PPMA reads every event your apps send."))
-            : h("p", { class: "slot-sub" }, t("PPMA does not read these events when they come in. Stop a filter to have PPMA read them again.")),
-      active.map(activeRow),
+      h("p", { class: "slot-sub" }, intro(active)),
+      app !== null
+        ? active.map(activeRow)
+        : groups.map((group) =>
+            h(
+              "div",
+              { "data-filters-app": group },
+              h("p", { class: "menu-label" }, appName(group)),
+              active.filter((row) => appOf(row) === group).map(activeRow),
+            ),
+          ),
       message(),
       lifted.length > 0 &&
         h(
@@ -142,6 +165,7 @@ export function renderFilters(root) {
 
   draw();
   load();
+  return draw;
 }
 
 function describe(error) {

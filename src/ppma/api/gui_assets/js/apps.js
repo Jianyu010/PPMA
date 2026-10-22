@@ -1,9 +1,11 @@
-// Settings → Link your apps (#288). A dashed + tile; each linked app becomes a tile with a light:
+// Settings → Configure app (#288). A dashed + tile; each linked app becomes a tile with a light:
 // green connected, orange disconnected, red not supported. Linking and liveness are the bridge's
-// job (#290); this page only shows them.
+// job (#290); this page only shows them. Below the tiles, and in each app's details, what PPMA
+// holds back from it (intake filters, #1149, filters.js).
 
 import { apps, connectors, holding, PpmaError, sources } from "./client.js";
 import { ago, fill, h, icon } from "./dom.js";
+import { renderFilters } from "./filters.js";
 import { t, tx } from "./i18n.js";
 import { activity, busyLabel, clearActivity, setActivity, spinner, track } from "./pending.js";
 
@@ -49,7 +51,7 @@ const SOURCE_LABEL = { this_machine: t("On this computer"), network: t("On your 
 
 // The home screen's way back to this panel: main.js opens the sheet named by the URL fragment.
 const OPEN_APPS = { label: t("Open"), run: () => { window.location.hash = "apps"; } };
-let pickNext = false; // the next Link your apps opens on the app picker
+let pickNext = false; // the next Configure app opens on the app picker
 const openPickerFrom = (key) => ({
   label: t("Link it"),
   run: () => {
@@ -68,7 +70,7 @@ const following = new Set(); // connectors whose sign-in is followed (one follow
 /**
  * Follow a Google sign-in until it ends, whether or not the panel that started it is open
  * (#739): the home screen spins "Signing in to Gmail…" until the account is connected and the
- * connector shows up to link, then offers to open Link your apps; a failure stays until closed.
+ * connector shows up to link, then offers to open Configure app; a failure stays until closed.
  */
 export function followSignIn(app, status) {
   if (following.has(app) || !signingIn(status)) return;
@@ -106,11 +108,11 @@ export function followSignIn(app, status) {
         } else if (state === "failed") {
           stop({ state: "failed", text: t("Couldn't sign in to {name}", { name }), detail: watch.status.detail ?? t("Signing in failed; try again."), action: OPEN_APPS });
         } else if (state === "unreachable") {
-          stop({ state: "failed", text: t("PPMA can't tell how the {name} sign-in is going", { name }), detail: t("It may still finish. Open Link your apps to check again."), action: OPEN_APPS });
+          stop({ state: "failed", text: t("PPMA can't tell how the {name} sign-in is going", { name }), detail: t("It may still finish. Open Configure app to check again."), action: OPEN_APPS });
         } else if (state !== "waiting") {
           stop(null); // cancelled
         } else if (Date.now() - startedAt > SIGN_IN_WAIT_MS) {
-          stop({ state: "failed", text: t("The {name} sign-in hasn't finished", { name }), detail: t("Finish it in your browser, or cancel it in Link your apps."), action: OPEN_APPS });
+          stop({ state: "failed", text: t("The {name} sign-in hasn't finished", { name }), detail: t("Finish it in your browser, or cancel it in Configure app."), action: OPEN_APPS });
         }
       } else {
         const listed = await apps.available().catch(() => null);
@@ -118,7 +120,7 @@ export function followSignIn(app, status) {
         if (listed?.some((c) => c.candidate_id.split(":").pop() === app)) {
           stop({ state: "done", text: t("{name} is ready to link.", { name }), action: openPickerFrom(key) });
         } else if (Date.now() - connectedAt > STARTING_WAIT_MS) {
-          stop({ state: "failed", text: t("{name} signed in but hasn't started yet", { name }), detail: t("Open Link your apps to see it."), action: OPEN_APPS });
+          stop({ state: "failed", text: t("{name} signed in but hasn't started yet", { name }), detail: t("Open Configure app to see it."), action: OPEN_APPS });
         }
       }
     } finally {
@@ -165,6 +167,10 @@ export function renderApps(root) {
     holdingMessage: null,
     // The pin on its way, { app, take_open }, shown checked until the Core answers.
     holdingPending: null,
+    // What PPMA holds back (#1149): every app's filters under the tiles, the selected app's in
+    // its details. Each section keeps its own state; a draw only places it.
+    filtersAll: null,
+    filtersApp: null,
   };
   let disposed = false;
   let pollBusy = false;
@@ -243,6 +249,7 @@ export function renderApps(root) {
                 state.folderMessage = null;
                 state.folderDraft = "";
                 state.holdingMessage = null;
+                state.filtersApp = null; // read the app's filters afresh
                 draw();
                 loadFolders(link.app_id);
                 loadHolding(link.app_id);
@@ -260,7 +267,29 @@ export function renderApps(root) {
         ),
       ),
       state.links.length === 0 && h("p", { class: "hint center" }, t("No apps linked yet. Click + to link one.")),
+      allFilters(),
     );
+
+  const linkName = (appId) => state.links.find((link) => link.app_id === appId)?.name ?? appId;
+
+  const allFilters = () => {
+    if (!state.filtersAll) {
+      const section = h("section", { class: "slot", "data-apps": "filters" });
+      state.filtersAll = { section, redraw: renderFilters(section, { appName: linkName }) };
+    } else {
+      state.filtersAll.redraw(); // the app names may have changed
+    }
+    return state.filtersAll.section;
+  };
+
+  const appFilters = (link) => {
+    if (state.filtersApp?.app !== link.app_id) {
+      const section = h("section", { class: "slot", "data-apps": "app-filters" });
+      renderFilters(section, { app: link.app_id, appName: () => link.name });
+      state.filtersApp = { app: link.app_id, section };
+    }
+    return state.filtersApp.section;
+  };
 
   // ---------------------------------------------------------------- picker
 
@@ -456,7 +485,7 @@ export function renderApps(root) {
             "aria-busy": state.working === `add:${offer.app}` ? "true" : null,
             onclick: () => changeOffer(`add:${offer.app}`, () => track(`add:${offer.app}`, {
               text: t("Adding {name}…", { name: offerName(offer) }),
-              done: t("{name} added. Connect its account in Link your apps.", { name: offerName(offer) }),
+              done: t("{name} added. Connect its account in Configure app.", { name: offerName(offer) }),
               failed: t("Couldn't add {name}", { name: offerName(offer) }),
               action: OPEN_APPS,
               visible: () => !disposed,
@@ -839,6 +868,7 @@ export function renderApps(root) {
         fact(t("Linked"), link.linked_at ? ago(link.linked_at) : "—"),
       ),
       holdingSection(link),
+      appFilters(link),
       folderSection(link),
       state.message && h("p", { class: "message error" }, state.message),
       h(
@@ -1089,6 +1119,7 @@ export function renderApps(root) {
         onclick: () => {
           state.view = "grid";
           state.message = null;
+          state.filtersAll = null; // a filter stopped in the details shows stopped here too
           draw();
         },
       },
