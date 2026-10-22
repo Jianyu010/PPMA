@@ -1,13 +1,18 @@
 """``Ingestor.trim``: the trimming pass applies verbs as the Core and records the size."""
 
+from collections.abc import Mapping
 from typing import Any
 
 import pytest
 
+from ppma.core.decisions import Delta
 from ppma.core.ingestor import trim as trim_module
-from ppma.core.ingestor.trim_slices import entry_tokens, slice_ids
+from ppma.core.ingestor import trim_slices
+from ppma.core.ingestor.surfaces import load as load_surfaces
+from ppma.core.ingestor.trim_slices import TRIM_PASS_SECONDS, entry_tokens, slice_ids
 from ppma.core.surface.entry import Entry, EventSource, Hold, Lifecycle, Origin, Tier, Times
-from ppma.core.surface.size import SIZE_KEY
+from ppma.core.surface.render import DEFAULT_THRESHOLD
+from ppma.core.surface.size import SIZE_KEY, TRIM_RETRY, complete_record, next_trigger, trigger_of
 from ppma.hyper_agent.ports.ask import AskRequest
 from ppma.hyper_agent.ports.errors import BudgetExhaustedError, PermanentInferenceError
 from ppma_contracts.flow import Sensitivity
@@ -22,6 +27,7 @@ from tests.core.ingestor.helpers import (
     entry,
     seed,
     tasks,
+    write,
 )
 
 pytestmark = pytest.mark.anyio
@@ -76,7 +82,7 @@ async def test_trim_retires_moves_until_and_records_the_size() -> None:
     assert size.ref.endswith("threshold=64000")
     # #953: what the trim left moves the next trigger.
     after = int(size.ref.split("after=")[1].split()[0])
-    assert delta(proposal, SIZE_KEY)["after"] == after
+    assert delta(proposal, SIZE_KEY) == complete_record(after, at(0))
     decision = delta(proposal, f"skeleton/nodes/{DECISION}")
     assert {"kind": "caused", "to": OVERSIZE} in decision["links"]
     assert proposal.external_changed is True
@@ -87,7 +93,9 @@ async def test_a_failed_trim_is_skipped() -> None:
     ingestor, _, _ = build({"ingest.trim": PermanentInferenceError("no")})
     proposal = await ingestor.trim(SPACE, measured=1, threshold=0, decision_id=DECISION)
     assert proposal.skipped == "ingest.trim: no"
-    assert proposal.deltas == ()
+    # Only the record the facade keeps beside the failure: the trigger stays (#1148).
+    assert [d.key for d in proposal.deltas] == [SIZE_KEY]
+    assert "after" not in delta(proposal, SIZE_KEY)
 
 
 # ---------------------------------------------------------------- the Core's own trim (#835)
@@ -142,7 +150,65 @@ async def test_a_timed_out_trim_retires_only_the_overdue_situations() -> None:
     assert "time had passed" in (changed["old1"].lifecycle.reason or "")
     assert "ask time budget exhausted" in proposal.rationale
     assert "core trim: retired 2 overdue situations" in proposal.rationale
-    assert "after" in delta(proposal, SIZE_KEY)
+    # #1148: a trim with a failed ask records no size, so the trigger stays; it retries later.
+    assert delta(proposal, SIZE_KEY) == {"retry_at": (at(0) + TRIM_RETRY).isoformat()}
+
+
+async def test_a_failed_trim_keeps_the_last_complete_trims_result() -> None:
+    """#1148: the size the last complete trim left, and so the trigger, survive a failed trim."""
+    overdue = _aged(entry("old1", until=at(-2), text="A situation whose time passed"), -80)
+    ingestor, _, state = build({"ingest.trim": BudgetExhaustedError("ask time budget exhausted")})
+    await seed(state, overdue)
+    last = complete_record(100_000, at(-5))
+    await write(state, SPACE, [Delta(SIZE_KEY, last)])
+
+    proposal = await ingestor.trim(
+        SPACE, measured=200_000, threshold=125_000, decision_id=DECISION, caused_by=OVERSIZE
+    )
+
+    assert not entries_of(proposal)["old1"].active
+    recorded = delta(proposal, SIZE_KEY)
+    assert recorded == {**last, "retry_at": (at(0) + TRIM_RETRY).isoformat()}
+    assert trigger_of(recorded, 64_000) == next_trigger(100_000, 64_000)
+
+
+async def test_episodes_past_their_until_bring_an_oversize_surface_below_the_trigger() -> None:
+    """A surface made of app episodes over the trigger, the trim ask timing out: every episode
+    whose ``until`` has passed leaves (#835), the ones still in their time and the held one stay,
+    and what is left is under the trigger. ``until`` alone decides (owner, #1148)."""
+    episodes = [
+        _aged(
+            entry(
+                f"ep{n:02}",
+                category="episode",
+                text=f"PR #{n} was pushed again with checks pending, a routine round of review",
+                origin=Origin.APP,
+                source_app="code",
+                until=at(-1 - n / 10),
+            ),
+            -10,
+        )
+        for n in range(30)
+    ]
+    current = _aged(entry("now1", category="episode", text="PR #99 merged", until=at(6)), -1)
+    held = _held("h1")
+    ingestor, _, state = build({"ingest.trim": BudgetExhaustedError("ask time budget exhausted")})
+    await seed(state, *episodes, current, held)
+    loaded = await load_surfaces(state, SPACE, thresholds={}, default=DEFAULT_THRESHOLD)
+    measured = loaded.size()
+    threshold = measured // 2
+
+    proposal = await ingestor.trim(
+        SPACE, measured=measured, threshold=threshold, decision_id=DECISION, caused_by=OVERSIZE
+    )
+
+    changed = entries_of(proposal)
+    assert sorted(changed) == sorted(item.entry_id for item in episodes)
+    assert not any(item.active for item in changed.values())
+    size = next(ref for ref in proposal.basis if ref.kind == "size")
+    after = int(size.ref.split("after=")[1].split()[0])
+    assert after < threshold
+    assert "core trim: retired 30 overdue situations" in proposal.rationale
 
 
 async def test_the_core_trim_never_retires_what_it_may_not() -> None:
@@ -209,8 +275,11 @@ def _labelled(entry_id: str, category: str, label: Sensitivity) -> Entry:
     return entry(entry_id, category=category).model_copy(update={"shaped_by": (source,)})
 
 
-async def _sliced(monkeypatch: pytest.MonkeyPatch, script: Any) -> Any:
-    """A trim over facts (health) and goals (general) whose budget fits one category per ask."""
+async def _sliced(
+    monkeypatch: pytest.MonkeyPatch, script: Any, size: Mapping[str, Any] | None = None
+) -> Any:
+    """A trim over facts (health) and goals (general) whose budget fits one category per ask;
+    ``size`` is the ``SIZE_KEY`` record the last trim left."""
     items = [
         _labelled("f1", "fact", Sensitivity.HEALTH),
         _labelled("f2", "fact", Sensitivity.HEALTH),
@@ -220,6 +289,8 @@ async def _sliced(monkeypatch: pytest.MonkeyPatch, script: Any) -> Any:
     monkeypatch.setattr(trim_module, "TRIM_SLICE_TOKENS", entry_tokens(items[0], {}) * 2 + 1)
     ingestor, agent, state = build({"ingest.trim": script})
     await seed(state, *items)
+    if size is not None:
+        await write(state, SPACE, [Delta(SIZE_KEY, dict(size))])
     proposal = await ingestor.trim(
         SPACE, measured=200_000, threshold=64_000, decision_id=DECISION, caused_by=OVERSIZE
     )
@@ -277,6 +348,9 @@ async def test_a_failed_slice_is_noted_and_the_others_apply(
     assert proposal.skipped is None
     assert sorted(entries_of(proposal)) == ["f1"]
     assert "ingest.trim slice 2/2: too slow" in proposal.rationale
+    # #1148: one failed slice is enough to keep the trigger where it was.
+    assert "after" not in delta(proposal, SIZE_KEY)
+    assert "retry_at" in delta(proposal, SIZE_KEY)
 
 
 async def test_a_sliced_trim_is_skipped_only_when_every_slice_failed(
@@ -286,7 +360,9 @@ async def test_a_sliced_trim_is_skipped_only_when_every_slice_failed(
 
     assert tasks(agent) == ["ingest.trim", "ingest.trim"]
     assert proposal.skipped == "ingest.trim slice 1/2: down; ingest.trim slice 2/2: down"
-    assert proposal.deltas == ()
+    # Only the record the facade keeps beside the failure: the trigger stays (#1148).
+    assert [d.key for d in proposal.deltas] == [SIZE_KEY]
+    assert "after" not in delta(proposal, SIZE_KEY)
 
 
 TENNIS = {"event_id": "7A0F6AF9:BCDE3ED5", "start": "16:30", "end": "17:30"}
@@ -339,3 +415,36 @@ async def test_a_trim_lets_go_of_an_app_event_whose_time_has_passed() -> None:
         SPACE, measured=70_000, threshold=64_000, decision_id=DECISION, caused_by=OVERSIZE
     )
     assert not entries_of(proposal)["tennis"].active
+
+
+async def test_a_trim_pass_is_bounded_as_a_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1148 F1: the pass holds the ingest lock, so each ask gets at most what is left of
+    ``TRIM_PASS_SECONDS``, and a slice not asked before it runs out fails (the trigger stays)."""
+    proposal, agent = await _sliced(monkeypatch, _retire("f1"))
+    assert all(r.budget.max_seconds <= TRIM_PASS_SECONDS for r in agent.requests)
+
+    monkeypatch.setattr(trim_slices, "TRIM_PASS_SECONDS", 0.0)
+    proposal, agent = await _sliced(monkeypatch, _retire("f1"))
+    assert tasks(agent) == []
+    assert "slice 1/2: not asked, the pass's time budget ran out" in proposal.rationale
+    assert proposal.skipped is not None
+
+
+async def test_a_retry_starts_at_the_slice_the_last_pass_never_asked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1158 F2: a pass out of time records the first slice it never asked; the next pass asks
+    from there, wrapping round, so the tail is not skipped on every retry. Answers still apply
+    in slice order."""
+    monkeypatch.setattr(trim_slices, "TRIM_PASS_SECONDS", 0.0)
+    proposal, _ = await _sliced(monkeypatch, _retire("f1"), size={"resume_slice": 2})
+    assert delta(proposal, SIZE_KEY)["resume_slice"] == 2
+
+    monkeypatch.setattr(trim_slices, "TRIM_PASS_SECONDS", 240.0)
+    monkeypatch.setattr(trim_module, "TRIM_CONCURRENCY", 1)
+    proposal, agent = await _sliced(monkeypatch, _retire("f1"), size={"resume_slice": 2})
+    order = [b.content for r in agent.requests for b in r.context if b.label == "SLICE"]
+    assert order == ['{"of": 2, "part": 2}', '{"of": 2, "part": 1}']
+    # Every slice answered: the pass is complete and the record forgets where to resume.
+    assert "resume_slice" not in delta(proposal, SIZE_KEY)
+    assert delta(proposal, SIZE_KEY)["complete"] is True

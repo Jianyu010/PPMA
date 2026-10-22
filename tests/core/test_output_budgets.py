@@ -104,7 +104,10 @@ async def test_gate_and_trim_ask_with_their_budgets() -> None:
     ingestor, agent, _ = build({"ingest.trim": jurisdiction()})
     await ingestor.trim(SPACE, measured=70_000, threshold=64_000, decision_id=DECISION)
     assert agent.requests[0].task == "ingest.trim"
-    assert agent.requests[0].budget == ingestor_prompts.TRIM_BUDGET
+    # The trim's own budget, its wall time lowered to what is left of the pass (#1148 F1).
+    trim_budget = agent.requests[0].budget
+    assert (trim_budget.effort, trim_budget.max_tokens) == ("low", None)
+    assert 0 < trim_budget.max_seconds <= ingestor_prompts.TRIM_BUDGET.max_seconds
 
 
 async def test_exit_check_asks_with_its_budget() -> None:

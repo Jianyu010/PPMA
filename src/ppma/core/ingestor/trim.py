@@ -10,18 +10,24 @@ A surface within ``TRIM_SLICE_TOKENS`` is shown whole in one ask. A larger one i
 ask, at most ``TRIM_CONCURRENCY`` at a time; every answer is applied to the one working copy. A
 slice whose ask fails is noted and the others still apply. Whatever the asks did, the Core then
 lets go of the overdue situations itself (``shrink``, #835). The pass is skipped only when every
-ask failed and nothing changed.
+ask failed and nothing changed. The whole pass has ``TRIM_PASS_SECONDS``, since it holds the
+space's ingest lock (#1148 F1): each ask gets what is left, and a slice not asked in time fails.
+
+Only a trim whose every ask answered records the size it left, which moves the next trigger
+(#953). A trim with a failed ask records the last complete trim's result unchanged and a retry
+time instead (``size.failed_record``, #1148), so failures never ratchet the trigger up.
 """
 
 import asyncio
+import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 
 from ppma.core.asking import Cost
-from ppma.core.decisions import BasisRef
+from ppma.core.decisions import BasisRef, Delta
 from ppma.core.flow.labels import Labeller, entry_sources, sorted_sources
-from ppma.core.ingestor import prompts
+from ppma.core.ingestor import prompts, trim_slices
 from ppma.core.ingestor.answers import JurisdictionAnswer
 from ppma.core.ingestor.applying import Pending, core_actor
 from ppma.core.ingestor.jurisdiction import run_trim
@@ -31,6 +37,7 @@ from ppma.core.ingestor.surfaces import Surfaces
 from ppma.core.ingestor.trim_slices import TRIM_CONCURRENCY, TRIM_SLICE_TOKENS, slice_ids
 from ppma.core.surface.entry import EventSource
 from ppma.core.surface.render import on_surface
+from ppma.core.surface.size import SIZE_KEY, failed_record, resume_slice
 from ppma.hyper_agent.ports.errors import InferenceError
 
 
@@ -42,6 +49,10 @@ class _Asked:
     answer: JurisdictionAnswer
     cost: Cost
     failed: str | None
+    part: int = 0
+    """The slice's part number (0 for a whole-surface ask)."""
+    unasked: int | None = None
+    """The slice's part number when the pass ran out of time before asking it (#1158 F2)."""
 
 
 def trim_trigger(decision_id: str) -> str:
@@ -65,8 +76,10 @@ async def trim(
     trigger = caused_by or trim_trigger(decision_id)
     labeller = await runner.labeller(space)
     answers = await runner.work_answers(space)
+    previous = await runner.state.get(space, SIZE_KEY)
+    last = previous.value if previous is not None else None
     asker = _Asker(runner, space, labeller, answers, surfaces, registered, now, measured)
-    asked = await asker.all()
+    asked, resume = await asker.all(resume_slice(last))
     cost = Cost()
     for item in asked:
         cost = cost.add(item.cost)
@@ -80,6 +93,8 @@ async def trim(
         for a in item.answer.apply
     ]
     deviations = [line for item in asked for line in item.answer.deviations]
+    # #1158 F2: a pass that ran out of time starts its retry at the first slice it never asked.
+    failed = failed_record(last, now, resume=resume) if failures else None
 
     def size_basis(after: Surfaces) -> tuple[BasisRef, ...]:
         return (BasisRef("size", f"before={measured} after={after.size()} threshold={threshold}"),)
@@ -99,12 +114,18 @@ async def trim(
         ],
         extra_basis=size_basis,
         trim_threshold=threshold,
+        trim_failed=failed,
     )
     if len(failures) == len(asked) and not proposal.changed:
-        return skipped(
-            "; ".join(failures),
-            basis=(BasisRef("size", f"before={measured} threshold={threshold}"),),
-            cost=cost,
+        # A skipped proposal commits none of its deltas: the facade records this one beside the
+        # failure, so the trigger stays and the retry starts where this pass stopped (#1158 F2).
+        return replace(
+            skipped(
+                "; ".join(failures),
+                basis=(BasisRef("size", f"before={measured} threshold={threshold}"),),
+                cost=cost,
+            ),
+            deltas=(Delta(SIZE_KEY, failed_record(last, now, resume=resume)),),
         )
     return proposal
 
@@ -122,10 +143,18 @@ class _Asker:
     registered: Registered
     now: datetime
     measured: int
+    deadline: float = field(
+        default_factory=lambda: time.monotonic() + trim_slices.TRIM_PASS_SECONDS
+    )
+    """When the whole pass must end (``TRIM_PASS_SECONDS``, #1148 F1): it holds the ingest lock."""
 
-    async def all(self) -> list[_Asked]:
+    async def all(self, resume: int | None = None) -> tuple[list[_Asked], int | None]:
         """One ask over the whole surface when it fits ``TRIM_SLICE_TOKENS``, else one per
-        slice, at most ``TRIM_CONCURRENCY`` at a time."""
+        slice, at most ``TRIM_CONCURRENCY`` at a time, in slice order.
+
+        ``resume`` is the part a pass that ran out of time never asked (#1158 F2): the slices
+        are asked from it on, wrapping round, so a retry reaches the tail the last pass missed.
+        The answers come back in slice order, with the first part this pass never asked."""
         surfaces = self.surfaces
         slices = (
             slice_ids(surfaces.entries, surfaces.open_work, budget=TRIM_SLICE_TOKENS)
@@ -138,22 +167,36 @@ class _Asker:
                 for entry in surfaces.entries.values()
                 if on_surface(entry, surfaces.open_work.get(entry.entry_id, ()))
             )
-            return [await self.ask(ids, None)]
+            return [await self.ask(ids, None)], None
         bound = asyncio.Semaphore(TRIM_CONCURRENCY)
 
         async def one(part: int, ids: Sequence[str]) -> _Asked:
             async with bound:
                 return await self.ask(tuple(ids), (part, len(slices)))
 
+        numbered = list(enumerate(slices, 1))
+        start = (resume - 1) % len(numbered) if resume is not None and resume >= 1 else 0
+        ordered = numbered[start:] + numbered[:start]
         # A task group: an unexpected error in one ask cancels the others, none left running.
+        # The semaphore wakes its waiters in order, so the slices are asked in ``ordered``.
         async with asyncio.TaskGroup() as group:
-            running = [group.create_task(one(n, ids)) for n, ids in enumerate(slices, 1)]
-        return [task.result() for task in running]
+            running = [(n, group.create_task(one(n, ids))) for n, ids in ordered]
+        results = [task.result() for _, task in running]
+        # The first slice, in asking order, the pass never asked: where its retry starts.
+        resume_at = next((item.unasked for item in results if item.unasked is not None), None)
+        return sorted(results, key=lambda item: item.part), resume_at
 
     async def ask(self, ids: tuple[str, ...], part: tuple[int, int] | None) -> _Asked:
         """One ``ingest.trim`` ask over ``ids`` (the whole surface when ``part`` is None),
         stamped with the labels of what it shows (ADR-0033); a failure is noted, never raised."""
         sliced = part is not None
+        where = f" slice {part[0]}/{part[1]}" if part is not None else ""
+        number = part[0] if part is not None else 0
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            # #1148 F1: the pass holds the ingest lock; a slice past its time waits for a retry.
+            failed = f"{prompts.TRIM}{where}: not asked, the pass's time budget ran out"
+            return _Asked(ids, JurisdictionAnswer(), Cost(), failed, number, number or None)
         # What the ask shows (its entries and what they link to) and the open work's answers.
         labels = self.labeller.sensitivity(
             (*entry_sources(self.surfaces.entries, ids), *self.answers)
@@ -166,9 +209,10 @@ class _Asker:
                 surfaces=self.surfaces.only(ids) if sliced else self.surfaces,
                 verbs=self.registered.verbs,
                 part=part,
+                max_seconds=left,
             )
         except InferenceError as exc:
             # The Core still trims without the model; the failure goes on record either way.
-            where = f" slice {part[0]}/{part[1]}" if part is not None else ""
-            return _Asked(ids, JurisdictionAnswer(), Cost(), f"{prompts.TRIM}{where}: {exc}")
-        return _Asked(ids, answer, cost, None)
+            failed = f"{prompts.TRIM}{where}: {exc}"
+            return _Asked(ids, JurisdictionAnswer(), Cost(), failed, number)
+        return _Asked(ids, answer, cost, None, number)

@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from ppma.core.surface.size import SIZE_KEY
+from ppma.core.surface.size import SIZE_KEY, complete_record
 from ppma.runtime.observe.surface import SurfaceGrowth
 from ppma.storage.adapters.memory import InMemoryStateStore
 from ppma.storage.adapters.sqlite import SqliteStateStore
@@ -56,7 +56,7 @@ async def test_daily_size_levels_trims_and_trigger() -> None:
     await decide(state, "d3", growth(600, 1, 1100, 1, 3))
     clock.at = NOW - timedelta(hours=2)
     await decide(state, "d4", "before=1100 after=700 threshold=1000")
-    await put(state, SIZE_KEY, {"after": 700, "at": clock.at.isoformat()})
+    await put(state, SIZE_KEY, complete_record(700, clock.at))
     clock.at = NOW - timedelta(hours=1)
     await decide(state, "d5", growth(700, 1, 750, 0, 2))
     clock.at = NOW + timedelta(hours=1)  # after ``now``: not yet seen
@@ -106,7 +106,7 @@ async def test_trigger_moves_and_skipped_trim() -> None:
     clock = Clock()
     state = InMemoryStateStore(clock=clock)
     await decide(state, "d1", "before=2000 threshold=1000")  # a trim that changed nothing
-    await put(state, SIZE_KEY, {"after": 2000})
+    await put(state, SIZE_KEY, complete_record(2000, NOW))
     report = await SurfaceGrowth(state, clock=lambda: NOW, base=BASE).snapshot("me", days=1)
     (today,) = report["daily"]
     assert today["trims"] == [

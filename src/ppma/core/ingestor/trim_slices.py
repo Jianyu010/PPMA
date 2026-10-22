@@ -16,11 +16,23 @@ from collections.abc import Mapping, Sequence
 from ppma.core.surface.entry import Entry
 from ppma.core.surface.render import OpenWorkItem, estimate_tokens, on_surface, render_entry
 
-TRIM_SLICE_TOKENS = 32_000
-"""The most rendered surface one ``ingest.trim`` ask carries, in estimated tokens."""
+TRIM_SLICE_TOKENS = 16_000
+"""The most rendered surface one ``ingest.trim`` ask carries, in estimated tokens. A trim's
+answer grows with what it sees: live on Codex (``gpt-6-luna``, 2026-10-22) a 32k slice answered
+with 13-22k output tokens at about 180 tokens/s, and the slices whose answer passed 120 s timed
+out (#1148); half the slice halves the answer."""
 
 TRIM_CONCURRENCY = 4
 """How many slice asks of one trim run at a time."""
+
+TRIM_PASS_SECONDS = 240.0
+"""The wall time one whole trimming pass may take (#1148 F1). The pass runs in the commit's
+post-entry hooks, inside the space's ingest lock, so a user's event waits for it: every ask gets
+at most what is left of this, and a slice not yet asked when it runs out is noted as failed (the
+trigger stays and the pass retries after ``TRIM_RETRY``, starting at the first slice it never
+asked, so the tail is reached on a later pass; #1158 F2). It is the lock hold a trim had before
+#1148 (two waves of 120 s asks); at 16k slices a large surface needs more waves than fit, and the
+retries rotate through them."""
 
 
 def entry_tokens(entry: Entry, open_work: Mapping[str, Sequence[OpenWorkItem]]) -> int:

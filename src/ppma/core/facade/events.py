@@ -49,7 +49,7 @@ from ppma.core.records import (
 from ppma.core.reply_language import instruction, needs_recent, select
 from ppma.core.surface.entry import UNKNOWN_SOURCE, JsonValue
 from ppma.core.surface.render import render_surface, split
-from ppma.core.surface.size import SIZE_KEY, next_trigger
+from ppma.core.surface.size import SIZE_KEY, failed_record, retry_at, trigger_of
 from ppma.core.triggers import ContinuationTrigger, TimerTrigger
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.errors import (
@@ -1118,7 +1118,7 @@ class Events:
             return previous
         try:
             measured = await self._commit.size(space)
-            if measured <= await self._trim_trigger(space):
+            if measured <= await self._trim_trigger(space) or await self._retry_waits(space):
                 return previous
             self._trimming.add(space)
             try:
@@ -1130,13 +1130,17 @@ class Events:
             return previous
 
     async def _trim_trigger(self, space: str) -> int:
-        """The size above which a trim runs (#953): the base threshold, or what the last trim
-        left plus the headroom, so a trim that could not go lower is not repeated every commit."""
+        """The size above which a trim runs (#953): the base threshold, or what the last complete
+        trim left plus the headroom, so a trim that could not go lower is not repeated every
+        commit. A trim with a failed ask never moves it (#1148)."""
         record = await self._commit.state.get(space, SIZE_KEY)
-        after = record.value.get("after") if record is not None else None
-        if not isinstance(after, int):
-            return self._trim_threshold
-        return next_trigger(after, self._trim_threshold)
+        return trigger_of(record.value if record is not None else None, self._trim_threshold)
+
+    async def _retry_waits(self, space: str) -> bool:
+        """Whether the last trim had a failed ask and its retry time has not come (#1148)."""
+        record = await self._commit.state.get(space, SIZE_KEY)
+        when = retry_at(record.value if record is not None else None)
+        return when is not None and self._commit.clock() < when
 
     async def _trim(self, space: str, previous: Handled | None, measured: int) -> Handled | None:
         decision_id = self._ids()
@@ -1161,9 +1165,16 @@ class Events:
             if delta.key.startswith("surface/wake/") and delta.value is not None
         ]
         proposal = replace(proposal, deltas=(*proposal.deltas, *pending))
-        # A trim that changed nothing left the surface as it measured: that still moves the next
-        # trigger (#953), or every commit would ask for the same failing trim again.
-        unchanged = (Delta(SIZE_KEY, {"after": measured}),) if proposal.skipped is not None else ()
+        # A trim whose every ask failed and that changed nothing keeps the trigger where it was
+        # (#1148) and waits ``TRIM_RETRY``, or every commit would ask for the same failing trim.
+        unchanged: tuple[Delta, ...] = ()
+        if proposal.skipped is not None:
+            # The trim names the record it leaves, with the slice its retry starts at (#1158 F2).
+            unchanged = tuple(delta for delta in proposal.deltas if delta.key == SIZE_KEY)
+            if not unchanged:
+                record = await self._commit.state.get(space, SIZE_KEY)
+                value = record.value if record is not None else None
+                unchanged = (Delta(SIZE_KEY, failed_record(value, self._commit.clock())),)
         handled = await self._commit_proposal(
             space,
             oversize.message,

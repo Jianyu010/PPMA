@@ -826,10 +826,11 @@ enter prompts as untrusted text; the primitives bound what they can cause.
   After an entry commit the Core measures the rendered surface (estimated tokens); above the trim
   threshold (64k by default) it emits `ppma.surface_oversize` and runs one trimming pass, a
   jurisdiction ask with the same verbs, recorded with the size before and after. The surface has
-  no limit (#953), but one ask does: a surface over `TRIM_SLICE_TOKENS` (32k) is trimmed in slices
+  no limit (#953), but one ask does: a surface over `TRIM_SLICE_TOKENS` (16k) is trimmed in slices
   by category, one ask each (`core/ingestor/trim_slices.py`). Whatever the asks did, the Core then
   retires the situations whose `until` has passed (`core/ingestor/shrink.py`, #835), never stated,
-  lasting or held entries.
+  lasting or held entries. Only a pass whose every ask answered moves the next trigger; a failed
+  ask keeps it and the next pass waits `TRIM_RETRY` (`core/surface/size.py`, #1148).
 - **Silence** (ADR-0011): a command whose deadline passes with no outcome gets `no_outcome` from
   its committed expiry timer, and its open work becomes `silent`; that wakes the Commander like an
   outcome, with the silent record in `WOKE_BY`. The decision that sees a finished record

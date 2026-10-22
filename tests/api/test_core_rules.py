@@ -18,7 +18,7 @@ import pytest
 
 from ppma.core.calibration import FixedCalibrator
 from ppma.core.commander.plan_timers import PLAN_STEP
-from ppma.core.surface.size import next_trigger
+from ppma.core.surface.size import TRIM_RETRY, retry_at, trigger_of
 from ppma.core.triggers import BACKGROUND, COMMAND_EXPIRY, SurfaceChangedTrigger, TimerTrigger
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent, default_answer
 from ppma.hyper_agent.ports.ask import AskRequest
@@ -959,10 +959,11 @@ async def _trim_decision(app: Any) -> dict[str, Any]:
 
 
 @pytest.mark.anyio
-async def test_rule_11_a_trim_that_cannot_compress_moves_the_trigger(tmp_path: Path) -> None:
+async def test_rule_11_a_failed_trim_keeps_the_trigger_and_waits_to_retry(tmp_path: Path) -> None:
     """The trim ask fails and nothing has run its course (#835, #953): the Core retires nothing
-    to fit a size, the failure and the size the trim left are on record, and the next commit is
-    not trimmed again until the surface has grown past that size plus the headroom."""
+    to fit a size, and the failure is on record. The failure never moves the trigger (#1148): no
+    size is recorded, only a retry time an hour ahead, and the commits before it trim nothing
+    although the surface is still over the base."""
     agent = FakeAgent(
         {
             "ingest.extract": v0.extract_title,
@@ -979,16 +980,19 @@ async def test_rule_11_a_trim_that_cannot_compress_moves_the_trigger(tmp_path: P
         assert "core trim" not in decision["rationale"]
         assert "A long page title" in await v0.about_me_texts(app)
         oversize = (await v0.ledger_of_type(app, "ppma.surface_oversize"))[0]
+        assert oversize.payload["threshold"] == 40
         size = (await v0.records(app, "surface/size"))["surface/size"]
-        assert size["after"] == oversize.payload["tokens"]
+        assert "after" not in size
+        assert trigger_of(size, 40) == 40
+        retry = retry_at(size)
+        assert retry is not None
+        assert retry - v0.utcnow() > TRIM_RETRY - timedelta(minutes=1)
 
-        # The Commander's own commits since did not trim again; the next event's entry grew the
-        # surface past the moved trigger, so its trim names that trigger, not the base.
+        # The next event grows the surface past the base again, but the retry time has not come:
+        # its commits trim nothing.
         await _next_command_issues(app, agent, "Fine")
-        await v0.wait_for(lambda: len(v0.requests_for(agent, "ingest.trim")) == 2)
-        second = (await v0.ledger_of_type(app, "ppma.surface_oversize"))[1]
-        assert second.payload["threshold"] == next_trigger(size["after"], 40) > 40
-        assert second.payload["tokens"] > second.payload["threshold"]
+        assert len(v0.requests_for(agent, "ingest.trim")) == 1
+        assert len(await v0.ledger_of_type(app, "ppma.surface_oversize")) == 1
 
 
 # ---------------------------------------------------------------- rules 10 and 11 (plan §9.1)
