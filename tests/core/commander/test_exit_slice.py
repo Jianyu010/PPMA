@@ -20,6 +20,7 @@ from ppma_contracts.manifest import EventTypeDecl
 from tests.core.commander.helpers import (
     HEALTH,
     SPACE,
+    at,
     clock,
     commander,
     entry,
@@ -116,7 +117,8 @@ def test_a_large_surface_is_sliced_under_the_budget_with_the_entrys_neighbourhoo
     assert entry_block["id"] == "s1"
     assert entry_block["open_work"][0]["id"] == "c1"
     shown = {row["id"]: row for row in json.loads(content)}
-    assert shown["w1"]["open_work"][0]["id"] == "c1"
+    # c1 is about s1 as well, so ENTRY already shows it: w1's line does not repeat it (#1187 F1).
+    assert "open_work" not in shown["w1"]
 
 
 def test_the_labels_count_only_what_the_slice_shows() -> None:
@@ -192,3 +194,52 @@ def test_an_over_budget_expiring_entry_is_sent_once_only_in_entry() -> None:
     assert sum(block.content.count("step ") for block in request.context) == 8000
     # Rule 13: the entry's own labels count though the slice leaves it to ENTRY.
     assert request.sensitivity == frozenset({"general", "health"})
+
+
+async def _shared_work_ask() -> AskRequest:
+    """s1 expiring with w1 its only neighbour: the two share one answered command c1 (#1187 F1)."""
+    state = InMemoryStateStore(clock=clock)
+    reading = EventTypeDecl(
+        type="health.reading", description="r", payload_schema={}, sensitivity="general"
+    )
+    await seed_system(state, (health_manifest().model_copy(update={"emits": (reading,)}),))
+    await seed(
+        state,
+        SPACE,
+        [
+            entry_delta(entry("s1", "Resting heart rate 92 bpm", until=at(-1))),
+            entry_delta(entry("w1", "Wearable strap needs charging")),
+            work_delta(
+                "c1",
+                about=("s1", "w1"),
+                status="answered",
+                answer={"status": "executed", "detail": "lead " * 8000},
+            ),
+        ],
+    )
+    agent = FakeAgent({"command.exit_check": ANSWER}, clock=clock)
+    await commander(state, agent).exit_check(SPACE, "s1")
+    return agent.requests[0]
+
+
+def test_the_only_neighbour_does_not_re_render_the_entrys_work() -> None:
+    """#1187 F1: ``open_work`` maps c1 to every entry it is about, so w1 — the only neighbour,
+    close through that shared work — re-rendered the huge answer ENTRY already carries; kept
+    even alone over the budget, it blew SURFACE_EXTERNAL and sent the answer twice. The slice
+    renders without the entry's own work; w1 stays (the shared work still makes it close) and
+    c1's answer still stamps the ask, because ENTRY shows it (rule 13)."""
+    request = asyncio.run(_shared_work_ask())
+    content, ids = _surface(request)
+    assert ids == ["w1"]
+    assert estimate_tokens(content) <= EXIT_SLICE_TOKENS
+    shown = json.loads(content)[0]
+    assert shown["id"] == "w1"
+    assert "open_work" not in shown
+    entry_block = json.loads(next(b for b in request.context if b.label == "ENTRY").content)
+    assert entry_block["id"] == "s1"
+    assert entry_block["open_work"][0]["id"] == "c1"
+    assert entry_block["open_work"][0]["answer"]["detail"] == "lead " * 8000
+    # The huge answer is sent once: in ENTRY, not again in SURFACE_EXTERNAL.
+    assert sum(block.content.count("lead ") for block in request.context) == 8000
+    # Rule 13: c1's answer is still shown (in ENTRY), so its labels still count.
+    assert request.sensitivity == frozenset({"general", "health", "financial", "personal"})

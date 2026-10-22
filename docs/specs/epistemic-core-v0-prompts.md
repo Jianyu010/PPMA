@@ -656,7 +656,8 @@ app's entries, then entries sharing content words with its claim (filler words d
 gate's stoplist: articles, pronouns, auxiliaries, modals, prepositions, negations and the like,
 and a contraction or possessive counts as its stem — "it's" is the filler "it", "john's" matches
 "john"; #1177, #1187). The entry itself is left to `ENTRY`, which already shows it with its open
-work, so an oversize line cannot blow the budget by being sent twice (#1187). An entry with none
+work, and so is the work about it: a neighbour sharing that work does not re-render its title or
+answer, so neither an oversize line nor a big answer can be sent twice (#1187). An entry with none
 of these is left out even when there is room, and the closest neighbour always stays, even alone
 over the budget. The ranked entries are added while
 the rendered slice stays within `EXIT_SLICE_TOKENS` (about 6k, counted as the surface-size check
