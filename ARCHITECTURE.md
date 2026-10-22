@@ -480,13 +480,15 @@ modules and their record shapes; its §12 lists where the code deviates from the
   partition (clearance, partition, or — from the engine a mission actually ran on — model and
   trust; drift on `handoff_applied: false` or two rejections in a row),
   keeping the note only where rule 13 still covers it. A dispatch to a Worker carries that
-  Worker's engine, model and trust generation as an opaque `DispatchRequest.preferred_engine`
-  (`DispatchEnvelope.preferred_engine`, ADR-0041 point 7, #1006): HyperAgent's roster keeps that
-  engine and model when they are checked in, available, trust-cleared, at their old generation
-  and at or above the dispatch's tier, so the transcript keeps its cache. At the review the engine
-  the roster ran — `DispatchResult.engine`, `model` and `trust_generation` — is written onto the
-  partition; a different engine or model resets with reason `model`, a changed generation with
-  `trust`, and the first write-back only fills the placeholder in. Operations that
+  Worker's engine and model as an opaque `DispatchRequest.preferred_engine`, with the trust
+  generation beside it in `preferred_trust_generation` (`DispatchEnvelope`, ADR-0041 point 7 and
+  Amendment 2, #1006, #1054): HyperAgent's roster keeps that engine and model when they are
+  checked in, available, trust-cleared, at their old generation and at or above the dispatch's
+  tier, so the transcript keeps its cache. At the review the engine the roster ran —
+  `DispatchResult.engine`, `model` and `trust_generation` — is written onto the partition, the
+  fallback that answered included (#1054); a different engine or model resets with reason
+  `model` (before any generation check), a changed generation on the same engine with `trust`,
+  and the first write-back only fills the placeholder in. Operations that
   fall due while a mission runs wait in `owed`; `workers/stats` counts each by reason. The
   lifecycle (`workers/lifecycle.py`, #917): the commit that closes a Worker's work — a goal or
   commitment entry retired or reached, an `app.holder` report closing the commitment its `work`

@@ -102,13 +102,15 @@ def reset(
 def reset_reason(old: Partition, new: Partition) -> OwedReason:
     """Why a Worker in ``old`` must reset to run in ``new`` (point 7).
 
-    Trust generation is checked before engine and model, because the engine string carries the
-    generation too: a trust change is reported as ``trust``, not as a model change.
+    The engine and model come first because the trust generation is meaningless across engines:
+    a switch from one engine to another (the fallback included, #1054) is a ``model`` reset even
+    when both engines' pins differ. ``trust`` is reported only when the engine and model are the
+    same and the pin moved: the same engine re-pinned, so its transcript must be re-checked.
     """
-    if old.trust_generation != new.trust_generation:
-        return OwedReason.TRUST
     if (old.engine, old.model) != (new.engine, new.model):
         return OwedReason.MODEL
+    if old.trust_generation != new.trust_generation:
+        return OwedReason.TRUST
     if not set(old.labels) <= set(new.labels):
         return OwedReason.CLEARANCE
     return OwedReason.PARTITION
@@ -119,11 +121,12 @@ def repartition(
 ) -> tuple[Partition, OwedReason | None]:
     """The partition after a mission ran on ``engine``, and the reset reason it asks for.
 
-    ``engine`` is the opaque string the roster recorded (ADR-0041 point 7); ``None`` (no roster,
-    a fallback engine) leaves the partition as it is. A partition that has never carried a real
-    engine — the ``ENGINE`` placeholder, no model, generation zero — is filled in without a
-    reset: the first write-back records, it does not reset. Otherwise a different engine, model
-    or trust generation is a reset, in ``reset_reason``'s order.
+    ``engine`` is the opaque identity the roster recorded, with ``trust_generation`` beside it
+    (ADR-0041 point 7); ``None`` (no engine named the run) leaves the partition as it is. A
+    partition that has never carried a real engine — the ``ENGINE`` placeholder, no model,
+    generation zero — is filled in without a reset: the first write-back records, it does not
+    reset. Otherwise a different engine, model or trust generation is a reset, in
+    ``reset_reason``'s order.
     """
     if engine is None:
         return partition, None

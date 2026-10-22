@@ -153,9 +153,13 @@ class DispatchRequest:
     """The exact Worker key the dispatch serves (ADR-0041 point 1): derived by the Core from its
     bound entries (``core.workers.bound``), never by a model. ``None``: no single work."""
     preferred_engine: str | None = None
-    """The engine string the Worker's last mission ran on (ADR-0041 point 7): opaque to the Core,
+    """The engine identity the Worker's last mission ran on (ADR-0041 point 7): opaque to the Core,
     copied from the Worker's partition when the dispatch is routed to it, so HyperAgent's roster
     can keep that engine and model. ``None``: no Worker, or none has run yet."""
+    preferred_trust_generation: int | None = None
+    """The trust generation the Worker's partition records beside ``preferred_engine`` (ADR-0041
+    point 7): opaque too, and kept apart from the engine so an engine switch and a re-pin of the
+    same engine stay distinguishable. ``None``: no Worker, or none has run yet."""
 
 
 @dataclass(frozen=True, slots=True)

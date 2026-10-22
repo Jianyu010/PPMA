@@ -198,6 +198,7 @@ def dispatch_request_fields(request: DispatchRequest) -> dict[str, Any]:
         "difficulty": request.difficulty,
         "work": request.work,
         "preferred_engine": request.preferred_engine,
+        "preferred_trust_generation": request.preferred_trust_generation,
     }
 
 
@@ -211,6 +212,7 @@ def dispatch_request(value: Mapping[str, Any]) -> DispatchRequest | None:
     difficulty = value.get("difficulty")
     work = value.get("work")
     preferred = value.get("preferred_engine")
+    preferred_generation = value.get("preferred_trust_generation")
     try:
         return DispatchRequest(
             title=str(value.get("title", "")),
@@ -239,6 +241,12 @@ def dispatch_request(value: Mapping[str, Any]) -> DispatchRequest | None:
             work=work if isinstance(work, str) and is_work_key(work) else None,
             preferred_engine=(
                 preferred if isinstance(preferred, str) and preferred.strip() else None
+            ),
+            preferred_trust_generation=(
+                preferred_generation
+                if isinstance(preferred_generation, int)
+                and not isinstance(preferred_generation, bool)
+                else None
             ),
         )
     except (KeyError, TypeError, ValueError, ValidationError):

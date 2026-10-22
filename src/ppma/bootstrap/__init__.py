@@ -79,7 +79,7 @@ from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
 from ppma.hyper_agent.adapters.agents.tally import CallCap, CappedAgent, TallyAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.harnesses.ask import AskHarness
-from ppma.hyper_agent.adapters.harnesses.roster import RosterHarness
+from ppma.hyper_agent.adapters.harnesses.roster import FallbackEngine, RosterHarness
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.harness import Harness
@@ -729,11 +729,9 @@ def build(
         elif agent == "claude-code" and agent_instance is None:
             # ``--agent claude-code``: the CLI is the one dispatch agent, checked in implicitly
             # and never persisted; the fallback is the harness today's flag built (#164).
+            claude_trust = engine_trust(agent, level=agent_trust, cleared=agent_clear)
             missions = RosterHarness(
-                CheckedInClaude(
-                    engine_trust(agent, level=agent_trust, cleared=agent_clear),
-                    model=agent_model,
-                ),
+                CheckedInClaude(claude_trust, model=agent_model),
                 fallback=mission_harness(
                     clock=_utcnow,
                     hidden=hidden,
@@ -741,7 +739,14 @@ def build(
                     model=agent_model,
                     files=files.resolve,
                     wrap=built_agent.over,
-                    trust=engine_trust(agent, level=agent_trust, cleared=agent_clear),
+                    trust=claude_trust,
+                ),
+                # The fallback runs this same CLI, so a run it answers names that engine and a
+                # Worker that switches between it and the roster keeps one partition (#1054).
+                fallback_engine=FallbackEngine(
+                    kind="claude-code",
+                    model=agent_model,
+                    trust_generation=claude_trust.generation,
                 ),
                 clock=_utcnow,
                 claude=roster_claude,

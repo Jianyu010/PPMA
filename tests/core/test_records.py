@@ -138,7 +138,7 @@ def test_dispatch_request_round_trips_the_work_key_and_old_records_have_none() -
 
 def test_dispatch_request_round_trips_the_preferred_engine_and_old_records_have_none() -> None:
     """#1006: the opaque engine preference survives a restart; a record without it has none."""
-    engine = "claude-code:sonnet trust=1763445118"
+    engine = "claude-code:sonnet"
     fields = records.dispatch_request_fields(replace(_request("easy"), preferred_engine=engine))
     assert fields["preferred_engine"] == engine
     restored = records.dispatch_request(fields)
@@ -152,3 +152,26 @@ def test_dispatch_request_round_trips_the_preferred_engine_and_old_records_have_
         unreadable = records.dispatch_request({**fields, "preferred_engine": bad})
         assert unreadable is not None
         assert unreadable.preferred_engine is None
+
+
+def test_dispatch_request_round_trips_the_preferred_trust_generation() -> None:
+    """#1054: the pin travels beside the engine identity; an older record has none."""
+    preferred = replace(
+        _request("easy"), preferred_engine="claude-code:sonnet", preferred_trust_generation=3
+    )
+    fields = records.dispatch_request_fields(preferred)
+    assert fields["preferred_trust_generation"] == 3
+    restored = records.dispatch_request(fields)
+    assert restored is not None
+    assert (restored.preferred_engine, restored.preferred_trust_generation) == (
+        "claude-code:sonnet",
+        3,
+    )
+    old = {key: value for key, value in fields.items() if key != "preferred_trust_generation"}
+    restored = records.dispatch_request(old)
+    assert restored is not None
+    assert restored.preferred_trust_generation is None
+    for bad in (True, "3", 3.0, None):
+        unreadable = records.dispatch_request({**fields, "preferred_trust_generation": bad})
+        assert unreadable is not None
+        assert unreadable.preferred_trust_generation is None

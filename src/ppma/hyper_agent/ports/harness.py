@@ -64,10 +64,16 @@ class DispatchEnvelope:
     9): each message verbatim, with its own labels and sources. The mission receives it only
     through the envelope (invariant 4). Empty: a fresh mission, rendered as before."""
     preferred_engine: str | None = None
-    """The engine string the Worker's last mission ran on, copied from its partition (ADR-0041
+    """The engine identity the Worker's last mission ran on, copied from its partition (ADR-0041
     point 7): an opaque string the roster produced. The roster keeps that engine and model when
     it still qualifies, so a Worker's transcript keeps its cache; the Core never interprets it.
     ``None``: no Worker, or none has run yet."""
+    preferred_trust_generation: int | None = None
+    """The trust generation the Worker's partition recorded beside ``preferred_engine`` (ADR-0041
+    point 7). It travels separately because it is not part of the engine's identity: the roster
+    keeps the preference only when the generation is unchanged, and the Core compares it apart
+    from the engine so a re-pin of the same engine reads as ``trust``, an engine switch as
+    ``model`` (#1054). ``None``: no Worker, or none has run yet."""
 
 
 class DispatchOutcome(StrEnum):
@@ -107,10 +113,11 @@ class DispatchResult:
     usage: Usage
     provenance: ModelProvenance
     engine: str | None = None
-    """The engine a roster harness chose and ran
-    (``"<kind>[@<slot>][:<model>] trust=<generation>"``, #855; the slot only where it is not the
-    kind; effort is deliberately left out so a difficulty change is no engine change). ``None``
-    when no choice was made. The provenance names the agent that answered."""
+    """The engine a roster harness chose and ran (``"<kind>[@<slot>][:<model>]"``, #855; the
+    slot only where it is not the kind; effort and the trust generation are deliberately left
+    out, so a difficulty change or a re-pin of the same engine is no engine change). ``None``
+    when no choice was made — a roster names its fallback engine too (#1054). The provenance
+    names the agent that answered."""
     model: str | None = None
     """The model the chosen engine ran (ADR-0041 point 7), the roster's half of the partition's
     engine-and-model reset test. ``None``: no choice, or the engine's own default."""
