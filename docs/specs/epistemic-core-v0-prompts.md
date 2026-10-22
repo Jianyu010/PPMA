@@ -22,11 +22,40 @@ Surface entries sort by `(first_seen, entry_id)` so adding a later entry leaves 
 prefix alone. Prompts still have task-specific framing; caching across different tasks is
 not guaranteed. Verify savings with #782's real usage report, not FakeAgent counters.
 
+**The stable surface layout (#677).** A task that reads a **full** surface (jurisdiction,
+burst and batch jurisdiction, intake, trim, decide, exit check) does not re-render it from
+scratch: the Core remembers one rendered **base** per `(space, surface, task)` (a task's
+instructions come first, so tasks never share a cached prefix anyway) and sends the base
+byte-for-byte as it was, then — only when something differs — one fixed line and a second
+JSON-lines list of what changed since:
+
+```
+CHANGED SINCE THE LIST ABOVE (a line here replaces every earlier line with the same id, above or in this list):
+```
+
+The second list is a log: lines are only ever appended, and a later line for an `id`
+replaces every earlier one, so changing the same entry twice appends a second line instead
+of editing the first. Read both lists together: they are the surface now. Anything
+already sent that the ask's sensitivity labels no longer cover rebases at once (ADR-0033): an
+entry shown in the base or the log that left the surface, or answered open work a shown line
+carried (its answering app's information) that has since settled; a plan or an unanswered
+command ending only appends. The base also rebases to the plain rendering on the first
+render after a restart, when the
+provider's cache is cold anyway (10 minutes since the last render), when the log grows larger
+than the base, or **once re-sending the log has cost one rebase**. Each ask re-sends the log
+at the cached price, and a rebase sends everything once at the uncached price, so the base
+rebases when the log's accumulated cost reaches `PPMA_CACHE_PRICE_RATIO × base`, in cached
+tokens (default 10, OpenAI's ratio; about 50 for DeepSeek). For a log that grows at a steady
+rate this is the cost-optimal point, a log of about `√(2 × ratio × base × growth per ask)`.
+A rebase looks exactly like the old single list. The gate's slice (#950) and a sliced trim (#953) are partial views and always
+render the plain single list. Replay keys on the exact request, so a cassette recorded
+before #677 misses once a full-surface ask extends a base: re-record it.
+
 | Block | Contents |
 |---|---|
 | `NOW` | the current time (`time`: ISO 8601, in the user's zone with its offset; #668) and its weekday there (`weekday`, #688) |
-| `SURFACE_EXTERNAL` | rendered entries at or above the threshold (spec §5) |
-| `SURFACE_INTERNAL` | rendered entries below the threshold |
+| `SURFACE_EXTERNAL` | rendered entries at or above the threshold (spec §5); a full surface is the stable layout's base plus its changes (#677) |
+| `SURFACE_INTERNAL` | rendered entries below the threshold, same layout (#677) |
 | `EVENT` | one event envelope: type, source app, time, payload, resources; attachments travel with the request (§13.3) |
 | `CHUNK` | a batch intake chunk: events in time order |
 | `COMMAND` | for an outcome: the command it answers (id, target, type, args) |

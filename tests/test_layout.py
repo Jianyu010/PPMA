@@ -107,6 +107,7 @@ COMPONENTS = [
     "ppma.core.surface.builtin_verbs",
     "ppma.core.surface.categories",
     "ppma.core.surface.render",
+    "ppma.core.surface.layout",
     "ppma.core.surface.chunking",
     "ppma.core.surface.size",
     "ppma.core.plugins",

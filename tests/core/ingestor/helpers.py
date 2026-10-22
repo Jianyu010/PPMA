@@ -9,6 +9,7 @@ from ppma.core.decisions import Delta
 from ppma.core.ingestor import Ingestor, SurfaceProposal
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.entry import Claim, Entry, Evidence, Origin, Tier, Times
+from ppma.core.surface.layout import SurfaceLayouts
 from ppma.core.surface.size import DEFAULT_TRIM_THRESHOLD
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.storage.adapters.memory import InMemoryStateStore
@@ -121,12 +122,15 @@ def build(
     *,
     state: InMemoryStateStore | None = None,
     size_base: int = DEFAULT_TRIM_THRESHOLD,
+    layouts: SurfaceLayouts | None = None,
 ) -> tuple[Ingestor, FakeAgent, InMemoryStateStore]:
-    """An Ingestor over a FakeAgent and an in-memory state."""
+    """An Ingestor over a FakeAgent and an in-memory state (``layouts`` wired when given)."""
     store = state if state is not None else InMemoryStateStore(clock=clock)
     agent = FakeAgent(script, clock=clock)
     registry = PluginRegistry(store)
-    ingestor = Ingestor(store, agent, registry, clock=clock, ids=ids(), size_base=size_base)
+    ingestor = Ingestor(
+        store, agent, registry, clock=clock, ids=ids(), size_base=size_base, layouts=layouts
+    )
     return ingestor, agent, store
 
 

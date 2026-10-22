@@ -11,6 +11,7 @@ per mission, confined to its workspace (#164).
 
 import json
 import logging
+import math
 import os
 import shutil
 import subprocess
@@ -29,6 +30,7 @@ from ppma.core.expiry import ExpiryPolicy
 from ppma.core.facade import EpistemicCore, PluginSeed
 from ppma.core.ingestor.ingestor import Ingestor
 from ppma.core.plugins.registry import PluginRegistry
+from ppma.core.surface.layout import PRICE_RATIO, SurfaceLayouts
 from ppma.core.surface.size import DEFAULT_TRIM_THRESHOLD
 from ppma.core.views import Views
 from ppma.core.workers.settings import (
@@ -422,6 +424,22 @@ def fast_events_enabled(environ: Mapping[str, str]) -> bool:
     return environ.get(FAST_EVENTS_ENV, "").strip().lower() == "on"
 
 
+CACHE_PRICE_RATIO_ENV = "PPMA_CACHE_PRICE_RATIO"
+"""The engine's price of an uncached input token over a cached one (#677), which decides when a
+full surface's stable layout rebases (``core.surface.layout``): about 10 for OpenAI, the
+default, and about 50 for DeepSeek."""
+
+
+def cache_price_ratio(environ: Mapping[str, str]) -> float:
+    """The cache price ratio from the environment; the default for an unset or unusable value."""
+    raw = environ.get(CACHE_PRICE_RATIO_ENV, "").strip()
+    try:
+        value = float(raw)
+    except ValueError:
+        return PRICE_RATIO
+    return value if math.isfinite(value) and value >= 1.0 else PRICE_RATIO
+
+
 WORKERS_ENV = "PPMA_WORKERS"
 """Mission Workers (ADR-0041, #910): on by default since #918; ``off`` turns them off, and a
 mission then runs fresh, with no transcript, as before #915."""
@@ -523,6 +541,7 @@ def wire_core(
     dispatch_capabilities: Callable[[frozenset[str]], Awaitable[str]] | None = None,
     fast_events: bool = False,
     default_zone: str = "UTC",
+    cache_price_ratio: float = PRICE_RATIO,
 ) -> WiredCore:
     """Build the object graph over the shared stores (plan §9.2).
 
@@ -532,12 +551,22 @@ def wire_core(
     ``harness`` runs missions (default: ``AskHarness`` over ``agent``); ``fast_events`` turns on
     the early Commander wake :func:`fast_events_enabled` reads from the environment (#405, off).
     ``harness`` runs missions (default: ``AskHarness`` over ``agent``); ``default_zone`` is the
-    user's timezone until the PPMA app reports one (#668).
-
+    user's timezone until the PPMA app reports one (#668). One ``SurfaceLayouts`` registry is
+    shared by the Ingestor and the Commander, so every full-surface ask of a Core extends the
+    same stable base (#677); ``cache_price_ratio`` decides when it rebases.
     """
     registry = PluginRegistry(state)
     policy = expiry or ExpiryPolicy()
-    ingestor = Ingestor(state, agent, registry, clock=clock, ids=ids, size_base=trim_threshold)
+    layouts = SurfaceLayouts(price_ratio=cache_price_ratio)
+    ingestor = Ingestor(
+        state,
+        agent,
+        registry,
+        clock=clock,
+        ids=ids,
+        size_base=trim_threshold,
+        layouts=layouts,
+    )
     commander = Commander(
         state,
         agent,
@@ -546,6 +575,7 @@ def wire_core(
         ids=ids,
         expiry=policy,
         dispatch_capabilities=dispatch_capabilities,
+        layouts=layouts,
     )
     core = EpistemicCore(
         committer,
