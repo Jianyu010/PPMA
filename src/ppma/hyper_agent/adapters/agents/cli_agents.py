@@ -647,8 +647,13 @@ class CliAgent:
             if reask is not None:
                 text += f"\n\n### PREVIOUS ANSWER\n{reask.previous}\n\n{reask.text}"
             argv = self._wrapped(self._argv(request, keep=True, window=window))
-            raw, thread_id, _ = await self._once(argv, text, workdir, remaining(), named)
+            raw, thread_id, counted = await self._once(argv, text, workdir, remaining(), named)
             if thread_id is None:
+                return raw
+            if not counted:
+                # No input count: the session's size and running totals are unknown from the
+                # start, so it is not kept (review F7).
+                forget(thread_id)
                 return raw
             current = CodexSession(
                 thread_id=thread_id,
@@ -671,9 +676,12 @@ class CliAgent:
             if not counted:
                 # Without the input count codex's running totals cannot be followed, so a later
                 # turn could be misread as a compaction: keep this answer, retire the session (F5).
+                # The output it did report is still a running total: only this turn's share is
+                # charged (F6).
+                output = max(0, raw.usage.output_tokens - current.totals.output)
                 forget(current.thread_id)
                 current = None
-                return raw
+                return replace(raw, usage=replace(raw.usage, output_tokens=output))
             usage = current.charge(raw.usage)
             if usage.input_tokens < before:
                 # A session's input only grows; less means codex compacted it (#1199).

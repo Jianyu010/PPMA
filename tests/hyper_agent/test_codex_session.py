@@ -516,6 +516,7 @@ async def test_an_unreported_input_count_is_not_a_compaction(tmp_path: Path) -> 
     codex.unreported_next = True
     kept = await agent.ask(_request())
     assert kept.text == "OK"
+    assert kept.usage.output_tokens == 3  # this turn's share, not the session's running total
     answers = [await agent.ask(_request()) for _ in range(3)]
     assert ["resume" in call.argv for call in codex.calls] == [False, True, False, True, True]
     assert len(codex.calls) == 5  # no ask was answered twice
@@ -555,3 +556,18 @@ async def test_a_compaction_with_no_time_left_keeps_its_answer(
     assert ["resume" in call.argv for call in codex.calls] == [False, True]
     assert not old.exists()
     assert len(agent._sessions or ()) == 0
+
+
+@pytest.mark.anyio
+async def test_a_fresh_turn_without_an_input_count_opens_no_session(
+    tmp_path: Path, codex_home: Path
+) -> None:
+    """Review F7: a session whose first size is unknown is not kept."""
+    codex = FakeCodex()
+    agent = _agent(codex, tmp_path)
+    rollout = _rollout(codex_home, "thread-1")
+    codex.unreported_next = True
+    await agent.ask(_request())
+    assert not rollout.exists()
+    await agent.ask(_request())
+    assert ["resume" in call.argv for call in codex.calls] == [False, False]
