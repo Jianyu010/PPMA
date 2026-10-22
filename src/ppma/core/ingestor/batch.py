@@ -65,8 +65,11 @@ async def ingest_chunk(
     labeller = await runner.labeller(space)
     sources = {message.id: await source_for(runner.state, space, message) for message in ordered}
     own = labeller.sensitivity(sources.values())
-    answers = labeller.sensitivity(await runner.work_answers(space))
-    seen = own | await runner.surface_labels(space, labeller, surfaces)
+    # One read of the open work: its labels are the ask's fixed material, and the surface's
+    # labels count the same sources (review F7).
+    answer_sources_ = await runner.work_answers(space)
+    answers = labeller.sensitivity(answer_sources_)
+    seen = own | await runner.surface_labels(space, labeller, surfaces, answer_sources_)
     withheld: list[Withheld] = []
     stage = prompts.BATCH_EXTRACT
     try:
