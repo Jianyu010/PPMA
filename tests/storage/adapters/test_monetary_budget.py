@@ -501,7 +501,10 @@ def test_cross_process_or_thread_sqlite_lock_serializes(tmp_path: Path) -> None:
     asyncio.run(scenario())
 
 
-def test_independent_os_processes_cannot_double_reserve(tmp_path: Path) -> None:
+@pytest.mark.parametrize("attempts", [("a", "b"), tuple("abcdefgh")])
+def test_independent_os_processes_cannot_double_reserve(
+    tmp_path: Path, attempts: tuple[str, ...]
+) -> None:
     """Two interpreters race the same SQLite budget without pickling test functions."""
     import subprocess
     import sys
@@ -530,11 +533,13 @@ asyncio.run(main())
             stderr=subprocess.PIPE,
             text=True,
         )
-        for attempt in ("a", "b")
+        for attempt in attempts
     ]
     outputs = [child.communicate(timeout=20) for child in children]
     assert all(child.returncode == 0 for child in children), outputs
-    assert sorted(stdout.strip() for stdout, _ in outputs) == ["admitted", "refused"]
+    assert sorted(stdout.strip() for stdout, _ in outputs) == ["admitted"] + ["refused"] * (
+        len(attempts) - 1
+    )
 
 
 def test_sqlite_lock_cancellation_does_not_drop_reservation(
