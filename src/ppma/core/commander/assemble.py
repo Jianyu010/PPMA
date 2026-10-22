@@ -680,7 +680,11 @@ class _Assembly:
         free, and a held notice makes no rule 2 or rule 12 bookkeeping. The user hears about the
         effect from its outcome, and a failure gets the Core's own notice (:meth:`tell_failed`).
         """
-        possible = [a for a in answers if self._runs(a.target, a.type, self._capped(a))]
+        possible = [
+            a
+            for a in answers
+            if self._is_effect(a.target, a.type) and self._runs(a.target, a.type, self._capped(a))
+        ]
         later = [
             index
             for index, answered in enumerate(answers)
