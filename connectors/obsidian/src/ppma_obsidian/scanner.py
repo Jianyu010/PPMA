@@ -428,6 +428,8 @@ class Scanner:
     def _read_ignore_file(self, directory: Path, base: str) -> tuple[IgnoreRule, ...]:
         """Read a bounded .gitignore only; Obsidian configuration is never opened."""
         path = directory / ".gitignore"
+        if path.is_symlink():
+            raise ScanError("a .gitignore symlink may escape the approved vault")
         if not path.is_file():
             return ()
         try:
@@ -517,14 +519,17 @@ class Scanner:
         relations: list[dict[str, Any]] = []
         lines = body.splitlines()
         for line_number, line in enumerate(lines, start=1):
-            targets = [match.group(1).strip() for match in _WIKI_LINK.finditer(line)]
+            targets = [
+                (match.group(1).strip(), match.group(0))
+                for match in _WIKI_LINK.finditer(line)
+            ]
             for match in _MD_LINK.finditer(line):
                 target = match.group(2).strip()
                 if target and not target.startswith(
                     ("#", "http://", "https://", "mailto:", "data:")
                 ):
-                    targets.append(target)
-            for target in targets:
+                    targets.append((target, match.group(0)))
+            for target, evidence in targets:
                 target = target.split("#", 1)[0].strip()
                 if not target or target in links:
                     continue
@@ -535,7 +540,7 @@ class Scanner:
                         "target": target,
                         "source_path": meta.relative,
                         "line": line_number,
-                        "evidence": line.strip()[:160],
+                        "evidence": _safe_evidence(evidence),
                     }
                 )
                 if len(links) >= MAX_LINKS:
@@ -545,7 +550,8 @@ class Scanner:
 
         seen_tags: set[str] = set()
         for line_number, line in enumerate(lines, start=1):
-            for tag in _TAG.findall(line):
+            for match in _TAG.finditer(line):
+                tag = match.group(1)
                 target = f"#{tag}"
                 if tag.casefold() == "private" or target.casefold() in seen_tags:
                     continue
@@ -558,7 +564,7 @@ class Scanner:
                         "target": target,
                         "source_path": meta.relative,
                         "line": line_number,
-                        "evidence": line.strip()[:160],
+                        "evidence": _safe_evidence(match.group(0)),
                     }
                 )
             if len(relations) >= MAX_LINKS:
@@ -680,6 +686,13 @@ def _as_time(value: str) -> datetime:
     """Parse the aware UTC modification timestamp saved in a note record."""
     parsed = datetime.fromisoformat(value)
     return parsed.astimezone(UTC) if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
+def _safe_evidence(token: str) -> str:
+    """Cite only the actual Markdown link/tag token, never unrelated source-line secrets."""
+    return _BEARER.sub(
+        "Bearer [redacted]", _SECRET.sub(r"\1\2[redacted]", token)
+    )[:160]
 
 
 def _safe_excerpt(body: str) -> str:
