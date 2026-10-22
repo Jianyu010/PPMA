@@ -227,8 +227,7 @@ class Scanner:
 
             pending = previous.pending.get(relative)
             same_pending = (
-                pending is not None
-                and tuple(pending.get("signature", ())) == meta.signature
+                pending is not None and tuple(pending.get("signature", ())) == meta.signature
             )
             seen = int(pending.get("seen", 0)) + 1 if same_pending else 1
             if seen < 2:
@@ -520,8 +519,7 @@ class Scanner:
         lines = body.splitlines()
         for line_number, line in enumerate(lines, start=1):
             targets = [
-                (match.group(1).strip(), match.group(0))
-                for match in _WIKI_LINK.finditer(line)
+                (match.group(1).strip(), match.group(0)) for match in _WIKI_LINK.finditer(line)
             ]
             for match in _MD_LINK.finditer(line):
                 target = match.group(2).strip()
@@ -631,10 +629,12 @@ class Scanner:
 
 def _frontmatter_is_private(metadata: str) -> bool:
     """Fail closed for simple YAML tags: [private] and multiline tag lists."""
-    if _PRIVATE_WORD.search(next(
-        (match.group(1) for line in metadata.splitlines() if (match := _TAG_FIELD.match(line))),
-        "",
-    )):
+    if _PRIVATE_WORD.search(
+        next(
+            (match.group(1) for line in metadata.splitlines() if (match := _TAG_FIELD.match(line))),
+            "",
+        )
+    ):
         return True
     in_tags = False
     for line in metadata.splitlines():
@@ -692,9 +692,7 @@ def _as_time(value: str) -> datetime:
 
 def _safe_evidence(token: str) -> str:
     """Cite only the actual Markdown link/tag token, never unrelated source-line secrets."""
-    return _BEARER.sub(
-        "Bearer [redacted]", _SECRET.sub(r"\1\2[redacted]", token)
-    )[:160]
+    return _BEARER.sub("Bearer [redacted]", _SECRET.sub(r"\1\2[redacted]", token))[:160]
 
 
 def _safe_excerpt(body: str) -> str:
