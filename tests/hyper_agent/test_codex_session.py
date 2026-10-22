@@ -1,0 +1,415 @@
+"""Codex Core asks in one resumed session per partition (#1199); no real model requests."""
+
+import json
+from collections.abc import Iterator, Sequence
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from ppma.common.space import ASK_SPACE
+from ppma.hyper_agent.adapters.agents import _codex_session
+from ppma.hyper_agent.adapters.agents._codex_session import (
+    NEW_ASK,
+    CodexSession,
+    SessionPolicy,
+    resumed_turn,
+    sections,
+)
+from ppma.hyper_agent.adapters.agents._subprocess import CompletedRun, Invocation
+from ppma.hyper_agent.adapters.agents.cli_agents import CliAgent
+from ppma.hyper_agent.ports import (
+    AskBudget,
+    AskRequest,
+    Attachment,
+    ContextBlock,
+    TextShape,
+    Usage,
+)
+from ppma.hyper_agent.ports.errors import ProviderUnavailableError
+
+BASE = "[\n" + ",\n".join(f'{{"id": "e{i}", "text": "entry {i}"}}' for i in range(400)) + "\n]"
+"""A surface base: long enough that a few new lines are a small part of the prompt."""
+
+
+def _surface(*log: str) -> str:
+    """The stable layout's shape: the base, then a changes list that only grows (#1056)."""
+    if not log:
+        return BASE
+    return BASE + "\n--- changes since ---\n[\n" + ",\n".join(log) + "\n]"
+
+
+def _request(
+    surface: str = BASE,
+    *,
+    task: str = "ingest.jurisdiction",
+    now: str = "2026-10-22T12:00:00+00:00",
+    labels: frozenset[str] | None = frozenset({"general"}),
+) -> AskRequest:
+    return AskRequest(
+        task=task,
+        instructions="PPMA instructions",
+        question="Which verb applies?",
+        shape=TextShape(),
+        context=(
+            ContextBlock("SURFACE_EXTERNAL", surface),
+            ContextBlock("NOW", json.dumps({"time": now})),
+        ),
+        budget=AskBudget(max_seconds=30, effort="low"),
+        sensitivity=labels,
+    )
+
+
+class FakeCodex:
+    """A codex CLI stand-in: one thread per non-resumed run, running usage totals per thread.
+
+    Every run reports ``input`` tokens of 1 per 4 characters of its stdin plus the thread's
+    history, cached except for the new text, as Codex's running totals do."""
+
+    def __init__(self) -> None:
+        self.calls: list[Invocation] = []
+        self.threads: dict[str, list[int]] = {}
+        self.fail_next = False
+        self.fail_after_start = False
+        self.thread_ids: list[str] = []
+
+    async def __call__(self, call: Invocation) -> CompletedRun:
+        self.calls.append(call)
+        if self.fail_next:
+            self.fail_next = False
+            return CompletedRun(1, b"", b"")
+        argv = list(call.argv)
+        new = len(call.stdin) // 4
+        if "resume" in argv:
+            thread = argv[argv.index("resume") + 1]
+            totals = self.threads[thread]
+            history = totals[3]
+            turn_input, turn_cached = history + new, history
+        else:
+            thread = (
+                self.thread_ids.pop(0) if self.thread_ids else f"thread-{len(self.threads) + 1}"
+            )
+            totals = self.threads[thread] = [0, 0, 0, 0]
+            turn_input, turn_cached = new, 0
+        totals[0] += turn_input
+        totals[1] += turn_cached
+        totals[2] += 3
+        totals[3] = turn_input + 3
+        events = [
+            {"type": "item.completed", "item": {"type": "agent_message", "text": "OK"}},
+            {
+                "type": "turn.completed",
+                "usage": {
+                    "input_tokens": totals[0],
+                    "cached_input_tokens": totals[1],
+                    "output_tokens": totals[2],
+                },
+            },
+        ]
+        if "--ephemeral" not in argv and "resume" not in argv:
+            events.insert(0, {"type": "thread.started", "thread_id": thread})
+        assert call.stdout_line is not None
+        if self.fail_after_start:
+            self.fail_after_start = False
+            call.stdout_line(json.dumps(events[0]).encode())
+            return CompletedRun(1, b"", b"")
+        for event in events:
+            call.stdout_line(json.dumps(event).encode())
+        return CompletedRun(0, b"", b"")
+
+    def argv(self, index: int) -> Sequence[str]:
+        return self.calls[index].argv
+
+    def stdin(self, index: int) -> str:
+        return self.calls[index].stdin.decode()
+
+
+def _agent(
+    codex: FakeCodex, tmp_path: Path, *, session: bool = True, policy: SessionPolicy | None = None
+) -> CliAgent:
+    return CliAgent(
+        "codex",
+        clock=lambda: datetime.now(UTC),
+        hidden=(tmp_path / "hidden",),
+        run=codex,
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
+        workdir_root=tmp_path / "work",
+        session=session,
+        session_policy=policy,
+    )
+
+
+@pytest.fixture(autouse=True)
+def _space() -> Iterator[None]:
+    token = ASK_SPACE.set("me")
+    yield
+    ASK_SPACE.reset(token)
+
+
+@pytest.fixture(autouse=True)
+def codex_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = tmp_path / "codex-home"
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    return home
+
+
+def _rollout(home: Path, thread: str) -> Path:
+    path = home / "sessions" / "2026" / "10" / "22" / f"rollout-2026-10-22T12-00-00-{thread}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}\n")
+    return path
+
+
+def test_an_unchanged_block_is_named_and_a_grown_one_sends_only_its_new_lines() -> None:
+    before = _request(_surface('{"id": "e1", "text": "changed"}'))
+    after = _request(
+        _surface('{"id": "e1", "text": "changed"}', '{"id": "e2", "text": "new"}'),
+        now="2026-10-22T12:05:00+00:00",
+    )
+    turn = resumed_turn(after, sections(before))
+    assert turn.text.startswith(NEW_ASK)
+    assert "### INSTRUCTIONS: unchanged" in turn.text
+    # The changes list's closing bracket and last comma moved: two lines are rewritten.
+    assert (
+        "### SURFACE_EXTERNAL (continues: the previous version without its last 2 lines, "
+        "then these lines)\n" in turn.text
+    )
+    assert '{"id": "e2", "text": "new"}\n]' in turn.text
+    assert '"entry 3"' not in turn.text  # the base is not sent again
+    assert '### NOW\n{"time": "2026-10-22T12:05:00+00:00"}' in turn.text
+    assert turn.text.endswith("Answer in plain text.")
+    assert turn.new_chars < len(BASE) // 4
+
+
+def test_a_rewritten_block_is_sent_whole_and_a_missing_one_is_left_out() -> None:
+    before = _request()
+    after = replace(
+        _request("[]"), context=(ContextBlock("SURFACE_EXTERNAL", "[]"),), question="Other?"
+    )
+    turn = resumed_turn(after, sections(before))
+    assert "### SURFACE_EXTERNAL\n[]" in turn.text
+    assert "### NOW: not part of this ask" in turn.text
+    assert "### QUESTION\nOther?" in turn.text
+
+
+def test_a_session_charges_each_turn_only_its_own_tokens() -> None:
+    session = CodexSession("t", {}, base_tokens=100, last_tokens=100, used_at=0.0)
+    first = session.charge(Usage(input_tokens=100, output_tokens=3, cache_read_tokens=10))
+    second = session.charge(Usage(input_tokens=230, output_tokens=7, cache_read_tokens=120))
+    assert (first.input_tokens, first.cache_read_tokens, first.output_tokens) == (100, 10, 3)
+    assert (second.input_tokens, second.cache_read_tokens, second.output_tokens) == (130, 110, 4)
+    assert session.last_tokens == 130
+    unknown = session.charge(Usage(input_tokens=300, output_tokens=8, cache_read_tokens=None))
+    assert unknown.cache_read_tokens is None
+
+
+@pytest.mark.anyio
+async def test_the_next_ask_of_a_task_resumes_its_session_with_only_the_changes(
+    tmp_path: Path,
+) -> None:
+    codex = FakeCodex()
+    agent = _agent(codex, tmp_path)
+    first = await agent.ask(_request(_surface('{"id": "e1", "text": "a"}')))
+    assert "--ephemeral" not in codex.argv(0)
+    assert "resume" not in codex.argv(0)
+    assert "PPMA instructions" in codex.stdin(0)
+    assert '"entry 3"' in codex.stdin(0)
+
+    second = await agent.ask(
+        _request(_surface('{"id": "e1", "text": "a"}', '{"id": "e2", "text": "b"}'))
+    )
+    argv = list(codex.argv(1))
+    assert argv[argv.index("resume") + 1] == "thread-1"
+    assert argv[-1] == "-"
+    assert "--ephemeral" not in argv
+    assert "--sandbox" in argv
+    assert argv[argv.index("--disable") + 1] == "plugins"
+    assert codex.stdin(1).startswith(NEW_ASK)
+    assert '"entry 3"' not in codex.stdin(1)
+    assert '{"id": "e2", "text": "b"}' in codex.stdin(1)
+    # Each ask is charged its own turn, not Codex's running totals.
+    assert first.usage.input_tokens == len(codex.calls[0].stdin) // 4
+    turn_tokens = second.usage.input_tokens
+    assert second.usage.cache_read_tokens == turn_tokens - len(codex.calls[1].stdin) // 4
+    assert second.usage.cache_read_tokens > 0.8 * turn_tokens
+
+
+@pytest.mark.anyio
+async def test_tasks_and_sensitivity_labels_never_share_a_session(tmp_path: Path) -> None:
+    codex = FakeCodex()
+    agent = _agent(codex, tmp_path)
+    await agent.ask(_request())
+    await agent.ask(_request(task="command.decide"))
+    await agent.ask(_request(labels=frozenset({"general", "health"})))
+    await agent.ask(_request())
+    assert ["resume" in call.argv for call in codex.calls] == [False, False, False, True]
+
+
+@pytest.mark.anyio
+async def test_a_surface_flush_starts_a_new_session_and_deletes_the_old_one(
+    tmp_path: Path, codex_home: Path
+) -> None:
+    codex = FakeCodex()
+    agent = _agent(codex, tmp_path)
+    await agent.ask(_request())
+    old = _rollout(codex_home, "thread-1")
+    rebased = BASE.replace("entry", "rebased entry")
+    await agent.ask(_request(rebased))
+    assert "resume" not in codex.argv(1)
+    assert "PPMA instructions" in codex.stdin(1)
+    assert not old.exists()
+    await agent.ask(_request(rebased))
+    argv = list(codex.argv(2))
+    assert argv[argv.index("resume") + 1] == "thread-2"
+
+
+@pytest.mark.anyio
+async def test_a_failed_resumed_turn_retires_the_session(tmp_path: Path, codex_home: Path) -> None:
+    codex = FakeCodex()
+    agent = _agent(codex, tmp_path)
+    await agent.ask(_request())
+    old = _rollout(codex_home, "thread-1")
+    codex.fail_next = True
+    with pytest.raises(ProviderUnavailableError):
+        await agent.ask(_request())
+    assert not old.exists()
+    await agent.ask(_request())
+    assert "resume" not in codex.argv(2)
+
+
+@pytest.mark.anyio
+async def test_an_idle_or_grown_session_is_not_resumed(tmp_path: Path) -> None:
+    codex = FakeCodex()
+    idle = _agent(codex, tmp_path, policy=SessionPolicy(idle_seconds=0.0))
+    await idle.ask(_request())
+    await idle.ask(_request())
+    assert "resume" not in codex.argv(1)
+
+    codex = FakeCodex()
+    short = _agent(codex, tmp_path, policy=SessionPolicy(max_turns=2))
+    for _ in range(3):
+        await short.ask(_request())
+    assert ["resume" in call.argv for call in codex.calls] == [False, True, False]
+
+    codex = FakeCodex()
+    tight = _agent(codex, tmp_path, policy=SessionPolicy(growth_ratio=0.0))
+    for _ in range(3):
+        await tight.ask(_request())
+    # The first resumed turn already carries the whole history: past a zero growth bound.
+    assert ["resume" in call.argv for call in codex.calls] == [False, True, False]
+
+
+@pytest.mark.anyio
+async def test_fresh_mode_attachments_and_missions_stay_ephemeral(tmp_path: Path) -> None:
+    codex = FakeCodex()
+    fresh = _agent(codex, tmp_path, session=False)
+    await fresh.ask(_request())
+    await fresh.ask(_request())
+    assert all("--ephemeral" in call.argv for call in codex.calls)
+
+    codex = FakeCodex()
+    agent = _agent(codex, tmp_path)
+    picture = Attachment(name="note.txt", mime_type="text/plain", data=b"hello")
+    await agent.ask(replace(_request(), attachments=(picture,)))
+    assert "--ephemeral" in codex.argv(0)
+
+    mission = CliAgent(
+        "codex",
+        clock=lambda: datetime.now(UTC),
+        hidden=(tmp_path / "hidden",),
+        run=codex,
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
+        cwd=tmp_path,
+        workspace=True,
+        session=True,
+    )
+    await mission.ask(_request())
+    assert "--ephemeral" in codex.argv(1)
+
+
+def test_forgetting_a_session_deletes_only_its_rollout(codex_home: Path) -> None:
+    mine = _rollout(codex_home, "thread-a")
+    other = _rollout(codex_home, "thread-b")
+    _codex_session.opened("thread-a")
+    _codex_session.forget("thread-a")
+    assert not mine.exists()
+    assert other.exists()
+    _codex_session.forget("*")  # a pattern is never a session id
+    assert other.exists()
+
+
+@pytest.mark.anyio
+async def test_spaces_never_share_a_session_and_an_unknown_space_uses_none(
+    tmp_path: Path,
+) -> None:
+    """Review F1: the partition names the space; outside a handled trigger there is none."""
+    codex = FakeCodex()
+    agent = _agent(codex, tmp_path)
+    await agent.ask(_request())
+    other = ASK_SPACE.set("another")
+    try:
+        await agent.ask(_request())
+    finally:
+        ASK_SPACE.reset(other)
+    await agent.ask(_request())
+    assert ["resume" in call.argv for call in codex.calls] == [False, False, True]
+    third = list(codex.argv(2))
+    assert third[third.index("resume") + 1] == "thread-1"
+
+    unknown = ASK_SPACE.set(None)
+    try:
+        await agent.ask(_request())
+    finally:
+        ASK_SPACE.reset(unknown)
+    assert "--ephemeral" in codex.argv(3)
+
+
+@pytest.mark.anyio
+async def test_a_failed_first_turn_deletes_the_session_codex_named(
+    tmp_path: Path, codex_home: Path
+) -> None:
+    """Review F2: the id is noted when codex names it, so a turn failing later is cleaned."""
+    codex = FakeCodex()
+    agent = _agent(codex, tmp_path)
+    rollout = _rollout(codex_home, "thread-1")
+    codex.fail_after_start = True
+    with pytest.raises(ProviderUnavailableError):
+        await agent.ask(_request())
+    assert not rollout.exists()
+    assert len(agent._sessions or ()) == 0
+
+
+@pytest.mark.anyio
+async def test_a_session_id_with_glob_characters_is_never_used(
+    tmp_path: Path, codex_home: Path
+) -> None:
+    """Review F3: an id that is not a plain session id opens no session and deletes nothing."""
+    codex = FakeCodex()
+    codex.thread_ids = ["?"]
+    agent = _agent(codex, tmp_path)
+    owners = _rollout(codex_home, "a")
+    await agent.ask(_request())
+    _codex_session.forget("?")
+    _codex_session.forget("[a]")
+    assert owners.exists()
+    await agent.ask(_request())
+    assert "resume" not in codex.argv(1)
+
+
+@pytest.mark.anyio
+async def test_a_replaced_agent_retires_its_sessions_and_any_returned_later(
+    tmp_path: Path, codex_home: Path
+) -> None:
+    """Review F4: retiring the store deletes its sessions, and a session an in-flight ask
+    hands back afterwards is deleted instead of kept."""
+    codex = FakeCodex()
+    agent = _agent(codex, tmp_path)
+    await agent.ask(_request())
+    first = _rollout(codex_home, "thread-1")
+    agent.retire_sessions()
+    assert not first.exists()
+    late = _rollout(codex_home, "thread-2")
+    await agent.ask(_request())
+    assert not late.exists()
+    assert len(agent._sessions or ()) == 0

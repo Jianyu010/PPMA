@@ -15,10 +15,24 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
+from ppma.common.space import ASK_SPACE
+from ppma.hyper_agent.adapters.agents._codex_session import (
+    CodexSession,
+    SessionPolicy,
+    SessionStore,
+    forget,
+    opened,
+    resumable,
+    resumed_turn,
+    sections,
+    session_key,
+    valid_thread_id,
+)
 from ppma.hyper_agent.adapters.agents._hard_money import refuse_unverified_hard_cost
 from ppma.hyper_agent.adapters.agents._media import FileResolver, resolve_attachments
 from ppma.hyper_agent.adapters.agents._render import (
@@ -58,12 +72,14 @@ MAX_CLI_ANSWER_EVENTS = 100_000
 class _EventCollector:
     """Incremental bounded JSONL parser. Tool stdout is never retained."""
 
-    def __init__(self, kind: CliKind) -> None:
+    def __init__(self, kind: CliKind, on_thread: Callable[[str], None] | None = None) -> None:
         self.kind = kind
+        self._on_thread = on_thread
         self.parts: list[str] = []
         self.size = 0
         self.count = 0
         self.request_id: str | None = None
+        self.thread_id: str | None = None
         self.completed = False
         self.error: PermanentInferenceError | None = None
         self.input = _Count()
@@ -101,6 +117,12 @@ class _EventCollector:
         if event_type in {"turn.failed", "error", "session.error"}:
             raise ProviderUnavailableError(f"{self.kind}: provider reported failure")
         if self.kind == "codex":
+            if event_type == "thread.started" and valid_thread_id(event.get("thread_id")):
+                # Named as soon as codex announces it, so a turn that fails later can still
+                # have its session file deleted (review F2).
+                self.thread_id = event["thread_id"]
+                if self._on_thread is not None:
+                    self._on_thread(event["thread_id"])
             if event_type == "turn.completed":
                 self.completed = True
                 self._turn_usage(event.get("usage"))
@@ -339,6 +361,8 @@ class CliAgent:
         cwd: Path | None = None,
         workspace: bool = False,
         workdir_root: Path | None = None,
+        session: bool = False,
+        session_policy: SessionPolicy | None = None,
     ) -> None:
         self.kind = kind
         self._clock = clock
@@ -351,24 +375,32 @@ class CliAgent:
         self._cwd = cwd
         self._workspace = workspace
         self._workdir_root = workdir_root
+        # #1199: codex Core asks resume one session per partition, so the cache key holds.
+        self._sessions = (
+            SessionStore(session_policy) if session and kind == "codex" and not workspace else None
+        )
 
     @property
     def name(self) -> str:
         return self.kind
 
-    def _argv(self, request: AskRequest) -> tuple[str, ...]:
+    def _argv(
+        self, request: AskRequest, *, keep: bool = False, resume: str | None = None
+    ) -> tuple[str, ...]:
         """The CLI's argv. Codex takes the ask's ``effort`` as ``model_reasoning_effort`` (over
         the user's own ``config.toml``, #688); opencode run has no such flag and ignores it.
         Neither CLI takes an output-token cap. With ``workspace`` set (a mission's dispatch,
         #855) the CLI may edit files in its working directory: codex runs
         ``--sandbox workspace-write`` instead of read-only, opencode under its ``build`` agent
-        instead of ``plan``."""
+        instead of ``plan``. ``keep`` lets codex write the session so a later ask can resume it,
+        and ``resume`` names the session this ask continues (#1199). A Core ask runs without
+        the owner's codex plugins (#1199)."""
         if self.kind == "codex":
             args = [
                 self._command,
                 "exec",
                 "--json",
-                "--ephemeral",
+                *(() if keep or resume else ("--ephemeral",)),
                 "--sandbox",
                 "workspace-write" if self._workspace else "read-only",
                 "--skip-git-repo-check",
@@ -386,7 +418,13 @@ class CliAgent:
             args += ["--model", self._model]
         if self.kind == "codex" and request.budget.effort is not None:
             args += ["-c", f'model_reasoning_effort="{request.budget.effort}"']
+        if self.kind == "codex" and not self._workspace:
+            # A Core ask needs none of the owner's plugins, and their skills list differs run
+            # to run: on resume it rewrote the prompt's start, so nothing was cached (#1199).
+            args += ["--disable", "plugins"]
         if self.kind == "codex":
+            if resume is not None:
+                args += ["resume", resume]
             args.append("-")
         return tuple(args)
 
@@ -476,47 +514,145 @@ class CliAgent:
                         )
                     raise
             remaining()
-            try:
-                argv = self._sandbox(self._argv(request), self._hidden, environ=os.environ)
-            except SandboxUnavailable as exc:
-                raise PermanentInferenceError(f"{self.kind}: {exc}") from exc
+            space = ASK_SPACE.get()
+            if (
+                self._sessions is not None
+                and base is not None
+                and space is not None
+                and resumable(request)
+            ):
+                return await self._in_session(request, space, workdir, remaining)
+            argv = self._wrapped(self._argv(request))
             prompt = render_prompt(request)
 
             async def call(reask: ReAsk | None) -> RawAnswer:
                 text = prompt
                 if reask is not None:
                     text += f"\n\n### PREVIOUS ANSWER\n{reask.previous}\n\n{reask.text}"
-                events = _EventCollector(self.kind)
-                invocation = Invocation(
-                    argv=argv,
-                    stdin=text.encode(),
-                    timeout=remaining(),
-                    env=child_env(os.environ),
-                    cwd=workdir,
-                    stdout_line=events.feed,
-                )
-                try:
-                    result: CompletedRun = await self._run(invocation)
-                except TimeoutError as exc:
-                    raise TransientInferenceError(f"{self.kind}: timeout") from exc
-                except OSError as exc:
-                    raise ProviderUnavailableError(f"{self.kind}: CLI unavailable") from exc
-                if result.returncode:
-                    raise ProviderUnavailableError(f"{self.kind}: CLI exited {result.returncode}")
-                answer, request_id = events.result(dropped_events=result.dropped_events)
-                return RawAnswer(
-                    text=answer,
-                    usage=events.usage(),
-                    provenance=ModelProvenance(
-                        adapter=self.kind,
-                        model=self._model,
-                        at=self._clock(),
-                        request_id=request_id,
-                    ),
-                )
+                raw, _ = await self._once(argv, text, workdir, remaining())
+                return raw
 
             return await answer_with_reask(request, call)
         finally:
             if base is not None and not deferred_release:
                 assert index is not None
                 _release_core_slot(base, index)
+
+    def _wrapped(self, argv: tuple[str, ...]) -> tuple[str, ...]:
+        """``argv`` inside the OS sandbox; no sandbox means the agent does not run."""
+        try:
+            return self._sandbox(argv, self._hidden, environ=os.environ)
+        except SandboxUnavailable as exc:
+            raise PermanentInferenceError(f"{self.kind}: {exc}") from exc
+
+    def retire_sessions(self) -> None:
+        """Retire every codex session this agent holds; it is being replaced (review F4)."""
+        if self._sessions is not None:
+            self._sessions.close()
+
+    async def _once(
+        self,
+        argv: tuple[str, ...],
+        text: str,
+        workdir: Path,
+        timeout: float,
+        on_thread: Callable[[str], None] | None = None,
+    ) -> tuple[RawAnswer, str | None]:
+        """One CLI run of ``text``: its answer, and the codex session it ran in, if named.
+        ``on_thread`` hears the session id as soon as codex names it, before the run ends."""
+        events = _EventCollector(self.kind, on_thread)
+        invocation = Invocation(
+            argv=argv,
+            stdin=text.encode(),
+            timeout=timeout,
+            env=child_env(os.environ),
+            cwd=workdir,
+            stdout_line=events.feed,
+        )
+        try:
+            result: CompletedRun = await self._run(invocation)
+        except TimeoutError as exc:
+            raise TransientInferenceError(f"{self.kind}: timeout") from exc
+        except OSError as exc:
+            raise ProviderUnavailableError(f"{self.kind}: CLI unavailable") from exc
+        if result.returncode:
+            raise ProviderUnavailableError(f"{self.kind}: CLI exited {result.returncode}")
+        answer, request_id = events.result(dropped_events=result.dropped_events)
+        raw = RawAnswer(
+            text=answer,
+            usage=events.usage(),
+            provenance=ModelProvenance(
+                adapter=self.kind, model=self._model, at=self._clock(), request_id=request_id
+            ),
+        )
+        return raw, events.thread_id
+
+    async def _in_session(
+        self, request: AskRequest, space: str, workdir: Path, remaining: Callable[[], float]
+    ) -> AskAnswer:
+        """``request`` answered in its partition's codex session, resumed or fresh (#1199).
+
+        A resumed turn sends only what changed since the session last saw each section; one
+        whose new material is most of a fresh prompt (a surface rebase) retires the session and
+        starts a fresh one instead. A failed turn retires its session: the next ask is fresh.
+        """
+        store = self._sessions
+        assert store is not None
+        key = session_key(space, workdir, self._model, request)
+        current = store.take(key, time.monotonic())
+        prompt = render_prompt(request)
+        turn = resumed_turn(request, current.shown) if current is not None else None
+        if (
+            current is not None
+            and turn is not None
+            and turn.new_chars >= store.policy.delta_ratio * len(prompt)
+        ):
+            forget(current.thread_id)
+            current = turn = None
+
+        started: list[str] = []
+
+        def named(thread_id: str) -> None:
+            opened(thread_id)
+            started.append(thread_id)
+
+        async def call(reask: ReAsk | None) -> RawAnswer:
+            nonlocal current
+            if current is None:
+                text = prompt
+                if reask is not None:
+                    text += f"\n\n### PREVIOUS ANSWER\n{reask.previous}\n\n{reask.text}"
+                argv = self._wrapped(self._argv(request, keep=True))
+                raw, thread_id = await self._once(argv, text, workdir, remaining(), named)
+                if thread_id is None:
+                    return raw
+                current = CodexSession(
+                    thread_id=thread_id,
+                    shown=sections(request),
+                    base_tokens=raw.usage.input_tokens,
+                    last_tokens=raw.usage.input_tokens,
+                    used_at=time.monotonic(),
+                )
+                current.charge(raw.usage)
+                return raw
+            text = reask.text if reask is not None else turn.text if turn is not None else prompt
+            argv = self._wrapped(self._argv(request, resume=current.thread_id))
+            raw, _ = await self._once(argv, text, workdir, remaining())
+            usage = current.charge(raw.usage)
+            if reask is None:
+                current.shown = sections(request)
+                current.turns += 1
+            current.used_at = time.monotonic()
+            return replace(raw, usage=usage)
+
+        try:
+            answer = await answer_with_reask(request, call)
+        except BaseException:
+            # A failed or cancelled turn retires its session, a first turn's included: its id
+            # was noted when codex named it, before the turn failed (review F2).
+            for thread_id in {*started, *([current.thread_id] if current else [])}:
+                forget(thread_id)
+            raise
+        if current is not None:
+            store.keep(key, current)
+        return answer
