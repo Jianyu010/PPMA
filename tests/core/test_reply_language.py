@@ -258,6 +258,65 @@ def test_common_traditional_surnames_read_as_traditional() -> None:
     assert select("廖先生你好") == Selection(HANS, "turn")
 
 
+def test_a_first_person_ask_addressed_to_ppma_is_honoured() -> None:
+    """#931 review F17: 我希望你 / 我要求你 / 我请你 / 我想让你 — a first-person ask whose
+    addressee is PPMA — is an ask, not a statement about the speaker."""
+    assert select("我希望你用英文回答") == Selection(ENGLISH, "explicit")
+    assert select("我要求你用英文回答") == Selection(ENGLISH, "explicit")
+    assert select("我请你用英文回答") == Selection(ENGLISH, "explicit")
+    assert select("我想让你用英文回答") == Selection(ENGLISH, "explicit")
+    # No addressee: still about the user or someone else, not PPMA.
+    assert select("我妈妈请我用英文回答") == Selection(HANS, "turn")
+
+
+def test_a_bare_name_and_verb_praised_or_compared_is_not_an_ask() -> None:
+    """#931 review F12, round 7: 英文回答很好 and its 也-form are statements — an evaluative
+    word after the verb makes the pair a topic; 即可 still asks."""
+    assert select("这个很好，英文回答也很好") == Selection(HANS, "turn")  # noqa: RUF001
+    assert select("英文回答很好") == Selection(HANS, "turn")
+    assert select("英文回复即可") == Selection(ENGLISH, "explicit")
+
+
+def test_an_ever_between_the_negation_and_its_parenthetical_still_negates() -> None:
+    """#931 review F6, round 7: an adverb before the parenthetical does not end the negation's
+    reach, and ``No English, please`` is no request for English."""
+    assert select("Please do not ever, under any circumstances, answer in English") == (
+        Selection(ENGLISH, "turn")
+    )
+    assert select("No English, please.") == Selection(ENGLISH, "turn")
+
+
+def test_a_first_person_want_names_the_language() -> None:
+    """#931 review F10, round 7: ``I want it in Chinese`` and ``English only, please`` are
+    asks; an embedded question about Alex is not."""
+    assert select("I want it in Chinese") == Selection(HANS, "explicit")
+    assert select("English only, please.") == Selection(ENGLISH, "explicit")
+    assert select("Do you know if Alex can speak Chinese?") == Selection(ENGLISH, "turn")
+
+
+def test_more_traditional_surnames_read_as_traditional() -> None:
+    """#931 review F14, round 7: 楊, 湯, 莊, 魯, 喬, 畢 are Traditional-only forms."""
+    assert select("楊先生你好") == Selection(HANT, "turn")
+    assert select("湯先生你好") == Selection(HANT, "turn")
+    assert select("莊先生你好") == Selection(HANT, "turn")
+
+
+def test_the_inherited_script_comes_from_the_prose_not_the_code() -> None:
+    """#931 review F18: a scriptless Chinese ask inherits the script of the turn's own prose —
+    a Traditional-only character inside a code span (or a URL, or a quoted example) does not
+    flip it, and Traditional prose with a Simplified code span stays Traditional."""
+    assert select("请用中文介绍 `這個` 的用法") == Selection(HANS, "explicit")
+    assert select("請用中文介紹 `这个` 的用法") == Selection(HANT, "explicit")
+
+
+def test_more_chinese_negations_drop_the_request() -> None:
+    """#931 review F19: 不需要, 无需, 不必, 没必要 negate the request that follows them."""
+    assert select("不需要用英文回答") == Selection(HANS, "turn")
+    assert select("无需用英文回答") == Selection(HANS, "turn")
+    assert select("不必用英文回答") == Selection(HANS, "turn")
+    assert select("没必要用英文回答") == Selection(HANS, "turn")
+
+
 def test_negation_tokens_inside_unrelated_words_do_not_void_a_request() -> None:
     """#931 review F2: 别 inside 特别, a 不用 about something else, an English "not" in an
     earlier clause — none of them touch the request that follows. A Chinese negation must
