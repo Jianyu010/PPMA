@@ -244,28 +244,28 @@ forbidden_modules = ["ppma"]
 name = "PPMA never imports the separate Bridge process"
 type = "forbidden"
 source_modules = ["ppma"]
-forbidden_modules = ["ppma_bridge", "ppma_gcal", "ppma_gmail", "ppma_eventkit", "ppma_code", "ppma_outlook"]
+forbidden_modules = ["ppma_bridge", "ppma_gcal", "ppma_gmail", "ppma_eventkit", "ppma_code", "ppma_outlook", "ppma_obsidian"]
 
 [[tool.importlinter.contracts]]
 name = "Connectors use the contract and SDK, never PPMA"
 type = "forbidden"
-source_modules = ["ppma_gcal", "ppma_gmail", "ppma_eventkit", "ppma_code", "ppma_outlook"]
+source_modules = ["ppma_gcal", "ppma_gmail", "ppma_eventkit", "ppma_code", "ppma_outlook", "ppma_obsidian"]
 forbidden_modules = ["ppma"]
 
 [[tool.importlinter.contracts]]
 name = "Bridge has no per-App implementation imports"
 type = "forbidden"
 source_modules = ["ppma_bridge"]
-forbidden_modules = ["ppma_gcal", "ppma_gmail", "ppma_eventkit", "ppma_code", "ppma_outlook"]
+forbidden_modules = ["ppma_gcal", "ppma_gmail", "ppma_eventkit", "ppma_code", "ppma_outlook", "ppma_obsidian"]
 
 [[tool.importlinter.contracts]]
 name = "Connectors never read each other"
 type = "independence"
-modules = ["ppma_gcal", "ppma_gmail", "ppma_eventkit", "ppma_code", "ppma_outlook"]
+modules = ["ppma_gcal", "ppma_gmail", "ppma_eventkit", "ppma_code", "ppma_outlook", "ppma_obsidian"]
 
 
 [[tool.importlinter.contracts]]
 name = "Standalone connectors use only the App SDK and client, not the host (#549, #430, #548)"
 type = "forbidden"
-source_modules = ["ppma_eventkit", "ppma_code", "ppma_outlook"]
+source_modules = ["ppma_eventkit", "ppma_code", "ppma_outlook", "ppma_obsidian"]
 forbidden_modules = ["ppma_bridge.catalog", "ppma_bridge.cli", "ppma_bridge.connector_host", "ppma_bridge.connector_registry", "ppma_bridge.host", "ppma_bridge.service", "ppma_bridge.vault", "ppma_bridge.google"]
