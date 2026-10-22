@@ -6,8 +6,11 @@ conforms); each names the JSON path it is about (``$.records[0].category``). Cov
 ``prefixItems``, ``minItems``/``maxItems``, ``enum``, ``const``, ``anyOf``/``oneOf``/``allOf``,
 ``$ref`` into ``$defs`` (or ``definitions``), ``minimum``/``maximum`` and their exclusive forms,
 ``minLength``/``maxLength``. A nullable field is the ``anyOf [..., {"type": "null"}]`` Pydantic
-emits. Unknown keywords (``format``, ``description``, ``title``, ...) are ignored, so a value that
-passes here may still be refined by the Pydantic model that owns the schema.
+emits. A ``$ref`` with siblings composes them as ``allOf`` (JSON Schema 2019-09+ scoping), so an
+assertional sibling such as ``additionalProperties`` does not see properties declared by the
+referenced schema; Pydantic emits only annotations (title, description, default) beside a ``$ref``.
+Unknown keywords (``format``, ``description``, ``title``, ...) are ignored, so a value that passes
+here may still be refined by the Pydantic model that owns the schema.
 """
 
 from __future__ import annotations

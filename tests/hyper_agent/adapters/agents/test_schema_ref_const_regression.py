@@ -115,6 +115,15 @@ def test_ref_to_boolean_schema() -> None:
     ]
 
 
+def test_ref_sibling_additional_properties_is_scoped_to_its_own_branch() -> None:
+    schema = {
+        "$defs": {"X": {"type": "object", "properties": {"a": {}}}},
+        "$ref": "#/$defs/X",
+        "additionalProperties": False,
+    }
+    assert validate(schema, {"a": 1}) == ["$: unexpected property 'a'"]
+
+
 def test_ref_chain_ending_in_boolean_schema_keeps_sibling_constraints() -> None:
     schema = {
         "$defs": {"A": {"$ref": "#/$defs/Any", "minLength": 3}, "Any": True},
