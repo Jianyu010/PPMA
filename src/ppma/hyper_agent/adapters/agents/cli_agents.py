@@ -26,6 +26,7 @@ from ppma.hyper_agent.adapters.agents._codex_session import (
     SessionPolicy,
     SessionStore,
     forget,
+    max_context_window,
     opened,
     resumable,
     resumed_turn,
@@ -38,6 +39,7 @@ from ppma.hyper_agent.adapters.agents._media import FileResolver, resolve_attach
 from ppma.hyper_agent.adapters.agents._render import (
     RawAnswer,
     ReAsk,
+    add_usage,
     answer_with_reask,
     render_prompt,
 )
@@ -379,13 +381,20 @@ class CliAgent:
         self._sessions = (
             SessionStore(session_policy) if session and kind == "codex" and not workspace else None
         )
+        self._window: int | Literal[False] | None = False
+        """The model's largest context window for sessions, looked up once (``False``: not yet)."""
 
     @property
     def name(self) -> str:
         return self.kind
 
     def _argv(
-        self, request: AskRequest, *, keep: bool = False, resume: str | None = None
+        self,
+        request: AskRequest,
+        *,
+        keep: bool = False,
+        resume: str | None = None,
+        window: int | None = None,
     ) -> tuple[str, ...]:
         """The CLI's argv. Codex takes the ask's ``effort`` as ``model_reasoning_effort`` (over
         the user's own ``config.toml``, #688); opencode run has no such flag and ignores it.
@@ -394,7 +403,8 @@ class CliAgent:
         ``--sandbox workspace-write`` instead of read-only, opencode under its ``build`` agent
         instead of ``plan``. ``keep`` lets codex write the session so a later ask can resume it,
         and ``resume`` names the session this ask continues (#1199). A Core ask runs without
-        the owner's codex plugins (#1199)."""
+        the owner's codex plugins (#1199). ``window`` is the context window a session runs with,
+        with no compaction below it, so codex never summarises a session (#1199)."""
         if self.kind == "codex":
             args = [
                 self._command,
@@ -422,6 +432,13 @@ class CliAgent:
             # A Core ask needs none of the owner's plugins, and their skills list differs run
             # to run: on resume it rewrote the prompt's start, so nothing was cached (#1199).
             args += ["--disable", "plugins"]
+        if self.kind == "codex" and (keep or resume) and window is not None:
+            args += [
+                "-c",
+                f"model_context_window={window}",
+                "-c",
+                f"model_auto_compact_token_limit={window}",
+            ]
         if self.kind == "codex":
             if resume is not None:
                 args += ["resume", resume]
@@ -594,10 +611,15 @@ class CliAgent:
 
         A resumed turn sends only what changed since the session last saw each section; one
         whose new material is most of a fresh prompt (a surface rebase) retires the session and
-        starts a fresh one instead. A failed turn retires its session: the next ask is fresh.
+        starts a fresh one instead. A failed turn retires its session: the next ask is fresh. A
+        resumed turn whose input shrank was compacted by codex: its answer rested on a summary,
+        so the session retires and the ask is answered again in a fresh one.
         """
         store = self._sessions
         assert store is not None
+        if self._window is False:
+            self._window = await asyncio.to_thread(max_context_window, self._model)
+        window = self._window
         key = session_key(space, workdir, self._model, request)
         current = store.take(key, time.monotonic())
         prompt = render_prompt(request)
@@ -616,29 +638,42 @@ class CliAgent:
             opened(thread_id)
             started.append(thread_id)
 
+        async def fresh(reask: ReAsk | None) -> RawAnswer:
+            nonlocal current
+            text = prompt
+            if reask is not None:
+                text += f"\n\n### PREVIOUS ANSWER\n{reask.previous}\n\n{reask.text}"
+            argv = self._wrapped(self._argv(request, keep=True, window=window))
+            raw, thread_id = await self._once(argv, text, workdir, remaining(), named)
+            if thread_id is None:
+                return raw
+            current = CodexSession(
+                thread_id=thread_id,
+                shown=sections(request),
+                base_tokens=raw.usage.input_tokens,
+                last_tokens=raw.usage.input_tokens,
+                used_at=time.monotonic(),
+            )
+            current.charge(raw.usage)
+            return raw
+
         async def call(reask: ReAsk | None) -> RawAnswer:
             nonlocal current
             if current is None:
-                text = prompt
-                if reask is not None:
-                    text += f"\n\n### PREVIOUS ANSWER\n{reask.previous}\n\n{reask.text}"
-                argv = self._wrapped(self._argv(request, keep=True))
-                raw, thread_id = await self._once(argv, text, workdir, remaining(), named)
-                if thread_id is None:
-                    return raw
-                current = CodexSession(
-                    thread_id=thread_id,
-                    shown=sections(request),
-                    base_tokens=raw.usage.input_tokens,
-                    last_tokens=raw.usage.input_tokens,
-                    used_at=time.monotonic(),
-                )
-                current.charge(raw.usage)
-                return raw
+                return await fresh(reask)
             text = reask.text if reask is not None else turn.text if turn is not None else prompt
-            argv = self._wrapped(self._argv(request, resume=current.thread_id))
+            argv = self._wrapped(self._argv(request, resume=current.thread_id, window=window))
+            before = current.last_tokens
             raw, _ = await self._once(argv, text, workdir, remaining())
             usage = current.charge(raw.usage)
+            if usage.input_tokens < before:
+                # A session's input only grows; less means codex compacted it (#1199).
+                forget(current.thread_id)
+                current = None
+                again = await fresh(reask)
+                return replace(
+                    again, usage=add_usage(usage, again.usage), calls=raw.calls + again.calls
+                )
             if reask is None:
                 current.shown = sections(request)
                 current.turns += 1

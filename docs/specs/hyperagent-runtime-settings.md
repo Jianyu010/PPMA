@@ -215,6 +215,14 @@ and a slot remembers it across switching backends, #904). In `same` mode a Core 
 - **starts a fresh session** when the new material would be at least half of a fresh prompt (the
   surface rebased: a flush), when the history has grown past the first turn by half, after 64
   asks, after 10 idle minutes (the provider's cache is cold by then), or after a failed turn.
+- **never lets codex compact a session.** Codex summarises a conversation in place once it nears
+  the model's default context window (272k for `gpt-6-luna`). Jurisdiction and decide prompts
+  are ~390k tokens, so every such session was compacted to ~110k before its next turn: that
+  turn missed the cache, and a section named `unchanged` then meant a summary of it. A session
+  runs with `-c model_context_window=<max>` and `-c model_auto_compact_token_limit=<max>`, where
+  `<max>` is the model's `max_context_window` in Codex's own `models_cache.json` (872k for
+  `gpt-6-luna`; no model named means `config.toml`'s). If a resumed turn's input still shrinks,
+  codex compacted it anyway: the session retires and the ask is answered again in a fresh one.
 - **charges each ask its own turn.** Codex reports a resumed session's usage as running totals
   since it started; the session subtracts what earlier turns reported.
 - **deletes the session's rollout file** (`$CODEX_HOME/sessions/…/rollout-…-<id>.jsonl`) when the

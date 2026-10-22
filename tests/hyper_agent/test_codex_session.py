@@ -72,6 +72,7 @@ class FakeCodex:
         self.threads: dict[str, list[int]] = {}
         self.fail_next = False
         self.fail_after_start = False
+        self.compact_next = False
         self.thread_ids: list[str] = []
 
     async def __call__(self, call: Invocation) -> CompletedRun:
@@ -85,6 +86,9 @@ class FakeCodex:
             thread = argv[argv.index("resume") + 1]
             totals = self.threads[thread]
             history = totals[3]
+            if self.compact_next:  # codex summarised the session before this turn
+                self.compact_next = False
+                history = 10
             turn_input, turn_cached = history + new, history
         else:
             thread = (
@@ -413,3 +417,61 @@ async def test_a_replaced_agent_retires_its_sessions_and_any_returned_later(
     await agent.ask(_request())
     assert not late.exists()
     assert len(agent._sessions or ()) == 0
+
+
+def _models(home: Path, *, model: str = "gpt-6-luna", window: int = 872000) -> None:
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.toml").write_text(f'model = "{model}"\n')
+    listed = {"models": [{"slug": model, "context_window": 272000, "max_context_window": window}]}
+    (home / "models_cache.json").write_text(json.dumps(listed))
+
+
+def test_a_models_largest_window_comes_from_codexs_own_list(codex_home: Path) -> None:
+    assert _codex_session.max_context_window("gpt-6-luna") is None  # no list: Codex defaults
+    _models(codex_home)
+    assert _codex_session.max_context_window("gpt-6-luna") == 872000
+    assert _codex_session.max_context_window(None) == 872000  # the configured model
+    assert _codex_session.max_context_window("other") is None
+    (codex_home / "models_cache.json").write_text("{not json")
+    assert _codex_session.max_context_window("gpt-6-luna") is None
+
+
+@pytest.mark.anyio
+async def test_a_session_runs_with_the_largest_window_and_no_compaction_below_it(
+    tmp_path: Path, codex_home: Path
+) -> None:
+    """#1199: codex compacted a 390k-token session at its default 272k window; a session runs
+    with the model's largest window instead, and an ephemeral ask keeps Codex's defaults."""
+    _models(codex_home)
+    codex = FakeCodex()
+    agent = _agent(codex, tmp_path)
+    await agent.ask(_request())
+    await agent.ask(_request())
+    for index in (0, 1):
+        argv = list(codex.argv(index))
+        assert "model_context_window=872000" in argv
+        assert "model_auto_compact_token_limit=872000" in argv
+    fresh = _agent(FakeCodex(), tmp_path, session=False)
+    assert "model_context_window=872000" not in fresh._argv(_request())
+
+
+@pytest.mark.anyio
+async def test_a_compacted_session_is_retired_and_the_ask_answered_fresh(
+    tmp_path: Path, codex_home: Path
+) -> None:
+    """#1199: a resumed turn whose input shrank rested on a summary of the session, so its
+    answer is not used: the session retires and the ask runs again in a fresh one."""
+    codex = FakeCodex()
+    agent = _agent(codex, tmp_path)
+    await agent.ask(_request())
+    old = _rollout(codex_home, "thread-1")
+    codex.compact_next = True
+    answer = await agent.ask(_request())
+    assert ["resume" in call.argv for call in codex.calls] == [False, True, False]
+    assert not old.exists()
+    assert answer.calls == 2
+    compacted = len(codex.calls[1].stdin) // 4 + 10
+    assert answer.usage.input_tokens == compacted + len(codex.calls[2].stdin) // 4
+    await agent.ask(_request())
+    third = list(codex.argv(3))
+    assert third[third.index("resume") + 1] == "thread-2"
