@@ -14,6 +14,7 @@ and never closes the connection under a running statement.
 import asyncio
 import contextlib
 import json
+import math
 import os
 import sqlite3
 import threading
@@ -100,6 +101,16 @@ class SqliteStoreBase:
         connection: sqlite3.Connection | None = None,
         busy_timeout: float = 5.0,
     ) -> None:
+        # Reject a bad timeout before anything is opened (#1245): NaN raised ValueError and
+        # infinity OverflowError only at the millisecond conversion below — past the connect,
+        # outside the cleanup try, leaking the connection — and a negative one silently meant
+        # no wait at all.
+        if not math.isfinite(busy_timeout) or busy_timeout < 0:
+            raise ValueError(
+                f"busy_timeout must be a finite, non-negative number of seconds, "
+                f"got {busy_timeout!r}"
+            )
+        self._busy_timeout_ms = int(busy_timeout * 1000)
         self._owns_connection = connection is None
         if connection is None:
             db_path = ":memory:" if path is None else str(path)
@@ -117,7 +128,6 @@ class SqliteStoreBase:
         self._close_task: asyncio.Task[None] | None = None
         self._inflight: set[asyncio.Future[Any]] = set()
         self._closed = False
-        self._busy_timeout_ms = int(busy_timeout * 1000)
         # One deadline for the whole open (#1216): each schema statement waits only what is
         # left of it, then later statements get the full timeout back.
         deadline = time.monotonic() + busy_timeout

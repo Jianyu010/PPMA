@@ -533,6 +533,55 @@ def test_rollback_after_a_failed_commit_runs_at_the_configured_busy_timeout(
     conn.close()
 
 
+# ---------------------------------------------------------------- busy_timeout validation (#1245)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -1.0], ids=["nan", "inf", "negative"])
+def test_bad_busy_timeout_is_rejected_before_connect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad: float
+) -> None:
+    """A non-finite or negative busy_timeout raises ValueError before any connect (#1245).
+
+    The value used to reach ``sqlite3.connect`` first: NaN then raised ``ValueError`` and
+    infinity ``OverflowError`` at the millisecond conversion — both leaking the connection
+    just opened — and a negative timeout silently configured no wait at all. The
+    constructor must reject the value up front, without opening anything.
+    """
+    path = str(tmp_path / "ppma.db")
+    calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    def record_connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        calls.append((args, kwargs))
+        raise AssertionError("sqlite3.connect must not run for a bad busy_timeout")
+
+    monkeypatch.setattr("ppma.storage.adapters._sqlite_common.sqlite3.connect", record_connect)
+    with pytest.raises(ValueError, match="busy_timeout must be a finite, non-negative"):
+        SqliteStateStore(path, busy_timeout=bad)
+    assert calls == []
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -1.0], ids=["nan", "inf", "negative"])
+def test_bad_busy_timeout_leaves_an_injected_connection_usable(tmp_path: Path, bad: float) -> None:
+    """A bad busy_timeout raises before anything touches an injected connection (#1245).
+
+    The connection stays the caller's, exactly as in a failed open (#1232): it must remain
+    usable and transaction-free after the rejected constructor returns.
+    """
+    conn = sqlite3.connect(str(tmp_path / "ppma.db"), check_same_thread=False, isolation_level=None)
+    with pytest.raises(ValueError, match="busy_timeout must be a finite, non-negative"):
+        SqliteStateStore(connection=conn, busy_timeout=bad)
+    assert conn.execute("SELECT 1").fetchone() == (1,)
+    assert conn.in_transaction is False
+    conn.close()
+
+
+def test_zero_busy_timeout_stays_valid(tmp_path: Path) -> None:
+    """``busy_timeout=0`` (never wait) is legitimate and still constructs (#1245)."""
+    store = SqliteStateStore(str(tmp_path / "ppma.db"), busy_timeout=0.0)
+    assert store._conn.execute("PRAGMA busy_timeout").fetchone()[0] == 0
+    store._conn.close()
+
+
 # ---------------------------------------------------------------- follow across connections
 
 
