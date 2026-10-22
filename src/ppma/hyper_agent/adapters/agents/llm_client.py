@@ -88,7 +88,14 @@ def post_json(
     )
     # urllib's default 301/302/303 handler forwards Authorization to the Location host.
     # Even same-origin redirects are rejected to keep one POST bound to one endpoint (#1062).
-    with urllib.request.build_opener(_NoRedirect()).open(request, timeout=timeout) as response:
+    try:
+        response = urllib.request.build_opener(_NoRedirect()).open(request, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        # A refused 3xx, like any error response, carries an open socket: release it here so a
+        # redirecting endpoint cannot leak one handle per attempt through the exception chain.
+        exc.close()
+        raise
+    with response:
         # Count actual bytes rather than trusting Content-Length (which may be absent or false).
         # Bounded reads include a one-byte overflow probe at exactly the limit.
         chunks: list[bytes] = []

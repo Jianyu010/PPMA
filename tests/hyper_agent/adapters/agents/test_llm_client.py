@@ -77,6 +77,7 @@ class _OfflineHTTP(urllib.request.BaseHandler):
         self.status = status
         self.location = location
         self.requests: list[urllib.request.Request] = []
+        self.responses: list[_OfflineResponse] = []
 
     def _respond(self, request: urllib.request.Request) -> Any:
         self.requests.append(request)
@@ -87,6 +88,7 @@ class _OfflineHTTP(urllib.request.BaseHandler):
             headers["Location"] = self.location
         body = json.dumps(_response()).encode() if self.status == 200 else b""
         response = _OfflineResponse(io.BytesIO(body), headers, request.full_url, code=self.status)
+        self.responses.append(response)
         return response
 
     def http_open(self, request: urllib.request.Request) -> Any:
@@ -138,6 +140,8 @@ def test_authorized_post_never_follows_http_redirects(
         )
     assert failure.value.code == status
     assert len(transport.requests) == 1
+    # The refused response's handle is closed with the error, not left to garbage collection.
+    assert transport.responses[0].closed
     only = transport.requests[0]
     assert only.full_url == "https://provider.invalid/v1/chat/completions"
     assert only.get_method() == "POST"
