@@ -119,7 +119,9 @@ def mark_unchangeable(
         if report is None:
             continue
         recorded = (newest or {}).get((report.app, item_key(report.item_id)))
-        if recorded is not None and not newer(report, recorded):
+        # The record wins unless the event is strictly newer: on a tie it is the later-recorded
+        # report, as the store keeps it (review F13).
+        if recorded is not None and report.at <= recorded.at:
             report = recorded
         for entry_id, entry in sorted(entries.items()):
             if not entry.active:

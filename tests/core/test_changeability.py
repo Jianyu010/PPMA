@@ -162,3 +162,16 @@ def test_an_older_read_only_event_still_names_its_item_on_its_new_entry() -> Non
     assert mark_unchangeable(entries, [older], before=frozenset(), newest={key: newest}) == ()
     assert entries["e1"].claim.data == {"id": "ev-1"}
     assert "not change it" not in entries["e1"].claim.text
+
+
+def test_on_a_timestamp_tie_intake_follows_the_recorded_report() -> None:
+    """Review F13: the store keeps the later-recorded of two equal-time reports; so does intake."""
+    from ppma.core.ingestor.changeability import mark_unchangeable
+
+    first = _report(False, 0)
+    tied = changeability.report_of(_report(True, 0))
+    assert tied is not None
+    entries = {"e1": _entry("e1", {"id": "ev-1", "changeable": False})}
+    key = (tied.app, changeability.item_key(tied.item_id))
+    mark_unchangeable(entries, [first], before=frozenset(entries), newest={key: tied})
+    assert entries["e1"].claim.data.get("changeable") is not False
