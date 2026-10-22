@@ -7,7 +7,8 @@ superseded minutes later. So the connector holds each item's changes (a GitHub i
 request by its URL, a local worktree by its log) until the item has been quiet for ``QUIET``, or
 for ``MAX_HOLD`` since the first held change, and then reports them as one event:
 
-- a repeat a later change supersedes is dropped: an older ``*_updated``, an older check result, an
+- a repeat a later change supersedes is dropped: an older ``*_updated``, an older check result (or
+  one on a head the item has since moved past), an
   older review by the same reviewer (a comment-review by a comment-review, an approval or change
   request by an approval, change request or dismissal), an older branch switch;
 - the new comments become one ``commented``;
@@ -124,10 +125,12 @@ class Held:
 
 @dataclass(frozen=True)
 class Folded:
-    """One report and the changes it dropped as superseded (for the replay, #1147)."""
+    """One report and the changes it dropped as superseded or merged (for the replay, #1147)."""
 
     report: Change
     dropped: tuple[Change, ...] = ()
+    merged: tuple[Change, ...] = ()
+    """``commented`` changes merged into the report's one ``commented``, besides the last."""
 
 
 @dataclass
@@ -187,9 +190,9 @@ class Settler:
 
 def fold(changes: Sequence[Change]) -> Folded:
     """One report for one item's changes, oldest first; see the module docstring."""
-    kept, dropped = _supersede(sorted(changes, key=lambda change: change.occurred_at))
+    kept, dropped, merged = _supersede(sorted(changes, key=lambda change: change.occurred_at))
     if len(kept) == 1:
-        return Folded(kept[0], tuple(dropped))
+        return Folded(kept[0], tuple(dropped), tuple(merged))
     _, lead = min(enumerate(kept), key=lambda pair: (*_rank(pair[1]), -pair[0]))  # newest wins
     newest = kept[-1]
     view = {k: v for k, v in newest.payload.items() if k in COMMON and _github(newest)}
@@ -197,19 +200,22 @@ def fold(changes: Sequence[Change]) -> Folded:
     rest = [change for change in kept if change is not lead]
     payload["also"] = [_also(change) for change in rest[-MAX_ALSO:]]
     report = Change(lead.type, payload, newest.occurred_at, lead.causation_id)
-    return Folded(report, tuple(dropped))
+    return Folded(report, tuple(dropped), tuple(merged))
 
 
-def _supersede(changes: list[Change]) -> tuple[list[Change], list[Change]]:
-    """The changes still telling something, oldest first, and the ones a later change made
-    stale. New comments are merged into one ``commented``."""
+def _supersede(changes: list[Change]) -> tuple[list[Change], list[Change], list[Change]]:
+    """The changes still telling something, oldest first; the ones a later change made stale;
+    and the ``commented`` changes merged into the last one."""
     seen: set[object] = set()
     kept: list[Change] = []
     dropped: list[Change] = []
     states = any(change.type in _STATES for change in changes)
+    head = changes[-1].payload.get("head") if changes else None
     for change in reversed(changes):
         slot = _slot(change)
         stale = slot is not None and slot in seen
+        if slot == "checks" and change.payload.get("head") != head:
+            stale = True  # a result on a head the item has moved past
         if change.type.endswith("_updated") and states:
             stale = True  # an opened/merged/closed report carries the newest view anyway
         if stale:
@@ -220,14 +226,16 @@ def _supersede(changes: list[Change]) -> tuple[list[Change], list[Change]]:
         kept.append(change)
     kept.reverse()
     comments = [change for change in kept if change.type == f"{APP}.commented"]
+    merged: list[Change] = []
     if len(comments) > 1:
-        merged = _merge_comments(comments)
+        merged = comments[:-1]
+        one = _merge_comments(comments)
         kept = [
-            merged if change is comments[-1] else change
+            one if change is comments[-1] else change
             for change in kept
             if all(change is not c for c in comments[:-1])
         ]
-    return kept, dropped
+    return kept, dropped, merged
 
 
 def _slot(change: Change) -> object | None:

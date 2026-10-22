@@ -37,6 +37,8 @@ class Replay:
     after: Counter[str] = field(default_factory=Counter)
     folded: Counter[str] = field(default_factory=Counter)
     """Changes that went out inside another report's ``also``, by type."""
+    merged: Counter[str] = field(default_factory=Counter)
+    """``commented`` changes merged into another ``commented``, by type."""
     dropped: list[Change] = field(default_factory=list)
     reports: list[Change] = field(default_factory=list)
 
@@ -77,6 +79,7 @@ def _count(result: Replay, folded: Folded) -> None:
     for also in report.payload.get("also", ()):
         result.folded[str(also["type"])] += 1
     result.dropped.extend(folded.dropped)
+    result.merged.update(change.type for change in folded.merged)
 
 
 def render(result: Replay, *, asks_per_event: float, entries_per_event: float) -> str:
@@ -84,17 +87,20 @@ def render(result: Replay, *, asks_per_event: float, entries_per_event: float) -
     total_before = sum(result.before.values())
     total_after = sum(result.after.values())
     lines = [
-        "| type | events before | reports after | folded into another | dropped as superseded |",
-        "|---|---:|---:|---:|---:|",
+        "| type | events before | reports after | in another's `also` | merged comments "
+        "| dropped as superseded |",
+        "|---|---:|---:|---:|---:|---:|",
     ]
     dropped = Counter(change.type for change in result.dropped)
     for type_, count in result.before.most_common():
         lines.append(
             f"| `{type_}` | {count} | {result.after[type_]} | {result.folded[type_]} "
-            f"| {dropped[type_]} |"
+            f"| {result.merged[type_]} | {dropped[type_]} |"
         )
     lines.append(
-        f"| **all** | **{total_before}** | **{total_after}** | | **{len(result.dropped)}** |"
+        f"| **all** | **{total_before}** | **{total_after}** "
+        f"| **{sum(result.folded.values())}** | **{sum(result.merged.values())}** "
+        f"| **{len(result.dropped)}** |"
     )
     lost = [t for t in URGENT if dropped[t]]
     lines += [

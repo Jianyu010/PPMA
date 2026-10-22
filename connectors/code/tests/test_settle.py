@@ -305,3 +305,23 @@ def test_the_replay_counts_a_day_before_and_after(tmp_path: Path) -> None:
     path = tmp_path / "events.json"
     path.write_text(json.dumps(events))
     assert replay.main([str(path), "--asks-per-event", "2"]) == 0
+
+
+def test_a_failure_on_an_older_head_does_not_name_the_report() -> None:
+    folded = fold(
+        [
+            pr("checks_failed", 0, head="h1", checks="failing", failing=["t"]),
+            pr("pr_updated", 5, head="h2", checks="pending"),
+        ]
+    )
+    assert folded.report.type == f"{APP}.pr_updated"
+    assert "failing" not in folded.report.payload
+    assert [c.type for c in folded.dropped] == [f"{APP}.checks_failed"]
+
+
+def test_merged_comments_are_accounted_for() -> None:
+    folded = fold([comment(0, 1), comment(3, 2), pr("checks_passed", 4, checks="passing")])
+    assert len(folded.merged) == 1
+    result = replay.Replay()
+    replay._count(result, folded)
+    assert result.merged == {f"{APP}.commented": 1}
