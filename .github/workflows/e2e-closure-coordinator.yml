@@ -1,0 +1,65 @@
+# Stage-C coordinator for #988. Trusted-main only; its sole mutation is one Issue comment.
+name: E2E closure coordinator
+
+on:
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: Optional open Issue to reconcile; 0 sweeps linked Issues
+        required: true
+        default: 0
+        type: number
+  issues:
+    types: [opened, edited, reopened, closed, labeled, unlabeled]
+  pull_request_target:
+    types: [closed]
+  workflow_run:
+    workflows: [E2E evidence]
+    types: [completed]
+  schedule:
+    - cron: "37 3 * * *"
+
+permissions:
+  actions: read
+  checks: read
+  contents: read
+  issues: write
+  pull-requests: read
+
+concurrency:
+  group: e2e-closure-coordinator
+  cancel-in-progress: false
+
+jobs:
+  reconcile:
+    if: >-
+      ${{ github.event_name != 'pull_request_target' || github.event.pull_request.merged == true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Fetch trusted coordinator scripts at the workflow commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/source/scripts"
+          for file in ci_api.py ci_e2e_closure.py ci_e2e_reconcile.py; do
+            curl -sSfL --connect-timeout 10 --max-time 120 --retry 5 --retry-all-errors \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github.raw+json" \
+              -o "$RUNNER_TEMP/source/scripts/$file" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/$file?ref=$REF"
+          done
+
+      - name: Reconcile evidence and upsert summaries
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TRUSTED_SHA: ${{ github.workflow_sha }}
+          TARGET_ISSUE: ${{ inputs.issue || github.event.issue.number || 0 }}
+          TARGET_PR: ${{ github.event.pull_request.number || 0 }}
+        run: |
+          cd "$RUNNER_TEMP/source"
+          python3 -m scripts.ci_e2e_reconcile \
+            --repo "$GITHUB_REPOSITORY" --trusted-sha "$TRUSTED_SHA" \
+            --target-issue "$TARGET_ISSUE" --target-pr "$TARGET_PR" --max-pages 15

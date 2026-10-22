@@ -267,7 +267,7 @@ def _receipt_problem(
     assertions = receipt.get("assertions")
     if not isinstance(runner, str) or not runner.strip() or len(runner) > 120:
         return "missing runner"
-    if not isinstance(assertions, list) or not assertions:
+    if not isinstance(assertions, list):
         return "missing assertions"
     if not all(isinstance(item, str) and ASSERTION.fullmatch(item) for item in assertions):
         return "malformed assertions"
@@ -278,8 +278,11 @@ def _receipt_problem(
         "BLOCKED",
         "NOT_RUN",
         "SKIPPED",
+        "STALE",
     }:
         return "malformed result"
+    if result == "PASS" and not assertions:
+        return "missing assertions"
     return ""
 
 
@@ -474,6 +477,7 @@ def analyze(
                 failed |= not problem and result == "FAIL"
                 skipped |= not problem and result == "SKIPPED"
                 blocked |= not problem and result == "BLOCKED"
+                stale |= not problem and result == "STALE"
                 if problem or result != "PASS":
                     passed = False
                     detail = (

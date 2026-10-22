@@ -1,0 +1,1 @@
+- 2026-10-22 — **E2E closure evidence is reconciled without automatic closing (#988)**: trusted-main events validate bounded Stage-B artifacts and update one Issue summary; only current, complete acceptance can be recommended for maintainer closure, while labels, PR gates and Issue state remain untouched.

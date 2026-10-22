@@ -1,0 +1,252 @@
+"""Stage-C evidence ingestion and comment mutation fail closed (#988)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import zipfile
+from io import BytesIO
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+
+from scripts import ci_e2e_closure as closure
+from scripts import ci_e2e_reconcile as reconcile
+
+REPO = "Jianyu010/PPMA"
+TESTED_SHA = "a" * 40
+MERGE_SHA = "b" * 40
+FINGERPRINT = "f" * 64
+RUN_ID = 321
+
+
+def _canonical(value: Any) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
+
+
+def _receipt(
+    *, result: str = "PASS", assertions: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
+    checks = assertions if assertions is not None else [{"id": "make-check", "passed": True}]
+    files: dict[str, str] = {}
+    return {
+        "schema": reconcile.EVIDENCE_SCHEMA,
+        "issue": 7,
+        "route": "offline-check",
+        "result": result,
+        "reason": "all routed assertions passed",
+        "tested_sha": TESTED_SHA,
+        "acceptance_fingerprint": FINGERPRINT,
+        "source_digest": "d" * 64,
+        "runner": {
+            "name": "runner",
+            "os": "Linux",
+            "arch": "X64",
+            "environment": "self-hosted",
+            "expected_labels": ["self-hosted", "ppma-gate"],
+        },
+        "workflow_url": f"https://github.com/{REPO}/actions/runs/{RUN_ID}",
+        "budget": {"max_calls": 0, "timeout_seconds": 9000, "retries": 0},
+        "assertions": checks,
+        "check_digest": hashlib.sha256(_canonical(checks)).hexdigest(),
+        "artifact_files": files,
+        "artifact_digest": hashlib.sha256(_canonical(files)).hexdigest(),
+        "issue_acceptance_verified": False,
+    }
+
+
+def _zip(receipt: dict[str, Any], extra: dict[str, bytes] | None = None) -> bytes:
+    extras = extra or {}
+    receipt = dict(receipt)
+    receipt["artifact_files"] = {
+        name: hashlib.sha256(value).hexdigest() for name, value in extras.items()
+    }
+    receipt["artifact_digest"] = hashlib.sha256(_canonical(receipt["artifact_files"])).hexdigest()
+    buffer = BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("receipt.json", json.dumps(receipt))
+        for name, value in extras.items():
+            archive.writestr(name, value)
+    return buffer.getvalue()
+
+
+def _run(**updates: Any) -> dict[str, Any]:
+    value = {
+        "id": RUN_ID,
+        "run_attempt": 1,
+        "event": "workflow_dispatch",
+        "head_branch": "main",
+        "head_sha": TESTED_SHA,
+        "status": "completed",
+        "conclusion": "success",
+        "html_url": f"https://github.com/{REPO}/actions/runs/{RUN_ID}",
+    }
+    value.update(updates)
+    return value
+
+
+def _artifact() -> dict[str, Any]:
+    return {"name": f"e2e-evidence-7-offline-check-{RUN_ID}-1"}
+
+
+def _snapshot() -> dict[str, Any]:
+    return {
+        "repository": REPO,
+        "issues": [
+            {
+                "number": 7,
+                "state": "open",
+                "title": "Feature",
+                "body": "## Acceptance criteria\nEverything is done.",
+                "labels": [],
+            }
+        ],
+        "pulls": [
+            {
+                "number": 20,
+                "state": "closed",
+                "body": "Closes #7",
+                "merged_at": "2026-10-20T00:00:00Z",
+                "merge_commit_sha": MERGE_SHA,
+                "head": {"sha": "c" * 40},
+            }
+        ],
+        "workflows": [],
+        "checks": {},
+    }
+
+
+def test_valid_artifact_is_bound_to_run_runner_budget_assertions_and_digests() -> None:
+    item = reconcile.validate_artifact(
+        _zip(_receipt(), {"redacted.log": b"safe\n"}),
+        run=_run(),
+        artifact=_artifact(),
+        repo=REPO,
+    )
+    assert item.issue == 7
+    assert item.route == "offline"
+    assert item.assertions == ("make-check",)
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda item: item.update(issue_acceptance_verified=True),
+        lambda item: item.update(check_digest="0" * 64),
+        lambda item: item.update(budget={"max_calls": 61, "timeout_seconds": 9000, "retries": 0}),
+        lambda item: item.update(assertions=[]),
+    ],
+)
+def test_forged_or_incomplete_pass_receipt_is_rejected(mutate) -> None:
+    receipt = _receipt()
+    mutate(receipt)
+    with pytest.raises(ValueError, match=r"receipt|PASS"):
+        reconcile.validate_artifact(_zip(receipt), run=_run(), artifact=_artifact(), repo=REPO)
+
+
+def test_archive_rejects_paths_unknown_files_and_zip_bombs() -> None:
+    buffer = BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("../receipt.json", "{}")
+    with pytest.raises(ValueError, match="unsafe path"):
+        reconcile._unpack(buffer.getvalue())
+    with pytest.raises(ValueError, match="compressed size"):
+        reconcile._unpack(b"x" * (reconcile.MAX_ARTIFACT_BYTES + 1))
+
+
+def test_old_trusted_main_evidence_is_explicitly_stale() -> None:
+    snapshot = _snapshot()
+    inventory = closure.analyze(snapshot)
+    current = inventory[0]
+    evidence = reconcile.Evidence(
+        7,
+        "offline",
+        "PASS",
+        TESTED_SHA,
+        current.fingerprint,
+        f"https://github.com/{REPO}/actions/runs/{RUN_ID}",
+        "runner/Linux/X64/self-hosted",
+        ("make-check",),
+        RUN_ID,
+    )
+    receipts = reconcile.verified_receipts(
+        snapshot, inventory, {(7, "offline"): evidence}, "e" * 40
+    )
+    assert closure.analyze(snapshot, verified_evidence=receipts)[0].state == closure.State.STALE
+
+
+class FakeApi:
+    def __init__(self, comments: list[dict[str, Any]]) -> None:
+        self.comments = comments
+
+    def json(self, path: str) -> Any:
+        assert path == "/issues/7/comments?per_page=100&page=1"
+        return self.comments
+
+
+class FakeWriter:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, dict[str, Any]]] = []
+
+    def write(self, method: str, path: str, body: dict[str, Any]) -> None:
+        self.calls.append((method, path, body))
+
+
+def test_duplicate_events_create_once_then_become_a_noop() -> None:
+    writer = FakeWriter()
+    body = reconcile.MARKER + "\nsummary\n"
+    assert reconcile.upsert_comment(FakeApi([]), writer, 7, body) == "created"  # type: ignore[arg-type]
+    assert writer.calls == [("POST", "/issues/7/comments", {"body": body})]
+    existing = [{"id": 9, "body": body, "user": {"login": reconcile.BOT_LOGIN}}]
+    assert reconcile.upsert_comment(FakeApi(existing), writer, 7, body) == "unchanged"  # type: ignore[arg-type]
+    assert len(writer.calls) == 1
+
+
+def test_existing_summary_is_updated_and_duplicate_markers_fail_closed() -> None:
+    writer = FakeWriter()
+    old = {"id": 9, "body": reconcile.MARKER + "\nold", "user": {"login": reconcile.BOT_LOGIN}}
+    assert (
+        reconcile.upsert_comment(FakeApi([old]), writer, 7, reconcile.MARKER + "\nnew")  # type: ignore[arg-type]
+        == "updated"
+    )
+    assert writer.calls[0][0:2] == ("PATCH", "/issues/comments/9")
+    with pytest.raises(ValueError, match="duplicate"):
+        reconcile.upsert_comment(FakeApi([old, old]), writer, 7, "x")  # type: ignore[arg-type]
+
+
+def test_write_client_refuses_close_labels_and_issue_body_mutations() -> None:
+    writer = reconcile.CommentWriter("token", REPO)
+    for method, path in [
+        ("PATCH", "/issues/7"),
+        ("POST", "/issues/7/labels"),
+        ("POST", "/pulls/20/merge"),
+    ]:
+        with pytest.raises(ValueError, match="only Issue comments"):
+            writer.write(method, path, {})
+    with patch("urllib.request.urlopen") as send:
+        send.return_value.__enter__.return_value.read.return_value = b"{}"
+        writer.write("POST", "/issues/7/comments", {"body": "safe"})
+    request = send.call_args.args[0]
+    assert request.method == "POST"
+    assert request.full_url.endswith("/issues/7/comments")
+
+
+def test_human_only_requirement_prevents_a_close_recommendation() -> None:
+    snapshot = _snapshot()
+    result = closure.analyze(snapshot)[0]
+    passed = closure.Result(
+        result.number,
+        result.title,
+        closure.State.VERIFIED_PASSED,
+        result.routes,
+        result.linked_pulls,
+        ("all required routes have current evidence",),
+        result.fingerprint,
+    )
+    issue = snapshot["issues"][0]
+    issue["labels"] = [{"name": "agent/human-only"}, {"name": "blocker"}]
+    rendered = reconcile.render_summary(passed, issue=issue, evidence={})
+    assert "**Recommendation:** keep open" in rendered
+    assert "left unchanged" in rendered
+    assert "agent/human-only requires" in rendered
