@@ -124,8 +124,12 @@ _CHINESE_REQUEST = re.compile(
 )
 """A language request in Chinese: ``请用英文回答``, ``用简体中文总结一下``, ``英文回复即可``."""
 
+_VERBS = "reply|answer|respond|write|speak|talk"
+"""The verbs an English language request is built on. The negation check looks for the same
+ones between a negation and the request it might govern."""
+
 _ENGLISH_REQUEST = re.compile(
-    r"\b(?:reply|answer|respond|write|speak|talk)\b[^.!?\n;]{0,40}?"
+    rf"\b(?:{_VERBS})\b[^.!?\n;]{{0,40}}?"
     r"\bin\s+(simplified\s+chinese|traditional\s+chinese|chinese|english|mandarin)",
     re.IGNORECASE,
 )
@@ -164,11 +168,9 @@ _NAMED: dict[str, str | None] = {
     "traditional chinese": HANT,
 }
 
-_CLAUSE = re.compile("[。！？；，、：…\n.!?,;:]")  # noqa: RUF001  (fullwidth clause ends, verbatim)
-"""Where a clause ends for the negation check: a comma is enough — ``不要用中文回答`` then
-``用英文回答`` is two requests, the second its own. An English negation earlier in the
-request's clause voids it; one before the comma is about something else and never reaches
-it."""
+_SENTENCE_END = re.compile("[.!?。！？；\n]")  # noqa: RUF001  (fullwidth sentence ends, verbatim)
+"""Where a sentence ends for the English negation check. A comma is not an end — ``do not,
+under any circumstances, answer in English`` is one request with a parenthetical inside."""
 
 _CHINESE_NEGATED = ("不要", "不用", "無須", "无须", "請勿", "请勿", "別", "别", "莫", "勿", "不")
 """A Chinese negation counts only directly before the request (``不要用英文回答``,
@@ -176,18 +178,30 @@ _CHINESE_NEGATED = ("不要", "不用", "無須", "无须", "請勿", "请勿", 
 request's own, and the single characters appear inside ordinary words (``特别``, ``别人``)."""
 
 _ENGLISH_NEGATED = re.compile(
-    r"\b(?:don't|don’t|do not|never|stop|not)\b",  # noqa: RUF001  (the curly apostrophe)
+    r"\b(?:don't|don’t|do not|never)\b",  # noqa: RUF001  (the curly apostrophe)
     re.IGNORECASE,
 )
+"""The English negations that govern a request's verb. Bare ``not`` is not one: ``Why not
+respond in Chinese?`` is a suggestion, not a prohibition (#931 review F6)."""
+
+_REQUEST_VERB = re.compile(rf"\b(?:{_VERBS})\b", re.IGNORECASE)
 
 
 def _negated(text: str, start: int) -> bool:
-    """Whether the request at ``start`` is negated: a Chinese negation directly before it,
-    or an English one earlier in its own clause (``please do not reply in English``)."""
+    """Whether the request at ``start`` is negated: a Chinese negation directly before it, or
+    an English one that governs its verb — the last ``don't`` / ``do not`` / ``never`` of its
+    own sentence, with no request verb and at most three words in between (``please do not
+    reply in English``, ``do not, under any circumstances, answer in English``). A negation
+    before an earlier request verb is that verb's (``Don't answer in English, answer in
+    Chinese``), and one far above the request belongs to another verb too."""
     if text[:start].endswith(_CHINESE_NEGATED):
         return True
-    clause = _CLAUSE.split(text[:start])[-1]
-    return bool(_ENGLISH_NEGATED.search(clause))
+    sentence = _SENTENCE_END.split(text[:start])[-1]
+    found = list(_ENGLISH_NEGATED.finditer(sentence))
+    if not found:
+        return False
+    gap = sentence[found[-1].end() :]
+    return len(_LATIN_WORD.findall(gap)) <= 3 and not _REQUEST_VERB.search(gap)
 
 
 def _explicit(text: str) -> str | None:

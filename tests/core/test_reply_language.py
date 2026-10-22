@@ -77,10 +77,32 @@ def test_a_negated_request_is_not_an_override() -> None:
 
 
 def test_a_negation_in_an_earlier_comma_clause_does_not_void_a_later_request() -> None:
-    """#931 review F1: the comma ends a clause for the negation check, so the later,
-    non-negated request still wins — "the latest non-negated request wins"."""
+    """#931 review F1: a negation that belongs to an earlier request never voids a later
+    one — "the latest non-negated request wins"."""
     assert select("不要用中文回答，用英文回答") == Selection(ENGLISH, "explicit")  # noqa: RUF001
     assert select("Don't answer in English, answer in Chinese") == Selection(HANS, "explicit")
+
+
+def test_a_negation_separated_from_the_request_by_a_parenthetical_still_negates() -> None:
+    """#931 review F6: the negation governs the request's verb across a parenthetical —
+    commas do not end its reach — so the user's prohibition is honoured."""
+    assert select("Please do not, under any circumstances, answer in English.") == (
+        Selection(ENGLISH, "turn")
+    )
+
+
+def test_a_rhetorical_why_not_is_not_a_negation() -> None:
+    """#931 review F6: "Why not respond in Chinese?" suggests Chinese; a bare "not" is not
+    a negation token, so the request stands."""
+    assert select("Why not respond in Chinese?") == Selection(HANS, "explicit")
+
+
+def test_a_negation_far_above_the_request_does_not_govern_it() -> None:
+    """#931 review F6: a governing negation sits within three words of the request's verb;
+    one further up the sentence belongs to another verb, and the request stands."""
+    assert select("Don't you think it would be nicer to write your summaries in Chinese?") == (
+        Selection(HANS, "explicit")
+    )
 
 
 def test_negation_tokens_inside_unrelated_words_do_not_void_a_request() -> None:
