@@ -148,6 +148,35 @@ def test_ref_keeps_sibling_keywords() -> None:
     assert validate(schema, {"n": 0}) == ["$.n: 0 is below the minimum 1"]
 
 
+@pytest.mark.parametrize(
+    ("loop", "problem"),
+    [
+        ({"allOf": [{"$ref": "#/$defs/Loop"}]}, "$: cyclic JSON Schema $ref"),
+        ({"anyOf": [{"$ref": "#/$defs/Loop"}]}, "$: 1 matches none of Loop"),
+        ({"oneOf": [{"$ref": "#/$defs/Loop"}]}, "$: 1 matches none of Loop"),
+    ],
+)
+def test_a_ref_cycle_through_a_combinator_fails_closed(loop: dict[str, Any], problem: str) -> None:
+    schema = {"$defs": {"Loop": loop}, "$ref": "#/$defs/Loop"}
+    assert validate(schema, 1) == [problem]
+
+
+def test_a_recursive_ref_that_descends_into_the_value_terminates() -> None:
+    schema = {
+        "$defs": {
+            "Node": {
+                "type": "object",
+                "properties": {"next": {"anyOf": [{"$ref": "#/$defs/Node"}, {"type": "null"}]}},
+            }
+        },
+        "$ref": "#/$defs/Node",
+    }
+    assert validate(schema, {"next": {"next": None}}) == []
+    assert validate(schema, {"next": {"next": 7}}) == [
+        "$.next: {'next': 7} matches none of Node | null"
+    ]
+
+
 @pytest.mark.parametrize("value", [None, "x", 1, [], {}])
 def test_wrong_top_level_type(value: Any) -> None:
     problems = validate({"type": "boolean"}, value)

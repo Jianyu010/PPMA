@@ -119,8 +119,22 @@ def _alternative_name(schema: Mapping[str, Any]) -> str:
 
 
 def _check(
-    raw: Mapping[str, Any] | bool, value: Any, path: str, root: Mapping[str, Any], out: list[str]
+    raw: Mapping[str, Any] | bool,
+    value: Any,
+    path: str,
+    root: Mapping[str, Any],
+    out: list[str],
+    visiting: frozenset[tuple[int, str]] = frozenset(),
 ) -> None:
+    if isinstance(raw, Mapping) and "$ref" in raw:
+        # A ``$ref`` reached again at the same value path without descending into the value is a
+        # cycle: direct ref chains are caught in ``_resolve``, this catches the ones that go
+        # through ``allOf``/``anyOf``/``oneOf``, which would otherwise recurse forever (#155 F4).
+        key = (id(raw), path)
+        if key in visiting:
+            out.append(f"{path}: cyclic JSON Schema $ref")
+            return
+        visiting |= {key}
     schema = _resolve(raw, root) if isinstance(raw, Mapping) else raw
     if schema is None:
         out.append(f"{path}: unresolved JSON Schema $ref")
@@ -146,15 +160,19 @@ def _check(
             return
     if "allOf" in schema:
         for branch in schema["allOf"]:
-            _check(branch, value, path, root, out)
-    if "anyOf" in schema and not _any_match(schema["anyOf"], value, path, root, out, exactly=False):
+            _check(branch, value, path, root, out, visiting)
+    if "anyOf" in schema and not _any_match(
+        schema["anyOf"], value, path, root, out, exactly=False, visiting=visiting
+    ):
         return
-    if "oneOf" in schema and not _any_match(schema["oneOf"], value, path, root, out, exactly=True):
+    if "oneOf" in schema and not _any_match(
+        schema["oneOf"], value, path, root, out, exactly=True, visiting=visiting
+    ):
         return
     if isinstance(value, Mapping):
-        _check_object(schema, value, path, root, out)
+        _check_object(schema, value, path, root, out, visiting)
     elif isinstance(value, list | tuple):
-        _check_array(schema, value, path, root, out)
+        _check_array(schema, value, path, root, out, visiting)
     elif isinstance(value, str):
         _check_string(schema, value, path, out)
     elif isinstance(value, int | float) and not isinstance(value, bool):
@@ -194,12 +212,13 @@ def _any_match(
     out: list[str],
     *,
     exactly: bool,
+    visiting: frozenset[tuple[int, str]],
 ) -> bool:
     matched = 0
     names: list[str] = []
     for branch in branches:
         errors: list[str] = []
-        _check(branch, value, path, root, errors)
+        _check(branch, value, path, root, errors, visiting)
         if not errors:
             matched += 1
         names.append(_alternative_name(branch) if isinstance(branch, Mapping) else "schema")
@@ -218,6 +237,7 @@ def _check_object(
     path: str,
     root: Mapping[str, Any],
     out: list[str],
+    visiting: frozenset[tuple[int, str]],
 ) -> None:
     properties = schema.get("properties")
     properties = properties if isinstance(properties, Mapping) else {}
@@ -227,13 +247,13 @@ def _check_object(
     for name, item in value.items():
         child = f"{path}.{name}"
         if name in properties:
-            _check(properties[name], item, child, root, out)
+            _check(properties[name], item, child, root, out, visiting)
             continue
         extra = schema.get("additionalProperties", True)
         if extra is False:
             out.append(f"{path}: unexpected property {name!r}")
         elif isinstance(extra, Mapping):
-            _check(extra, item, child, root, out)
+            _check(extra, item, child, root, out, visiting)
 
 
 def _check_array(
@@ -242,6 +262,7 @@ def _check_array(
     path: str,
     root: Mapping[str, Any],
     out: list[str],
+    visiting: frozenset[tuple[int, str]],
 ) -> None:
     minimum = schema.get("minItems")
     if isinstance(minimum, int) and len(value) < minimum:
@@ -255,9 +276,9 @@ def _check_array(
     for index, item in enumerate(value):
         child = f"{path}[{index}]"
         if index < len(prefix):
-            _check(prefix[index], item, child, root, out)
+            _check(prefix[index], item, child, root, out, visiting)
         elif isinstance(items, Mapping):
-            _check(items, item, child, root, out)
+            _check(items, item, child, root, out, visiting)
         elif items is False:
             out.append(f"{child}: unexpected extra item")
 
