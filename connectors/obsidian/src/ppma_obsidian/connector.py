@@ -75,9 +75,8 @@ class Connector:
                         (vault_id,),
                     ).fetchone()
                     saved = None if row is None else str(row[0])
-                    if saved != (None if not previous.initialized and not previous.notes
-                                  and not previous.pending and not previous.missing
-                                  and previous.include_excerpts is None else previous.dump()):
+                    expected = None if previous == VaultState() else previous.dump()
+                    if saved != expected:
                         continue
                     for change in result.changes:
                         self.runtime.queue_event(
