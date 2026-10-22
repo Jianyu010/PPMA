@@ -879,7 +879,10 @@ an ingestion commit is two calls, one commit each, and never a second commit per
   which showed the request when it came (#695) and answered it from memory beside its intake (a
   converse turn, ADR-0040), the Core adds nothing. An effect bound to an
   `unplaced` entry, or whose declared `premises` resolve to nothing on record, is withheld as
-  unmet (a `ui.*` command may name an unplaced entry as its premise); an unplaced entry no `ui.*` command names gets a Core `ui.notify` (rule 12, ADR-0032).
+  unmet (a `ui.*` command may name an unplaced entry as its premise); an unplaced entry no `ui.*` command names gets a Core `ui.notify` (rule 12, ADR-0032). A move or remove
+  command on an item its app can read but not change (entry data `changeable: false`, #1092),
+  and a `ui.ask` offering PPMA moving or deleting it, is withheld the same way: the new event
+  goes to PPMA's calendar and the user changes the original.
 - **Health copy** (#1033): every text the user reads is the model's words, so the rule lives in
   the framings: the decide framing (prompts doc §5) and the converse and request-box framings
   (§10, `HEALTH_WORDING`) say that text about the user's health describes what was observed and

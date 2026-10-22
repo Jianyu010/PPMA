@@ -480,6 +480,14 @@ cosine matching and no repair step. A command naming an unknown (target, type) i
 an unmet capability** and stays visible. It is never dropped silently, and it never drops the
 other commands of the same decision (#248).
 
+An item an app can read but not change reaches its entry with that fact in plain words and
+`changeable: false` in its data (`eventkit` items outside PPMA's own calendar; #1092). The
+Commander is told to plan around it: never move or remove it, and never offer PPMA doing so as a
+`ui.ask` option. A deterministic guard backs this up: a move/remove command bound to such an
+entry, or naming its item id, is withheld as unmet with the reason; so is an ask whose question
+or options offer moving or deleting it. The way forward is adding the new event to PPMA's
+calendar and asking the user to change the original themselves.
+
 ### 8.4 Confidence on commands
 
 Each command carries the model's confidence. It passes through a **confidence step** before it
