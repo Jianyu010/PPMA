@@ -969,6 +969,70 @@ async def test_a_replayed_pre_move_revision_is_not_a_user_edit(tmp_path: Path) -
 
 
 @pytest.mark.anyio
+async def test_a_move_baseline_outlives_its_handler_until_the_outcome_commits(
+    tmp_path: Path,
+) -> None:
+    """The handler cannot delete its baseline before the SDK commits its outcome (#1001 F14)."""
+    north, upstream = North(), FakeCalendar()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        identifier = await _add(upstream, runtime, connector)
+        request = move_command(identifier)
+        await runtime._handle_command(request)
+        with runtime.transaction() as conn:
+            # The handler has returned still holding the record it read before the PATCH.
+            assert conn.execute("SELECT baseline FROM gcal_moves").fetchone() is not None
+        assert runtime.recorded_outcome(request.id) is not None
+    finally:
+        runtime.close()
+        await client.aclose()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        # The committed outcome is what makes the baseline unnecessary, and startup can see it.
+        with runtime.transaction() as conn:
+            assert conn.execute("SELECT baseline FROM gcal_moves").fetchone() is None
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_recovery_reports_a_deleted_block_the_provider_answered_with_410(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 410 from the recovery read is the explained failed outcome, like 404 (#1001 F15)."""
+    north, upstream = North(), FakeCalendar()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    request = move_command("ppma-gone")
+
+    async def crash(_upstream_id: str) -> dict[str, Any]:
+        raise asyncio.CancelledError
+
+    try:
+        monkeypatch.setattr(connector.api, "get", crash)
+        with pytest.raises(asyncio.CancelledError):
+            await runtime._handle_command(request)
+    finally:
+        runtime.close()
+        await client.aclose()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+
+    async def gone(_upstream_id: str) -> dict[str, Any]:
+        raise ProviderError(410, "gone")
+
+    try:
+        monkeypatch.setattr(connector.api, "get", gone)
+        await runtime._recover()
+        outcome = runtime.recorded_outcome(request.id)
+        assert outcome is not None
+        assert outcome.payload["status"] == "failed"
+        assert "was not found" in outcome.payload["detail"]
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
 async def test_recovery_does_not_execute_a_move_of_an_event_ppma_did_not_create(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

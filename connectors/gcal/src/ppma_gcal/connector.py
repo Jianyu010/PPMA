@@ -97,6 +97,7 @@ class CalendarConnector:
         runtime.reconcile("gcal.move_block")(self.reconcile_move)
         runtime.tool("gcal.move_block")(self.move_block)
         runtime.resource("gcal://event/{id}")(self.resource)
+        self._purge_decided_moves()
 
     def _reset_sensing(self, conn: sqlite3.Connection) -> None:
         """Linked to another PPMA install: its memory has none of this calendar (#1060).
@@ -199,7 +200,6 @@ class CalendarConnector:
             except ProviderError as exc:
                 if exc.status == 412:
                     # The block changed after the read: the user's edit wins, nothing is moved.
-                    self._forget_move(call.command_id)
                     raise Refused(
                         "The Calendar block changed while the move was prepared; nothing was moved."
                     ) from exc
@@ -214,7 +214,6 @@ class CalendarConnector:
                         raise
                     # The block went away around the write, so neither its instants nor its
                     # revision can be verified; say so instead of surfacing a bare 404 (#1001 F13).
-                    self._forget_move(call.command_id)
                     raise Refused(
                         "The Calendar block was deleted while it was moved; it cannot be verified."
                     ) from missing
@@ -225,31 +224,28 @@ class CalendarConnector:
                 # The move applied, but the read-back also carries an edit made while the response
                 # was lost. Recording its revision as this command's write would hide that edit
                 # from sync; leave it unreceipted and sync reports the change (#1001 F9).
-                self._forget_move(call.command_id)
                 event = self._event(record)
                 return {"upstream_id": event.id, "revision": event.revision}
-            receipt = self._receipt(call.command_id, record)
-            self._forget_move(call.command_id)
-            return receipt
+            return self._receipt(call.command_id, record)
 
     async def reconcile_move(self, command: Message) -> CommandOutcomePayload:
         move = BlockMove.model_validate(command.payload)
         # The same serialization as a live move: a sync between this read and its receipt would
         # otherwise report PPMA's own move as a user edit (#1001 F8).
         async with self._sync_lock:
+            self._purge_decided_moves()
             try:
                 record = await self.api.get(move.upstream_id)
             except ProviderError as exc:
-                if exc.status != 404:
+                # A deleted event answers 404 or 410 depending on the provider (#1001 F15).
+                if exc.status not in {404, 410}:
                     raise
-                self._forget_move(command.id)
                 return CommandOutcomePayload(
                     status=OutcomeStatus.FAILED,
                     path=OutcomePath.AUTO,
                     detail="Interrupted Calendar move's block was not found; it was not repeated.",
                 )
             if not self.owned(record):
-                self._forget_move(command.id)
                 return CommandOutcomePayload(
                     status=OutcomeStatus.FAILED,
                     path=OutcomePath.AUTO,
@@ -259,7 +255,6 @@ class CalendarConnector:
                     ),
                 )
             if not move.matches(record):
-                self._forget_move(command.id)
                 return CommandOutcomePayload(
                     status=OutcomeStatus.FAILED,
                     path=OutcomePath.AUTO,
@@ -272,20 +267,17 @@ class CalendarConnector:
                 # The moved block also carries an edit made while the process was down: its
                 # revision is the user's, not this command's, so it stays a sync fact
                 # (#1001 F9, F10).
-                self._forget_move(command.id)
                 event = self._event(record)
                 return CommandOutcomePayload(
                     status=OutcomeStatus.EXECUTED,
                     path=OutcomePath.AUTO,
                     result={"upstream_id": event.id, "revision": event.revision},
                 )
-            outcome = CommandOutcomePayload(
+            return CommandOutcomePayload(
                 status=OutcomeStatus.EXECUTED,
                 path=OutcomePath.AUTO,
                 result=self._receipt(command.id, record),
             )
-            self._forget_move(command.id)
-            return outcome
 
     def _remember_move(self, command_id: str, record: dict[str, Any]) -> None:
         """Keep the block as the move found it, before the write it might not see the end of."""
@@ -296,9 +288,24 @@ class CalendarConnector:
             )
 
     def _forget_move(self, command_id: str) -> None:
-        """The move's outcome is decided, so its baseline is no longer needed."""
+        """The move's outcome is committed, so its baseline is no longer needed."""
         with self.runtime.transaction() as conn:
             conn.execute("DELETE FROM gcal_moves WHERE command_id=?", (command_id,))
+
+    def _purge_decided_moves(self) -> None:
+        """Drop the baselines of moves whose outcome is committed (#1001 F14).
+
+        A handler must not forget its own baseline: between its return and the SDK committing the
+        outcome there is a crash window, and the outcome is what makes a baseline unnecessary. So
+        the row outlives the handler and this sweep, which can see the outcome, removes it. The
+        crash window then either has its outcome (nothing to recover) or its baseline and a
+        recovery that decides the same way again.
+        """
+        with self.runtime.transaction() as conn:
+            waiting = [row[0] for row in conn.execute("SELECT command_id FROM gcal_moves")]
+        for command_id in waiting:
+            if self.runtime.recorded_outcome(str(command_id)) is not None:
+                self._forget_move(str(command_id))
 
     def _changed_since_prepared(self, command_id: str, record: dict[str, Any]) -> bool:
         """Whether a read-back carries an edit made after the move was prepared (#1001 F9, F10).
