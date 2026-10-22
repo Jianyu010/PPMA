@@ -101,29 +101,34 @@ def _timeout_line(source: str, job: str, next_job: str) -> str:
 
 
 def test_the_nightly_job_caps_outlast_the_guards_inside_them() -> None:
-    """#564 F9, F11, F12: each job's cap follows the ask limit its own driver/tests derive from.
+    """#564 F9, F11, F12, F14, F15: each job's cap outlasts every guarded unit it runs.
 
-    The arithmetic is pinned, not only the expression's text: at the 120 s default the soak keeps
-    today's 180 min and the live job gets 98; at the 600 s the PR supports they are 420 and 338.
+    The arithmetic is pinned, not only the expression's text: at the 120 s default the soak gets
+    300 min (the guards' own floors) and the live job 201; at the 600 s the PR supports they are
+    720 and 801.
     """
     root = Path(__file__).resolve().parents[2]
     source = (root / ".github" / "workflows" / "nightly.yml").read_text()
     soak_line = _timeout_line(source, "soak", "live")
     assert soak_line == (
-        "    timeout-minutes: ${{ fromJSON(vars.SOAK_LLM_TIMEOUT || '120') / 2 + 120 }}"
+        "    timeout-minutes: ${{ fromJSON(vars.SOAK_LLM_TIMEOUT || '120') >= 180"
+        " && fromJSON(vars.SOAK_LLM_TIMEOUT || '120') + 120 || 300 }}"
     )
-    # One phase and its drain are 30 asks at the limit, plus two hours of setup (#564 F11).
-    assert [limit / 2 + 120 for limit in (120, 600)] == [180.0, 420.0]
+    # Two phases, each with 30 asks at the limit (20 + 10), plus two hours of setup; below 180 s the
+    # guards' floors (60 + 30 min, twice) plus setup are the larger bound (#564 F11, F15).
+    soak = [limit + 120 if limit >= 180 else 300 for limit in (120, 600)]
+    assert soak == [300, 720]
     live_line = _timeout_line(source, "live", "status-summary")
     assert live_line == (
-        "    timeout-minutes: ${{ fromJSON(vars.SOAK_LLM_TIMEOUT || '120') / 2 + 38 }}"
+        "    timeout-minutes: ${{ fromJSON(vars.SOAK_LLM_TIMEOUT || '120') >= 84"
+        " && (75 * fromJSON(vars.SOAK_LLM_TIMEOUT || '120') + 1860) / 60 + 20 || 156 }}"
     )
-    # The longest live test settles six times, each SETTLE = max(600, 5 * limit + 180), plus 20 min
-    # of setup; a fixed hour would cut a raised limit's run before its own TimeoutError (#564 F12).
-    settle = [max(600, 5 * limit + 180) for limit in (120, 600)]
-    assert [6 * seconds / 60 + 20 for seconds in settle] == [98.0, 338.0]
-    # Those six settles are what the expression's limit / 2 + 38 says (#564 F12).
-    assert [limit / 2 + 38 for limit in (120, 600)] == [6 * s / 60 + 20 for s in settle]
+    # Every live test runs in this job: 7 x WAIT + 8 x SETTLE (tests/live), plus 20 min of setup.
+    for limit, cap in zip((120, 600), (201, 801), strict=True):
+        wait = max(240, 5 * limit + 60)
+        settle = max(600, 5 * limit + 180)
+        assert cap >= (7 * wait + 8 * settle) / 60 + 20
+    assert [(75 * limit + 1860) / 60 + 20 for limit in (120, 600)] == [201.0, 801.0]
     # GitHub expressions have no max(): a call would fail the whole nightly at evaluation.
     assert "max(" not in soak_line
     assert "max(" not in live_line

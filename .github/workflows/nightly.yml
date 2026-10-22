@@ -79,11 +79,12 @@ jobs:
   soak:
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ${{ fromJSON(vars.SOAK_RUNNER || '["self-hosted","ppma-gate"]') }}
-    # The job must outlast one phase and its drain, or the driver's own guard can never fire before
-    # GitHub cancels it: 30 asks at the configured limit, plus two hours of setup, which keeps
-    # today's 180 min at 120 s and gives 420 at 600 (#564 F11). No max(): expressions have no such
-    # function, so the formula is monotonic in the limit instead.
-    timeout-minutes: ${{ fromJSON(vars.SOAK_LLM_TIMEOUT || '120') / 2 + 120 }}
+    # The job must outlast both of the night's phases (history and operations), each with its own
+    # phase and drain guard, or the driver's own guard can never fire before GitHub cancels it: 60
+    # asks at the configured limit plus two hours of setup, 300 min when the guards' own floors
+    # (60 + 30 min, twice) already exceed that. Expressions have no max(), hence the comparison:
+    # 300 min at today's 120 s; 720 at 600 (#564 F11, F15).
+    timeout-minutes: ${{ fromJSON(vars.SOAK_LLM_TIMEOUT || '120') >= 180 && fromJSON(vars.SOAK_LLM_TIMEOUT || '120') + 120 || 300 }}
     permissions:
       contents: read
     outputs:
@@ -265,12 +266,12 @@ jobs:
     needs: [soak]
     if: ${{ always() && github.ref == 'refs/heads/main' }}
     runs-on: ${{ fromJSON(vars.SOAK_RUNNER || '["self-hosted","ppma-gate"]') }}
-    # The job must outlast the tests' own guards, or a slow run is cancelled without its diagnosis.
-    # The longest test settles up to six times, each SETTLE = max(600, 5 * limit + 180) seconds
-    # (tests/live WAIT/SETTLE), plus 20 min of setup: 98 min at today's 120 s; 338 at 600
-    # (#564 F9, F12). Above 84 s, six settles of that form are limit / 2 + 38 minutes, written out
-    # because expressions have no max(); below it SETTLE's own 600 s floor sets the wait anyway.
-    timeout-minutes: ${{ fromJSON(vars.SOAK_LLM_TIMEOUT || '120') / 2 + 38 }}
+    # The job runs every live test in order, so it must outlast the sum of their own outer waits:
+    # meal 3 x WAIT, request WAIT, language 3 x WAIT + SETTLE, moved reminder 6 x SETTLE, health
+    # SETTLE, with WAIT = max(240, 5 * limit + 60) and SETTLE = max(600, 5 * limit + 180) seconds
+    # (tests/live). That sum is 7 x WAIT + 8 x SETTLE, i.e. (75 * limit + 1860) / 60 minutes plus
+    # 20 min of setup; the comparison keeps the floor the guards set below 84 s (#564 F9, F12, F14).
+    timeout-minutes: ${{ fromJSON(vars.SOAK_LLM_TIMEOUT || '120') >= 84 && (75 * fromJSON(vars.SOAK_LLM_TIMEOUT || '120') + 1860) / 60 + 20 || 156 }}
     permissions:
       contents: read
     outputs:
