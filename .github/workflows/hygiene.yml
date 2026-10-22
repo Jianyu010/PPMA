@@ -20,7 +20,7 @@ jobs:
   hygiene:
     # The job name is a required tier-1 check (ci_gate.py REQUIRED_CHECKS): keep it `hygiene`.
     if: ${{ !github.event.pull_request.draft }}
-    runs-on: [self-hosted, ppma-ci-cn] # model-free tier on the CN host (#1163)
+    runs-on: [self-hosted, ppma-ci-cn-hygiene] # six-runner stage pool on the CN host (#1163)
     timeout-minutes: 5
     steps:
       # No git from github.com (#518): self-hosted runners reach api.github.com and codeload
