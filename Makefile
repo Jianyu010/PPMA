@@ -30,11 +30,11 @@ types: ## Static types (mypy --strict)
 arch: ## Import boundaries (AGENTS.md §4 invariants 3-7, layer order)
 	$(RUN) lint-imports
 
-# Two workers is the count #814's self-hosted runner trial measured (six green runs, same
-# test-case fingerprint: wall -41.0%, CPU +3.3%, peak tree RSS 600.4 -> 742.6 MB). Windows stays
-# single-process: xdist's master does not observe the #660 watchdog's os._exit(124) there, so a
-# stalled test would hang instead of failing closed. Never auto.
-XDIST_ARGS ?= $(if $(filter Windows_NT,$(OS)),,-n 2)
+# Two workers is the count #814's self-hosted Linux runner trial measured (six green runs, same
+# test-case fingerprint: wall -41.0%, CPU +3.3%, peak tree RSS 600.4 -> 742.6 MB). Only Linux gets
+# it: no other platform was measured, and on Windows xdist's master does not observe the #660
+# watchdog's os._exit(124), so a stalled test would hang instead of failing closed. Never auto.
+XDIST_ARGS ?= $(if $(filter Linux,$(shell uname -s)),-n 2)
 
 test: ## Unit + integration tests, fake adapters only; the tested xdist count; emit 30 slowest
 	$(RUN) pytest --durations=30 $(XDIST_ARGS)

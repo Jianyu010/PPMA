@@ -822,8 +822,9 @@ def _check_job(source: str) -> str:
 def test_the_suite_runs_the_tested_worker_count_and_never_auto() -> None:
     """The trial's result is adopted once, in the target CI also runs."""
     makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
-    # The default is the trial's count; Windows stays single-process (see the plan's decision).
-    assert "XDIST_ARGS ?= $(if $(filter Windows_NT,$(OS)),,-n 2)" in makefile
+    # The default is the trial's count on the platform it measured (Linux); every other host
+    # stays single-process (see the plan's decision).
+    assert "XDIST_ARGS ?= $(if $(filter Linux,$(shell uname -s)),-n 2)" in makefile
     assert "$(RUN) pytest --durations=30 $(XDIST_ARGS)" in makefile
     assert "-n auto" not in makefile
     # The required `check` job runs that target and adds no worker flag of its own, so the
@@ -831,6 +832,9 @@ def test_the_suite_runs_the_tested_worker_count_and_never_auto() -> None:
     job = _check_job((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     assert "run: make test" in job
     assert 'PYTEST_ADDOPTS: "--capture=tee-sys"' in job
+    # Two workers keep #660's fail-closed guarantee only while the job arms the watchdog; a
+    # refactor that drops this variable would otherwise leave the suite hanging to the job limit.
+    assert 'PPMA_TEST_TIMEOUT_SECONDS: "180"' in job
     for flag in ("--numprocesses", "--dist", "-n "):
         assert flag not in job, f"the check job must not set {flag!r}; make test owns the count"
     # The pin must stay the wheel the trial measured.

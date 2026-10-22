@@ -43,8 +43,11 @@ def test_fast_test_completes_with_watchdog(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(
-    os.name == "nt",
-    reason="xdist leaves a Windows master waiting after a worker os._exit (#814)",
+    sys.platform != "linux",
+    reason=(
+        "two workers are adopted on Linux only; this pins the fail-closed behaviour measured "
+        "there, and on Windows the master waits after a worker os._exit (#814)"
+    ),
 )
 def test_stalled_test_under_two_xdist_workers_still_fails_the_run(tmp_path: Path) -> None:
     """The adopted two-worker count keeps #660's fail-closed guarantee on the CI runner."""
