@@ -342,7 +342,7 @@ const st = (id, text, origin, editable = true) => ({
 let statements = [
   st("u1", "Vegetarian.", "user"), st("l1", "Runs at 07:00.", "inferred"),
   st("l2", "Prefers tea.", "inferred"), st("l3", "Holds issue 718.", "app", false),
-  st("l4", "Race on Saturday.", "app"),
+  st("l4", "Race on Saturday. ", "app"), // trailing space: an app's text as reported (F17)
 ];
 const sent = [];
 let reads = 0;

@@ -86,7 +86,9 @@ export function renderKnows(root) {
     }, REREAD_MS);
   };
 
-  const send = async (s, action, text) => {
+  const send = async (s, action, words) => {
+    // The server keeps the trimmed text; keep the same, so "done" compares like with like (F17).
+    const text = words.trim();
     fixing.set(s.id, { mode: "sending" });
     draw();
     try {
