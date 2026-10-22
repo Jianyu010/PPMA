@@ -341,10 +341,14 @@ class _Assembly:
         self.answered_asks = frozenset(
             ask.id
             for ask in space_view.asked
-            if asked.accounts_for(ask) and all(e in self.accounted for e in ask.about)
+            if ask.ended == "answered"
+            and ask.answer
+            and not (asked.refuses(ask.answer) if ask.option is None else asked.denies(ask.answer))
+            and all(e in self.accounted or not self._marked(e) for e in ask.about)
         )
-        """Asks the user answered without denying, and not since taken back: a premise naming
-        one resolves (the user's word is on record)."""
+        """Asks the user answered without refusing, picked or typed: a premise naming one
+        resolves (the user's word is on record; #1119 F17). One about a marked entry resolves
+        only while that entry is accounted for, so a typed answer never lifts rule 12."""
         self.unplaced: dict[str, Unplaced] = {
             entry_id: entry.unplaced
             for entry_id, entry in space_view.entries.items()

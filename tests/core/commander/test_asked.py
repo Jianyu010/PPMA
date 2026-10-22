@@ -415,6 +415,14 @@ def test_a_later_typed_answer_that_does_not_refuse_keeps_the_pick() -> None:
     assert accounted_entries(past_asks([refusal, typed, pick])) == frozenset()
 
 
+@pytest.mark.parametrize("answer", ["Cancel that", "Forget it", "I changed my mind", "Stop"])
+def test_a_typed_take_back_without_a_negation_word_takes_back(answer: str) -> None:
+    """An imperative take-back refuses as a negation does (#1119 F16)."""
+    pick = _answered("a1", "Book the 2pm slot?", "Yes, book it", days=2, about=("e1",))
+    back = _answered("a2", "Sure?", answer, days=1, about=("e1",), option=None)
+    assert accounted_entries(past_asks([back, pick])) == frozenset()
+
+
 def test_an_index_that_names_no_offered_option_is_no_pick() -> None:
     """An index on an ask that offered no options, out of range, or with other text is free
     text (#1119 F15)."""

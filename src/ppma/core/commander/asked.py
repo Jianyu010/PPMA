@@ -292,6 +292,20 @@ _CONTRAST = re.compile(r"^not\b")
 """A later clause that only rules out an alternative: "Move it to 5:30, not 4:30"."""
 
 
+_TAKE_BACK = re.compile(
+    r"\b(?:cancel|stop|forget|abort|scrap|leave\s+it|drop\s+it|hold\s+off|never\s+mind"
+    r"|changed\s+my\s+mind)\b"
+)
+"""A typed take-back without a negation word: "Cancel that", "Forget it", "I changed my mind"
+(#1119 F16). Read only on free text: an offered option such as "move or drop tennis" is no
+refusal."""
+
+
+def refuses(answer: str) -> bool:
+    """Whether a typed (free-text) answer refuses: a denial or a take-back (#1119 F14, F16)."""
+    return denies(answer) or _TAKE_BACK.search(answer.lower()) is not None
+
+
 def denies(answer: str) -> bool:
     """Whether ``answer`` refuses what it was asked about (#1119 F1-F5). Read to fail closed:
     any negated clause denies, so a refusal with a courtesy or a reason ("I can't, sorry", "I
@@ -331,8 +345,8 @@ def accounted_entries(asks: Iterable[PastAsk]) -> frozenset[str]:
     answered.sort(key=lambda ask: (ask.answered_at or ask.asked_at, ask.id), reverse=True)
     decided: dict[str, bool] = {}
     for ask in answered:
-        if ask.option is None and not denies(ask.answer or ""):
-            continue  # free text that does not refuse decides nothing (#1119 F14)
+        if ask.option is None and not refuses(ask.answer or ""):
+            continue  # free text that does not refuse decides nothing (#1119 F14, F16)
         verdict = accounts_for(ask)
         for entry_id in ask.about:
             decided.setdefault(entry_id, verdict)

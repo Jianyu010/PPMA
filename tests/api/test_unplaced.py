@@ -369,6 +369,49 @@ async def test_a_later_denial_by_premise_takes_back_an_earlier_go_ahead(tmp_path
         assert any("core rule 12" in note for note in notes)
 
 
+@pytest.mark.anyio
+async def test_a_settled_typed_answer_resolves_as_a_premise(tmp_path: Path) -> None:
+    """No unplaced entry: a free-text answer that refuses nothing is a premise on record, even
+    after the ask settled (#1119 F17)."""
+    state: dict[str, Any] = {"ask": None, "wakes_after_answer": 0}
+
+    def decide(request: AskRequest) -> dict[str, Any]:
+        ids = v0.external_ids(request)[:1]
+        answered = [a for a in v0.block(request, "ASKED") or [] if a["ended"] == "answered"]
+        if state["ask"] is None:
+            state["ask"] = "issued"
+            question = {
+                "target": "notes",
+                "type": UI_ASK,
+                "args": {"question": "Which page should I add the block to?"},
+                "about": ids,
+                "confidence": 0.8,
+                "reason": "only the user knows",
+                "expires_at": None,
+            }
+            return v0.decide([question])
+        if not answered:
+            return v0.SILENT_DECIDE
+        state["wakes_after_answer"] += 1
+        if state["wakes_after_answer"] == 1:
+            return v0.SILENT_DECIDE  # the answer's own wake settles the ask
+        return v0.decide([_add_block(ids, premises=[answered[0]["id"]])])
+
+    agent = FakeAgent(
+        {"ingest.extract": v0.extract_title, "command.decide": decide}, clock=v0.utcnow
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Plan"}))
+        ask = (await v0.stream_until(app, lambda m: m.type == UI_ASK))[-1]
+        await v0.post(app, v0.outcome(ask, result={"answer": "the Plan page"}))
+        await v0.work_settled(app, ask.id)
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Plan v2"}))
+        effect = (await v0.stream_until(app, lambda m: m.type == ADD_BLOCK))[-1]
+        assert effect.decision_id is not None
+        assert not await _unmet_notes(app, effect.decision_id)
+
+
 @pytest.mark.parametrize(
     ("status", "answer"),
     [("rejected", None), ("executed", "No, I never sent that"), ("executed", "don't book it")],
