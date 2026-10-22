@@ -235,7 +235,8 @@ const shown = renderFilters(root);
 await settle(); await settle();
 const details = () => root.flatten().find((n) => n.attrs["data-filters"] === "lifted");
 const first = details();
-await first.events.toggle({ target: { open: true } });
+first.open = true; // the click opened it at once; only then does the queued toggle fire (#1188)
+await first.events.toggle({ target: first });
 shown.reload(); // nothing changed: the section is not rebuilt (F3)
 await settle(); await settle();
 const kept = details() === first;
@@ -287,6 +288,57 @@ def test_a_poll_keeps_the_section_and_a_late_read_never_undoes_a_lift() -> None:
     assert seen["withoutToggle"], "#1188: a redraw before the toggle event keeps the group open"
     assert "Holding back code events" not in seen["text"], "the late read did not undo the lift"
     assert "2 stopped filters" in seen["text"]
+
+
+FOLD = (
+    PAGE.split("const calls = [];")[0]
+    + """
+globalThis.fetch = async () => new Response(JSON.stringify({ space: "me", filters: rows }));
+const settle = () => new Promise((r) => setTimeout(r, 0));
+const client = await import(__CLIENT__);
+client.setSetupToken("owner-token");
+const { renderFilters } = await import(__FILTERS__);
+const root = new TestNode("section");
+const shown = renderFilters(root);
+await settle(); await settle();
+const fold = () => root.flatten().find((n) => n.attrs["data-filters"] === "lifted");
+const first = fold();
+const startsClosed = !("open" in first.attrs);
+// #1214 F2: a click opens the fold at once and only queues its toggle event (#1188); a redraw
+// lands in between and must read the fold's open state from the DOM, not the stale flag.
+first.open = true;
+shown.redraw();
+const withoutToggle = "open" in fold().attrs;
+await fold().events.toggle({ target: fold() }); // the queued toggle event catches up
+shown.redraw();
+const afterToggle = "open" in fold().attrs;
+console.log(JSON.stringify({ startsClosed, withoutToggle, afterToggle }));
+"""
+)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_the_stopped_fold_keeps_its_open_state_across_a_redraw_before_its_toggle() -> None:
+    """#1214 F2: the stopped-filters fold survives the #1188 race like the app groups.
+
+    The fold's open state lived only in ``state.openLifted``, updated by the queued ``toggle``
+    task, so a redraw between the owner's click and that task folded it back.
+    """
+    script = FOLD.replace("__CLIENT__", json.dumps((ASSETS / "js" / "client.js").as_uri()))
+    script = script.replace("__FILTERS__", json.dumps((ASSETS / "js" / "filters.js").as_uri()))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    seen = json.loads(result.stdout)
+    assert seen["startsClosed"], "the stopped filters start folded"
+    assert seen["withoutToggle"], "#1214: a redraw before the toggle event keeps the fold open"
+    assert seen["afterToggle"], "and the toggle event keeps it open too"
 
 
 STACK = (
@@ -411,6 +463,9 @@ def test_a_hung_filters_read_times_out_and_the_next_poll_reads_again() -> None:
     ``finally``, so a route that never answers would stop the polls forever. The read
     carries a timeout signal threaded through the client; once it fires, the pending flag
     clears and the next poll reads again.
+
+    #1214 F3: the abandoned read is described in PPMA's own words, not the browser's raw
+    ``DOMException`` text ("The operation was aborted due to timeout").
     """
     script = HUNG.replace("__CLIENT__", json.dumps((ASSETS / "js" / "client.js").as_uri()))
     script = script.replace("__FILTERS__", json.dumps((ASSETS / "js" / "filters.js").as_uri()))
@@ -427,7 +482,86 @@ def test_a_hung_filters_read_times_out_and_the_next_poll_reads_again() -> None:
     assert seen["FILTER_READ_TIMEOUT_MS"] == 30000, "the bound is a named 30 s constant"
     assert seen["reads"] == 2, "the timed-out read cleared the pending flag, so the next poll reads"
     assert "PPMA could not show its filters" in seen["failed"], "the abandoned read says so"
+    assert "PPMA did not answer in time" in seen["failed"], "#1214: in PPMA's own words"
+    assert "aborted due to timeout" not in seen["failed"], "not the browser's raw DOMException text"
     assert "Holding back code events" in seen["after"], "the next poll's read is shown"
+
+
+LIFT = (
+    PAGE.split("const calls = [];")[0]
+    + """
+let reads = 0;
+let hung = true; // the owner's lift: the first POST never answers
+globalThis.fetch = (path, init) =>
+  new Promise((resolve, reject) => {
+    if (init.method === "POST") {
+      if (!hung) {
+        const answer = { filter_id: "routine-code", decision_id: "D", released: 0 };
+        resolve(new Response(JSON.stringify(answer)));
+        return;
+      }
+      hung = false;
+      // #1214: a lift that never answers; only its own bound can end it.
+      init.signal?.addEventListener("abort", () => reject(init.signal.reason));
+      return;
+    }
+    reads += 1;
+    resolve(new Response(JSON.stringify({ space: "me", filters: rows })));
+  });
+const settle = () => new Promise((r) => setTimeout(r, 0));
+const client = await import(__CLIENT__);
+client.setSetupToken("owner-token");
+const { renderFilters, FILTER_LIFT_TIMEOUT_MS } = await import(__FILTERS__);
+const root = new TestNode("section");
+const shown = renderFilters(root, { liftTimeoutMs: 20 });
+await settle(); await settle();
+const row = root.flatten().find((n) => n.attrs["data-filter"] === "routine-code");
+// The lift never answers, so its click is not awaited: the wait below keeps node's loop alive
+// past the bound (an AbortSignal.timeout timer does not).
+row.flatten().find((n) => n.tag === "button").events.click();
+await new Promise((r) => setTimeout(r, 150)); // the lift is abandoned after its bound
+const timedOut = root.textContent;
+const reread = reads; // the abandoned lift still re-read the filters
+const stopAgain = root.flatten().find((n) => n.attrs["data-filter"] === "routine-code")
+  .flatten().find((n) => n.tag === "button");
+const enabled = stopAgain ? !("disabled" in stopAgain.attrs) : false;
+shown.reload(); // the bound cleared busy, so the next poll reads again
+await settle(); await settle();
+console.log(JSON.stringify({ FILTER_LIFT_TIMEOUT_MS, timedOut, reread, reads, enabled,
+  after: root.textContent }));
+"""
+)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_a_hung_filter_lift_times_out_and_the_section_reads_again() -> None:
+    """#1214 F1: a POST /_local/filters/{id}/lift that never settles is abandoned after a bound.
+
+    ``lift()`` sets ``state.busy`` before the POST and ``reload()`` skips while it is set, so
+    a lift that never answers would freeze the section: polls stop and buttons stay disabled.
+    The lift carries a timeout signal threaded through the client; once it fires, the busy
+    flag clears, the message says the stop may or may not have landed, and the filters are
+    read again.
+    """
+    script = LIFT.replace("__CLIENT__", json.dumps((ASSETS / "js" / "client.js").as_uri()))
+    script = script.replace("__FILTERS__", json.dumps((ASSETS / "js" / "filters.js").as_uri()))
+    result = subprocess.run(
+        ["node", "--input-type=module"],
+        input=script,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    seen = json.loads(result.stdout)
+    assert seen["FILTER_LIFT_TIMEOUT_MS"] == 30000, "the lift's bound is a named 30 s constant"
+    assert "may or may not have landed" in seen["timedOut"], "the timeout admits uncertainty"
+    assert "aborted due to timeout" not in seen["timedOut"], "not the raw DOMException text"
+    assert seen["reread"] == 2, "the initial read, then the timed-out lift's own re-read"
+    assert seen["enabled"], "the bound cleared busy, so the buttons work again"
+    assert seen["reads"] == 3, "the next poll reads again instead of being frozen out"
+    assert "Holding back code events" in seen["after"], "the re-read shows: the stop never landed"
 
 
 def test_the_filters_under_the_tiles_keep_their_distance() -> None:
