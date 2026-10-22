@@ -381,8 +381,8 @@ class CliAgent:
         self._sessions = (
             SessionStore(session_policy) if session and kind == "codex" and not workspace else None
         )
-        self._window: int | Literal[False] | None = False
-        """The model's largest context window for sessions, looked up once (``False``: not yet)."""
+        self._window: int | None = None
+        """The model's largest context window for sessions, once found (``None``: not yet)."""
 
     @property
     def name(self) -> str:
@@ -546,7 +546,7 @@ class CliAgent:
                 text = prompt
                 if reask is not None:
                     text += f"\n\n### PREVIOUS ANSWER\n{reask.previous}\n\n{reask.text}"
-                raw, _ = await self._once(argv, text, workdir, remaining())
+                raw, _, _ = await self._once(argv, text, workdir, remaining())
                 return raw
 
             return await answer_with_reask(request, call)
@@ -574,8 +574,9 @@ class CliAgent:
         workdir: Path,
         timeout: float,
         on_thread: Callable[[str], None] | None = None,
-    ) -> tuple[RawAnswer, str | None]:
-        """One CLI run of ``text``: its answer, and the codex session it ran in, if named.
+    ) -> tuple[RawAnswer, str | None, bool]:
+        """One CLI run of ``text``: its answer, the codex session it ran in if named, and whether
+        every usage report carried the input count (an unknown count is not a zero, review F2).
         ``on_thread`` hears the session id as soon as codex names it, before the run ends."""
         events = _EventCollector(self.kind, on_thread)
         invocation = Invocation(
@@ -602,7 +603,7 @@ class CliAgent:
                 adapter=self.kind, model=self._model, at=self._clock(), request_id=request_id
             ),
         )
-        return raw, events.thread_id
+        return raw, events.thread_id, events.input.known() is not None
 
     async def _in_session(
         self, request: AskRequest, space: str, workdir: Path, remaining: Callable[[], float]
@@ -617,8 +618,10 @@ class CliAgent:
         """
         store = self._sessions
         assert store is not None
-        if self._window is False:
-            self._window = await asyncio.to_thread(max_context_window, self._model)
+        if not self._window:
+            # Only a found window is kept: codex may write its model list after this ask, so an
+            # unknown one is looked up again next time (review F1).
+            self._window = await asyncio.to_thread(max_context_window, self._model or None)
         window = self._window
         key = session_key(space, workdir, self._model, request)
         current = store.take(key, time.monotonic())
@@ -644,7 +647,7 @@ class CliAgent:
             if reask is not None:
                 text += f"\n\n### PREVIOUS ANSWER\n{reask.previous}\n\n{reask.text}"
             argv = self._wrapped(self._argv(request, keep=True, window=window))
-            raw, thread_id = await self._once(argv, text, workdir, remaining(), named)
+            raw, thread_id, _ = await self._once(argv, text, workdir, remaining(), named)
             if thread_id is None:
                 return raw
             current = CodexSession(
@@ -664,12 +667,18 @@ class CliAgent:
             text = reask.text if reask is not None else turn.text if turn is not None else prompt
             argv = self._wrapped(self._argv(request, resume=current.thread_id, window=window))
             before = current.last_tokens
-            raw, _ = await self._once(argv, text, workdir, remaining())
+            raw, _, counted = await self._once(argv, text, workdir, remaining())
             usage = current.charge(raw.usage)
-            if usage.input_tokens < before:
+            if counted and usage.input_tokens < before:
                 # A session's input only grows; less means codex compacted it (#1199).
                 forget(current.thread_id)
                 current = None
+                try:
+                    remaining()
+                except TransientInferenceError:
+                    # No time left to answer again: keep this answer, as before sessions, rather
+                    # than turn it into a failure; the session is retired all the same (F3).
+                    return replace(raw, usage=usage)
                 again = await fresh(reask)
                 return replace(
                     again, usage=add_usage(usage, again.usage), calls=raw.calls + again.calls

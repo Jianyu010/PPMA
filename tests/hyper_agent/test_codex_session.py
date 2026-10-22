@@ -1,9 +1,9 @@
 """Codex Core asks in one resumed session per partition (#1199); no real model requests."""
 
 import json
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -73,6 +73,8 @@ class FakeCodex:
         self.fail_next = False
         self.fail_after_start = False
         self.compact_next = False
+        self.unreported_next = False
+        self.on_compact: Callable[[], None] | None = None
         self.thread_ids: list[str] = []
 
     async def __call__(self, call: Invocation) -> CompletedRun:
@@ -89,6 +91,8 @@ class FakeCodex:
             if self.compact_next:  # codex summarised the session before this turn
                 self.compact_next = False
                 history = 10
+                if self.on_compact is not None:
+                    self.on_compact()
             turn_input, turn_cached = history + new, history
         else:
             thread = (
@@ -113,6 +117,9 @@ class FakeCodex:
         ]
         if "--ephemeral" not in argv and "resume" not in argv:
             events.insert(0, {"type": "thread.started", "thread_id": thread})
+        if self.unreported_next:  # a usage frame with no input count
+            self.unreported_next = False
+            events[-1]["usage"] = {"output_tokens": totals[2]}
         assert call.stdout_line is not None
         if self.fail_after_start:
             self.fail_after_start = False
@@ -475,3 +482,69 @@ async def test_a_compacted_session_is_retired_and_the_ask_answered_fresh(
     await agent.ask(_request())
     third = list(codex.argv(3))
     assert third[third.index("resume") + 1] == "thread-2"
+
+
+@pytest.mark.anyio
+async def test_an_unknown_window_is_looked_up_again(tmp_path: Path, codex_home: Path) -> None:
+    """Review F1: codex may write its model list after the first ask; only a found window is
+    kept, so a later session gets it."""
+    codex = FakeCodex()
+    agent = _agent(codex, tmp_path)
+    await agent.ask(_request())
+    assert "model_context_window=872000" not in codex.argv(0)
+    _models(codex_home)
+    await agent.ask(_request(task="command.decide"))
+    assert "model_context_window=872000" in codex.argv(1)
+
+
+def test_a_blank_model_reads_the_configured_one(codex_home: Path) -> None:
+    """Review F4: ``--model`` is left out for a blank model, so the window is config.toml's."""
+    _models(codex_home)
+    assert _codex_session.max_context_window("") == 872000
+    (codex_home / "config.toml").write_text('model = "  "\n')
+    assert _codex_session.max_context_window("") is None
+
+
+@pytest.mark.anyio
+async def test_an_unreported_input_count_is_not_a_compaction(tmp_path: Path) -> None:
+    """Review F2: a resumed turn with no input count keeps its answer and its session."""
+    codex = FakeCodex()
+    agent = _agent(codex, tmp_path)
+    await agent.ask(_request())
+    codex.unreported_next = True
+    await agent.ask(_request())
+    await agent.ask(_request())
+    assert ["resume" in call.argv for call in codex.calls] == [False, True, True]
+
+
+@pytest.mark.anyio
+async def test_a_compaction_with_no_time_left_keeps_its_answer(
+    tmp_path: Path, codex_home: Path
+) -> None:
+    """Review F3: with the ask's time spent, the compacted turn's answer stands rather than a
+    failure; the session still retires."""
+    now = [datetime(2026, 10, 22, 12, tzinfo=UTC)]
+    codex = FakeCodex()
+    agent = CliAgent(
+        "codex",
+        clock=lambda: now[0],
+        hidden=(tmp_path / "hidden",),
+        run=codex,
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
+        workdir_root=tmp_path / "work",
+        session=True,
+    )
+    request = replace(_request(), deadline=now[0] + timedelta(seconds=20))
+    await agent.ask(request)
+    old = _rollout(codex_home, "thread-1")
+    codex.compact_next = True
+
+    def spend() -> None:
+        now[0] += timedelta(seconds=30)
+
+    codex.on_compact = spend
+    answer = await agent.ask(request)
+    assert answer.text == "OK"
+    assert ["resume" in call.argv for call in codex.calls] == [False, True]
+    assert not old.exists()
+    assert len(agent._sessions or ()) == 0

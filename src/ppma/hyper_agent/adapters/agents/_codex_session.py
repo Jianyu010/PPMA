@@ -329,11 +329,12 @@ def max_context_window(model: str | None) -> int | None:
     ``None``: the session then keeps Codex's defaults, and a compaction is caught afterwards."""
     home = codex_home()
     try:
-        if model is None:
+        if not model:
+            # A blank model means the configured one, as ``--model`` is then left out (F4).
             with (home / "config.toml").open("rb") as config:
                 configured = tomllib.load(config).get("model")
-            model = configured if isinstance(configured, str) else None
-        if model is None:
+            model = configured if isinstance(configured, str) and configured.strip() else None
+        if not model:
             return None
         listed = json.loads((home / "models_cache.json").read_text(encoding="utf-8"))
     except (OSError, ValueError, tomllib.TOMLDecodeError):
