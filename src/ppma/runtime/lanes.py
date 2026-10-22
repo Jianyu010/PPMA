@@ -138,7 +138,7 @@ class Lane:
         self._queue = asyncio.Queue()
         self._workers: list[asyncio.Task[None]] = []
         self._pending: set[asyncio.Future[Handled]] = set()
-        self._finished = 0
+        self._handled = 0
 
     async def start(self) -> None:
         """Spawn the worker pool."""
@@ -150,17 +150,19 @@ class Lane:
         future: asyncio.Future[Handled] = asyncio.get_running_loop().create_future()
         self._pending.add(future)
         future.add_done_callback(self._pending.discard)
-        future.add_done_callback(self._count_finished)
+        future.add_done_callback(self._count_handled)
         self._queue.put_nowait((item, future, monotonic()))
         return future
 
-    def _count_finished(self, _future: asyncio.Future[Handled]) -> None:
-        self._finished += 1
+    def _count_handled(self, future: asyncio.Future[Handled]) -> None:
+        # A failure or a cancellation is not progress: an outage settles items with errors.
+        if not future.cancelled() and future.exception() is None:
+            self._handled += 1
 
     @property
-    def finished(self) -> int:
-        """How many submitted items have settled: a rising count is a lane making progress."""
-        return self._finished
+    def handled(self) -> int:
+        """How many submitted items were handled: a rising count is a lane making progress."""
+        return self._handled
 
     @property
     def busy(self) -> bool:

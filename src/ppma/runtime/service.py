@@ -84,6 +84,10 @@ a re-read parked on a disconnected engine must not hold the rest of the backlog 
 the whole outage, while a slow wave, or one queued behind live work that keeps finishing, is
 waited for (#1131)."""
 
+REREAD_MAX_WINDOWS = 6
+"""Windows in a row a re-read wave may finish nothing while the lane handles other work (#1131):
+past this the wave counts as parked anyway, so a wave stuck on a busy lane is handed back too."""
+
 _UNKNOWN_APP_VERSION = "0.0.0"
 
 SETTLE_QUIET_CHECKS = 3
@@ -404,13 +408,16 @@ class Runtime:
                     settled.update(missing)
                 waiting: set[asyncio.Future[Handled]] = set(futures)
                 stalled = False
+                idle = 0
                 while waiting:
-                    # Slow is not parked: keep waiting while anything on the lane finishes within
-                    # a window, a re-read of the wave or the live work it is queued behind (#1131);
-                    # only a whole window in which the lane finishes nothing counts as parked.
-                    finished = lane.finished
+                    # Slow is not parked: keep waiting while the lane handles anything within a
+                    # window, a re-read of the wave or the live work it is queued behind (#1131).
+                    # A whole window in which the lane handles nothing counts as parked, and so
+                    # does a wave that finishes nothing for REREAD_MAX_WINDOWS windows in a row.
+                    handled = lane.handled
                     done, waiting = await asyncio.wait(waiting, timeout=REREAD_WAVE_TIMEOUT)
-                    if not done and lane.finished == finished:
+                    idle = 0 if done else idle + 1
+                    if idle and (lane.handled == handled or idle >= REREAD_MAX_WINDOWS):
                         stalled = True
                         break
                 if stalled:

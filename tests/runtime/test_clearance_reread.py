@@ -624,6 +624,72 @@ async def test_a_slow_wave_that_keeps_finishing_is_not_parked(
         await built.runtime.stop()
 
 
+async def _behind_live_work(
+    built: helpers.Built, monkeypatch: pytest.MonkeyPatch, delays: list[float | None]
+) -> tuple[list[str], list[str]]:
+    """Drain two claimed re-reads while live app events keep being handled on the same lane.
+
+    Re-read ``n`` finishes ``delays[n]`` seconds after it is handed on (``None``: never). Returns
+    the claims and the re-reads the drain handed on.
+    """
+    events = [helpers.event("s1", "notes.page_saved", payload={"title": str(n)}) for n in range(2)]
+    for message in events:
+        await built.runtime.doorbell.ingest("s1", MessageBatch(messages=[message]))
+        await _refused(built, message.id)
+    claimed = await built.core.claim_refusals("s1", limit=None)
+    assert len(claimed) == 2
+
+    lane = built.runtime._lanes[BACKGROUND.name]
+    loop = asyncio.get_running_loop()
+    submitted: list[str] = []
+    live = lane.submit
+
+    def behind(item: LaneItem) -> asyncio.Future[Any]:
+        # Live work's own follow-ups take the lane as usual.
+        if not (isinstance(item.trigger, EventTrigger) and item.trigger.reread):
+            return live(item)
+        submitted.append(item.trigger.message.id)
+        future: asyncio.Future[Any] = loop.create_future()
+        delay = delays[len(submitted) - 1]
+        if delay is not None:
+            loop.call_later(delay, future.set_result, None)
+        return future
+
+    async def traffic() -> None:
+        # Live app events keep being handled on the same lane all the while.
+        for n in range(10_000):
+            message = helpers.event("s1", "notes.page_saved", payload={"title": f"live {n}"})
+            await live(LaneItem(trigger=EventTrigger("s1", 10_000 + n, message)))
+            await anyio.sleep(0.02)
+
+    monkeypatch.setattr(lane, "submit", behind)
+    async with anyio.create_task_group() as group:
+        group.start_soon(traffic)
+        with anyio.fail_after(10):
+            await built.runtime._drain_rereads("s1", claimed)
+        group.cancel_scope.cancel()
+    return claimed, submitted
+
+
+def _two_refusals() -> FakeAgent:
+    return helpers.fake_agent(
+        {
+            "ingest.gate": [
+                *[
+                    NotClearedError(
+                        "not cleared for health",
+                        engine="fake",
+                        level="cloud",
+                        missing=frozenset({"health"}),
+                    )
+                ]
+                * 2,
+                default_answer,
+            ]
+        }
+    )
+
+
 @pytest.mark.anyio
 async def test_a_wave_behind_live_work_is_not_parked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -632,68 +698,37 @@ async def test_a_wave_behind_live_work_is_not_parked(
     from ppma.runtime import service
 
     monkeypatch.setattr(service, "REREAD_BATCH", 1)
-    monkeypatch.setattr(service, "REREAD_WAVE_TIMEOUT", 0.05)
-    built = helpers.build_runtime(
-        tmp_path,
-        agent=helpers.fake_agent(
-            {
-                "ingest.gate": [
-                    *[
-                        NotClearedError(
-                            "not cleared for health",
-                            engine="fake",
-                            level="cloud",
-                            missing=frozenset({"health"}),
-                        )
-                    ]
-                    * 2,
-                    default_answer,
-                ]
-            }
-        ),
-    )
+    monkeypatch.setattr(service, "REREAD_WAVE_TIMEOUT", 0.2)
+    monkeypatch.setattr(service, "REREAD_MAX_WINDOWS", 10)
+    built = helpers.build_runtime(tmp_path, agent=_two_refusals())
     await built.runtime.start()
     try:
-        events = [
-            helpers.event("s1", "notes.page_saved", payload={"title": str(n)}) for n in range(2)
-        ]
-        for message in events:
-            await built.runtime.doorbell.ingest("s1", MessageBatch(messages=[message]))
-            await _refused(built, message.id)
-        claimed = await built.core.claim_refusals("s1", limit=None)
-        assert len(claimed) == 2
-
-        lane = built.runtime._lanes[BACKGROUND.name]
-        loop = asyncio.get_running_loop()
-        submitted: list[str] = []
-        live = lane.submit
-
-        def behind(item: LaneItem) -> asyncio.Future[Any]:
-            # The re-read waits behind live work for six windows before it finishes; live
-            # work's own follow-ups take the lane as usual.
-            if not (isinstance(item.trigger, EventTrigger) and item.trigger.reread):
-                return live(item)
-            submitted.append(item.trigger.message.id)
-            future: asyncio.Future[Any] = loop.create_future()
-            loop.call_later(0.3, future.set_result, None)
-            return future
-
-        async def traffic() -> None:
-            # Live app events keep finishing on the same lane all the while.
-            for n in range(40):
-                message = helpers.event("s1", "notes.page_saved", payload={"title": f"live {n}"})
-                trigger = EventTrigger("s1", 10_000 + n, message)
-                await live(LaneItem(trigger=trigger))
-                await anyio.sleep(0.01)
-
-        monkeypatch.setattr(lane, "submit", behind)
-        async with anyio.create_task_group() as group:
-            group.start_soon(traffic)
-            with anyio.fail_after(5):
-                await built.runtime._drain_rereads("s1", claimed)
-            group.cancel_scope.cancel()
-        # Every claim was handed on and none was given back as missed.
+        # The first wave finishes nothing for five windows; parked, the drain would never hand
+        # on the second re-read.
+        claimed, submitted = await _behind_live_work(built, monkeypatch, [1.0, 0.0])
         assert submitted == claimed
         assert await built.runtime.reread_available("s1") == 0
+    finally:
+        await built.runtime.stop()
+
+
+@pytest.mark.anyio
+async def test_a_wave_stuck_on_a_busy_lane_is_handed_back_in_the_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1131 review F1: live work finishing never holds a stuck wave's backlog forever."""
+    from ppma.runtime import service
+
+    monkeypatch.setattr(service, "REREAD_BATCH", 1)
+    monkeypatch.setattr(service, "REREAD_WAVE_TIMEOUT", 0.1)
+    monkeypatch.setattr(service, "REREAD_MAX_WINDOWS", 3)
+    built = helpers.build_runtime(tmp_path, agent=_two_refusals())
+    await built.runtime.start()
+    try:
+        claimed, submitted = await _behind_live_work(built, monkeypatch, [None, 0.0])
+        # The stuck re-read stays owed; the one never handed on is offered again.
+        assert submitted == claimed[:1]
+        assert await built.core.queued_refusals("s1") == [claimed[0]]
+        assert await built.runtime.reread_available("s1") == 1
     finally:
         await built.runtime.stop()
