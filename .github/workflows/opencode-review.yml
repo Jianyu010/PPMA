@@ -32,6 +32,7 @@ on:
 
 permissions:
   contents: read
+  issues: read # the relevance judgement reads the PR's linked Issues (#1095)
   pull-requests: write
 
 concurrency:
