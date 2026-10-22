@@ -43,7 +43,7 @@ def test_initial_scan_unicode_tags_and_link_provenance(tmp_path: Path) -> None:
     assert payload["relations"][0]["kind"] == "links_to"
     assert payload["relations"][0]["source_path"] == "机器学习.md"
     assert payload["relations"][0]["line"] == 3
-    assert "关联 [[线性代数]]" in payload["relations"][0]["evidence"]
+    assert payload["relations"][0]["evidence"] == "[[线性代数]]"
     assert any(
         relation["kind"] == "tagged_with" and relation["target"] == "#study"
         and relation["source_path"] == "机器学习.md" and relation["line"] == 3
@@ -234,6 +234,33 @@ def test_scan_limit_fails_without_partial_results(tmp_path: Path) -> None:
 
     with pytest.raises(ScanError, match="no cursor advanced"):
         scanner.observe(VaultState())
+
+
+def test_link_provenance_does_not_copy_unrelated_secrets(tmp_path: Path) -> None:
+    root = tmp_path / "vault"
+    root.mkdir()
+    (root / "safe.md").write_text(
+        "# Safe\\n[[Algebra]] password=sensitive-123 #math\\n", encoding="utf-8"
+    )
+    scanner = Scanner(root)
+    _, changes = _stable(scanner, VaultState())
+    payload = changes[0].payload
+    assert "sensitive-123" not in str(payload)
+    assert payload["relations"][0]["evidence"] == "[[Algebra]]"
+    assert payload["relations"][1]["evidence"] == "#math"
+
+
+def test_gitignore_symlink_must_fail_closed(tmp_path: Path) -> None:
+    root = tmp_path / "vault"
+    root.mkdir()
+    outside = tmp_path / "ignore"
+    outside.write_text("*.md\\n", encoding="utf-8")
+    try:
+        (root / ".gitignore").symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks are unavailable for this test account")
+    with pytest.raises(ScanError, match="symlink"):
+        Scanner(root).observe(VaultState())
 
 
 def test_excerpt_is_opt_in_bounded_and_redacts_common_secrets(tmp_path: Path) -> None:
