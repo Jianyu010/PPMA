@@ -66,11 +66,13 @@ _NEGATION = re.compile(r"\b(?:not|never|no|cannot|\w+n['\u2019]t)\b")
 """A word that turns a question around: two questions apart on it never share answers."""
 
 _ITEM = re.compile(
-    r"\"[^\"]*\"|“[^”]*”|\u2018[^\u2019]*\u2019|(?<!\w)'[^']*'(?!\w)|`[^`]*`|\([^)]*\)|\[[^\]]*\]"
+    r"\"[^\"]*\"|“[^”]*”|\u2018[^\n\u2018]*?\u2019(?!\w)|(?<!\w)'[^\n]*?'(?!\w)"
+    r"|`[^`]*`|\([^)]*\)|\[[^\]]*\]"
     r"|https?://\S+|\S*#\S+|\b\d+\b"
 )
 """What names the item a question is about: a quoted, parenthesised or bracketed title, a link,
-a ``#ref`` or a number (#1066 F8)."""
+a ``#ref`` or a number (#1066 F8). A quote closes only where no letter follows, so an
+apostrophe inside the title ("'Alex's guide'") does not end it (#1066 F9)."""
 
 _STOP_WORDS = (
     "about and are can could did does for from has have how into its may might not our please "

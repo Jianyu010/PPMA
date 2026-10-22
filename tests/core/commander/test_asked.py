@@ -251,3 +251,13 @@ def test_single_quoted_parenthesised_or_bracketed_titles_are_items_too() -> None
         ), title
     # an apostrophe inside a word is not a quote
     assert suggested_answers(past, "Who should I assign the team's issue to?", (), NOW) == ("me",)
+
+
+def test_a_quoted_title_with_an_apostrophe_is_one_item() -> None:
+    """#1066 review F9: the possessive's apostrophe does not close the quote."""
+    past = past_asks(
+        [_answered("q", "Who should I assign issue #1012 'Alex's onboarding guide' to?", "me")]
+    )
+    for title in ("'Bob's quarterly report'", "\u2018Bob\u2019s quarterly report\u2019"):
+        question = f"Who should I assign issue #1020 {title} to?"
+        assert suggested_answers(past, question, (), NOW) == ("me",), title
