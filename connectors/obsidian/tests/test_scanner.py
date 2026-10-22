@@ -193,6 +193,20 @@ def test_obvious_private_and_configuration_paths_are_never_indexed(tmp_path: Pat
     assert set(state.notes) == {"visible.md"}
 
 
+def test_obvious_private_paths_are_excluded_without_ignore_file(tmp_path: Path) -> None:
+    root = tmp_path / "vault"
+    (root / "Private").mkdir(parents=True)
+    (root / "Private" / "note.md").write_text("private folder", encoding="utf-8")
+    (root / "secret.md").write_text("private file", encoding="utf-8")
+    (root / "private-notes.md").write_text("private prefix", encoding="utf-8")
+    (root / "public.md").write_text("public", encoding="utf-8")
+    scanner = Scanner(root)
+
+    state, changes = _stable(scanner, VaultState())
+    assert [change.payload["path"] for change in changes] == ["public.md"]
+    assert set(state.notes) == {"public.md"}
+
+
 def test_symlink_escape_is_skipped(tmp_path: Path) -> None:
     root = tmp_path / "vault"
     outside = tmp_path / "outside"
