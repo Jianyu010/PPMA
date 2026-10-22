@@ -16,13 +16,14 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, BinaryIO, cast
 
 SCHEMA = "ppma-e2e-evidence-v1"
 RESULTS = {"PASS", "FAIL", "BLOCKED", "NOT_RUN", "STALE"}
@@ -38,6 +39,11 @@ LIVE_CONFIRMATION = "RUN_BOUNDED_SYNTHETIC_SOAK"
 KILL_SIGNAL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SAFE_VALUE = re.compile(r"[A-Za-z0-9._:/+@-]{1,160}\Z")
 SHA = re.compile(r"[0-9a-f]{40}\Z")
+SENSITIVE_KEY = re.compile(
+    r"(?:authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password)\Z",
+    re.IGNORECASE,
+)
+MAX_LOG_BYTES = 250_000
 INPUT_ROOTS = ("src", "contracts/src", "bridge/src", "connectors", "tests/soak")
 INPUT_FILES = (
     ".python-version",
@@ -47,6 +53,19 @@ INPUT_FILES = (
     ".github/workflows/e2e-evidence.yml",
     "scripts/ci_e2e_evidence.py",
 )
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> None:
+        return None
 
 
 def _canonical(value: Any) -> bytes:
@@ -110,7 +129,8 @@ def gateway_problem(base_url: str, *, api_key: str | None, probe: bool = True) -
         headers["Authorization"] = f"Bearer {api_key}"
     request = urllib.request.Request(endpoint, headers=headers)
     try:
-        with urllib.request.urlopen(request, timeout=15) as response:
+        opener = urllib.request.build_opener(_NoRedirect())
+        with opener.open(request, timeout=15) as response:
             if not 200 <= response.status < 300:
                 return f"model gateway probe returned HTTP {response.status}"
             response.read(1)
@@ -126,6 +146,8 @@ def route_problem(route: str, runner_os: str) -> str | None:
         return "make live has no proven aggregate suite-wide model-call budget yet"
     if route == "health-live-smoke":
         return "ppma-health-suite source, dependency ref, and dedicated runner are not configured"
+    if route in {"offline-check", "synthetic-soak"} and runner_os.lower() != "linux":
+        return "routed evidence currently requires Linux process-group isolation"
     if route in {"windows-native", "gui-windows"} and runner_os.lower() != "windows":
         return "a real native Windows runner with issue-specific assertions is required"
     if route in {"windows-native", "gui-windows"}:
@@ -160,8 +182,25 @@ def _redact_json(value: Any) -> Any:
     if isinstance(value, list):
         return [_redact_json(item) for item in value]
     if isinstance(value, dict):
-        return {key: _redact_json(item) for key, item in value.items()}
+        return {
+            key: "[REDACTED]" if SENSITIVE_KEY.fullmatch(str(key)) else _redact_json(item)
+            for key, item in value.items()
+        }
     return value
+
+
+def _drain_tail(stream: BinaryIO, tail: bytearray, errors: list[str]) -> None:
+    """Continuously drain output while retaining only a bounded byte tail."""
+    try:
+        for block in iter(lambda: stream.read(64 * 1024), b""):
+            tail.extend(block)
+            if len(tail) > MAX_LOG_BYTES:
+                del tail[: len(tail) - MAX_LOG_BYTES]
+    except OSError as exc:
+        errors.append(f"test output could not be drained ({type(exc).__name__})")
+    finally:
+        with suppress(OSError):
+            stream.close()
 
 
 def _new_soak_reports(artifact: Path, before: set[Path]) -> list[Path]:
@@ -309,7 +348,8 @@ def _terminate_process_group(process: subprocess.Popen[bytes], first_signal: int
         with suppress(ProcessLookupError):
             killpg(process.pid, KILL_SIGNAL)
         if process.poll() is None:
-            process.wait()
+            with suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=10)
         return
     if process.poll() is not None:
         return
@@ -324,6 +364,16 @@ def _terminate_process_group(process: subprocess.Popen[bytes], first_signal: int
         process.wait()
 
 
+def _signal_process_group(process: subprocess.Popen[bytes], sent: int) -> None:
+    """Signal without waiting; safe to call from the SIGTERM/SIGINT handler."""
+    if os.name == "posix":
+        killpg = cast(Any, getattr(os, "killpg"))  # noqa: B009 - absent from Windows stubs
+        with suppress(ProcessLookupError):
+            killpg(process.pid, sent)
+    elif process.poll() is None:
+        process.terminate()
+
+
 def _run(args: argparse.Namespace) -> int:
     source, missing = source_digest(args.root)
     problem = args.blocked_reason or route_problem(args.route, args.runner_os)
@@ -333,6 +383,8 @@ def _run(args: argparse.Namespace) -> int:
         pass
     elif shutil.which("uv") is None:
         problem = "uv is unavailable after bootstrap"
+    elif os.name != "posix":
+        problem = "routed evidence requires local POSIX process-group isolation"
     elif args.runner_environment != "self-hosted":
         problem = "live evidence requires the registered self-hosted executor"
     elif args.route == "synthetic-soak" and args.confirm != LIVE_CONFIRMATION:
@@ -348,7 +400,6 @@ def _run(args: argparse.Namespace) -> int:
         return _finish_without_run(args, "BLOCKED", problem, source)
 
     args.artifact.mkdir(parents=True, exist_ok=True)
-    raw = args.artifact / "raw.log"
     clean = args.artifact / "redacted.log"
     before = set(args.artifact.glob("soak-*.json"))
     if args.route == "offline-check":
@@ -365,50 +416,70 @@ def _run(args: argparse.Namespace) -> int:
     env.update({"PPMA_TESTED_SHA": args.sha, "PPMA_LLM_MODEL": args.model})
     exit_code = 124
     timed_out = False
-    with raw.open("wb") as output:
+    tail = bytearray()
+    drain_errors: list[str] = []
+    log_thread: threading.Thread | None = None
+    process: subprocess.Popen[bytes] | None = None
+    cancelled = False
+    try:
+        process = subprocess.Popen(
+            command,
+            cwd=args.root,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        assert process.stdout is not None
+        log_thread = threading.Thread(
+            target=_drain_tail,
+            args=(process.stdout, tail, drain_errors),
+            name="e2e-evidence-log",
+            daemon=True,
+        )
+        log_thread.start()
+        watched_signals = (signal.SIGTERM, signal.SIGINT)
+        previous_handlers = {item: signal.getsignal(item) for item in watched_signals}
+
+        def cancel(signum: int, _frame: Any) -> None:
+            nonlocal cancelled
+            cancelled = True
+            _signal_process_group(process, signal.SIGTERM)
+            raise SystemExit(128 + signum)
+
+        for item in watched_signals:
+            signal.signal(item, cancel)
         try:
-            popen_options: dict[str, Any] = {}
-            if os.name == "posix":
-                popen_options["start_new_session"] = True
-            elif os.name == "nt":
-                popen_options["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-            process = subprocess.Popen(
-                command,
-                cwd=args.root,
-                env=env,
-                stdout=output,
-                stderr=subprocess.STDOUT,
-                **popen_options,
-            )
-            watched_signals = (signal.SIGTERM, signal.SIGINT)
-            previous_handlers = {item: signal.getsignal(item) for item in watched_signals}
-
-            def cancel(signum: int, _frame: Any) -> None:
-                _terminate_process_group(process, signal.SIGTERM)
-                raise SystemExit(128 + signum)
-
-            for item in watched_signals:
-                signal.signal(item, cancel)
             try:
-                try:
-                    exit_code = process.wait(timeout=args.timeout_seconds)
-                except subprocess.TimeoutExpired:
-                    timed_out = True
-                    _terminate_process_group(process, KILL_SIGNAL)
-            finally:
-                for item, handler in previous_handlers.items():
-                    signal.signal(item, handler)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-        except OSError as exc:
-            output.write(f"executor could not start command ({type(exc).__name__})\n".encode())
-            exit_code = 127
-    clean.write_text(redact(raw.read_text(encoding="utf-8", errors="replace")), encoding="utf-8")
-    raw.unlink(missing_ok=True)
+                exit_code = process.wait(timeout=args.timeout_seconds)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                _terminate_process_group(process, KILL_SIGNAL)
+        finally:
+            if cancelled:
+                _terminate_process_group(process, KILL_SIGNAL)
+            for item, handler in previous_handlers.items():
+                signal.signal(item, handler)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+    except OSError as exc:
+        tail.extend(f"executor could not start command ({type(exc).__name__})\n".encode())
+        exit_code = 127
+    finally:
+        if log_thread is not None:
+            log_thread.join(timeout=15)
+            if log_thread.is_alive() and process is not None and process.stdout is not None:
+                with suppress(OSError):
+                    process.stdout.close()
+                log_thread.join(timeout=1)
+            if log_thread.is_alive():
+                drain_errors.append("test output stream did not close after process termination")
+    clean.write_text(redact(tail.decode("utf-8", errors="replace")), encoding="utf-8")
 
     assertions: list[dict[str, Any]] = []
     report_path: Path | None = None
     problems: list[str] = []
+    problems.extend(drain_errors)
     if timed_out:
         problems.append("the bounded test timed out")
     if exit_code != 0:

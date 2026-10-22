@@ -5,6 +5,10 @@ from __future__ import annotations
 import json
 import os
 import signal
+import urllib.error
+import urllib.request
+from email.message import Message
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -15,8 +19,10 @@ from scripts.ci_e2e_evidence import (
     INPUT_FILES,
     INPUT_ROOTS,
     SCHEMA,
+    _drain_tail,
     _new_soak_reports,
     _redact_json,
+    _signal_process_group,
     _soak_assertions,
     gateway_problem,
     redact,
@@ -90,6 +96,23 @@ def test_remote_gateway_needs_executor_credentials() -> None:
     assert "credentials" in (
         gateway_problem("https://gateway.example/v1", api_key=None, probe=False) or ""
     )
+
+
+def test_gateway_probe_refuses_redirects_without_forwarding_the_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    headers = Message()
+    headers["Location"] = "https://evil.example/capture"
+    opener = Mock()
+    opener.open.side_effect = urllib.error.HTTPError("api", 302, "Found", headers, None)
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *_args: opener)
+
+    problem = gateway_problem("https://gateway.example/v1", api_key="secret", probe=True)
+
+    assert problem == "model gateway probe returned HTTP 302"
+    request = opener.open.call_args.args[0]
+    assert request.get_header("Authorization") == "Bearer secret"
+    assert opener.open.call_count == 1
     assert "must not contain credentials" in (
         gateway_problem("https://user:secret@gateway.example/v1", api_key="x", probe=False) or ""
     )
@@ -100,6 +123,7 @@ def test_unavailable_lanes_are_blocked_not_simulated() -> None:
     assert "health-suite" in (route_problem("health-live-smoke", "Linux") or "")
     assert "native Windows" in (route_problem("windows-native", "Linux") or "")
     assert route_problem("synthetic-soak", "Linux") is None
+    assert "Linux process-group" in (route_problem("synthetic-soak", "Windows") or "")
 
 
 def test_a_complete_genuine_soak_report_is_pass_evidence() -> None:
@@ -199,6 +223,33 @@ def test_posix_cancellation_escalates_after_the_direct_child_exits(
     process.wait.assert_called_once_with(timeout=10)
 
 
+def test_signal_handler_helper_never_waits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    process = Mock()
+    process.pid = 123
+    killpg = Mock()
+    monkeypatch.setattr(os, "name", "posix")
+    monkeypatch.setattr(os, "killpg", killpg, raising=False)
+
+    _signal_process_group(process, signal.SIGTERM)
+
+    killpg.assert_called_once_with(123, signal.SIGTERM)
+    process.wait.assert_not_called()
+    process.poll.assert_not_called()
+
+
+def test_log_drain_retains_only_a_bounded_tail() -> None:
+    tail = bytearray()
+    errors: list[str] = []
+    source = BytesIO(b"a" * 300_000)
+
+    _drain_tail(source, tail, errors)
+
+    assert errors == []
+    assert len(tail) == 250_000
+
+
 def test_soak_report_selection_excludes_cassette_and_partial_files(tmp_path: Path) -> None:
     report = tmp_path / "soak-20261021.json"
     cassette = tmp_path / "soak-20261021.cassette.json"
@@ -230,10 +281,19 @@ def test_redacted_log_removes_common_credentials_and_is_bounded() -> None:
 
 
 def test_report_details_are_redacted_before_publication() -> None:
-    report = {"checks": [{"details": ["Authorization: Bearer reportsecret"]}]}
+    report = {
+        "checks": [{"details": ["Authorization: Bearer reportsecret"]}],
+        "headers": {"Authorization": "Bearer structuredsecret"},
+        "api_key": "jsonsecret",
+        "nested": [{"password": "personal"}],
+    }
     clean = _redact_json(report)
-    assert "reportsecret" not in json.dumps(clean)
-    assert "[REDACTED]" in json.dumps(clean)
+    published = json.dumps(clean)
+    assert "reportsecret" not in published
+    assert "structuredsecret" not in published
+    assert "jsonsecret" not in published
+    assert "personal" not in published
+    assert "[REDACTED]" in published
 
 
 def test_receipt_shape_is_json_serializable() -> None:
