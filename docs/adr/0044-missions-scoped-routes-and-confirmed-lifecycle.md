@@ -295,6 +295,9 @@ capabilities; this routing ADR alone does not provide them.
 
 ### Review before interface freeze
 
+The proposed message fields, ports and receipt semantics are specified in the
+[Missions message protocol v0 draft](../specs/missions-message-protocol-v0.md).
+
 The five groups above now have a proposed implementation baseline. Review the choices with both
 developers and accept the ADR before implementation. Function/class names and concrete schema
 definitions belong to the next contract PR; they must preserve these semantics. No public API or

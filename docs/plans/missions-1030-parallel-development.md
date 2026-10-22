@@ -47,6 +47,8 @@ component into Missions or writes authoritative state outside Core commit. If a 
 crosses these boundaries, request a change from the file owner rather than both editing it.
 
 The shared protocol file is proposed at common/mission_protocol.py; it is not yet implemented.
+The initial reviewable field and receipt contract is in
+[Missions message protocol v0](../specs/missions-message-protocol-v0.md).
 Core/Host owns tests under Core/Runtime and end-to-end wiring; Missions owns tests/missions/ and
 execution capability tests. Architecture/contract changes have one author and the other reviews.
 
