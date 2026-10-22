@@ -386,6 +386,9 @@ failure locally with the same target.
    `make live`, same agent and model, #527); failures open a `nightly-failure` issue with their
    summaries. A green nightly makes `main`'s commit a stable-release candidate (Amendment 4).
    The nightly also opens the §2 status summary PR (`status-summary`, #731; never fails the night).
+   With `FINDINGS_NIGHTLY=true` (off by default, the owner turns it on), a findings step after the
+   report reads the night's artifacts and files what a passing run still hid (#594, Amendment 9);
+   a finding never gates a release and the step fails soft.
 
 | Step | Fails when | Fix |
 |---|---|---|

@@ -594,3 +594,36 @@ safe `issue_comment` path for PR conversation comments.
 `tests/ci/test_workflow_gate_split.py` the `sweep` input and the dispatch conditions; the
 acceptance test is a reply on a pending finding turning `merge-gate` green within 15 minutes
 without a manual dispatch (issue #943).
+
+## Amendment 9 (Accepted 2026-10-20, owner, #594): the nightly files findings, and they never gate
+
+**Why.** The first scheduled nightly ran green (#330), and reading its output by hand still turned
+up real problems (#595, #596). A passing night can hide a wrong command, a lost item or a notice
+whose body is the model's reasoning. The nightly publishes its report and logs (#900), so it can
+read them itself.
+
+1. **A findings step after the report.** One model call on the soak runner reads the night's soak
+   report, `soak.log` and `live.log` (with the live tests' `explain` texts) and lists anything that
+   looks wrong although every check passed. It runs on `main`'s code, outside a PR's checks, so
+   invariant 12 does not apply.
+2. **Each finding is an issue.** A `source/nightly` issue with `type/*` and `priority/*` labels
+   (no new label), carrying a severity (`critical`, `high`, `medium`, `low`), the evidence (log
+   lines or report fields) and a fingerprint of the operation, symptom and file. A fingerprint
+   seen again comments on its open issue instead of opening another; at most about five new issues
+   a night. `critical`/`high` must cite a concrete symptom (a failed ask, a wrong or unsafe
+   command, a privacy hold or leak, or lost data), otherwise the finding is at most `medium`. A
+   finding a test could catch names the assertion to add.
+3. **Findings never gate a release** (the owner, 2026-10-19; replaces the earlier gating
+   proposal). Only a nightly *job failure* keeps a commit from being a release candidate
+   (Amendment 4). A finding changes nothing about whether the night is green, whatever its
+   severity; severity ranks the issues. The step fails soft: every failure -- no artifacts, a
+   gateway error, an unparseable answer, a GitHub API error -- is a `::warning::` and a run-summary
+   line, never a red job. It sits behind the repository variable `FINDINGS_NIGHTLY`, off by
+   default; only the owner turns it on.
+4. **Not proposed.** Automatic reverts on `main` and release gating by findings: model-judged
+   severity is too noisy to undo merged work or hold a release on its own.
+
+**Verification.** `tests/ci/test_ci_nightly_findings.py` covers the fingerprint and dedupe, the
+severity-without-evidence downgrade, the five-issue cap, the fixed labels and fail-soft paths, and
+the workflow's switch and ordering. The acceptance test is the first nights the owner reads: are
+the filed findings real, ranked sensibly, not duplicated, under the cap?

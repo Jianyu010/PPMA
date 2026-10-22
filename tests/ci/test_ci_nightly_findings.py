@@ -1,0 +1,220 @@
+"""The nightly findings step (scripts/ci_nightly_findings.py, #594)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from ppma.bootstrap import DEFAULT_LLM_MODEL
+from scripts.ci_nightly_findings import (
+    DEFAULT_MODEL,
+    MARKER,
+    MAX_ISSUES,
+    TITLE_PREFIX,
+    Finding,
+    GitHub,
+    collect_evidence,
+    file_findings,
+    main,
+    parse_findings,
+)
+
+ENV = {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", "GITHUB_SHA": "f00dbeef1234"}
+
+
+def finding(**overrides: Any) -> Finding:
+    fields: dict[str, Any] = {
+        "severity": "medium",
+        "kind": "test",
+        "title": "The meal date is hard-coded",
+        "symptom": "the live meal test uses a fixed date",
+        "operation": "tests/live/test_live.py",
+        "file": "tests/live/test_live.py",
+        "evidence": "live.log: lunch date 2026-10-20 != today",
+        "test": "assert the meal date is today",
+    }
+    fields.update(overrides)
+    return Finding(**fields)
+
+
+def raw(**overrides: Any) -> dict[str, Any]:
+    fields: dict[str, Any] = {
+        "severity": "high",
+        "type": "test",
+        "title": "The meal date is hard-coded",
+        "symptom": "the live meal test uses a fixed date",
+        "operation": "tests/live/test_live.py",
+        "file": "tests/live/test_live.py",
+        "evidence": "live.log: lunch date 2026-10-20 != today",
+        "test": "assert the meal date is today",
+    }
+    fields.update(overrides)
+    return fields
+
+
+class FakeGitHub(GitHub):
+    """Records calls; ``issues`` are the open ``source/nightly`` issues."""
+
+    def __init__(self, issues: list[dict[str, Any]] | None = None) -> None:
+        super().__init__("o/r", "t")
+        self.issues = issues or []
+        self.calls: list[tuple[str, str, Any]] = []
+
+    def call(self, method: str, path: str, body: Any = None) -> Any:
+        self.calls.append((method, path, body))
+        if method == "GET" and path.startswith("/issues?"):
+            return self.issues
+        if method == "POST" and path == "/issues":
+            return {"number": 42}
+        return None
+
+    def writes(self) -> list[tuple[str, str, Any]]:
+        return [call for call in self.calls if call[0] != "GET"]
+
+
+def open_issue(number: int, fingerprint: str) -> dict[str, Any]:
+    return {
+        "number": number,
+        "title": f"{TITLE_PREFIX}high): x",
+        "body": f"{MARKER}{fingerprint} -->",
+    }
+
+
+def test_the_default_model_matches_ppma() -> None:
+    """The report job fetches no tree, so the script repeats the constant; drift breaks here."""
+    assert DEFAULT_MODEL == DEFAULT_LLM_MODEL
+
+
+def test_critical_or_high_without_evidence_is_medium() -> None:
+    parsed = parse_findings({"findings": [raw(severity="critical", evidence="")]})
+    assert parsed[0].severity == "medium"
+    parsed = parse_findings({"findings": [raw(severity="high", evidence="lost data")]})
+    assert parsed[0].severity == "medium"
+
+
+def test_an_unknown_type_becomes_ci() -> None:
+    assert parse_findings({"findings": [raw(type="nonsense")]})[0].kind == "ci"
+
+
+def test_parse_dedupes_and_orders_most_severe_first() -> None:
+    answer = {
+        "findings": [
+            raw(severity="low", title="low", symptom="low symptom"),
+            raw(severity="critical"),
+            raw(
+                severity="medium",
+                title="duplicate",
+                symptom="the live meal test uses a fixed date.",
+            ),
+            raw(severity="high", title="high 1", symptom="high 1"),
+            raw(severity="high", title="high 2", symptom="high 2"),
+            raw(severity="high", title="high 3", symptom="high 3"),
+            raw(severity="high", title="high 4", symptom="high 4"),
+            raw(severity="high", title="high 5", symptom="high 5"),
+        ]
+    }
+    parsed = parse_findings(answer)
+    assert len(parsed) == MAX_ISSUES
+    assert parsed[0].severity == "critical"
+    assert all(found.severity != "low" for found in parsed)
+
+
+def test_a_fingerprint_ignores_punctuation_and_spacing() -> None:
+    first = finding(symptom="The live meal test uses a fixed date.")
+    second = finding(symptom="the LIVE meal test   uses a fixed date")
+    assert first.fingerprint() == second.fingerprint()
+    assert len(first.fingerprint()) == 16
+
+
+def test_a_seen_fingerprint_comments_on_its_open_issue() -> None:
+    known = finding()
+    gh = FakeGitHub([open_issue(7, known.fingerprint())])
+    lines = file_findings(gh, [known], "https://gh/run", "f00dbeef1234")
+    assert "seen again in #7" in lines[0]
+    assert [(method, path) for method, path, _ in gh.writes()] == [("POST", "/issues/7/comments")]
+
+
+def test_a_new_finding_carries_severity_evidence_and_marker() -> None:
+    known = finding(severity="high", title="Request body is the model's reasoning")
+    gh = FakeGitHub()
+    lines = file_findings(gh, [known], "https://gh/run", "f00dbeef1234")
+    ((method, path, body),) = gh.writes()
+    assert (method, path) == ("POST", "/issues")
+    assert body["title"] == f"{TITLE_PREFIX}high): Request body is the model's reasoning"
+    assert body["labels"] == ["type/test", "source/nightly", "priority/high"]
+    assert MARKER + known.fingerprint() in body["body"]
+    assert "**Severity:** high" in body["body"]
+    assert "assert the meal date is today" in body["body"]
+    assert "filed #42 (high)" in lines[0]
+
+
+def test_model_text_never_pings_a_person() -> None:
+    gh = FakeGitHub()
+    file_findings(gh, [finding(title="see @octocat for the fix")], "https://gh/run", "abc")
+    ((_, _, body),) = gh.writes()
+    assert "@octocat" not in body["title"]
+    assert "@\u200boctocat" in body["title"]
+
+
+def test_at_most_five_new_issues_a_night() -> None:
+    findings = [finding(title=f"finding {index}", symptom=f"symptom {index}") for index in range(7)]
+    gh = FakeGitHub()
+    lines = file_findings(gh, findings, "https://gh/run", "abc")
+    assert len(gh.writes()) == MAX_ISSUES
+    assert sum("over the cap" in line for line in lines) == 2
+
+
+def test_a_dry_run_writes_nothing() -> None:
+    gh = FakeGitHub()
+    lines = file_findings(gh, [finding()], "https://gh/run", "abc", dry_run=True)
+    assert gh.writes() == []
+    assert lines[0].startswith("would file")
+
+
+def test_evidence_reads_the_report_logs_and_explain_texts(tmp_path: Path) -> None:
+    (tmp_path / "soak-1.json").write_text('{"passed": true, "symptom": "x"}')
+    (tmp_path / "soak-1.cassette.json").write_text('{"synthetic": true}')
+    (tmp_path / "soak.log").write_text("soak: PASS\n")
+    (tmp_path / "live.log").write_text(
+        "[live] commands on stream: 1\n[live] explain: it decided to issue a command.\n"
+    )
+    text = collect_evidence(tmp_path)
+    assert "Soak report" in text
+    assert '"passed": true' in text
+    assert "soak: PASS" in text
+    assert "[live] explain: it decided to issue a command." in text
+    assert "synthetic" not in text  # the cassette is never read
+    assert collect_evidence(tmp_path / "missing") == ""
+
+
+def test_a_failed_model_call_is_a_warning_never_an_exception(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    (tmp_path / "soak-1.json").write_text("{}")
+    for key, value in ENV.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(
+        "scripts.ci_nightly_findings.ask_model",
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("gateway down")),
+    )
+    assert main(["--artifacts", str(tmp_path)]) == 0
+    # A second call with no artifacts is also a warning, and never an exception.
+    assert main(["--artifacts", str(tmp_path / "missing")]) == 0
+
+
+def test_the_workflow_gates_findings_and_files_them_after_the_report() -> None:
+    root = Path(__file__).resolve().parents[2]
+    source = (root / ".github" / "workflows" / "nightly.yml").read_text()
+    report = source.split("\n  report:\n", 1)[1]
+    assert "FINDINGS_NIGHTLY == 'true'" in report
+    assert "ci_nightly_findings.py" in report
+    assert report.index("File what the night still found wrong") > report.index(
+        "Open, update or close the nightly issue"
+    )
+    findings_step = report.split("File what the night still found wrong", 1)[1].split("- name:", 1)[
+        0
+    ]
+    assert "continue-on-error: true" in findings_step
+    # A findings failure must not make the report's own red warning fire either.
+    assert "steps.report.outcome != 'success'" in report
+    assert "uses: actions/checkout" not in source
