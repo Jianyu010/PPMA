@@ -4,3 +4,8 @@
   userinfo, while whole words such as `tokenizer` stay readable; a receipt verifies against its
   issue and route, so one lane's PASS is never another's evidence; and the bootstrap fallback
   keeps working on an executor whose system Python is 3.10.
+- 2026-10-22 — **A credential inside a quoted value is still redacted, and the log tail is read
+  under a lock (#988)**: `env="API_KEY=…"`, `detail='password=…'` and a URL query secret inside a
+  quoted value of an ordinary key are redacted now that the quoted and plain passes run one after
+  the other; and when the output stream never closes after the process is killed, the evidence
+  step snapshots the tail it has under the drain lock instead of racing the abandoned thread.

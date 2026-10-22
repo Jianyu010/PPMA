@@ -20,7 +20,7 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO, cast
@@ -158,18 +158,29 @@ def redact(text: str) -> str:
         r"\1[REDACTED]",
         text,
     )
-    text = _KEY_VALUE.sub(_redacted_pair, text)
+    # Quoted values first, then the plain pass over what is left. The quoted pass consumes a
+    # non-sensitive key's whole value and ``re.sub`` never rescans what a match consumed, so a
+    # credential assigned inside that value (``env="API_KEY=..."``) is only reached by the second
+    # pass; one combined pattern would swallow it (#988 F24).
+    text = _QUOTED_VALUE.sub(_redacted_pair, text)
+    text = _PLAIN_VALUE.sub(_redacted_pair, text)
     # Any scheme's userinfo, not only http(s): ``postgres://user:pass@host`` leaks the password.
     text = re.sub(r"(?i)([a-z][a-z0-9+.-]{0,30}://)[^/\s@]+@", r"\1[REDACTED]@", text)
     return text[-200_000:]
 
 
-_KEY_VALUE = re.compile(
+_KEY_PAIR_START = re.compile(
     r"""(?i)(?<![A-Za-z0-9_.-])(?P<quote>["']?)(?P<key>[A-Za-z0-9_.-]{1,96})(?P=quote)\s*"""
-    r"""(?P<sep>[:=])(?!//)\s*(?:(?P<value_quote>["']).*?(?P=value_quote)|[^\s"',}\]&]+)"""
+    r"""(?P<sep>[:=])(?!//)\s*"""
 )
 """A ``key: value`` / ``key=value`` pair whose key starts a token. Bounded and anchored on the
 token start so a long credential-free line cannot backtrack quadratically (#988 F18)."""
+
+_QUOTED_VALUE = re.compile(
+    _KEY_PAIR_START.pattern + r"""(?P<value_quote>["']).*?(?P=value_quote)"""
+)
+
+_PLAIN_VALUE = re.compile(_KEY_PAIR_START.pattern + r"""[^\s"',}\]&]+""")
 
 
 def _redacted_pair(match: re.Match[str]) -> str:
@@ -228,9 +239,21 @@ def _sensitive_key(value: str) -> bool:
     return "".join(words) in {"apikey", "credentials"} or last in _SENSITIVE_WORDS
 
 
-def _drain_tail(stream: BinaryIO, tail: bytearray, errors: list[str]) -> None:
-    """Continuously drain output while retaining only a bounded byte tail."""
+def _drain_tail(
+    stream: BinaryIO,
+    tail: bytearray,
+    errors: list[str],
+    lock: threading.Lock | None = None,
+) -> None:
+    """Continuously drain output while retaining only a bounded byte tail.
+
+    ``lock`` guards ``tail`` for a caller that gives up on this thread and reads the tail anyway
+    (the stream never reached EOF after the process was killed); an unguarded ``extend`` would
+    race that read and a ``decode()`` on the buffer could even make the resize raise
+    ``BufferError`` here (#988 F25). Without a lock only this thread touches the tail.
+    """
     dropping_partial_line = False
+    guard = lock if lock is not None else nullcontext()
     try:
         for block in iter(lambda: stream.read(64 * 1024), b""):
             if dropping_partial_line:
@@ -239,15 +262,16 @@ def _drain_tail(stream: BinaryIO, tail: bytearray, errors: list[str]) -> None:
                     continue
                 block = block[newline + 1 :]
                 dropping_partial_line = False
-            tail.extend(block)
-            if len(tail) > MAX_LOG_BYTES:
-                del tail[: len(tail) - MAX_LOG_BYTES]
-                newline = tail.find(b"\n")
-                if newline < 0:
-                    tail.clear()
-                    dropping_partial_line = True
-                else:
-                    del tail[: newline + 1]
+            with guard:
+                tail.extend(block)
+                if len(tail) > MAX_LOG_BYTES:
+                    del tail[: len(tail) - MAX_LOG_BYTES]
+                    newline = tail.find(b"\n")
+                    if newline < 0:
+                        tail.clear()
+                        dropping_partial_line = True
+                    else:
+                        del tail[: newline + 1]
     except OSError as exc:
         errors.append(f"test output could not be drained ({type(exc).__name__})")
     finally:
@@ -486,6 +510,7 @@ def _run(args: argparse.Namespace) -> int:
     exit_code = 124
     timed_out = False
     tail = bytearray()
+    tail_lock = threading.Lock()
     drain_errors: list[str] = []
     log_thread: threading.Thread | None = None
     process: subprocess.Popen[bytes] | None = None
@@ -502,7 +527,7 @@ def _run(args: argparse.Namespace) -> int:
         assert process.stdout is not None
         log_thread = threading.Thread(
             target=_drain_tail,
-            args=(process.stdout, tail, drain_errors),
+            args=(process.stdout, tail, drain_errors, tail_lock),
             name="e2e-evidence-log",
             daemon=True,
         )
@@ -543,7 +568,11 @@ def _run(args: argparse.Namespace) -> int:
                 # descriptor races a reused fd (#988 F21, F23). Record the failure and let the
                 # daemon thread be abandoned; the receipt is written either way.
                 drain_errors.append("test output stream did not close after process termination")
-    clean.write_text(redact(tail.decode("utf-8", errors="replace")), encoding="utf-8")
+    # A copy under the lock: the abandoned drain thread may still extend the buffer (#988 F25),
+    # and decoding outside the lock keeps the buffer from being pinned under that writer.
+    with tail_lock:
+        captured = bytes(tail)
+    clean.write_text(redact(captured.decode("utf-8", errors="replace")), encoding="utf-8")
 
     assertions: list[dict[str, Any]] = []
     report_path: Path | None = None

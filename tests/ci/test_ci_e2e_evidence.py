@@ -271,6 +271,26 @@ def test_log_drain_retains_only_a_bounded_tail() -> None:
     assert tail == b"b" * 100_000 + b"\n" + b"c" * 100_000
 
 
+def test_log_drain_holds_the_lock_while_it_extends_the_tail() -> None:
+    """An abandoned drain thread still writes while the main thread snapshots (#988 F25)."""
+    tail = bytearray()
+    errors: list[str] = []
+    entered: list[bool] = []
+
+    class RecordingLock:
+        def __enter__(self) -> None:
+            entered.append(True)
+
+        def __exit__(self, *_exc: object) -> None:
+            return None
+
+    _drain_tail(BytesIO(b"kept\n"), tail, errors, RecordingLock())  # type: ignore[arg-type]
+
+    assert entered  # every write to the tail happens inside the caller's lock
+    assert tail == b"kept\n"
+    assert errors == []
+
+
 def test_log_drain_discards_an_oversized_partial_line() -> None:
     tail = bytearray()
     errors: list[str] = []
@@ -304,8 +324,15 @@ def test_redacted_log_removes_common_credentials_and_is_bounded() -> None:
         + "PRIVATE_KEY=privatekeysecret\nAWS_SECRET_ACCESS_KEY=awssecretvalue\n"
         + "postgres://user:pgpassword@db.test/app\n"
         + 'password="space secret here"\n'
-        + "tokenizer=kept monkey=banana\n"
+        + 'env="API_KEY=innerapikey"\n'
+        + "detail='password=innerpassword'\n"
+        + 'note="https://host.test/v1?token=innerquery"\n'
+        + "tokenizer=kept monkey=banana label='two words'\n"
     )
+    assert "innerapikey" not in clean
+    assert "innerpassword" not in clean
+    assert "innerquery" not in clean
+    assert "label='two words'" in clean  # a non-sensitive quoted value is left readable
     assert "space secret" not in clean
     assert "privatekeysecret" not in clean
     assert "awssecretvalue" not in clean
