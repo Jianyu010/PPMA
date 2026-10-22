@@ -53,11 +53,11 @@ def test_workflow_requires_confirmation_and_bounds_the_real_run() -> None:
 
 def test_workflow_publishes_only_redacted_evidence_not_the_cassette() -> None:
     source = WORKFLOW.read_text(encoding="utf-8")
+    parsed = yaml.safe_load(source)
     assert "redacted.log" in source
     assert "receipt.json" in source
-    assert (
-        "!${{ runner.temp }}/e2e-${{ github.run_id }}-${{ github.run_attempt }}"
-        "/artifact/soak-*.cassette.json" in source
-    )
+    assert "/artifact/soak-report.redacted.json" in source
+    upload_paths = parsed["jobs"]["evidence"]["steps"][-2]["with"]["path"]
+    assert "soak-*.json" not in upload_paths
     assert "retention-days: 30" in source
     assert "issue_acceptance_verified" not in source  # coordinator fixes it false in code

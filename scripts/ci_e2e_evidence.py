@@ -19,6 +19,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -34,6 +35,7 @@ ROUTES = (
     "gui-windows",
 )
 LIVE_CONFIRMATION = "RUN_BOUNDED_SYNTHETIC_SOAK"
+KILL_SIGNAL = getattr(signal, "SIGKILL", signal.SIGTERM)
 SAFE_VALUE = re.compile(r"[A-Za-z0-9._:/+@-]{1,160}\Z")
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 INPUT_ROOTS = ("src", "contracts/src", "bridge/src", "connectors", "tests/soak")
@@ -134,7 +136,12 @@ def route_problem(route: str, runner_os: str) -> str | None:
 def redact(text: str) -> str:
     """Bound and redact a log before it may leave the executor."""
     text = re.sub(
-        r"""(?im)((?:["']?)(?:authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password)(?:["']?)\s*[:=]\s*(?:["']?)(?:(?:bearer|basic)\s+)?)[^\s"',}\]]+""",
+        r"""(?im)((?:["']?)authorization(?:["']?)\s*[:=]\s*).*$""",
+        r"\1[REDACTED]",
+        text,
+    )
+    text = re.sub(
+        r"""(?im)((?:["']?)(?:api[_-]?key|access[_-]?token|refresh[_-]?token|token|secret|password)(?:["']?)\s*[:=]\s*(?:["']?))[^\s"',}\]]+""",
         r"\1[REDACTED]",
         text,
     )
@@ -180,7 +187,15 @@ def _soak_assertions(
     from tests.soak.driver import REQUIRED_PHASES
 
     expected = [check.__name__ for check in CHECKS]
-    names = [item.get("name") for item in checks if isinstance(item, dict)]
+    names: list[str] = []
+    malformed_checks = False
+    for check in checks:
+        if not isinstance(check, dict) or not isinstance(check.get("name"), str):
+            malformed_checks = True
+            continue
+        names.append(check["name"])
+    if malformed_checks:
+        problems.append("soak report contains malformed check entries")
     if len(names) != len(set(names)):
         problems.append("soak report contains duplicate check IDs")
     if set(names) != set(expected):
@@ -275,6 +290,30 @@ def _write_receipt(
     return receipt
 
 
+def _terminate_process_group(process: subprocess.Popen[bytes], first_signal: int) -> None:
+    """Reap the routed target and every child before evidence can be finalized."""
+    if process.poll() is not None:
+        return
+    if os.name == "posix":
+        try:
+            os.killpg(process.pid, first_signal)
+        except ProcessLookupError:
+            return
+    elif first_signal == KILL_SIGNAL:
+        process.kill()
+    else:
+        process.terminate()
+    try:
+        process.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        if os.name == "posix":
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, KILL_SIGNAL)
+        else:
+            process.kill()
+        process.wait()
+
+
 def _run(args: argparse.Namespace) -> int:
     source, missing = source_digest(args.root)
     problem = args.blocked_reason or route_problem(args.route, args.runner_os)
@@ -331,15 +370,24 @@ def _run(args: argparse.Namespace) -> int:
                 stderr=subprocess.STDOUT,
                 **popen_options,
             )
+            watched_signals = (signal.SIGTERM, signal.SIGINT)
+            previous_handlers = {item: signal.getsignal(item) for item in watched_signals}
+
+            def cancel(signum: int, _frame: Any) -> None:
+                _terminate_process_group(process, signal.SIGTERM)
+                raise SystemExit(128 + signum)
+
+            for item in watched_signals:
+                signal.signal(item, cancel)
             try:
-                exit_code = process.wait(timeout=args.timeout_seconds)
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                if os.name == "posix":
-                    os.killpg(process.pid, signal.SIGKILL)
-                else:
-                    process.kill()
-                process.wait()
+                try:
+                    exit_code = process.wait(timeout=args.timeout_seconds)
+                except subprocess.TimeoutExpired:
+                    timed_out = True
+                    _terminate_process_group(process, KILL_SIGNAL)
+            finally:
+                for item, handler in previous_handlers.items():
+                    signal.signal(item, handler)
         except subprocess.TimeoutExpired:
             timed_out = True
         except OSError as exc:
@@ -362,9 +410,9 @@ def _run(args: argparse.Namespace) -> int:
         if len(reports) != 1:
             problems.append(f"expected exactly one new soak report, found {len(reports)}")
         else:
-            report_path = reports[0]
+            raw_report_path = reports[0]
             try:
-                report = json.loads(report_path.read_text(encoding="utf-8"))
+                report = json.loads(raw_report_path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 problems.append("soak report is unreadable")
             else:
@@ -372,6 +420,7 @@ def _run(args: argparse.Namespace) -> int:
                     report, sha=args.sha, max_calls=args.max_calls
                 )
                 problems.extend(report_problems)
+                report_path = args.artifact / "soak-report.redacted.json"
                 report_path.write_text(
                     json.dumps(_redact_json(report), indent=2, sort_keys=True) + "\n",
                     encoding="utf-8",

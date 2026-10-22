@@ -116,6 +116,17 @@ def test_absent_phase_and_incomplete_or_duplicate_checks_are_not_pass() -> None:
     assert "soak report has absent or unknown test phases" in problems
 
 
+def test_malformed_check_name_is_a_validation_problem_not_an_exception() -> None:
+    report = _report()
+    checks = report["checks"]
+    assert isinstance(checks, list)
+    assert isinstance(checks[0], dict)
+    checks[0]["name"] = []
+    _, problems = _soak_assertions(report, sha=SHA, max_calls=60)
+    assert "soak report contains malformed check entries" in problems
+    assert "soak report has an incomplete or unknown check set" in problems
+
+
 def test_forged_sha_budget_or_zero_calls_are_not_pass() -> None:
     report = _report()
     run = report["run"]
@@ -155,11 +166,15 @@ def test_redacted_log_removes_common_credentials_and_is_bounded() -> None:
     clean = redact(
         "x" * 210_000
         + "\nAuthorization: Bearer topsecret\napi_key=abc\n"
+        + "Authorization: token legacyscheme\n"
+        + "Authorization: Digest digestsecret remains\n"
         + "{'Authorization': 'Bearer quotedsecret', \"api_key\": \"jsonsecret\"}\n"
         + "https://example.test/v1?token=querysecret&safe=yes\n"
         + "https://name:password@example.test/v1\n"
     )
     assert "topsecret" not in clean
+    assert "legacyscheme" not in clean
+    assert "digestsecret" not in clean
     assert "api_key=abc" not in clean
     assert "quotedsecret" not in clean
     assert "jsonsecret" not in clean

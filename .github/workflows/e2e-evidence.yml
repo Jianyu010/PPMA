@@ -198,8 +198,7 @@ jobs:
           path: |
             ${{ runner.temp }}/e2e-${{ github.run_id }}-${{ github.run_attempt }}/artifact/receipt.json
             ${{ runner.temp }}/e2e-${{ github.run_id }}-${{ github.run_attempt }}/artifact/redacted.log
-            ${{ runner.temp }}/e2e-${{ github.run_id }}-${{ github.run_attempt }}/artifact/soak-*.json
-            !${{ runner.temp }}/e2e-${{ github.run_id }}-${{ github.run_attempt }}/artifact/soak-*.cassette.json
+            ${{ runner.temp }}/e2e-${{ github.run_id }}-${{ github.run_attempt }}/artifact/soak-report.redacted.json
           retention-days: 30
           if-no-files-found: error
 
