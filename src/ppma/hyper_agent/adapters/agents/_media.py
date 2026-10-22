@@ -89,6 +89,13 @@ def media_class(request: AskRequest) -> str | None:
     return TEXT
 
 
+def _unsent(message: str) -> AttachmentError:
+    """An attachment refusal before any engine call: ``calls = 0``, nothing was sent."""
+    error = AttachmentError(message)
+    error.calls = 0
+    return error
+
+
 def _decode_data_uri(name: str, uri: str) -> tuple[str, bytes]:
     """Decode a ``data:`` URI; reject oversized data before model egress."""
     try:
@@ -98,14 +105,10 @@ def _decode_data_uri(name: str, uri: str) -> tuple[str, bytes]:
             # Keep a small allowance for transport whitespace.
             encoded_cap = 4 * ((MAX_INLINE_BYTES + 2) // 3)
             if len(payload) > encoded_cap + max(4, encoded_cap // 20):
-                error = AttachmentError(f"attachment {name!r}: data: URI exceeds inline limit")
-                error.calls = 0
-                raise error
+                raise _unsent(f"attachment {name!r}: data: URI exceeds inline limit")
             compact = payload.translate(_BASE64_WS_DELETE)
             if len(compact) > encoded_cap:
-                error = AttachmentError(f"attachment {name!r}: data: URI exceeds inline limit")
-                error.calls = 0
-                raise error
+                raise _unsent(f"attachment {name!r}: data: URI exceeds inline limit")
             data = base64.b64decode(compact, validate=True)
         else:
             # Only a valid %XX triplet saves two bytes after unquoting.
@@ -123,9 +126,7 @@ def _decode_data_uri(name: str, uri: str) -> tuple[str, bytes]:
                 # A valid %XX may save two bytes; malformed '%' saves none.
                 too_big = encoded_len - 2 * payload.count("%") > MAX_INLINE_BYTES
             if too_big:
-                error = AttachmentError(f"attachment {name!r}: data: URI exceeds inline limit")
-                error.calls = 0
-                raise error
+                raise _unsent(f"attachment {name!r}: data: URI exceeds inline limit")
             # Decode bounded slices, avoiding an O(millions) regex/Match pass
             # and never materializing an oversized decoded byte string.
             chunks: list[bytes] = []
@@ -142,20 +143,14 @@ def _decode_data_uri(name: str, uri: str) -> tuple[str, bytes]:
                 chunk = urllib.parse.unquote_to_bytes(payload[start:end])
                 decoded_len += len(chunk)
                 if decoded_len > MAX_INLINE_BYTES:
-                    error = AttachmentError(f"attachment {name!r}: data: URI exceeds inline limit")
-                    error.calls = 0
-                    raise error
+                    raise _unsent(f"attachment {name!r}: data: URI exceeds inline limit")
                 chunks.append(chunk)
                 start = end
             data = b"".join(chunks)
     except (ValueError, binascii.Error) as exc:
-        error = AttachmentError(f"attachment {name!r}: malformed data: URI ({type(exc).__name__})")
-        error.calls = 0
-        raise error from None
+        raise _unsent(f"attachment {name!r}: malformed data: URI ({type(exc).__name__})") from None
     if len(data) > MAX_INLINE_BYTES:
-        error = AttachmentError(f"attachment {name!r}: data: URI exceeds inline limit")
-        error.calls = 0
-        raise error
+        raise _unsent(f"attachment {name!r}: data: URI exceeds inline limit")
     return media_type, data
 
 
@@ -167,10 +162,10 @@ def _read_stored(name: str, uri: str, files: FileResolver | None) -> tuple[str, 
     """Read a ``files://`` attachment; gone, unreadable or too big is permanent."""
     found = files(uri) if files is not None else None
     if found is None:
-        raise AttachmentError(f"attachment {name!r}: the stored file is not available")
+        raise _unsent(f"attachment {name!r}: the stored file is not available")
     media_type, data = found
     if len(data) > MAX_INLINE_BYTES:
-        raise AttachmentError(
+        raise _unsent(
             f"attachment {name!r}: {len(data)} bytes is more than {MAX_INLINE_BYTES} to inline"
         )
     return media_type, data

@@ -4,8 +4,18 @@ import base64
 
 import pytest
 
-from ppma.hyper_agent.adapters.agents._media import media_class, resolve_attachments
-from ppma.hyper_agent.ports import AskRequest, Attachment, PermanentInferenceError, TextShape
+from ppma.hyper_agent.adapters.agents._media import (
+    MAX_INLINE_BYTES,
+    media_class,
+    resolve_attachments,
+)
+from ppma.hyper_agent.ports import (
+    AskRequest,
+    Attachment,
+    AttachmentError,
+    PermanentInferenceError,
+    TextShape,
+)
 
 PNG = b"\x89PNG\r\n\x1a\n"
 SECRET = "top-secret payload"
@@ -124,3 +134,22 @@ def test_malformed_data_uri_is_permanent_and_names_the_attachment_not_the_conten
     assert "the-scan" in message
     assert SECRET not in message
     assert "base64," not in message
+
+
+def test_a_missing_stored_file_is_a_zero_call_preflight_failure() -> None:
+    """#1085: nothing was sent, so the error must not claim an engine call."""
+    request = _request(Attachment("gone.png", "image/png", uri="files://sha256/" + "0" * 64))
+    with pytest.raises(AttachmentError, match=r"gone\.png") as info:
+        resolve_attachments(request, lambda uri: None)
+    assert info.value.calls == 0
+
+
+def test_an_oversized_stored_file_is_a_zero_call_preflight_failure() -> None:
+    """#1085: the inline cap rejects before egress, like the ``data:`` paths."""
+    request = _request(
+        Attachment("huge.bin", "application/octet-stream", uri="files://sha256/" + "0" * 64)
+    )
+    too_big = b"x" * (MAX_INLINE_BYTES + 1)
+    with pytest.raises(AttachmentError, match="more than") as info:
+        resolve_attachments(request, lambda uri: ("application/octet-stream", too_big))
+    assert info.value.calls == 0
