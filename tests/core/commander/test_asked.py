@@ -450,3 +450,33 @@ def test_an_index_that_names_no_offered_option_is_no_pick() -> None:
         (ask,) = past_asks([record])
         assert ask.option is None
         assert not accounts_for(ask)
+
+
+def test_a_picked_take_back_option_refuses() -> None:
+    """An offered option that takes back refuses like a denial (#1119 F18)."""
+    (ask,) = past_asks(
+        [_answered("a1", "Book the 2pm slot?", "Cancel that", about=("e1",), option=1)]
+    )
+    assert ask.option == 1
+    assert not accounts_for(ask)
+
+
+@pytest.mark.parametrize(
+    "answer", ["the stop-loss page", "leave it at 5pm", "the bus stop", "stop by at 5"]
+)
+def test_a_take_back_word_inside_other_content_is_no_refusal(answer: str) -> None:
+    """Typed content that only contains a take-back word does not take back (#1119 F19)."""
+    pick = _answered("a1", "Book the 2pm slot?", "Yes, book it", days=2, about=("e1",))
+    typed = _answered("a2", "Which page?", answer, days=1, about=("e1",), option=None)
+    assert accounted_entries(past_asks([typed, pick])) == {"e1"}
+
+
+def test_the_live_options_read_as_offered() -> None:
+    """The options PPMA offered on 2026-10-22: going ahead places, leaving it refuses."""
+    for answer, places in [
+        ("Take the PPMA meeting; move or drop tennis", True),
+        ("Move tennis to 5:30\u20136:30 PM tonight", True),
+        ("Leave it \u2014 I'll handle it myself", False),
+    ]:
+        (ask,) = past_asks([_answered("a1", "Which way?", answer, about=("e1",))])
+        assert accounts_for(ask) is places, answer

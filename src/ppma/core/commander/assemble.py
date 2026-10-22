@@ -343,7 +343,7 @@ class _Assembly:
             for ask in space_view.asked
             if ask.ended == "answered"
             and ask.answer
-            and not (asked.refuses(ask.answer) if ask.option is None else asked.denies(ask.answer))
+            and not asked.refuses(ask.answer)
             and all(e in self.accounted or not self._marked(e) for e in ask.about)
         )
         """Asks the user answered without refusing, picked or typed: a premise naming one

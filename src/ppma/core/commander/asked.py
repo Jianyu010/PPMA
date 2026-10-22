@@ -293,17 +293,21 @@ _CONTRAST = re.compile(r"^not\b")
 
 
 _TAKE_BACK = re.compile(
-    r"\b(?:cancel|stop|forget|abort|scrap|leave\s+it|drop\s+it|hold\s+off|never\s+mind"
-    r"|changed\s+my\s+mind)\b"
+    r"(?:please\s+)?(?:cancel|stop|forget|abort|scrap|drop|leave)(?:\s+(?:it|that|this|everything))?"
+    r"|(?:please\s+)?(?:hold\s+off|never\s+mind)|(?:i(?:'ve|\s+have)?\s+)?changed\s+my\s+mind"
 )
-"""A typed take-back without a negation word: "Cancel that", "Forget it", "I changed my mind"
-(#1119 F16). Read only on free text: an offered option such as "move or drop tennis" is no
-refusal."""
+"""A take-back without a negation word, when it is a whole clause: "Cancel that", "Forget it",
+"Stop", "I changed my mind" (#1119 F16, F18). Matched only against a whole clause, so "leave it
+at 5pm", "the bus stop" or "move or drop tennis" are no take-back (#1119 F19)."""
 
 
 def refuses(answer: str) -> bool:
-    """Whether a typed (free-text) answer refuses: a denial or a take-back (#1119 F14, F16)."""
-    return denies(answer) or _TAKE_BACK.search(answer.lower()) is not None
+    """Whether ``answer`` refuses: a denial (:func:`denies`) or a clause that is a take-back
+    (#1119 F16, F18, F19). Read on picked options and typed answers alike."""
+    if denies(answer):
+        return True
+    clauses = (c.strip() for c in _CLAUSE.split(answer.lower()))
+    return any(_TAKE_BACK.fullmatch(clause) for clause in clauses if clause)
 
 
 def denies(answer: str) -> bool:
@@ -325,13 +329,13 @@ def denies(answer: str) -> bool:
 def accounts_for(ask: PastAsk) -> bool:
     """Whether the user's answer to ``ask`` accounts for what it asked about (ADR-0032 Amendment
     2): it ended ``answered`` with an option the question offered (#1119 F12), and that option
-    does not deny it (:func:`denies`). Free text never accounts: a question back ("Which
+    does not refuse it (:func:`refuses`). Free text never accounts: a question back ("Which
     meeting?") or a hedge ("Maybe") is no go-ahead, so rule 12 fails closed on it."""
     return (
         ask.ended == "answered"
         and ask.option is not None
         and bool(ask.answer)
-        and not denies(ask.answer or "")
+        and not refuses(ask.answer or "")
     )
 
 
