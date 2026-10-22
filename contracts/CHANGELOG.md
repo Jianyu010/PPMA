@@ -10,6 +10,17 @@ Additive (PPMA#1032): a correction can name what it does to its statement.
   absent, ADR-0024), the correction is plain user input as before. New model:
   `CorrectionAction`. Additive.
 
+Additive (ADR-0037 Amendment 1, PPMA#1094): what PPMA may change, per app target.
+- `GET /v0/spaces/{space}/write-scope` → `WriteScope{space, apps[AppWriteScope{app,
+  targets[WriteTarget{id, title, group?, allowed, pinned, set_at?}]}]}`: the owner sees every
+  app, an app token only its own.
+- `PUT /v0/spaces/{space}/write-scope/{app}/targets` (`WriteTargetsReport{targets[{id, title,
+  group?}]}`): an app reports where its writes could land (its own token only).
+- Owner-only `PUT /v0/spaces/{space}/write-scope/{app}/targets/{target}`
+  (`WriteTargetRequest{allowed}` → `WriteTarget`): off until the owner pins it. New models:
+  `WriteTargetInfo`, `WriteTargetsReport`, `WriteTarget`, `AppWriteScope`, `WriteScope`,
+  `WriteTargetRequest`. Additive.
+
 Additive (PPMA#781): the owner's read of the Commander's plans.
 - Owner-only route `GET /v0/spaces/{space}/plans` → `PlansResponse{space, items[PlanView]}`.
   `PlanView{id?, version?, status?: active | stopped | ended, title?, about?: [text], ends?,

@@ -49,7 +49,29 @@ def event_payload(item: Event) -> dict[str, Any]:
         "calendar": item.calendar,
         "location": item.location,
         "ppma": item.ppma,
+        "writable": item.writable,
+        "calendar_id": item.calendar_id,
     }
+
+
+def _same_fact(
+    before: Event, after: Event, reveal: tuple[datetime, datetime] | None = None
+) -> bool:
+    """Whether two reads of an event say the same, ignoring ``writable``.
+
+    The owner's switch changes ``writable`` on every event of a calendar at once; that is a
+    setting, not news, so it is not reported as a change of each event. Only events starting
+    inside ``reveal`` (``(from, until)``, right after a flip) are compared with ``writable``, so
+    what PPMA is about to plan around is corrected; past events are left alone.
+    """
+    unsaved = {"calendar_id": None} if not before.calendar_id else {}
+    """The saved snapshot does not keep ``calendar_id`` (nor ``writable``): a snapshot loaded from
+    disk, after an upgrade or a restart, reads it as empty, which is not a change."""
+    if reveal is not None and reveal[0] <= after.start < reveal[1]:
+        masked = {**unsaved}
+        return {**event_payload(before), **masked} == {**event_payload(after), **masked}
+    mask = {**unsaved, "writable": None}
+    return {**event_payload(before), **mask} == {**event_payload(after), **mask}
 
 
 def reminder_payload(item: Reminder) -> dict[str, Any]:
@@ -84,6 +106,7 @@ def diff(
     still_exists: Callable[[str, str], bool],
     created_by: Mapping[str, str],
     now: datetime,
+    reveal: tuple[datetime, datetime] | None = None,
 ) -> list[Change]:
     """Changes from ``previous`` to ``current``; ``still_exists(kind, id)`` asks the store."""
     changes: list[Change] = []
@@ -96,7 +119,7 @@ def diff(
         before = previous.events.get(item_id)
         if before is None:
             add("event", "added", event_payload(event))
-        elif event_payload(before) != event_payload(event):
+        elif not _same_fact(before, event, reveal):
             add("event", "changed", event_payload(event))
     for item_id, event in previous.events.items():
         if item_id not in current.events and not still_exists("event", item_id):

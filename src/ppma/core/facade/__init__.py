@@ -47,6 +47,7 @@ from ppma.core.facade.streams import backfill as backfill_streams
 from ppma.core.facade.timers import Timers
 from ppma.core.facade.wake import Wake
 from ppma.core.facade.workers import settle_interrupted
+from ppma.core.facade.write_scope import WriteScopes
 from ppma.core.facade.zones import Zones
 from ppma.core.filters import HoldResult, IntakeFilter
 from ppma.core.history import legacy_deltas
@@ -83,6 +84,7 @@ from ppma_contracts.holding import HoldingPolicy, TakeOpenSetting
 from ppma_contracts.ids import new_ulid
 from ppma_contracts.manifest import AppManifest, ManifestReceipt
 from ppma_contracts.standard import COMMAND_OUTCOME, IMPORT_FINISHED, IMPORT_STARTED
+from ppma_contracts.write_scope import WriteScope, WriteTarget, WriteTargetInfo
 
 logger = logging.getLogger(__name__)
 
@@ -174,6 +176,7 @@ class EpistemicCore:
         self._wake = Wake(commit, commander, ids=ids, ledger=ledger)
         self._flows = Flows(commit, ids=ids)
         self._holding = HoldingPolicies(commit, ids=ids)
+        self._write_scopes = WriteScopes(commit, ids=ids)
         self._zones = Zones(commit, ids=ids, default=default_zone)
         self._proactivity = Proactivity(commit, ids=ids)
         self._timers = Timers(commit, ingestor, commander, self._wake, ids=ids, reads=reads)
@@ -348,6 +351,22 @@ class EpistemicCore:
     async def set_take_open(self, space: str, app: str, take_open: bool) -> TakeOpenSetting:
         """Pin ``take_open`` for ``app`` in ``space`` (owner only; never changed by learning)."""
         return await self._holding.pin(space, app, take_open)
+
+    async def write_scope(self, space: str, *, only_app: str | None = None) -> WriteScope:
+        """The targets PPMA may change per app, with the owner's pins (ADR-0037 Amendment 1)."""
+        return await self._write_scopes.scope(space, only_app=only_app)
+
+    async def report_write_targets(
+        self, space: str, app: str, targets: list[WriteTargetInfo]
+    ) -> WriteScope:
+        """Record the targets ``app`` reports it can write to."""
+        return await self._write_scopes.report(space, app, targets)
+
+    async def set_write_target(
+        self, space: str, app: str, target: str, allowed: bool
+    ) -> WriteTarget:
+        """Pin one target on or off (owner only; raises ``UnknownTarget`` when unreported)."""
+        return await self._write_scopes.pin(space, app, target, allowed)
 
     async def timezone(self, space: str) -> UserZone:
         """The user's timezone in ``space``: pinned, else detected, else the host's (#668)."""

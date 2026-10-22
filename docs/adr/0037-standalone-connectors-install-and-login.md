@@ -63,3 +63,39 @@ Options considered:
   call `launchctl`, `pkill` or `uv`.
 - Moving the owner's existing eventkit bundle, made from a checkout's Python, to the tool's Python
   changes the bundle once. macOS may then ask for Calendar and Reminders access once more.
+
+## Amendment 1 (Accepted 2026-10-22, owner; #1094): the own-calendar rule yields to a per-calendar owner setting
+
+Context: on 2026-10-22 PPMA could not move the user's tennis event out of the way of a colleague's
+meeting, because `connectors/eventkit` writes only to PPMA's own calendar (`NotPpmaItem`, PPMA#402).
+The user has several calendar accounts (a Gmail account with calendars such as "Xiaohuolong008",
+"Tasks" and "LZ_Meetings") and wants to decide, calendar by calendar, where PPMA may change events.
+Owner decision: go through EventKit (every calendar synced into Apple Calendar, no second Google
+integration) and make the permission per calendar, grouped by account, every one off by default.
+
+1. **The rule.** A connector writes to PPMA's own space, and to a target the owner switched on.
+   PPMA's own calendar and list stay always writable. For `eventkit` a target is a calendar that
+   accepts changes and is not PPMA's; reminders keep the own-list rule. A write to any other
+   target is refused as before (`NotPpmaItem`, outcome `rejected`).
+2. **The switch is the owner's, in PPMA.** The connector reports its targets (`id`, `title`,
+   `group` = the account) with `PUT /v0/spaces/{space}/write-scope/{app}/targets`; the owner
+   switches each with `PUT …/targets/{target}` (owner only); every target is off until pinned.
+   Each report that changes the list and each switch is one `UPDATE_STATE` decision (invariant 9),
+   so the ledger and `explain` show it. No model, default or learning writes it (invariant 11);
+   the commands a model can issue (`eventkit.*` tools) have no way to switch a calendar on.
+3. **The connector learns it from PPMA, never from a local file.** It reads
+   `GET /v0/spaces/{space}/write-scope` with its own token every five seconds, so a switch taken
+   off closes the calendar within seconds. If PPMA cannot be read for two minutes, every calendar
+   but PPMA's own closes (fail closed).
+4. **The Commander plans with the fact.** Each event carries `writable` (PPMA's own calendar, or
+   a calendar the owner switched on). A flip is not reported as news of every event in the
+   calendar; only events starting within the next 14 days are reported again with the new value,
+   once, so what PPMA is about to plan around is right. Later events carry it at their next
+   ordinary report. The connector's guard enforces the rule, so a stale `writable` is at worst a
+   refused write.
+5. **Deleting.** No separate switch. Removing an event keeps `eventkit.remove_block`'s threshold
+   (0.7), so it asks the user first until PPMA has earned the confidence to act alone; the
+   owner's switch only decides *where* PPMA may act.
+6. **Not decided here.** Connectors other than `eventkit` (`gcal` insert only, `outlook` own-list
+   rule) keep their rules; the same `write-scope` routes are generic and a later amendment may use
+   them. The own-space rule for a calendar the owner has not switched on is unchanged.

@@ -18,7 +18,7 @@ from ppma_bridge.sdk.dialogs import NoAnswer
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
 from ppma_eventkit.connector import Connector
-from ppma_eventkit.store import Event, FakeStore, Reminder
+from ppma_eventkit.store import CalendarInfo, Event, FakeStore, Reminder
 
 from .conftest import FakeAsker, FakePpma
 
@@ -767,5 +767,243 @@ async def test_a_failed_reset_adoption_is_retried_by_the_next_poll(
         monkeypatch.setattr(connector_module, "load_state", load_state)
         await link.sync()
         assert ppma.types().count("import.started") == 2  # history again for the new install
+    finally:
+        link.close()
+
+
+# ---------------------------------------------------------------- write scope (ADR-0037 A2)
+
+
+def _move(command: Callable[..., Message], item_id: str) -> Message:
+    return command(
+        "move_block",
+        {"id": item_id, "start": (NOW + 3 * H).isoformat(), "end": (NOW + 4 * H).isoformat()},
+    )
+
+
+async def _outcome(link: Connector, ppma: FakePpma, message: Message) -> dict[str, Any]:
+    await link.runtime._handle_command(message)
+    await link.runtime.deliver_outbox()
+    (outcome,) = [
+        m for m in ppma.posted if m["type"] == "command.outcome" and m["causation_id"] == message.id
+    ]
+    payload: dict[str, Any] = outcome["payload"]
+    return payload
+
+
+@pytest.mark.anyio
+async def test_a_calendar_the_owner_switched_on_can_be_changed_and_others_cannot(
+    ppma: FakePpma, tmp_path: Path, command: Callable[..., Message]
+) -> None:
+    store = FakeStore(events=[dentist(calendar_id="cal-1"), dentist(id="u2", calendar_id="cal-2")])
+    store.calendar_infos = [
+        CalendarInfo("cal-1", "Xiaohuolong008", "Gmail"),
+        CalendarInfo("cal-2", "LZ_Meetings", "Gmail"),
+    ]
+    link = _link(store, tmp_path, ppma)
+    link.pairing.client = ppma.client()
+    try:
+        await link.refresh_scope()
+        assert [(t["id"], t["group"]) for t in ppma.reported_targets] == [
+            ("cal-1", "Gmail"),
+            ("cal-2", "Gmail"),
+        ]
+        # Everything is off until the owner switches a calendar on.
+        assert (await _outcome(link, ppma, _move(command, "u1")))["status"] == "rejected"
+        ppma.switched_on = {"cal-1"}
+        await link.refresh_scope()
+        assert store.event("u1") is not None
+        assert store.event("u1").writable  # type: ignore[union-attr]
+        assert not store.event("u2").writable  # type: ignore[union-attr]
+        assert (await _outcome(link, ppma, _move(command, "u1")))["status"] == "executed"
+        assert store.event_items["u1"].start == NOW + 3 * H
+        refused = await _outcome(link, ppma, _move(command, "u2"))
+        assert refused["status"] == "rejected"
+        assert "allowed" in str(refused["detail"])
+        ppma.switched_on = set()  # switched off again
+        await link.refresh_scope()
+        assert not store.event("u1").writable  # type: ignore[union-attr]
+    finally:
+        link.close()
+
+
+@pytest.mark.anyio
+async def test_switches_close_when_ppma_cannot_be_read_for_a_while(
+    ppma: FakePpma, tmp_path: Path
+) -> None:
+    now = [NOW]
+    store = FakeStore(events=[dentist(calendar_id="cal-1")])
+    store.calendar_infos = [CalendarInfo("cal-1", "Xiaohuolong008", "Gmail")]
+    link = Connector(
+        store, tmp_path, "http://127.0.0.1:8790", clock=lambda: now[0], poll_seconds=3600.0
+    )
+    link.runtime.replace_client(ppma.client())
+    link.pairing.client = ppma.client()
+    try:
+        ppma.switched_on = {"cal-1"}
+        await link.refresh_scope()
+        assert store.event("u1").writable  # type: ignore[union-attr]
+        ppma.scope_down = True
+        now[0] = NOW + timedelta(seconds=30)
+        await link.refresh_scope()
+        assert store.event("u1").writable  # type: ignore[union-attr]  # briefly kept
+        now[0] = NOW + timedelta(minutes=10)
+        await link.refresh_scope()
+        assert not store.event("u1").writable  # type: ignore[union-attr]
+    finally:
+        link.close()
+
+
+@pytest.mark.anyio
+async def test_a_flip_corrects_soon_events_only_and_once(ppma: FakePpma, tmp_path: Path) -> None:
+    soon = dentist(calendar_id="cal-1")
+    later = dentist(id="u2", calendar_id="cal-1", start=NOW + 30 * 24 * H, end=NOW + 31 * 24 * H)
+    past = dentist(id="u3", calendar_id="cal-1", start=NOW - 5 * 24 * H, end=NOW - 5 * 24 * H + H)
+    store = FakeStore(events=[soon, later, past])
+    store.calendar_infos = [CalendarInfo("cal-1", "Xiaohuolong008", "Gmail")]
+    link = _link(store, tmp_path, ppma)
+    link.pairing.client = ppma.client()
+    try:
+        await link.refresh_scope()
+        await link.sync()
+        ppma.switched_on = {"cal-1"}
+        await link.refresh_scope()
+        assert await link.sync() == 1  # only the event starting soon: not later, not past
+        assert ppma.posted[-1]["payload"]["writable"] is True
+        assert await link.sync() == 0
+    finally:
+        link.close()
+
+
+@pytest.mark.anyio
+async def test_a_new_install_hears_the_calendars_again(ppma: FakePpma, tmp_path: Path) -> None:
+    store = FakeStore()
+    store.calendar_infos = [CalendarInfo("cal-1", "Xiaohuolong008", "Gmail")]
+    link = _link(store, tmp_path, ppma)
+    link.pairing.client = ppma.client()
+    try:
+        await link.refresh_scope()
+        ppma.reported_targets = []  # another install: it holds none of them
+        await link.refresh_scope()
+        assert [t["id"] for t in ppma.reported_targets] == ["cal-1"]
+    finally:
+        link.close()
+
+
+@pytest.mark.anyio
+async def test_an_over_long_calendar_name_is_cut_not_fatal(ppma: FakePpma, tmp_path: Path) -> None:
+    store = FakeStore()
+    store.calendar_infos = [CalendarInfo("cal-1", "N" * 500, "A" * 500)]
+    link = _link(store, tmp_path, ppma)
+    link.pairing.client = ppma.client()
+    try:
+        await link.refresh_scope()
+        assert len(ppma.reported_targets[0]["title"]) == 200
+        assert len(ppma.reported_targets[0]["group"]) == 200
+    finally:
+        link.close()
+
+
+@pytest.mark.anyio
+async def test_a_move_to_another_install_closes_every_calendar(
+    ppma: FakePpma, tmp_path: Path
+) -> None:
+    store = FakeStore(events=[dentist(calendar_id="cal-1")])
+    store.calendar_infos = [CalendarInfo("cal-1", "Xiaohuolong008", "Gmail")]
+    link = _link(store, tmp_path, ppma)
+    link.pairing.client = ppma.client()
+    try:
+        ppma.switched_on = {"cal-1"}
+        await link.refresh_scope()
+        assert store.event("u1").writable  # type: ignore[union-attr]
+        with link.runtime.transaction() as conn:
+            link._reset_sensing(conn)
+        assert not store.event("u1").writable  # type: ignore[union-attr]
+    finally:
+        link.close()
+
+
+@pytest.mark.anyio
+async def test_a_reopen_after_a_fail_closed_close_corrects_writable(
+    ppma: FakePpma, tmp_path: Path
+) -> None:
+    now = [NOW]
+    store = FakeStore(events=[dentist(calendar_id="cal-1")])
+    store.calendar_infos = [CalendarInfo("cal-1", "Xiaohuolong008", "Gmail")]
+    link = Connector(
+        store, tmp_path, "http://127.0.0.1:8790", clock=lambda: now[0], poll_seconds=3600.0
+    )
+    link.runtime.replace_client(ppma.client())
+    link.pairing.client = ppma.client()
+    try:
+        ppma.switched_on = {"cal-1"}
+        await link.refresh_scope()
+        await link.sync()  # history: writable true, calendar_id reported
+        assert "calendar_id" in json.dumps(ppma.posted)
+        ppma.scope_down = True
+        now[0] = NOW + timedelta(minutes=10)
+        await link.refresh_scope()  # fail closed
+        assert await link.sync() == 1  # PPMA hears it is no longer writable
+        ppma.scope_down = False
+        await link.refresh_scope()
+        assert await link.sync() == 1  # and hears it is writable again
+        assert ppma.posted[-1]["payload"]["writable"] is True
+    finally:
+        link.close()
+
+
+@pytest.mark.anyio
+async def test_a_snapshot_saved_without_calendar_ids_is_not_news(
+    ppma: FakePpma, tmp_path: Path
+) -> None:
+    store = FakeStore(events=[dentist(calendar_id="cal-1")])
+    link = _link(store, tmp_path, ppma)
+    try:
+        await link.sync()
+        # What a restart or an upgrade loads: the snapshot keeps no calendar_id.
+        link.state.snapshot.events = {
+            k: replace(e, calendar_id="") for k, e in link.state.snapshot.events.items()
+        }
+        assert await link.sync() == 0
+    finally:
+        link.close()
+
+
+@pytest.mark.anyio
+async def test_the_first_switch_read_after_a_restart_is_not_a_flip(
+    ppma: FakePpma, tmp_path: Path
+) -> None:
+    store = FakeStore(events=[dentist(calendar_id="cal-1")])
+    store.calendar_infos = [CalendarInfo("cal-1", "Xiaohuolong008", "Gmail")]
+    ppma.switched_on = {"cal-1"}
+    link = _link(store, tmp_path, ppma)
+    link.pairing.client = ppma.client()
+    try:
+        await link.refresh_scope()
+        await link.sync()
+    finally:
+        link.close()
+    again = _link(store, tmp_path, ppma)  # a restart: the snapshot is loaded from disk
+    again.pairing.client = ppma.client()
+    try:
+        await again.refresh_scope()
+        assert await again.sync() == 0
+    finally:
+        again.close()
+
+
+@pytest.mark.anyio
+async def test_a_poll_that_ran_before_the_first_read_is_corrected_by_it(
+    ppma: FakePpma, tmp_path: Path
+) -> None:
+    store = FakeStore(events=[dentist(calendar_id="cal-1")])
+    store.calendar_infos = [CalendarInfo("cal-1", "Xiaohuolong008", "Gmail")]
+    ppma.switched_on = {"cal-1"}
+    link = _link(store, tmp_path, ppma)
+    link.pairing.client = ppma.client()
+    try:
+        await link.sync()  # before any read: everything reported closed
+        await link.refresh_scope()
+        assert await link.sync() == 1
     finally:
         link.close()

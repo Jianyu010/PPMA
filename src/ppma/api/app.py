@@ -36,6 +36,7 @@ from ppma.api.sse import frame, with_heartbeats
 from ppma.api.timezone import timezone_router
 from ppma.core.commander.wakes import FLOW_CLEARED
 from ppma.core.core import Core
+from ppma.core.facade.write_scope import UnknownTarget
 from ppma.core.records import BUILT_IN_APPS
 from ppma.core.views import Views
 from ppma.hyper_agent.ports.settings import EngineSettings
@@ -69,6 +70,12 @@ from ppma_contracts.manifest import AppManifest, ManifestReceipt
 from ppma_contracts.memory import MemoryView, MemoryViewList
 from ppma_contracts.plans import PlansResponse
 from ppma_contracts.tokens import AppToken, AppTokenRequest, AppTokenRevocation
+from ppma_contracts.write_scope import (
+    WriteScope,
+    WriteTarget,
+    WriteTargetRequest,
+    WriteTargetsReport,
+)
 
 
 class ApiError(Exception):
@@ -171,6 +178,7 @@ OWNER_ONLY = frozenset(
         "set_flow_label",
         "get_holding_policy",
         "set_take_open",
+        "set_write_target",
     }
 )
 """Routes only the owner may call in strict mode (ADR-0030 decisions 2, 5; flow: ADR-0033;
@@ -432,6 +440,40 @@ async def set_take_open(
     return await core.set_take_open(space, app, body.take_open)
 
 
+async def get_write_scope(
+    space: str, core: Annotated[Core, Depends(_get_core)], principal: Caller
+) -> WriteScope:
+    only_app = principal.app if principal.role is Role.APP else None
+    return await core.write_scope(space, only_app=only_app)
+
+
+async def report_write_targets(
+    space: str,
+    app: str,
+    body: WriteTargetsReport,
+    core: Annotated[Core, Depends(_get_core)],
+    principal: Caller,
+) -> WriteScope:
+    _check_app_id(app)
+    if not principal.may_act_as(app):
+        raise ApiError(403, FORBIDDEN, f"only app {app!r} may report its write targets")
+    return await core.report_write_targets(space, app, body.targets)
+
+
+async def set_write_target(
+    space: str,
+    app: str,
+    target: str,
+    body: WriteTargetRequest,
+    core: Annotated[Core, Depends(_get_core)],
+) -> WriteTarget:
+    _check_app_id(app)
+    try:
+        return await core.set_write_target(space, app, target, body.allowed)
+    except UnknownTarget as exc:
+        raise ApiError(404, NOT_FOUND, str(exc)) from exc
+
+
 HANDLERS: dict[str, Callable[..., Any]] = {
     "put_manifest": put_manifest,
     "issue_app_token": issue_app_token,
@@ -449,6 +491,9 @@ HANDLERS: dict[str, Callable[..., Any]] = {
     "set_clearance": set_clearance,
     "set_flow_label": set_flow_label,
     "get_holding_policy": get_holding_policy,
+    "get_write_scope": get_write_scope,
+    "report_write_targets": report_write_targets,
+    "set_write_target": set_write_target,
     "set_take_open": set_take_open,
 }
 

@@ -11,6 +11,7 @@
 //   timezone ->  Core         /_local/timezone          (#668, the user's zone)
 //   proactivity -> Core       /_local/proactivity       (#820, how readily PPMA acts)
 //   holding  ->  Core         /v0/spaces/me/holding     (ADR-0039, #735: take_open per app)
+//   writeScope -> Core        /v0/spaces/me/write-scope (ADR-0037 A2, #1094: what PPMA may change)
 //
 // Each area is "live" when PPMA answers its collection route, and falls back to "preview" (in-memory
 // stand-in, labelled in the UI) when that route is missing (404/405) or PPMA is unreachable. Only
@@ -59,6 +60,7 @@ export const sources = {
   timezone: { mode: "preview", reason: UNCHECKED },
   proactivity: { mode: "preview", reason: UNCHECKED },
   holding: { mode: "preview", reason: UNCHECKED },
+  writeScope: { mode: "preview", reason: UNCHECKED },
   memory: { mode: "preview", reason: UNCHECKED },
   work: { mode: "preview", reason: UNCHECKED },
 };
@@ -312,6 +314,26 @@ export const holding = {
       throw new PpmaError(503, t("PPMA is not connected, so nothing was saved. Open PPMA from its desktop app and retry."));
     }
     return call("PUT", `${holdingPath}/${encodeURIComponent(app)}`, { take_open: takeOpen });
+  },
+};
+
+// ------------------------------------------------------------------ what PPMA may change (Core, ADR-0037 A2)
+//
+// WriteScope { space, apps: [{app, targets: [{id, title, group, allowed, pinned, set_at}]}] }
+// An app reports its targets (a calendar connector: each calendar, grouped by account); the owner
+// switches each on, and every one is off until then. Preview shows the shape and saves nothing.
+
+const writeScopePath = `/v0/spaces/${FLOW_SPACE}/write-scope`;
+
+export const writeScope = {
+  get: () => live("writeScope", () => call("GET", writeScopePath), preview.writeScope.get, PROBE),
+  /** Switch whether PPMA may change items in one target of `app`. Needs the live Core. */
+  set: async (app, target, allowed) => {
+    if (sources.writeScope.mode !== "live") await writeScope.get();
+    if (sources.writeScope.mode !== "live") {
+      throw new PpmaError(503, t("PPMA is not connected, so nothing was saved. Open PPMA from its desktop app and retry."));
+    }
+    return call("PUT", `${writeScopePath}/${encodeURIComponent(app)}/targets/${encodeURIComponent(target)}`, { allowed });
   },
 };
 

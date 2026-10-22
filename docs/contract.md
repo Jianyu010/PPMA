@@ -275,6 +275,9 @@ a command, …). Both are optional and may be absent or empty; consumers tolerat
 | `PUT` | `/v0/spaces/{space}/flow/labels/{type}` | Owner only: `LabelRequest{sensitivity}` → `LabelSetting`. |
 | `GET` | `/v0/spaces/{space}/holding` | Owner only: `HoldingPolicy{space, default_take_open, apps[{app, take_open, pinned, set_at?, acts_as?}]}`: whether PPMA may take work nobody holds, per registered app (ADR-0039). |
 | `PUT` | `/v0/spaces/{space}/holding/{app}` | Owner only: `TakeOpenRequest{take_open}` → `TakeOpenSetting`. `true` (teammate, the default): PPMA may claim work nobody holds; `false` (delegate): only work the user handed over. A pin is never changed by learning. |
+| `GET` | `/v0/spaces/{space}/write-scope` | `WriteScope{space, apps[{app, targets[{id, title, group?, allowed, pinned, set_at?}]}]}`: what PPMA may change per app target (a calendar connector: each calendar, `group` = its account), ADR-0037 Amendment 1. The owner reads every app; an app token only its own. |
+| `PUT` | `/v0/spaces/{space}/write-scope/{app}/targets` | An app (its own token; the owner gets 403) reports its targets: `WriteTargetsReport{targets[{id, title, group?}]}` → `WriteScope`. A list that did not change commits nothing. |
+| `PUT` | `/v0/spaces/{space}/write-scope/{app}/targets/{target}` | Owner only: `WriteTargetRequest{allowed}` → `WriteTarget`. Every target is off until pinned; 404 for a target the app has not reported. A pin is never changed by learning. An app refuses writes to a target that is not on (`rejected`); its own space is always writable. |
 
 Corrections are not an endpoint: they are `user.correction` events on `/messages`.
 

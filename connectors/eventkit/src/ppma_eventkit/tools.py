@@ -38,6 +38,7 @@ class _Span(ContractModel):
 class AddBlock(_Span):
     title: NonEmptyStr
     location: str | None = None
+    calendar_id: str | None = None
 
 
 class MoveBlock(_Span):
@@ -109,7 +110,12 @@ def register(
     @runtime.local_tool("eventkit.add_block")
     def add_block(call: ToolCall, conn: sqlite3.Connection) -> dict[str, Any]:
         args = AddBlock.model_validate(call.args)
-        event = store.add_event(args.title, args.start, args.end, args.location)
+        try:
+            event = store.add_event(
+                args.title, args.start, args.end, args.location, args.calendar_id
+            )
+        except (NotPpmaItem, NotFound) as exc:
+            raise Refused(str(exc)) from exc
         adopt(conn, state, call.command_id, item=event)
         return event_payload(event)
 

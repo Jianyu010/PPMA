@@ -1,0 +1,15 @@
+{
+  "description": "Body of ``PUT /v0/spaces/{space}/write-scope/{app}/targets/{target}`` (owner only).",
+  "properties": {
+    "allowed": {
+      "description": "``true``: PPMA may change items in the target.",
+      "title": "Allowed",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "allowed"
+  ],
+  "title": "WriteTargetRequest",
+  "type": "object"
+}
