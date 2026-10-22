@@ -208,7 +208,7 @@ The persistent, doorbell-triggered daemon.
   lifts it) and is told to them in the Core's own words. The owner sees every filter in the GUI's
   *Configure app*, under the app it belongs to, and stops one directly
   (`POST /_local/filters/{id}/lift`, `Filtering.lift`: one decision through the Committer, no
-  model call; ADR-0042 Amendment 2, proposed).
+  model call; ADR-0042 Amendment 2).
 - **Router** — sorts recorded messages into lanes by kind; no model call (whether an event matters
   is the Ingestor's gate, ADR-0026). `user.*` events are never triaged away: a user is waiting, so
   they go to the `interactive` lane. The built-in inbox's human `ui.ask` answers and dismissals

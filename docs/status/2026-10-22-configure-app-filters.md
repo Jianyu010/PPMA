@@ -4,5 +4,5 @@
   reason, *Set by you* or *Learned by PPMA*, when, and how many events it held; stopped ones
   collapsed. *Stop filtering* calls `POST /_local/filters/{id}/lift` `{reread}` (0–50), which the
   Core commits as one decision with no model call; `explain` names the owner's action, and the
-  held events chosen are read again like a Commander lift's. ADR-0042 Amendment 2 is Proposed
-  (awaiting owner).
+  held events chosen are read again like a Commander lift's. ADR-0042 Amendment 2 is accepted
+  (owner).
