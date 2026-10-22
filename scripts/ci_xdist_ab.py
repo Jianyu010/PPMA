@@ -86,6 +86,8 @@ FORBIDDEN_PYTEST_ARGUMENTS = (
     "--config-file",
     "--rootdir",
     "--dist",
+    "--tx",
+    "--testenv",
 )
 # Short options also accept an attached value (``-n4``, ``-kfoo``, ``-mslow``), which splitting
 # on ``=`` does not turn into a known name, so the first two characters are checked too.
@@ -839,6 +841,13 @@ def run(
     except MeasurementBusy as exc:
         print(f"INVALID: {exc}")
         return 1
+    except BaseException:
+        # Ctrl-C or the SIGTERM of a cancelled job: the interrupted run has no measurement to
+        # keep, but the ones that finished must survive (the plan promises complete: false,
+        # not "no summary at all").
+        with contextlib.suppress(Exception):
+            _write_summary(out, payload())
+        raise
     result = payload()
     _write_summary(out, result)
     _print_report(trials, result["aggregate"], result["delta_percent"], result["problems"])

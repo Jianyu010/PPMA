@@ -71,6 +71,19 @@ class FakeRunner:
         return self.results[len(self.calls) - 1]
 
 
+class InterruptedRunner(FakeRunner):
+    """Return the given results, then deliver the operator's interrupt on the next run."""
+
+    def __init__(self, results: list[subject.Trial]) -> None:
+        super().__init__(results)
+        self.interrupt_at = len(results) + 1
+
+    def __call__(self, spec: subject.TrialSpec, **kwargs: Any) -> subject.Trial:
+        if len(self.calls) + 1 == self.interrupt_at:
+            raise KeyboardInterrupt
+        return super().__call__(spec, **kwargs)
+
+
 def junit(
     tmp_path: Path,
     cases: list[tuple[str, str]],
@@ -510,6 +523,40 @@ def test_the_summary_is_replaced_atomically(tmp_path: Path) -> None:
     assert not (tmp_path / "summary.json.tmp").exists()
 
 
+def test_an_interrupt_still_writes_the_runs_that_finished(tmp_path: Path) -> None:
+    """A cancelled job must keep its evidence, not just the last post-run rewrite."""
+    runner = InterruptedRunner([trial("r1-a-1w", 1)])
+    with pytest.raises(KeyboardInterrupt):
+        subject.run(
+            repo=tmp_path,
+            out=tmp_path / "out",
+            repetitions=3,
+            timeout_s=1,
+            trial_runner=runner,
+            lock=False,
+        )
+    summary = json.loads((tmp_path / "out/summary.json").read_text(encoding="utf-8"))
+    assert summary["complete"] is False
+    assert summary["valid"] is False
+    assert [record["label"] for record in summary["trials"]] == ["r1-a-1w"]
+
+
+def test_an_interrupt_during_the_first_run_leaves_a_summary(tmp_path: Path) -> None:
+    runner = InterruptedRunner([])
+    with pytest.raises(KeyboardInterrupt):
+        subject.run(
+            repo=tmp_path,
+            out=tmp_path / "out",
+            repetitions=3,
+            timeout_s=1,
+            trial_runner=runner,
+            lock=False,
+        )
+    summary = json.loads((tmp_path / "out/summary.json").read_text(encoding="utf-8"))
+    assert summary["trials"] == []
+    assert summary["complete"] is False
+
+
 def test_valid_runs_report_medians_and_true_ratios(tmp_path: Path) -> None:
     results = [
         trial("r1-a-1w", 1, wall_s=160.0, cpu_s=150.0, rss=400 * 1024 * 1024),
@@ -580,6 +627,9 @@ def test_passthrough_arguments_that_change_the_measurement_are_refused(tmp_path:
     assert subject.unsafe_pytest_args(["--dist=no"])
     assert subject.unsafe_pytest_args(["--numpro=4"])
     assert subject.unsafe_pytest_args(["--numprocess=4"])
+    # The gateway spec sets the worker count too (``--tx=4*popen``).
+    assert subject.unsafe_pytest_args(["--tx=4*popen"])
+    assert subject.unsafe_pytest_args(["--testenv=3*popen"])
     assert subject.unsafe_pytest_args(["tests/soak"])
     runner = FakeRunner([])
     assert (
