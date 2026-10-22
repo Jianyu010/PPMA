@@ -119,21 +119,28 @@ class ToolSpec:
 Effort = Literal["low", "medium", "high"]
 """How hard a reasoning engine should think before it answers (``AskBudget.effort``)."""
 
+DEFAULT_ASK_SECONDS = 120.0
+"""The per-ask wall limit when the deployment configures none (``--agent-timeout``, #564)."""
+
 
 @dataclass(frozen=True, slots=True)
 class AskBudget:
     """Limits for one ask: wall seconds, and tokens / cost / effort where the adapter can apply
     them.
 
-    ``max_tokens`` bounds the answer's output, a reasoning model's hidden reasoning included
-    (#688): an answer cut off at it is re-asked once, shorter, and then fails as an
+    ``max_seconds`` is the one wall bound of the ask (spec §15). ``None`` leaves it to the
+    deployment: the call policy applies ``DEFAULT_ASK_SECONDS``, or the longer limit
+    ``--agent-timeout`` configures, so a slow model can be given more time without changing every
+    task. A task that needs its own bound — a dispatch's envelope, the connection test — sets it
+    and keeps it. ``max_tokens`` bounds the answer's output, a reasoning model's hidden reasoning
+    included (#688): an answer cut off at it is re-asked once, shorter, and then fails as an
     ``AnswerShapeError``, so a cut answer is never applied. ``effort`` asks a reasoning engine to
     think less or more (``reasoning_effort``, Codex's ``model_reasoning_effort``, Claude Code's
     ``--effort``); ``None`` leaves the engine's own setting. An engine that takes neither
     ignores them.
     """
 
-    max_seconds: float = 120.0
+    max_seconds: float | None = None
     max_tokens: int | None = None
     max_cost_usd: float | None = None
     effort: Effort | None = None

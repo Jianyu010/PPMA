@@ -94,6 +94,48 @@ def test_summaries_are_collected_and_trimmed(tmp_path: Path) -> None:
     assert collect_summaries(None) == ""
 
 
+def _timeout_line(source: str, job: str, next_job: str) -> str:
+    """The job's own ``timeout-minutes`` line, not a step's."""
+    section = source.split(f"\n  {job}:\n", 1)[1].split(f"\n  {next_job}:\n", 1)[0]
+    return next(line for line in section.splitlines() if line.startswith("    timeout-minutes:"))
+
+
+def test_the_nightly_job_caps_outlast_the_guards_inside_them() -> None:
+    """#564 F9, F11, F12, F14, F15: each job's cap outlasts every guarded unit it runs.
+
+    The arithmetic is pinned, not only the expression's text: at the 120 s default the soak gets
+    300 min (the guards' own floors) and the live job 201; at the 600 s the PR supports they are
+    720 and 801.
+    """
+    root = Path(__file__).resolve().parents[2]
+    source = (root / ".github" / "workflows" / "nightly.yml").read_text()
+    soak_line = _timeout_line(source, "soak", "live")
+    assert soak_line == (
+        "    timeout-minutes: ${{ fromJSON(vars.SOAK_LLM_TIMEOUT || '120') >= 180"
+        " && fromJSON(vars.SOAK_LLM_TIMEOUT || '120') + 120 || 300 }}"
+    )
+    # Two phases, each with 30 asks at the limit (20 + 10), plus two hours of setup; below 180 s the
+    # guards' floors (60 + 30 min, twice) plus setup are the larger bound (#564 F11, F15).
+    soak = [limit + 120 if limit >= 180 else 300 for limit in (120, 600)]
+    assert soak == [300, 720]
+    live_line = _timeout_line(source, "live", "status-summary")
+    assert live_line == (
+        "    timeout-minutes: ${{ fromJSON(vars.SOAK_LLM_TIMEOUT || '120') >= 84"
+        " && (75 * fromJSON(vars.SOAK_LLM_TIMEOUT || '120') + 1860) / 60 + 20 || 156 }}"
+    )
+    # Every live test runs in this job: 7 x WAIT + 8 x SETTLE (tests/live), plus 20 min of setup.
+    for limit, cap in zip((120, 600), (201, 801), strict=True):
+        wait = max(240, 5 * limit + 60)
+        settle = max(600, 5 * limit + 180)
+        assert cap >= (7 * wait + 8 * settle) / 60 + 20
+    assert [(75 * limit + 1860) / 60 + 20 for limit in (120, 600)] == [201.0, 801.0]
+    # GitHub expressions have no max(): a call would fail the whole nightly at evaluation.
+    assert "max(" not in soak_line
+    assert "max(" not in live_line
+    live = source.split("\n  live:\n", 1)[1].split("\n  status-summary:\n", 1)[0]
+    assert "timeout-minutes: 60" not in live
+
+
 def test_the_nightly_fetches_no_git() -> None:
     """github.com stalls on hp-laptop while the API works (#892): no job may use a git checkout."""
     root = Path(__file__).resolve().parents[2]

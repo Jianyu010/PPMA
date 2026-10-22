@@ -38,6 +38,7 @@ from ppma.hyper_agent.adapters.agents._subprocess import (
 )
 from ppma.hyper_agent.adapters.agents.openai_compat import _within_text_budget
 from ppma.hyper_agent.ports import (
+    DEFAULT_ASK_SECONDS,
     AskAnswer,
     AskRequest,
     ModelProvenance,
@@ -422,7 +423,10 @@ class CliAgent:
         )
 
         def remaining() -> float:
-            left = request.budget.max_seconds - (time.monotonic() - started)
+            budget = request.budget.max_seconds
+            if budget is None:  # an ask that leaves the wall bound to the deployment
+                budget = DEFAULT_ASK_SECONDS
+            left = budget - (time.monotonic() - started)
             if request.deadline is not None:
                 left = min(left, (request.deadline - self._clock()).total_seconds())
             if left <= 0:
