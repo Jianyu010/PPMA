@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 import signal
 from pathlib import Path
 from unittest.mock import Mock
+
+import pytest
 
 from scripts import ci_e2e_evidence as evidence
 from scripts.ci_e2e_evidence import (
@@ -178,14 +181,16 @@ def test_changed_sha_or_inputs_make_an_old_pass_stale() -> None:
     )
 
 
-def test_posix_cancellation_escalates_after_the_direct_child_exits(monkeypatch) -> None:
+def test_posix_cancellation_escalates_after_the_direct_child_exits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     process = Mock()
     process.pid = 123
     process.poll.side_effect = [None, 0]
     process.wait.return_value = 0
     killpg = Mock()
-    monkeypatch.setattr(evidence.os, "name", "posix")
-    monkeypatch.setattr(evidence.os, "killpg", killpg, raising=False)
+    monkeypatch.setattr(os, "name", "posix")
+    monkeypatch.setattr(os, "killpg", killpg, raising=False)
     monkeypatch.setattr(evidence, "KILL_SIGNAL", 9)
 
     evidence._terminate_process_group(process, signal.SIGTERM)
