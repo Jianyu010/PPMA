@@ -607,8 +607,10 @@ Growth meets two soft forces, never a wall: trims that compress, and resistance 
   measured, and live the trigger climbed from 64k to 337k in a day of timed-out asks. A record from
   then carries no `complete` mark, so its size is not trusted and the trigger is the base until a
   complete pass.) One trimming pass at a time; each is recorded with the size before and after. A
-  trim ask has 240 s (`TRIM_BUDGET`), twice the default: it runs off the user's path and its answer
-  is long.
+  trim ask may take 240 s (`TRIM_BUDGET`), twice the default, because its answer is long; the
+  whole pass has 240 s too (`TRIM_PASS_SECONDS`), because it runs in the commit's post-entry hooks
+  inside the space's ingest lock, where a user's event waits for it. Each ask gets what is left,
+  and a slice not asked in time is a failed ask.
 - **The Core's own trim** (#835, #953): whether the asks failed or answered, the Core
   then retires, with no model, every situation whose `until` has passed and that nothing holds:
   it has run its course. It retires nothing still in its time and nothing lasting to make the

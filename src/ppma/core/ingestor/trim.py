@@ -10,7 +10,8 @@ A surface within ``TRIM_SLICE_TOKENS`` is shown whole in one ask. A larger one i
 ask, at most ``TRIM_CONCURRENCY`` at a time; every answer is applied to the one working copy. A
 slice whose ask fails is noted and the others still apply. Whatever the asks did, the Core then
 lets go of the overdue situations itself (``shrink``, #835). The pass is skipped only when every
-ask failed and nothing changed.
+ask failed and nothing changed. The whole pass has ``TRIM_PASS_SECONDS``, since it holds the
+space's ingest lock (#1148 F1): each ask gets what is left, and a slice not asked in time fails.
 
 Only a trim whose every ask answered records the size it left, which moves the next trigger
 (#953). A trim with a failed ask records the last complete trim's result unchanged and a retry
@@ -18,14 +19,15 @@ time instead (``size.failed_record``, #1148), so failures never ratchet the trig
 """
 
 import asyncio
+import time
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from ppma.core.asking import Cost
 from ppma.core.decisions import BasisRef
 from ppma.core.flow.labels import Labeller, entry_sources, sorted_sources
-from ppma.core.ingestor import prompts
+from ppma.core.ingestor import prompts, trim_slices
 from ppma.core.ingestor.answers import JurisdictionAnswer
 from ppma.core.ingestor.applying import Pending, core_actor
 from ppma.core.ingestor.jurisdiction import run_trim
@@ -132,6 +134,10 @@ class _Asker:
     registered: Registered
     now: datetime
     measured: int
+    deadline: float = field(
+        default_factory=lambda: time.monotonic() + trim_slices.TRIM_PASS_SECONDS
+    )
+    """When the whole pass must end (``TRIM_PASS_SECONDS``, #1148 F1): it holds the ingest lock."""
 
     async def all(self) -> list[_Asked]:
         """One ask over the whole surface when it fits ``TRIM_SLICE_TOKENS``, else one per
@@ -164,6 +170,12 @@ class _Asker:
         """One ``ingest.trim`` ask over ``ids`` (the whole surface when ``part`` is None),
         stamped with the labels of what it shows (ADR-0033); a failure is noted, never raised."""
         sliced = part is not None
+        where = f" slice {part[0]}/{part[1]}" if part is not None else ""
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            # #1148 F1: the pass holds the ingest lock; a slice past its time waits for a retry.
+            failed = f"{prompts.TRIM}{where}: not asked, the pass's time budget ran out"
+            return _Asked(ids, JurisdictionAnswer(), Cost(), failed)
         # What the ask shows (its entries and what they link to) and the open work's answers.
         labels = self.labeller.sensitivity(
             (*entry_sources(self.surfaces.entries, ids), *self.answers)
@@ -176,9 +188,9 @@ class _Asker:
                 surfaces=self.surfaces.only(ids) if sliced else self.surfaces,
                 verbs=self.registered.verbs,
                 part=part,
+                max_seconds=left,
             )
         except InferenceError as exc:
             # The Core still trims without the model; the failure goes on record either way.
-            where = f" slice {part[0]}/{part[1]}" if part is not None else ""
             return _Asked(ids, JurisdictionAnswer(), Cost(), f"{prompts.TRIM}{where}: {exc}")
         return _Asked(ids, answer, cost, None)

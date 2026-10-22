@@ -6,8 +6,9 @@ import pytest
 
 from ppma.core.decisions import Delta
 from ppma.core.ingestor import trim as trim_module
+from ppma.core.ingestor import trim_slices
 from ppma.core.ingestor.surfaces import load as load_surfaces
-from ppma.core.ingestor.trim_slices import entry_tokens, slice_ids
+from ppma.core.ingestor.trim_slices import TRIM_PASS_SECONDS, entry_tokens, slice_ids
 from ppma.core.surface.entry import Entry, EventSource, Hold, Lifecycle, Origin, Tier, Times
 from ppma.core.surface.render import DEFAULT_THRESHOLD
 from ppma.core.surface.size import SIZE_KEY, TRIM_RETRY, complete_record, next_trigger, trigger_of
@@ -404,3 +405,16 @@ async def test_a_trim_lets_go_of_an_app_event_whose_time_has_passed() -> None:
         SPACE, measured=70_000, threshold=64_000, decision_id=DECISION, caused_by=OVERSIZE
     )
     assert not entries_of(proposal)["tennis"].active
+
+
+async def test_a_trim_pass_is_bounded_as_a_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1148 F1: the pass holds the ingest lock, so each ask gets at most what is left of
+    ``TRIM_PASS_SECONDS``, and a slice not asked before it runs out fails (the trigger stays)."""
+    proposal, agent = await _sliced(monkeypatch, _retire("f1"))
+    assert all(r.budget.max_seconds <= TRIM_PASS_SECONDS for r in agent.requests)
+
+    monkeypatch.setattr(trim_slices, "TRIM_PASS_SECONDS", 0.0)
+    proposal, agent = await _sliced(monkeypatch, _retire("f1"))
+    assert tasks(agent) == []
+    assert "slice 1/2: not asked, the pass's time budget ran out" in proposal.rationale
+    assert proposal.skipped is not None

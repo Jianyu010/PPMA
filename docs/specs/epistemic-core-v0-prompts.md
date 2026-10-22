@@ -683,7 +683,8 @@ block (`{"part": n, "of": m}`) follows it, and the framing gains:
 
 Same answer shape as 3. Budget (#677): effort `low` and no output cap (`TRIM_BUDGET`): a trim's
 answer lists every retirement and is long by design, so a cap would cut it off and re-ask. It has
-240 s, twice the default (#1148): live on Codex the 32k slices answered with 13-22k output tokens
+at most 240 s, twice the default, and never more than is left of the pass's 240 s
+(`TRIM_PASS_SECONDS`: the pass holds the ingest lock) (#1148): live on Codex the 32k slices answered with 13-22k output tokens
 at about 180 tokens/s, and the ones still writing at 120 s timed out. Slices are now 16k, and the
 framing names rule 10 (an app's record stays until its `until`), because most of the dropped
 verbs in those answers were retirements of app records still in their time or without one.

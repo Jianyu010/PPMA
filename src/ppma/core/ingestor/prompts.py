@@ -70,9 +70,10 @@ Codex install that was ``xhigh`` from ``~/.codex/config.toml`` (#677, 2026-10-21
 TRIM_BUDGET = AskBudget(max_seconds=240.0, effort="low")
 """``ingest.trim``'s effort and time, with no output cap: a trim's answer lists every retirement
 and is long by design, so a cap would cut it off and re-ask. Without an effort it ran at the
-engine's own default, ``xhigh`` on the owner's Codex install (#677). A trim runs off the user's
-path, so it gets twice the default 120 s (#1148): live, the slice answers that timed out were
-still writing at 120 s (13-22k output tokens at about 180 tokens/s)."""
+engine's own default, ``xhigh`` on the owner's Codex install (#677). One ask may take 240 s,
+twice the default (#1148): live, the slice answers that timed out were still writing at 120 s
+(13-22k output tokens at about 180 tokens/s). The whole pass is bounded too
+(``trim_slices.TRIM_PASS_SECONDS``): it holds the ingest lock, so each ask gets what is left."""
 
 BATCH_BUDGET = AskBudget(effort="low")
 """``ingest.batch_extract`` and ``ingest.batch_jurisdiction``'s effort, with no output cap: one

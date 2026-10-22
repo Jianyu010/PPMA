@@ -25,6 +25,13 @@ out (#1148); half the slice halves the answer."""
 TRIM_CONCURRENCY = 4
 """How many slice asks of one trim run at a time."""
 
+TRIM_PASS_SECONDS = 240.0
+"""The wall time one whole trimming pass may take (#1148 F1). The pass runs in the commit's
+post-entry hooks, inside the space's ingest lock, so a user's event waits for it: every ask gets
+at most what is left of this, and a slice not yet asked when it runs out is noted as failed (the
+trigger stays and the pass retries after ``TRIM_RETRY``). It is the old worst case, two waves of
+120 s asks."""
+
 
 def entry_tokens(entry: Entry, open_work: Mapping[str, Sequence[OpenWorkItem]]) -> int:
     """One entry's rendered line in estimated tokens, with its separator."""
