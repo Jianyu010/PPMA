@@ -1,7 +1,7 @@
 // Configure app → What PPMA holds back (#1149): the intake filters (ADR-0042) that keep app events
 // from PPMA before any model reads them, the ones the owner set and the ones PPMA learned. The app
-// grid lists every filter under the app it belongs to (the app part of its match); an app's
-// details list its own. Read from GET /_local/filters; Stop filtering is
+// grid lists every filter under the app it belongs to (the app part of its match), each app folded
+// until the owner opens it (#1176); an app's details list its own. Read from GET /_local/filters; Stop filtering is
 // POST /_local/filters/{id}/lift, which the Core commits as one decision (ADR-0042 Amendment 2).
 // The page never edits a filter itself.
 
@@ -31,6 +31,8 @@ export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
     message: null,
     // Whether the owner opened the stopped filters (#1156 F3): a redraw keeps it open.
     openLifted: false,
+    // The apps whose filters the owner opened under the tiles (#1176): the rest stay folded.
+    openApps: new Set(),
     // The newest read (#1156 F4): an older read that answers later is dropped.
     reads: 0,
     seen: null,
@@ -77,14 +79,7 @@ export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
       h("p", { class: "slot-sub" }, intro(active)),
       app !== null
         ? active.map(activeRow)
-        : groups.map((group) =>
-            h(
-              "div",
-              { "data-filters-app": group },
-              h("p", { class: "menu-label" }, appName(group)),
-              active.filter((row) => appOf(row) === group).map(activeRow),
-            ),
-          ),
+        : groups.map((group) => appGroup(group, active.filter((row) => appOf(row) === group))),
       message(),
       lifted.length > 0 &&
         h(
@@ -102,6 +97,27 @@ export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
         ),
     );
   };
+
+  const appGroup = (group, rows) =>
+    h(
+      "details",
+      {
+        class: "filter-app",
+        "data-filters-app": group,
+        open: state.openApps.has(group),
+        ontoggle: (event) => {
+          if (event.target.open) state.openApps.add(group);
+          else state.openApps.delete(group);
+        },
+      },
+      h(
+        "summary",
+        {},
+        h("span", { class: "menu-label" }, appName(group)),
+        h("span", { class: "hint" }, tn(rows.length, "{n} filter", "{n} filters")),
+      ),
+      rows.map(activeRow),
+    );
 
   const heldCount = (row) => row.held?.held ?? 0;
 

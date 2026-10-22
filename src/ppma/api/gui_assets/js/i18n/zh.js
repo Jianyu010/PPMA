@@ -622,6 +622,8 @@ export default {
   "PPMA could not show its filters: {reason}": "PPMA 无法显示过滤规则：{reason}",
   "Nothing is held back. PPMA reads every event your apps send.": "没有任何内容被挡下。你的应用发来的每条事件 PPMA 都会读取。",
   "PPMA does not read these events when they come in. Stop a filter to have PPMA read them again.": "这些事件进来时 PPMA 不会读取。停止某条过滤后，PPMA 会重新读取它们。",
+  "{n} filter": "{n} 条过滤",
+  "{n} filters": "{n} 条过滤",
   "{n} stopped filter": "{n} 条已停止的过滤",
   "{n} stopped filters": "{n} 条已停止的过滤",
   "Holding back {what}": "暂不读取：{what}",
