@@ -17,10 +17,11 @@ def item_fact(message: Message) -> tuple[str, str | None, str | None, str] | Non
     """``(item id, container, kind, fact)`` for a read-only event, else ``None``.
 
     ``kind`` is ``calendar`` or ``list`` when the event names the container. Only an explicit
-    ``ppma: false`` counts: a missing flag leaves the item's changeability unknown.
+    ``false`` counts: a missing flag leaves the item's changeability unknown. An event's
+    ``writable`` (the owner switched its calendar on, #1094) wins over ``ppma`` when it is there.
     """
     payload = message.payload
-    if payload.get("ppma") is not False:
+    if payload.get("writable", payload.get("ppma")) is not False:
         return None
     item_id = payload.get("id")
     if not isinstance(item_id, str) or not item_id.strip():

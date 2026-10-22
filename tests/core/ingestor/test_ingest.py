@@ -122,6 +122,33 @@ async def test_a_read_only_app_item_says_so_on_the_entry_it_shaped() -> None:
     assert "read-only: e0001 is in your Gmail calendar" in proposal.rationale
 
 
+async def test_an_item_in_a_calendar_the_owner_allowed_is_not_marked_read_only() -> None:
+    """#1094: ``writable`` (the owner switched the calendar on) wins over ``ppma: false``."""
+    ingestor, _, _ = build(
+        {
+            "ingest.gate": gate("digest", ["commitment"], "a new tennis block"),
+            "ingest.extract": extract(record("commitment", "Tennis with Alex")),
+            "ingest.jurisdiction": jurisdiction(observe(0, 0.8)),
+        }
+    )
+    event = message(
+        kind="eventkit.event_added",
+        app="eventkit",
+        payload={
+            "id": "ev-1",
+            "title": "Tennis",
+            "calendar": "Gmail",
+            "ppma": False,
+            "writable": True,
+        },
+    )
+    proposal = await ingestor.ingest(SPACE, event, skip_gate=False, decision_id=DECISION)
+
+    created = entries_of(proposal)["e0001"]
+    assert "changeable" not in created.claim.data
+    assert "not change it" not in created.claim.text
+
+
 async def test_the_gate_sees_both_surfaces_and_one_line_categories() -> None:
     ingestor, agent, state = build({"ingest.gate": gate("noise", [], "nothing new")})
     await seed(
