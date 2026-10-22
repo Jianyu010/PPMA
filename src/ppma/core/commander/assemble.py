@@ -463,6 +463,11 @@ class _Assembly:
         self.unmet.append(f"{ref}: {reason}")
         self.unmet_refs.append(BasisRef("unmet", ref, reason))
 
+    def _marked(self, entry_id: str) -> bool:
+        """Whether ``entry_id`` names an entry carrying the unplaced mark, accounted for or not."""
+        entry = self._view.entries.get(entry_id)
+        return entry is not None and entry.is_unplaced
+
     def _placed(self, entry_id: str) -> bool:
         entry = self._view.entries.get(entry_id)
         return (
@@ -637,8 +642,9 @@ class _Assembly:
         about = answered.about
         if answered.type == UI_ASK:
             # An ask naming an unplaced entry only as a premise is still about it, so the
-            # user's answer can account for it (ADR-0032 Amendment 2; #1119 F11).
-            about = [*about, *(p for p in answered.premises if p in self.unplaced)]
+            # user's answer can account for it, or take back an earlier one (ADR-0032
+            # Amendment 2; #1119 F11, F13).
+            about = [*about, *(p for p in answered.premises if self._marked(p))]
         bound_about = self.bind(about)
         self.commands.append(
             CommandDraft(

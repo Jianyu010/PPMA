@@ -99,6 +99,9 @@ class PastAsk:
     """What the user answered, kept only when the ask ended ``answered`` (#1045)."""
     answered_at: datetime | None = None
     """When the user's answer came in; ``None`` when none did. Rule 17 reads it (#1046)."""
+    option: int | None = None
+    """Which offered option the user picked, when the answer was one (the inbox checks it is);
+    ``None`` for free text. Only a picked option can account for an entry (#1119 F12)."""
 
     @property
     def unanswered(self) -> bool:
@@ -154,6 +157,14 @@ def _answer_text(record: WorkRecord) -> str | None:
     return text.strip()
 
 
+def _picked_option(record: WorkRecord) -> int | None:
+    """The offered option the user picked on an answered ``ui.ask`` record, if any."""
+    answer = record.answer
+    result = answer.get("result") if isinstance(answer, Mapping) else None
+    index = result.get("option_index") if isinstance(result, Mapping) else None
+    return index if isinstance(index, int) and not isinstance(index, bool) else None
+
+
 def past_asks(records: Iterable[WorkRecord]) -> tuple[PastAsk, ...]:
     """The finished ``ui.ask`` records among ``records`` (settled ones included), newest first."""
     found: list[PastAsk] = []
@@ -173,6 +184,7 @@ def past_asks(records: Iterable[WorkRecord]) -> tuple[PastAsk, ...]:
                 ended=how,
                 answer=_answer_text(record) if how == "answered" else None,
                 answered_at=record.answered_at,
+                option=_picked_option(record) if how == "answered" else None,
             )
         )
     return tuple(sorted(found, key=lambda ask: (ask.asked_at, ask.id), reverse=True))
@@ -291,8 +303,15 @@ def denies(answer: str) -> bool:
 
 def accounts_for(ask: PastAsk) -> bool:
     """Whether the user's answer to ``ask`` accounts for what it asked about (ADR-0032 Amendment
-    2): it ended ``answered``, with an answer that does not deny it (:func:`denies`)."""
-    return ask.ended == "answered" and bool(ask.answer) and not denies(ask.answer or "")
+    2): it ended ``answered`` with an option the question offered (#1119 F12), and that option
+    does not deny it (:func:`denies`). Free text never accounts: a question back ("Which
+    meeting?") or a hedge ("Maybe") is no go-ahead, so rule 12 fails closed on it."""
+    return (
+        ask.ended == "answered"
+        and ask.option is not None
+        and bool(ask.answer)
+        and not denies(ask.answer or "")
+    )
 
 
 def accounted_entries(asks: Iterable[PastAsk]) -> frozenset[str]:

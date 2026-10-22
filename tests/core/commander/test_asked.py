@@ -43,13 +43,20 @@ def _ask(work_id: str, status: str, answer: Any = None, **fields: Any) -> WorkRe
 
 
 def _answered(
-    work_id: str, question: str, answer: str, *, days: float = 1.0, about: tuple[str, ...] = ()
+    work_id: str,
+    question: str,
+    answer: str,
+    *,
+    days: float = 1.0,
+    about: tuple[str, ...] = (),
+    option: int | None = 0,
 ) -> WorkRecord:
-    """A settled, answered ``ui.ask`` of ``days`` ago."""
+    """A settled, answered ``ui.ask`` of ``days`` ago: a picked option unless ``option`` is
+    ``None`` (free text)."""
     return _ask(
         work_id,
         "settled",
-        {"status": "executed", "result": {"answer": answer}},
+        {"status": "executed", "result": {"answer": answer, "option_index": option}},
         question=question,
         issued_at=NOW - timedelta(days=days),
         about=about,
@@ -386,3 +393,12 @@ def test_an_answer_without_text_decides_nothing() -> None:
         about=("e1",),
     )
     assert accounted_entries(past_asks([textless, yes])) == {"e1"}
+
+
+@pytest.mark.parametrize(
+    "answer", ["What invitation do you mean?", "Maybe", "I'll check and get back to you", "Yes"]
+)
+def test_free_text_never_accounts(answer: str) -> None:
+    """Only a picked option can be a go-ahead; a typed reply fails closed (#1119 F12)."""
+    (ask,) = past_asks([_answered("a1", "Book the 2pm slot?", answer, about=("e1",), option=None)])
+    assert not accounts_for(ask)

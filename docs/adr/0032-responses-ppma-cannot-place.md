@@ -96,17 +96,16 @@ for it". Live, the user was asked about an unplaced meeting invitation, answered
 match", and every move was still withheld by point 3: an answer creates no superseding entry, and
 the answered ask, retired once answered (rule 14), was not a premise on record either.
 
-1. **A user's answer accounts for what was asked.** An unplaced entry named in the `about` of a
-   `ui.ask` the user answered (it ended `answered`) with an answer that does not deny it counts as
-   placed for point 2 and point 3. A denial ("No, I never sent that", "don't book it") answers
-   the ask but accounts for nothing (#1119 F1). It is read deterministically and fails closed: any
-   negated clause denies, except a reassuring idiom ("No problem, book it") and a contrast after a
-   clause that goes ahead ("Move it to 5:30, not 4:30"); a mixed answer denies, so PPMA holds back
-   rather than act on a refusal (#1119 F2-F5); a contraction typed without its apostrophe or a
-   bare "Nope" denies too (#1119 F6). The latest answer about an entry, in the order answers
-   came in, decides it, so a later denial takes back an earlier go-ahead (#1119 F7, F9); an
-   answer with no text decides nothing (#1119 F10). A dismissed, expired, silent or
-   rejected ask places nothing.
+1. **A user's answer accounts for what was asked.** An unplaced entry named in a `ui.ask` (its
+   `about`, or its `premises` while the entry carries the mark) counts as placed for point 2 and
+   point 3 once the user picked one of the options the ask offered and that option does not deny
+   it. Free text never accounts: a question back ("Which meeting?") or a hedge ("Maybe") is no
+   go-ahead, so the rule fails closed (#1119 F12). An option denies when any clause of it is
+   negated ("No, I never sent that", "dont book it", "Nope"), except a reassuring idiom ("No
+   problem, book it") or a contrast after a go-ahead ("Move it to 5:30, not 4:30") (#1119
+   F1-F6, F8). The latest answer about an entry, in the order answers came in, decides it, so a
+   later denial takes back an earlier go-ahead (#1119 F7, F9, F13); an answer with no text
+   decides nothing (#1119 F10). A dismissed, expired, silent or rejected ask places nothing.
 2. **An answered ask is a premise on record.** A command may name such an answered ask's id in
    `premises`; a denied one resolves to nothing.
 

@@ -271,7 +271,7 @@ async def test_the_users_answer_to_an_ask_about_it_lets_ppma_act(tmp_path: Path)
         await v0.register(app, v0.manifest())
         await v0.post(app, v0.event(REPLY, payload={"text": "2pm works"}))
         ask = (await v0.stream_until(app, lambda m: m.type == UI_ASK))[-1]
-        await v0.post(app, v0.outcome(ask, result={"answer": "yes, book it"}))
+        await v0.post(app, v0.outcome(ask, result={"answer": "yes, book it", "option_index": 0}))
         effect = (await v0.stream_until(app, lambda m: m.type == ADD_BLOCK))[-1]
         assert effect.target == "notes"
         assert effect.decision_id is not None
@@ -312,9 +312,58 @@ async def test_an_ask_naming_the_entry_only_as_a_premise_also_places_it(tmp_path
         await v0.register(app, v0.manifest())
         await v0.post(app, v0.event(REPLY, payload={"text": "2pm works"}))
         ask = (await v0.stream_until(app, lambda m: m.type == UI_ASK))[-1]
-        await v0.post(app, v0.outcome(ask, result={"answer": "yes, book it"}))
+        await v0.post(app, v0.outcome(ask, result={"answer": "yes, book it", "option_index": 0}))
         effect = (await v0.stream_until(app, lambda m: m.type == ADD_BLOCK))[-1]
         assert effect.target == "notes"
+
+
+@pytest.mark.anyio
+async def test_a_later_denial_by_premise_takes_back_an_earlier_go_ahead(tmp_path: Path) -> None:
+    """A first ask about the entry is answered yes; a second names it only as a premise and is
+    answered no: the latest answer decides, so the effect stays withheld (#1119 F13)."""
+
+    def ask(question: str, about: list[str], premises: list[str]) -> dict[str, Any]:
+        return {
+            "target": "notes",
+            "type": UI_ASK,
+            "args": {"question": question, "options": ["Yes", "No, I never sent that"]},
+            "about": about,
+            "premises": premises,
+            "confidence": 0.8,
+            "reason": "only the user knows",
+            "expires_at": None,
+        }
+
+    def decide(request: AskRequest) -> dict[str, Any]:
+        unplaced = [e["id"] for e in v0.surface_entries(request) if e.get("unplaced")]
+        asked = v0.block(request, "ASKED") or []
+        if not asked:
+            return v0.decide([ask("Book the 2pm slot Alex accepted?", unplaced, [])])
+        if len(asked) == 1:
+            return v0.decide([ask("Did you send that invitation yourself?", [], unplaced)])
+        return v0.decide([_add_block(unplaced), v0.notify([], title="Tried")])
+
+    agent = FakeAgent(
+        {
+            "ingest.extract": v0.extract(v0.record("Alex: 2pm works")),
+            "ingest.jurisdiction": _unplaced_jurisdiction(v0.observe(0, confidence=0.8)),
+            "command.decide": decide,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event(REPLY, payload={"text": "2pm works"}))
+        first = (await v0.stream_until(app, lambda m: m.type == UI_ASK))[-1]
+        await v0.post(app, v0.outcome(first, result={"answer": "Yes", "option_index": 0}))
+        second = (await v0.stream_until(app, lambda m: m.type == UI_ASK and m.id != first.id))[-1]
+        denial = {"answer": "No, I never sent that", "option_index": 1}
+        await v0.post(app, v0.outcome(second, result=denial))
+        notice = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY))[-1]
+        assert ADD_BLOCK not in [m.type for m in await _commands(app)]
+        assert notice.decision_id is not None
+        notes = await _unmet_notes(app, notice.decision_id)
+        assert any("core rule 12" in note for note in notes)
 
 
 @pytest.mark.parametrize(
@@ -361,7 +410,7 @@ async def test_an_unanswered_or_denied_ask_does_not_place_the_entry(
         await v0.register(app, v0.manifest())
         await v0.post(app, v0.event(REPLY, payload={"text": "2pm works"}))
         ask = (await v0.stream_until(app, lambda m: m.type == UI_ASK))[-1]
-        result = {"answer": answer} if answer is not None else None
+        result = {"answer": answer, "option_index": 0} if answer is not None else None
         await v0.post(app, v0.outcome(ask, status=status, result=result))
         notice = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY))[-1]
         assert ADD_BLOCK not in [m.type for m in await _commands(app)]
