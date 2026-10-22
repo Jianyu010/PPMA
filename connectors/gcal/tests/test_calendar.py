@@ -680,6 +680,95 @@ async def test_a_sync_waits_for_a_move_so_its_echo_is_never_a_user_edit(
 
 
 @pytest.mark.anyio
+async def test_recovery_holds_the_sync_off_so_its_receipt_lands_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sync between recovery's read and its receipt would report the move as a user edit.
+
+    ``move_block`` holds the sync lock across its read and receipt; recovery repeats the same
+    sequence and must serialize the same way (#1001 F8).
+    """
+    north, upstream = North(), FakeCalendar()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        identifier = await _add(upstream, runtime, connector)
+        assert await connector.sync()  # a cursor and a sensed fact before the move
+        await runtime.deliver_outbox()
+        request = move_command(identifier)
+        upstream.crash_after_update = True
+        with pytest.raises(asyncio.CancelledError):
+            await runtime._handle_command(request)
+    finally:
+        runtime.close()
+        await client.aclose()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        started, release = asyncio.Event(), asyncio.Event()
+        get = connector.api.get
+
+        async def slow_get(upstream_id: str) -> dict[str, Any]:
+            started.set()
+            await release.wait()
+            return await get(upstream_id)
+
+        monkeypatch.setattr(connector.api, "get", slow_get)
+        recovering = asyncio.create_task(runtime._recover())
+        await started.wait()
+        syncing = asyncio.create_task(connector.sync())
+        await asyncio.sleep(0)
+        # Recovery holds the sync off until the moved revision has its receipt.
+        assert connector._sync_lock.locked()
+        assert not syncing.done()
+        release.set()
+        await recovering
+        assert await syncing
+        await runtime.deliver_outbox()
+        assert not [m for m in north.messages.values() if m["type"] == "gcal.event_changed"]
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_user_edit_during_a_lost_move_response_is_not_absorbed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read-back's revision may carry a user's edit, so it is not receipted as the move's.
+
+    A lost PATCH response is verified by reading the block back; if the block changed beyond its
+    times in the meantime, that revision must still become ``gcal.event_changed`` (#1001 F9).
+    """
+    north, upstream = North(), FakeCalendar()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        identifier = await _add(upstream, runtime, connector)
+        assert await connector.sync()  # a cursor after the add
+        await runtime.deliver_outbox()
+        update = connector.api.update
+
+        async def lost_after_a_user_edit(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            await update(*args, **kwargs)
+            upstream.edit(identifier, summary="User renamed")
+            raise ProviderError(503, "response lost after update")
+
+        monkeypatch.setattr(connector.api, "update", lost_after_a_user_edit)
+        request = move_command(identifier)
+        await runtime._handle_command(request)
+        outcome = runtime.recorded_outcome(request.id)
+        assert outcome is not None
+        assert outcome.payload["status"] == "executed"
+        assert outcome.payload["result"]["revision"] == upstream.records[identifier]["etag"]
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        news = [m for m in north.messages.values() if m["type"] == "gcal.event_changed"]
+        # The user's rename is a fact, not PPMA's move echo.
+        assert [m["payload"]["title"] for m in news][-1] == "User renamed"
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
 async def test_a_user_edit_that_keeps_title_and_instants_is_still_a_fact(tmp_path: Path) -> None:
     """A tentative or recurring block is a user change even though its effect looks like ours."""
     north, upstream = North(), FakeCalendar()

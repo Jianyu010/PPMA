@@ -180,6 +180,7 @@ class CalendarConnector:
             if not self.owned(current):
                 raise Refused("Only a block PPMA created can be moved.")
             etag = current.get("etag")
+            read_back = False
             try:
                 record = await self.api.update(
                     move.upstream_id, move.record(), etag=etag if isinstance(etag, str) else None
@@ -195,67 +196,122 @@ class CalendarConnector:
                 # A lost update response is not permission to move again: a retried move leaves
                 # the same instants, so read the state and verify the effect instead (#1001).
                 record = await self.api.get(move.upstream_id)
+                read_back = True
             if record.get("id") != move.upstream_id or not move.matches(record):
                 raise ProviderError(502, "Calendar could not verify the moved block.")
+            if read_back and self._changed_beyond_times(current, record):
+                # The move applied, but the read-back also carries an edit made while the response
+                # was lost. Recording its revision as this command's write would hide that edit
+                # from sync; leave it unreceipted and sync reports the change (#1001 F9).
+                event = self._event(record)
+                return {"upstream_id": event.id, "revision": event.revision}
             return self._receipt(call.command_id, record)
 
     async def reconcile_move(self, command: Message) -> CommandOutcomePayload:
         move = BlockMove.model_validate(command.payload)
-        try:
-            record = await self.api.get(move.upstream_id)
-        except ProviderError as exc:
-            if exc.status != 404:
-                raise
+        # The same serialization as a live move: a sync between this read and its receipt would
+        # otherwise report PPMA's own move as a user edit (#1001 F8).
+        async with self._sync_lock:
+            try:
+                record = await self.api.get(move.upstream_id)
+            except ProviderError as exc:
+                if exc.status != 404:
+                    raise
+                return CommandOutcomePayload(
+                    status=OutcomeStatus.FAILED,
+                    path=OutcomePath.AUTO,
+                    detail="Interrupted Calendar move's block was not found; it was not repeated.",
+                )
+            if not self.owned(record):
+                return CommandOutcomePayload(
+                    status=OutcomeStatus.FAILED,
+                    path=OutcomePath.AUTO,
+                    detail=(
+                        "Interrupted Calendar move's block was not created by PPMA;"
+                        " it was not repeated."
+                    ),
+                )
+            if not move.matches(record):
+                return CommandOutcomePayload(
+                    status=OutcomeStatus.FAILED,
+                    path=OutcomePath.AUTO,
+                    detail=(
+                        "Interrupted Calendar move is not visible at its new time;"
+                        " it was not repeated."
+                    ),
+                )
+            if self._sensed_since_changed(record):
+                # The moved block also carries an edit made while the process was down: its
+                # revision is the user's, not this command's, so it stays a sync fact (#1001 F9).
+                event = self._event(record)
+                return CommandOutcomePayload(
+                    status=OutcomeStatus.EXECUTED,
+                    path=OutcomePath.AUTO,
+                    result={"upstream_id": event.id, "revision": event.revision},
+                )
             return CommandOutcomePayload(
-                status=OutcomeStatus.FAILED,
+                status=OutcomeStatus.EXECUTED,
                 path=OutcomePath.AUTO,
-                detail="Interrupted Calendar move's block was not found; it was not repeated.",
+                result=self._receipt(command.id, record),
             )
-        if not self.owned(record):
-            return CommandOutcomePayload(
-                status=OutcomeStatus.FAILED,
-                path=OutcomePath.AUTO,
-                detail=(
-                    "Interrupted Calendar move's block was not created by PPMA;"
-                    " it was not repeated."
-                ),
-            )
-        if not move.matches(record):
-            return CommandOutcomePayload(
-                status=OutcomeStatus.FAILED,
-                path=OutcomePath.AUTO,
-                detail=(
-                    "Interrupted Calendar move is not visible at its new time; it was not repeated."
-                ),
-            )
-        return CommandOutcomePayload(
-            status=OutcomeStatus.EXECUTED,
-            path=OutcomePath.AUTO,
-            result=self._receipt(command.id, record),
+
+    @staticmethod
+    def _changed_beyond_times(before: dict[str, Any], after: dict[str, Any]) -> bool:
+        """Whether a read-back differs from the pre-write record in more than its times.
+
+        The provider's bookkeeping (``etag``, ``updated``, ``sequence``) changes with every write;
+        anything else that moved while the response was lost is someone's edit (#1001 F9).
+        """
+        bookkeeping = {"etag", "updated", "sequence", "start", "end"}
+        return {k: v for k, v in before.items() if k not in bookkeeping} != {
+            k: v for k, v in after.items() if k not in bookkeeping
+        }
+
+    def _sensed_since_changed(self, record: dict[str, Any]) -> bool:
+        """Whether a read-back carries an edit the last sensed fact did not hold (#1001 F9).
+
+        Recovery only knows the block as sensing last saw it, and a move changes nothing but the
+        times; a title or recurrence that no longer matches is someone else's change, so the
+        revision is not recorded as this command's write. Without a sensed fact nothing can be
+        ruled out, and the receipt stands: the alternative would turn every move into a user edit.
+        """
+        event = self._event(record)
+        with self.runtime.transaction() as conn:
+            row = conn.execute("SELECT fact FROM gcal_current WHERE id=?", (event.id,)).fetchone()
+        if row is None:
+            return False
+        before = json.loads(row[0])
+        fact = event.fact()
+        return (fact["title"], fact["recurrence"]) != (
+            before.get("title"),
+            before.get("recurrence"),
         )
 
     async def reconcile(self, command: Message) -> CommandOutcomePayload:
-        try:
-            record = await self.api.get(self.upstream_id(command.id))
-        except ProviderError as exc:
-            if exc.status != 404:
-                raise
+        # The same serialization as the write itself: a sync that read the upstream revision
+        # before this receipt committed would report PPMA's write as a user edit (#1001 F8).
+        async with self._sync_lock:
+            try:
+                record = await self.api.get(self.upstream_id(command.id))
+            except ProviderError as exc:
+                if exc.status != 404:
+                    raise
+                return CommandOutcomePayload(
+                    status=OutcomeStatus.FAILED,
+                    path=OutcomePath.AUTO,
+                    detail="Interrupted Calendar write was not found; it was not repeated.",
+                )
+            if not Block.model_validate(command.payload).matches(record):
+                return CommandOutcomePayload(
+                    status=OutcomeStatus.FAILED,
+                    path=OutcomePath.AUTO,
+                    detail="Interrupted Calendar write differs upstream; it was not repeated.",
+                )
             return CommandOutcomePayload(
-                status=OutcomeStatus.FAILED,
+                status=OutcomeStatus.EXECUTED,
                 path=OutcomePath.AUTO,
-                detail="Interrupted Calendar write was not found; it was not repeated.",
+                result=self._receipt(command.id, record),
             )
-        if not Block.model_validate(command.payload).matches(record):
-            return CommandOutcomePayload(
-                status=OutcomeStatus.FAILED,
-                path=OutcomePath.AUTO,
-                detail="Interrupted Calendar write differs upstream; it was not repeated.",
-            )
-        return CommandOutcomePayload(
-            status=OutcomeStatus.EXECUTED,
-            path=OutcomePath.AUTO,
-            result=self._receipt(command.id, record),
-        )
 
     async def resource(self, uri: str) -> Any:
         record = self._event(await self.api.get(uri.removeprefix("gcal://event/")))
