@@ -464,6 +464,21 @@ def test_sigterm_is_turned_into_the_interrupt_the_harness_already_handles() -> N
     assert signal.getsignal(signal.SIGTERM) is before, "the previous handler is restored"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no SIGTERM handler")
+def test_a_handler_unknown_to_python_is_still_restored(monkeypatch: pytest.MonkeyPatch) -> None:
+    """getsignal() returns None for a C-level handler; that must not skip the restore."""
+    if threading.current_thread() is not threading.main_thread():
+        pytest.skip("only the main thread can install a signal handler")
+    installed: list[Any] = []
+    monkeypatch.setattr(subject.signal, "getsignal", lambda signum: None)
+    monkeypatch.setattr(subject.signal, "signal", lambda signum, handler: installed.append(handler))
+    with subject._SignalToInterrupt():
+        pass
+    # First our interrupt handler, then the default restored in __exit__.
+    assert len(installed) == 2
+    assert installed[-1] == signal.SIG_DFL
+
+
 def test_launch_failure_is_a_recorded_failure_not_an_exception(tmp_path: Path) -> None:
     def refuse(*args: Any, **kwargs: Any) -> FakeProcess:
         raise FileNotFoundError("no interpreter")
@@ -484,6 +499,15 @@ def test_launch_failure_is_a_recorded_failure_not_an_exception(tmp_path: Path) -
     assert result.junit_cases == 0
     assert result.fingerprint is None, "a stale JUnit file must not mask a failed run"
     assert Path(result.log).read_text(encoding="utf-8").startswith("launch failed")
+
+
+def test_the_summary_is_replaced_atomically(tmp_path: Path) -> None:
+    """A cancel during the rewrite must leave the previous summary, never half a file."""
+    subject._write_summary(tmp_path, {"trials": [1]})
+    subject._write_summary(tmp_path, {"trials": [1, 2]})
+    summary = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))
+    assert summary == {"trials": [1, 2]}
+    assert not (tmp_path / "summary.json.tmp").exists()
 
 
 def test_valid_runs_report_medians_and_true_ratios(tmp_path: Path) -> None:
@@ -551,6 +575,11 @@ def test_passthrough_arguments_that_change_the_measurement_are_refused(tmp_path:
     assert subject.unsafe_pytest_args(["-o", "addopts=-k x"])
     assert subject.unsafe_pytest_args(["--config-file=alt.ini"])
     assert subject.unsafe_pytest_args(["--rootdir=tests/unit"])
+    # xdist's third alias, the distribution mode, and unambiguous abbreviations.
+    assert subject.unsafe_pytest_args(["--numproc=4"])
+    assert subject.unsafe_pytest_args(["--dist=no"])
+    assert subject.unsafe_pytest_args(["--numpro=4"])
+    assert subject.unsafe_pytest_args(["--numprocess=4"])
     assert subject.unsafe_pytest_args(["tests/soak"])
     runner = FakeRunner([])
     assert (

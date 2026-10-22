@@ -85,6 +85,7 @@ FORBIDDEN_PYTEST_ARGUMENTS = (
     "-c",
     "--config-file",
     "--rootdir",
+    "--dist",
 )
 # Short options also accept an attached value (``-n4``, ``-kfoo``, ``-mslow``), which splitting
 # on ``=`` does not turn into a known name, so the first two characters are checked too.
@@ -161,6 +162,13 @@ def unsafe_pytest_args(args: Sequence[str]) -> list[str]:
         name = arg.split("=", 1)[0]
         if name in FORBIDDEN_PYTEST_ARGUMENTS:
             problems.append(f"{name} would change what the trial measures")
+        elif name.startswith("--") and any(
+            option.startswith(name)
+            for option in FORBIDDEN_PYTEST_ARGUMENTS
+            if option.startswith("--")
+        ):
+            # git-style long-option abbreviations: ``--numpro`` is still ``--numprocesses``.
+            problems.append(f"{name} abbreviates an option that would change the measurement")
         elif (
             arg.startswith("-") and not arg.startswith("--") and arg[:2] in FORBIDDEN_SHORT_OPTIONS
         ):
@@ -379,6 +387,7 @@ class _SignalToInterrupt:
     """
 
     def __init__(self) -> None:
+        self._installed = False
         self._previous: Any = None
 
     def __enter__(self) -> None:
@@ -390,10 +399,15 @@ class _SignalToInterrupt:
             raise KeyboardInterrupt
 
         signal.signal(signal.SIGTERM, _interrupt)
+        # Separate from ``_previous``: getsignal() returns None for a handler installed outside
+        # Python, and that is still a handler this context installed over and must put back.
+        self._installed = True
 
     def __exit__(self, *exc: object) -> None:
-        if self._previous is not None:
-            signal.signal(signal.SIGTERM, self._previous)
+        if self._installed:
+            previous = signal.SIG_DFL if self._previous is None else self._previous
+            signal.signal(signal.SIGTERM, previous)
+            self._installed = False
             self._previous = None
 
 
@@ -749,7 +763,16 @@ def summary_payload(
 
 
 def _write_summary(out: Path, payload: Mapping[str, Any]) -> None:
-    (out / "summary.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    """Replace summary.json atomically, so a cancel during the write keeps the last one.
+
+    ``write_text`` truncates first; a SIGTERM landing between runs (exactly when a cancelled
+    job is likely to arrive) would otherwise leave partial JSON and lose every measurement
+    already recorded. ``os.replace`` is atomic on both POSIX and Windows.
+    """
+    target = out / "summary.json"
+    temporary = out / "summary.json.tmp"
+    temporary.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    os.replace(temporary, target)
 
 
 def run(
