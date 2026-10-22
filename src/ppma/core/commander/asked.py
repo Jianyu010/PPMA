@@ -99,6 +99,9 @@ class PastAsk:
     """What the user answered, kept only when the ask ended ``answered`` (#1045)."""
     answered_at: datetime | None = None
     """When the user's answer came in; ``None`` when none did. Rule 17 reads it (#1046)."""
+    option: int | None = None
+    """Which offered option the user picked, when the answer was one (the inbox checks it is);
+    ``None`` for free text. Only a picked option can account for an entry (#1119 F12)."""
 
     @property
     def unanswered(self) -> bool:
@@ -154,6 +157,21 @@ def _answer_text(record: WorkRecord) -> str | None:
     return text.strip()
 
 
+def _picked_option(record: WorkRecord) -> int | None:
+    """The offered option the user picked on an answered ``ui.ask`` record: an ``option_index``
+    that names one of the options the ask offered, with the answer text of that option (#1119
+    F15). Any other index (no options offered, out of range, text that differs) is no pick."""
+    answer = record.answer
+    result = answer.get("result") if isinstance(answer, Mapping) else None
+    index = result.get("option_index") if isinstance(result, Mapping) else None
+    if not isinstance(index, int) or isinstance(index, bool):
+        return None
+    if not 0 <= index < len(record.options):
+        return None
+    text = _answer_text(record)
+    return index if text == record.options[index].strip() else None
+
+
 def past_asks(records: Iterable[WorkRecord]) -> tuple[PastAsk, ...]:
     """The finished ``ui.ask`` records among ``records`` (settled ones included), newest first."""
     found: list[PastAsk] = []
@@ -173,6 +191,7 @@ def past_asks(records: Iterable[WorkRecord]) -> tuple[PastAsk, ...]:
                 ended=how,
                 answer=_answer_text(record) if how == "answered" else None,
                 answered_at=record.answered_at,
+                option=_picked_option(record) if how == "answered" else None,
             )
         )
     return tuple(sorted(found, key=lambda ask: (ask.asked_at, ask.id), reverse=True))
@@ -251,6 +270,91 @@ def _negated(question: str) -> bool:
     """Whether ``question`` asks the negative ("should I not …", "don't you …"). Read on the
     question's shape: a title "Notifications not delivered" negates nothing (#1066 F4)."""
     return _NEGATION.search(_NOT_NEGATING.sub(" ", question.lower())) is not None
+
+
+_REASSURING = re.compile(r"\b(?:no\s+(?:problems?|worries|doubts?)|not\s+a\s+problem|why\s+not)\b")
+"""Idioms with a negation word that go ahead rather than deny (#1119 F2). "Of course not" is a
+denial and stays (#1119 F4)."""
+
+_CLAUSE = re.compile(r"(?<!\d)[:.]|[:.](?!\d)|[,;!?\u2014\u2013]+|\s-\s|\bbut\b")
+"""Where an answer's clauses split. Only a colon or period between two digits stays whole, so
+"5:30" is one clause (#1119 F3) and "Move it to 5:30. Not 4:30." is two (#1119 F8)."""
+
+_DENIAL = re.compile(
+    r"\b(?:not|never|no|cannot|nope|nah|negative|nobody|nothing|none|neither|nor"
+    r"|\w+n['\u2019]t|dont|didnt|doesnt|cant|wont|isnt|arent|wasnt|werent|hasnt|havent|hadnt"
+    r"|shouldnt|wouldnt|couldnt|mustnt|neednt|aint)\b"
+)
+"""A denial's words: ``_NEGATION`` plus a contraction typed without its apostrophe ("dont",
+"didnt") and the bare refusals ("Nope", "Nah", "Nobody sent it") (#1119 F6)."""
+
+_CONTRAST = re.compile(r"^not\b")
+"""A later clause that only rules out an alternative: "Move it to 5:30, not 4:30"."""
+
+
+_TAKE_BACK = re.compile(
+    r"(?:please\s+)?(?:cancel|stop|forget|abort|scrap|drop|leave)(?:\s+(?:it|that|this|everything))?"
+    r"|(?:please\s+)?(?:hold\s+off|never\s+mind)|(?:i(?:'ve|\s+have)?\s+)?changed\s+my\s+mind"
+)
+"""A take-back without a negation word, when it is a whole clause: "Cancel that", "Forget it",
+"Stop", "I changed my mind" (#1119 F16, F18). Matched only against a whole clause, so "leave it
+at 5pm", "the bus stop" or "move or drop tennis" are no take-back (#1119 F19)."""
+
+
+def refuses(answer: str) -> bool:
+    """Whether ``answer`` refuses: a denial (:func:`denies`) or a clause that is a take-back
+    (#1119 F16, F18, F19). Read on picked options and typed answers alike."""
+    if denies(answer):
+        return True
+    clauses = (c.strip() for c in _CLAUSE.split(answer.lower()))
+    return any(_TAKE_BACK.fullmatch(clause) for clause in clauses if clause)
+
+
+def denies(answer: str) -> bool:
+    """Whether ``answer`` refuses what it was asked about (#1119 F1-F5). Read to fail closed:
+    any negated clause denies, so a refusal with a courtesy or a reason ("I can't, sorry", "I
+    didn't send it, I was away") never reads as a go-ahead. Only two negations do not deny: a
+    reassuring idiom ("No problem, book it") and a contrast after a clause that goes ahead
+    ("Move tennis to 5:30, not 4:30"). A mixed answer ("I can't do 2pm, move it to 5:30") denies;
+    PPMA then holds back rather than act on a refusal."""
+    text = _REASSURING.sub(" ", answer.lower())
+    clauses = [c.strip() for c in _CLAUSE.split(text) if c.strip()]
+    return any(
+        _DENIAL.search(clause)
+        and not (index > 0 and _CONTRAST.match(clause) and not _DENIAL.search(clauses[0]))
+        for index, clause in enumerate(clauses)
+    )
+
+
+def accounts_for(ask: PastAsk) -> bool:
+    """Whether the user's answer to ``ask`` accounts for what it asked about (ADR-0032 Amendment
+    2): it ended ``answered`` with an option the question offered (#1119 F12), and that option
+    does not refuse it (:func:`refuses`). Free text never accounts: a question back ("Which
+    meeting?") or a hedge ("Maybe") is no go-ahead, so rule 12 fails closed on it."""
+    return (
+        ask.ended == "answered"
+        and ask.option is not None
+        and bool(ask.answer)
+        and not refuses(ask.answer or "")
+    )
+
+
+def accounted_entries(asks: Iterable[PastAsk]) -> frozenset[str]:
+    """The entries the user's latest answer about each accounts for (#1119 F7). Answers are
+    read in the order they came in, newest first (#1119 F9): the latest answered ask naming an
+    entry decides it, so a later denial takes back what an earlier go-ahead placed. An answer
+    that carries no text decides nothing (#1119 F10), nor does free text that does not refuse:
+    it cannot place, so it does not take back either; a typed refusal does (#1119 F14)."""
+    answered = [ask for ask in asks if ask.ended == "answered" and ask.answer]
+    answered.sort(key=lambda ask: (ask.answered_at or ask.asked_at, ask.id), reverse=True)
+    decided: dict[str, bool] = {}
+    for ask in answered:
+        if ask.option is None and not refuses(ask.answer or ""):
+            continue  # free text that does not refuse decides nothing (#1119 F14, F16)
+        verdict = accounts_for(ask)
+        for entry_id in ask.about:
+            decided.setdefault(entry_id, verdict)
+    return frozenset(entry_id for entry_id, verdict in decided.items() if verdict)
 
 
 def _offerable(answer: str) -> bool:

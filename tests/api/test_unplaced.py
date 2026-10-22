@@ -23,6 +23,9 @@ from tests.api import system_helpers as v0
 ADD_BLOCK = "notes.add_block"
 PRESUPPOSES = "an invitation PPMA sent on the user's behalf"
 REPLY = "notes.reply_received"
+QUESTION = "Should I book the 2pm slot Alex accepted?"
+OPTIONS = ["yes, book it", "No, I never sent that", "don't book it"]
+"""The options PPMA's asks offer; an answer is picked by its index (#1119 F12, F15)."""
 
 
 def _unplaced_jurisdiction(*apply: dict[str, Any]) -> dict[str, Any]:
@@ -231,6 +234,236 @@ async def test_a_superseded_unplaced_entry_can_be_acted_on(tmp_path: Path) -> No
         effect = (await v0.stream_until(app, lambda m: m.type == ADD_BLOCK))[-1]
         assert effect.target == "notes"
         assert not await _unplaced_entries(app)
+
+
+@pytest.mark.anyio
+async def test_the_users_answer_to_an_ask_about_it_lets_ppma_act(tmp_path: Path) -> None:
+    """The user answered PPMA's question about the unplaced entry: that answer accounts for it
+    (ADR-0032 point 1), so an effect bound to the entry, citing the answered ask as its premise,
+    goes out. Live 2026-10-22: the user chose "move tennis" and every move was withheld."""
+
+    def decide(request: AskRequest) -> dict[str, Any]:
+        unplaced = _unplaced_ids(request)
+        answered = [a for a in v0.block(request, "ASKED") or [] if a["ended"] == "answered"]
+        if not answered:
+            return v0.decide(
+                [
+                    {
+                        "target": "notes",
+                        "type": UI_ASK,
+                        "args": {"question": QUESTION, "options": OPTIONS},
+                        "about": unplaced,
+                        "confidence": 0.8,
+                        "reason": "only the user knows",
+                        "expires_at": None,
+                    }
+                ]
+            )
+        about = [entry for entry in answered[0]["about"] if entry in unplaced] or unplaced
+        return v0.decide([_add_block(about, premises=[*about, answered[0]["id"]])])
+
+    agent = FakeAgent(
+        {
+            "ingest.extract": v0.extract(v0.record("Alex: 2pm works")),
+            "ingest.jurisdiction": _unplaced_jurisdiction(v0.observe(0, confidence=0.8)),
+            "command.decide": decide,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event(REPLY, payload={"text": "2pm works"}))
+        ask = (await v0.stream_until(app, lambda m: m.type == UI_ASK))[-1]
+        await v0.post(app, v0.outcome(ask, result={"answer": "yes, book it", "option_index": 0}))
+        effect = (await v0.stream_until(app, lambda m: m.type == ADD_BLOCK))[-1]
+        assert effect.target == "notes"
+        assert effect.decision_id is not None
+        assert not await _unmet_notes(app, effect.decision_id)
+
+
+@pytest.mark.anyio
+async def test_an_ask_naming_the_entry_only_as_a_premise_also_places_it(tmp_path: Path) -> None:
+    """The model names the unplaced entry in ``premises`` only: the ask is still about it, so
+    the user's answer accounts for it (#1119 F11)."""
+
+    def decide(request: AskRequest) -> dict[str, Any]:
+        unplaced = _unplaced_ids(request)
+        answered = [a for a in v0.block(request, "ASKED") or [] if a["ended"] == "answered"]
+        if not answered:
+            ask = {
+                "target": "notes",
+                "type": UI_ASK,
+                "args": {"question": QUESTION, "options": OPTIONS},
+                "about": [],
+                "premises": unplaced,
+                "confidence": 0.8,
+                "reason": "only the user knows",
+                "expires_at": None,
+            }
+            return v0.decide([ask])
+        return v0.decide([_add_block(unplaced, premises=unplaced)])
+
+    agent = FakeAgent(
+        {
+            "ingest.extract": v0.extract(v0.record("Alex: 2pm works")),
+            "ingest.jurisdiction": _unplaced_jurisdiction(v0.observe(0, confidence=0.8)),
+            "command.decide": decide,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event(REPLY, payload={"text": "2pm works"}))
+        ask = (await v0.stream_until(app, lambda m: m.type == UI_ASK))[-1]
+        await v0.post(app, v0.outcome(ask, result={"answer": "yes, book it", "option_index": 0}))
+        effect = (await v0.stream_until(app, lambda m: m.type == ADD_BLOCK))[-1]
+        assert effect.target == "notes"
+
+
+@pytest.mark.anyio
+async def test_a_later_denial_by_premise_takes_back_an_earlier_go_ahead(tmp_path: Path) -> None:
+    """A first ask about the entry is answered yes; a second names it only as a premise and is
+    answered no: the latest answer decides, so the effect stays withheld (#1119 F13)."""
+
+    def ask(question: str, about: list[str], premises: list[str]) -> dict[str, Any]:
+        return {
+            "target": "notes",
+            "type": UI_ASK,
+            "args": {"question": question, "options": ["Yes", "No, I never sent that"]},
+            "about": about,
+            "premises": premises,
+            "confidence": 0.8,
+            "reason": "only the user knows",
+            "expires_at": None,
+        }
+
+    def decide(request: AskRequest) -> dict[str, Any]:
+        unplaced = [e["id"] for e in v0.surface_entries(request) if e.get("unplaced")]
+        asked = v0.block(request, "ASKED") or []
+        if not asked:
+            return v0.decide([ask("Book the 2pm slot Alex accepted?", unplaced, [])])
+        if len(asked) == 1:
+            return v0.decide([ask("Did you send that invitation yourself?", [], unplaced)])
+        return v0.decide([_add_block(unplaced), v0.notify([], title="Tried")])
+
+    agent = FakeAgent(
+        {
+            "ingest.extract": v0.extract(v0.record("Alex: 2pm works")),
+            "ingest.jurisdiction": _unplaced_jurisdiction(v0.observe(0, confidence=0.8)),
+            "command.decide": decide,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event(REPLY, payload={"text": "2pm works"}))
+        first = (await v0.stream_until(app, lambda m: m.type == UI_ASK))[-1]
+        await v0.post(app, v0.outcome(first, result={"answer": "Yes", "option_index": 0}))
+        second = (await v0.stream_until(app, lambda m: m.type == UI_ASK and m.id != first.id))[-1]
+        denial = {"answer": "No, I never sent that", "option_index": 1}
+        await v0.post(app, v0.outcome(second, result=denial))
+        notice = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY))[-1]
+        assert ADD_BLOCK not in [m.type for m in await _commands(app)]
+        assert notice.decision_id is not None
+        notes = await _unmet_notes(app, notice.decision_id)
+        assert any("core rule 12" in note for note in notes)
+
+
+@pytest.mark.anyio
+async def test_a_settled_typed_answer_resolves_as_a_premise(tmp_path: Path) -> None:
+    """No unplaced entry: a free-text answer that refuses nothing is a premise on record, even
+    after the ask settled (#1119 F17)."""
+    state: dict[str, Any] = {"ask": None, "wakes_after_answer": 0}
+
+    def decide(request: AskRequest) -> dict[str, Any]:
+        ids = v0.external_ids(request)[:1]
+        answered = [a for a in v0.block(request, "ASKED") or [] if a["ended"] == "answered"]
+        if state["ask"] is None:
+            state["ask"] = "issued"
+            question = {
+                "target": "notes",
+                "type": UI_ASK,
+                "args": {"question": "Which page should I add the block to?"},
+                "about": ids,
+                "confidence": 0.8,
+                "reason": "only the user knows",
+                "expires_at": None,
+            }
+            return v0.decide([question])
+        if not answered:
+            return v0.SILENT_DECIDE
+        state["wakes_after_answer"] += 1
+        if state["wakes_after_answer"] == 1:
+            return v0.SILENT_DECIDE  # the answer's own wake settles the ask
+        return v0.decide([_add_block(ids, premises=[answered[0]["id"]])])
+
+    agent = FakeAgent(
+        {"ingest.extract": v0.extract_title, "command.decide": decide}, clock=v0.utcnow
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Plan"}))
+        ask = (await v0.stream_until(app, lambda m: m.type == UI_ASK))[-1]
+        await v0.post(app, v0.outcome(ask, result={"answer": "the Plan page"}))
+        await v0.work_settled(app, ask.id)
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Plan v2"}))
+        effect = (await v0.stream_until(app, lambda m: m.type == ADD_BLOCK))[-1]
+        assert effect.decision_id is not None
+        assert not await _unmet_notes(app, effect.decision_id)
+
+
+@pytest.mark.parametrize(
+    ("status", "answer"),
+    [("rejected", None), ("executed", "No, I never sent that"), ("executed", "don't book it")],
+)
+@pytest.mark.anyio
+async def test_an_unanswered_or_denied_ask_does_not_place_the_entry(
+    tmp_path: Path, status: str, answer: str | None
+) -> None:
+    """Dismissing the question is no answer, and a denial accounts for nothing (#1119 F1): the
+    effect stays withheld by rule 12, citing the ask as its premise or not."""
+
+    def decide(request: AskRequest) -> dict[str, Any]:
+        unplaced = _unplaced_ids(request)
+        if not v0.block(request, "ASKED"):
+            return v0.decide(
+                [
+                    {
+                        "target": "notes",
+                        "type": UI_ASK,
+                        "args": {"question": QUESTION, "options": OPTIONS},
+                        "about": unplaced,
+                        "confidence": 0.8,
+                        "reason": "only the user knows",
+                        "expires_at": None,
+                    }
+                ]
+            )
+        asked = v0.block(request, "ASKED")[0]["id"]
+        return v0.decide(
+            [_add_block(unplaced, premises=[*unplaced, asked]), v0.notify([], title="Tried")]
+        )
+
+    agent = FakeAgent(
+        {
+            "ingest.extract": v0.extract(v0.record("Alex: 2pm works")),
+            "ingest.jurisdiction": _unplaced_jurisdiction(v0.observe(0, confidence=0.8)),
+            "command.decide": decide,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event(REPLY, payload={"text": "2pm works"}))
+        ask = (await v0.stream_until(app, lambda m: m.type == UI_ASK))[-1]
+        picked = None if answer is None else OPTIONS.index(answer)
+        result = None if answer is None else {"answer": answer, "option_index": picked}
+        await v0.post(app, v0.outcome(ask, status=status, result=result))
+        notice = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY))[-1]
+        assert ADD_BLOCK not in [m.type for m in await _commands(app)]
+        assert notice.decision_id is not None
+        notes = await _unmet_notes(app, notice.decision_id)
+        assert any("core rule 12" in note for note in notes)
 
 
 @pytest.mark.anyio

@@ -88,3 +88,26 @@ decide answers did), so the user got the Core fallback instead of the model's qu
    does not merge across wakes, so two responses ingested as two wakes may give two notices.
    Batching across events (batched processing and batched notices) is later work, to be
    decided from real use.
+
+## Amendment 2 (2026-10-22, live calendar showcase)
+
+Point 1 says an entry that supersedes the unplaced one starts placed when "the user … accounted
+for it". Live, the user was asked about an unplaced meeting invitation, answered "move the tennis
+match", and every move was still withheld by point 3: an answer creates no superseding entry, and
+the answered ask, retired once answered (rule 14), was not a premise on record either.
+
+1. **A user's answer accounts for what was asked.** An unplaced entry named in a `ui.ask` (its
+   `about`, or its `premises` while the entry carries the mark) counts as placed for point 2 and
+   point 3 once the user picked one of the options the ask offered and that option does not deny
+   it. Free text never accounts: a question back ("Which meeting?") or a hedge ("Maybe") is no
+   go-ahead, so the rule fails closed (#1119 F12). An option denies when any clause of it is
+   negated ("No, I never sent that", "dont book it", "Nope"), except a reassuring idiom ("No
+   problem, book it") or a contrast after a go-ahead ("Move it to 5:30, not 4:30") (#1119
+   F1-F6, F8). The latest answer about an entry, in the order answers came in, decides it, so a
+   later denial takes back an earlier go-ahead (#1119 F7, F9, F13); an answer with no text
+   decides nothing (#1119 F10). A dismissed, expired, silent or rejected ask places nothing.
+2. **An answered ask is a premise on record.** A command may name such an answered ask's id in
+   `premises`; a denied one resolves to nothing.
+
+The mark itself stays on the entry (point 1: never cleared in place); only the Commander's checks
+read it as accounted for. Enforced by `core/commander/assemble.py` and `tests/api/test_unplaced.py`.

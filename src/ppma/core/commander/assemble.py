@@ -336,10 +336,24 @@ class _Assembly:
         self.unmet_refs: list[BasisRef] = []
         self.about: list[str] = []
         self.notes: list[str] = []
+        self.accounted = asked.accounted_entries(space_view.asked)
+        """Entries the user's latest answer about each accounts for (ADR-0032 point 1): an
+        unplaced one among them no longer holds back an effect."""
+        self.answered_asks = frozenset(
+            ask.id
+            for ask in space_view.asked
+            if ask.ended == "answered"
+            and ask.answer
+            and not asked.refuses(ask.answer)
+            and all(e in self.accounted or not self._marked(e) for e in ask.about)
+        )
+        """Asks the user answered without refusing, picked or typed: a premise naming one
+        resolves (the user's word is on record; #1119 F17). One about a marked entry resolves
+        only while that entry is accounted for, so a typed answer never lifts rule 12."""
         self.unplaced: dict[str, Unplaced] = {
             entry_id: entry.unplaced
             for entry_id, entry in space_view.entries.items()
-            if entry.active and entry.unplaced is not None
+            if entry.active and entry.unplaced is not None and entry_id not in self.accounted
         }
         self.woken_unplaced = tuple(ref for ref in woke_by.plain_refs if ref in self.unplaced)
         self.model_drafts: list[CommandDraft] = []
@@ -454,9 +468,18 @@ class _Assembly:
         self.unmet.append(f"{ref}: {reason}")
         self.unmet_refs.append(BasisRef("unmet", ref, reason))
 
+    def _marked(self, entry_id: str) -> bool:
+        """Whether ``entry_id`` names an entry carrying the unplaced mark, accounted for or not."""
+        entry = self._view.entries.get(entry_id)
+        return entry is not None and entry.is_unplaced
+
     def _placed(self, entry_id: str) -> bool:
         entry = self._view.entries.get(entry_id)
-        return entry is not None and entry.active and not entry.is_unplaced
+        return (
+            entry is not None
+            and entry.active
+            and (not entry.is_unplaced or entry_id in self.accounted)
+        )
 
     def _unplaced_note(self, ids: Iterable[str]) -> str | None:
         """Rule 12's reason when ``ids`` name an unplaced entry, else ``None``."""
@@ -497,6 +520,7 @@ class _Assembly:
             for premise in dict.fromkeys(premises)
             if not self._placed(premise)
             and premise not in self._view.work
+            and premise not in self.answered_asks
             and not (to_user and premise in self.unplaced)
         ]
         if missing:
@@ -620,7 +644,13 @@ class _Assembly:
             self.told.update(entry_id for entry_id in named if entry_id in self.unplaced)
             if meant_for != answered.target:
                 self.told_for.add(meant_for)
-        bound_about = self.bind(answered.about)
+        about = answered.about
+        if answered.type == UI_ASK:
+            # An ask naming an unplaced entry only as a premise is still about it, so the
+            # user's answer can account for it, or take back an earlier one (ADR-0032
+            # Amendment 2; #1119 F11, F13).
+            about = [*about, *(p for p in answered.premises if self._marked(p))]
+        bound_about = self.bind(about)
         self.commands.append(
             CommandDraft(
                 target=answered.target,

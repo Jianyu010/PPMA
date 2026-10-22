@@ -71,6 +71,9 @@ class WorkRecord(BaseModel):
     mistaken for a considered one; ``"normal"`` on records written before it."""
     question: str = ""
     """For a ``ui.ask``: its question, kept for the ``ASKED`` block once it is settled (#690)."""
+    options: tuple[str, ...] = ()
+    """For a ``ui.ask``: the options it offered, so an answer can be checked to be one of them
+    (#1119 F15); ``()`` for a free-text ask and on records written before it."""
     shown: bool = False
     """Answered by a plain "shown" outcome: a notice or brief the app reported ``executed`` on its
     own with no result or detail (#688, spec §6.1). A decision taken while it was open still holds
