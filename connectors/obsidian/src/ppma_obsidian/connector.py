@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 from collections.abc import Sequence
 from datetime import UTC, datetime
 
@@ -47,6 +48,16 @@ class Connector:
                     f"SELECT payload FROM {_STATE_TABLE} WHERE vault_id = ?", (vault_id,)
                 ).fetchone()
                 self.states[vault_id] = VaultState.load(None if row is None else str(row[0]))
+        # A move to a different PPMA installation must re-report the history to that install.
+        # This callback commits its reset with AppRuntime's outbox/command isolation.
+        runtime.on_new_install(self._reset_for_new_install)
+
+    def _reset_for_new_install(self, conn: sqlite3.Connection) -> None:
+        """Forget only this connector's cursors on a real PPMA install switch."""
+        conn.execute(f"DELETE FROM {_STATE_TABLE}")
+        self.states = {vault_id: VaultState() for vault_id in self.scanners}
+        self.last_counts.clear()
+        self.last_success_at = None
 
     async def sync_once(self) -> int:
         """Poll each vault and commit its events and new cursor in the same SQLite transaction."""
@@ -57,6 +68,17 @@ class Connector:
                 previous = self.states[vault_id]
                 result = await asyncio.to_thread(scanner.observe, previous)
                 with self.runtime.transaction() as conn:
+                    # A reset can happen while the filesystem scanner runs in a thread.
+                    # Never commit an old-install snapshot into the new install's outbox.
+                    row = conn.execute(
+                        f"SELECT payload FROM {_STATE_TABLE} WHERE vault_id = ?",
+                        (vault_id,),
+                    ).fetchone()
+                    saved = None if row is None else str(row[0])
+                    if saved != (None if not previous.initialized and not previous.notes
+                                  and not previous.pending and not previous.missing
+                                  and previous.include_excerpts is None else previous.dump()):
+                        continue
                     for change in result.changes:
                         self.runtime.queue_event(
                             conn,
