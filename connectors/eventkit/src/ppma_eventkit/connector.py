@@ -338,7 +338,7 @@ class Connector:
                 save_state(conn, self.state)
             if first or reveal:
                 self._writable_changed = False
-            if self._scope_read_at is None:
+            if self._scope_read_at is None and (first or changes):
                 self._synced_blind = True
             await self.runtime.deliver_outbox()
             return len(changes)

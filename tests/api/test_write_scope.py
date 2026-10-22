@@ -98,3 +98,15 @@ async def _put_post(app: Any, name: str, owner: dict[str, str]) -> helpers.Respo
         headers={**owner, **v0.JSON},
         body=helpers.json_body({}),
     )
+
+
+@pytest.mark.anyio
+async def test_the_same_targets_in_another_order_commit_nothing(tmp_path: Path) -> None:
+    async with v0.v0_backend(tmp_path, FakeAgent(v0.SILENT_DECIDE)) as app:
+        await _put(app, f"{PATH}/eventkit/targets", CALENDARS)
+        before = await v0.ledger_messages(app)
+        before_state = await v0.records(app, "write_scope/")
+        reversed_ = {"targets": list(reversed(CALENDARS["targets"]))}
+        await _put(app, f"{PATH}/eventkit/targets", reversed_)
+        assert await v0.records(app, "write_scope/") == before_state
+        assert len(await v0.ledger_messages(app)) == len(before)

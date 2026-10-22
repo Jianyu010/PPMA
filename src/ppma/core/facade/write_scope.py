@@ -81,7 +81,8 @@ class WriteScopes:
     async def report(self, space: str, app: str, targets: list[WriteTargetInfo]) -> WriteScope:
         """Record the targets ``app`` can reach; a list that did not change commits nothing."""
         known = (await self._reported(space)).get(app)
-        if known != targets:
+        targets = sorted(targets, key=lambda t: t.id)
+        if known is None or sorted(known, key=lambda t: t.id) != targets:
             payload = [t.model_dump(mode="json") for t in targets]
             delta = Delta(key=f"{TARGETS_PREFIX}{app}", value={"targets": payload})
             decision_id = self._ids()
