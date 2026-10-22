@@ -261,3 +261,18 @@ def test_a_quoted_title_with_an_apostrophe_is_one_item() -> None:
     for title in ("'Bob's quarterly report'", "\u2018Bob\u2019s quarterly report\u2019"):
         question = f"Who should I assign issue #1020 {title} to?"
         assert suggested_answers(past, question, (), NOW) == ("me",), title
+
+
+def test_a_plural_possessive_title_is_one_item() -> None:
+    """#1066 review F10: "'students' rights'" ends at its last quote."""
+    asked = "Who should I assign issue #1012 'students' rights' to?"
+    past = past_asks([_answered("q", asked, "me")])
+    question = "Who should I assign issue #1020 'workers' obligations' to?"
+    assert suggested_answers(past, question, (), NOW) == ("me",)
+
+
+def test_whether_or_not_negates_nothing() -> None:
+    """#1066 review F11: "whether or not" asks both ways."""
+    past = past_asks([_answered("q", "Should I book the flight to Paris?", "yes")])
+    question = "Should I book the flight to Paris, whether or not it rains?"
+    assert suggested_answers(past, question, (), NOW) == ("yes",)

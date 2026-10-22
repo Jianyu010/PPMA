@@ -66,13 +66,14 @@ _NEGATION = re.compile(r"\b(?:not|never|no|cannot|\w+n['\u2019]t)\b")
 """A word that turns a question around: two questions apart on it never share answers."""
 
 _ITEM = re.compile(
-    r"\"[^\"]*\"|“[^”]*”|\u2018[^\n\u2018]*?\u2019(?!\w)|(?<!\w)'[^\n]*?'(?!\w)"
+    r"\"[^\"]*\"|“[^”]*”|\u2018[^\n\u2018]*\u2019(?!\w)|(?<!\w)'[^\n]*'(?!\w)"
     r"|`[^`]*`|\([^)]*\)|\[[^\]]*\]"
     r"|https?://\S+|\S*#\S+|\b\d+\b"
 )
 """What names the item a question is about: a quoted, parenthesised or bracketed title, a link,
-a ``#ref`` or a number (#1066 F8). A quote closes only where no letter follows, so an
-apostrophe inside the title ("'Alex's guide'") does not end it (#1066 F9)."""
+a ``#ref`` or a number (#1066 F8). A quote runs to the line's last closing quote that no letter
+follows, so an apostrophe inside the title ("'Alex's guide'", "'students' rights'") does not end
+it (#1066 F9, F10); two quoted titles in one question are set aside together."""
 
 _STOP_WORDS = (
     "about and are can could did does for from has have how into its may might not our please "
@@ -232,10 +233,14 @@ def _same_shape(one: str, other: str) -> bool:
     return len(a & b) >= ENTRY_WORDS and (a <= b or b <= a)
 
 
+_NOT_NEGATING = re.compile(r"\b(?:whether\s+or\s+not|or\s+not)\b")
+"""Idioms with "not" that ask both ways, so they negate nothing (#1066 F11)."""
+
+
 def _negated(question: str) -> bool:
     """Whether ``question`` asks the negative ("should I not …", "don't you …"). Read on the
     question's shape: a title "Notifications not delivered" negates nothing (#1066 F4)."""
-    return _NEGATION.search(question.lower()) is not None
+    return _NEGATION.search(_NOT_NEGATING.sub(" ", question.lower())) is not None
 
 
 def _offerable(answer: str) -> bool:
