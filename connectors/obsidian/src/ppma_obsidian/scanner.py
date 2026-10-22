@@ -496,7 +496,8 @@ class Scanner:
         )[:MAX_TAGS]
         links: list[str] = []
         relations: list[dict[str, Any]] = []
-        for line_number, line in enumerate(body.splitlines(), start=1):
+        lines = body.splitlines()
+        for line_number, line in enumerate(lines, start=1):
             targets = [match.group(1).strip() for match in _WIKI_LINK.finditer(line)]
             for match in _MD_LINK.finditer(line):
                 target = match.group(2).strip()
@@ -519,6 +520,27 @@ class Scanner:
                 if len(links) >= MAX_LINKS:
                     break
             if len(links) >= MAX_LINKS:
+                break
+
+        seen_tags: set[str] = set()
+        for line_number, line in enumerate(lines, start=1):
+            for tag in _TAG.findall(line):
+                target = f"#{tag}"
+                if tag.casefold() == "private" or target.casefold() in seen_tags:
+                    continue
+                seen_tags.add(target.casefold())
+                if len(relations) >= MAX_LINKS:
+                    break
+                relations.append(
+                    {
+                        "kind": "tagged_with",
+                        "target": target,
+                        "source_path": meta.relative,
+                        "line": line_number,
+                        "evidence": line.strip()[:160],
+                    }
+                )
+            if len(relations) >= MAX_LINKS:
                 break
 
         excerpt = _safe_excerpt(body) if self.include_excerpts else None
