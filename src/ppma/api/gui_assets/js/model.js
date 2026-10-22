@@ -376,9 +376,9 @@ export function renderModel(root) {
       { class: "slot" },
       h("h3", { class: "slot-title" }, t("Usage warning")),
       h("p", { class: "slot-sub" },
-        t("Warn on the home screen when this session's completed live model calls use this many tokens. A session starts when you save a change to the main Backend.")),
+        t("Warn on the home screen when this session's completed live model calls use this many billable tokens: uncached input plus output. Input read from the provider's prompt cache is excluded. A session starts when you save a change to the main Backend.")),
       h("label", { class: "field" },
-        h("span", { class: "field-label" }, t("Tokens this session")),
+        h("span", { class: "field-label" }, t("Billable tokens this session")),
         input,
       ),
       h("div", { class: "usage-presets" },
@@ -393,7 +393,7 @@ export function renderModel(root) {
       h("p", { class: "hint" },
         t("Enter any number of tokens; decimals are rounded. 0 turns the warning off.")),
       h("p", { class: "hint" },
-        t("An advisory only: no model call limit, dollar estimate, or usage history. Failed calls may be missing; totals reset on PPMA restart.")),
+        t("An advisory only: no model call limit, dollar estimate, or usage history. Failed calls may be missing; totals reset on PPMA restart. Cache use an engine does not report counts as uncached.")),
     );
   };
 

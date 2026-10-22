@@ -38,7 +38,6 @@ export default {
   "Allow PPMA to use your {what} information in {app}": "允许 PPMA 在 {app} 里使用你的{what}信息",
   "Allowed": "允许",
   "Always use one timezone": "固定使用一个时区",
-  "An advisory only: no model call limit, dollar estimate, or usage history. Failed calls may be missing; totals reset on PPMA restart.": "仅作提醒：不限制模型调用，不估算费用，也不保留用量历史。失败的调用可能没有计入；PPMA 重启后累计清零。",
   "Answer": "回复",
   "Answered above. PPMA is still deciding whether to act on it…": "已在上方回答。PPMA 还在考虑要不要据此行动…",
   "Answers every question PPMA asks today.": "目前 PPMA 的所有问题都由它来回答。",
@@ -481,7 +480,6 @@ export default {
   "Unlinking…": "正在断开…",
   "Update": "修改",
   "Usage warning": "用量提醒",
-  "Usage warning: token usage passed threshold of {limit}": "用量提醒：token 用量已超过 {limit}",
   "Use a different file": "换一个文件",
   "Uses the claude CLI you're logged in to on this computer. No key needed.": "使用本机已登录的 claude CLI，无需密钥。",
   "Uses the codex CLI you're logged in to on this computer. No key needed.": "使用本机已登录的 codex CLI，无需密钥。",
@@ -586,5 +584,13 @@ export default {
   "{tokens} tokens": "{tokens} token",
   "{tokens} tokens · {calls} calls": "{tokens} token · {calls} 次调用",
   "{trust}, general information only": "{trust}，只能查看一般信息",
-  "{trust}, may see {labels}": "{trust}，可以查看{labels}信息"
+  "{trust}, may see {labels}": "{trust}，可以查看{labels}信息",
+  "{uncached} new · {cached} cached · {output} out · {calls} calls": "新增 {uncached} · 缓存 {cached} · 输出 {output} · {calls} 次调用",
+  "{uncached} new · {cached} cached · {output} out": "新增 {uncached} · 缓存 {cached} · 输出 {output}",
+  "Cached input is read from the provider's prompt cache, at a small fraction of the price of new input.": "缓存的输入从服务商的提示缓存读取，价格只是新输入的一小部分。",
+  "Cache use not reported for {count} asks since PPMA started: their input is counted as new": "自 PPMA 启动以来，有 {count} 次请求未报告缓存使用情况：其输入按新增计算",
+  "Usage warning: billable token usage (uncached input + output, cached excluded) passed threshold of {limit}": "用量提醒：计费 token 用量（未缓存输入 + 输出，不含缓存）已超过 {limit}",
+  "Warn on the home screen when this session's completed live model calls use this many billable tokens: uncached input plus output. Input read from the provider's prompt cache is excluded. A session starts when you save a change to the main Backend.": "本次会话中已完成的模型调用用到这么多计费 token（未缓存的输入加输出，不含从服务商提示缓存读取的输入）时，在主屏幕上提醒你。每次保存对主智能体接入方式的修改，都会开始一次新会话。",
+  "Billable tokens this session": "本次会话的计费 token",
+  "An advisory only: no model call limit, dollar estimate, or usage history. Failed calls may be missing; totals reset on PPMA restart. Cache use an engine does not report counts as uncached.": "仅作提醒：不限制模型调用，不估算费用，也不保留用量历史。失败的调用可能没有计入；PPMA 重启后累计清零。智能体未报告的缓存使用按未缓存计算。"
 };
