@@ -4,6 +4,8 @@
   leaves `max_seconds` unset by default, and the adapters fall back to 120 s only when no call
   policy applies. `PPMA_LLM_TIMEOUT` stays the transport timeout; `build_llm_client` raises it
   when the configured ask limit is longer, so the transport never cuts an ask first. The soak and
-  `nightly.yml` pass `SOAK_LLM_TIMEOUT` as `--agent-timeout`, and the night's summary records the
-  limit. Tests show a configured limit replacing an unset bound, a task's own bound surviving, a
-  deadline still winning, and the CLI flag reaching `build`.
+  both nightly jobs pass `SOAK_LLM_TIMEOUT`: the soak as `--agent-timeout` (whose stall guard now
+  follows the limit instead of staying at 600 s), the live tests as `PPMA_AGENT_TIMEOUT`, and each
+  summary records the limit. Tests show a configured limit replacing an unset bound, a task's own
+  bound surviving, a deadline still winning, the CLI flag reaching `build`, and infinite or
+  non-positive values refused.

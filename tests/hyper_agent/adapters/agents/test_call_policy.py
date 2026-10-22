@@ -386,8 +386,9 @@ def test_an_ask_that_sets_no_wall_bound_takes_the_configured_limit() -> None:
     inner = _Recording()
     agent = CallPolicyAgent(inner, clock=lambda: NOW, ask_seconds=600.0)
     asyncio.run(agent.ask(_request()))
-    # The attempt gets the remaining wall time, a hair under the limit the policy set.
-    assert inner.budgets == pytest.approx([600.0])
+    # The attempt gets the remaining wall time, a hair under the limit the policy set; the coarse
+    # tolerance allows the real clock to advance between arming the timeout and the attempt.
+    assert inner.budgets == pytest.approx([600.0], rel=1e-3)
 
 
 def test_an_ask_that_sets_its_own_wall_bound_keeps_it() -> None:
@@ -395,7 +396,7 @@ def test_an_ask_that_sets_its_own_wall_bound_keeps_it() -> None:
     inner = _Recording()
     agent = CallPolicyAgent(inner, clock=lambda: NOW, ask_seconds=600.0)
     asyncio.run(agent.ask(replace(_request(), budget=AskBudget(max_seconds=30.0))))
-    assert inner.budgets == pytest.approx([30.0])
+    assert inner.budgets == pytest.approx([30.0], rel=1e-3)
 
 
 def test_a_deadline_bounds_an_ask_within_the_configured_limit() -> None:
@@ -403,12 +404,13 @@ def test_a_deadline_bounds_an_ask_within_the_configured_limit() -> None:
     inner = _Recording()
     agent = CallPolicyAgent(inner, clock=lambda: NOW, ask_seconds=600.0)
     asyncio.run(agent.ask(_request(NOW + timedelta(seconds=30))))
-    assert inner.budgets == pytest.approx([30.0])
+    assert inner.budgets == pytest.approx([30.0], rel=1e-3)
 
 
-def test_a_non_positive_configured_limit_is_refused() -> None:
+@pytest.mark.parametrize("limit", [0.0, -1.0, float("inf"), float("nan")])
+def test_an_unbounded_or_non_positive_configured_limit_is_refused(limit: float) -> None:
     with pytest.raises(ValueError, match="ask_seconds"):
-        CallPolicyAgent(FakeAgent(clock=lambda: NOW), clock=lambda: NOW, ask_seconds=0)
+        CallPolicyAgent(FakeAgent(clock=lambda: NOW), clock=lambda: NOW, ask_seconds=limit)
 
 
 def test_timeout_after_retry_accounts_for_inflight_call() -> None:

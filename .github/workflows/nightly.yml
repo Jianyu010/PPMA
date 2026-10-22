@@ -15,7 +15,8 @@
 #   so): set one that can see pictures; another SOAK_AGENT needs SOAK_MODEL set],
 #   SOAK_MAX_CALLS [300] (the night's cap on model calls: past it asks are refused and the night
 #   fails on `call_cap`), SOAK_LLM_TIMEOUT [unset: 120 s] (a longer per-ask wall limit for a slow
-#   model; `--agent-timeout`, #564), SOAK_DIR [$HOME/ppma-soak] (reports and cassettes stay on the
+#   model; the soak's `--agent-timeout`, and the live tests' `PPMA_AGENT_TIMEOUT`, #564),
+#   SOAK_DIR [$HOME/ppma-soak] (reports and cassettes stay on the
 #   box, 30 days; each night is compared with the previous one of the same agent and model),
 #   SOAK_RUNNER (a JSON list of runner labels) [["self-hosted","ppma-gate"]]. A failed night's
 #   summary goes into the issue below.
@@ -307,6 +308,8 @@ jobs:
           PPMA_LIVE_AGENT: ${{ vars.SOAK_AGENT || 'openai' }}
           SOAK_MODEL: ${{ vars.SOAK_MODEL }}
           PPMA_LIVE_MAX_CALLS: ${{ vars.LIVE_MAX_CALLS || '60' }}
+          # The soak's ask limit, so a model the soak can use is not cut at 120 s here (#564).
+          PPMA_AGENT_TIMEOUT: ${{ vars.SOAK_LLM_TIMEOUT }}
           PPMA_LLM_BASE_URL: ${{ vars.SOAK_LLM_BASE_URL || 'http://127.0.0.1:18081/v1' }}
         run: |
           # The soak's model: SOAK_MODEL, else PPMA's default (a gateway model, openai only).
@@ -325,7 +328,7 @@ jobs:
           set -e
           {
             echo "summary<<LIVE_SUMMARY_END"
-            echo "agent \`$PPMA_LIVE_AGENT\`, model \`$SOAK_MODEL\`, cap $PPMA_LIVE_MAX_CALLS calls per test; exit $status"
+            echo "agent \`$PPMA_LIVE_AGENT\`, model \`$SOAK_MODEL\`, cap $PPMA_LIVE_MAX_CALLS calls per test, ask limit ${PPMA_AGENT_TIMEOUT:-120}s; exit $status"
             echo '```'
             if grep -qE '^\[live\]|PASSED|FAILED|ERROR|passed|failed' "$RUNNER_TEMP/live.log"; then
               grep -E '^\[live\]|PASSED|FAILED|ERROR|passed|failed' "$RUNNER_TEMP/live.log" | tail -n 40

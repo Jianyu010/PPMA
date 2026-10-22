@@ -7,9 +7,10 @@ or by hand, never in PR CI: ``make live`` (``uv run pytest -m live tests/live -s
 ``openai`` (an OpenAI-compatible gateway: ``PPMA_LLM_BASE_URL``, ``PPMA_LLM_MODEL``,
 ``PPMA_LLM_API_KEY``, as for ``ppma serve --agent openai``). The agent sits behind the same call
 policy as a served one, and ``PPMA_LIVE_MAX_CALLS`` caps each test's engine calls (every attempt
-counted). The tests check function, not a script: entries land, a decision with its cost is
-recorded, the Commander woke, and failures never stop PPMA. Each test prints its calls, tokens
-and wall time.
+counted). ``PPMA_AGENT_TIMEOUT`` gives a slow model a longer per-ask wall limit (the same bound
+``ppma serve --agent-timeout`` sets, #564); unset, it is 120 s. The tests check function, not a
+script: entries land, a decision with its cost is recorded, the Commander woke, and failures never
+stop PPMA. Each test prints its calls, tokens and wall time.
 """
 
 import asyncio
@@ -31,7 +32,7 @@ from ppma.bootstrap import LLM_LANE_RETRY, build, build_llm_client
 from ppma.bootstrap.wiring import AGENT_HIDDEN_PATHS
 from ppma.hyper_agent.adapters.agents.claude_code import ClaudeCodeAgent
 from ppma.hyper_agent.adapters.agents.openai_compat import OpenAIAgent
-from ppma.hyper_agent.ports.ask import Agent, AskAnswer, AskRequest
+from ppma.hyper_agent.ports.ask import DEFAULT_ASK_SECONDS, Agent, AskAnswer, AskRequest
 from ppma_contracts.envelope import Message
 from ppma_contracts.explain import Explanation
 from ppma_contracts.ingest import MessageBatch
@@ -49,6 +50,9 @@ LIVE_AGENT = os.environ.get("PPMA_LIVE_AGENT", "claude-code")
 MODEL = os.environ.get("PPMA_AGENT_MODEL", "claude-sonnet-5-5")
 _CAP = os.environ.get("PPMA_LIVE_MAX_CALLS")
 MAX_CALLS = int(_CAP) if _CAP else None
+_TIMEOUT = os.environ.get("PPMA_AGENT_TIMEOUT")
+AGENT_TIMEOUT = float(_TIMEOUT) if _TIMEOUT else None
+"""The per-ask wall limit, as ``ppma serve --agent-timeout`` sets it (#564)."""
 QUIET = 2.0
 """Seconds with no attempt that count as idle after an answered attempt."""
 QUIET_AFTER_FAILURE = LLM_LANE_RETRY.base_delay + 5.0
@@ -103,9 +107,11 @@ class Counting:
         tokens_in = sum(answer.usage.input_tokens for answer in self.answers)
         tokens_out = sum(answer.usage.output_tokens for answer in self.answers)
         tasks = ", ".join(request.task for request in self.requests)
+        ask = AGENT_TIMEOUT if AGENT_TIMEOUT is not None else DEFAULT_ASK_SECONDS
         return (
             f"\n[live] {label}: agent={LIVE_AGENT} calls={calls} failed={self.failed} "
-            f"tokens_in={tokens_in} tokens_out={tokens_out} wall={wall:.1f}s tasks=[{tasks}]"
+            f"tokens_in={tokens_in} tokens_out={tokens_out} wall={wall:.1f}s "
+            f"ask={ask:g}s tasks=[{tasks}]"
         )
 
 
@@ -113,7 +119,7 @@ def _agent() -> Agent:
     if LIVE_AGENT == "claude-code":
         return ClaudeCodeAgent(model=MODEL, clock=_utcnow, timeout=240.0, hidden=AGENT_HIDDEN_PATHS)
     if LIVE_AGENT == "openai":
-        return OpenAIAgent(build_llm_client(), clock=_utcnow)
+        return OpenAIAgent(build_llm_client(AGENT_TIMEOUT), clock=_utcnow)
     raise ValueError(f"PPMA_LIVE_AGENT must be claude-code or openai, got {LIVE_AGENT!r}")
 
 
@@ -127,6 +133,7 @@ async def live_backend(tmp_path: Path) -> AsyncIterator[tuple[Any, Counting]]:
         data_dir=tmp_path / "data",
         agent=LIVE_AGENT,
         agent_instance=agent,
+        agent_timeout=AGENT_TIMEOUT,
         max_calls=MAX_CALLS,
     )
     async with app.router.lifespan_context(app):

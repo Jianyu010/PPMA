@@ -27,6 +27,7 @@ cassette sees the mission's ask.
 """
 
 import logging
+import math
 import os
 import tempfile
 import tomllib
@@ -552,8 +553,8 @@ def build(
         raise ValueError(f"unknown profile {profile!r}; known profiles: {', '.join(PROFILES)}")
     if inference not in INFERENCE_MODES:
         raise ValueError(f"unknown inference {inference!r}; known: {', '.join(INFERENCE_MODES)}")
-    if agent_timeout is not None and not agent_timeout > 0:
-        raise ValueError("agent_timeout must be a positive number of seconds")
+    if agent_timeout is not None and not (math.isfinite(agent_timeout) and agent_timeout > 0):
+        raise ValueError("agent_timeout must be a positive, finite number of seconds")
     if replay_policy not in {"s1", "s2"}:
         raise ValueError("replay_policy must be s1 or s2")
     if replay_policy == "s1":

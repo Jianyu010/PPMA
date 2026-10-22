@@ -8,6 +8,7 @@ an empty one (#461).
 import argparse
 import asyncio
 import logging
+import math
 import socket
 import sqlite3
 import sys
@@ -239,6 +240,10 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--backup-dir applies to the default path; the fake profile keeps nothing")
         if args.backup_interval <= 0:
             parser.error("--backup-interval must be a positive number of seconds")
+        if args.agent_timeout is not None and not (
+            math.isfinite(args.agent_timeout) and args.agent_timeout > 0
+        ):
+            parser.error("--agent-timeout must be a positive, finite number of seconds")
         if args.cassette_reuse and args.inference != "record":
             parser.error("--cassette-reuse is only valid with --inference record")
         if args.synthetic and args.inference != "record":

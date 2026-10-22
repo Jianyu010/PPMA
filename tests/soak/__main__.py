@@ -26,6 +26,7 @@ from typing import Any
 
 from ppma.bootstrap import build
 from ppma.bootstrap.wiring import AGENTS
+from ppma.hyper_agent.ports.ask import DEFAULT_ASK_SECONDS
 from tests.soak import driver
 from tests.soak.checks import run_checks
 from tests.soak.metrics import measure
@@ -53,14 +54,27 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="report directory")
     parser.add_argument("--previous", type=Path, default=None, help="default: newest in --out")
-    # Above two 120 s asks (one re-ask) plus a lane backoff, so one slow answer is not a stall.
-    parser.add_argument("--stall-seconds", type=float, default=600.0)
+    # Derived from the configured ask limit (see ``_stall_seconds``), so one slow answer is not a
+    # stall. ``--agent-timeout`` is parsed above, so the guard follows it (#564).
+    parser.add_argument("--stall-seconds", type=float, default=None)
     parser.add_argument("--phase-timeout", type=float, default=3600.0)
     parser.add_argument("--drain-timeout", type=float, default=1800.0)
     parser.add_argument(
         "--max-calls", type=int, default=None, help="cap on the night's live model calls"
     )
     return parser
+
+
+def _stall_seconds(args: argparse.Namespace) -> float:
+    """The driver's stall guard: above two asks (one re-ask) plus a lane backoff (#564).
+
+    At the 120 s default that is 600 s; a longer ``--agent-timeout`` raises it with the ask, so a
+    model answering within its configured bound is never reported as stalled.
+    """
+    if args.stall_seconds is not None:
+        return float(args.stall_seconds)
+    ask = args.agent_timeout if args.agent_timeout is not None else DEFAULT_ASK_SECONDS
+    return max(600.0, 2 * ask + 120.0)
 
 
 async def night(args: argparse.Namespace, *, report_path: Path) -> dict[str, Any]:
@@ -72,6 +86,7 @@ async def night(args: argparse.Namespace, *, report_path: Path) -> dict[str, Any
         report_path.parent, before=report_path, agent=args.agent, agent_model=args.agent_model
     )
     started = datetime.now(UTC)
+    stall_seconds = _stall_seconds(args)
     with tempfile.TemporaryDirectory(prefix="ppma-soak-") as data:
         app = build(
             "default",
@@ -89,7 +104,7 @@ async def night(args: argparse.Namespace, *, report_path: Path) -> dict[str, Any
         async with app.router.lifespan_context(app):
             seen = await driver.play(
                 app,
-                stall_seconds=args.stall_seconds,
+                stall_seconds=stall_seconds,
                 phase_timeout=args.phase_timeout,
                 drain_timeout=args.drain_timeout,
             )
@@ -99,6 +114,8 @@ async def night(args: argparse.Namespace, *, report_path: Path) -> dict[str, Any
         "agent": args.agent,
         "agent_model": args.agent_model,
         "max_calls": args.max_calls,
+        "agent_timeout": args.agent_timeout,
+        "stall_seconds": stall_seconds,
         "inference": args.inference,
         "cassette": str(cassette) if args.inference != "live" else None,
         "git_head": git_head(),

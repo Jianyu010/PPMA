@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -87,8 +88,8 @@ class CallPolicyAgent:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         ask_seconds: float = DEFAULT_ASK_SECONDS,
     ) -> None:
-        if ask_seconds <= 0:
-            raise ValueError("CallPolicyAgent.ask_seconds must be positive")
+        if not math.isfinite(ask_seconds) or ask_seconds <= 0:
+            raise ValueError("CallPolicyAgent.ask_seconds must be a positive, finite number")
         self._inner = inner
         self._clock = clock
         self._policy = policy
