@@ -54,7 +54,7 @@ globalThis.fetch = async (path, init) => {
   if (path === "/_local/filters")
     return new Response(JSON.stringify({ space: "me", filters: rows }));
   rows[0].status = "lifted"; rows[0].lifted_at = new Date().toISOString();
-  rows[0].lifted_reason = "the owner stopped this filter on the Privacy page";
+  rows[0].lifted_reason = "the owner stopped this filter in Configure app";
   return new Response(JSON.stringify(
     { space: "me", filter_id: "routine-code", decision_id: "01DEC", released: 50 }));
 };

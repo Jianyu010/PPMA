@@ -38,7 +38,7 @@ from ppma_contracts.envelope import Message
 
 NOISE_WAKE_EVERY = timedelta(days=1)
 
-OWNER_LIFT_REASON = "the owner stopped this filter (Stop filtering)"
+OWNER_LIFT_REASON = "the owner stopped this filter in Configure app"
 """``lifted_reason`` of a filter the owner lifted (ADR-0042 Amendment 2)."""
 
 
@@ -259,7 +259,7 @@ class Filtering:
             return decision(
                 decision_id,
                 rationale=(
-                    f"the owner stopped intake filter {filter_id} ({found.match})"
+                    f"the owner stopped intake filter {filter_id} ({found.match}) in Configure app"
                     + (f", reading {again} held event(s) again" if again else "")
                 ),
                 basis=(BasisRef("owner", f"filter:{filter_id}"), BasisRef("filter", filter_id)),
