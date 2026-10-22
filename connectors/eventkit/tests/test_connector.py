@@ -950,3 +950,20 @@ async def test_a_reopen_after_a_fail_closed_close_corrects_writable(
         assert ppma.posted[-1]["payload"]["writable"] is True
     finally:
         link.close()
+
+
+@pytest.mark.anyio
+async def test_a_snapshot_saved_without_calendar_ids_is_not_news(
+    ppma: FakePpma, tmp_path: Path
+) -> None:
+    store = FakeStore(events=[dentist(calendar_id="cal-1")])
+    link = _link(store, tmp_path, ppma)
+    try:
+        await link.sync()
+        # What a restart or an upgrade loads: the snapshot keeps no calendar_id.
+        link.state.snapshot.events = {
+            k: replace(e, calendar_id="") for k, e in link.state.snapshot.events.items()
+        }
+        assert await link.sync() == 0
+    finally:
+        link.close()

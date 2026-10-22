@@ -64,9 +64,14 @@ def _same_fact(
     inside ``reveal`` (``(from, until)``, right after a flip) are compared with ``writable``, so
     what PPMA is about to plan around is corrected; past events are left alone.
     """
+    unsaved = {"calendar_id": None} if not before.calendar_id else {}
+    """The saved snapshot does not keep ``calendar_id`` (nor ``writable``): a snapshot loaded from
+    disk, after an upgrade or a restart, reads it as empty, which is not a change."""
     if reveal is not None and reveal[0] <= after.start < reveal[1]:
-        return event_payload(before) == event_payload(after)
-    return {**event_payload(before), "writable": None} == {**event_payload(after), "writable": None}
+        masked = {**unsaved}
+        return {**event_payload(before), **masked} == {**event_payload(after), **masked}
+    mask = {**unsaved, "writable": None}
+    return {**event_payload(before), **mask} == {**event_payload(after), **mask}
 
 
 def reminder_payload(item: Reminder) -> dict[str, Any]:
