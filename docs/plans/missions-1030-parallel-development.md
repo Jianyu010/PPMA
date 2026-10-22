@@ -29,7 +29,7 @@ be agreed before implementation.
 
 | Module | Owner | Files/responsibility | Independent offline acceptance |
 |---|---|---|---|
-| Route records, scope checks and Core lifecycle transactions | Core/Host | Core-owned task/route state, commit and Worker integration; storage-port changes if needed | Fake requests cover allowed/denied scopes, revisions, epochs, atomic pause/revoke and restart state |
+| Route records, scope checks and Core lifecycle transactions | Core/Host | Core-owned task/route/resource locks, commit and Worker integration; storage-port changes if needed | Fake requests cover allowed/denied scopes, intersecting/unknown resource locks, revisions, epochs, atomic pause/revoke and restart state |
 | Typed Core message routing | Core/Host | Core facade routing and decision dependencies | Fake reports/controls show mechanical updates need no model; new facts still reach ingestion |
 | Missions proxy and task_manager | Missions | New modules under missions/ and tests/missions/; cache and delegation logic | Fake Core and execution peers cover subscriptions, cache reconciliation, duplicate input and reporting |
 | Ingress fan-out and reliable mailbox transport | Core/Host | runtime/ingress/, Host delivery/recovery and guardrails; final bootstrap wiring | Fake inbox covers normal-Core copy, install gap, retry/dedup, revoked clearance and crash replay |

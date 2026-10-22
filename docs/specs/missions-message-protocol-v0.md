@@ -58,7 +58,7 @@ if attempt/epoch still match. Check deduplication before revision validation on 
 
 | Type | Required body | Core handling |
 |---|---|---|
-| `route.request` | `scope_id`, `operation: install/retire`, explicit matcher for install or `route_id` for retire, `reason`, requested expiry; optional `backfill_start_sequence` and backfill range | Validate scope, revision, epoch and matcher; commit in-scope request mechanically; out-of-scope request creates a durable decision request, never an active route |
+| `route.request` | `scope_id`, `operation: install/retire`, explicit matcher for install or `route_id` for retire, `reason`, requested expiry; optional `backfill_start_sequence` and bounded backfill range | Validate scope, revision, epoch and matcher; commit an in-scope request mechanically; an out-of-scope request creates a durable decision request, never an active route |
 | `execution.status` | `status: starting/running/waiting/stopped/failed/unknown`, `status_sequence`, optional wait reason, observed resource refs | Validate current attempt, epoch, monotonic per-attempt sequence and allowed transition; commit operational state without model calls |
 | `control.result` | `control_message_id`, `result: stopped/applied/unsupported/failed/unknown`, execution handle reference where applicable, bounded diagnostics ref | Correlate to current control and attempt; only verified `stopped` resolves pause; applied means the specific allowed control was applied, not external effects succeeded |
 | `input.progress` | Stable delivery keys, `phase: received/processing/processed/failed/unknown`, evidence refs for processed, resource versions | Track input progress. `processed` is an agent claim accepted only after Core validation/review; it does not prove external effects or task completion |
@@ -93,7 +93,8 @@ again immediately before an actual engine send. A received start is not a comple
 
 TaskSnapshot contains `space`, `task_id`, `work_key`, Worker key/partition reference,
 `task_revision`, `owner_epoch`, task lifecycle, current dispatch/attempt binding if any,
-scope/route summaries including each route's revision and committed `start_sequence`, pending count/backlog indicator, execution capabilities and last applied
+Core-owned resource lock references, scope/route summaries including each route's revision and
+committed `start_sequence`, pending count/backlog indicator, execution capabilities and last applied
 control ID. Lifecycle is `ready/running/waiting/pausing/paused/revoked/completed/failed`;
 `unknown` is a separate execution condition, not a successful pause or a terminal task status.
 Worker's existing status enum is not silently replaced with this task enum. Scope summaries
@@ -143,12 +144,29 @@ available under the relevant revision. New permission decisions still come from 
 
 ## 7. Example: subscribe and pause
 
-Core captures the ledger sequence at which it durably records a route request as the default
-`start_sequence`. Host scans from that committed point before joining live delivery; it never
-infers the boundary from wall-clock time. Older history requires `backfill_start_sequence` and an
-explicit bounded range. Both must fit a grant that explicitly authorizes historical access. Core
-stores the chosen sequence in the route record and returns it in `route.result` and TaskSnapshot.
-No whole-history scan is implicit. A mission cannot extend its own grant to read older history.
+Core chooses the default `start_sequence` at the commit that authorizes and activates the route,
+not when it first records a request awaiting Commander approval. For an in-scope route these
+commits may be one transaction. For a deferred request, the approval commit's ledger sequence is
+the boundary; events before approval are excluded unless explicit backfill is authorized. Host
+never infers the boundary from wall-clock time. Older history requires `backfill_start_sequence`
+and a bounded range covered by a grant that explicitly permits historical access. Core stores
+the chosen sequence in the route record and includes it in the later `route.result` and
+TaskSnapshot, not in the synchronous SubmitReceipt. No whole-history scan is implicit.
+
+To avoid a gap while installing the route, Host establishes an atomic handoff from the committed
+sequence to live delivery, or starts overlapping ledger-scan and live readers from that same
+sequence. It deduplicates both streams by `(task_id, event_id, input_kind)` before accepting an
+input. A scan-then-subscribe sequence without overlap or a durable buffer is invalid: an event
+could arrive between the two and be lost. Recovery reconstructs both consumers and resumes from
+the committed cursor.
+
+Concurrency uses Core-owned canonical resource locks, not just task/work key string equality.
+The app connector supplies stable resource identities and explicit aliases; identical app objects
+must normalize to the same lock key. A task acquires all locks for resources it can affect. Tasks
+with intersecting locks queue, even when their work keys differ or they claim disjoint effects.
+Unknown/un-normalizable identities take a space-wide unknown-resource lock that conflicts with
+every active task. Known disjoint lock sets may proceed independently. Missions cannot declare
+their own lock sets disjoint.
 
 Every execution-scoped control and message carries both execution IDs. `start` and `resume` name
 the new pair allocated by Core/Host before delivery. A pause or execution-specific update names
@@ -166,9 +184,11 @@ identities are distinct.
 The following values are illustrative aliases; production IDs use the envelope's ULID rule.
 
 1. Core has committed task T, revision 4, owner epoch 1 and scope G allowing repo A CI events.
-   Missions submits route.request M1 for PR42. Core captures ledger sequence 80 and returns
-   committed, commit C5, revision 5, route R and `start_sequence: 80`.
-2. Host installs R and scans from 80 before joining live delivery. route.result announces active.
+   Missions submits route.request M1 for PR42. SubmitReceipt returns committed, commit C5 and
+   task revision 5. A separate route.result later carries route R and `start_sequence: 80`.
+2. Host later reports the committed route result with R and sequence 80. It uses an atomic handoff
+   or overlapping readers from 80, deduplicates their inputs, and announces active only after
+   installation/recovery reaches the live tail.
    CI event E arrives normally at Core and independently as event.input D to Missions.
 3. Missions returns received for D. It later submits input.progress processing/processed with
    actual evidence. The receipt alone does not cause Commander to assume the CI was handled.
@@ -184,6 +204,9 @@ The following values are illustrative aliases; production IDs use the envelope's
 3. Crash after inbox receipt preserves pending work; stop receipt alone never marks paused.
 4. Mixed new facts and decision request wait for ingestion commits; mechanical status stays model-free.
 5. Unsupported inject queues for a later authorized turn; uncertain stop blocks a competing start.
+6. A deferred route starts at its approval commit unless bounded historical access is granted.
+7. Install-time events are not lost between scan and live delivery; overlap is deduplicated.
+8. Duplicate URI aliases and unknown resource identities cannot create conflicting concurrent tasks.
 
 Review this draft with both developers before freezing types. It does not claim executable
 Pydantic schemas, fake peers, tests or production behavior have been implemented. The contract

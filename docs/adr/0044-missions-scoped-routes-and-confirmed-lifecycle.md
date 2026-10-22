@@ -130,11 +130,15 @@ starting points, not measured performance guarantees or authority for a mission 
 Use the app-reported exact work URI (or the existing entry fallback) as `work_key`, following
 ADR-0041. A Core-created `task_id` identifies a continuing assignment; it survives pause/resume
 and several bounded dispatches. It references the existing Worker by its key and partition; do
-not create another transcript/checkpoint store. The first version allows one active task and
-one active delegated execution per work key within a space. All additional assignments for that
-same work key queue, including assignments whose effect scopes appear disjoint; only Core may
-explicitly merge, supersede or finish the current assignment before starting the next. This
-conservative rule makes ownership deterministic while v1 has no trusted effect-scope registry.
+not create another transcript/checkpoint store. Core serializes tasks by canonical resource lock,
+not only by work_key. The connector supplies stable resource identities and explicit aliases;
+aliases that identify the same app object map to the same lock key. A task obtains every lock for
+resources it may affect. A second task queues if its lock set intersects an active task's locks,
+even if it has a different work_key or claims a disjoint effect scope. If resource identity is
+unknown or cannot be canonicalized, the task takes a space-wide unknown-resource lock, which
+conflicts with every active task. This deliberately conservative first version avoids racing on
+one PR reported under two URI forms. Disjoint known resource lock sets can run independently;
+only Core grants/releases locks as task ownership changes.
 
 Retain `dispatch_id` for each bounded delegation. Add `attempt_id` for an actual start/reattachment
 record, not a replacement wire term called job. Resume normally uses a new dispatch and attempt
@@ -222,9 +226,8 @@ expected resource version and input processing state. CI uses the reported commi
 run identity, not arrival time. Old-SHA outcomes remain evidence but do not start a repair of the
 current head. Compare versions through the connector's exact identifiers/order; opaque SHAs
 are not sortable. If the current version or owner is unknown, inspect or ask for a new observation
-instead of guessing. This serialization rule applies to the exact same work key. Different work
-keys may proceed independently when their app-reported resource identities are distinct; declaring
-effect scopes disjoint does not permit concurrent tasks on one work key.
+instead of guessing. Concurrency follows canonical resource locks from §6.1, not string equality
+of work_key or a mission-declared effect scope.
 
 For inspectable execution, the local supervisor emits a 30-second liveness heartbeat without
 model calls. After 90 seconds without evidence of liveness, mark the execution suspect and
