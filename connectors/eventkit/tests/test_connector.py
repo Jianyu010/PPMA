@@ -967,3 +967,43 @@ async def test_a_snapshot_saved_without_calendar_ids_is_not_news(
         assert await link.sync() == 0
     finally:
         link.close()
+
+
+@pytest.mark.anyio
+async def test_the_first_switch_read_after_a_restart_is_not_a_flip(
+    ppma: FakePpma, tmp_path: Path
+) -> None:
+    store = FakeStore(events=[dentist(calendar_id="cal-1")])
+    store.calendar_infos = [CalendarInfo("cal-1", "Xiaohuolong008", "Gmail")]
+    ppma.switched_on = {"cal-1"}
+    link = _link(store, tmp_path, ppma)
+    link.pairing.client = ppma.client()
+    try:
+        await link.refresh_scope()
+        await link.sync()
+    finally:
+        link.close()
+    again = _link(store, tmp_path, ppma)  # a restart: the snapshot is loaded from disk
+    again.pairing.client = ppma.client()
+    try:
+        await again.refresh_scope()
+        assert await again.sync() == 0
+    finally:
+        again.close()
+
+
+@pytest.mark.anyio
+async def test_a_poll_that_ran_before_the_first_read_is_corrected_by_it(
+    ppma: FakePpma, tmp_path: Path
+) -> None:
+    store = FakeStore(events=[dentist(calendar_id="cal-1")])
+    store.calendar_infos = [CalendarInfo("cal-1", "Xiaohuolong008", "Gmail")]
+    ppma.switched_on = {"cal-1"}
+    link = _link(store, tmp_path, ppma)
+    link.pairing.client = ppma.client()
+    try:
+        await link.sync()  # before any read: everything reported closed
+        await link.refresh_scope()
+        assert await link.sync() == 1
+    finally:
+        link.close()

@@ -138,6 +138,8 @@ class Connector:
         redone (#630)."""
         self._reported: list[WriteTargetInfo] | None = None
         self._allowed: set[str] = set()
+        self._synced_blind = False
+        """A poll reported events before any read of the switches (it saw every calendar closed)."""
         self._writable_changed = False
         """A switch flipped: events starting soon are reported again with their new ``writable``."""
         self._scope_read_at: datetime | None = None
@@ -336,6 +338,8 @@ class Connector:
                 save_state(conn, self.state)
             if first or reveal:
                 self._writable_changed = False
+            if self._scope_read_at is None:
+                self._synced_blind = True
             await self.runtime.deliver_outbox()
             return len(changes)
 
@@ -399,7 +403,10 @@ class Connector:
             return
         allowed = {t.id for a in scope.apps if a.app == APP for t in a.targets if t.allowed}
         async with self.lock:  # never lands in the middle of a poll's read and diff
-            if allowed != self._allowed:
+            first_read = self._scope_read_at is None
+            # A first read is a flip only if events were already reported without it; right
+            # after a restart nothing was, and the saved snapshot keeps no ``writable``.
+            if allowed != self._allowed and not (first_read and not self._synced_blind):
                 self._writable_changed = True
             self._allowed = allowed
             self.store.set_allowed(allowed)
