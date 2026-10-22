@@ -650,18 +650,22 @@ others: all) and the most asks in a row (Off 1, Quiet 2, Balanced 3, Active 4, E
 
 Context: `SURFACE_EXTERNAL`, the entry whose `until` passed (`ENTRY`, with its links and open
 work), then `NOW`. `SURFACE_EXTERNAL` is a **relevant slice** of the external surface, not all of
-it (#1169), picked with no model like the gate's (#950, `core/commander/exit_slice.py`): the entry
-itself when it is external, the entries it links to and that link to it, the entries its open or
-held work is also about, the same app's entries, then entries sharing content words with its claim
-(filler words such as "the" or "from" do not count, the gate's stoplist; #1177). An entry with none
-of these is left out even when there is room, and the closest entry (the expiring one, when it is
-external) always stays, even alone over the budget. The ranked entries are added while
+it (#1169), picked with no model like the gate's (#950, `core/commander/exit_slice.py`): the
+entries it links to and that link to it, the entries its open or held work is also about, the same
+app's entries, then entries sharing content words with its claim (filler words do not count, the
+gate's stoplist: articles, pronouns, auxiliaries, modals, prepositions, negations and the like,
+and a contraction or possessive counts as its stem — "it's" is the filler "it", "john's" matches
+"john"; #1177, #1187). The entry itself is left to `ENTRY`, which already shows it with its open
+work, and so is the work about it: a neighbour sharing that work does not re-render its title or
+answer, so neither an oversize line nor a big answer can be sent twice (#1187). An entry with none
+of these is left out even when there is room, and the closest neighbour always stays, even alone
+over the budget. The ranked entries are added while
 the rendered slice stays within `EXIT_SLICE_TOKENS` (about 6k, counted as the surface-size check
 counts); a surface that fits is sent whole, through the stable layout (#677) as before. A slice
 skips the stable layout: each check's slice is another entry's neighbourhood, so a layout keyed by
 the task would rebase on every ask, and spread-out exit checks find the prefix cache cold anyway.
-Rule 13's labels count the entries shown (and what they link to) and the answers of the open work
-hanging on them, nothing else.
+Rule 13's labels count the entries shown (the expiring one among them, and what they link to) and
+the answers of the open work hanging on them, nothing else.
 
 > This situation was expected to stop mattering by now. Decide:
 > - `keep`: it still matters; give a new `until` and why.

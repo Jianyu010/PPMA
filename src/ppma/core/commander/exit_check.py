@@ -1,7 +1,9 @@
 """The exit check: one short ask when an entry's ``until`` passed (spec §9, prompts doc §6).
 
 Context: ``NOW``, the entry with its links and open work (``ENTRY``), and ``SURFACE_EXTERNAL``:
-the whole external surface when it is small, else the entry's neighbourhood (``exit_slice``, #1169).
+the whole external surface when it is small, else the entry's neighbourhood without the entry
+itself and without the work about it, which ``ENTRY`` already shows (``exit_slice``, #1169,
+#1187).
 The verdict is ``keep`` (with a new ``until``), ``act`` (a full decision follows) or ``let_go``.
 A permanent failure of the ask is contained here like a failed wake: the verdict is ``keep``
 for another 24 hours with ``skipped`` set, so the facade records the failure and the entry is
@@ -54,8 +56,13 @@ async def check(
     entry = space_view.entries.get(entry_id)
     if entry is None:
         raise ValueError(f"no entry {entry_id!r} in space {space!r}")
-    shown_entries = exit_slice.select(entry, space_view.external, space_view.open_work)
-    if len(shown_entries) == len(space_view.external) and layouts is not None:
+    whole = exit_slice.fits(space_view.external, space_view.open_work)
+    shown_entries = (
+        list(space_view.external)
+        if whole
+        else exit_slice.select(entry, space_view.external, space_view.open_work)
+    )
+    if whole and layouts is not None:
         surface = prompts.stable_surface_block(
             space, shown_entries, space_view.open_work, layouts, now, task=prompts.EXIT_TASK
         )
@@ -64,7 +71,10 @@ async def check(
         # exit check's slice is a different entry's neighbourhood, so every ask would rebase it
         # and the provider's cache would gain nothing. The slice is small, and exit checks are
         # spread out in time, so their prefix cache is cold anyway (#1169).
-        surface = prompts.surface_block(shown_entries, space_view.open_work)
+        # A slice renders without the entry's own work: ``ENTRY`` shows it (#1187 F1). A whole
+        # surface keeps today's bytes, stable layout and all (#677).
+        work = space_view.open_work if whole else exit_slice.slice_work(entry, space_view.open_work)
+        surface = prompts.surface_block(shown_entries, work)
     blocks = (
         now_block(now),
         prompts.entry_block(entry, space_view.open_work.get(entry_id, ())),
@@ -74,8 +84,10 @@ async def check(
     basis.extend(BasisRef("plugin", ref) for ref in space_view.plugin_refs)
     try:
         shown = {entry_id, *(e.entry_id for e in shown_entries)}
-        # The open work it shows carries its answers: an answering app's own information. Only
-        # work hanging on a shown entry is rendered, so only its answers count (#1169).
+        # The entry itself is named first, so its labels still count for rule 13 though the
+        # slice leaves it to ``ENTRY`` (#1187); the work about it is left to ``ENTRY`` too, and
+        # its answers still count there: an answering app's own information. Only work hanging
+        # on a shown entry is rendered (slice or ENTRY), so only its answers count (#1169).
         sources = (
             *entry_sources(space_view.entries, shown),
             *answer_sources(r for r in space_view.work.values() if shown.intersection(r.about)),
