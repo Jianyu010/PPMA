@@ -143,7 +143,7 @@ labels describe state.
 | `gate/<gate-name>-failed` | Automation | That gate is failing; removed when it passes again. One label per gate failure pattern |
 | `pr/needs-human` | Automation / auto-fix | Auto-fix gave up (N attempts or unresolvable conflict); the agent loop stops |
 | `pr/hold` | Humans only | Auto-merge must not merge, even if green |
-| `pr/still-relevant` | Maintainers only | Re-attests this PR against current main and linked Issue changes; expires after five more merges or another linked Issue update |
+| `pr/still-relevant` | Maintainers only | Optional override: re-attests this PR against current main and linked Issue changes; expires after twenty more merges or another linked Issue update. Never required: the OpenCode relevance re-check attests automatically (#1027) |
 | `pr/no-issue` | Automation | No linked issue; blocks merge |
 | `type/*` (mirrored) | Automation | All `type/*` labels copied from the linked issue(s), for changelogs |
 
@@ -157,16 +157,22 @@ labels describe state.
 6. Never set `pr/*` or `gate/*` labels by hand; they belong to automation.
 7. Do not create labels outside this standard. If a new `area/*` or `gate/*` value is needed, add it to the manifest below in the same PR.
 
-**Old-PR relevance gate (#924).** Five PRs merged into main since a PR was opened (or since
-its last maintainer confirmation), or a subsequent status/metadata event on any same-repo linked
-Issue, forces a renewed maintainer `pr/still-relevant` attestation. The label is meaningful only
-when the GitHub `labeled` event was authored by an `admin`/`maintain` collaborator and occurred
-after the changes under review. Merely keeping an old label is not an approval: remove and re-add
-to renew it. This is in addition to, never instead of, CI/check, hygiene, OpenCode review,
-`merge-gate`, and `pr/hold`. Drafts remain drafts; automatic agents **must not** self-approve.
-The gate recomputes relevance immediately before the merge write, so another PR merged during
-a queued job cannot sneak stale code into main. Changes to linked Issue labels, state, metadata,
-or milestone count even when the Issue remains open; comments alone do not change Issue status.
+**Old-PR relevance gate (#924, automated by #1027).** Twenty PRs merged into main since a PR was
+opened (or since its last relevance attestation), or a subsequent status/metadata event on any
+same-repo linked Issue, makes the PR need a new relevance attestation. The gate gets one
+automatically: the sweep posts an `opencode-relevance:request` comment and re-runs main's OpenCode
+review of the head, which judges the PR against the PRs merged since and the linked Issues'
+current text. A review of the current head that says **still relevant** is the attestation; one
+that says **may be stale** fails `merge-gate` with its reason and a PR comment (deemed not
+related: update and push, or close the PR). At most three re-checks per head; no verdict after
+them fails the gate too. A maintainer
+`pr/still-relevant` label is an optional override, meaningful only when its GitHub `labeled` event
+was authored by an `admin`/`maintain` collaborator after the changes under review (remove and
+re-add to renew). This is in addition to, never instead of, CI/check, hygiene, OpenCode review,
+`merge-gate`, and `pr/hold`. Agents never add the label themselves. The gate recomputes relevance
+immediately before the merge write, so another PR merged during a queued job cannot sneak stale
+code into main. Changes to linked Issue labels, state, metadata, or milestone count even when the
+Issue remains open; comments alone do not change Issue status.
 
 
 ## Repo-specific values

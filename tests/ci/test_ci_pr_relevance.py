@@ -13,13 +13,18 @@ from scripts.ci_gate import GitHub
 from scripts.ci_merge import still_mergeable
 from scripts.ci_pr_relevance import (
     ATTEST,
+    MERGE_THRESHOLD,
     MergeHistory,
+    checkpoint,
+    is_recheckable,
+    is_stale_verdict,
     linked_issues,
     relevance_problems,
 )
 
 OPENED = "2026-10-15T00:00:00Z"
 REVIEWED = "2026-10-17T00:00:00Z"
+AI_AT = "2026-10-19T00:00:00Z"
 
 
 class FakeGitHub:
@@ -33,6 +38,8 @@ class FakeGitHub:
         self.calls: list[str] = []
         self.committed = "2026-10-16T00:00:00Z"
         self.edits: dict[int, str] = {}
+        self.reviews: dict[int, list[dict[str, Any]]] = {}
+        self.review_runs: dict[str, list[dict[str, Any]]] = {}
 
     def call(self, method: str, path: str, body: Any = None) -> Any:
         self.calls.append(path)
@@ -51,6 +58,11 @@ class FakeGitHub:
         raise AssertionError(path)
 
     def pages(self, path: str, key: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
+        if key == "workflow_runs":
+            sha = path.split("head_sha=")[1].split("&")[0]
+            return self.review_runs.get(sha, [])
+        if path.endswith("/reviews"):
+            return self.reviews.get(int(path.split("/")[2]), [])
         assert key is None
         return self.events.get(int(path.split("/")[2]), [])
 
@@ -73,6 +85,38 @@ def merge(date: str) -> dict[str, str]:
     return {"merged_at": date, "updated_at": date}
 
 
+def ai_run(sha: str = "a" * 40, **over: Any) -> dict[str, Any]:
+    return {
+        "event": "pull_request_target",
+        "head_sha": sha,
+        "conclusion": "success",
+        "run_started_at": "2026-10-18T23:00:00Z",
+        "updated_at": "2026-10-19T01:00:00Z",
+        **over,
+    }
+
+
+def ai_review(
+    verdict: str = "current",
+    sha: str = "a" * 40,
+    at: str = AI_AT,
+    reason: str = "",
+    author: str = ci_gate.REVIEW_AUTHOR,
+) -> dict[str, Any]:
+    if verdict == "stale":
+        line = f"**Relevance: ⚠️ may be stale: {reason}**"
+    elif verdict == "current":
+        line = "**Relevance: ✅ still applies to current main and its linked Issues.**"
+    else:
+        line = "**Relevance: not judged.**"
+    body = (
+        "### OpenCode review\n\n**Verdict: ✅ no blocking findings.**\n"
+        f"{line}\n\n<!-- opencode-review:sha={sha} -->\n"
+        f"<!-- opencode-review:relevance={verdict} since={at} -->"
+    )
+    return {"user": {"login": author}, "body": body, "submitted_at": at}
+
+
 def issue_event(name: str, date: str) -> dict[str, Any]:
     return {"event": name, "created_at": date, "label": {"name": "type/enhancement"}}
 
@@ -84,18 +128,18 @@ def test_links_are_scoped_and_parsed_once() -> None:
     ) == {17, 4}
 
 
-def test_under_five_merges_and_unchanged_issue_passes() -> None:
+def test_under_the_threshold_and_unchanged_issue_passes() -> None:
     gh = FakeGitHub()
     gh.issues[17] = {"created_at": "2026-10-01T00:00:00Z"}
     gh.merges = [merge("2026-10-18T00:00:00Z")] * 4
     assert relevance_problems(gh, pr()) == []
 
 
-def test_five_merges_stale_regardless_of_pr_age() -> None:
+def test_threshold_merges_are_stale_regardless_of_pr_age() -> None:
     gh = FakeGitHub()
     gh.issues[17] = {"created_at": "2026-10-01T00:00:00Z"}
-    gh.merges = [merge("2026-10-18T00:00:00Z")] * 5
-    assert "5+ PRs" in relevance_problems(gh, pr())[0]
+    gh.merges = [merge("2026-10-18T00:00:00Z")] * MERGE_THRESHOLD
+    assert f"{MERGE_THRESHOLD}+ PRs" in relevance_problems(gh, pr())[0]
 
 
 @pytest.mark.parametrize(
@@ -142,8 +186,8 @@ def test_maintainer_approval_after_changes_resets_merge_budget() -> None:
     ]
     gh.merges = [merge("2026-10-16T01:00:00Z")] * 8
     assert relevance_problems(gh, pr(attested=True)) == []
-    gh.merges = [merge("2026-10-18T00:00:00Z")] * 5
-    assert "5+ PRs" in relevance_problems(gh, pr(attested=True))[0]
+    gh.merges = [merge("2026-10-18T00:00:00Z")] * MERGE_THRESHOLD
+    assert f"{MERGE_THRESHOLD}+ PRs" in relevance_problems(gh, pr(attested=True))[0]
 
 
 def test_old_label_without_new_human_approval_cannot_clear_issue_update() -> None:
@@ -161,7 +205,7 @@ def test_old_label_without_new_human_approval_cannot_clear_issue_update() -> Non
     assert relevance_problems(gh, pr(attested=True))
 
 
-def test_bot_or_nonmaintainer_label_is_not_attestation() -> None:
+def test_bot_or_nonmaintainer_label_neither_attests_nor_blocks() -> None:
     gh = FakeGitHub()
     gh.issues[17] = {"created_at": "2026-10-01T00:00:00Z"}
     gh.events[23] = [
@@ -172,10 +216,12 @@ def test_bot_or_nonmaintainer_label_is_not_attestation() -> None:
             "actor": {"login": "github-actions[bot]"},
         }
     ]
-    assert "no maintainer" in relevance_problems(gh, pr(attested=True))[0]
+    # The label is optional (#1027): unattested, the PR is judged as if it had none.
+    assert relevance_problems(gh, pr(attested=True)) == relevance_problems(gh, pr())
+    assert checkpoint(gh, pr(attested=True)) == OPENED
     gh.events[23][0]["actor"]["login"] = "user"
     gh.permission = "write"
-    assert "no maintainer" in relevance_problems(gh, pr(attested=True))[0]
+    assert relevance_problems(gh, pr(attested=True)) == relevance_problems(gh, pr())
 
 
 def test_missing_linked_issue_fails_closed() -> None:
@@ -304,8 +350,8 @@ def test_merge_history_cached_in_sweep_but_new_preflight_reads_again() -> None:
     assert relevance_problems(gh, pr(), history=history) == []
     assert relevance_problems(gh, {**pr(), "number": 24}, history=history) == []
     assert len([x for x in gh.calls if x.startswith("/pulls?")]) == 1
-    gh.merges = [merge("2026-10-18T00:00:00Z")] * 5
-    assert "5+ PRs" in relevance_problems(gh, pr())[0]
+    gh.merges = [merge("2026-10-18T00:00:00Z")] * MERGE_THRESHOLD
+    assert f"{MERGE_THRESHOLD}+ PRs" in relevance_problems(gh, pr())[0]
 
 
 def test_missing_merge_data_is_blocking_only_for_affected_pr() -> None:
@@ -341,7 +387,7 @@ def test_renewed_attestation_rechecks_ready_route(
 
 def test_no_issue_link_does_not_fake_a_fresh_attestation() -> None:
     gh = FakeGitHub()
-    gh.merges = [merge("2026-10-18T00:00:00Z")] * 5
+    gh.merges = [merge("2026-10-18T00:00:00Z")] * MERGE_THRESHOLD
     assert relevance_problems(gh, pr(linked=""))
 
 
@@ -361,6 +407,130 @@ def test_merge_preflight_rechecks_even_a_green_gate(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(
         "scripts.ci_pr_relevance.relevance_problems",
-        lambda gh, pull: ["5+ PRs merged; renew attestation"],
+        lambda gh, pull: [f"{MERGE_THRESHOLD}+ PRs merged; renew attestation"],
     )
     assert "renew attestation" in str(still_mergeable(cast(GitHub, GH()), 23, "a" * 40))
+
+
+def _stale_pr() -> FakeGitHub:
+    gh = FakeGitHub()
+    gh.issues[17] = {"created_at": OPENED}
+    gh.merges = [merge("2026-10-18T00:00:00Z")] * MERGE_THRESHOLD
+    return gh
+
+
+def test_ai_current_review_after_the_threshold_merges_clears_staleness() -> None:
+    gh = _stale_pr()
+    gh.reviews[23] = [ai_review()]
+    gh.review_runs["a" * 40] = [ai_run()]
+    assert relevance_problems(gh, pr()) == []
+    assert checkpoint(gh, pr()) == AI_AT
+
+
+def test_ai_current_review_on_an_old_head_does_not_clear_staleness() -> None:
+    gh = _stale_pr()
+    gh.reviews[23] = [ai_review(sha="b" * 40)]
+    gh.review_runs["b" * 40] = [ai_run(sha="b" * 40)]
+    assert f"{MERGE_THRESHOLD}+ PRs" in relevance_problems(gh, pr())[0]
+
+
+@pytest.mark.parametrize(
+    "run",
+    [
+        {"event": "push"},
+        {"conclusion": "failure"},
+        {"run_started_at": "2026-10-19T02:00:00Z"},
+        {"updated_at": "2026-10-18T22:00:00Z"},
+    ],
+)
+def test_a_review_not_produced_by_the_review_run_in_its_window_does_not_count(
+    run: dict[str, Any],
+) -> None:
+    gh = _stale_pr()
+    gh.reviews[23] = [ai_review()]
+    gh.review_runs["a" * 40] = [{**ai_run(), **run}]
+    assert f"{MERGE_THRESHOLD}+ PRs" in relevance_problems(gh, pr())[0]
+
+
+def test_ai_stale_review_blocks_naming_its_reason() -> None:
+    gh = _stale_pr()
+    gh.reviews[23] = [ai_review("stale", reason="newer work in #55 already does this")]
+    gh.review_runs["a" * 40] = [ai_run()]
+    problems = relevance_problems(gh, pr())
+    assert "judged this PR stale" in problems[0]
+    assert "newer work in #55 already does this" in problems[0]
+
+
+def test_a_maintainer_label_still_clears_the_threshold_merges() -> None:
+    gh = _stale_pr()
+    gh.events[23] = [
+        {
+            "event": "labeled",
+            "created_at": AI_AT,
+            "label": {"name": ATTEST},
+            "actor": {"login": "maintainer"},
+        }
+    ]
+    assert relevance_problems(gh, pr(attested=True)) == []
+    assert checkpoint(gh, pr(attested=True)) == AI_AT
+
+
+def test_only_merge_and_issue_staleness_are_recheckable() -> None:
+    assert is_recheckable(
+        f"{MERGE_THRESHOLD}+ PRs merged since the last relevance review; "
+        "the OpenCode review re-checks it automatically"
+    )
+    assert is_recheckable(
+        "linked Issue #17 changed since the last relevance review; "
+        "the OpenCode review re-checks it automatically"
+    )
+    assert is_recheckable("linked Issue #17 requirements edited since the last relevance review")
+    assert not is_recheckable("the OpenCode relevance re-check judged this PR stale: x")
+    assert not is_recheckable(f"PR head changed after the last `{ATTEST}` confirmation")
+    assert not is_recheckable("merge history could not be verified (HTTPError)")
+
+
+def test_ai_stale_review_fails_a_pr_below_the_threshold() -> None:
+    # F1: the reviewer deeming the head not related fails it, however few merges landed.
+    gh = FakeGitHub()
+    gh.issues[17] = {"created_at": OPENED}
+    gh.reviews[23] = [ai_review("stale", reason="#55 already does this")]
+    gh.review_runs["a" * 40] = [ai_run()]
+    assert "judged this PR stale: #55 already does this" in relevance_problems(gh, pr())[0]
+    # A maintainer label newer than the verdict overrides it.
+    gh.events[23] = [
+        {
+            "event": "labeled",
+            "created_at": "2026-10-19T12:00:00Z",
+            "label": {"name": ATTEST},
+            "actor": {"login": "maintainer"},
+        }
+    ]
+    gh.committed = "2026-10-18T00:00:00Z"
+    assert relevance_problems(gh, pr(attested=True)) == []
+
+
+def test_a_stale_reason_quoting_a_recheckable_problem_is_still_a_stale_verdict() -> None:
+    # F3: the reason is model text; it cannot turn the failure into a re-check request.
+    gh = FakeGitHub()
+    gh.issues[17] = {"created_at": OPENED}
+    quoted = f"{MERGE_THRESHOLD}+ PRs merged since the last relevance review"
+    gh.reviews[23] = [ai_review("stale", reason=quoted)]
+    gh.review_runs["a" * 40] = [ai_run()]
+    problem = relevance_problems(gh, pr())[0]
+    assert is_stale_verdict(problem)
+    assert not is_recheckable(problem)
+
+
+@pytest.mark.parametrize("error", [urllib.error.URLError("reset"), TimeoutError("slow")])
+def test_an_unreadable_ai_verdict_is_no_attestation_not_a_crash(error: Exception) -> None:
+    # F13: a network error reading reviews leaves this PR unattested; the sweep goes on.
+    gh = _stale_pr()
+
+    def pages(path: str, key: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
+        if key == "workflow_runs" or path.endswith("/reviews"):
+            raise error
+        return gh.events.get(int(path.split("/")[2]), [])
+
+    gh.pages = pages  # type: ignore[method-assign]  # a fake whose reads fail
+    assert f"{MERGE_THRESHOLD}+ PRs" in relevance_problems(gh, pr())[0]
