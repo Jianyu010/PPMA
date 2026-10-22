@@ -1,0 +1,161 @@
+"""#1092: a read-only calendar item is never moved or deleted, only added beside.
+
+``eventkit`` senses every calendar but writes only PPMA's own. An event in the user's Gmail
+calendar therefore carries ``ppma: false`` and the entry says so in plain words. The Commander
+must not issue ``move_block``/``remove_block`` for it, nor offer either as a ``ui.ask`` option:
+it adds the new event to PPMA's calendar and lets the user change the original themselves.
+"""
+
+import asyncio
+from typing import Any
+
+from ppma.core.commander.proposal import CommandProposal
+from ppma.core.surface.entry import Claim, EventSource
+from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma.storage.adapters.memory import InMemoryStateStore
+from ppma_contracts.manifest import AppManifest, ToolDecl, ToolEffect
+from tests.core.commander.helpers import (
+    SPACE,
+    clock,
+    command,
+    commander,
+    decide,
+    entry,
+    entry_delta,
+    seed,
+    seed_system,
+    woke,
+)
+
+EVENTKIT = "eventkit"
+MOVE = "eventkit.move_block"
+REMOVE = "eventkit.remove_block"
+ADD = "eventkit.add_block"
+ITEM = "gmail-event-1"
+FACT = "In your Gmail calendar; PPMA can read it but not change it."
+
+
+def eventkit_manifest() -> AppManifest:
+    def tool(name: str, effect: ToolEffect) -> ToolDecl:
+        return ToolDecl(
+            name=name,
+            description=name,
+            input_schema={"type": "object", "properties": {}},
+            effect=effect,
+            reversible=effect is not ToolEffect.DELETE,
+        )
+
+    return AppManifest(
+        app=EVENTKIT,
+        version="1.0.0",
+        display_name="Calendar & Reminders",
+        tools=(
+            tool(ADD, ToolEffect.CREATE),
+            tool(MOVE, ToolEffect.UPDATE),
+            tool(REMOVE, ToolEffect.DELETE),
+        ),
+    )
+
+
+def read_only() -> Any:
+    return entry(
+        "s1",
+        f"Tennis with Alex on Saturday. {FACT}",
+        category="commitment",
+    ).model_copy(
+        update={
+            "claim": Claim(
+                text=f"Tennis with Alex on Saturday. {FACT}",
+                data={"id": ITEM, "changeable": False, "calendar": "Gmail", "ppma": False},
+            ),
+            "source_app": EVENTKIT,
+            "shaped_by": (EventSource(app=EVENTKIT, type="eventkit.event_added"),),
+        },
+    )
+
+
+def writable() -> Any:
+    item = read_only()
+    return item.model_copy(
+        update={"claim": Claim(text="Tennis with Alex on Saturday.", data={"id": "ppma-1"})}
+    )
+
+
+async def _wake(commands: list[dict[str, Any]], item: Any = None) -> CommandProposal:
+    state = InMemoryStateStore(clock=clock)
+    await seed_system(state, (eventkit_manifest(),))
+    await seed(state, SPACE, [entry_delta(item or read_only())])
+    agent = FakeAgent({"command.decide": decide(commands=commands)}, clock=clock)
+    return await commander(state, agent).wake(SPACE, woke())
+
+
+def _unmet(proposal: CommandProposal) -> list[tuple[str, str | None]]:
+    return [(ref.ref, ref.note) for ref in proposal.basis if ref.kind == "unmet"]
+
+
+def _tool(type_: str, args: dict[str, Any], about: tuple[str, ...] = ("s1",)) -> dict[str, Any]:
+    return command(EVENTKIT, type_, args, about=about)
+
+
+def test_move_and_remove_of_a_read_only_event_are_dropped_with_the_reason() -> None:
+    move = _tool(MOVE, {"id": ITEM, "start": "2026-10-17T14:00:00Z", "end": "2026-10-17T15:00:00Z"})
+    remove = _tool(REMOVE, {"id": ITEM})
+    add = _tool(
+        ADD,
+        {
+            "title": "Meeting with colleague",
+            "start": "2026-10-17T10:00:00Z",
+            "end": "2026-10-17T11:00:00Z",
+        },
+    )
+    proposal = asyncio.run(_wake([move, remove, add]))
+
+    assert [draft.type for draft in proposal.commands] == [ADD]
+    unmet = _unmet(proposal)
+    assert [ref for ref, _ in unmet] == [f"{EVENTKIT}.{MOVE}", f"{EVENTKIT}.{REMOVE}"]
+    for _, note in unmet:
+        assert note is not None
+        assert "not change" in note
+        assert ADD in note
+        assert "move or delete the original" in note
+
+
+def test_a_move_is_allowed_on_a_changeable_item() -> None:
+    move = _tool(
+        MOVE,
+        {"id": "ppma-1", "start": "2026-10-17T14:00:00Z", "end": "2026-10-17T15:00:00Z"},
+    )
+    proposal = asyncio.run(_wake([move], writable()))
+    assert [draft.type for draft in proposal.commands] == [MOVE]
+    assert _unmet(proposal) == []
+
+
+def test_an_ask_that_offers_to_move_or_delete_the_read_only_item_is_dropped() -> None:
+    ask = _tool(
+        "ui.ask",
+        {
+            "question": "What should happen to the tennis block?",
+            "options": ["Move it", "Delete it"],
+        },
+    )
+    proposal = asyncio.run(_wake([ask]))
+    assert proposal.commands == ()
+    ((ref, note),) = _unmet(proposal)
+    assert ref == f"{EVENTKIT}.ui.ask"
+    assert note is not None
+    assert "not change" in note
+    assert ADD in note
+    assert "move or delete the original" in note
+
+
+def test_an_ask_may_offer_adding_it_and_the_user_changing_the_original() -> None:
+    ask = _tool(
+        "ui.ask",
+        {
+            "question": "Add the colleague's meeting to your PPMA calendar?",
+            "options": ["Add it to my PPMA calendar", "I'll move the tennis block myself"],
+        },
+    )
+    proposal = asyncio.run(_wake([ask]))
+    assert [draft.type for draft in proposal.commands] == ["ui.ask"]
+    assert _unmet(proposal) == []

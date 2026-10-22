@@ -113,6 +113,7 @@ from ppma.core.commander.plans import PlanOp
 from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.tools import (
     awaits_answer,
+    changes_item,
     check_command,
     holding_tool,
     qualified_type,
@@ -125,7 +126,7 @@ from ppma.core.flow import check as flow_check
 from ppma.core.flow.content import ContentIndex
 from ppma.core.flow.labels import Pair, entry_sources, flow_of
 from ppma.core.records import INBOX_APP
-from ppma.core.surface.entry import EventSource, Unplaced
+from ppma.core.surface.entry import Entry, EventSource, Unplaced
 from ppma.core.surface.holding import INTERNAL_PREFIX
 from ppma.core.workers.bound import dispatch_work
 from ppma.hyper_agent.ports.harness import Budget, ContextItem
@@ -157,6 +158,74 @@ PPMA's own record of why, written over the whole surface, not an answer for the 
 
 RULE_2_TITLE = "About your request"
 """The rule 2 notice's title."""
+
+READ_ONLY_ACTIONS = ("move", "delete", "remove", "reschedule", "cancel")
+"""Words in a ``ui.ask`` that offer changing a read-only item (#1092)."""
+
+READ_ONLY_SELF = ("yourself", "myself", "on your own", "your self")
+"""Words that leave the change to the user: asking that is the allowed fallback (#1092)."""
+
+READ_ONLY_REASON = (
+    "withheld: {entry_id} is {fact}; add the new event to PPMA's calendar "
+    "(`eventkit.add_block`) and ask the user to move or delete the original themselves"
+)
+"""Why a move/remove on a read-only item is dropped, and what to do instead (#1092)."""
+
+READ_ONLY_ASK_REASON = (
+    "withheld: {entry_id} is {fact}, so do not offer moving or deleting it; add the new event "
+    "to PPMA's calendar (`eventkit.add_block`) and ask the user to move or delete the original "
+    "themselves"
+)
+"""Why an ask that offers moving/deleting a read-only item is dropped (#1092)."""
+
+
+def is_read_only(entry: Entry) -> bool:
+    """Whether the Core marked the entry's item as readable but not changeable (#1092)."""
+    return entry.claim.data.get("changeable") is False
+
+
+def read_only_fact(entry: Entry) -> str:
+    """The plain fact a read-only entry carries: where it lives and what PPMA may do."""
+    data = entry.claim.data
+    calendar = data.get("calendar")
+    if isinstance(calendar, str) and calendar.strip():
+        where = f"in your {calendar.strip()} calendar"
+    else:
+        listing = data.get("list")
+        where = (
+            f"in your {listing.strip()} list"
+            if isinstance(listing, str) and listing.strip()
+            else ""
+        )
+    ability = "PPMA can read it but not change it"
+    return f"{where}; {ability}" if where else ability
+
+
+def names_item(entry: Entry, item_id: str) -> bool:
+    """Whether the entry's data names this item (its id, or the work URI an app reports)."""
+    folded = item_id.casefold()
+    return any(
+        isinstance(value, str) and value.strip().casefold() == folded
+        for key, value in entry.claim.data.items()
+        if key in ("id", "work")
+    )
+
+
+def _ask_offers_change(answered: CommandAnswer) -> bool:
+    """Whether a ``ui.ask`` offers PPMA moving/deleting a read-only item (#1092).
+
+    The user changing the original is the allowed fallback: an option saying "yourself" or
+    "myself" is not PPMA doing it. The question is read too: "move or delete the tennis block?"
+    offers it even without options.
+    """
+    parts = [str(answered.args.get("question", ""))]
+    options = answered.args.get("options")
+    if isinstance(options, list):
+        parts.extend(str(option) for option in options)
+    text = " ".join(parts).casefold()
+    if not any(action in text for action in READ_ONLY_ACTIONS):
+        return False
+    return not any(allowed in text for allowed in READ_ONLY_SELF)
 
 
 @dataclass(frozen=True, slots=True)
@@ -351,6 +420,46 @@ class _Assembly:
             )
         return None
 
+    def _read_only_entries(self, answered: CommandAnswer) -> list[tuple[str, Entry]]:
+        """The read-only entries this command names, by ``about``/``premises`` or item id."""
+        found: list[tuple[str, Entry]] = []
+        named = (*answered.about, *answered.premises)
+        for entry_id in dict.fromkeys(named):
+            entry = self._view.entries.get(entry_id)
+            if entry is not None and entry.active and is_read_only(entry):
+                found.append((entry_id, entry))
+        item_id = answered.args.get("id")
+        if isinstance(item_id, str) and item_id.strip():
+            for entry_id, entry in sorted(self._view.entries.items()):
+                if (
+                    entry.active
+                    and is_read_only(entry)
+                    and names_item(entry, item_id.strip())
+                    and all(entry_id != seen for seen, _ in found)
+                ):
+                    found.append((entry_id, entry))
+        return found
+
+    def _read_only_note(self, answered: CommandAnswer) -> str | None:
+        """Why a change to a read-only item is withheld, or ``None`` (#1092).
+
+        Never move or delete what the app can only read: add the new event to PPMA's calendar
+        and ask the user to change the original themselves. An ask may offer that fallback, but
+        never PPMA moving or deleting the item.
+        """
+        found = self._read_only_entries(answered)
+        if not found:
+            return None
+        if answered.type == UI_ASK:
+            if not _ask_offers_change(answered):
+                return None
+            entry_id, entry = found[0]
+            return READ_ONLY_ASK_REASON.format(entry_id=entry_id, fact=read_only_fact(entry))
+        if not changes_item(answered.target, answered.type, self._view.manifests):
+            return None
+        entry_id, entry = found[0]
+        return READ_ONLY_REASON.format(entry_id=entry_id, fact=read_only_fact(entry))
+
     def command(
         self, answered: CommandAnswer, *, rationale: str | None = None, fixed_text: bool = False
     ) -> bool:
@@ -378,6 +487,8 @@ class _Assembly:
             reason = self._premise_note(answered.premises, to_user=to_user)
         if reason is None and not to_user:
             reason = self._effect_note(answered.about)
+        if reason is None:
+            reason = self._read_only_note(answered)
         bound = self.rule15.bound((*answered.about, *answered.premises), (answered.args,))
         if holding_tool(answered.target, answered.type, self._view.manifests) is None:
             # telling or asking about the work uses it too: only a claim or release does not
