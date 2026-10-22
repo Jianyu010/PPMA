@@ -160,9 +160,6 @@ PPMA's own record of why, written over the whole surface, not an answer for the 
 RULE_2_TITLE = "About your request"
 """The rule 2 notice's title."""
 
-READ_ONLY_ACTIONS = ("move", "delete", "remove", "reschedule", "cancel")
-"""Words in a ``ui.ask`` that offer changing a read-only item (#1092)."""
-
 READ_ONLY_SELF = ("yourself", "myself", "on your own", "your self", "you do it")
 """Words that leave the change to the user: asking that is the allowed fallback (#1092)."""
 
@@ -223,9 +220,12 @@ def names_item(entry: Entry, item_id: str) -> bool:
     )
 
 
-_OFFER = re.compile(r"\b(?:" + "|".join(READ_ONLY_ACTIONS) + r")(?:s|ing)?\b")
+_OFFER = re.compile(
+    r"\b(?:mov(?:e|es|ing)|delet(?:e|es|ing)|remov(?:e|es|ing)|reschedul(?:e|es|ing)"
+    r"|cancel(?:s|ing|ling)?)\b"
+)
 """An action word as an offer ("move it", "moving it"), not a report of what happened
-("cancelled", "moved"): whole words only (#1092 review F10)."""
+("cancelled", "moved"): whole words only, gerunds included (#1092 review F10, F12)."""
 
 
 def _offers_change(text: str) -> bool:

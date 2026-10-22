@@ -89,7 +89,9 @@ _FACT_SENTENCE = re.compile(
 def _cleared(entry: Entry) -> Entry:
     """The entry without the read-only mark: the owner has since allowed changes (#1094)."""
     data: dict[str, JsonValue] = {
-        key: value for key, value in entry.claim.data.items() if key not in ("changeable", "ppma")
+        key: value
+        for key, value in entry.claim.data.items()
+        if key not in ("changeable", "ppma", "calendar", "list")
     }
     text = _FACT_SENTENCE.sub("", entry.claim.text).rstrip()
     return entry.model_copy(update={"claim": Claim(text=text, data=data)})

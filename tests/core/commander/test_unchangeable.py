@@ -252,3 +252,10 @@ def test_a_question_that_only_reports_what_happened_is_kept() -> None:
     )
     proposal = asyncio.run(_wake([ask]))
     assert [draft.type for draft in proposal.commands] == ["ui.ask"]
+
+
+def test_a_gerund_offer_is_caught_too() -> None:
+    ask = _tool("ui.ask", {"question": "What now?", "options": ["Moving it to 3pm", "No"]})
+    assert asyncio.run(_wake([ask])).commands == ()
+    ask = _tool("ui.ask", {"question": "Deleting the tennis block?", "options": ["Yes", "No"]})
+    assert asyncio.run(_wake([ask])).commands == ()

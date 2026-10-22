@@ -1079,6 +1079,7 @@ async def test_an_item_moved_into_ppmas_own_calendar_loses_the_mark() -> None:
     )
     assert mark_unchangeable(entries, [moved])
     assert "changeable" not in entries["e0001"].claim.data
+    assert "calendar" not in entries["e0001"].claim.data
 
 
 async def test_a_second_container_replaces_the_fact_instead_of_adding_one() -> None:
