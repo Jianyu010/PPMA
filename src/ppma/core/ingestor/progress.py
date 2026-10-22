@@ -58,6 +58,10 @@ class GateCheckpoint(BaseModel):
     patterns: tuple[str, ...] = ()
     """The event's intake-filter patterns (``core.filters.patterns_of``), counted once against
     this verdict in the commit that records it (ADR-0042). Empty for an event never filtered."""
+    labels: tuple[str, ...] | None = None
+    """The labels of the ask that wrote ``reason`` (#447 review F4): the summary is model text,
+    so a continuation that carries it must be stamped as the gate's ask was. ``None`` for a
+    checkpoint recorded before this field: the summary then counts as every sensitive label."""
 
 
 class EarlyWake(BaseModel):

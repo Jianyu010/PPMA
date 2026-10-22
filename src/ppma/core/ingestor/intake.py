@@ -14,7 +14,7 @@ must place.
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 
-from ppma.core.asking import Asks, Cost, now_block
+from ppma.core.asking import Asks, Cost, Reduction, now_block
 from ppma.core.ingestor import prompts
 from ppma.core.ingestor.answers import IntakeAnswer, JurisdictionAnswer
 from ppma.core.ingestor.extract import Extracted, keep_known
@@ -81,13 +81,14 @@ async def run_intake(
     surfaces: Surfaces,
     verbs: Mapping[str, Verb],
     categories: Mapping[str, Category],
+    reduction: Reduction,
 ) -> tuple[Extracted, JurisdictionAnswer, Cost]:
     """One ``ingest.intake`` ask: a user event's records and what they do to memory, together.
 
     Returns what the two-call path returns: the kept records with their notes, the jurisdiction
-    answer (``unplaced`` always empty, rule 12) and the cost of the ask.
+    answer (``unplaced`` always empty, rule 12) and the cost of the ask. ``reduction`` is the
+    ask's surface part and fixed labels (#447).
     """
-    external, internal = surfaces.blocks(now=now, task=prompts.INTAKE)
     answer, raw = await asks.json(
         prompts.INTAKE,
         prompts.resisted(prompts.USER_INTAKE_FRAMING, surfaces.resistance()),
@@ -95,14 +96,14 @@ async def run_intake(
         IntakeAnswer,
         context=[
             now_block(now),
-            external,
-            internal,
+            *reduction.part.blocks,
             prompts.event_block(message),
             prompts.verbs_block(verbs.values()),
             prompts.categories_block(categories.values(), full=True),
         ],
         attachments=attachments,
         budget=prompts.INTAKE_BUDGET,
+        reduction=reduction,
     )
     kept, notes = keep_known(answer.records, categories)
     apply, dropped = _remap(answer.apply, answer.records, kept, verbs)

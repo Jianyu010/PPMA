@@ -5,6 +5,12 @@ Every Ingestor stage, the Commander, the exit check and the trimming pass build 
 context blocks, and parse the JSON answer into a Pydantic answer model. ``Cost`` sums the
 calls and tokens of the asks behind one decision (spec §15: each decision records its cost).
 The Core never depends on prompt formats, CLI flags or model names: those live behind ``ask``.
+
+An engine that refuses a request for a label it is not cleared for (``NotClearedError``) is
+never sent it. When the stage says what it could show with less (:class:`Reduction`), the Core
+may retry once without that material, recording what it left out in the decision's basis
+(ADR-0033 decision 9, #447): the same set of information minus whole entries, never a label
+dropped from content that stays.
 """
 
 import asyncio
@@ -14,7 +20,7 @@ import time
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Any
+from typing import Any, Protocol
 
 from pydantic import BaseModel, ValidationError
 
@@ -28,11 +34,13 @@ from ppma.hyper_agent.ports.ask import (
     AskRequest,
     Attachment,
     ContextBlock,
+    HistoryMessage,
     JsonShape,
     TextShape,
     ToolSpec,
 )
-from ppma.hyper_agent.ports.errors import AnswerShapeError
+from ppma.hyper_agent.ports.errors import AnswerShapeError, NotClearedError
+from ppma.hyper_agent.ports.trust import request_labels
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +149,18 @@ def _stamp_attachments(
     )
 
 
+def _stamp_history(
+    history: Sequence[HistoryMessage], labels: frozenset[str] | None
+) -> tuple[HistoryMessage, ...]:
+    """Keep original history labels; stamp only missing labels from the Core."""
+    return tuple(
+        replace(message, sensitivity=labels)
+        if labels is not None and message.sensitivity is None
+        else message
+        for message in history
+    )
+
+
 def _json_default(value: Any) -> Any:
     if isinstance(value, datetime):
         return value.isoformat()
@@ -211,12 +231,100 @@ def _reported(count: int | None) -> str:
     return "unknown" if count is None else str(count)
 
 
+@dataclass(frozen=True, slots=True)
+class Withheld:
+    """What one reduced ask left out: label and entry names, never content (#447).
+
+    ``entries`` names the surface entries the Core dropped; ``labels`` the labels those entries
+    carried between them. The decision that relied on the answer commits :meth:`basis`, which
+    says it decided with less context.
+    """
+
+    labels: tuple[str, ...] = ()
+    entries: tuple[str, ...] = ()
+
+    def basis(self) -> BasisRef:
+        """The decision's ``withheld`` ref: the names, and the "less context" marker."""
+        named = f"labels={','.join(self.labels) or 'none'}"
+        if self.entries:
+            named += f"; entries={','.join(self.entries)}"
+        return BasisRef("withheld", named, note="decided with less context")
+
+
+class Reducible(Protocol):
+    """Context an ask can show with less (ADR-0033 decision 9, #447): a surface rendered from
+    the entries whose provenance the engine's trust permits, and nothing else.
+
+    ``blocks`` are the blocks the ask carries now, in the order the stage places them, and
+    ``labels`` the labels they add to the ask's stamp. ``less`` renders the blocks again from
+    material whose labels are all in ``allowed``; it is a fresh rendering from provenance, never
+    a deletion from the text or a narrower stamp on the same content, and it returns what it
+    left out so the retry can be recorded.
+    """
+
+    @property
+    def blocks(self) -> tuple[ContextBlock, ...]:
+        """The blocks the ask carries now, where the stage places them."""
+        ...
+
+    @property
+    def labels(self) -> frozenset[str]:
+        """The labels ``blocks`` add to the ask's stamp."""
+        ...
+
+    def less(
+        self, allowed: frozenset[str]
+    ) -> tuple[tuple[ContextBlock, ...], frozenset[str], Withheld]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class Reduction:
+    """An ask the Core may retry once with less, when an engine refuses it (ADR-0033 §9, #447).
+
+    ``fixed`` labels everything the ask carries besides ``part``: the instructions, the
+    question, the attachments, the history and the blocks that never change. The Core reduces
+    only when every missing label was added by ``part`` and all of ``fixed`` is permitted, so a
+    label the fixed material carries (an uncleared event, a contaminated question, an unstamped
+    attachment) keeps the refusal. ``record`` receives what the retry left out once it answered,
+    so the stage can put it in the decision's basis. ``sent`` receives the retry's labels, so a
+    later ask carrying this answer's text (a stage's summary of it) is labelled with what it rests
+    on.
+    """
+
+    part: Reducible
+    fixed: frozenset[str] = frozenset()
+    record: Callable[[Withheld], None] | None = None
+    sent: Callable[[frozenset[str]], None] | None = None
+    """What a retry that went out may carry: the labels of the material it was sent with."""
+
+
+def _swapped(
+    context: Sequence[ContextBlock],
+    part: Sequence[ContextBlock],
+    less: Sequence[ContextBlock],
+) -> tuple[ContextBlock, ...] | None:
+    """``context`` with the part's one contiguous run of blocks replaced by ``less``.
+
+    ``None`` when the part's blocks are not a contiguous run of the context, so a caller that
+    interleaves them without saying so is never reduced by a guess.
+    """
+    if not part:
+        return None
+    found = [index for index, block in enumerate(context) if any(block is old for old in part)]
+    if len(found) != len(part) or found != list(range(found[0], found[0] + len(part))):
+        return None
+    first = found[0]
+    return (*context[:first], *less, *context[first + len(part) :])
+
+
 class Asks:
     """Typed asks over one ``Agent``: build the request, parse the answer, account the cost.
 
     ``labelled(sensitivity)`` stamps every request with the labels of what informed it
     (ADR-0033); an ``Asks`` nobody labelled sends unstamped requests, which an engine check
-    counts as every sensitive label (fail closed).
+    counts as every sensitive label (fail closed). A ``json`` ask may carry a
+    :class:`Reduction`, retried once after a pre-egress refusal when the Core can prove that
+    dropping the part removes exactly the labels the engine named (#447).
     """
 
     def __init__(
@@ -266,6 +374,77 @@ class Asks:
         )
         return answer
 
+    async def _ask_or_less(
+        self,
+        request: AskRequest,
+        context: Sequence[ContextBlock],
+        reduction: Reduction | None,
+    ) -> AskAnswer:
+        """``request``'s answer, or one retry with the reducible part left out (#447).
+
+        Only a pre-egress refusal is caught: the engine never saw the first request, so the
+        retry is a second first send, and the same trust check runs on it again. A second
+        refusal propagates: the Core retries at most once.
+        """
+        try:
+            return await self._ask(request)
+        except NotClearedError as exc:
+            reduced = self._less(request, context, reduction, exc)
+            if reduced is None:
+                raise
+            retry, withheld = reduced
+            answer = await self._ask(retry)
+            if reduction is not None and reduction.record is not None:
+                reduction.record(withheld)
+            if reduction is not None and reduction.sent is not None:
+                reduction.sent(request_labels(retry))
+            return answer
+
+    def _less(
+        self,
+        request: AskRequest,
+        context: Sequence[ContextBlock],
+        reduction: Reduction | None,
+        exc: NotClearedError,
+    ) -> tuple[AskRequest, Withheld] | None:
+        """``request`` rebuilt without the material the engine may not see, or ``None`` when the
+        Core cannot prove the reduction safe (ADR-0033 decision 9, #447).
+
+        The retry is the same ask over a rendering of the part that leaves whole entries out:
+        nothing fixed is dropped, no stamp is lowered without content leaving, and the retry's
+        labels are recomputed from what it actually carries, so the engine's check sees them.
+        """
+        if (
+            reduction is None
+            or self._sensitivity is None
+            or request.attachments
+            or request.history
+            or not exc.missing
+        ):
+            # An unstamped ask, attachments and history cannot be proven safe piece by piece:
+            # a refusal over any of them stands (fail closed).
+            return None
+        allowed = request_labels(request) - exc.missing
+        if not exc.missing <= reduction.part.labels or not reduction.fixed <= allowed:
+            # A missing label the part does not carry is not one dropping the part can remove:
+            # the fixed material (the event, the records, the instructions) carries it too.
+            return None
+        less, kept, withheld = reduction.part.less(allowed)
+        if not withheld.entries or not kept <= allowed:
+            # Nothing left out would make this the same request with a lower stamp; that is the
+            # label downgrade ADR-0033 rules out.
+            return None
+        swapped = _swapped(context, reduction.part.blocks, less)
+        if swapped is None:
+            return None
+        sensitivity = reduction.fixed | kept
+        retry = replace(
+            request,
+            context=_stamp_context(cache_order(swapped), sensitivity),
+            sensitivity=sensitivity,
+        )
+        return (retry, withheld) if request_labels(retry) <= allowed else None
+
     async def json[T: BaseModel](
         self,
         task: str,
@@ -275,29 +454,35 @@ class Asks:
         *,
         context: Sequence[ContextBlock] = (),
         attachments: Sequence[Attachment] = (),
+        history: Sequence[HistoryMessage] = (),
         tools: Sequence[ToolSpec] = (),
         budget: AskBudget = DEFAULT_BUDGET,
         deadline: datetime | None = None,
+        reduction: Reduction | None = None,
     ) -> tuple[T, AskAnswer]:
         """Ask for JSON in ``model``'s shape; the parsed model and the raw answer.
 
         The adapter validates against the schema and re-asks once (spec §15); a Pydantic
         rejection on top of that (a stricter enum, a cross-field rule) is an
-        ``AnswerShapeError`` too, contained by the stage that asked.
+        ``AnswerShapeError`` too, contained by the stage that asked. ``reduction`` lets one
+        engine-clearance refusal be answered by the same ask with the part's permitted view
+        (#447); what it left out is recorded through ``reduction.record``.
         """
+        blocks = tuple(context)
         request = AskRequest(
             task=task,
             instructions=instructions(framing),
             question=question,
             shape=JsonShape(schema=model.model_json_schema()),
-            context=_stamp_context(cache_order(context), self._sensitivity),
+            context=_stamp_context(cache_order(blocks), self._sensitivity),
             attachments=_stamp_attachments(attachments, self._sensitivity),
+            history=_stamp_history(history, self._sensitivity),
             tools=tuple(tools),
             budget=budget,
             deadline=deadline,
             sensitivity=self._sensitivity,
         )
-        answer = await self._ask(request)
+        answer = await self._ask_or_less(request, blocks, reduction)
         try:
             parsed = model.model_validate(answer.json)
         except ValidationError as exc:

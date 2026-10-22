@@ -197,3 +197,84 @@ needs revisiting. Rejected: clearing the inbox for every label by default, becau
 is user-pinned state (decision 4) and a default pin is not the owner's choice. Also rejected:
 exempting every `ui.*`, for Amendment 1's reason, and keeping the framing as is, because the
 live check shows cross-app questions going to whichever app the last event came from.
+
+## Amendment 3 (Proposed 2026-10-22, #447)
+
+**Context.** Decision 6 says the Core does not retry with less context in v0, and decision 9
+leaves "retrying an engine-refused ask with less context" as a later Core feature. Meanwhile
+every live engine starts cleared for `general` only (the consequences above), so one uncleared
+entry in a space's surface refuses the whole gate, jurisdiction or decide ask for that event —
+even when the entries the engine may not see are a handful and the rest is general. The refusal
+is correct, but it costs the user the answer to a question the permitted material could carry.
+A retry is safe only if it is the same ask over a *permitted view* — whole entries left out and
+their labels gone with them — not the same content with a lower stamp, and only if the decision
+says it decided with less. This amendment activates decision 9's later feature under those
+conditions.
+
+**Decision.**
+
+1. **The permitted view is rendered, not edited.** Each stage that asks over a space's surface
+   hands the ask a part (`asking.Reducible`) that can render itself again from the entries whose
+   provenance the engine's trust permits. Eligibility is per entry, from `shaped_by` and the
+   entries it links to transitively (decision 2), computed by the same labeller as the stamp:
+   an entry is permitted when its labels are all permitted, and a permitted entry that links a
+   sensitive one is not. Nothing is deleted from rendered text, no block is dropped blind, and
+   the rendering the retry carries is built by the stage's own renderer (`Surfaces.blocks`, the
+   gate slice's selection, the Commander's external surface), so a retry never shows a subset
+   the normal ask could not have produced. A retry is never rendered through a stable layout: an
+   Ingestor stage wired with `SurfaceLayouts` re-renders the permitted entries plainly, so the
+   layout's base is neither inherited by nor extended from the retry, and a later full ask still
+   finds the base it built. The retry is wired only where a fresh subset rendering exists: gate,
+   intake, jurisdiction (single, burst and batch) and the Commander's decide. A Commander with a
+   stable `SurfaceLayouts` is not reducible — its one surface block *is* the layout, and that
+   layout is not a rendering of a subset — and neither is any ask over an unstamped surface.
+2. **Labels are recomputed from what the retry carries.** The retry's sensitivity is the union of
+   every label the new request's material adds, recomputed exactly as the first request's was:
+   the stage's fixed material (the event, the question, the records it asks about, open work's
+   answers) plus the kept entries. The Core reduces only when the engine's missing labels are all
+   ones the surface part added and every fixed label is permitted; a missing label the fixed
+   material carries keeps the refusal. A part that would drop no entry, or a retry whose
+   recomputed labels still exceed what the engine is cleared for, is not sent. The retry's own
+   labels then go through the same `ClearedAgent` check as any ask, because a retry is a new
+   request, not an exemption. Attachments and conversation history are never dropped, and a
+   question the fixed material carries is never rewritten.
+3. **One retry, after a pre-egress refusal only.** Only `NotClearedError` is caught — the engine
+   never saw the first request, so nothing confidential left the process and the retry is a
+   second first send. A second refusal propagates as the stage's refusal, and the Core retries at
+   most once per ask. Routing, clearance checks, deadlines and budgets are untouched: the retry
+   is an ordinary ask that pays its own call and obeys the same budget and deadline, and no retry
+   happens when the ask has none.
+4. **The decision records what it left out.** Once the retry answers, the stage records the
+   withheld identities — the labels and the entry ids, machine-readable — and the committed
+   decision's basis gains a `withheld` ref per ask that names them with the note
+   `decided with less context` (`Withheld.basis`). Nothing confidential is recorded: names and
+   ids only, never the content of a withheld entry. The record is the Core's basis ref, never a
+   HyperAgent memory write — HyperAgent saw neither the first request nor the withheld material.
+5. **Fail closed until the tests say otherwise.** Where the Core cannot prove the reduction safe
+   — an unstamped ask, attachments, history, an uncleared or untraceable event, a sensitive
+   open-work answer, a sensitive entry the wake names, a wake's model-written receipts, the
+   Commander's stable layout — the refusal stands as it does today, with zero egress. Model text
+   carries the labels of the ask that wrote it: the gate's reason is stamped with the `FILTERS`
+   rows it was written over as well as the surface, and a resumed checkpoint records what its
+   gate asked, counting as every sensitive label when an older record does not say. The offline
+   negative matrix (`tests/core/ingestor/
+   test_reduction.py`, `tests/core/commander/test_reduction.py`, `tests/core/test_asking.py`)
+   covers the positive case — a mixed health/general surface answered by a general-only engine
+   over the permitted entries, with the withheld entries named in the basis — and each refusal
+   above, plus the one-retry cap and the engine check on the retry.
+
+**Consequences.** On a live install whose engine is cleared for `general` only, a space with one
+health entry no longer loses every ask: the gate, jurisdiction and decide questions are answered
+from the general entries, and the decision names what it did not see. The user may read a
+decision that lacked context it would have used; the basis ref makes that visible in `explain`
+and the ledger rather than hidden. The model's answers may differ from what it would say with
+the full surface, which is the accepted cost of answering at all. Rejected: lowering the stamp
+on the same content (a label downgrade, decision 5's failure mode), retrying on any permanent
+failure (a malformed answer or a timeout has nothing to do with what the engine may see, so the
+retry would pay for the same failure), and dropping attachments or history to fit (those are not
+the Core's to drop).
+
+*(Owner acceptance pending: this amendment records an activation of decision 9's later Core
+feature; the implementation ships with it and keeps today's fail-closed behaviour wherever the
+reduction is not proven, so acceptance is a question of whether the permitted view is the right
+reduction, not of whether refusals still hold.)*
