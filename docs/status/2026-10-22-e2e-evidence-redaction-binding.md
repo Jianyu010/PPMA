@@ -9,3 +9,6 @@
   quoted value of an ordinary key are redacted now that the quoted and plain passes run one after
   the other; and when the output stream never closes after the process is killed, the evidence
   step snapshots the tail it has under the drain lock instead of racing the abandoned thread.
+  A credential nested in an ordinary key's value (`env=OPENAI_API_KEY=…`,
+  `url=…?token=…`, `detail='password="…"'`, and the JSON-escaped `"API_KEY=\"…\""`) is redacted
+  too: a value that is not itself a credential is searched in turn, innermost first.

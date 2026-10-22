@@ -327,8 +327,16 @@ def test_redacted_log_removes_common_credentials_and_is_bounded() -> None:
         + 'env="API_KEY=innerapikey"\n'
         + "detail='password=innerpassword'\n"
         + 'note="https://host.test/v1?token=innerquery"\n'
+        + "env=OPENAI_API_KEY=nestedapikey\n"
+        + "url=https://host.test/v1?token=nestedquery\n"
+        + "detail='password=\"nestedpassword\"'\n"
+        + 'json={"env": "API_KEY=\\"escapedapikey\\""}\n'
         + "tokenizer=kept monkey=banana label='two words'\n"
     )
+    assert "nestedapikey" not in clean
+    assert "nestedquery" not in clean
+    assert "nestedpassword" not in clean
+    assert "escapedapikey" not in clean
     assert "innerapikey" not in clean
     assert "innerpassword" not in clean
     assert "innerquery" not in clean

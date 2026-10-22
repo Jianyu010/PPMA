@@ -158,18 +158,13 @@ def redact(text: str) -> str:
         r"\1[REDACTED]",
         text,
     )
-    # Quoted values first, then the plain pass over what is left. The quoted pass consumes a
-    # non-sensitive key's whole value and ``re.sub`` never rescans what a match consumed, so a
-    # credential assigned inside that value (``env="API_KEY=..."``) is only reached by the second
-    # pass; one combined pattern would swallow it (#988 F24).
-    text = _QUOTED_VALUE.sub(_redacted_pair, text)
-    text = _PLAIN_VALUE.sub(_redacted_pair, text)
+    text = _redact_pairs(text, _MAX_REDACTION_DEPTH)
     # Any scheme's userinfo, not only http(s): ``postgres://user:pass@host`` leaks the password.
     text = re.sub(r"(?i)([a-z][a-z0-9+.-]{0,30}://)[^/\s@]+@", r"\1[REDACTED]@", text)
     return text[-200_000:]
 
 
-_KEY_PAIR_START = re.compile(
+_KEY_PAIR_START = (
     r"""(?i)(?<![A-Za-z0-9_.-])(?P<quote>["']?)(?P<key>[A-Za-z0-9_.-]{1,96})(?P=quote)\s*"""
     r"""(?P<sep>[:=])(?!//)\s*"""
 )
@@ -177,19 +172,51 @@ _KEY_PAIR_START = re.compile(
 token start so a long credential-free line cannot backtrack quadratically (#988 F18)."""
 
 _QUOTED_VALUE = re.compile(
-    _KEY_PAIR_START.pattern + r"""(?P<value_quote>["']).*?(?P=value_quote)"""
+    # ``\\.`` keeps an escaped quote inside the value (``{"env": "API_KEY=\"sk-...\""}``), and no
+    # newline is crossed: a quote that opens on one line never pairs with one on another.
+    _KEY_PAIR_START + r"""(?P<value_quote>["'])(?P<value>(?:[^\\\n]|\\.)*?)(?P=value_quote)"""
 )
 
-_PLAIN_VALUE = re.compile(_KEY_PAIR_START.pattern + r"""[^\s"',}\]&]+""")
+_PLAIN_VALUE = re.compile(
+    # ``(?!\[REDACTED\])``: the plain pass sees the quoted pass's own output, and must not
+    # re-redact the placeholder (which would leave a stray ``]`` behind it).
+    _KEY_PAIR_START + r"""(?!\[REDACTED\])(?P<value>(?:\\.|[^\s"',}\]&])+)"""
+)
+
+_MAX_REDACTION_DEPTH = 3
+"""How far into an ordinary key's value the redaction looks: ``env='X={"auth": "..."}'`` is two.
+Deeper nesting is left as it is rather than recursing without a bound (#988 F26)."""
 
 
-def _redacted_pair(match: re.Match[str]) -> str:
-    """Redact the value only when the key names a credential; keep punctuation as it was."""
+def _redact_pairs(text: str, depth: int) -> str:
+    """Both pair passes; a non-sensitive key's value is searched in turn, innermost first.
+
+    ``re.sub`` never rescans what a match consumed, so a credential nested in an ordinary key's
+    value (``env=OPENAI_API_KEY=...``, ``url=...?token=...``, ``detail='password="..."'``) would be
+    swallowed by the outer match. The callback redacts the value it matched (#988 F24, F26).
+    """
+    if depth <= 0:
+        return text
+
+    def pair(match: re.Match[str]) -> str:
+        return _redacted_pair(match, depth)
+
+    return _PLAIN_VALUE.sub(pair, _QUOTED_VALUE.sub(pair, text))
+
+
+def _redacted_pair(match: re.Match[str], depth: int) -> str:
+    """Redact the value only when the key names a credential; else look inside that value."""
     key = match.group("key")
-    if not _sensitive_key(key):
+    if _sensitive_key(key):
+        quote = match.group("quote")
+        return f"{quote}{key}{quote}{match.group('sep')} [REDACTED]"
+    value = match.group("value")
+    inner = _redact_pairs(value, depth - 1)
+    if inner == value:
         return match.group(0)
-    quote = match.group("quote")
-    return f"{quote}{key}{quote}{match.group('sep')} [REDACTED]"
+    whole = match.group(0)
+    offset = match.start("value") - match.start()
+    return whole[:offset] + inner + whole[offset + len(value) :]
 
 
 def _redact_json(value: Any) -> Any:
