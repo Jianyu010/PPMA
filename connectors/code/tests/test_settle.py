@@ -1,0 +1,307 @@
+"""Settling a work item's changes into one report (#1147): pure folding, timing, and the app."""
+
+import json
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx
+import jsonschema
+import pytest
+from ppma_bridge.client import ContractClient
+from ppma_bridge.sdk import AppRuntime, ManualClock
+
+from ppma_code import replay
+from ppma_code.app import CodeApp
+from ppma_code.changes import Change
+from ppma_code.github import GitHub
+from ppma_code.manifest import APP, MANIFEST
+from ppma_code.sensor import Sensor
+from ppma_code.settle import MAX_HOLD, QUIET, Settler, fold
+
+from .conftest import Repo
+from .test_app import ME, FakeAsker, North
+
+T0 = datetime(2026, 10, 22, 9, 0, tzinfo=UTC)
+M = timedelta(minutes=1)
+URL = "https://github.com/o/r/pull/7"
+
+
+def pr(type_: str, at: int, *, head: str = "h1", checks: str | None = None, **extra: Any) -> Change:
+    payload = {
+        "repo": "o/r",
+        "number": 7,
+        "kind": "pr",
+        "title": "Add thing",
+        "url": URL,
+        "state": extra.pop("state", "open"),
+        "author": ME,
+        "mine": True,
+        "assignees": [],
+        "assigned_to_me": False,
+        "draft": False,
+        "head": head,
+        "checks": checks,
+        **extra,
+    }
+    return Change(f"{APP}.{type_}", payload, T0 + at * M)
+
+
+def review(at: int, review_id: int, *, head: str, verdict: str) -> Change:
+    return pr(
+        "review_submitted",
+        at,
+        head=head,
+        reviewer="github-actions[bot]",
+        review="COMMENTED",
+        review_id=review_id,
+        body=verdict,
+        truncated=False,
+    )
+
+
+def comment(at: int, n: int, *, head: str = "h1", checks: str | None = None) -> Change:
+    texts = [
+        {
+            "id": at * 100 + i,
+            "kind": "review_comment",
+            "author": "bot",
+            "created_at": "x",
+            "body": "f",
+        }
+        for i in range(n)
+    ]
+    return pr("commented", at, head=head, checks=checks, new_comments=n, comments=texts)
+
+
+def local(type_: str, at: int, sha: str, subject: str, **extra: Any) -> Change:
+    payload = {"repo": "PPMA", "worktree": "wt", "branch": "feat/x", "sha": sha, "subject": subject}
+    return Change(f"{APP}.{type_}", {**payload, **extra}, T0 + at * M)
+
+
+def declared(type_: str) -> dict[str, Any]:
+    return next(e.payload_schema for e in MANIFEST.emits if e.type == type_)
+
+
+def test_one_change_is_reported_unchanged() -> None:
+    change = pr("checks_failed", 0, checks="failing", failing=["test"])
+    assert fold([change]).report is change
+
+
+def test_a_review_round_is_one_report_with_only_the_newest_of_each_kind() -> None:
+    round_ = [
+        pr("pr_updated", 0, head="h1", checks="pending"),
+        pr("checks_failed", 4, head="h1", checks="failing", failing=["test"]),
+        review(5, 1, head="h1", verdict="must-fix: F1"),
+        comment(5, 2),
+        pr("pr_updated", 8, head="h2", checks="pending"),
+        pr("checks_passed", 12, head="h2", checks="passing"),
+        review(13, 2, head="h2", verdict="no blocking findings"),
+        comment(13, 1, head="h2", checks="passing"),
+    ]
+    folded = fold(round_)
+    report = folded.report
+    assert report.type == f"{APP}.review_submitted"
+    assert report.payload["body"] == "no blocking findings"
+    assert (report.payload["head"], report.payload["checks"]) == ("h2", "passing")
+    assert report.occurred_at == T0 + 13 * M
+    also = report.payload["also"]
+    assert [a["type"] for a in also] == [
+        f"{APP}.pr_updated",
+        f"{APP}.checks_passed",
+        f"{APP}.commented",
+    ]
+    assert also[2]["new_comments"] == 3
+    assert len(also[2]["comments"]) == 3
+    assert "head" not in also[0]  # the item's view is the report's
+    stale = {(c.type, c.payload.get("head"), c.payload.get("review_id")) for c in folded.dropped}
+    assert stale == {
+        (f"{APP}.pr_updated", "h1", None),
+        (f"{APP}.checks_failed", "h1", None),
+        (f"{APP}.review_submitted", "h1", 1),
+    }
+    jsonschema.validate(report.payload, declared(report.type))
+
+
+def test_a_merge_names_the_report_and_drops_the_older_update() -> None:
+    folded = fold(
+        [
+            pr("pr_updated", 0, head="h2"),
+            pr("checks_passed", 3, head="h2", checks="passing"),
+            pr("pr_merged", 5, head="h2", checks="passing", state="merged"),
+        ]
+    )
+    assert folded.report.type == f"{APP}.pr_merged"
+    assert [a["type"] for a in folded.report.payload["also"]] == [f"{APP}.checks_passed"]
+    assert [c.type for c in folded.dropped] == [f"{APP}.pr_updated"]
+
+
+def test_a_failure_still_failing_names_the_report() -> None:
+    report = fold(
+        [
+            pr("pr_updated", 0, head="h2"),
+            pr("checks_failed", 4, head="h2", checks="failing", failing=["lint"]),
+        ]
+    ).report
+    assert report.type == f"{APP}.checks_failed"
+    assert report.payload["failing"] == ["lint"]
+
+
+def test_local_commits_fold_into_the_newest_with_their_subjects() -> None:
+    report = fold(
+        [
+            local("commit_made", 0, "a1", "first"),
+            local("commit_made", 2, "a2", "second"),
+            local("branch_switched", 3, "a2", "checkout", **{"from": "main", "to": "feat/x"}),
+        ]
+    ).report
+    assert report.type == f"{APP}.commit_made"
+    assert report.payload["sha"] == "a2"
+    assert [(a["type"], a["sha"]) for a in report.payload["also"]] == [
+        (f"{APP}.commit_made", "a1"),
+        (f"{APP}.branch_switched", "a2"),
+    ]
+    jsonschema.validate(report.payload, declared(report.type))
+
+
+def test_the_settler_holds_until_quiet_or_too_long_and_lets_urgent_through() -> None:
+    settler = Settler()
+    settler.add([pr("pr_updated", 0)], T0)
+    assert settler.due(T0 + QUIET - M) == []
+    settler.add([pr("checks_passed", 14, checks="passing")], T0 + 14 * M)
+    assert settler.due(T0 + 14 * M + QUIET - M) == []
+    [folded] = settler.due(T0 + 14 * M + QUIET)
+    assert folded.report.type == f"{APP}.checks_passed"
+    assert settler.held == {}
+
+    busy = Settler()
+    for minute in range(0, 61, 5):
+        busy.add([pr("pr_updated", minute, head=f"h{minute}")], T0 + minute * M)
+        due = busy.due(T0 + minute * M)
+        if minute * M < MAX_HOLD:
+            assert due == []
+    assert due[0].report.payload["head"] == "h60"
+
+    urgent = Settler()
+    urgent.add([pr("pr_updated", 0)], T0)
+    urgent.add([pr("pr_merged", 1, state="merged")], T0 + M)
+    [merged] = urgent.due(T0 + M)
+    assert merged.report.type == f"{APP}.pr_merged"
+
+
+def test_held_changes_survive_a_dump() -> None:
+    settler = Settler()
+    settler.add([pr("pr_updated", 0), local("commit_made", 1, "a1", "x")], T0)
+    again = Settler()
+    again.load(settler.dump())
+    assert [f.report for f in again.due(T0 + QUIET)] == [f.report for f in settler.due(T0 + QUIET)]
+
+
+def build(tmp_path: Path, repos: list[Path], github: GitHub | None, clock: ManualClock) -> Any:
+    north = North()
+    client = ContractClient(
+        "http://127.0.0.1:8765",
+        "app-token",
+        space="me",
+        app=APP,
+        transport=httpx.MockTransport(north.reply),
+    )
+    runtime = AppRuntime(MANIFEST, client, tmp_path / "app.db", clock=clock)
+    sensor = Sensor(repos, github, clock.now)
+    app = CodeApp(runtime, sensor, None, FakeAsker(), clock, settler=Settler())
+    return north, client, runtime, app
+
+
+@pytest.mark.anyio
+async def test_the_app_reports_a_burst_of_commits_once_quiet_even_after_a_restart(
+    tmp_path: Path, repo: Repo
+) -> None:
+    clock = ManualClock(T0)
+    repo.commit("init")
+    north, client, runtime, app = build(tmp_path, [repo.root], None, clock)
+    await app.poll_once()  # the history import
+    repo.commit("one")
+    clock.advance(M)
+    assert await app.poll_once() == 0
+    repo.commit("two")
+    clock.advance(M)
+    assert await app.poll_once() == 0
+    await runtime.deliver_outbox()
+    assert [m["type"] for m in north.messages.values() if "also" in m["payload"]] == []
+    runtime.close()
+    await client.aclose()
+
+    north, client, runtime, app = build(tmp_path, [repo.root], None, clock)
+    try:
+        clock.advance(QUIET)
+        assert await app.poll_once() == 1
+        await runtime.deliver_outbox()
+        [message] = [m for m in north.messages.values() if m["type"].startswith(f"{APP}.")]
+        assert message["type"] == f"{APP}.commit_made"
+        assert message["payload"]["subject"] == "two"
+        assert [a["subject"] for a in message["payload"]["also"]] == ["one"]
+        assert await app.poll_once() == 0
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_the_app_reports_an_opened_issue_at_once(tmp_path: Path, github: Any) -> None:
+    clock = ManualClock(datetime(2026, 10, 19, 9, 0, tzinfo=UTC))
+    north, client, runtime, app = build(tmp_path, [], github.client(), clock)
+    try:
+        await app.poll_once()  # the history import
+        north.messages.clear()
+        github.hit(
+            8,
+            pr=False,
+            title="Bug",
+            author="alice",
+            updated="2026-10-19T09:00:00Z",
+            created="2026-10-19T09:00:00Z",
+        )
+        await app.poll_once()
+        await runtime.deliver_outbox()
+        assert f"{APP}.issue_opened" in north.types()
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+def test_a_comment_review_never_stands_in_for_a_change_request() -> None:
+    asks = pr("review_submitted", 0, reviewer="alice", review="CHANGES_REQUESTED", review_id=1)
+    notes = pr("review_submitted", 3, reviewer="alice", review="COMMENTED", review_id=2)
+    folded = fold([asks, notes])
+    assert folded.dropped == ()
+    assert folded.report.payload["review"] == "CHANGES_REQUESTED"
+
+
+def test_the_replay_counts_a_day_before_and_after(tmp_path: Path) -> None:
+    def envelope(change: Change) -> dict[str, Any]:
+        return {
+            "type": change.type,
+            "payload": change.payload,
+            "occurred_at": change.occurred_at.isoformat().replace("+00:00", "Z"),
+        }
+
+    day = [
+        pr("pr_updated", 0, head="h1"),
+        pr("checks_failed", 4, head="h1", checks="failing", failing=["t"]),
+        pr("pr_updated", 6, head="h2"),
+        pr("checks_passed", 9, head="h2", checks="passing"),
+        pr("pr_merged", 120, head="h2", checks="passing", state="merged"),
+        local("commit_made", 1, "a1", "one"),
+    ]
+    holder = {"type": "app.holder", "payload": {}, "occurred_at": "x"}
+    events = [*(envelope(c) for c in day), holder]
+    result = replay.replay(replay.changes_of(events))
+    assert sum(result.before.values()) == 6
+    assert result.after == {
+        f"{APP}.checks_passed": 1,
+        f"{APP}.pr_merged": 1,
+        f"{APP}.commit_made": 1,
+    }
+    path = tmp_path / "events.json"
+    path.write_text(json.dumps(events))
+    assert replay.main([str(path), "--asks-per-event", "2"]) == 0
