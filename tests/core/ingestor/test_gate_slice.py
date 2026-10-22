@@ -145,3 +145,18 @@ def test_common_words_and_contractions_are_not_content_words() -> None:
     contraction = "It's the parcel\u2019s fault, don't blame me; she can\u2019t, won\u2019t"
     assert content_words((contraction,)) == frozenset({"parcel", "fault", "blame"})
     assert content_words(("John's car", "john")) == frozenset({"john", "car"})
+
+
+def test_claims_sharing_only_a_modal_share_no_content_word() -> None:
+    """#1215: ``cannot``, ``can`` and ``may`` carry grammar, not a claim, so two claims that
+    share only such a word are unrelated for the gate's and the exit check's closeness score."""
+    assert (
+        content_words(("Package cannot be delivered",))
+        & content_words(("We cannot find the receipt",))
+        == frozenset()
+    )
+    assert content_words(("We can attend",)) & content_words(("They can decline",)) == frozenset()
+    assert (
+        content_words(("The parcel may arrive",)) & content_words(("The fee may rise",))
+        == frozenset()
+    )
