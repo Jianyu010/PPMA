@@ -1,0 +1,198 @@
+"""Offline scanner acceptance: no model, network, or real vault is used."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from ppma_obsidian.scanner import ScanError, Scanner, VaultState
+
+
+def _stable(scanner: Scanner, state: VaultState, passes: int = 2):
+    changes = []
+    for _ in range(passes):
+        result = scanner.observe(state)
+        state = result.state
+        changes.extend(result.changes)
+    return state, changes
+
+
+def _types(changes) -> list[str]:
+    return [change.type for change in changes]
+
+
+def test_initial_scan_unicode_tags_and_link_provenance(tmp_path: Path) -> None:
+    root = tmp_path / "学习 Vault"
+    root.mkdir()
+    note = root / "机器学习.md"
+    note.write_text("# 机器学习\n\n关联 [[线性代数]] 与 [概率](概率.md)。 #study\n", encoding="utf-8")
+    scanner = Scanner(root)
+    state, changes = _stable(scanner, VaultState())
+
+    assert _types(changes) == ["obsidian.note_observed"]
+    payload = changes[0].payload
+    assert payload["path"] == "机器学习.md"
+    assert payload["title"] == "机器学习"
+    assert payload["tags"] == ["study"]
+    assert payload["links"] == ["线性代数", "概率.md"]
+    assert payload["relations"][0]["source_path"] == "机器学习.md"
+    assert payload["relations"][0]["line"] == 3
+    assert "关联 [[线性代数]]" in payload["relations"][0]["evidence"]
+    assert state.initialized
+
+
+def test_unchanged_content_is_not_repeated_and_edit_is_debounced(tmp_path: Path) -> None:
+    root = tmp_path / "vault"
+    root.mkdir()
+    note = root / "note.md"
+    note.write_text("# First\n", encoding="utf-8")
+    scanner = Scanner(root)
+    state, initial = _stable(scanner, VaultState())
+    assert _types(initial) == ["obsidian.note_observed"]
+
+    unchanged = scanner.observe(state)
+    assert unchanged.changes == ()
+
+    note.write_text("# Second\n", encoding="utf-8")
+    first = scanner.observe(state)
+    assert first.changes == ()
+    second = scanner.observe(first.state)
+    assert _types(second.changes) == ["obsidian.note_updated"]
+    assert second.changes[0].payload["title"] == "Second"
+    assert second.changes[0].payload["note_id"] == initial[0].payload["note_id"]
+    assert scanner.observe(second.state).changes == ()
+
+
+def test_rename_preserves_identity_and_atomic_identical_replace_is_noop(tmp_path: Path) -> None:
+    root = tmp_path / "vault"
+    root.mkdir()
+    old = root / "old.md"
+    old.write_text("# Same\n", encoding="utf-8")
+    scanner = Scanner(root)
+    state, initial = _stable(scanner, VaultState())
+    note_id = initial[0].payload["note_id"]
+
+    temporary = root / "replacement.tmp"
+    temporary.write_text("# Same\n", encoding="utf-8")
+    os.replace(temporary, old)
+    state, changes = _stable(scanner, state)
+    assert changes == ()
+
+    old.rename(root / "renamed.md")
+    first = scanner.observe(state)
+    assert first.changes == ()
+    second = scanner.observe(first.state)
+    assert _types(second.changes) == ["obsidian.note_renamed"]
+    assert second.changes[0].payload["old_path"] == "old.md"
+    assert second.changes[0].payload["path"] == "renamed.md"
+    assert second.changes[0].payload["note_id"] == note_id
+
+
+def test_create_and_delete_require_stable_observations(tmp_path: Path) -> None:
+    root = tmp_path / "vault"
+    root.mkdir()
+    scanner = Scanner(root)
+    state, changes = _stable(scanner, VaultState())
+    assert changes == []
+
+    note = root / "new.md"
+    note.write_text("new", encoding="utf-8")
+    first = scanner.observe(state)
+    assert first.changes == ()
+    second = scanner.observe(first.state)
+    assert _types(second.changes) == ["obsidian.note_created"]
+
+    note.unlink()
+    first_missing = scanner.observe(second.state)
+    assert first_missing.changes == ()
+    second_missing = scanner.observe(first_missing.state)
+    assert _types(second_missing.changes) == ["obsidian.note_deleted"]
+    assert second_missing.changes[0].payload["path"] == "new.md"
+
+
+def test_private_notes_and_observable_notes_becoming_private_are_excluded(tmp_path: Path) -> None:
+    root = tmp_path / "vault"
+    root.mkdir()
+    note = root / "note.md"
+    note.write_text("# Public\n", encoding="utf-8")
+    scanner = Scanner(root)
+    state, initial = _stable(scanner, VaultState())
+    note.write_text("---\nprivate: true\n---\n# Secret\n", encoding="utf-8")
+    first = scanner.observe(state)
+    assert first.changes == ()
+    second = scanner.observe(first.state)
+    assert _types(second.changes) == ["obsidian.note_excluded"]
+    assert "Secret" not in str(second.changes[0].payload)
+    assert scanner.observe(second.state).changes == ()
+
+    private = root / "hidden.md"
+    private.write_text("---\nppma_private: true\n---\n# Not sent\n", encoding="utf-8")
+    state, changes = _stable(scanner, second.state)
+    assert all(change.payload.get("path") != "hidden.md" for change in changes)
+
+
+def test_obvious_private_and_configuration_paths_are_never_indexed(tmp_path: Path) -> None:
+    root = tmp_path / "vault"
+    (root / ".obsidian").mkdir(parents=True)
+    (root / "private").mkdir()
+    (root / ".obsidian" / "app.json").write_text('{"secret":"never read"}', encoding="utf-8")
+    (root / "private" / "secret.md").write_text("private", encoding="utf-8")
+    (root / "visible.md").write_text("visible", encoding="utf-8")
+    (root / ".gitignore").write_text("private/\n*.draft.md\n", encoding="utf-8")
+    (root / "note.draft.md").write_text("draft", encoding="utf-8")
+    scanner = Scanner(root)
+
+    state, changes = _stable(scanner, VaultState())
+    assert [change.payload["path"] for change in changes] == ["visible.md"]
+    assert set(state.notes) == {"visible.md"}
+
+
+def test_symlink_escape_is_skipped(tmp_path: Path) -> None:
+    root = tmp_path / "vault"
+    outside = tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    (outside / "secret.md").write_text("secret", encoding="utf-8")
+    try:
+        (root / "escape").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are unavailable for this test account")
+    (root / "visible.md").write_text("visible", encoding="utf-8")
+
+    scanner = Scanner(root)
+    state, changes = _stable(scanner, VaultState())
+    assert [change.payload["path"] for change in changes] == ["visible.md"]
+    assert all("secret" not in str(change.payload) for change in changes)
+
+
+def test_scan_limit_fails_without_partial_results(tmp_path: Path) -> None:
+    root = tmp_path / "vault"
+    root.mkdir()
+    (root / "one.md").write_text("one", encoding="utf-8")
+    (root / "two.md").write_text("two", encoding="utf-8")
+    scanner = Scanner(root, max_files=1)
+
+    with pytest.raises(ScanError, match="no cursor advanced"):
+        scanner.observe(VaultState())
+
+
+def test_excerpt_is_opt_in_bounded_and_redacts_common_secrets(tmp_path: Path) -> None:
+    root = tmp_path / "vault"
+    root.mkdir()
+    (root / "note.md").write_text(
+        "# Heading\napi_key=sk-test-secret\nBearer abc.def\n" + ("word " * 400),
+        encoding="utf-8",
+    )
+    default = Scanner(root)
+    _, changes = _stable(default, VaultState())
+    assert "excerpt" not in changes[0].payload
+
+    enabled = Scanner(root, include_excerpts=True)
+    _, included = _stable(enabled, VaultState())
+    excerpt = included[0].payload["excerpt"]
+    assert len(excerpt) <= 800
+    assert "sk-test-secret" not in excerpt
+    assert "abc.def" not in excerpt
+    assert "[redacted]" in excerpt
