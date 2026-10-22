@@ -36,7 +36,6 @@ def state() -> State:
         ),
         created_by={"e1": "CMD-1", "t1": "CMD-2"},
         imported=True,
-        linked_to="http://127.0.0.1:8765",
     )
 
 

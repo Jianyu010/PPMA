@@ -4,8 +4,8 @@ from datetime import UTC, datetime
 
 import pytest
 
-from ppma.core.facade.streams import MIGRATION, backfill
-from ppma.core.liveness import STREAM_STATUS
+from ppma.core.facade.streams import MIGRATION, backfill, newer_stream_deltas
+from ppma.core.liveness import STREAM_STATUS, StreamStatus, stream_status
 from ppma.core.records import SYSTEM_SPACE, space_key, stream_key
 from ppma.storage.adapters.memory import InMemoryEventLedger, InMemoryStateStore
 from ppma.storage.ports.read import CommitProvenance
@@ -79,3 +79,43 @@ async def test_a_space_registered_with_stream_records_is_never_scanned() -> None
     await state.commit(SYSTEM_SPACE, [StateChange(space_key(SPACE), registration)], provenance)
 
     assert await backfill(state, ledger, SPACE) == ()
+
+
+async def _held(state: InMemoryStateStore, app: str, value: dict[str, object]) -> None:
+    provenance = CommitProvenance(actor="test", trigger="t", decision_id=None, basis=(), at=T1)
+    await state.commit(SPACE, [StateChange(stream_key(app), value)], provenance)
+
+
+def _parsed(app: str, state: str, since: datetime) -> list[StreamStatus]:
+    status = stream_status(_status(app, state, since))
+    assert status is not None
+    return [status]
+
+
+@pytest.mark.anyio
+async def test_a_status_older_than_the_record_held_writes_nothing() -> None:
+    """#603 review F7: a disconnect re-read after its reconnect leaves ``ok`` in place."""
+    state = InMemoryStateStore()
+    await _held(state, "mail", {"state": "ok", "since": T1.isoformat()})
+    assert await newer_stream_deltas(state, SPACE, _parsed("mail", "disconnected", T0)) == ()
+
+
+@pytest.mark.anyio
+async def test_a_newer_status_or_an_unreadable_record_is_written() -> None:
+    state = InMemoryStateStore()
+    await _held(state, "mail", {"state": "ok", "since": T0.isoformat()})
+    await _held(state, "notes", {"state": "ok", "since": "not a time"})
+    newer = await newer_stream_deltas(state, SPACE, _parsed("mail", "disconnected", T1))
+    assert [(d.key, (d.value or {})["state"]) for d in newer] == [
+        (stream_key("mail"), "disconnected")
+    ]
+    unreadable = await newer_stream_deltas(state, SPACE, _parsed("notes", "disconnected", T0))
+    assert [d.key for d in unreadable] == [stream_key("notes")]
+
+
+@pytest.mark.anyio
+async def test_a_burst_writes_each_apps_latest_status_once() -> None:
+    state = InMemoryStateStore()
+    statuses = [*_parsed("mail", "ok", T1), *_parsed("mail", "disconnected", T0)]
+    deltas = await newer_stream_deltas(state, SPACE, statuses)
+    assert [(d.key, (d.value or {})["state"]) for d in deltas] == [(stream_key("mail"), "ok")]

@@ -29,6 +29,7 @@ def _ask(work_id: str, status: str, answer: Any = None, **fields: Any) -> WorkRe
         target="inbox",
         type=fields.pop("type", UI_ASK),
         issued_at=fields.pop("issued_at", NOW - timedelta(hours=1)),
+        answered_at=fields.pop("answered_at", NOW - timedelta(minutes=10) if answer else None),
         status=status,
         answer=answer,
         question=fields.pop("question", "Which dispatch did issue 685 mean?"),
@@ -51,6 +52,7 @@ def _answered(
 
 
 def test_how_an_ask_ended() -> None:
+    answered_at = NOW - timedelta(minutes=10)
     asks = past_asks(
         [
             _ask("a", "open"),
@@ -77,6 +79,9 @@ def test_how_an_ask_ended() -> None:
         "e": None,
         "f": "later",
     }
+    by_id = {ask.id: ask for ask in asks}
+    assert by_id["f"].answered_at == answered_at, "when the answer came in (#1046, rule 17)"
+    assert by_id["b"].answered_at is None
 
 
 def test_recent_keeps_the_window_and_the_limit_newest_first() -> None:
@@ -276,3 +281,12 @@ def test_whether_or_not_negates_nothing() -> None:
     past = past_asks([_answered("q", "Should I book the flight to Paris?", "yes")])
     question = "Should I book the flight to Paris, whether or not it rains?"
     assert suggested_answers(past, question, (), NOW) == ("yes",)
+
+
+def test_an_or_not_before_a_verb_still_negates() -> None:
+    """#1066 review F12: only a both-ways "or not" (ending a clause) is set aside."""
+    past = past_asks([_answered("q", "Should I include the invoice in the email?", "yes")])
+    negated = "Should I include the invoice in the email, or not send it yet?"
+    assert suggested_answers(past, negated, (), NOW) == ()
+    both_ways = "Should I include the invoice in the email or not?"
+    assert suggested_answers(past, both_ways, (), NOW) == ("yes",)

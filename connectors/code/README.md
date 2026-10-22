@@ -152,8 +152,8 @@ Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma
     again (assignees, and the newest five pages of events and comments): the earliest claim wins
     (another marker comment, an assignment, or a `status/claimed` label someone else added, or
     added before PPMA's comment; a tie goes against PPMA). A lost claim is undone (its comment deleted, its
-    assignment removed; a winner's label stays) and the command fails, naming who was first
-    (`failed` until the App SDK reports refusals, #551). Claiming an issue PPMA holds is a no-op.
+    assignment removed; a winner's label stays) and the command is rejected, naming who was first.
+    Claiming an issue PPMA holds is a no-op.
   - `release_claim` (`holding: release`, threshold 0.5) removes only PPMA's claim: its marker
     comment and the label (kept when someone is assigned, whose claim it may be), or its
     account's assignment. Which claims are PPMA's is saved state (`Tools.dump`/`load`), since
@@ -189,7 +189,6 @@ Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma
 | `sensor.py` | `observe(first)` → changes + `adopt`, the connector's own sensing contract |
 | `tools.py` | the tools, the own-review rule and PPMA's own claims |
 | `app.py` | `CodeApp`: register the tools, poll and queue events, show confirmations |
-| `pairing.py` | the App SDK pairing, skipping one unreadable stream frame (#550) |
 | `repos.py` | the watched repositories as `/_ppma/folders` on the pairing port, and reloading them |
 | `credentials.py`, `config.py` | the keyring token, the saved repos, `main.py`'s CLI |
 

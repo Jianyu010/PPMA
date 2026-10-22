@@ -75,3 +75,25 @@ def test_the_decide_framing_answers_a_request_with_the_action_or_an_ask() -> Non
     assert "A `user_request` in `WOKE_BY` is answered in this decision" in framing
     assert "do what it asks, or `ui.ask` for the one input only the user can give" in framing
     assert "`review` is PPMA's own record of why; the user never reads it" in framing
+
+
+def test_the_decide_framing_asks_only_what_ppma_can_act_on() -> None:
+    # #1046: an ask whose answer no tool or dispatch can act on is not asked at all.
+    framing = " ".join(prompts.DECIDE_FRAMING.split())
+    assert "name to yourself the tool in `TOOLS` or the dispatch that will act on the" in framing
+    assert "or the surface, `ASKED` or `RECENT_FAILURES` shows PPMA cannot do it" in framing
+    assert "stay silent, or notify once if the user should know" in framing
+    assert "Never ask the user to supply material PPMA could not use" in framing
+
+
+def test_the_decide_framing_writes_user_text_in_plain_words() -> None:
+    # #1048: a question window said "the v0 memory model review on PPMA issue #350", internal
+    # wording and a bare number the owner did not know.
+    framing = " ".join(prompts.DECIDE_FRAMING.split())
+    assert "Write what the user reads (every `ui.ask` and `ui.notify` text) in plain words" in (
+        framing
+    )
+    assert "no internal code names, ids, entry wording or project jargon" in framing
+    assert "say what it is (its repository and title), never just a number or a nickname" in (
+        framing
+    )

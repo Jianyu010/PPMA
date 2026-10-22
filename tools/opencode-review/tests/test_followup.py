@@ -235,6 +235,8 @@ class FakeGitHub:
         if re.search(r"/pulls/\d+$", path):
             return {"state": "open", "title": "t", "body": "", "base": {"ref": "main"},
                     "head": {"sha": self.head}}
+        if path.startswith("/repos/owner/repo/pulls?"):
+            return []  # no newer merged PRs in the relevance context
         if "/compare/" in path:
             return self.compare
         raise AssertionError(path)

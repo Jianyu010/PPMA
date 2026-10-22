@@ -87,6 +87,17 @@ REVIEW_FINDING = re.compile(r"<!--\s*opencode-review:finding=(F[1-9][0-9]*)\s*--
 FINDING_REPLY = re.compile(r"(?m)^\s*(?:Re:\s*)?(F[1-9][0-9]*)\s*[:-]\s*\S", re.I)
 REVIEW_HEADING = "### OpenCode review"
 REVIEW_CLEAN = "**Verdict: ✅ no blocking findings.**"
+RELEVANCE_REQUEST = re.compile(
+    r"<!--\s*opencode-relevance:request sha=([0-9a-f]{40})"
+    r" since=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\s*-->"
+)
+RELEVANCE_REQUESTS = 3
+RELEVANCE_WINDOW_S = 2 * 60 * 60
+RELEVANCE_EXHAUSTED = (
+    "the OpenCode relevance re-check gave no verdict for this head; push to have it reviewed again"
+)
+RELEVANCE_FAILED = "<!-- ppma-gate:relevance-failed sha={sha} -->"
+TIER1_CONCLUDED = re.compile(r"`[^`]+` concluded ")  # tier1_problems' failed-run wording
 CODEX = "chatgpt-codex-connector"
 CODEX_BLOCKING = re.compile(r"!\[P[01] Badge\]")
 MAINTAINER_ROLES = frozenset({"admin", "maintain"})
@@ -429,6 +440,83 @@ def rerun_review(gh: GitHub, sha: str, now: float | None = None) -> str:
     return f"review re-run ({attempt + 1}/{REVIEW_RERUNS})"
 
 
+def request_relevance(
+    gh: GitHub, pull: dict[str, Any], problems: list[str], now: float | None = None
+) -> str:
+    """Ask the reviewer to re-check this head against current main; a note if it did.
+
+    Called by the sweep only, for a PR whose problems an AI relevance re-check can clear. It
+    posts one request comment per head and re-runs the head's newest completed review run, at
+    most ``RELEVANCE_REQUESTS`` times, and never twice within ``RELEVANCE_WINDOW_S``.
+    """
+    number = int(pull["number"])
+    sha = str((pull.get("head") or {}).get("sha") or "")
+    if not problems or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        return ""
+    try:
+        from scripts.ci_pr_relevance import checkpoint
+
+        since = checkpoint(gh, pull)
+        if not since:
+            return ""
+        requests: list[tuple[str, str]] = []
+        for comment in gh.pages(f"/issues/{number}/comments"):
+            if (comment.get("user") or {}).get("login") != REVIEW_AUTHOR:
+                continue
+            found = RELEVANCE_REQUEST.search(str(comment.get("body") or ""))
+            if found and found.group(1) == sha:
+                requests.append((found.group(2), str(comment.get("created_at") or "")))
+        current = time.time() if now is None else now
+        if any(
+            marked >= since
+            and (stamp := _epoch(created)) is not None
+            and current - stamp <= RELEVANCE_WINDOW_S
+            for marked, created in requests
+        ):
+            return "relevance re-check requested"
+        # Only requests made against this checkpoint count: an earlier episode that ended in a
+        # `current` verdict moved the checkpoint and does not spend this one's budget.
+        episode = [r for r in requests if r[0] >= since]
+        if len(episode) >= RELEVANCE_REQUESTS:
+            return f"{RELEVANCE_EXHAUSTED} ({len(episode)} requests)"
+        runs = [
+            run
+            for run in gh.review_runs(sha)
+            if run.get("event") == "pull_request_target"
+            and run.get("head_sha") == sha
+            and run.get("status") == "completed"
+            and run.get("conclusion") != "skipped"
+        ]
+        if not runs:
+            return ""
+        run = max(runs, key=lambda r: str(r.get("run_started_at") or r.get("created_at") or ""))
+        # The comment goes first, since the re-run reads it when it starts; a failed re-run
+        # deletes it again, so it neither blocks the next sweep's retry nor spends the budget.
+        posted = gh.call(
+            "POST",
+            f"/issues/{number}/comments",
+            {
+                "body": f"<!-- opencode-relevance:request sha={sha} since={since} -->\n"
+                "Asking the OpenCode reviewer to re-check this PR against current main and its "
+                f"linked Issues: {problems[0]}."
+            },
+        )
+        try:
+            gh.call("POST", f"/actions/runs/{run['id']}/rerun")
+        except BaseException:
+            if isinstance(posted, dict) and posted.get("id"):
+                try:
+                    gh.call("DELETE", f"/issues/comments/{posted['id']}")
+                except Exception as exc:  # never replaces the re-run's own error
+                    print(f"auto: request comment {posted['id']} not deleted: {exc}")
+            raise
+    except (urllib.error.URLError, TimeoutError, ValueError, KeyError, TypeError) as exc:
+        print(f"auto: relevance re-check for {sha[:7]} failed: {exc}")
+        return ""
+    print(f"auto: {sha[:7]} asked for a relevance re-check")
+    return "relevance re-check requested"
+
+
 def review_problems(
     sha: str, reviews: list[dict[str, Any]], runs: list[dict[str, Any]], since: str = ""
 ) -> list[str]:
@@ -697,6 +785,13 @@ def _judge(
         if note:  # first, since the status shows only the first problem
             problems.remove(NO_REVIEW)
             problems.insert(0, f"{NO_REVIEW}; {note}")
+    if not wait and problems:
+        from scripts.ci_pr_relevance import is_recheckable
+
+        if all(is_recheckable(p) for p in problems):
+            note = request_relevance(gh, pull, problems)
+            if note:  # first, since the status shows only the first problem
+                problems[0] = f"{note}; {problems[0]}"
     if not problems:
         if unknown:
             print(f"auto: #{number}: mergeable not computed yet; left for the next sweep")
@@ -708,13 +803,47 @@ def _judge(
         if gh.gate_description(pull["head"]["sha"]) == AUTO_SUCCESS:
             return False  # identical periodic evaluations are a no-op
         return _post(gh, pull, "success", AUTO_SUCCESS, run_url, required)
-    if any("concluded" in p for p in problems):
+    # Only tier 1's own wording, never a model-written reason that happens to say "concluded".
+    if any(TIER1_CONCLUDED.match(p) for p in problems):
         print(f"auto: #{number}: {problems[0]} (revoke has failed the gate)")
         return False
+    from scripts.ci_pr_relevance import is_stale_verdict
+
+    # A stale verdict (or no verdict after every re-check) fails the gate outright, so the PR's
+    # author or agent sees a red check to act on (#1063); everything else waits as pending.
+    failed = is_stale_verdict(problems[0]) or problems[0].startswith(RELEVANCE_EXHAUSTED)
     description = f"{AUTO_PENDING}{problems[0]}"
     if gh.gate_description(pull["head"]["sha"]) != description[:140]:
-        _post(gh, pull, "pending", description, run_url, required)
+        _post(gh, pull, "failure" if failed else "pending", description, run_url, required)
+    if failed:  # every judgement, so a comment whose first post failed is retried; it dedupes
+        relevance_failed(gh, pull, problems[0])
     return False
+
+
+def relevance_failed(gh: GitHub, pull: dict[str, Any], problem: str) -> None:
+    """Tell the PR, once per head, why the relevance check failed and what to do next."""
+    number, sha = int(pull["number"]), pull["head"]["sha"]
+    marker = RELEVANCE_FAILED.format(sha=sha)
+    try:
+        if any(
+            (c.get("user") or {}).get("login") == REVIEW_AUTHOR
+            and marker in str(c.get("body") or "")
+            for c in gh.pages(f"/issues/{number}/comments")
+        ):
+            return
+        gh.comment(
+            number,
+            f"{marker}\n**`merge-gate` failed: this PR may no longer be relevant.** {problem}.\n\n"
+            "Next step for the PR's author or agent:\n"
+            "- If newer work on main already does this, or the linked Issue no longer asks for "
+            "it, close the PR.\n"
+            "- Otherwise update it to fit current main and the Issue (merge or rebase main, adapt "
+            "the change, say in the PR body how it still applies) and push. The new head's "
+            "OpenCode review judges relevance again; after a body-only edit, push an empty "
+            "commit.",
+        )
+    except (urllib.error.URLError, TimeoutError, ValueError, KeyError, TypeError) as exc:
+        print(f"auto: relevance failure comment on #{number} failed: {exc}")
 
 
 CHANGED = "the PR changed while it was judged; the next event or sweep judges it again"
