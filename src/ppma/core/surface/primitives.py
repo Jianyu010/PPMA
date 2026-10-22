@@ -425,15 +425,27 @@ def give_way(entries: Entries, actor: Actor, entry_id: str, record_id: str) -> E
         raise NotAuthorized(f"{entry_id!r} gives way only as a user's entry to an app's record")
     if not _own_app(record, actor):
         raise NotAuthorized(f"only {record.source_app!r} makes {entry_id!r} give way")
-    if not any(
-        link.kind is LinkKind.CONTRADICTS and _leads_to(entries, link.to, record_id)
-        for link in entry.links
-    ):
+    if not _contradicts(entries, entry, record_id):
         raise NotAuthorized(f"{entry_id!r} does not contradict {record_id!r}")
     if record.times.stated_at <= entry.times.stated_at:
         raise NotAuthorized(f"{record_id!r} was not stated after {entry_id!r}")
     lifecycle = Lifecycle(state="retired", replaced_by=record_id, reason=APP_CHANGED)
     return _changed(entries, entry, actor, lifecycle=lifecycle)
+
+
+def _contradicts(entries: Entries, entry: Entry, record_id: str) -> bool:
+    """Whether ``entry`` and ``record_id`` (or a record it replaced) are joined by
+    ``contradicts``, whichever side holds the link (as ``challenges`` reads it, #1162)."""
+    if any(
+        link.kind is LinkKind.CONTRADICTS and _leads_to(entries, link.to, record_id)
+        for link in entry.links
+    ):
+        return True
+    return any(
+        other.has_link(LinkKind.CONTRADICTS, entry.entry_id)
+        and _leads_to(entries, other.entry_id, record_id)
+        for other in entries.values()
+    )
 
 
 def _leads_to(entries: Entries, start: str, target: str) -> bool:

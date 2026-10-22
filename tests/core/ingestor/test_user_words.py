@@ -6,7 +6,12 @@ import pytest
 
 from ppma.core.ingestor import prompts
 from ppma.core.ingestor.applying import core_actor
-from ppma.core.ingestor.user_words import answered_requests, restates, supersede_contradicted
+from ppma.core.ingestor.user_words import (
+    answered_requests,
+    merge_restatements,
+    restates,
+    supersede_contradicted,
+)
 from ppma.core.surface.challenges import challenges
 from ppma.core.surface.entry import Entries, EventSource, Evidence, Link, LinkKind, Origin, Tier
 from ppma.core.surface.primitives import Actor, add_evidence
@@ -444,3 +449,49 @@ def test_the_users_newer_word_keeps_challenging_the_apps_record() -> None:
     supersede_contradicted(entries, before, newer)
     assert not entries["old"].active
     assert challenges(entries.values())["cal1"].by == "new"
+
+
+def test_a_restatement_merged_away_hands_its_challenge_to_the_entry_kept() -> None:
+    """#1162 F4: one correction makes two entries saying the same thing; rule 14 keeps one.
+    When the retired one held the ``contradicts`` link to the app's record, the kept entry
+    takes it over, so the record stays challenged."""
+    correction = (EventSource(app="inbox", type="user.correction"),)
+    entries: Entries = {}
+    app = Actor(event_id="ev1", at=at(0), source_app="eventkit", user=False)
+    add(
+        entries,
+        app,
+        entry_id="cal1",
+        text="Tennis 16:30",
+        confidence=1.0,
+        origin=Origin.APP,
+        source_app="eventkit",
+        until=at(30),
+    )
+    before = dict(entries)
+    said = Actor(event_id="u1", at=at(1), source_app=None, user=True, sources=correction)
+    add(
+        entries,
+        said,
+        entry_id="a",
+        text="Tennis with friends is at 17:30",
+        confidence=1.0,
+        origin=Origin.USER,
+        until=at(30),
+    )
+    add(
+        entries,
+        said,
+        entry_id="b",
+        text="The tennis with friends is at 17:30 today",
+        confidence=1.0,
+        origin=Origin.USER,
+        until=at(30),
+        links=(Link(kind=LinkKind.CONTRADICTS, to="cal1"),),
+    )
+    for entry_id in ("a", "b"):
+        add_evidence(entries, said, entry_id, "the user said so")
+    assert merge_restatements(entries, before, said)
+    assert not entries["b"].active
+    assert entries["a"].has_link(LinkKind.CONTRADICTS, "cal1")
+    assert challenges(entries.values())["cal1"].by == "a"
