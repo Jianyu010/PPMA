@@ -247,18 +247,24 @@ def surface_part(
     if layouts is not None:
         return None
     shown = tuple(entry.entry_id for entry in space_view.external)
-    every = entry_labels(space_view.entries, space_view.labeller)
     labels = space_view.labeller.sensitivity(entry_sources(space_view.entries, shown))
+    # Worked out on the first ``less`` only: an ask no engine refused pays nothing (review F5).
+    found: dict[str, frozenset[str]] = {}
+
+    def every() -> dict[str, frozenset[str]]:
+        if not found:
+            found.update(entry_labels(space_view.entries, space_view.labeller))
+        return found
 
     def less(
         allowed: frozenset[str],
     ) -> tuple[tuple[ContextBlock, ...], frozenset[str], Withheld]:
-        kept = permitted({entry_id: every[entry_id] for entry_id in shown}, allowed)
+        kept = permitted({entry_id: every()[entry_id] for entry_id in shown}, allowed)
         external = [entry for entry in space_view.external if entry.entry_id in kept]
         return (
             (prompts.surface_block(external, space_view.open_work),),
             kept_labels(kept),
-            withheld_of(shown, every, kept),
+            withheld_of(shown, every(), kept),
         )
 
     return SurfacePart(_surface_blocks(space_view, now=now, layouts=layouts), labels, less)

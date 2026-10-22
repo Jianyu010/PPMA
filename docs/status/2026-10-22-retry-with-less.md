@@ -6,7 +6,8 @@
   through `ClearedAgent` again, retries at most once, and records the withheld entry ids and
   labels in the decision's basis as "decided with less context". Anything the Core cannot prove
   safe — an uncleared event, an attachment, history, a sensitive wake ref or open-work answer,
-  an unstamped ask, a stable layout — keeps the zero-egress refusal. Model text is stamped with
+  an unstamped ask, a wake's model-written receipts, a stable layout — keeps the zero-egress
+  refusal. Model text is stamped with
   what wrote it: a gate reason carries the `FILTERS` rows its ask read, and a resumed checkpoint
   records its gate's labels (an older checkpoint without them counts as every sensitive label).
   ADR-0033 Amendment 3 (proposed) records the activation; the negative matrix is

@@ -123,7 +123,10 @@ class Commander:
             labels = call.decide_labels(space_view, woke_by, now=now, fast=fast)
             reduction = (
                 None
-                if part is None
+                # Receipts are model-written command arguments from an earlier wake: nothing
+                # tracks the entries they were written over, so a refused ask stays refused
+                # rather than carry them under a stamp the retry lowered (#447 review F6).
+                if part is None or receipt_text
                 else Reduction(
                     part=part,
                     fixed=call.decide_labels(

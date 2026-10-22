@@ -63,6 +63,7 @@ async def _wake(
     events: tuple[Any, ...] = (),
     layouts: SurfaceLayouts | None = None,
     work: tuple[Any, ...] = (),
+    receipt_text: str = "",
 ) -> tuple[CommandProposal, FakeAgent]:
     """A wake over two health entries and one general entry, behind a general-only engine."""
     state = InMemoryStateStore(clock=clock)
@@ -89,7 +90,9 @@ async def _wake(
         expiry=ExpiryPolicy(),
         layouts=layouts,
     )
-    proposal = await commander.wake(SPACE, woke(("surface_change",), refs), events=events)
+    proposal = await commander.wake(
+        SPACE, woke(("surface_change",), refs), events=events, receipt_text=receipt_text
+    )
     return proposal, engine
 
 
@@ -156,3 +159,17 @@ async def test_an_open_answer_from_an_app_the_engine_may_not_see_keeps_the_refus
     proposal, agent = await _wake(decide(review="Nothing to do."), refs=(), work=(answer,))
     assert proposal.skipped is not None
     assert agent.requests == [], "an answer is never dropped or restamped to make a send fit"
+
+
+@pytest.mark.anyio
+async def test_model_written_receipts_keep_the_refusal() -> None:
+    # The receipts are earlier command arguments: model text whose provenance nothing tracks, so
+    # a reduced surface cannot be proven to remove what they quote (#447 review F6).
+    proposal, agent = await _wake(
+        decide(review="Nothing to do."),
+        receipt_text="ui.notify: 'Resting heart rate was 52 bpm'",
+    )
+    assert proposal.skipped is not None
+    assert proposal.refusal is not None
+    assert "health" in proposal.refusal.missing
+    assert agent.requests == [], "receipts are never carried under a stamp the retry lowered"

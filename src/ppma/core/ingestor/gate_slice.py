@@ -203,19 +203,25 @@ def part(surfaces: Surfaces, labeller: Labeller, message: Message) -> SurfacePar
     external, internal = select(surfaces, message)
     shown = tuple(entry.entry_id for entry in (*external, *internal))
     labels = labeller.sensitivity(active_sources(surfaces.entries))
-    every = entry_labels(surfaces.entries, labeller)
+    # Worked out on the first ``less`` only: an ask no engine refused pays nothing (review F5).
+    found: dict[str, frozenset[str]] = {}
+
+    def every() -> dict[str, frozenset[str]]:
+        if not found:
+            found.update(entry_labels(surfaces.entries, labeller))
+        return found
 
     def less(
         allowed: frozenset[str],
     ) -> tuple[tuple[ContextBlock, ...], frozenset[str], Withheld]:
-        kept = permitted(every, allowed)
+        kept = permitted(every(), allowed)
         entries = {entry_id: surfaces.entries[entry_id] for entry_id in kept}
         reduced = replace(surfaces, entries=entries)
         external_kept, internal_kept = select(reduced, message)
         return (
             surface_blocks(external_kept, internal_kept, reduced.open_work),
             kept_labels(kept),
-            withheld_of(shown, every, kept),
+            withheld_of(shown, every(), kept),
         )
 
     return SurfacePart(

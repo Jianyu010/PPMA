@@ -226,18 +226,25 @@ class Surfaces:
         labels = labeller.sensitivity(active_sources(self.entries))
         external, internal = self.split()
         shown = tuple(entry.entry_id for entry in (*external, *internal))
-        every = entry_labels(self.entries, labeller)
+        # Each entry's transitive labels are only needed when a retry renders the view, so they
+        # are worked out on the first ``less`` (review F5): the common, answered ask pays nothing.
+        found: dict[str, frozenset[str]] = {}
+
+        def every() -> dict[str, frozenset[str]]:
+            if not found:
+                found.update(entry_labels(self.entries, labeller))
+            return found
 
         def less(
             allowed: frozenset[str],
         ) -> tuple[tuple[ContextBlock, ...], frozenset[str], Withheld]:
-            kept = permitted(every, allowed)
+            kept = permitted(every(), allowed)
             entries = {entry_id: self.entries[entry_id] for entry_id in kept}
             external_kept, internal_kept = split(entries.values(), self.thresholds, self.open_work)
             return (
                 surface_blocks(external_kept, internal_kept, self.open_work),
                 kept_labels(kept),
-                withheld_of(shown, every, kept),
+                withheld_of(shown, every(), kept),
             )
 
         return SurfacePart(self, blocks, labels, less)

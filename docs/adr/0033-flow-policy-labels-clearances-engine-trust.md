@@ -249,8 +249,8 @@ conditions.
    HyperAgent memory write — HyperAgent saw neither the first request nor the withheld material.
 5. **Fail closed until the tests say otherwise.** Where the Core cannot prove the reduction safe
    — an unstamped ask, attachments, history, an uncleared or untraceable event, a sensitive
-   open-work answer, a sensitive entry the wake names, a stable layout — the refusal stands as
-   it does today, with zero egress. Model text carries the labels of the ask that wrote it: the
+   open-work answer, a sensitive entry the wake names, a wake's model-written receipts, a stable
+   layout — the refusal stands as it does today, with zero egress. Model text carries the labels of the ask that wrote it: the
    gate's reason is stamped with the `FILTERS` rows it was written over as well as the surface,
    and a resumed checkpoint records what its gate asked, counting as every sensitive label when
    an older record does not say. The offline negative matrix (`tests/core/ingestor/
