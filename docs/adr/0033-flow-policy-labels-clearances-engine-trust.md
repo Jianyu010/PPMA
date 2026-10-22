@@ -250,7 +250,10 @@ conditions.
 5. **Fail closed until the tests say otherwise.** Where the Core cannot prove the reduction safe
    — an unstamped ask, attachments, history, an uncleared or untraceable event, a sensitive
    open-work answer, a sensitive entry the wake names, a stable layout — the refusal stands as
-   it does today, with zero egress. The offline negative matrix (`tests/core/ingestor/
+   it does today, with zero egress. Model text carries the labels of the ask that wrote it: the
+   gate's reason is stamped with the `FILTERS` rows it was written over as well as the surface,
+   and a resumed checkpoint records what its gate asked, counting as every sensitive label when
+   an older record does not say. The offline negative matrix (`tests/core/ingestor/
    test_reduction.py`, `tests/core/commander/test_reduction.py`, `tests/core/test_asking.py`)
    covers the positive case — a mixed health/general surface answered by a general-only engine
    over the permitted entries, with the withheld entries named in the basis — and each refusal

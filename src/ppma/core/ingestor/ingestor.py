@@ -19,7 +19,7 @@ from ppma.core.asking import Asks, Cost, Reduction, Withheld
 from ppma.core.decisions import BasisRef, Refusal
 from ppma.core.filters import patterns_of
 from ppma.core.flow.import_labels import source_for
-from ppma.core.flow.labels import Labeller
+from ppma.core.flow.labels import SENSITIVE, Labeller
 from ppma.core.ingestor import batch, gate_slice, prompts, trim
 from ppma.core.ingestor.applying import (
     PPMA_APP,
@@ -58,16 +58,27 @@ def event_summary(message: Message) -> str:
     return f"{message.type} from {message.source.app}"
 
 
-def checkpoint(gated: Gated, message: Message) -> GateCheckpoint:
+def checkpoint(gated: Gated, message: Message, labels: Iterable[str]) -> GateCheckpoint:
     """The durable checkpoint of one gate verdict: category names, not the registry's objects,
-    and the event's filter patterns, so the commit counts the verdict against them (ADR-0042)."""
+    and the event's filter patterns, so the commit counts the verdict against them (ADR-0042).
+
+    ``labels`` is what the gate's ask was stamped with: a continuation carries the reason as
+    model text, so it must be stamped with what wrote it (#447 review F4).
+    """
     return GateCheckpoint(
         verdict="noise" if gated.noise else "digest",
         categories=tuple(category.name for category in gated.categories),
         unknown=gated.unknown,
         reason=gated.reason,
         patterns=patterns_of(message),
+        labels=tuple(sorted(labels)),
     )
+
+
+def _resumed_labels(gate: GateCheckpoint) -> frozenset[str]:
+    """What a resumed checkpoint's ``reason`` rests on: the labels of the ask that wrote it, or
+    every sensitive label when the checkpoint does not say (a record from before #447)."""
+    return SENSITIVE if gate.labels is None else frozenset(gate.labels)
 
 
 def _resume_from(
@@ -227,10 +238,17 @@ class Ingestor:
         # What a retried ask left out to fit the engine's clearance (#447), named in the basis.
         withheld: list[Withheld] = []
         gate_sent: list[frozenset[str]] = []
-        # What a model-written summary rests on: the event's own words, else the whole gate ask
-        # (a resumed checkpoint's reason was written by an ask it did not see). A gate retry
-        # narrows it to what that retry carried (#447 review F2).
-        summary_labels = own if skip_gate else seen | labeller.sensitivity(filtered)
+        # What a model-written summary rests on: the event's own words, else the whole gate ask.
+        # A resumed checkpoint names the ask that wrote its reason, or counts as every sensitive
+        # label when it does not (#447 review F4); a gate retry narrows it to what that retry
+        # carried (#447 review F2).
+        summary_labels = (
+            _resumed_labels(gate)
+            if gate is not None
+            else own
+            if skip_gate
+            else seen | labeller.sensitivity(filtered)
+        )
         # The gate alone reads the filter rows, so only its ask carries their apps' labels.
         gate_asks = runner.asks.labelled(seen | labeller.sensitivity(filtered))
         event_only = runner.asks.labelled(own if command is None else seen)
@@ -262,7 +280,7 @@ class Ingestor:
                 summary_labels = gate_sent[-1] if gate_sent else summary_labels
                 if gated.unknown:
                     notes.append("gate named unknown categories: " + ", ".join(gated.unknown))
-                checkpoint_ = checkpoint(gated, message)
+                checkpoint_ = checkpoint(gated, message, summary_labels)
                 if gated.noise:
                     reason = f"noise: {gated.reason}"
                     noise = await runner.finish(
@@ -357,7 +375,8 @@ class Ingestor:
                     )
                 stage = prompts.JURISDICTION
                 answer, spent = await run_jurisdiction(
-                    with_surfaces,
+                    # The gate's reason is model text: the ask carries it as such (#447 F3).
+                    with_surfaces.labelled(seen | summary_labels),
                     now=now,
                     message=message,
                     summary=summary,
@@ -491,7 +510,7 @@ class Ingestor:
                 )
                 if gated.unknown:
                     notes.append("gate named unknown categories: " + ", ".join(gated.unknown))
-                gate = checkpoint(gated, message)
+                gate = checkpoint(gated, message, summary_labels)
                 if gated.noise:
                     reason = f"noise: {gated.reason}"
                     noise = await runner.finish(
@@ -561,7 +580,11 @@ class Ingestor:
         seen = frozenset().union(*(item.own for item in prepared)) | await runner.surface_labels(
             space, labeller, surfaces, answers
         )
-        asks = runner.asks.labelled(seen)
+        # Every gate summary in the burst is model text the ask carries: stamp it as written
+        # (#447 review F3).
+        asks = runner.asks.labelled(
+            seen | frozenset().union(*(item.summary_labels for item in prepared))
+        )
         if len(prepared) == 1:
             judged = await self._judge_alone(
                 asks,

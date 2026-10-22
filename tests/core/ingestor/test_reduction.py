@@ -12,9 +12,12 @@ from typing import Any
 
 import pytest
 
+from ppma.core import filters as intake_filters
 from ppma.core.decisions import Delta
 from ppma.core.flow.state import label_delta
 from ppma.core.ingestor import Ingestor, SurfaceProposal
+from ppma.core.ingestor.ingestor import Prepared
+from ppma.core.ingestor.progress import GateCheckpoint
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.records import SYSTEM_SPACE, manifest_key
 from ppma.core.surface.entry import Entry, EventSource, Link, LinkKind
@@ -88,7 +91,12 @@ def _routed(
     return ingestor, gate_engine, engine, store
 
 
-async def _seed(state: InMemoryStateStore, *entries: Entry, work: Sequence[Delta] = ()) -> None:
+async def _seed(
+    state: InMemoryStateStore,
+    *entries: Entry,
+    work: Sequence[Delta] = (),
+    filters: Sequence[Delta] = (),
+) -> None:
     await write(
         state,
         SYSTEM_SPACE,
@@ -103,7 +111,7 @@ async def _seed(state: InMemoryStateStore, *entries: Entry, work: Sequence[Delta
     )
     await seed(state, *entries)
     # The owner's label for the user's own words: general, else they count as sensitive.
-    await write(state, SPACE, [label_delta("user.request", "general", at=at()), *work])
+    await write(state, SPACE, [label_delta("user.request", "general", at=at()), *work, *filters])
 
 
 async def _ingest(
@@ -147,6 +155,26 @@ def _script() -> dict[str, Any]:
         "ingest.extract": extract(record("fact", "Lunch of 1200 kcal")),
         "ingest.jurisdiction": jurisdiction(observe(0)),
     }
+
+
+def _extract_and_judge() -> dict[str, Any]:
+    """The stages after the gate, for an engine that is not cleared for the filter rows."""
+    return {
+        "ingest.extract": extract(record("fact", "Lunch of 1200 kcal")),
+        "ingest.jurisdiction": jurisdiction(observe(0)),
+    }
+
+
+def _filter() -> Delta:
+    """An intake filter on the clinic's visits: a FILTERS row the gate's reason may quote."""
+    found = intake_filters.IntakeFilter(
+        filter_id="f1",
+        match="clinic:clinic.visit",
+        reason="a weekly clinic digest",
+        installed_at=at(),
+        installed_by="ppma",
+    )
+    return intake_filters.delta(intake_filters.active_key("f1"), found)
 
 
 @pytest.mark.anyio
@@ -291,3 +319,100 @@ async def test_a_gate_summary_over_a_surface_the_next_engine_may_not_see_keeps_t
         "the jurisdiction ask carries the gate's reason as model text, so it is not retried "
         "under a stamp that leaves the entry the reason quotes out"
     )
+
+
+@pytest.mark.anyio
+async def test_a_gate_reason_resting_on_a_filter_row_is_never_sent_without_it() -> None:
+    """The gate read a FILTERS row the surface does not carry; its reason may quote it, so the
+    jurisdiction engine that may not see the row is never sent the ask (#447 review F3)."""
+    gate_script = {"ingest.gate": gate(reason="HbA1c 7.1 percent, from the clinic visit")}
+    ingestor, gate_engine, engine, state = _routed(gate_script, _extract_and_judge())
+    await _seed(state, _meal_entry(), filters=(_filter(),))
+    proposal = await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
+    assert [request.task for request in gate_engine.requests] == ["ingest.gate"], (
+        "the gate's engine is cleared for the filter row"
+    )
+    assert proposal.skipped is not None
+    assert proposal.refusal is not None
+    assert "health" in proposal.refusal.missing
+    assert [request.task for request in engine.requests] == ["ingest.extract"], (
+        "the reason was written over the filter row, so the ask is stamped with it"
+    )
+
+
+@pytest.mark.anyio
+async def test_a_prepared_events_reason_is_stamped_on_the_judge_ask() -> None:
+    """The burst path carries the same reason text, stamped the same way (#447 review F3)."""
+    gate_script = {"ingest.gate": gate(reason="HbA1c 7.1 percent, from the clinic visit")}
+    ingestor, _, engine, state = _routed(gate_script, _extract_and_judge())
+    await _seed(state, _meal_entry(), filters=(_filter(),))
+    prepared = await ingestor.prepare(SPACE, message(), decision_id=DECISION)
+    assert isinstance(prepared, Prepared)
+    proposal = await ingestor.judge(SPACE, (prepared,), decision_id=DECISION)
+    assert proposal.skipped is not None
+    assert proposal.refusal is not None
+    assert "health" in proposal.refusal.missing
+    assert [request.task for request in engine.requests] == ["ingest.extract"]
+
+
+def _resumed(reason: str, labels: tuple[str, ...] | None) -> GateCheckpoint:
+    return GateCheckpoint(
+        verdict="digest",
+        categories=("fact",),
+        reason=reason,
+        labels=labels,
+    )
+
+
+@pytest.mark.anyio
+async def test_a_resumed_checkpoint_labels_its_reason_as_the_gate_asked() -> None:
+    """A continuation carries the checkpoint's reason; the checkpoint says what wrote it, so
+    an engine that may not see that material is never sent the ask (#447 review F4)."""
+    ingestor, agent, state = _build(_extract_and_judge())
+    await _seed(state, _meal_entry())
+    proposal = await ingestor.ingest(
+        SPACE,
+        message(),
+        skip_gate=False,
+        decision_id=DECISION,
+        gate=_resumed("HbA1c 7.1 percent", ("general", "health")),
+    )
+    assert proposal.skipped is not None
+    assert proposal.refusal is not None
+    assert "health" in proposal.refusal.missing
+    assert [request.task for request in agent.requests] == ["ingest.extract"]
+
+
+@pytest.mark.anyio
+async def test_a_resumed_checkpoint_that_does_not_say_counts_as_every_sensitive_label() -> None:
+    """A checkpoint recorded before the field existed is model text of unknown provenance
+    (fail closed), so the ask keeps the refusal (#447 review F4)."""
+    ingestor, agent, state = _build(_extract_and_judge())
+    await _seed(state, _meal_entry())
+    proposal = await ingestor.ingest(
+        SPACE,
+        message(),
+        skip_gate=False,
+        decision_id=DECISION,
+        gate=_resumed("HbA1c 7.1 percent", None),
+    )
+    assert proposal.skipped is not None
+    assert proposal.refusal is not None
+    assert "health" in proposal.refusal.missing
+    assert [request.task for request in agent.requests] == ["ingest.extract"]
+
+
+@pytest.mark.anyio
+async def test_a_resumed_checkpoint_the_engine_may_see_is_asked() -> None:
+    """The recorded labels are what the stamp uses, not every sensitive label by default."""
+    ingestor, agent, state = _build(_extract_and_judge())
+    await _seed(state, _meal_entry())
+    proposal = await ingestor.ingest(
+        SPACE,
+        message(),
+        skip_gate=False,
+        decision_id=DECISION,
+        gate=_resumed("Lunch of 1200 kcal", ("general",)),
+    )
+    assert proposal.skipped is None
+    assert tasks(agent) == ["ingest.extract", "ingest.jurisdiction"]
