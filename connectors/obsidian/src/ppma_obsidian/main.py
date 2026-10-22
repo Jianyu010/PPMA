@@ -1,0 +1,159 @@
+"""Run the read-only Obsidian connector after explicitly selecting one or more vaults."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import uvicorn
+from fastapi import FastAPI
+from ppma_bridge.client import ContractClient
+from ppma_bridge.local import DEFAULT_SPACE
+from ppma_bridge.sdk import AppRuntime, app_data_dir
+from ppma_bridge.sdk.pairing import NativePairing
+
+from ppma_obsidian import __version__
+from ppma_obsidian.connector import Connector
+from ppma_obsidian.manifest import APP, MANIFEST
+from ppma_obsidian.scanner import DEFAULT_MAX_FILES, DEFAULT_MAX_NOTE_BYTES, Scanner
+
+DEFAULT_PORT = 8793
+DEFAULT_POLL = 2.0
+
+
+def _scanners(args: argparse.Namespace) -> list[Scanner]:
+    """Validate explicit roots and build one bounded scanner per canonical vault."""
+    if not args.vault:
+        raise ValueError("select at least one vault with --vault PATH")
+    scanners = [
+        Scanner(
+            root,
+            max_files=args.max_files,
+            max_note_bytes=args.max_note_bytes,
+            include_excerpts=args.include_excerpts,
+            excludes=tuple(args.exclude),
+        )
+        for root in args.vault
+    ]
+    if len({scanner.vault_id for scanner in scanners}) != len(scanners):
+        raise ValueError("the same canonical vault was selected more than once")
+    return scanners
+
+
+def build(
+    scanners: list[Scanner],
+    data_dir: Path,
+    address: str,
+    *,
+    poll_seconds: float = DEFAULT_POLL,
+) -> FastAPI:
+    """Build the loopback pairing app and its durable SDK runtime."""
+    data_dir.mkdir(parents=True, exist_ok=True)
+    placeholder = ContractClient(
+        "http://127.0.0.1:8765",
+        "unpaired",
+        space=DEFAULT_SPACE,
+        app=APP,
+        app_version=__version__,
+        trust_env=False,
+    )
+    runtime = AppRuntime(MANIFEST, placeholder, data_dir / "app.db")
+    connector = Connector(runtime, scanners, poll_seconds=poll_seconds)
+    pairing = NativePairing(
+        runtime, MANIFEST, data_dir / "app.db", address, kind="connector"
+    )
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        advert = asyncio.create_task(pairing.run(), name="obsidian-pairing")
+        worker: asyncio.Task[None] | None = None
+        try:
+            await asyncio.wait_for(pairing.ready.wait(), timeout=10)
+            worker = asyncio.create_task(connector.run(), name="obsidian-scan")
+            yield
+        finally:
+            if worker is not None:
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
+            advert.cancel()
+            await asyncio.gather(advert, return_exceptions=True)
+            runtime.close()
+            await placeholder.aclose()
+
+    app = FastAPI(title="PPMA connector: Obsidian (read-only)", lifespan=lifespan)
+    app.include_router(pairing.router())
+    app.state.pairing = pairing
+    app.state.connector = connector
+    return app
+
+
+def main() -> None:
+    """Run a bounded local watcher; --check counts eligible files without starting the app."""
+    parser = argparse.ArgumentParser(prog="ppma-obsidian", description=__doc__)
+    parser.add_argument(
+        "--vault",
+        type=Path,
+        action="append",
+        default=[],
+        metavar="PATH",
+        help="explicitly approve a Markdown vault (repeatable; never auto-discovers vaults)",
+    )
+    parser.add_argument("--data-dir", type=Path, default=app_data_dir(APP))
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument("--poll", type=float, default=DEFAULT_POLL, help="seconds between scans")
+    parser.add_argument("--max-files", type=int, default=DEFAULT_MAX_FILES)
+    parser.add_argument("--max-note-bytes", type=int, default=DEFAULT_MAX_NOTE_BYTES)
+    parser.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        help="additional exclusion-only path pattern (repeatable)",
+    )
+    parser.add_argument(
+        "--include-excerpts",
+        action="store_true",
+        help="explicitly allow redacted excerpts up to 800 characters in note events",
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="count eligible Markdown files only; do not start, emit events, or contact a network",
+    )
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    try:
+        scanners = _scanners(args)
+        if args.check:
+            print(
+                json.dumps(
+                    {
+                        "vaults": len(scanners),
+                        "markdown_files": sum(scanner.count_markdown() for scanner in scanners),
+                        "max_files_per_vault": args.max_files,
+                        "max_note_bytes": args.max_note_bytes,
+                        "include_excerpts": args.include_excerpts,
+                    },
+                    indent=2,
+                )
+            )
+            return
+        if args.poll <= 0:
+            parser.error("--poll must be positive")
+        address = f"http://127.0.0.1:{args.port}"
+        uvicorn.run(
+            build(scanners, args.data_dir.expanduser(), address, poll_seconds=args.poll),
+            host="127.0.0.1",
+            port=args.port,
+            log_level="warning",
+        )
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
+
+
+if __name__ == "__main__":
+    main()
