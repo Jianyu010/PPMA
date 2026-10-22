@@ -79,6 +79,13 @@ class CalendarConnector:
                 "CREATE TABLE IF NOT EXISTS gcal_echoes "
                 "(id TEXT, revision TEXT, outcome_id TEXT, PRIMARY KEY(id,revision))"
             )
+            # The block as a move found it, kept until that move's outcome commits: recovery
+            # cannot otherwise tell a user's edit made while the process was down from the
+            # move's own write (#1001 F10).
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS gcal_moves "
+                "(command_id TEXT PRIMARY KEY, baseline TEXT NOT NULL)"
+            )
         self._generation = 0
         """Bumped by a move to another PPMA install; a sync that overlapped one is dropped and
         redone as the new install's first import (#1060)."""
@@ -109,6 +116,7 @@ class CalendarConnector:
             "gcal_pending",
             "gcal_writes",
             "gcal_echoes",
+            "gcal_moves",
         ):
             conn.execute(f"DELETE FROM {table}")
         conn.execute("DELETE FROM kv WHERE key=?", ("gcal/cursor",))
@@ -180,14 +188,18 @@ class CalendarConnector:
             if not self.owned(current):
                 raise Refused("Only a block PPMA created can be moved.")
             etag = current.get("etag")
+            if not isinstance(etag, str) or not etag:
+                # Without an etag the PATCH would be unconditional, and a concurrent edit would be
+                # overwritten and then recorded as this move's own write (#1001 F11).
+                raise Refused("The Calendar block has no revision to move safely.")
+            self._remember_move(call.command_id, current)
             read_back = False
             try:
-                record = await self.api.update(
-                    move.upstream_id, move.record(), etag=etag if isinstance(etag, str) else None
-                )
+                record = await self.api.update(move.upstream_id, move.record(), etag=etag)
             except ProviderError as exc:
                 if exc.status == 412:
                     # The block changed after the read: the user's edit wins, nothing is moved.
+                    self._forget_move(call.command_id)
                     raise Refused(
                         "The Calendar block changed while the move was prepared; nothing was moved."
                     ) from exc
@@ -195,7 +207,17 @@ class CalendarConnector:
                     raise
                 # A lost update response is not permission to move again: a retried move leaves
                 # the same instants, so read the state and verify the effect instead (#1001).
-                record = await self.api.get(move.upstream_id)
+                try:
+                    record = await self.api.get(move.upstream_id)
+                except ProviderError as missing:
+                    if missing.status not in {404, 410}:
+                        raise
+                    # The block went away around the write, so neither its instants nor its
+                    # revision can be verified; say so instead of surfacing a bare 404 (#1001 F13).
+                    self._forget_move(call.command_id)
+                    raise Refused(
+                        "The Calendar block was deleted while it was moved; it cannot be verified."
+                    ) from missing
                 read_back = True
             if record.get("id") != move.upstream_id or not move.matches(record):
                 raise ProviderError(502, "Calendar could not verify the moved block.")
@@ -203,9 +225,12 @@ class CalendarConnector:
                 # The move applied, but the read-back also carries an edit made while the response
                 # was lost. Recording its revision as this command's write would hide that edit
                 # from sync; leave it unreceipted and sync reports the change (#1001 F9).
+                self._forget_move(call.command_id)
                 event = self._event(record)
                 return {"upstream_id": event.id, "revision": event.revision}
-            return self._receipt(call.command_id, record)
+            receipt = self._receipt(call.command_id, record)
+            self._forget_move(call.command_id)
+            return receipt
 
     async def reconcile_move(self, command: Message) -> CommandOutcomePayload:
         move = BlockMove.model_validate(command.payload)
@@ -217,12 +242,14 @@ class CalendarConnector:
             except ProviderError as exc:
                 if exc.status != 404:
                     raise
+                self._forget_move(command.id)
                 return CommandOutcomePayload(
                     status=OutcomeStatus.FAILED,
                     path=OutcomePath.AUTO,
                     detail="Interrupted Calendar move's block was not found; it was not repeated.",
                 )
             if not self.owned(record):
+                self._forget_move(command.id)
                 return CommandOutcomePayload(
                     status=OutcomeStatus.FAILED,
                     path=OutcomePath.AUTO,
@@ -232,6 +259,7 @@ class CalendarConnector:
                     ),
                 )
             if not move.matches(record):
+                self._forget_move(command.id)
                 return CommandOutcomePayload(
                     status=OutcomeStatus.FAILED,
                     path=OutcomePath.AUTO,
@@ -240,40 +268,89 @@ class CalendarConnector:
                         " it was not repeated."
                     ),
                 )
-            if self._sensed_since_changed(record):
+            if self._changed_since_prepared(command.id, record):
                 # The moved block also carries an edit made while the process was down: its
-                # revision is the user's, not this command's, so it stays a sync fact (#1001 F9).
+                # revision is the user's, not this command's, so it stays a sync fact
+                # (#1001 F9, F10).
+                self._forget_move(command.id)
                 event = self._event(record)
                 return CommandOutcomePayload(
                     status=OutcomeStatus.EXECUTED,
                     path=OutcomePath.AUTO,
                     result={"upstream_id": event.id, "revision": event.revision},
                 )
-            return CommandOutcomePayload(
+            outcome = CommandOutcomePayload(
                 status=OutcomeStatus.EXECUTED,
                 path=OutcomePath.AUTO,
                 result=self._receipt(command.id, record),
             )
+            self._forget_move(command.id)
+            return outcome
+
+    def _remember_move(self, command_id: str, record: dict[str, Any]) -> None:
+        """Keep the block as the move found it, before the write it might not see the end of."""
+        with self.runtime.transaction() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO gcal_moves VALUES (?,?)",
+                (command_id, json.dumps(record)),
+            )
+
+    def _forget_move(self, command_id: str) -> None:
+        """The move's outcome is decided, so its baseline is no longer needed."""
+        with self.runtime.transaction() as conn:
+            conn.execute("DELETE FROM gcal_moves WHERE command_id=?", (command_id,))
+
+    def _changed_since_prepared(self, command_id: str, record: dict[str, Any]) -> bool:
+        """Whether a read-back carries an edit made after the move was prepared (#1001 F9, F10).
+
+        The record the move read before its PATCH is the sharper baseline: it also holds fields
+        sensing does not carry (description, location), so a user's edit of those made while the
+        process was down is still recognised. Without one the last sensed fact is all recovery
+        has.
+        """
+        with self.runtime.transaction() as conn:
+            row = conn.execute(
+                "SELECT baseline FROM gcal_moves WHERE command_id=?", (command_id,)
+            ).fetchone()
+        if row is not None:
+            return self._changed_beyond_times(json.loads(row[0]), record)
+        return self._sensed_since_changed(record)
 
     @staticmethod
     def _changed_beyond_times(before: dict[str, Any], after: dict[str, Any]) -> bool:
         """Whether a read-back differs from the pre-write record in more than its times.
 
         The provider's bookkeeping (``etag``, ``updated``, ``sequence``) changes with every write;
-        anything else that moved while the response was lost is someone's edit (#1001 F9).
+        anything else that moved while the response was lost is someone's edit (#1001 F9). The
+        instants are the move's own, but the rest of each time field is not: a time zone changed
+        without changing the instant is still an edit (#1001 F12).
         """
-        bookkeeping = {"etag", "updated", "sequence", "start", "end"}
-        return {k: v for k, v in before.items() if k not in bookkeeping} != {
-            k: v for k, v in after.items() if k not in bookkeeping
+        return CalendarConnector._apart_from_times(before) != CalendarConnector._apart_from_times(
+            after
+        )
+
+    @staticmethod
+    def _apart_from_times(record: dict[str, Any]) -> dict[str, Any]:
+        """The record without the provider's bookkeeping or the instants a move sets."""
+        apart = {
+            key: value
+            for key, value in record.items()
+            if key not in {"etag", "updated", "sequence"}
         }
+        for edge in ("start", "end"):
+            value = apart.get(edge)
+            if isinstance(value, dict):
+                apart[edge] = {key: item for key, item in value.items() if key != "dateTime"}
+        return apart
 
     def _sensed_since_changed(self, record: dict[str, Any]) -> bool:
-        """Whether a read-back carries an edit the last sensed fact did not hold (#1001 F9).
+        """Whether a read-back carries an edit the last sensed fact did not hold (#1001 F9, F10).
 
         Recovery only knows the block as sensing last saw it, and a move changes nothing but the
-        times; a title or recurrence that no longer matches is someone else's change, so the
-        revision is not recorded as this command's write. Without a sensed fact nothing can be
-        ruled out, and the receipt stands: the alternative would turn every move into a user edit.
+        times; a title, status or recurrence that no longer matches is someone else's change, so
+        the revision is not recorded as this command's write. Without a sensed fact nothing can
+        be ruled out, and the receipt stands: the alternative would turn every move into a user
+        edit.
         """
         event = self._event(record)
         with self.runtime.transaction() as conn:
@@ -282,10 +359,9 @@ class CalendarConnector:
             return False
         before = json.loads(row[0])
         fact = event.fact()
-        return (fact["title"], fact["recurrence"]) != (
-            before.get("title"),
-            before.get("recurrence"),
-        )
+        # Every sensed field a move leaves alone; the times it sets are not compared here.
+        unchanged = ("title", "status", "recurrence")
+        return any(fact[field] != before.get(field) for field in unchanged)
 
     async def reconcile(self, command: Message) -> CommandOutcomePayload:
         # The same serialization as the write itself: a sync that read the upstream revision

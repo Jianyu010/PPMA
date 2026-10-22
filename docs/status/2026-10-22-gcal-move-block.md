@@ -10,11 +10,15 @@
   a retried command moves it once. Each PPMA-written revision keeps its own receipt, so an
   incremental sync that replays an older one is still the block's own echo rather than a user
   edit, and the move holds the sync lock across its read, write and receipt so no sync can see
-  the new revision before it is recorded. Recovery serializes the same way, and neither a
-  read-back after a lost response nor crash recovery records a revision as the move's write when
-  the block also changed beyond its times (title, recurrence, any other field) since the write was
-  prepared or since sensing last saw it, so such an edit still becomes `gcal.event_changed`. A
-  later user edit still becomes `gcal.event_changed`.
+  the new revision before it is recorded. A block with no etag has no conditional write and is
+  refused rather than patched unconditionally, and a block deleted before the write can be
+  verified is an explained no-write refusal instead of the provider's bare 404. Recovery
+  serializes the same way, and neither a read-back after a lost response nor crash recovery
+  records a revision as the move's write when the block also changed beyond its instants since
+  the write was prepared (the record the move read is kept as its baseline) or since sensing
+  last saw it (title, status, recurrence) — a time zone changed without changing the instant
+  counts too — so such an edit still becomes `gcal.event_changed`. A later user edit still
+  becomes `gcal.event_changed`.
   The offline `FakeCalendar` accepts `PATCH` (honouring `If-Match`) over both its transport and
   loopback modes and can drop its response or crash after applying it. Tests cover the move, the
   refusal, a concurrent user edit, a sync racing a move, a replayed pre-move revision, lost

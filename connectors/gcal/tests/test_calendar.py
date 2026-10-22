@@ -769,6 +769,165 @@ async def test_a_user_edit_during_a_lost_move_response_is_not_absorbed(
 
 
 @pytest.mark.anyio
+async def test_a_timezone_change_during_a_lost_move_response_is_not_absorbed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A time zone edit keeps the instant but is still the user's, not the move's (#1001 F12)."""
+    north, upstream = North(), FakeCalendar()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        identifier = await _add(upstream, runtime, connector)
+        assert await connector.sync()  # a cursor after the add
+        await runtime.deliver_outbox()
+        update = connector.api.update
+
+        async def lost_after_a_timezone_edit(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            await update(*args, **kwargs)
+            start = upstream.records[identifier]["start"]
+            upstream.edit(identifier, start={**start, "timeZone": "Asia/Shanghai"})
+            raise ProviderError(503, "response lost after update")
+
+        monkeypatch.setattr(connector.api, "update", lost_after_a_timezone_edit)
+        request = move_command(identifier)
+        await runtime._handle_command(request)
+        outcome = runtime.recorded_outcome(request.id)
+        assert outcome is not None
+        assert outcome.payload["status"] == "executed"
+        assert outcome.payload["result"]["revision"] == upstream.records[identifier]["etag"]
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        news = [m for m in north.messages.values() if m["type"] == "gcal.event_changed"]
+        assert news[-1]["payload"]["start"]["timeZone"] == "Asia/Shanghai"
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_move_refuses_a_block_without_a_revision(tmp_path: Path) -> None:
+    """Without an etag the PATCH would be unconditional, so the move writes nothing (#1001 F11)."""
+    north, upstream = North(), FakeCalendar()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        identifier = await _add(upstream, runtime, connector)
+        upstream.records[identifier].pop("etag")
+        request = move_command(identifier)
+        await runtime._handle_command(request)
+        outcome = runtime.recorded_outcome(request.id)
+        assert outcome is not None
+        assert outcome.payload["status"] == "rejected"
+        assert "no revision" in outcome.payload["detail"]
+        assert not any(method == "PATCH" for method, _ in upstream.requests)
+        assert upstream.records[identifier]["start"]["dateTime"] == "2026-10-18T08:00:00+00:00"
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_move_reports_a_block_deleted_before_it_could_be_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A block gone by the read-back is the explained no-write result, not an escaping 404."""
+    north, upstream = North(), FakeCalendar()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        identifier = await _add(upstream, runtime, connector)
+
+        async def deleted_before_the_write(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            upstream.records.pop(identifier, None)
+            raise ProviderError(404, "not found")
+
+        monkeypatch.setattr(connector.api, "update", deleted_before_the_write)
+        request = move_command(identifier)
+        await runtime._handle_command(request)
+        outcome = runtime.recorded_outcome(request.id)
+        assert outcome is not None
+        assert outcome.payload["status"] == "rejected"
+        assert "deleted while it was moved" in outcome.payload["detail"]
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_status_edit_made_while_the_process_was_down_is_not_absorbed(
+    tmp_path: Path,
+) -> None:
+    """Recovery compares every sensed field a move leaves alone, status included (#1001 F10)."""
+    north, upstream = North(), FakeCalendar()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        identifier = await _add(upstream, runtime, connector)
+        assert await connector.sync()  # a cursor and a sensed fact before the move
+        await runtime.deliver_outbox()
+        request = move_command(identifier)
+        upstream.crash_after_update = True
+        with pytest.raises(asyncio.CancelledError):
+            await runtime._handle_command(request)
+        assert runtime.recorded_outcome(request.id) is None
+    finally:
+        runtime.close()
+        await client.aclose()
+    # While PPMA is down the user marks the moved block tentative.
+    upstream.edit(identifier, status="tentative")
+    edited = upstream.records[identifier]["etag"]
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        await runtime._recover()
+        outcome = runtime.recorded_outcome(request.id)
+        assert outcome is not None
+        assert outcome.payload["status"] == "executed"
+        assert outcome.payload["result"]["revision"] == edited
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        news = [m for m in north.messages.values() if m["type"] == "gcal.event_changed"]
+        # The user's status change is a fact, not the move's echo.
+        assert news[-1]["payload"]["status"] == "tentative"
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_description_edit_made_while_the_process_was_down_is_not_absorbed(
+    tmp_path: Path,
+) -> None:
+    """The baseline the move read carries fields sensing does not, so their edits count too."""
+    north, upstream = North(), FakeCalendar()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        identifier = await _add(upstream, runtime, connector)
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        request = move_command(identifier)
+        upstream.crash_after_update = True
+        with pytest.raises(asyncio.CancelledError):
+            await runtime._handle_command(request)
+        assert runtime.recorded_outcome(request.id) is None
+    finally:
+        runtime.close()
+        await client.aclose()
+    # A description edit never reaches a sensed fact, so only the pre-write record can show it.
+    upstream.edit(identifier, description="Notes added while PPMA was down")
+    edited = upstream.records[identifier]["etag"]
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        await runtime._recover()
+        outcome = runtime.recorded_outcome(request.id)
+        assert outcome is not None
+        assert outcome.payload["status"] == "executed"
+        assert outcome.payload["result"]["revision"] == edited
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        news = [m for m in north.messages.values() if m["type"] == "gcal.event_changed"]
+        assert news[-1]["payload"]["revision"] == edited
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
 async def test_a_user_edit_that_keeps_title_and_instants_is_still_a_fact(tmp_path: Path) -> None:
     """A tentative or recurring block is a user change even though its effect looks like ours."""
     north, upstream = North(), FakeCalendar()
