@@ -8,7 +8,8 @@ most): the Commander then decides whether to install a filter, never the Core al
 ``Filtering.hold`` is what the Runtime calls for an event an active filter matches: one commit
 with a NOOP-like decision naming the filter (so ``explain`` and recovery read the event as
 handled) and the filter's held tally. Every :data:`filters.PROBE_EVERY`-th match is let through
-instead, its count committed under a trigger that is not the event, so recovery still owes it.
+instead, its count committed under a trigger that is not the event, so recovery still owes it. A
+filter the user set has no probe: they asked not to hear of those events (#1116).
 """
 
 import asyncio
@@ -68,7 +69,9 @@ async def gate_tally(
             probed.extend(
                 item.filter_id
                 for item in active
-                if item.matches(progress.gate.patterns) and item.filter_id not in probed
+                if not item.pinned
+                and item.matches(progress.gate.patterns)
+                and item.filter_id not in probed
             )
         for pattern in progress.gate.patterns:
             tally = counted.get(pattern)
@@ -170,7 +173,9 @@ class Filtering:
         if item is None or not item.active:
             return "gone"
         stored = await state.get(space, filters.held_key(filter_id))
-        probe = filters.is_probe(filters.parse_held(stored.value) if stored is not None else None)
+        probe = not item.pinned and filters.is_probe(
+            filters.parse_held(stored.value) if stored is not None else None
+        )
         decision_id = self._ids()
         reason = (
             f"probe of intake filter {filter_id}: {message.id} goes to the gate"

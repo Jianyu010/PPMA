@@ -16,6 +16,11 @@ type alone (``gmail:gmail.message_received``), or with one grouping field
 (``gmail:gmail.message_received|sender_domain=shop.example``). A filter matches an event when its
 ``match`` is one of the event's patterns and none of its ``exceptions`` is. Nothing here is a
 preset: the vocabulary says how events are grouped, never which groups are noise.
+
+A filter the user asked for (ADR-0042 Amendment 1, #1116) is ``set_by: user``: it rests on the
+user's request instead of a root, may name every type of an app (``code:*``, or
+``code:*|label=nightly-failure`` as an exception), has no probe, and is pinned: learning never
+lifts it (invariant 11), only the user's own word does.
 """
 
 from collections.abc import Iterable, Mapping, Sequence
@@ -26,6 +31,7 @@ from urllib.parse import quote, unquote
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from ppma.core.decisions import Delta
+from ppma.core.flow.labels import ANY_TYPE
 from ppma.core.records import INBOX_APP, NO_USER_APPS
 from ppma.core.surface.entry import AwareUtc, EventSource
 from ppma.storage.ports.read import StateReader
@@ -63,6 +69,9 @@ FILTER_PROBE = "filter_probe"
 """The wake kind of a held kind of event the gate digested (a probe): it may matter now."""
 FILTER_REF_PREFIX = "filter:"
 PATTERN_REF_PREFIX = "pattern:"
+
+GROUPING_FIELDS = frozenset({"sender", "sender_domain", "list", "label", "repo", "kind"})
+"""The fields a pattern may group by (:func:`patterns_of`)."""
 
 _PPMA_APP = "ppma"
 _VALUE_CAP = 200
@@ -110,6 +119,63 @@ def _fields(payload: Mapping[str, Any]) -> list[tuple[str, str]]:
 def base_of(pattern: str) -> str:
     """The ``app:type`` part of a pattern."""
     return pattern.partition("|")[0]
+
+
+def hit(pattern: str, patterns: Iterable[str]) -> bool:
+    """Whether ``pattern`` is among an event's ``patterns``; an ``app:*`` pattern stands for the
+    same pattern with any of the app's types (``code:*|label=x`` for ``code:code.y|label=x``)."""
+    app, _, rest = pattern.partition(":")
+    type_, bar, field = rest.partition("|")
+    found = set(patterns)
+    if type_ != ANY_TYPE:
+        return pattern in found
+    for seen in found:
+        seen_app, _, seen_rest = seen.partition(":")
+        _, seen_bar, seen_field = seen_rest.partition("|")
+        if seen_app == app and (seen_bar, seen_field) == (bar, field):
+            return True
+    return False
+
+
+def describe(pattern: str) -> str:
+    """A pattern in the user's words: ``code:*|label=x`` is "code events labelled x"."""
+    app, _, rest = pattern.partition(":")
+    type_, _, field = rest.partition("|")
+    name, _, value = field.partition("=")
+    what = f"{app} events" if type_ == ANY_TYPE else f"{type_} events"
+    if not name:
+        return what
+    if name == "label":
+        return f"{what} labelled {value}"
+    if name in ("sender", "sender_domain"):
+        return f"{what} from {value}"
+    return f"{what} with {name} {value}"
+
+
+def user_pattern_problem(pattern: str) -> str | None:
+    """Why ``pattern`` cannot be held back on the user's request, or ``None``. The pattern need
+    not have been seen (the user may name what has not come in yet), but it must be well formed
+    and name an app's own facts (:func:`filterable`)."""
+    app, colon, rest = pattern.partition(":")
+    type_, bar, field = rest.partition("|")
+    name, equals, value = field.partition("=")
+    shape = f"{pattern!r} is not a pattern: write `app:type`, `app:*` or `app:type|field=value`"
+    if not colon or not app or not type_ or any(char.isspace() for char in f"{app}{type_}{name}"):
+        return shape
+    if "|" in field:
+        return f"{pattern!r} groups by more than one field: a pattern carries one at most"
+    if bar and (not equals or name not in GROUPING_FIELDS or not value):
+        return f"{pattern!r} groups by an unknown field: use one of {sorted(GROUPING_FIELDS)}"
+    if value != value.strip():
+        return f"{pattern!r} has spaces around its value: events never carry them"
+    if app in (_PPMA_APP, INBOX_APP, *NO_USER_APPS):
+        return f"events of {app!r} always reach PPMA"
+    if type_ != ANY_TYPE and (type_ in STANDARD_TYPES or type_.partition(".")[0] == "user"):
+        return f"{type_!r} events always reach PPMA"
+    if type_ != ANY_TYPE and ("*" in type_ or not type_.startswith(f"{app}.")):
+        # `patterns_of` yields the event's full type, namespaced by its app (`code.pr_updated`).
+        return f"{pattern!r} names no event type: write the full type (`{app}.<name>`) or `*`"
+    return None
 
 
 def patterns_of(message: Message) -> tuple[str, ...]:
@@ -180,7 +246,8 @@ class Root(_Record):
 
 
 class IntakeFilter(_Record):
-    """One intake filter: what it holds back, why, and on what it rests."""
+    """One intake filter: what it holds back, why, and on what it rests (a root, or the user's
+    request)."""
 
     filter_id: str
     match: str
@@ -191,7 +258,10 @@ class IntakeFilter(_Record):
     status: Literal["active", "lifted"] = "active"
     installed_at: AwareUtc
     installed_by: str
-    root: Root
+    root: Root | None = None
+    """The gate's verdicts a learned filter rests on; ``None`` for a user's filter."""
+    set_by: Literal["ppma", "user"] = "ppma"
+    """``user``: the user asked for it (#1116). Pinned: only the user's word lifts it."""
     lifted_at: AwareUtc | None = None
     lifted_by: str | None = None
     lifted_reason: str = ""
@@ -202,9 +272,14 @@ class IntakeFilter(_Record):
     def active(self) -> bool:
         return self.status == "active"
 
+    @property
+    def pinned(self) -> bool:
+        """The user set it: learning never lifts it and it has no probe (invariant 11)."""
+        return self.set_by == "user"
+
     def matches(self, patterns: Iterable[str]) -> bool:
         found = set(patterns)
-        return self.match in found and not found.intersection(self.exceptions)
+        return hit(self.match, found) and not any(hit(item, found) for item in self.exceptions)
 
 
 class HeldEvent(_Record):
@@ -297,14 +372,18 @@ def root_of(
     return Root(noise=noise, digest=digest, events=tally.last_events)
 
 
+def holds_all(match: str, exceptions: Iterable[str], pattern: str) -> bool:
+    """Whether a filter on ``match`` minus ``exceptions`` holds every event of ``pattern``: the
+    pattern itself, or a finer one of what the filter holds (``app:type`` or ``app:*`` over
+    ``app:type|field=value``, ``app:*|field=value`` over ``app:type|field=value``)."""
+    if any(hit(exception, (pattern,)) for exception in exceptions):
+        return False
+    return hit(match, (pattern,)) or ("|" in pattern and hit(match, (base_of(pattern),)))
+
+
 def covered(pattern: str, filters: Iterable[IntakeFilter]) -> bool:
     """Whether an active filter already holds the events of ``pattern``."""
-    for item in filters:
-        if not item.active or pattern in item.exceptions:
-            continue
-        if item.match == pattern or (item.match == base_of(pattern) and "|" in pattern):
-            return True
-    return False
+    return any(item.active and holds_all(item.match, item.exceptions, pattern) for item in filters)
 
 
 def candidates(
@@ -407,6 +486,8 @@ def gate_block_rows(
             "held": tally.held if tally is not None else 0,
             "status": item.status,
         }
+        if item.pinned:
+            row["set_by"] = "user"
         if item.exceptions:
             row["except"] = list(item.exceptions)
         if not item.active:
@@ -416,6 +497,7 @@ def gate_block_rows(
 
 
 def source_of(pattern: str) -> EventSource:
-    """The app and type a pattern names: what flow policy labels a row about it with."""
+    """The app and type a pattern names: what flow policy labels a row about it with (``*`` for
+    a user's filter on every type of an app)."""
     app, _, type_ = base_of(pattern).partition(":")
     return EventSource(app=app, type=type_)

@@ -7,11 +7,14 @@ import pytest
 
 from ppma.core import filters
 from ppma.core.commander.answers import CommanderAnswer
-from ppma.core.commander.filter_ops import FilterView, validate
+from ppma.core.commander.filter_ops import FilterView, render_filters, validate
+from ppma.core.flow.labels import SENSITIVE, Labeller
+from ppma.core.surface.entry import EventSource
 from ppma.core.triggers import BACKGROUND
 from ppma.runtime.filter import IntakeFilters
 from ppma_contracts.envelope import Kind, Message, Source
 from ppma_contracts.ids import new_ulid
+from ppma_contracts.manifest import AppManifest
 
 _NOW = datetime(2026, 10, 21, 9, tzinfo=UTC)
 _BASE = "gmail:gmail.message_received"
@@ -191,6 +194,17 @@ async def test_screen_hands_an_event_on_only_when_a_filter_was_lifted_under_it()
     assert probe.asked == ["first"]
 
 
+@pytest.mark.anyio
+async def test_a_users_filter_holds_before_a_learned_filters_probe() -> None:
+    """Review F7: an older learned filter's probe never lets through what the user's holds."""
+    mail = _message("gmail", "gmail.message_received", {"headers": {"from": "a@shop.example"}})
+    learned = _filter("a-learned", f"{_BASE}|sender_domain=shop.example")
+    pinned = _filter("z-mine", "gmail:*").model_copy(update={"set_by": "user", "root": None})
+    core = _Core([learned, pinned], {"a-learned": "probe", "z-mine": "held"})
+    assert await IntakeFilters(core).screen("me", 1, mail, BACKGROUND.name) is True
+    assert core.asked == ["z-mine"]
+
+
 def test_an_exception_must_be_finer_and_an_install_is_once_per_answer() -> None:
     """Review F10 and F11."""
     shop = f"{_BASE}|sender=a@shop.example"
@@ -253,3 +267,159 @@ def test_a_filter_is_lifted_once_and_a_repeated_exception_counts_once() -> None:
     assert ops[1].root is not None
     assert ops[1].root.noise == 24
     assert [str(ref.note) for ref in unmet] == ["filter 'old' is lifted twice in this answer"]
+
+
+_ALL_CODE = "code:*"
+_NIGHTLY = "code:*|label=nightly-failure"
+
+
+def _requested(match: str, *exceptions: str, filter_id: str = "mine") -> dict[str, Any]:
+    return {
+        "op": "install",
+        "filter_id": filter_id,
+        "match": match,
+        "except": list(exceptions),
+        "reason": "the user asked",
+        "requested": True,
+    }
+
+
+def test_an_app_wide_pattern_matches_every_type_of_its_app() -> None:
+    review = _message("code", "code.review_submitted", {"repo": "o/r", "kind": "pr"})
+    nightly = _message("code", "code.issue_opened", {"labels": ["nightly-failure"]})
+    mail = _message("gmail", "gmail.message_received", {})
+    assert filters.hit(_ALL_CODE, filters.patterns_of(review))
+    assert not filters.hit(_ALL_CODE, filters.patterns_of(mail))
+    assert filters.hit(_NIGHTLY, filters.patterns_of(nightly))
+    assert not filters.hit(_NIGHTLY, filters.patterns_of(review))
+    item = _filter("mine", _ALL_CODE).model_copy(
+        update={"exceptions": (_NIGHTLY,), "set_by": "user", "root": None}
+    )
+    assert item.matches(filters.patterns_of(review))
+    assert not item.matches(filters.patterns_of(nightly))
+    assert filters.covered("code:code.pr_updated|repo=o/r", (item,))
+    assert filters.describe(_NIGHTLY) == "code events labelled nightly-failure"
+
+
+def test_a_requested_filter_installs_only_on_the_users_word_and_needs_no_root() -> None:
+    """#1116: the user's request is the filter's ground; a learned wake cannot claim it."""
+    answer = CommanderAnswer.model_validate({"filters": [_requested(_ALL_CODE, _NIGHTLY)]})
+    ops, unmet = validate(answer.filters, FilterView(), ids=lambda: "generated")
+    assert ops == ()
+    assert "only on the user's own request" in str(unmet[0].note)
+    ops, unmet = validate(answer.filters, FilterView(), ids=lambda: "generated", by_user=True)
+    assert unmet == ()
+    (op,) = ops
+    assert op.set_by == "user"
+    assert op.root is None
+    assert op.exceptions == (_NIGHTLY,)
+
+
+@pytest.mark.parametrize(
+    ("match", "exceptions", "problem"),
+    [
+        ("inbox:*", (), "always reach PPMA"),
+        ("notes:user.request", (), "always reach PPMA"),
+        ("code", (), "is not a pattern"),
+        ("code:*|colour=red", (), "unknown field"),
+        (_ALL_CODE, ("gmail:*|label=x",), "not a narrower pattern"),
+    ],
+)
+def test_a_requested_filter_still_needs_a_well_formed_pattern(
+    match: str, exceptions: tuple[str, ...], problem: str
+) -> None:
+    answer = CommanderAnswer.model_validate({"filters": [_requested(match, *exceptions)]})
+    ops, unmet = validate(answer.filters, FilterView(), ids=lambda: "generated", by_user=True)
+    assert ops == ()
+    assert problem in str(unmet[0].note)
+
+
+def test_a_users_filter_is_lifted_only_on_their_word() -> None:
+    """Invariant 11: learning (a noise or probe wake) never lifts what the user set."""
+    pinned = _filter("mine", _ALL_CODE).model_copy(update={"set_by": "user", "root": None})
+    view = FilterView(filters={"mine": pinned})
+    answer = CommanderAnswer.model_validate(
+        {"filters": [{"op": "lift", "filter_id": "mine", "reason": "probes digested"}]}
+    )
+    ops, unmet = validate(answer.filters, view, ids=lambda: "generated")
+    assert ops == ()
+    assert "only their word lifts it" in str(unmet[0].note)
+    ops, _ = validate(answer.filters, view, ids=lambda: "generated", by_user=True)
+    assert [(op.op, op.filter_id) for op in ops] == [("lift", "mine")]
+    assert filters.gate_block_rows((pinned,), {}, _NOW)[0]["set_by"] == "user"
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "code:code.*",  # a wildcard inside a type
+        "code:pr_updated",  # the type without its app's namespace
+        " code:*",
+        "code:*|repo=o/r|label=x",  # two fields
+        "code:*|label= nightly-failure",
+    ],
+)
+def test_a_requested_pattern_that_could_never_match_is_refused(pattern: str) -> None:
+    """Review F2: `patterns_of` yields only full types with one field, so these hold nothing."""
+    assert filters.user_pattern_problem(pattern) is not None
+    assert filters.user_pattern_problem("code:code.pr_updated|label=good first issue") is None
+
+
+def test_covered_reads_wildcards_in_the_match_and_the_exceptions() -> None:
+    """Review F3: a field wildcard covers its finer patterns, a wildcard exception keeps them."""
+    item = _filter("mine", "code:*|label=dependabot").model_copy(
+        update={"set_by": "user", "root": None}
+    )
+    assert filters.covered("code:code.pr_updated|label=dependabot", (item,))
+    assert not filters.covered("code:code.pr_updated|label=other", (item,))
+    kept = _filter("all", _ALL_CODE).model_copy(
+        update={"set_by": "user", "root": None, "exceptions": (_NIGHTLY,)}
+    )
+    assert filters.covered("code:code.pr_updated|repo=o/r", (kept,))
+    assert not filters.covered("code:code.issue_opened|label=nightly-failure", (kept,))
+
+
+def test_a_users_filter_reports_no_verdicts_since_install() -> None:
+    """Review F4: no root and no probe, so a lifetime tally is not "since install"."""
+    pattern = "code:code.pr_updated"
+    pinned = _filter("mine", pattern).model_copy(update={"set_by": "user", "root": None})
+    view = FilterView(filters={"mine": pinned}, patterns={pattern: _tally(pattern, 30, 4)})
+    (row,) = render_filters(view)
+    assert row["since_install"] == {"noise": 0, "digest": 0}
+
+
+@pytest.mark.parametrize(
+    ("lifted", "installed"),
+    [
+        ("code:*|label=dependabot", "code:*"),
+        ("code:code.pr_updated|label=x", "code:code.pr_updated"),
+        ("code:code.pr_updated", "code:*"),
+    ],
+)
+def test_a_broader_filter_holds_every_event_of_the_narrower(lifted: str, installed: str) -> None:
+    """Review F5: a change to a broader filter never tells the user they will hear again."""
+    assert filters.holds_all(installed, (), lifted)
+    assert not filters.holds_all(lifted, (), installed)
+    assert not filters.holds_all(installed, (lifted,), lifted)
+
+
+_DECLARED: dict[str, Any] = {"description": "d", "payload_schema": {"type": "object"}}
+
+
+def test_an_app_wide_source_carries_what_the_app_declares() -> None:
+    """Review F6: `code:*` is labelled from the code app's declared events, not as unknown."""
+    manifest = AppManifest.model_validate(
+        {
+            "app": "code",
+            "version": "1",
+            "display_name": "Code",
+            "emits": [
+                {"type": "code.pr_updated", "sensitivity": "general", **_DECLARED},
+                {"type": "code.issue_opened", "sensitivity": "general", **_DECLARED},
+            ],
+        }
+    )
+    labeller = Labeller(manifests={"code": manifest}, owner_labels={})
+    assert labeller.labels(filters.source_of("code:*")) == frozenset({"general"})
+    unknown = Labeller(manifests={}, owner_labels={})
+    assert unknown.labels(EventSource(app="code", type="*")) == SENSITIVE

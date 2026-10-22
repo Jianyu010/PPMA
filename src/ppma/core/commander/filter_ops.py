@@ -11,6 +11,12 @@ calling noise that no filter holds yet). It answers ``filters[]`` beside ``plans
 - ``lift``: stop holding, with the reason (the knowledge that changed), and optionally read the
   newest ``reread`` held events again (at most ``core.filters.MAX_REREAD``).
 
+- ``install`` with ``requested: true`` (ADR-0042 Amendment 1, #1116): the user asked, in the
+  request or answer that woke the Commander, to stop hearing about a kind of app event. No root is
+  needed, ``match`` may name every type of an app (``code:*``), ``except`` keeps what the user
+  still wants (``code:*|label=nightly-failure``), and the filter is pinned: a lift of it is
+  accepted only on the user's own request or answer (invariant 11).
+
 Narrowing is a lift and an install in one answer. Validation reads only the view; ``apply`` turns
 the valid ops into deltas, read at the commit's version.
 """
@@ -92,15 +98,24 @@ def render_filters(view: FilterView) -> list[dict[str, Any]]:
                 "reason": item.reason,
                 "about": list(item.about),
                 "installed_at": item.installed_at.isoformat(),
+                **({"set_by": "user", "pinned": True} if item.pinned else {}),
                 "held": tally.held if tally is not None else 0,
                 "probes": tally.probes if tally is not None else 0,
-                "since_install": {
-                    "noise": max((now.noise if now else 0) - item.root.noise, 0),
-                    "digest": max((now.digest if now else 0) - item.root.digest, 0),
-                },
+                "since_install": _since_install(item, now),
             }
         )
     return rows
+
+
+def _since_install(item: intake.IntakeFilter, now: intake.PatternTally | None) -> dict[str, int]:
+    """The gate's verdicts on a filter's pattern since its install: its probes and anything a
+    lift let through. A user's filter has no root to count from and no probe: none."""
+    if item.root is None or now is None:
+        return {"noise": 0, "digest": 0}
+    return {
+        "noise": max(now.noise - item.root.noise, 0),
+        "digest": max(now.digest - item.root.digest, 0),
+    }
 
 
 def render_patterns(view: FilterView) -> list[dict[str, Any]]:
@@ -132,6 +147,27 @@ FRAMING_LINE = (
     "ones again. A filter whose probes the gate digests should be lifted or narrowed.\n"
 )
 
+REQUEST_LINE = (
+    '- When the user asks to stop hearing about a kind of app event ("stop telling me about '
+    'PR updates"), install an intake filter for them: `filters[]` op `install` with '
+    "`requested: true`. `match` is `app:type` with the event's full type "
+    "(`code:code.pr_updated`), `app:*` for every type of the app, or one field more, "
+    "`app:type|field=value` or `app:*|field=value` (fields: sender, sender_domain, list, label, "
+    "repo, kind); `except` "
+    "keeps what they still want (`app:*|label=nightly-failure`). It holds those events back "
+    "before anything reads them, and the Core tells the user exactly what it set. A filter in "
+    "`FILTERS` with `set_by: user` is theirs: lift it only when they ask. If you cannot tell "
+    "which events they mean, or how what they still want reaches PPMA, ask that one question "
+    "instead of saying it is done.\n"
+)
+"""The framing line on a wake the user's own words brought (a request or an answer)."""
+
+FILTER_NOTICE_RATIONALE = "core: the user is told exactly which intake filter they set (#1116)"
+"""Rationale of the notice the Core adds for a user's filter installed or lifted."""
+
+USER_WAKE_KINDS = frozenset({"user_request", "answer"})
+"""The wake kinds that carry the user's own words: only they install or lift a user's filter."""
+
 
 @dataclass(frozen=True, slots=True)
 class FilterOp:
@@ -145,12 +181,20 @@ class FilterOp:
     about: tuple[str, ...] = ()
     root: intake.Root | None = None
     reread: int = 0
+    set_by: Literal["ppma", "user"] = "ppma"
 
 
 def validate(
-    answered: Sequence[FilterOpAnswer], view: FilterView, *, ids: Callable[[], str]
+    answered: Sequence[FilterOpAnswer],
+    view: FilterView,
+    *,
+    ids: Callable[[], str],
+    by_user: bool = False,
 ) -> tuple[tuple[FilterOp, ...], tuple[BasisRef, ...]]:
-    """The valid ops, in order, and an unmet ref naming each one dropped and why."""
+    """The valid ops, in order, and an unmet ref naming each one dropped and why.
+
+    ``by_user``: the wake carries the user's own words (:data:`USER_WAKE_KINDS`), the only wake
+    that may install a user's filter or lift one."""
     ops: list[FilterOp] = []
     unmet: list[BasisRef] = []
     # Only lifts that will be accepted free their pattern for an install in the same answer.
@@ -161,6 +205,7 @@ def validate(
         and item.reason.strip()
         and (found := view.filters.get(item.filter_id.strip())) is not None
         and found.active
+        and (by_user or not found.pinned)
     }
     # The installs accepted so far in this answer, by id: one id, and one pattern, once.
     installing: dict[str, str] = {}
@@ -175,6 +220,15 @@ def validate(
             if found is None or not found.active:
                 unmet.append(
                     BasisRef("unmet", "filter.lift", f"no active filter {item.filter_id!r}")
+                )
+                continue
+            if found.pinned and not by_user:
+                unmet.append(
+                    BasisRef(
+                        "unmet",
+                        "filter.lift",
+                        f"filter {found.filter_id!r} is the user's: only their word lifts it",
+                    )
                 )
                 continue
             if found.filter_id in lifted:
@@ -197,14 +251,21 @@ def validate(
             )
             continue
         filter_id = item.filter_id.strip() or ids()
-        problem = _install_problem(item, filter_id, view, lifting)
+        if item.requested:
+            problem = (
+                _user_install_problem(item, filter_id, view, lifting)
+                if by_user
+                else "`requested` installs only on the user's own request or answer"
+            )
+        else:
+            problem = _install_problem(item, filter_id, view, lifting)
         if problem is None and filter_id in installing:
             problem = f"filter_id {filter_id!r} is installed twice in this answer"
         if problem is None and item.match in installing.values():
             problem = f"{item.match!r} is installed twice in this answer"
         exceptions = tuple(dict.fromkeys(item.except_))
-        root = intake.root_of(item.match, exceptions, view.patterns)
-        if problem is None and root is None:
+        root = None if item.requested else intake.root_of(item.match, exceptions, view.patterns)
+        if problem is None and root is None and not item.requested:
             problem = (
                 f"no root for {item.match!r}: PPMA has not called enough events of it noise "
                 f"({intake.ROOT_NOISE} at {intake.ROOT_SHARE:.0%} or more)"
@@ -222,9 +283,35 @@ def validate(
                 exceptions=exceptions,
                 about=tuple(dict.fromkeys(item.about)),
                 root=root,
+                set_by="user" if item.requested else "ppma",
             )
         )
     return tuple(ops), tuple(unmet)
+
+
+def _user_install_problem(
+    item: FilterOpAnswer, filter_id: str, view: FilterView, lifting: set[str]
+) -> str | None:
+    """What keeps a user's filter from installing: unlike a learned one it needs no root and may
+    name a pattern not seen yet, but it must be well formed, and its exceptions of the same app."""
+    if not KEY_SAFE.fullmatch(filter_id):
+        return f"filter_id {filter_id!r} {KEY_RULE}"
+    if filter_id in view.filters:
+        return f"filter_id {filter_id!r} is taken"
+    problem = intake.user_pattern_problem(item.match)
+    if problem is not None:
+        return problem
+    app = item.match.partition(":")[0]
+    for exception in item.except_:
+        problem = intake.user_pattern_problem(exception)
+        if problem is not None:
+            return f"exception: {problem}"
+        if exception.partition(":")[0] != app or exception == item.match:
+            return f"exception {exception!r} is not a narrower pattern of {item.match!r}"
+    for other in view.active():
+        if other.filter_id not in lifting and other.match == item.match:
+            return f"filter {other.filter_id} already holds {item.match!r}"
+    return None
 
 
 def _install_problem(
@@ -270,7 +357,7 @@ async def apply(
     released: list[str] = []
     for op in ops:
         if op.op == "install":
-            assert op.root is not None, "an install is validated with its root"
+            assert op.root is not None or op.set_by == "user", "a learned install has its root"
             record = intake.IntakeFilter(
                 filter_id=op.filter_id,
                 match=op.match,
@@ -280,6 +367,7 @@ async def apply(
                 installed_at=now,
                 installed_by=decision_id,
                 root=op.root,
+                set_by=op.set_by,
             )
             deltas.append(intake.delta(intake.active_key(op.filter_id), record))
             notes.append(f"installed filter {op.filter_id} on {op.match}")

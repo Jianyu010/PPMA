@@ -35,6 +35,9 @@ def payload(item: Item, login: str, **extra: Any) -> dict[str, Any]:
         "author": item.author,
         "mine": item.author == login,
     }
+    if item.labels:
+        # PPMA groups events by label (an intake filter may keep `nightly-failure`, #1116).
+        body["labels"] = list(item.labels)
     if item.assignees is not None:
         body["assignees"] = list(item.assignees)
         body["assigned_to_me"] = login in item.assignees

@@ -148,6 +148,8 @@ class FilterOpAnswer(_Tolerant):
         BeforeValidator(_count),
         WithJsonSchema({"anyOf": [{"type": "integer"}, {"type": "string"}]}),
     ] = 0
+    requested: bool = False
+    """The user asked for this filter in the request or answer that woke the Commander (#1116)."""
 
 
 class CommanderAnswer(_Tolerant):

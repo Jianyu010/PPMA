@@ -22,7 +22,7 @@ from ppma.core import proactivity
 from ppma.core.calibration import FAST, NORMAL
 from ppma.core.commander import allowlist, receipts
 from ppma.core.commander.commander import Commander
-from ppma.core.commander.filter_ops import FilterOp, FilterResult
+from ppma.core.commander.filter_ops import FILTER_NOTICE_RATIONALE, FilterOp, FilterResult
 from ppma.core.commander.filter_ops import apply as apply_filters
 from ppma.core.commander.plan_check import (
     PLAN_CHECK_PREFIX,
@@ -605,6 +605,8 @@ class Wake:
         if phase == FAST and filter_ops:
             blocked = (*blocked, "an intake filter cannot change before the event is read")
             filter_ops = ()
+            # Its notice would tell the user of a filter that is not set.
+            drafts = [draft for draft in drafts if draft.rationale != FILTER_NOTICE_RATIONALE]
         # §3: an effect this event already caused is not issued again, however settled its work
         # record is by now (the early wake's answer is long in by the time ingestion finishes).
         drafts, duplicates = receipts.withheld(drafts, already, fast=phase == FAST)

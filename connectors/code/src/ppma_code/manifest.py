@@ -91,6 +91,7 @@ ITEM = _object(
         "mine": {**_B, "description": "Opened by the user."},
         "assignees": _LOGINS,
         "assigned_to_me": _B,
+        "labels": {"type": "array", "items": _S, "description": "The item's labels."},
         "added": {**_LOGINS, "description": "Assignees added."},
         "removed": {**_LOGINS, "description": "Assignees removed."},
         "draft": _B,

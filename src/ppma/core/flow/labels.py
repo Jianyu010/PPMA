@@ -17,6 +17,10 @@ GENERAL = "general"
 """The label that needs no clearance."""
 
 SENSITIVE = frozenset({"health", "financial", "personal"})
+
+ANY_TYPE = "*"
+"""The type of a source or filter pattern that stands for every type of its app (``code:*``):
+user filters only (``core.filters``)."""
 """What an unlabelled source counts as: every label that does need a clearance."""
 
 Pair = tuple[str | None, str]
@@ -34,6 +38,16 @@ class Labeller:
         """The labels one source carries; unlabelled or unknown counts as ``SENSITIVE``."""
         if source.owner_label is not None:
             return frozenset({source.owner_label})
+        if source.type == ANY_TYPE and source.app is not None:
+            # A user's filter on every type of an app (``code:*``, #1116): what the app declares.
+            manifest = self.manifests.get(source.app)
+            emits = manifest.emits if manifest is not None else ()
+            if not emits:
+                return SENSITIVE
+            found: set[str] = set()
+            for item in emits:
+                found |= self.labels(EventSource(app=source.app, type=item.type))
+            return frozenset(found)
         if source.type is not None:
             owned = self.owner_labels.get(source.type)
             if owned is not None:

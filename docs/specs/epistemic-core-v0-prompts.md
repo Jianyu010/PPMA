@@ -561,7 +561,7 @@ the last two weeks failed or was rejected), `NOW`.
                        "question": "..."}]}],
  "filters": [{"op": "install | lift", "filter_id": "...", "match": "pattern",
               "except": ["finer pattern"], "reason": "...", "about": ["entry id"],
-              "reread": 0}],
+              "reread": 0, "requested": false}],
  "unmet": ["what you wanted to do that no tool allows"],
  "silence": "reason, if nothing is done"}
 ```
@@ -588,6 +588,23 @@ context adds `FILTERS` (each active filter: `filter_id`, `holds`, `except`, `rea
 The Core installs a filter only on a root (20 noise verdicts at 90% or more, exceptions taken
 off) and records any other install as unmet; `reread` is capped at 50. Two wake kinds bring this
 ask: `noise_pattern` and `filter_probe`.
+
+A user's filter (ADR-0042 Amendment 1, #1116): on a wake the user's own words brought
+(`user_request` or `answer`) the framing gains one more bullet, whether or not the space has
+filters:
+
+> - When the user asks to stop hearing about a kind of app event ("stop telling me about PR
+>   updates"), install an intake filter for them: `filters[]` op `install` with `requested: true`.
+>   `match` is `app:type` with the event's full type (`code:code.pr_updated`), `app:*` for every
+>   type of the app, or one field more, `app:type|field=value` or `app:*|field=value` (fields:
+>   sender, sender_domain, list, label, repo, kind); `except` keeps what they still want
+>   (`app:*|label=nightly-failure`). It holds those events back before anything reads them, and
+>   the Core tells the user exactly what it set. A filter in `FILTERS` with `set_by: user` is
+>   theirs: lift it only when they ask. If you cannot tell which events they mean, or how what
+>   they still want reaches PPMA, ask that one question instead of saying it is done.
+
+Such an install needs no root; on any other wake `requested` is unmet, and so is a lift of a
+filter with `set_by: user` (pinned, invariant 11). The Core adds its own notice of what it set.
 
 `dispatch` may be `null`; empty lists are fine. Its `difficulty` (default `medium`) is how hard
 the work is for an agent — `easy`: one small well-defined change; `hard`: open-ended, multi-step

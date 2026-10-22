@@ -72,6 +72,15 @@ def test_a_failing_payload_names_the_checks() -> None:
     assert change.payload["mine"] is True
 
 
+def test_a_payload_carries_the_labels_ppma_groups_by() -> None:
+    """A nightly failure is told apart from other issues by its label (#1116)."""
+    issue = pr(kind="issue", labels=("nightly-failure",))
+    (change,) = compare(None, issue, ME, NOW)
+    assert change.payload["labels"] == ["nightly-failure"]
+    (plain,) = compare(None, pr(), ME, NOW)
+    assert "labels" not in plain.payload
+
+
 @pytest.mark.anyio
 async def test_poll_reports_history_then_updates_and_check_results(
     github: Any, tmp_path: Path

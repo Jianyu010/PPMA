@@ -87,7 +87,7 @@ def _gate_calls(built: helpers.Built) -> int:
 
 async def _send(built: helpers.Built, *messages: Any) -> None:
     for message in messages:
-        await built.runtime.doorbell.ingest(_SPACE, MessageBatch(messages=[message]))
+        await built.runtime.doorbell.ingest(message.space, MessageBatch(messages=[message]))
         assert await built.runtime.settle(10.0)
 
 
@@ -118,6 +118,7 @@ async def test_a_filter_is_earned_from_noise_holds_mail_and_lifts_with_a_reread(
         )
         assert installed is not None
         assert installed.active
+        assert installed.root is not None
         assert installed.root.noise == filters.ROOT_NOISE
         assert any(filters.NOISE_PATTERN in item["woke"].get("kinds", []) for item in decide.seen)
 
@@ -380,5 +381,176 @@ async def test_a_hold_after_a_lift_records_nothing_and_leaves_no_lock(tmp_path: 
         decisions = await built.state.list(_SPACE, prefix="decisions/")
         assert all(row.value.get("trigger") != mail.id for row in decisions)
         assert filtering._holding == {}
+    finally:
+        await built.runtime.stop()
+
+
+_ME = "me"
+"""The owner's space: the only one the PPMA inbox reads."""
+_CODE = "code"
+_NIGHTLY = "code:*|label=nightly-failure"
+
+
+def _code(type_: str, **payload: Any) -> Any:
+    return helpers.event(
+        _ME,
+        type_,
+        app=_CODE,
+        payload={"repo": "o/r", "number": 7, "kind": "pr", "title": "T", **payload},
+    )
+
+
+class _Standing:
+    """Tells the user about every code event; on the user's request, installs their filter."""
+
+    def __init__(self) -> None:
+        self.filters: list[list[dict[str, Any]]] = []
+
+    def __call__(self, request: AskRequest) -> dict[str, Any]:
+        woke = block_value(request, "WOKE_BY") or {}
+        self.filters.append(block_value(request, "FILTERS") or [])
+        if "user_request" in woke.get("kinds", []):
+            return {
+                "review": "the user wants only nightly failures",
+                "commands": [
+                    {
+                        "target": "inbox",
+                        "type": "ui.notify",
+                        "args": {"title": "Noted", "body": "Noted.", "severity": "info"},
+                        "confidence": 0.9,
+                    }
+                ],
+                "filters": [
+                    {
+                        "op": "install",
+                        "filter_id": "routine-code",
+                        "match": "code:*",
+                        "except": [_NIGHTLY],
+                        "reason": "the user asked to hear only of nightly failures",
+                        "requested": True,
+                    }
+                ],
+            }
+        if _CODE not in woke.get("came_in", []):
+            return {"review": "nothing new", "silence": "nothing to tell"}
+        return {
+            "review": "a code event",
+            "commands": [
+                {
+                    "target": "inbox",
+                    "type": "ui.notify",
+                    "args": {"title": "Code", "body": "Something moved.", "severity": "info"},
+                    "confidence": 0.9,
+                }
+            ],
+        }
+
+
+def _digest(request: AskRequest) -> dict[str, Any]:
+    return {"verdict": "digest", "categories": ["fact"], "reason": "worth reading"}
+
+
+async def _notices(built: helpers.Built) -> list[dict[str, Any]]:
+    entries = await built.ledger.read(_ME, limit=10_000)
+    return [
+        dict(entry.message.payload)
+        for entry in entries
+        if entry.message.is_command and entry.message.type == "ui.notify"
+    ]
+
+
+@pytest.mark.anyio
+async def test_a_users_request_installs_a_pinned_filter_that_holds_routine_code_events(
+    tmp_path: Path,
+) -> None:
+    """#1116: "only tell me if a nightly run fails" sets a real filter, not a "Noted"."""
+    decide = _Standing()
+    agent = helpers.fake_agent({"ingest.gate": _digest, "command.decide": decide})
+    built = helpers.build_runtime(tmp_path, agent=agent, parking=True)
+    for app in (_CODE, records.INBOX_APP):
+        await built.core.register_manifest(AppManifest(app=app, version="1.0.0", display_name=app))
+    await built.runtime.start()
+    try:
+        await _send(
+            built,
+            helpers.event(
+                _ME,
+                "user.request",
+                app=records.INBOX_APP,
+                payload={"text": "stop telling me about PRs; only tell me if a nightly run fails"},
+            ),
+        )
+        record = await built.state.get(_ME, filters.active_key("routine-code"))
+        assert record is not None
+        installed = filters.parse_filter(record.value)
+        assert installed is not None
+        assert installed.active
+        assert installed.pinned
+        assert installed.root is None
+        assert installed.exceptions == (_NIGHTLY,)
+        told = [row for row in await _notices(built) if row.get("title") == "Intake filter"]
+        assert len(told) == 1
+        assert "no longer tell you about code events" in told[0]["body"]
+        assert "still tell you about code events labelled nightly-failure" in told[0]["body"]
+
+        before_gate, before_notices = _gate_calls(built), len(await _notices(built))
+        routine = [_code("code.review_submitted", review="APPROVED")]
+        routine += [_code("code.pr_updated") for _ in range(filters.PROBE_EVERY)]
+        await _send(built, *routine)
+        assert _gate_calls(built) == before_gate, "a user's filter has no probe"
+        assert len(await _notices(built)) == before_notices, "a routine code event tells no one"
+        held = await built.state.get(_ME, filters.held_key("routine-code"))
+        assert held is not None
+        tally = filters.parse_held(held.value)
+        assert tally is not None
+        assert tally.held == len(routine)
+
+        await _send(
+            built,
+            _code("code.issue_opened", kind="issue", labels=["nightly-failure"], title="nightly"),
+        )
+        assert _gate_calls(built) == before_gate + 1
+        assert len(await _notices(built)) == before_notices + 1, "a nightly failure is told"
+        assert any(
+            row.get("filter_id") == "routine-code" and row.get("pinned") is True
+            for row in decide.filters[-1]
+        ), "the Commander reads the user's filter on later wakes"
+    finally:
+        await built.runtime.stop()
+
+
+class _Changing(_Standing):
+    """On a second request, changes the user's filter: a lift and an install in one answer."""
+
+    def __call__(self, request: AskRequest) -> dict[str, Any]:
+        answer = super().__call__(request)
+        active = block_value(request, "FILTERS") or []
+        if answer.get("filters") and any(row.get("filter_id") == "routine-code" for row in active):
+            answer["commands"] = []
+            answer["filters"] = [
+                {"op": "lift", "filter_id": "routine-code", "reason": "the user changed it"},
+                {**answer["filters"][0], "filter_id": "routine-code-2", "except": []},
+            ]
+        return answer
+
+
+@pytest.mark.anyio
+async def test_a_changed_user_filter_is_told_as_what_holds_now(tmp_path: Path) -> None:
+    """Review F1: a lift and an install of the same match never say "I will tell you again"."""
+    agent = helpers.fake_agent({"ingest.gate": _digest, "command.decide": _Changing()})
+    built = helpers.build_runtime(tmp_path, agent=agent, parking=True)
+    for app in (_CODE, records.INBOX_APP):
+        await built.core.register_manifest(AppManifest(app=app, version="1.0.0", display_name=app))
+    await built.runtime.start()
+    try:
+        for text in ("only nightly failures", "not even those"):
+            await _send(
+                built,
+                helpers.event(_ME, "user.request", app=records.INBOX_APP, payload={"text": text}),
+            )
+        told = [row["body"] for row in await _notices(built) if row.get("title") == "Intake filter"]
+        assert len(told) == 2
+        assert "lifted" not in told[1]
+        assert "no longer tell you about code events (filter routine-code-2)" in told[1]
     finally:
         await built.runtime.stop()

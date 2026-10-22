@@ -5,7 +5,7 @@ active filters matches its patterns (``core.filters.patterns_of``: model-free, f
 type, the sender, list, labels, repo or kind), the Core records the hold (a decision naming the
 filter, and the filter's held tally) and the event is not queued: the gate never sees it. One
 match in ``PROBE_EVERY`` is the filter's probe and is queued as usual, so the gate keeps testing
-the filter.
+the filter. A filter the user set is consulted first and has no probe.
 
 The filters themselves are the Core's: the Commander installs and lifts them from what PPMA
 knows and the gate has said, never from a preset. The Runtime only reads and applies them.
@@ -42,7 +42,9 @@ class IntakeFilters:
         if not active:
             return False
         patterns = patterns_of(message)
-        for item in active:
+        # A user's filter first: it has no probe, so a learned filter's probe never lets through
+        # what the user asked not to hear about (ADR-0042 Amendment 1).
+        for item in sorted(active, key=lambda item: not item.pinned):
             if not item.matches(patterns):
                 continue
             result = await self._core.hold(space, seq, message, item.filter_id)
