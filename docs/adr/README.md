@@ -31,7 +31,7 @@ Format: copy `template.md`, next number, kebab-case title.
 | [0022](0022-route-a-inference-for-the-10-21-demo.md) | Route A inference for the Wed 2026-10-21 demo | Superseded by 0026 |
 | [0023](0023-package-layout-follows-the-component-map.md) | The package layout follows the component map | Accepted |
 | [0024](0024-enum-values-are-extensible.md) | Enum values are extensible (tolerant reader covers enum values) | Proposed |
-| [0025](0025-entries-and-surfaces-replace-items-and-hubs.md) | Entries and surfaces replace memory items and hubs | Accepted; Amendment 1 proposed |
+| [0025](0025-entries-and-surfaces-replace-items-and-hubs.md) | Entries and surfaces replace memory items and hubs | Accepted; Amendment 1 proposed (app records stay, #1122); Amendment 2 accepted (corrections from the GUI, #1032) |
 | [0026](0026-ingestor-commander-and-ask-replace-deliberation.md) | The Ingestor and the Commander replace Deliberation; `ask` is the one south boundary | Accepted (Amendment 1 proposed: one commit per trigger, #405) |
 | [0027](0027-electron-desktop-shell-gui-served-by-ppma.md) | An Electron desktop shell around a GUI that PPMA serves | Accepted |
 | [0028](0028-hyperagent-scope-ports-and-failures.md) | HyperAgent: scope, a shared port contract, failures and one retry level | Accepted; amended (Amendment 1: no rate limits) |

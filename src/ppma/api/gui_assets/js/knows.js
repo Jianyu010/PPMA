@@ -1,7 +1,11 @@
 // What PPMA knows (#480 point 4): what you told PPMA, what it worked out (and what your apps
-// reported), and the work it has at hand and has done. Read-only: the about_me memory view, the
+// reported), and the work it has at hand and has done. It reads the about_me memory view, the
 // dispatches and the Commander's plans (#781), all owner routes of the north contract, and the
 // owner's requests PPMA is still on (the feed's working "request" items, #662).
+//
+// Each editable statement offers Edit, That's wrong and Forget this (#1032). Each is reported as a
+// user.correction naming the statement (POST /_local/corrections, posted by the inbox); the Core
+// applies it (rule 18), so the panel shows the change once a fresh read has it, never before.
 //
 // The four sections show as compact cards (#778): title, count, and a one-line preview of the first
 // item (or the empty text). A card is a button; opening it shows that section's full list with a
@@ -13,6 +17,8 @@ import { ago, fill, h, inZone } from "./dom.js";
 import { locale, t, tx } from "./i18n.js";
 
 const OPEN = new Set(["queued", "running", "reviewing"]);
+const REREAD_MS = 1000;
+const REREADS = 20; // how long the panel waits for PPMA to take a correction in
 const ACTIVE_PLAN = "active";
 const STATUS_TEXT = {
   queued: t("Waiting to start"),
@@ -26,6 +32,8 @@ const STATUS_TEXT = {
 
 export function renderKnows(root) {
   const state = { loaded: false, statements: [], dispatches: [], plans: [], requests: [], error: null, open: null, focus: null };
+  // Statement id -> { mode: "edit" | "forget" | "sending" | "sent", draft, error } (#1032).
+  const fixing = new Map();
 
   // Each read keeps its own result: one failing never hides what the other found.
   const load = async () => {
@@ -44,10 +52,79 @@ export function renderKnows(root) {
     else errors.push(t("Couldn't read your requests: {reason}", { reason: items.reason?.message ?? items.reason }));
     state.error = errors.length ? errors.join(" ") : null;
     state.loaded = true;
+    // A sent correction is done once the statement it named has left the view (rule 18 retires it)
+    // or, for an app's record that stays (rule 10), once the user's own words are beside it.
+    const held = new Set(state.statements.map((s) => s.id));
+    const apps = new Set(state.statements.filter((s) => s.origin === "app").map((s) => s.id));
+    const said = new Set(state.statements.filter((s) => s.origin === "user").map((s) => s.text));
+    for (const [id, fix] of fixing) {
+      if (fix.mode !== "sent") continue;
+      // The words alone count only beside an app's record, which stays (review F15).
+      if (!held.has(id) || (apps.has(id) && said.has(fix.text))) fixing.delete(id);
+    }
     draw();
   };
 
+  // Re-read until every sent correction has been taken in, or the wait runs out.
+  let rereading = null;
+  const reread = (left = REREADS) => {
+    clearTimeout(rereading);
+    if (![...fixing.values()].some((fix) => fix.mode === "sent")) return;
+    if (left <= 0) {
+      // Never "Sent…" forever: give the actions back, saying the change hasn't shown up yet.
+      for (const [id, fix] of fixing)
+        if (fix.mode === "sent") fixing.set(id, { mode: null, error: t("PPMA hasn't taken this in yet. Try again, or reopen this panel later.") });
+      draw();
+      return;
+    }
+    rereading = setTimeout(async () => {
+      // The panel was closed or replaced: stop reading and never draw into it (review F9). Only the
+      // re-reads check: the first read fills a root that may not be attached yet (review F11).
+      if (root.isConnected === false) return;
+      await load();
+      reread(left - 1);
+    }, REREAD_MS);
+  };
+
+  const send = async (s, action, words) => {
+    // The server keeps the trimmed text; keep the same, so "done" compares like with like (F17).
+    const text = words.trim();
+    fixing.set(s.id, { mode: "sending" });
+    draw();
+    try {
+      await memory.correct(s.id, action, text);
+      fixing.set(s.id, { mode: "sent", action, text });
+      reread();
+    } catch (error) {
+      fixing.set(s.id, { mode: action === "replace" ? "edit" : null, draft: text, error: t("Couldn't send your correction: {reason}", { reason: error?.message ?? error }) });
+    }
+    draw();
+  };
+
+  const corrections = {
+    // Only a live PPMA takes corrections: the preview's samples are nobody's memory.
+    allowed: (s) => s.editable && sources.memory.mode === "live",
+    of: (id) => fixing.get(id) ?? null,
+    edit: (s) => { fixing.set(s.id, { mode: "edit", draft: s.text }); draw(); root.querySelector?.(`[data-knows-edit="${s.id}"]`)?.focus?.(); },
+    draft: (s, value) => { const fix = fixing.get(s.id); if (fix) fix.draft = value; },
+    save: (s) => {
+      const text = (fixing.get(s.id)?.draft ?? "").trim();
+      if (!text) { fixing.set(s.id, { mode: "edit", draft: "", error: t("Say what is true instead.") }); draw(); return; }
+      if (text === s.text.trim()) { fixing.delete(s.id); draw(); return; }
+      send(s, "replace", text);
+    },
+    wrong: (s) => send(s, "wrong", t("Not true: {text}", { text: s.text })),
+    askForget: (s) => { fixing.set(s.id, { mode: "forget" }); draw(); },
+    forget: (s) => send(s, "forget", t("Forget: {text}", { text: s.text })),
+    cancel: (s) => { fixing.delete(s.id); draw(); },
+  };
+
   const draw = () => {
+    // A redraw (the re-reads after a correction, #1109 review F7) rebuilds an open editor: keep
+    // the user's place in it, caret and selection included.
+    const editing = typeof document !== "undefined" ? document.activeElement : null;
+    const editId = editing?.dataset?.knowsEdit ?? null;
+    const caret = editId ? [editing.selectionStart, editing.selectionEnd] : null;
     if (!state.loaded) {
       fill(root, h("p", { class: "panel-intro" }, t("Reading what PPMA knows…")));
       return;
@@ -77,7 +154,7 @@ export function renderKnows(root) {
         empty: t("Nothing yet. When you correct PPMA or tell it something, it shows up here and PPMA never overrides it."),
         preview: told[0]?.text ?? null,
         items: told,
-        row: (s) => statement(s, null),
+        row: (s) => statement(s, null, corrections),
       },
       {
         key: "learned",
@@ -86,7 +163,7 @@ export function renderKnows(root) {
         empty: t("Nothing yet. PPMA learns as your apps tell it what happens."),
         preview: learned[0]?.text ?? null,
         items: learned,
-        row: (s) => statement(s, s.origin === "app" ? t("From your apps") : t("Noticed")),
+        row: (s) => statement(s, s.origin === "app" ? t("From your apps") : t("Noticed"), corrections),
       },
       { key: "hand", title: t("Work at hand"), hint: null, empty: t("Nothing in progress."), preview: atHand[0]?.title ?? null, items: atHand, row: work },
       { key: "done", title: t("Work done"), hint: null, empty: t("Nothing finished yet."), preview: done[0]?.title ?? null, items: done, row: work },
@@ -110,6 +187,11 @@ export function renderKnows(root) {
     const target = state.focus === "back" ? ".knows-back" : state.focus && `[data-knows-card="${state.focus}"]`;
     state.focus = null;
     if (target) root.querySelector?.(target)?.focus?.();
+    else if (editId) {
+      const field = root.querySelector?.(`[data-knows-edit="${editId}"]`);
+      field?.focus?.();
+      if (caret && field?.setSelectionRange) field.setSelectionRange(...caret);
+    }
   };
 
   draw();
@@ -157,14 +239,15 @@ function openList(section, back) {
 }
 
 // The card preview is the first item; for a statement that is its text, for work its title.
-function statement(s, tag) {
+function statement(s, tag, corrections) {
   // The bar's width goes through the CSSOM: the page's CSP refuses style attributes.
   const fillBar = h("span", { class: "confidence-fill" });
   if (fillBar.style) fillBar.style.width = `${Math.round(s.confidence * 100)}%`;
+  const fix = corrections.of(s.id);
   return h(
     "li",
     { class: "knows-item" },
-    h("p", { class: "knows-text" }, s.text),
+    fix?.mode === "edit" ? editor(s, fix, corrections) : h("p", { class: "knows-text" }, s.text),
     h(
       "p",
       { class: "knows-meta" },
@@ -172,6 +255,60 @@ function statement(s, tag) {
       tag && h("span", { class: "confidence", title: t("{n}% sure", { n: Math.round(s.confidence * 100) }) }, fillBar),
       ago(s.updated_at),
     ),
+    corrections.allowed(s) && fixActions(s, fix, corrections),
+    fix?.error && h("p", { class: "message error" }, fix.error),
+  );
+}
+
+// Edit in place: the statement's text in a field, saved as what is true instead.
+function editor(s, fix, corrections) {
+  const field = h("input", {
+    class: "knows-edit",
+    type: "text",
+    value: fix.draft ?? s.text,
+    "aria-label": t("What is true instead"),
+    "data-knows-edit": s.id,
+    oninput: (event) => corrections.draft(s, event.target.value),
+    onkeydown: (event) => {
+      // Enter also confirms an input method's candidate (Chinese, Japanese, Korean): never save
+      // the half-composed text (#1109 review F14).
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === "Enter") corrections.save(s);
+      else if (event.key === "Escape") corrections.cancel(s);
+    },
+  });
+  if ("value" in field) field.value = fix.draft ?? s.text;
+  return field;
+}
+
+// Edit, That's wrong, Forget this; while one is open or on its way, what it is doing instead.
+function fixActions(s, fix, corrections) {
+  const button = (label, onclick, kind = "link-btn") => h("button", { class: kind, type: "button", onclick }, label);
+  if (fix?.mode === "sending")
+    return h("p", { class: "knows-fix muted", "aria-live": "polite", "aria-busy": "true" }, t("Sending your correction…"));
+  if (fix?.mode === "sent")
+    return h(
+      "p",
+      { class: "knows-fix muted", "aria-live": "polite" },
+      fix.action === "forget" ? t("Sent. PPMA is letting this go…") : t("Sent. PPMA is taking in your correction…"),
+    );
+  if (fix?.mode === "edit")
+    return h("div", { class: "knows-fix" }, button(t("Save"), () => corrections.save(s), "btn btn-primary"), button(t("Cancel"), () => corrections.cancel(s)));
+  if (fix?.mode === "forget")
+    return h(
+      "div",
+      { class: "knows-fix" },
+      h("span", { class: "knows-sub" }, t("PPMA will no longer hold this.")),
+      button(t("Forget this"), () => corrections.forget(s), "btn danger"),
+      button(t("Cancel"), () => corrections.cancel(s)),
+    );
+  return h(
+    "div",
+    { class: "knows-fix" },
+    button(t("Edit"), () => corrections.edit(s)),
+    button(t("That's wrong"), () => corrections.wrong(s)),
+    // An app's record stays until its app changes it (rule 10): PPMA cannot forget it here.
+    s.origin !== "app" && button(t("Forget this"), () => corrections.askForget(s)),
   );
 }
 

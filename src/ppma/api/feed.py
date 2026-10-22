@@ -7,12 +7,13 @@ window just closed is shown closed at once, from the inbox's own memory of the c
 Core commits that outcome (#954). The request box (``POST /_local/requests``, #653) has the same
 app post the owner's text as a ``user.request``, and the feed lists that request at once as a
 ``request`` item (#695): accepted is all it says, so no model and no decision stand behind it.
+``POST /_local/corrections`` (#1032) has the inbox post the owner's correction of one ``about_me``
+statement as a ``user.correction``.
 """
 
 import asyncio
 import json
 import time
-import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from typing import Any, cast
 
@@ -22,23 +23,11 @@ from fastapi.responses import StreamingResponse
 
 from ppma.api.inbox import Inbox, NotOpen, UnfitAnswer
 from ppma.api.local import LOCAL_SPACE
+from ppma.core.readable import readable
 from ppma.core.views import Views
-from ppma_contracts.standard import UiAskResult, UserRequestPayload
+from ppma_contracts.standard import UiAskResult, UserCorrectionPayload, UserRequestPayload
 
 FEED_REFRESH_SECONDS = 2.0
-
-
-BLANK_GLYPHS = frozenset("\u115f\u1160\u3164\uffa0\u2800")
-"""Letters and symbols by category that draw nothing (Hangul fillers, the blank Braille cell)."""
-
-
-def _readable(text: str) -> bool:
-    """Whether ``text`` holds a character to read: a letter, number, punctuation or symbol.
-
-    Spaces, controls, format characters and lone combining marks are not; nor are the few
-    letters and symbols that render blank.
-    """
-    return any(unicodedata.category(c)[0] in "LNPS" and c not in BLANK_GLYPHS for c in text)
 
 
 class _Snapshot:
@@ -211,10 +200,24 @@ def feed_router(
         if inbox is None:
             raise HTTPException(status_code=409, detail="This server has no PPMA inbox.")
         text = body.text.strip()
-        if not _readable(text):
+        if not readable(text):
             raise HTTPException(status_code=422, detail="Say what PPMA should do.")
         message = await inbox.request(body.model_copy(update={"text": text}))
         snapshot.invalidate()
         return {"id": message.id, "text": message.payload["text"]}
+
+    @router.post("/_local/corrections", status_code=202)
+    async def correct(body: UserCorrectionPayload) -> dict[str, Any]:
+        # "What PPMA knows" (#1032): the owner's Edit, That's wrong or Forget this on one
+        # statement, posted by the inbox as a ``user.correction``; the Core applies it (rule 18).
+        if inbox is None:
+            raise HTTPException(status_code=409, detail="This server has no PPMA inbox.")
+        text = body.text.strip()
+        if not readable(text):
+            raise HTTPException(status_code=422, detail="Say what is true instead.")
+        if body.action is None or not body.statement_id:
+            raise HTTPException(status_code=422, detail="Name the statement and what to do.")
+        message = await inbox.correct(body.model_copy(update={"text": text}))
+        return {"id": message.id, "statement_id": body.statement_id, "action": body.action}
 
     return router

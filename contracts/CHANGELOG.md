@@ -4,6 +4,12 @@ Semver. While on 0.x, a breaking change bumps the minor version. Consumers must 
 fields and message types (tolerant reader), so additive changes are non-breaking.
 
 ## Unreleased
+Additive (PPMA#1032): a correction can name what it does to its statement.
+- `UserCorrectionPayload.action` (optional `CorrectionAction`: `replace`, `wrong`, `forget`).
+  With `statement_id` PPMA applies it to that statement; absent, or an unknown value (read as
+  absent, ADR-0024), the correction is plain user input as before. New model:
+  `CorrectionAction`. Additive.
+
 Additive (PPMA#1033, ADR-0006 Amendment 1): `ToolEffect.send`, a message delivered to other
 people in the user's name.
 - `ToolDecl.effect` may be `send`; MCP `openWorldHint` covers it as it covers `external`.

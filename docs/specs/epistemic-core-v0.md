@@ -93,9 +93,12 @@ evidence        replicas: event id, when, a one-line summary   ← never rendere
 - **No interest score.** How interesting an entry is, the model judges from content and times.
   The only mechanism is `until` (§9).
 - **No pins in v0.** The user does not edit memory directly. A `user.correction` is user input
-  at confidence 1, and the model weighs it like any input. A later "review and edit the surfaces"
-  feature (a permanent user-typed section) is a thin layer over the user-input / PPMA-inferred
-  split the UIs already show. Invariant 11 (the apps' execution-policy entries) is unchanged.
+  at confidence 1, and the model weighs it like any input. The one exception is a correction
+  that names its statement and an `action` (*What PPMA knows*, #1032): the Core applies it
+  itself (§14 rule 18, ADR-0025 Amendment 2, accepted), and the user entry it leaves is
+  protected by rule 5's user half. That is the thin "review and edit the surfaces" layer over
+  the user-input / PPMA-inferred split the UIs already show. Invariant 11 (the apps'
+  execution-policy entries) is unchanged.
 - **Abnormal things surface.** Jurisdiction's task explicitly asks what in the input deviates from
   what PPMA holds (goals, patterns, preferences). An over-target meal becomes a situation entry
   because it is abnormal, not because meals are tracked.
@@ -839,6 +842,20 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     same framing writes every `ui.ask` and `ui.notify` text in plain words for the user (#1048):
     no internal code names, ids, entry wording or project jargon, and an issue or item is named
     by what it is (repository and title), never by a number or a nickname alone.
+18. **A correction that names its statement does what it says** (#1032,
+    `core/ingestor/corrections.py`). A `user.correction` with `statement_id` (an active entry)
+    and `action` is applied by the Core after the model's verbs, whatever they were, and when
+    the model failed for good too: `replace` and `wrong` retire the entry, `replaced_by` a user
+    entry the rule itself creates, holding exactly the correction's text (confidence 1, same
+    category and tier; `wrong` also links it `contradicts` the old one). Whatever the model made
+    from the same event with that text, or put in the statement's place, is retired into it. A corrected situation keeps its `until` only if it is at least `CORRECTED_TTL`
+    (7 days) away. `forget` retires the entry with nothing in its place, and every entry the
+    model made from the forget itself. An app's own record is never retired by this rule (rule
+    10 of the primitives, ADR-0025 Amendment 1): `replace` and `wrong` put the user's entry
+    beside it, linked `contradicts`, and `forget` leaves it to its app. Rule 5's user half then
+    keeps every later app event and the Core's own passes from changing the user's entry. A correction with no `action` (or an
+    unknown one) stays plain user input; a statement that is not an active entry, or is held
+    work (rule 15), is left alone with the reason on the rationale.
 
 ## 15. Concurrency, ordering, failures
 
@@ -897,7 +914,9 @@ These hold whatever the model answers. They are the guarantee tests (§17).
   `ppma.import_progress` / `ppma.import_finished` (§6.6). Reserving `import` means no app may use
   it as its id; no app does today. `about_me` statements render the external surface.
   "Why?" (`explain`) gains readable summaries from the skeleton (additive, #255).
-  `user.correction` keeps its shape and becomes plain user input.
+  `user.correction` keeps its shape and becomes plain user input; it gains an optional
+  `action` (`replace | wrong | forget`, #1032) that makes a correction naming its statement a
+  Core rule (§14 rule 18).
 - **`/_demo/*`** (demo-only, outside the contract): the routes keep their current shapes, filled
   from v0. Situations fill the places hubs had, and fields with no v0 meaning stay empty. The
   "PPMA Live" panel (`tools/live-panel`) keeps working with no suite change. It is replaced later

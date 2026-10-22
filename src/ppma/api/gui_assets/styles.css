@@ -398,6 +398,9 @@ body[data-model-state]:not([data-model-state="ready"]) .listening .ring { animat
 .knows-tag.work-running, .knows-tag.work-queued, .knows-tag.work-reviewing, .knows-tag.work-request { color: var(--orange); }
 .knows-tag.work-completed { color: var(--green); }
 .knows-tag.work-failed { color: var(--red); }
+.knows-fix { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin: 6px 0 0; font-size: 13px; }
+.knows-fix .btn { height: 28px; font-size: 13px; }
+.knows-edit { width: 100%; box-sizing: border-box; padding: 6px 8px; font: inherit; font-size: 14px; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 6px; }
 .confidence { width: 48px; height: 4px; border-radius: 2px; background: var(--surface-2); overflow: hidden; }
 .confidence-fill { display: block; height: 100%; background: var(--accent); }
 

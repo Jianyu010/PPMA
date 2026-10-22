@@ -28,6 +28,7 @@ from ppma.core.ingestor.applying import (
     actor_for,
     core_actor,
 )
+from ppma.core.ingestor.corrections import correction_of
 from ppma.core.ingestor.extract import run_extract
 from ppma.core.ingestor.gate import Gated, run_gate
 from ppma.core.ingestor.intake import run_intake
@@ -324,15 +325,17 @@ class Ingestor:
                 )
                 cost = cost.add(spent)
         except PermanentInferenceError as exc:
-            if message.type != USER_REQUEST:
+            if message.type != USER_REQUEST and correction_of(message) is None:
                 failed = skipped(
                     f"{stage}: {exc}", basis=basis, cost=cost, refusal=_refusal_of(exc)
                 )
                 # A digest verdict still counts against the event's patterns (ADR-0042).
                 return replace(failed, gate=seen_gate) if seen_gate is not None else failed
-            # Rule 2 (spec §14): a user request surfaces even when the model stage failed for
-            # good; the deterministic fallback runs alone and the failure stays on record.
+            # Rules 2 and 18 (spec §14): a user request surfaces, and a correction naming its
+            # statement applies, even when the model stage failed for good; the deterministic
+            # rule runs alone and the failure stays on record.
             failure = f"{stage}: {exc}"
+            what = "request surfaces" if message.type == USER_REQUEST else "correction applies"
             return await runner.finish(
                 surfaces,
                 registered,
@@ -345,7 +348,7 @@ class Ingestor:
                 wake_kinds=wake_kinds,
                 basis=(*basis, BasisRef("failure", stage, str(exc))),
                 cost=cost,
-                notes=[f"failed {failure}; the request surfaces by the core rule", *notes],
+                notes=[f"failed {failure}; the {what} by the core rule", *notes],
             )
         actor = actor_for(message, at=now, sources=sources)
         pending = tuple(

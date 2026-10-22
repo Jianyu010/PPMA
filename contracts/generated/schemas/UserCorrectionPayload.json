@@ -1,6 +1,30 @@
 {
+  "$defs": {
+    "CorrectionAction": {
+      "description": "What a correction naming a statement does to it (docs/contract.md §4, PPMA#1032).\n\n``replace``: ``text`` is what is true instead. ``wrong``: the statement is false and ``text``\nsays so. ``forget``: PPMA lets the statement go, with nothing in its place. An unknown value\nreads as no action (ADR-0024): the correction is then plain user input.",
+      "enum": [
+        "replace",
+        "wrong",
+        "forget"
+      ],
+      "title": "CorrectionAction",
+      "type": "string"
+    }
+  },
   "description": "A user's authoritative assertion about themselves or a project.",
   "properties": {
+    "action": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CorrectionAction"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "With ``statement_id``: replace, wrong or forget that statement."
+    },
     "statement_id": {
       "anyOf": [
         {
