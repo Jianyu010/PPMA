@@ -91,7 +91,9 @@ release runner) and checked against the public key the bridge ships.
 
 Standalone connectors run as their own tools rather than inside the bridge. `connectors/code`
 (Git & GitHub) supports macOS and Windows; macOS uses a LaunchAgent and Windows a per-user
-Scheduled Task. `connectors/eventkit` uses Apple EventKit and remains macOS-only.
+Scheduled Task. `connectors/eventkit` uses Apple EventKit and remains macOS-only. `connectors/obsidian`
+(#1000) is a read-only, explicitly selected Markdown-vault sensor; it supports Windows and other
+hosts, labels its events `personal`, and keeps excerpts off unless the owner opts in.
 
 ### 2.3 Interfaces between components
 

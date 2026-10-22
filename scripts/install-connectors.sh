@@ -3,7 +3,7 @@
 #
 #   sh scripts/install-connectors.sh <source tree> <dir holding the ppma_contracts and ppma_bridge wheels>
 #
-# A standalone connector (eventkit, code) is an App SDK app that runs as its own process, not in
+# A standalone connector (eventkit, code, obsidian) is an App SDK app that runs as its own process, not in
 # the bridge (gcal and gmail are offered to the bridge instead, #543). Its pyproject.toml says
 #   [tool.ppma-connector]
 #   kind = "standalone"
@@ -54,8 +54,13 @@ install_one() {
     --with "$WHEELS"/ppma_contracts-*.whl --with "$WHEELS"/ppma_bridge-*.whl \
     "$out"/*.whl || return 1
   rm -rf "$out"
-  if [ "$PLATFORM" != darwin ]; then
-    echo "    Run it with: ppma-$name (starting at login is built for macOS only)"
+  if grep -Eq '^login *= *"manual"' "$dir/pyproject.toml"; then login_mode=manual; else login_mode=auto; fi
+  if [ "$PLATFORM" != darwin ] || [ "$login_mode" = manual ]; then
+    if [ "$name" = obsidian ]; then
+      echo "    Run it with: ppma-obsidian --vault PATH (vault selection is always explicit)"
+    else
+      echo "    Run it with: ppma-$name (starting at login is built for macOS only)"
+    fi
     return 0
   fi
   if [ "$2" = 1 ]; then
