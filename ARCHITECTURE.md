@@ -764,7 +764,8 @@ Three levels, raw to meaning:
    summary, written in the same commit as the change. `explain` reads it.
 
 **Two surfaces, derived by confidence.** The external surface is every active entry at or above
-the threshold (0.5 by default; a category plug-in may override); the internal surface is the rest,
+the threshold, bare holds excepted (an app's report that nobody holds a piece of work, which rule 15
+reads but no surface shows; ADR-0039 Amendment 1, #1107), (0.5 by default; a category plug-in may override); the internal surface is the rest,
 held as hypotheses. The split is a view, not state. The external surface is what the Commander
 acts on and the only thing an outsider sees (missions, chat agents, `about_me`); the Ingestor's
 gate and jurisdiction see both. Rendering shows id, category, claim, key data, origin, confidence,

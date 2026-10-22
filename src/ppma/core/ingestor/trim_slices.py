@@ -14,7 +14,7 @@ import json
 from collections.abc import Mapping, Sequence
 
 from ppma.core.surface.entry import Entry
-from ppma.core.surface.render import OpenWorkItem, estimate_tokens, render_entry
+from ppma.core.surface.render import OpenWorkItem, estimate_tokens, on_surface, render_entry
 
 TRIM_SLICE_TOKENS = 32_000
 """The most rendered surface one ``ingest.trim`` ask carries, in estimated tokens."""
@@ -47,11 +47,11 @@ def slice_ids(
     *,
     budget: int = TRIM_SLICE_TOKENS,
 ) -> list[list[str]]:
-    """The active entries' ids in slices of at most ``budget`` tokens each (one over-budget entry
-    excepted); a single slice when they all fit."""
+    """The ids of the entries on a surface (``on_surface``) in slices of at most ``budget``
+    tokens each (one over-budget entry excepted); a single slice when they all fit."""
     by_category: dict[str, list[Entry]] = {}
     for entry in entries.values():
-        if entry.active:
+        if on_surface(entry):
             by_category.setdefault(entry.category, []).append(entry)
     slices: list[list[str]] = [[]]
     used = 0

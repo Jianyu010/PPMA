@@ -30,6 +30,7 @@ from ppma.core.ingestor.runner import Registered, Runner
 from ppma.core.ingestor.surfaces import Surfaces
 from ppma.core.ingestor.trim_slices import TRIM_CONCURRENCY, TRIM_SLICE_TOKENS, slice_ids
 from ppma.core.surface.entry import EventSource
+from ppma.core.surface.render import on_surface
 from ppma.hyper_agent.ports.errors import InferenceError
 
 
@@ -132,7 +133,7 @@ class _Asker:
             else []
         )
         if len(slices) <= 1:
-            ids = tuple(entry.entry_id for entry in surfaces.entries.values() if entry.active)
+            ids = tuple(entry.entry_id for entry in surfaces.entries.values() if on_surface(entry))
             return [await self.ask(ids, None)]
         bound = asyncio.Semaphore(TRIM_CONCURRENCY)
 

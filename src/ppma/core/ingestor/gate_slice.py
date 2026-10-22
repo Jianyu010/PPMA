@@ -21,7 +21,13 @@ from collections.abc import Iterable, Mapping, Sequence
 from ppma.core.ingestor.prompts import surface_blocks
 from ppma.core.ingestor.surfaces import Surfaces
 from ppma.core.surface.entry import Entry
-from ppma.core.surface.render import OpenWorkItem, estimate_tokens, render_entry, render_surface
+from ppma.core.surface.render import (
+    OpenWorkItem,
+    estimate_tokens,
+    on_surface,
+    render_entry,
+    render_surface,
+)
 from ppma.core.surface.size import measure
 from ppma.hyper_agent.ports.ask import ContextBlock
 from ppma_contracts.envelope import Message
@@ -145,7 +151,7 @@ def select(surfaces: Surfaces, message: Message) -> tuple[list[Entry], list[Entr
     event_ids = _event_ids(message)
     event_app = message.source.app
     ranked = sorted(
-        (entry for entry in surfaces.entries.values() if entry.active),
+        (entry for entry in surfaces.entries.values() if on_surface(entry)),
         key=lambda entry: (
             -_score(entry, event_tokens, event_ids, event_app, surfaces.open_work),
             entry.times.first_seen,

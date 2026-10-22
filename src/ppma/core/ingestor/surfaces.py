@@ -17,7 +17,7 @@ from pydantic import ValidationError
 from ppma.core.ingestor.prompts import stable_surface_blocks, surface_blocks
 from ppma.core.surface.entry import Entries, Entry, ensure_utc
 from ppma.core.surface.layout import SurfaceLayouts
-from ppma.core.surface.render import OpenWorkItem, render_surface, split
+from ppma.core.surface.render import OpenWorkItem, on_surface, render_surface, split
 from ppma.core.surface.size import DEFAULT_TRIM_THRESHOLD, measure, resistance_level
 from ppma.hyper_agent.ports.ask import ContextBlock
 from ppma.storage.ports.read import StateReader
@@ -181,7 +181,7 @@ class Surfaces:
 
     def is_external(self, entry: Entry) -> bool:
         """Whether ``entry`` is (or was) on the external surface."""
-        return entry.active and entry.confidence >= self.thresholds[entry.category]
+        return on_surface(entry) and entry.confidence >= self.thresholds[entry.category]
 
     def changed_ids(self) -> tuple[str, ...]:
         """The ids created or changed since the working copy was taken, in id order."""

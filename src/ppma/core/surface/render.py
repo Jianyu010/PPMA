@@ -32,14 +32,49 @@ class OpenWorkItem(BaseModel):
     since: AwareUtc
 
 
+HOLDER_REPORT = "app.holder"
+"""The event type of an app's holder report (ADR-0039), the only shaping a bare hold has."""
+
+UNHELD = frozenset({"none", "unknown"})
+"""Holders that say nobody holds the work."""
+
+
+def is_bare_hold(entry: Entry) -> bool:
+    """Whether ``entry`` is only an app's report that nobody holds a piece of its work (#1107).
+
+    Such a commitment (an inbox thread, an unassigned issue) carries rule 15's gate, so it stays
+    active and the Commander's rule 15 reads it, but it says nothing PPMA knows or has to do, so
+    no surface shows it. It shows the moment anything else is true: an event other than
+    ``app.holder`` shaped it, someone holds it, it was offered or handed over, or PPMA claims it.
+    """
+    hold = entry.hold
+    return (
+        hold is not None
+        and hold.holder in UNHELD
+        and not hold.offered
+        and hold.handover is None
+        and hold.claim is None
+        and not entry.links
+        and entry.unplaced is None
+        and bool(entry.shaped_by)
+        and all(source.type == HOLDER_REPORT for source in entry.shaped_by or ())
+    )
+
+
+def on_surface(entry: Entry) -> bool:
+    """Whether ``entry`` belongs on a surface at all: active and not a bare hold (#1107)."""
+    return entry.active and not is_bare_hold(entry)
+
+
 def split(
     entries: Iterable[Entry], thresholds: Mapping[str, float]
 ) -> tuple[list[Entry], list[Entry]]:
-    """Active entries by surface, ``(external, internal)``: per-category or default threshold."""
+    """Entries on a surface by side, ``(external, internal)``: per-category or default
+    threshold. Bare holds (``is_bare_hold``) are on neither (#1107)."""
     external: list[Entry] = []
     internal: list[Entry] = []
     for entry in entries:
-        if not entry.active:
+        if not on_surface(entry):
             continue
         threshold = thresholds.get(entry.category, DEFAULT_THRESHOLD)
         (external if entry.confidence >= threshold else internal).append(entry)

@@ -162,3 +162,49 @@ def test_estimate_tokens_rounds_up() -> None:
     assert estimate_tokens("abcde") == 2
     assert estimate_tokens("x" * 64_000 * 4) == 64_000
     assert Link(kind=LinkKind.ABOUT, to="x").to == "x"
+
+
+def test_a_bare_hold_is_on_no_surface_until_something_else_is_true() -> None:
+    # #1107: a commitment that is only an app's "nobody holds it" report is a bare hold: rule 15
+    # reads it, no surface shows it. Anything else true about it brings it back.
+    from ppma.core.surface.entry import EventSource, Hold
+    from ppma.core.surface.render import is_bare_hold, on_surface, split
+    from tests.core.surface.helpers import T0, add, app_actor
+
+    work = "gmail://thread/abc"
+    entries: Entries = {}
+    created = add(
+        entries,
+        app_actor("gmail"),
+        entry_id="m1",
+        category="commitment",
+        text="A newsletter",
+        data={"work": work},
+        confidence=1.0,
+        origin=Origin.APP,
+        source_app="gmail",
+    )
+    hold = Hold(work=work, holder="none", strength="hard", event_id="e1", held_since=T0)
+    bare = created.model_copy(
+        update={"hold": hold, "shaped_by": (EventSource(app="gmail", type="app.holder"),)}
+    )
+    assert is_bare_hold(bare)
+    assert bare.active
+    assert not on_surface(bare)
+    assert split([bare], {}) == ([], [])
+
+    shaped = bare.model_copy(
+        update={
+            "shaped_by": (
+                EventSource(app="gmail", type="app.holder"),
+                EventSource(app="gmail", type="gmail.message_received"),
+            )
+        }
+    )
+    held = bare.model_copy(update={"hold": hold.model_copy(update={"holder": "user"})})
+    offered = bare.model_copy(update={"hold": hold.model_copy(update={"offered": True})})
+    claimed = bare.model_copy(update={"hold": hold.model_copy(update={"claim": "c1"})})
+    unknown_source = bare.model_copy(update={"shaped_by": None})
+    for visible in (shaped, held, offered, claimed, unknown_source):
+        assert not is_bare_hold(visible)
+        assert split([visible], {}) == ([visible], [])

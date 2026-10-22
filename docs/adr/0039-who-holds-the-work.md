@@ -208,3 +208,24 @@ asked) settles the race by re-reading the issue after its write: the
 earliest claim wins and the loser answers `rejected`. `release_claim` (`holding: release`)
 removes PPMA's claim. With the owner's token only, the connector's `acts_as` is `user`; with a
 separate PPMA account (#126) it is `own_account`.
+
+## Amendment 1 (2026-10-22, owner, #1107): a report that nobody holds the work is a bare hold
+
+On 2026-10-22 the Gmail connector (#1007) reported every open inbox thread as `holder: none`.
+Each report created an external commitment, which put 636 threads (46% of the owner's surface,
+135k tokens) in front of every jurisdiction and decide ask. A report that nobody holds a piece of
+work says nothing PPMA knows or has to do, only that the work is open. So:
+
+- The commitment a `holder: none` (or `unknown`) report creates is a **bare hold** as long as
+  nothing else is true of it. Nothing else is true when no event other than `app.holder` shaped
+  it, nobody holds it, it was not offered or handed over, PPMA has no claim on it, and it has no
+  links. A bare hold stays **active**, so rule 15 (point 5) still binds and gates any effect that
+  names the work, and claims it first. But it is on **no surface**: no ask renders it, it wakes
+  no one, and trimming never sees it.
+- It comes to the surface as soon as anything else is true. Usually that is an ordinary event
+  about the work (a mail in the thread, `code.issue_opened`): its record names the work's URI and
+  reinforces the held entry. Other paths are a holder, an offer or a hand-over, and PPMA's own
+  claim.
+- Enforced by `core/surface/render.py` (`is_bare_hold`, `on_surface`, used by `split`, the gate's
+  slice and trimming) and `tests/api/test_holding.py`
+  (`test_an_unheld_report_is_a_bare_hold_off_every_surface_but_still_gated`).
