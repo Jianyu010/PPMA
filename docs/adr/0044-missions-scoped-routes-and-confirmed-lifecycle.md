@@ -39,8 +39,7 @@ permission or waive sensitivity and engine-clearance checks.
 
 Ingress matches committed rules; it does not read surfaces or infer semantic relevance. A route
 cannot operate before Core commits it. Host installation acknowledgement and recovery/backfill
-must be specified in the boundary contract before implementation, so registration does not
-silently lose inputs.
+follow section 6 below, so registration does not silently lose inputs.
 
 ### 2. Core owns state; Missions owns execution
 
@@ -65,7 +64,7 @@ with task_manager; injected execution/environment ports remain implementation de
 
 Worker remains a Core-owned data checkpoint, not a live session (ADR-0041). Its pending list is
 not itself an implemented live-injection channel. The mapping between work, task, Worker and
-individual execution attempts must be specified before implementation. A multi-cycle task must
+individual execution attempts follows section 6 below. A multi-cycle task must
 not silently turn a Worker into a persistent vendor session.
 
 ### 3. Pause completes only after execution has stopped
@@ -77,7 +76,7 @@ explicitly and must not be presented as a successful pause.
 
 Confirmation must correspond to the current execution/control request; a stale acknowledgement
 cannot pause a newer attempt. Pending-input retention, resume behavior, and checkpoint/reattachment
-guarantees remain contract decisions. Stopping an execution does not imply that all external
+follow section 6 below. Stopping an execution does not imply that all external
 effects it already initiated were cancelled. Revocation withdraws future authorization, but must
 not falsely assert that an unconfirmed remote execution has stopped.
 
@@ -120,10 +119,176 @@ change or deliverable as mechanical status to make it authoritative. Operational
 identity, provenance, allowed-transition and revision checks. Diagnostic storage retains applicable
 labels and access controls. Important new observations must not be buried only in logs.
 
+### 6. First implementation contract
+
+The following choices close the five implementation groups raised in the first draft. They are
+proposed design decisions, not existing APIs. Numeric defaults are configurable engineering
+starting points, not measured performance guarantees or authority for a mission to expand a grant.
+
+#### 6.1 Identity, revision and protocol ownership
+
+Use the app-reported exact work URI (or the existing entry fallback) as `work_key`, following
+ADR-0041. A Core-created `task_id` identifies a continuing assignment; it survives pause/resume
+and several bounded dispatches. It references the existing Worker by its key and partition; do
+not create another transcript/checkpoint store. Core serializes tasks by canonical resource lock,
+not only by work_key. The connector supplies stable resource identities and explicit aliases;
+aliases that identify the same app object map to the same lock key. A task obtains every lock for
+resources it may affect. A second task queues if its lock set intersects an active task's locks,
+even if it has a different work_key or claims a disjoint effect scope. If resource identity is
+unknown or cannot be canonicalized, the task takes a space-wide unknown-resource lock, which
+conflicts with every active task. This deliberately conservative first version avoids racing on
+one PR reported under two URI forms. Disjoint known resource lock sets can run independently;
+only Core grants/releases locks as task ownership changes.
+
+Retain `dispatch_id` for each bounded delegation. Add `attempt_id` for an actual start/reattachment
+record, not a replacement wire term called job. Resume normally uses a new dispatch and attempt
+after Core authorizes it; recovery first inspects a previously recorded attempt. Only confirmed
+absence permits a replacement. This does not add an automatic mission retry loop.
+
+Each control/request carries `message_id`, `task_id`, `expected_task_revision`, `owner_epoch`,
+UTC time and provenance. Execution-specific messages also carry dispatch/attempt IDs. Core checks
+the expected revision on a mutation; a conflict returns the current revision for reconciliation.
+It deduplicates message IDs before applying changes. `task_revision` changes on specification,
+authorization and lifecycle changes, not on every heartbeat. `owner_epoch` increases when Core
+replaces an owner or revokes its authorization; stale epochs cannot authorize new actions.
+Late evidence remains available to Core review but cannot mutate the current execution state.
+
+Use frozen Pydantic boundary messages and Protocols in the proposed
+`common/mission_protocol.py`, wired by bootstrap. That file contains data/contracts only and
+imports no component. This is a narrow addition, not the full #152 migration. Reuse
+DispatchEnvelope/DispatchResult at the HyperAgent edge; do not duplicate them in common. The
+Core/Host developer owns the shared file; the Missions developer reviews it. Internal types
+remain internal; no new public HTTP API or vendor SDK is introduced by this choice.
+
+#### 6.2 Pause, buffering, resume and live input
+
+Core commits `pausing` and a control request together. From that commit, no new dispatch or
+live input is sent for the task; matching events continue to be recorded as durable pending
+input. An in-flight operation may already have left PPMA, so pause remains unconfirmed until
+the matching attempt is known stopped. Successful confirmation commits `paused`; deadline or
+unsupported stop leaves the task `pausing` with an explicit blocked/unknown execution condition.
+
+Pending input is Core-owned and ordered by ledger sequence. Reuse the Worker's event references
+for next-turn input, with a separate typed delivery record for transport state; do not treat the
+current `PendingInput.request` shape as already accepting arbitrary live events. Materialize at
+most 1,000 pending event references per task. Beyond that, retain a durable scan position and
+backlog indicator and stop advancing the scan cursor past unregistered matches. Replay from the
+ledger in bounded pages; never silently drop events to satisfy the materialization limit. Events
+needed for replay must remain retained until consumed or explicitly disposed of by Core.
+
+An explicit committed resume authorizes a new bounded dispatch from the last Core-accepted
+checkpoint and workspace reference, after old execution termination is confirmed. Revalidate
+grant expiry, clearance and partition first. Do not assume vendor session or process-memory
+restoration. Consume pending inputs in ledger order with bounded batches; only documented
+superseding resource versions may coalesce. Review a stopped attempt's partial result before
+using it as an accepted checkpoint. Execution ending does not itself complete the task.
+
+Execution capability metadata declares `inspect`, `stop` and `inject` support independently.
+While running, supported injection uses the reliable delivery protocol; otherwise queue the
+event for the next Core-authorized turn. Receipt alone is not evidence that an injected message
+was processed. Revoke atomically retires routes and fences new sends; unconsumed references
+return to normal Core consideration as a bounded wake referencing the backlog, without
+re-ingesting or re-executing already processed events.
+
+#### 6.3 Registration, acknowledgements and recovery
+
+Use route states `committed -> installed -> active`; pending input has separate durable
+`pending -> delivered -> processed` progress, plus explicit blocked/rejected disposition.
+Core commits route revision and `start_sequence` with its publication intent. For a route
+approved in the request's own commit, the default start boundary is that commit's ledger
+sequence. If Commander approval is deferred, the boundary is the later approval/activation
+commit's sequence; the original request-recording sequence never authorizes historical delivery.
+Older backfill is an explicit scope-bounded request with an explicit historical-access grant,
+not an implicit whole-history scan. Host installs the committed
+revision, records acknowledgement through Core, and scans from the boundary before joining
+live delivery. Use the same deduplication for backfill and live events. One atomic Host handoff
+or overlapping scan/live readers prevents a registration gap; merely catching up once is not
+sufficient. Recovery reconstructs unfinished installation and delivery from committed records.
+
+Use a stable delivery key `(task_id, event_id, input_kind)`; overlapping routes do not inject the
+same input twice. Route matches are retained as provenance; owner epoch and attempt are recorded
+on each send and acknowledgement. ACK of an old owner cannot clear new-owner work. An ACK
+means inbox receipt, not model consumption or external success. `processed` requires an explicit
+execution report correlated to input IDs and accepted by Core; a run ending without that
+evidence does not mark all its inputs processed. Delivery retries reuse the same ID, with
+1/2/4/8/16/30-second delays, then 30 seconds, while authorized; blocked permissions or terminal
+tasks stop sending and retain an explicit disposition. These are transport retries, not agent
+execution retries. Unknown processing of an external effect requires reconciliation before
+replay; at-least-once delivery cannot guarantee exactly-once external effects.
+
+Core persists state changes and pending publication/delivery intent in the same commit boundary.
+Host sends only committed intent, rechecks lifecycle/epoch/clearance immediately before egress,
+and submits progress through Core. Neither Missions nor Host writes authoritative records through
+a new storage side channel. An event's normal Core path and each task's delivery have separate
+progress, so failure of one consumer does not falsely complete the other.
+
+#### 6.4 Ownership, versions, timeouts and takeover
+
+Track the work URI, effect scope (for example PR42 code repair), dispatch/attempt, owner epoch,
+expected resource version and input processing state. CI uses the reported commit SHA and check
+run identity, not arrival time. Old-SHA outcomes remain evidence but do not start a repair of the
+current head. Compare versions through the connector's exact identifiers/order; opaque SHAs
+are not sortable. If the current version or owner is unknown, inspect or ask for a new observation
+instead of guessing. Concurrency follows canonical resource locks from §6.1, not string equality
+of work_key or a mission-declared effect scope.
+
+For inspectable execution, the local supervisor emits a 30-second liveness heartbeat without
+model calls. After 90 seconds without evidence of liveness, mark the execution suspect and
+inspect it. A live but unproductive process is not failed just because no semantic progress
+occurred; use the committed deadline/budget and explicit waiting condition. Stop confirmation
+has a 30-second initial timeout. On timeout, inspect at most three times, 10 seconds apart;
+if termination remains unknown, retain `execution_unknown` and block conflicting replacement.
+After a PPMA restart, inspect immediately rather than waiting 90 seconds. A backend without
+inspection reports unknown; it does not fabricate a heartbeat or successful stop.
+
+Commander may take over only after reconciliation, a new committed owner epoch and scope, and
+confirmation that the previous conflicting execution cannot continue. With unmanaged remote
+credentials, epoch checks fence PPMA sends but cannot stop an already independent agent. Do not
+automatically launch a conflicting replacement in that case; escalate the blocked decision to
+the user. Lease/heartbeat expiry alone is never proof of termination. Core handles these checks
+deterministically where possible; model reasoning is used only for the actual decision.
+
+#### 6.5 Matching, limits, diagnostics and reporting
+
+First-version fast routes use exact app/type and existing deterministic `patterns_of` grouping
+fields, plus app-reported work URI, PR/issue ID and resource version when declared by the event
+schema. Match is conjunction within a clause, disjunction across clauses; exceptions remove
+matches. No free-text semantic match or arbitrary model-generated code. Extra fields require
+a defined schema; missing identity does not trigger a heuristic cross-work match. Core checks
+subset authorization including exceptions; supported route expressions must permit a sound
+deterministic scope check. Reject expressions the checker cannot prove in scope.
+
+The default maximum data delivery rate is 120 per task per hour, burst 10, with a lower explicit
+grant taking precedence. Task-wide accounting prevents adding routes to multiply the quota.
+Controls, revocation and operational ACKs do not wait behind data quota. Excess data remains
+pending; a deterministic 5-second window can combine repeated observations of the same exact
+resource/version. Preserve original event IDs and distinct terminal outcomes; do not substitute
+debouncing for dropping a CI result. Fair bounded replay prevents one noisy task monopolizing
+delivery. These caps do not impose a new HyperAgent model-call rate limit.
+
+Report state transitions, accepted input-processing claims, permission/deadline blocks and
+deliverable evidence promptly. Periodic liveness is a compact update at most once per 30 seconds;
+coalesce identical updates and keep only current liveness fields, not an unbounded heartbeat
+history. All authoritative updates still pass through Core commit. Use existing approximately
+200-word Worker report framing; evidence is referenced rather than truncated away. A mixed
+decision request carries evidence IDs and required commit revisions: Core ingests the new facts
+first, then wakes Commander after they commit, and does not reinterpret its own action as a new
+fact. Noncritical progress can be coalesced for 30 seconds without delaying new critical facts.
+
+Keep the existing bounded stdout/stderr capture (64 KiB per stream); do not introduce full raw
+tool-output replay. First-version diagnostic retention defaults to seven days, at most 10 MiB
+per task and 100 MiB total, oldest diagnostics first, configurable by the owner. Retention never
+deletes authoritative provenance, pending input, accepted checkpoints, deliverables or referenced
+review evidence; preserve needed evidence separately under the existing labeled artifact policy.
+No unbounded raw logging is required. Paused/live workspaces are retained under task lifetime,
+not deleted just because an individual dispatch stopped; cleanup requires terminal task state
+and committed artifact/checkpoint references. Credentials and permissions are revalidated on reuse.
+
 ## Consequences
 
 Implementation follows #1030: review this proposal, accept an ADR and update the diagram, then
-publish the module split under #863 before claiming implementation issues. This draft does not
+post the agreed ownership/module summary on #1030 and create or link the implementation issues
+under #863. Claim the individual issues before starting. This draft does not
 authorize changes to existing accepted behavior before acceptance.
 
 Developer A is proposed to own Core/Host: scope/route commits, typed routing, durable fan-out and
@@ -131,19 +296,21 @@ integration wiring. Developer B is proposed to own Missions: proxy/task_manager 
 lifecycle handling. Names and claims are not assigned by this document. Agree on boundary message
 types and acknowledgement semantics first; both developers can then use fake peers independently.
 Keep shared integration files under one owner. Guardrails belong in the relevant modules.
+The proposed module and file ownership is recorded in the
+[two-developer plan](../plans/missions-1030-parallel-development.md).
 
 Offline acceptance must exercise duplicate/stale events, continued normal-Core routing, clearance
 changes, delayed stop acknowledgements, unsupported injection/stop, durable pending inputs and
 restart recovery. An actual issue-to-PR live acceptance requires the separate environment/tool
 capabilities; this routing ADR alone does not provide them.
 
-### Open implementation decisions
+### Review before interface freeze
 
-1. Exact task/Worker/execution identity, revision and ownership fields, and message type location.
-2. Pause buffering, resume/new-attempt semantics and the permitted live-injection capability.
-3. Installation/receipt/processing acknowledgements, durable cursors, recovery and deduplication.
-4. Resource-version matching, timeout thresholds, ownership expiry and takeover reconciliation.
-5. Exact matching vocabulary, route limits/overflow, diagnostic retention and report aggregation.
+The proposed message fields, ports and receipt semantics are specified in the
+[Missions message protocol v0 draft](../specs/missions-message-protocol-v0.md).
 
-These details require review before interface freeze. No particular protocol class, schema,
-timeout value or new public API is established by this draft.
+The five groups above now have a proposed implementation baseline. Review the choices with both
+developers and accept the ADR before implementation. Function/class names and concrete schema
+definitions belong to the next contract PR; they must preserve these semantics. No public API or
+runtime behavior is changed by this documentation update. Performance experiments may tune the
+configurable numeric defaults without weakening authorization, retention or takeover guarantees.
