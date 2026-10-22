@@ -36,6 +36,7 @@ from tests.core.commander.helpers import (
     seed_system,
     shell_manifest,
     woke,
+    work_delta,
 )
 from tests.core.ingestor.helpers import message
 
@@ -61,6 +62,7 @@ async def _wake(
     refs: tuple[str, ...] = ("g1",),
     events: tuple[Any, ...] = (),
     layouts: SurfaceLayouts | None = None,
+    work: tuple[Any, ...] = (),
 ) -> tuple[CommandProposal, FakeAgent]:
     """A wake over two health entries and one general entry, behind a general-only engine."""
     state = InMemoryStateStore(clock=clock)
@@ -74,6 +76,7 @@ async def _wake(
             entry_delta(entry("s1")),
             entry_delta(entry("s2", "Sleeps badly")),
             entry_delta(_general_entry()),
+            *work,
         ],
     )
     engine = FakeAgent({"command.decide": answer}, clock=clock)
@@ -138,3 +141,18 @@ async def test_the_stable_layout_is_never_reduced() -> None:
     proposal, agent = await _wake(decide(review="Nothing to do."), layouts=SurfaceLayouts())
     assert proposal.skipped is not None
     assert agent.requests == [], "a stable layout is not a rendering of a subset of entries"
+
+
+@pytest.mark.anyio
+async def test_an_open_answer_from_an_app_the_engine_may_not_see_keeps_the_refusal() -> None:
+    # The general entry's open work renders the health app's answer, and the wake does not name
+    # that work: the answer is the ask's fixed material all the same (#447 review F1).
+    answer = work_delta(
+        "c1",
+        about=["g1"],
+        status="answered",
+        answer={"status": "executed", "result": {"note": "HbA1c 7.1 percent"}},
+    )
+    proposal, agent = await _wake(decide(review="Nothing to do."), refs=(), work=(answer,))
+    assert proposal.skipped is not None
+    assert agent.requests == [], "an answer is never dropped or restamped to make a send fit"

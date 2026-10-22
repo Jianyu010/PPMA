@@ -115,6 +115,10 @@ class Prepared:
     """The gate's verdict on the event, committed on its progress record (ADR-0042)."""
     withheld: tuple[Withheld, ...] = ()
     """What the gate's ask left out to fit the engine's clearance (#447)."""
+    summary_labels: frozenset[str] = frozenset()
+    """What the gate's ``reason`` rests on: the material of the ask that wrote it. The
+    jurisdiction ask carries the reason as model text, so a retry may only go out when the
+    engine is cleared for this too (#447 review F2)."""
 
 
 def _refusal_of(exc: PermanentInferenceError) -> Refusal | None:
@@ -222,6 +226,11 @@ class Ingestor:
         with_surfaces = runner.asks.labelled(seen)
         # What a retried ask left out to fit the engine's clearance (#447), named in the basis.
         withheld: list[Withheld] = []
+        gate_sent: list[frozenset[str]] = []
+        # What a model-written summary rests on: the event's own words, else the whole gate ask
+        # (a resumed checkpoint's reason was written by an ask it did not see). A gate retry
+        # narrows it to what that retry carried (#447 review F2).
+        summary_labels = own if skip_gate else seen | labeller.sensitivity(filtered)
         # The gate alone reads the filter rows, so only its ask carries their apps' labels.
         gate_asks = runner.asks.labelled(seen | labeller.sensitivity(filtered))
         event_only = runner.asks.labelled(own if command is None else seen)
@@ -243,12 +252,14 @@ class Ingestor:
                         part=gate_slice.part(surfaces, labeller, message),
                         fixed=own | labeller.sensitivity(filtered) | answer_labels,
                         record=withheld.append,
+                        sent=gate_sent.append,
                     ),
                     categories=registered.categories,
                     filters=rows,
                 )
                 cost = cost.add(spent)
                 basis = _left_out(basis, withheld)
+                summary_labels = gate_sent[-1] if gate_sent else summary_labels
                 if gated.unknown:
                     notes.append("gate named unknown categories: " + ", ".join(gated.unknown))
                 checkpoint_ = checkpoint(gated, message)
@@ -356,7 +367,7 @@ class Ingestor:
                     categories=registered.categories,
                     reduction=Reduction(
                         part=surfaces.part(labeller, now=now, task=prompts.JURISDICTION),
-                        fixed=(own if command is None else seen) | answer_labels,
+                        fixed=(own if command is None else seen) | answer_labels | summary_labels,
                         record=withheld.append,
                     ),
                 )
@@ -447,12 +458,16 @@ class Ingestor:
         answer_labels = labeller.sensitivity(answers)
         seen = own | await runner.surface_labels(space, labeller, surfaces, answers)
         withheld: list[Withheld] = []
+        gate_sent: list[frozenset[str]] = []
+        # What the gate's reason rests on: the whole ask, unless a retry narrowed it (#447 F2).
+        summary_labels: frozenset[str] = frozenset()
         stage = prompts.GATE
         try:
             if message.source.app == PPMA_APP:
                 # Rule 1 keeps a PPMA-sourced event from the gate, as ``skip_gate`` does today.
                 offered = list(registered.categories.values())
                 summary = event_summary(message)
+                summary_labels = own
             else:
                 rows, filtered = await runner.filter_rows(space)
                 gated, spent = await run_gate(
@@ -464,12 +479,16 @@ class Ingestor:
                         part=gate_slice.part(surfaces, labeller, message),
                         fixed=own | labeller.sensitivity(filtered) | answer_labels,
                         record=withheld.append,
+                        sent=gate_sent.append,
                     ),
                     categories=registered.categories,
                     filters=rows,
                 )
                 cost = cost.add(spent)
                 basis = _left_out(basis, withheld)
+                summary_labels = (
+                    gate_sent[-1] if gate_sent else seen | labeller.sensitivity(filtered)
+                )
                 if gated.unknown:
                     notes.append("gate named unknown categories: " + ", ".join(gated.unknown))
                 gate = checkpoint(gated, message)
@@ -514,6 +533,7 @@ class Ingestor:
             own=own,
             gate=gate,
             withheld=tuple(withheld),
+            summary_labels=summary_labels,
         )
 
     async def judge(
@@ -603,7 +623,7 @@ class Ingestor:
                 categories=registered.categories,
                 reduction=Reduction(
                     part=surfaces.part(labeller, now=now, task=prompts.JURISDICTION),
-                    fixed=item.own | answer_labels,
+                    fixed=item.own | answer_labels | item.summary_labels,
                     record=withheld.append,
                 ),
             )
@@ -678,7 +698,8 @@ class Ingestor:
             categories=registered.categories,
             reduction=Reduction(
                 part=surfaces.part(labeller, now=now, task=prompts.BURST_JURISDICTION),
-                fixed=frozenset().union(*(item.own for item in items)) | answer_labels,
+                fixed=frozenset().union(*(item.own | item.summary_labels for item in items))
+                | answer_labels,
                 record=withheld.append,
             ),
         )

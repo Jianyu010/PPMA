@@ -511,6 +511,25 @@ async def test_a_refused_ask_is_retried_once_with_less_and_says_what_it_left_out
 
 
 @pytest.mark.anyio
+async def test_a_retry_reports_what_it_may_carry_to_the_next_ask() -> None:
+    inner = FakeAgent({"ingest.gate": {"verdict": "digest"}}, clock=_clock)
+    sent: list[frozenset[str]] = []
+    await (
+        Asks(ClearedAgent(inner, EngineTrust.of(TrustLevel.CLOUD)), clock=_clock)
+        .labelled({"general", "health"})
+        .json(
+            "ingest.gate",
+            "Decide.",
+            "noise?",
+            Verdict,
+            context=(now_block(NOW), HEALTH_BLOCK),
+            reduction=Reduction(part=_part(), sent=sent.append),
+        )
+    )
+    assert sent == [frozenset({"general"})], "what a later ask rests on is the retry's own labels"
+
+
+@pytest.mark.anyio
 async def test_a_second_refusal_propagates_and_the_core_retries_at_most_once() -> None:
     refusing = _Refusing()
     await _refused(frozenset({"general", "health"}), refusing)

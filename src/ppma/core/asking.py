@@ -286,12 +286,16 @@ class Reduction:
     only when every missing label was added by ``part`` and all of ``fixed`` is permitted, so a
     label the fixed material carries (an uncleared event, a contaminated question, an unstamped
     attachment) keeps the refusal. ``record`` receives what the retry left out once it answered,
-    so the stage can put it in the decision's basis.
+    so the stage can put it in the decision's basis. ``sent`` receives the retry's labels, so a
+    later ask carrying this answer's text (a stage's summary of it) is labelled with what it rests
+    on.
     """
 
     part: Reducible
     fixed: frozenset[str] = frozenset()
     record: Callable[[Withheld], None] | None = None
+    sent: Callable[[frozenset[str]], None] | None = None
+    """What a retry that went out may carry: the labels of the material it was sent with."""
 
 
 def _swapped(
@@ -392,6 +396,8 @@ class Asks:
             answer = await self._ask(retry)
             if reduction is not None and reduction.record is not None:
                 reduction.record(withheld)
+            if reduction is not None and reduction.sent is not None:
+                reduction.sent(request_labels(retry))
             return answer
 
     def _less(

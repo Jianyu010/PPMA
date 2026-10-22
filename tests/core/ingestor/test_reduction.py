@@ -19,6 +19,7 @@ from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.records import SYSTEM_SPACE, manifest_key
 from ppma.core.surface.entry import Entry, EventSource, Link, LinkKind
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
+from ppma.hyper_agent.adapters.agents.routing import RoutingAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.ports import EngineTrust, TrustLevel
 from ppma.storage.adapters.memory import InMemoryStateStore
@@ -69,6 +70,22 @@ def _build(
         ids=ids(),
     )
     return ingestor, agent, store
+
+
+def _routed(
+    gate_script: Mapping[str, Any], script: Mapping[str, Any]
+) -> tuple[Ingestor, FakeAgent, FakeAgent, InMemoryStateStore]:
+    """An Ingestor whose gate runs on a cleared-for-all engine, the other stages behind a
+    general-only one: bootstrap can route each task to its own engine (#447 review F2)."""
+    store = InMemoryStateStore(clock=clock)
+    gate_engine = FakeAgent(gate_script, clock=clock)
+    engine = FakeAgent(script, clock=clock)
+    agent = RoutingAgent(
+        {"ingest.gate": ClearedAgent(gate_engine, EngineTrust.of(TrustLevel.LOCAL))},
+        default=ClearedAgent(engine, EngineTrust.of(TrustLevel.CLOUD)),
+    )
+    ingestor = Ingestor(store, agent, PluginRegistry(store), clock=clock, ids=ids())
+    return ingestor, gate_engine, engine, store
 
 
 async def _seed(state: InMemoryStateStore, *entries: Entry, work: Sequence[Delta] = ()) -> None:
@@ -252,3 +269,25 @@ async def test_a_sensitive_open_work_answer_keeps_the_refusal() -> None:
     )
     assert proposal.skipped is not None
     assert agent.requests == [], "open work stays in a reduced surface, so its answer decides"
+
+
+@pytest.mark.anyio
+async def test_a_gate_summary_over_a_surface_the_next_engine_may_not_see_keeps_the_refusal() -> (
+    None
+):
+    script = {
+        "ingest.extract": extract(record("fact", "Lunch of 1200 kcal")),
+        "ingest.jurisdiction": jurisdiction(observe(0)),
+    }
+    gate_script = {"ingest.gate": gate(reason="HbA1c 7.1 percent, from the clinic visit")}
+    ingestor, gate_engine, engine, state = _routed(gate_script, script)
+    await _seed(state, _meal_entry(), _health_entry())
+    proposal = await ingestor.ingest(SPACE, message(), skip_gate=False, decision_id=DECISION)
+    assert gate_engine.requests, "the gate's own engine is cleared for the health entry"
+    assert proposal.skipped is not None
+    assert proposal.refusal is not None
+    assert "health" in proposal.refusal.missing
+    assert [request.task for request in engine.requests] == ["ingest.extract"], (
+        "the jurisdiction ask carries the gate's reason as model text, so it is not retried "
+        "under a stamp that leaves the entry the reason quotes out"
+    )
