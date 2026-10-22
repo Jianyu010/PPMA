@@ -1,0 +1,161 @@
+"""Missions executor supervision of one bounded dispatch attempt."""
+
+import asyncio
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from ppma.hyper_agent.ports.harness import (
+    Budget,
+    DispatchEnvelope,
+    DispatchOutcome,
+    DispatchResult,
+)
+from ppma.hyper_agent.ports.types import ModelProvenance, Usage
+from ppma.missions.execution import ExecutionState, StopRequest, confirm_stop
+from ppma.missions.executor import MissionExecutor
+from ppma.missions.task_manager import ExecutionBinding
+
+
+class WaitingHarness:
+    """A fake bounded agent that waits until the executor cancels its run."""
+
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.cancelled = False
+
+    @property
+    def name(self) -> str:
+        return "waiting-fake"
+
+    async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
+        self.started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+        return _result(envelope.dispatch_id)
+
+
+class ImmediateHarness:
+    """A fake bounded agent that returns a successful proposal immediately."""
+
+    @property
+    def name(self) -> str:
+        return "immediate-fake"
+
+    async def run(self, envelope: DispatchEnvelope) -> DispatchResult:
+        return _result(envelope.dispatch_id)
+
+
+def _binding(workspace: Path) -> ExecutionBinding:
+    return ExecutionBinding(
+        DispatchEnvelope(
+            dispatch_id="dispatch-1",
+            goal="goal",
+            completion_criteria=(),
+            context=(),
+            tool_scope=(),
+            budget=Budget(max_wall_seconds=60),
+            deadline=None,
+            stop_conditions=(),
+            workspace=workspace,
+        ),
+        "dispatch-1",
+        "attempt-1",
+    )
+
+
+def _result(dispatch_id: str) -> DispatchResult:
+    return DispatchResult(
+        dispatch_id=dispatch_id,
+        outcome=DispatchOutcome.COMPLETED,
+        report="done",
+        evidence=(),
+        artifacts=(),
+        log="",
+        proposed_delta=None,
+        usage=Usage(),
+        provenance=ModelProvenance(adapter="fake", model=None, at=datetime.now(UTC)),
+    )
+
+
+def test_confirmed_stop_cancels_run_and_stages_stopped_proposal(tmp_path: Path) -> None:
+    async def run() -> None:
+        harness = WaitingHarness()
+        reported: list[DispatchResult] = []
+
+        async def report(_: ExecutionBinding, result: DispatchResult) -> None:
+            reported.append(result)
+
+        executor = MissionExecutor(harness, report, stop_timeout=1)
+        await executor.start(_binding(tmp_path))
+        await asyncio.wait_for(harness.started.wait(), timeout=1)
+        request = StopRequest("control-1", "dispatch-1", "attempt-1")
+        confirmation = await confirm_stop(executor, request, timeout=1, max_inspections=1)
+        assert confirmation.confirmed
+        assert await executor.inspect(request) is ExecutionState.STOPPED
+        assert harness.cancelled
+        assert len(reported) == 1
+        assert reported[0].outcome is DispatchOutcome.STOPPED
+
+    asyncio.run(run())
+
+
+def test_start_refuses_duplicate_attempt_in_same_process(tmp_path: Path) -> None:
+    async def run() -> None:
+        harness = WaitingHarness()
+
+        async def report(_: ExecutionBinding, __: DispatchResult) -> None:
+            return None
+
+        executor = MissionExecutor(harness, report)
+        binding = _binding(tmp_path)
+        await executor.start(binding)
+        await harness.started.wait()
+        with pytest.raises(RuntimeError, match="already exists"):
+            await executor.start(binding)
+        await executor.close()
+
+    asyncio.run(run())
+
+
+def test_unknown_attempt_is_never_reported_as_stopped(tmp_path: Path) -> None:
+    async def run() -> None:
+        async def report(_: ExecutionBinding, __: DispatchResult) -> None:
+            return None
+
+        executor = MissionExecutor(WaitingHarness(), report)
+        request = StopRequest("control-1", "unknown-dispatch", "unknown-attempt")
+        confirmation = await confirm_stop(executor, request, timeout=1, max_inspections=1)
+        assert not confirmation.confirmed
+        assert confirmation.state is ExecutionState.UNKNOWN
+
+    asyncio.run(run())
+
+
+def test_result_sink_failure_keeps_proposal_for_host_retry(tmp_path: Path) -> None:
+    async def run() -> None:
+        attempts = 0
+        accepted: list[DispatchResult] = []
+        submitted = asyncio.Event()
+
+        async def report(_: ExecutionBinding, result: DispatchResult) -> None:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                submitted.set()
+                raise ConnectionError("temporary Host outage")
+            accepted.append(result)
+
+        executor = MissionExecutor(ImmediateHarness(), report)
+        await executor.start(_binding(tmp_path))
+        await asyncio.wait_for(submitted.wait(), timeout=2)
+        assert await executor.retry_pending_results() == 1
+        assert attempts == 2
+        assert len(accepted) == 1
+        assert accepted[0].outcome is DispatchOutcome.COMPLETED
+
+    asyncio.run(run())

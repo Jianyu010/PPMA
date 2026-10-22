@@ -153,6 +153,17 @@ authorization and lifecycle changes, not on every heartbeat. `owner_epoch` incre
 replaces an owner or revokes its authorization; stale epochs cannot authorize new actions.
 Late evidence remains available to Core review but cannot mutate the current execution state.
 
+Revocation uses two distinct epochs (#1152): the revoke request/result's `owner_epoch` is the
+old epoch being fenced; the committed snapshot carries the new current epoch. Core atomically
+advances the current epoch and records the revoke intent and its target attempt references.
+Host validates that committed intent before delivery. Missions accepts this verified stop-only
+control for an older epoch even after later revisions, without authorizing new work under it.
+Each attempt retains its original epoch across revocation and recovery. Core accepts a correlated
+old-epoch revocation acknowledgement only against that pending intent and attempt; ordinary
+stale-epoch messages cannot mutate current execution state. Missing references or uncertain
+termination stay unknown and block conflicting replacement. Detailed validation and ACK rules
+are in the [message protocol's revocation section](../specs/missions-message-protocol-v0.md#revocation-across-owner-epochs-1152).
+
 Use frozen Pydantic boundary messages and Protocols in the proposed
 `common/mission_protocol.py`, wired by bootstrap. That file contains data/contracts only and
 imports no component. This is a narrow addition, not the full #152 migration. Reuse
