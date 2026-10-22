@@ -546,14 +546,19 @@ def test_a_long_unbroken_line_does_not_stall_redaction(tmp_path: Path) -> None:
     (#1000 review F23)."""
     root = tmp_path / "vault"
     root.mkdir()
+    # The credential sits inside the excerpt window, so the assertions below fail if
+    # redaction stops working; the run follows it and is what the timing bound covers
+    # (#1000 review F24).
     (root / "note.md").write_text(
-        "# Heading\n" + "abcdef0123456789" * 50_000 + "\napi_key: sk-live-abc\n",
+        "# Heading\napi_key: sk-live-abc\n" + "abcdef0123456789" * 50_000 + "\n",
         encoding="utf-8",
     )
     started = time.perf_counter()
     _, changes = _stable(Scanner(root, include_excerpts=True), VaultState())
     elapsed = time.perf_counter() - started
-    assert "sk-live-abc" not in changes[0].payload["excerpt"]
+    excerpt = changes[0].payload["excerpt"]
+    assert "sk-live-abc" not in excerpt
+    assert "[redacted]" in excerpt
     # Quadratic backtracking over an 800 kB run takes many minutes; a linear scan is well
     # under a second, so this bound separates the two without being timing-sensitive.
     assert elapsed < 10, f"redaction took {elapsed:.1f}s on an 800 kB single line"
