@@ -994,9 +994,10 @@ ipcMain.handle("ppma-ask:answer", async (event, answer) => {
   return { ok: false, error: t("That is not an answer this question takes.") };
 });
 
-ipcMain.handle("ppma-ask:activity", (event) => {
-  // #1043: the person is writing an answer; the watcher holds its unattended close.
-  asking.get(event.sender.id)?.activity?.();
+ipcMain.handle("ppma-ask:activity", (event, draft) => {
+  // #1043: the person is writing an answer; the watcher restarts its idle clock, and holds it
+  // while unsent text is there (#1077 review F1).
+  asking.get(event.sender.id)?.activity?.(draft !== false);
   return { ok: true };
 });
 

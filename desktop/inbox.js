@@ -175,7 +175,8 @@ function writeSeen(file, marks) {
  * try again next time, nothing is marked seen); `announce(notice)` shows one notification;
  * `claim(id)` is true the first time an id is shown on this computer (shared with notices.js);
  * `ask(question, signal, deliver, activity)` opens the question window and resolves to
- * {status, answer?}, calling `activity()` when the person interacts with it (typed text); `answer(
+ * {status, answer?}, calling `activity(draft)` when the person types (draft: unsent text is
+ * there); the idle clock restarts at each call and holds while there is a draft; `answer(
  * space, id, {answer, option_index})` gives the feed its answer; `dismiss(space, id)` dismisses
  * the question (the person closed its window on purpose: ×, Escape or the OS close button,
  * #1043). Without `ask`, no window opens.
@@ -196,7 +197,7 @@ function watchInbox({
   timers = true,
 }) {
   const marks = readSeen(seen);
-  const windows = new Map(); // `${space}\n${id}` -> {controller, at, expires, touched} of its open question window
+  const windows = new Map(); // `${space}\n${id}` -> {controller, at, expires, draft} of its open question window
   const later = new Map(); // `${space}\n${id}` -> when *Ask me later* shows the window again
   const ignored = new Set(); // `${space}\n${id}` keys whose window never opens again: idle-closed or dismissed (#1043)
   let timer = null;
@@ -209,10 +210,13 @@ function watchInbox({
     if (!question) return;
     later.delete(key);
     const controller = new AbortController();
-    windows.set(key, { controller, at: now(), expires: question.expiresAt, touched: false });
-    const touch = () => {
+    windows.set(key, { controller, at: now(), expires: question.expiresAt, draft: false });
+    // The idle clock runs from the last interaction; unsent text holds it (#1077 review F1).
+    const touch = (draft = true) => {
       const win = windows.get(key);
-      if (win) win.touched = true;
+      if (!win) return;
+      win.at = now();
+      win.draft = draft !== false;
     };
     const deliver = async (result) => {
       const body = answerFor(question, result);
@@ -259,7 +263,7 @@ function watchInbox({
     const at = now();
     for (const [key, win] of windows) {
       const expired = win.expires !== null && win.expires <= at;
-      if (!expired && (win.touched || at - win.at < idleMs)) continue;
+      if (!expired && (win.draft || at - win.at < idleMs)) continue;
       windows.delete(key);
       if (!expired) ignored.add(key);
       win.controller.abort();

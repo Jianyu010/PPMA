@@ -151,7 +151,8 @@ const dismiss = () => {
 };
 dismissButton?.addEventListener("click", dismiss);
 document.addEventListener?.("keydown", (event) => {
-  if (event.key === "Escape") dismiss();
+  // an input method's Escape cancels its composition, not the question (#1077 review F2)
+  if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229) dismiss();
 });
 const free = document.getElementById("free");
 if (free) free.addEventListener("submit", (event) => {
@@ -161,8 +162,9 @@ if (free) free.addEventListener("submit", (event) => {
 });
 const draft = document.getElementById("answer");
 if (draft) draft.addEventListener("input", () => {
-  // Typed-but-unsent text keeps the window open past the unattended timeout (#1043).
-  if (draft.value.trim()) window.ppmaAsk.activity();
+  // Typing restarts the unattended timeout and unsent text holds it (#1043); clearing the
+  // text lets it run again (#1077 review F1).
+  window.ppmaAsk.activity(Boolean(draft.value.trim()));
 });
 const why = document.getElementById("why");
 if (why) why.addEventListener("toggle", async () => {

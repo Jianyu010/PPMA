@@ -267,7 +267,10 @@ def _asking(
                 log.push(["window", taken ? "received" : "not taken"]);
                 resolve(taken ? {{ ...act, delivered: true }} : {{ status: "closed" }});
               }}, 0);
-              else if (acts[n]?.typing) setTimeout(() => activity(), 0);
+              else if (acts[n]?.typing) setTimeout(() => {{
+                activity(true);
+                if (acts[n].cleared) activity(false);
+              }}, 0);
               else if (acts[n]) setTimeout(() => resolve(acts[n]), 0);
             }}),
             answer: async (space, id, body) => {{
@@ -477,6 +480,19 @@ def test_typed_but_unsent_text_keeps_an_unattended_window_open(tmp_path: Path) -
     assert [entry[0] for entry in log] == ["notice", "open", "closed"]
 
 
+def test_cleared_text_lets_the_unattended_close_run_again(tmp_path: Path) -> None:
+    """#1077 review F1: typing that is then cleared holds nothing; the idle clock runs from the
+    last keystroke."""
+    q = _item(2, **QUESTION, options=None, allow_free_text=True)
+    log = _asking(
+        tmp_path / "seen.json",
+        [[_item(1)], [_item(1), q], None],
+        [{"typing": True, "cleared": True}],
+        [0, 0, IDLE + 1],
+    )
+    assert [entry[0] for entry in log] == ["notice", "open", "closed"]
+
+
 def test_a_dismissed_window_dismisses_the_feed_question_once_and_never_reopens(
     tmp_path: Path,
 ) -> None:
@@ -589,3 +605,5 @@ def test_main_wires_the_feed_reader_and_opens_the_item() -> None:
     assert 'settle({ status: quitting ? "closed" : "dismissed" })' in main
     assert "answer.dismiss === true" in main
     assert "dismiss" in (DESKTOP / "askpreload.js").read_text()
+    # #1077 review F2: an input method's Escape cancels its composition, never the question
+    assert "!event.isComposing" in (DESKTOP / "askpage.js").read_text()

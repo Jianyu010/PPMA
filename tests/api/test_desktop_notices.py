@@ -255,7 +255,7 @@ def test_the_close_mark_is_labelled_and_dismisses_the_question() -> None:
 def test_typed_text_reports_activity_so_an_idle_window_stays_open() -> None:
     """#1043: typing into the free-text field tells the shell (``ppmaAsk.activity``), so the
     desktop watcher does not close an unattended window an answer is being written in; blank
-    text is not typing."""
+    text is no draft, so the idle clock runs again (#1077 review F1)."""
     out = _node(
         r"""
         const html = p.askPage(n.parseAsk(__ASK__));
@@ -267,15 +267,15 @@ def test_typed_text_reports_activity_so_an_idle_window_stays_open() -> None:
           querySelectorAll: () => [],
           querySelector: () => null,
         };
-        let called = 0;
-        const window = { ppmaAsk: { activity: () => { called += 1; } } };
+        const called = [];
+        const window = { ppmaAsk: { activity: (draft) => { called.push(draft); } } };
         new Function("document", "window", code)(document, window);
         answer.value = "  "; input();
         answer.value = "Not before lunch"; input(); input();
         console.log(JSON.stringify(called));
         """.replace("__ASK__", json.dumps(dict(ASK, free_text=True)))
     )
-    assert out == 2
+    assert out == [False, True, True]
 
 
 def test_why_reads_the_explanation_then_the_rationale() -> None:

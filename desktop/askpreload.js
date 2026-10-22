@@ -21,5 +21,5 @@ contextBridge.exposeInMainWorld("ppmaAsk", {
   /** Not now, not ever: dismiss the question; PPMA will not ask it again (#1043). */
   dismiss: () => ipcRenderer.invoke("ppma-ask:answer", { dismiss: true }),
   /** The person is writing an answer: keep the window open past the unattended timeout. */
-  activity: () => ipcRenderer.invoke("ppma-ask:activity"),
+  activity: (draft) => ipcRenderer.invoke("ppma-ask:activity", draft !== false),
 });
