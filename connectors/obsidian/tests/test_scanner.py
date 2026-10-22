@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -301,6 +302,84 @@ def test_gitignore_symlink_must_fail_closed(tmp_path: Path) -> None:
         pytest.skip("symlinks are unavailable for this test account")
     with pytest.raises(ScanError, match="symlink"):
         Scanner(root).observe(VaultState())
+
+
+def test_cli_directory_exclusion_pattern_honors_trailing_slash(tmp_path: Path) -> None:
+    root = tmp_path / "vault"
+    root.mkdir()
+    (root / "Journal").mkdir()
+    (root / "Journal" / "private.md").write_text("# Hidden\n", encoding="utf-8")
+    (root / "Journal" / "public.md").write_text("# Hidden\n", encoding="utf-8")
+    (root / "visible.md").write_text("# Visible\n", encoding="utf-8")
+    _, changes = _stable(Scanner(root, excludes=("Journal/",)), VaultState())
+    assert [change.payload["path"] for change in changes] == ["visible.md"]
+
+
+def test_private_frontmatter_with_yaml_comment_is_excluded(tmp_path: Path) -> None:
+    root = tmp_path / "vault"
+    root.mkdir()
+    (root / "note.md").write_text(
+        "---\nprivate: true # owner's private note\n---\n# Secret\n",
+        encoding="utf-8",
+    )
+    _, changes = _stable(Scanner(root, include_excerpts=True), VaultState())
+    assert changes == []
+
+
+def test_provenance_lines_include_yaml_frontmatter(tmp_path: Path) -> None:
+    root = tmp_path / "vault"
+    root.mkdir()
+    (root / "note.md").write_text(
+        "---\ntags: [study]\n---\n# Heading\n[[Algebra]] #math\n",
+        encoding="utf-8",
+    )
+    _, changes = _stable(Scanner(root), VaultState())
+    relations = changes[0].payload["relations"]
+    assert any(
+        relation["kind"] == "links_to"
+        and relation["target"] == "Algebra"
+        and relation["line"] == 5
+        for relation in relations
+    )
+    assert any(
+        relation["kind"] == "tagged_with"
+        and relation["target"] == "#math"
+        and relation["line"] == 5
+        for relation in relations
+    )
+
+
+def test_bearer_after_authorization_is_not_leaked_in_excerpt(tmp_path: Path) -> None:
+    root = tmp_path / "vault"
+    root.mkdir()
+    (root / "note.md").write_text(
+        "# Heading\nAuthorization: Bearer secret-token-123\n"
+        "access_token: Bearer second-token-456\n",
+        encoding="utf-8",
+    )
+    _, changes = _stable(Scanner(root, include_excerpts=True), VaultState())
+    excerpt = changes[0].payload["excerpt"]
+    assert "secret-token-123" not in excerpt
+    assert "second-token-456" not in excerpt
+    assert "[redacted]" in excerpt
+
+
+def test_rename_event_occurs_when_detected_not_at_old_edit_time(tmp_path: Path) -> None:
+    root = tmp_path / "vault"
+    root.mkdir()
+    old = root / "old.md"
+    old.write_text("# Old\n", encoding="utf-8")
+    historic = datetime(2020, 1, 1, tzinfo=UTC).timestamp()
+    os.utime(old, (historic, historic))
+    scanner = Scanner(root)
+    state, initial = _stable(scanner, VaultState())
+    start = datetime.now(UTC)
+    old.rename(root / "renamed.md")
+    _, changes = _stable(scanner, state)
+    end = datetime.now(UTC)
+    assert _types(changes) == ["obsidian.note_renamed"]
+    assert start <= changes[0].occurred_at <= end
+    assert changes[0].payload["modified_at"] == initial[0].payload["modified_at"]
 
 
 def test_excerpt_is_opt_in_bounded_and_redacts_common_secrets(tmp_path: Path) -> None:
