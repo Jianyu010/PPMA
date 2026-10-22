@@ -1169,9 +1169,12 @@ class Events:
         # (#1148) and waits ``TRIM_RETRY``, or every commit would ask for the same failing trim.
         unchanged: tuple[Delta, ...] = ()
         if proposal.skipped is not None:
-            record = await self._commit.state.get(space, SIZE_KEY)
-            kept = failed_record(record.value if record is not None else None, self._commit.clock())
-            unchanged = (Delta(SIZE_KEY, kept),)
+            # The trim names the record it leaves, with the slice its retry starts at (#1158 F2).
+            unchanged = tuple(delta for delta in proposal.deltas if delta.key == SIZE_KEY)
+            if not unchanged:
+                record = await self._commit.state.get(space, SIZE_KEY)
+                value = record.value if record is not None else None
+                unchanged = (Delta(SIZE_KEY, failed_record(value, self._commit.clock())),)
         handled = await self._commit_proposal(
             space,
             oversize.message,

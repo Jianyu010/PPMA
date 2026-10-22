@@ -1,5 +1,6 @@
 """``Ingestor.trim``: the trimming pass applies verbs as the Core and records the size."""
 
+from collections.abc import Mapping
 from typing import Any
 
 import pytest
@@ -92,7 +93,9 @@ async def test_a_failed_trim_is_skipped() -> None:
     ingestor, _, _ = build({"ingest.trim": PermanentInferenceError("no")})
     proposal = await ingestor.trim(SPACE, measured=1, threshold=0, decision_id=DECISION)
     assert proposal.skipped == "ingest.trim: no"
-    assert proposal.deltas == ()
+    # Only the record the facade keeps beside the failure: the trigger stays (#1148).
+    assert [d.key for d in proposal.deltas] == [SIZE_KEY]
+    assert "after" not in delta(proposal, SIZE_KEY)
 
 
 # ---------------------------------------------------------------- the Core's own trim (#835)
@@ -272,8 +275,11 @@ def _labelled(entry_id: str, category: str, label: Sensitivity) -> Entry:
     return entry(entry_id, category=category).model_copy(update={"shaped_by": (source,)})
 
 
-async def _sliced(monkeypatch: pytest.MonkeyPatch, script: Any) -> Any:
-    """A trim over facts (health) and goals (general) whose budget fits one category per ask."""
+async def _sliced(
+    monkeypatch: pytest.MonkeyPatch, script: Any, size: Mapping[str, Any] | None = None
+) -> Any:
+    """A trim over facts (health) and goals (general) whose budget fits one category per ask;
+    ``size`` is the ``SIZE_KEY`` record the last trim left."""
     items = [
         _labelled("f1", "fact", Sensitivity.HEALTH),
         _labelled("f2", "fact", Sensitivity.HEALTH),
@@ -283,6 +289,8 @@ async def _sliced(monkeypatch: pytest.MonkeyPatch, script: Any) -> Any:
     monkeypatch.setattr(trim_module, "TRIM_SLICE_TOKENS", entry_tokens(items[0], {}) * 2 + 1)
     ingestor, agent, state = build({"ingest.trim": script})
     await seed(state, *items)
+    if size is not None:
+        await write(state, SPACE, [Delta(SIZE_KEY, dict(size))])
     proposal = await ingestor.trim(
         SPACE, measured=200_000, threshold=64_000, decision_id=DECISION, caused_by=OVERSIZE
     )
@@ -352,7 +360,9 @@ async def test_a_sliced_trim_is_skipped_only_when_every_slice_failed(
 
     assert tasks(agent) == ["ingest.trim", "ingest.trim"]
     assert proposal.skipped == "ingest.trim slice 1/2: down; ingest.trim slice 2/2: down"
-    assert proposal.deltas == ()
+    # Only the record the facade keeps beside the failure: the trigger stays (#1148).
+    assert [d.key for d in proposal.deltas] == [SIZE_KEY]
+    assert "after" not in delta(proposal, SIZE_KEY)
 
 
 TENNIS = {"event_id": "7A0F6AF9:BCDE3ED5", "start": "16:30", "end": "17:30"}
@@ -418,3 +428,23 @@ async def test_a_trim_pass_is_bounded_as_a_whole(monkeypatch: pytest.MonkeyPatch
     assert tasks(agent) == []
     assert "slice 1/2: not asked, the pass's time budget ran out" in proposal.rationale
     assert proposal.skipped is not None
+
+
+async def test_a_retry_starts_at_the_slice_the_last_pass_never_asked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1158 F2: a pass out of time records the first slice it never asked; the next pass asks
+    from there, wrapping round, so the tail is not skipped on every retry. Answers still apply
+    in slice order."""
+    monkeypatch.setattr(trim_slices, "TRIM_PASS_SECONDS", 0.0)
+    proposal, _ = await _sliced(monkeypatch, _retire("f1"), size={"resume_slice": 2})
+    assert delta(proposal, SIZE_KEY)["resume_slice"] == 2
+
+    monkeypatch.setattr(trim_slices, "TRIM_PASS_SECONDS", 240.0)
+    monkeypatch.setattr(trim_module, "TRIM_CONCURRENCY", 1)
+    proposal, agent = await _sliced(monkeypatch, _retire("f1"), size={"resume_slice": 2})
+    order = [b.content for r in agent.requests for b in r.context if b.label == "SLICE"]
+    assert order == ['{"of": 2, "part": 2}', '{"of": 2, "part": 1}']
+    # Every slice answered: the pass is complete and the record forgets where to resume.
+    assert "resume_slice" not in delta(proposal, SIZE_KEY)
+    assert delta(proposal, SIZE_KEY)["complete"] is True

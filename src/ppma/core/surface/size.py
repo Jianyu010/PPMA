@@ -86,13 +86,29 @@ def retry_at(record: Mapping[str, Any] | None) -> datetime | None:
     return found if found.tzinfo is not None else None
 
 
-def failed_record(record: Mapping[str, Any] | None, now: datetime) -> dict[str, Any]:
+def resume_slice(record: Mapping[str, Any] | None) -> int | None:
+    """The slice the last trim ran out of time before asking (#1158 F2), where the next starts."""
+    value = record.get("resume_slice") if record is not None else None
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        return None
+    return value
+
+
+def failed_record(
+    record: Mapping[str, Any] | None, now: datetime, *, resume: int | None = None
+) -> dict[str, Any]:
     """The ``SIZE_KEY`` value after a trim with a failed ask (#1148): the last complete trim's
-    result unchanged, so the trigger stays, and a retry no sooner than ``TRIM_RETRY``."""
+    result unchanged, so the trigger stays, and a retry no sooner than ``TRIM_RETRY``. ``resume``
+    is the first slice the pass ran out of time before asking: the retry starts there (#1158 F2).
+    """
     after = last_after(record)
     kept = {} if after is None or record is None else {**record, "after": after}
     kept.pop("retry_at", None)
-    return {**kept, "retry_at": (now + TRIM_RETRY).isoformat()}
+    kept.pop("resume_slice", None)
+    found = {**kept, "retry_at": (now + TRIM_RETRY).isoformat()}
+    if resume is not None:
+        found["resume_slice"] = resume
+    return found
 
 
 def resistance_level(size: int, base: int) -> int:

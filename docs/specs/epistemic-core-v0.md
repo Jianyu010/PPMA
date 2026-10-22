@@ -610,7 +610,8 @@ Growth meets two soft forces, never a wall: trims that compress, and resistance 
   trim ask may take 240 s (`TRIM_BUDGET`), twice the default, because its answer is long; the
   whole pass has 240 s too (`TRIM_PASS_SECONDS`), because it runs in the commit's post-entry hooks
   inside the space's ingest lock, where a user's event waits for it. Each ask gets what is left,
-  and a slice not asked in time is a failed ask.
+  and a slice not asked in time is a failed ask; the record keeps the first such slice
+  (`resume_slice`), and the retry asks from it on, wrapping round, so the tail is reached.
 - **The Core's own trim** (#835, #953): whether the asks failed or answered, the Core
   then retires, with no model, every situation whose `until` has passed and that nothing holds:
   it has run its course. It retires nothing still in its time and nothing lasting to make the
