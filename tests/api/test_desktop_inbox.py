@@ -602,7 +602,7 @@ def test_main_wires_the_feed_reader_and_opens_the_item() -> None:
     # app quitting is not, and a dismissal reaches the feed's dismiss route once
     assert "dismiss: dismissFeed" in main
     assert "/dismiss`" in main
-    assert 'settle({ status: quitting ? "closed" : "dismissed" })' in main
+    assert 'settle({ status: quitting || delivering || taken ? "closed" : "dismissed" })' in main
     assert "answer.dismiss === true" in main
     assert "dismiss" in (DESKTOP / "askpreload.js").read_text()
     # #1077 review F2: an input method's Escape cancels its composition, never the question

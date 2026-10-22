@@ -945,6 +945,7 @@ function showAsk(question, signal, deliver = null, activity = null) {
       if (!window.isDestroyed()) window.close();
     };
     let delivering = false;
+    let taken = false; // PPMA took the person's answer: "Received" shows until the window closes
     const submit = async (result) => {
       if (settled || delivering) return { ok: false, error: t("Already sent.") };
       if (!deliver || result.status !== "answered") {
@@ -952,7 +953,6 @@ function showAsk(question, signal, deliver = null, activity = null) {
         return { ok: true };
       }
       delivering = true;
-      let taken = false;
       try {
         taken = await deliver(result);
       } catch {
@@ -966,8 +966,11 @@ function showAsk(question, signal, deliver = null, activity = null) {
     asking.set(id, { question, submit, activity });
     signal.addEventListener("abort", () => settle({ status: "closed" }), { once: true });
     // #1043: this line only ever names a close nothing else settled: the person's (the OS close
-    // button, a dismissal like the page's ×) or the quitting app's (not a dismissal).
-    window.on("closed", () => settle({ status: quitting ? "closed" : "dismissed" }));
+    // button, a dismissal like the page's ×) or the quitting app's (not a dismissal). A close
+    // while an answer is on its way or was just taken is no dismissal either (#1077 review F5).
+    window.on("closed", () =>
+      settle({ status: quitting || delivering || taken ? "closed" : "dismissed" }),
+    );
     window.webContents.on("will-navigate", (event) => event.preventDefault());
     window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     window.once("ready-to-show", () => {
