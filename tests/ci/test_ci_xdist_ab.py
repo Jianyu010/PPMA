@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -340,8 +342,23 @@ class FakeSampler:
         return None
 
 
-def test_timeout_kills_the_trial_and_records_an_invalid_run(tmp_path: Path) -> None:
+def owned_kill(monkeypatch: pytest.MonkeyPatch, process: Any) -> list[int]:
+    """Record the kill instead of signalling a fabricated PID the test does not own."""
+    killed: list[int] = []
+
+    def kill_tree(target: Any) -> None:
+        killed.append(target.pid)
+        target.kill()
+
+    monkeypatch.setattr(subject, "_kill_tree", kill_tree)
+    return killed
+
+
+def test_timeout_kills_the_trial_and_records_an_invalid_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     process = FakeProcess()
+    killed = owned_kill(monkeypatch, process)
     result = subject.run_trial(
         subject.TrialSpec("r1-a-1w", 1),
         repo=tmp_path,
@@ -352,6 +369,7 @@ def test_timeout_kills_the_trial_and_records_an_invalid_run(tmp_path: Path) -> N
         sampler=FakeSampler,
     )
     assert process.killed is True
+    assert killed == [process.pid]
     assert result.timed_out is True
     assert result.exit_code == -9
     assert result.cpu_user_s is None
@@ -417,8 +435,11 @@ class InterruptedProcess:
         self.killed = True
 
 
-def test_an_interrupt_kills_the_suite_before_it_propagates(tmp_path: Path) -> None:
+def test_an_interrupt_kills_the_suite_before_it_propagates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     process = InterruptedProcess()
+    killed = owned_kill(monkeypatch, process)
     with pytest.raises(KeyboardInterrupt):
         subject.run_trial(
             subject.TrialSpec("r1-a-1w", 1),
@@ -430,6 +451,17 @@ def test_an_interrupt_kills_the_suite_before_it_propagates(tmp_path: Path) -> No
             sampler=FakeSampler,
         )
     assert process.killed is True
+    assert killed == [process.pid]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no SIGTERM to route")
+def test_sigterm_is_turned_into_the_interrupt_the_harness_already_handles() -> None:
+    if threading.current_thread() is not threading.main_thread():
+        pytest.skip("only the main thread can install a signal handler")
+    before = signal.getsignal(signal.SIGTERM)
+    with pytest.raises(KeyboardInterrupt), subject._SignalToInterrupt():
+        os.kill(os.getpid(), signal.SIGTERM)
+    assert signal.getsignal(signal.SIGTERM) is before, "the previous handler is restored"
 
 
 def test_launch_failure_is_a_recorded_failure_not_an_exception(tmp_path: Path) -> None:
@@ -509,6 +541,16 @@ def test_passthrough_arguments_that_change_the_measurement_are_refused(tmp_path:
     assert subject.unsafe_pytest_args(["--durations=30"]) == []
     assert subject.unsafe_pytest_args(["-n", "4"])
     assert subject.unsafe_pytest_args(["--numprocesses=4"])
+    # Attached short options bypass a split-on-"=" name check.
+    assert subject.unsafe_pytest_args(["-n4"])
+    assert subject.unsafe_pytest_args(["-kfoo"])
+    assert subject.unsafe_pytest_args(["-mslow"])
+    # The same selection can be changed through configuration instead of -k/-m.
+    assert subject.unsafe_pytest_args(["--ignore-glob=*soak*"])
+    assert subject.unsafe_pytest_args(["--override-ini=addopts=-k x"])
+    assert subject.unsafe_pytest_args(["-o", "addopts=-k x"])
+    assert subject.unsafe_pytest_args(["--config-file=alt.ini"])
+    assert subject.unsafe_pytest_args(["--rootdir=tests/unit"])
     assert subject.unsafe_pytest_args(["tests/soak"])
     runner = FakeRunner([])
     assert (
@@ -591,6 +633,12 @@ def test_manual_perf_job_is_not_a_required_check_and_cannot_alter_defaults() -> 
     assert "scripts/ci_xdist_ab.py" in source
     assert "--with pytest-xdist==3.8.0" in source
     assert "continue-on-error" not in source
+    # The dispatch input must not be substituted into the shell text: a quote in the value
+    # would end the quoting and run on the runner. It arrives through the environment.
+    assert "REPETITIONS: ${{ inputs.repetitions }}" in source
+    assert '"$REPETITIONS"' in source
+    run_script = source.split("- name: Perf measure 1 vs 2 xdist workers", 1)[1]
+    assert "${{ inputs.repetitions }}" not in run_script.split("run: |", 1)[1]
     # It is manual-only and outside `make check`, so the required check keeps its meaning.
     makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
     assert "perf-xdist-ab" not in makefile

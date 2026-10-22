@@ -63,7 +63,7 @@ MAX_REPETITIONS = 4
 SECRET_MARKERS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "AUTH")
 RSS_INTERVAL_S = 0.1
 # Passthrough arguments that would silently change the measurement's meaning: worker count,
-# report path, plugin loading, or the selected subset of tests.
+# report path, plugin loading, configuration, or the selected subset of tests.
 FORBIDDEN_PYTEST_ARGUMENTS = (
     "-n",
     "--numprocesses",
@@ -78,8 +78,17 @@ FORBIDDEN_PYTEST_ARGUMENTS = (
     "--sw",
     "--stepwise",
     "--ignore",
+    "--ignore-glob",
     "--deselect",
+    "-o",
+    "--override-ini",
+    "-c",
+    "--config-file",
+    "--rootdir",
 )
+# Short options also accept an attached value (``-n4``, ``-kfoo``, ``-mslow``), which splitting
+# on ``=`` does not turn into a known name, so the first two characters are checked too.
+FORBIDDEN_SHORT_OPTIONS = ("-n", "-p", "-k", "-m", "-o", "-c")
 
 
 class MeasurementBusy(RuntimeError):
@@ -152,6 +161,10 @@ def unsafe_pytest_args(args: Sequence[str]) -> list[str]:
         name = arg.split("=", 1)[0]
         if name in FORBIDDEN_PYTEST_ARGUMENTS:
             problems.append(f"{name} would change what the trial measures")
+        elif (
+            arg.startswith("-") and not arg.startswith("--") and arg[:2] in FORBIDDEN_SHORT_OPTIONS
+        ):
+            problems.append(f"{arg[:2]} in {arg!r} would change what the trial measures")
         elif not arg.startswith("-"):
             problems.append(f"{arg!r} selects a subset instead of the whole suite")
     return problems
@@ -355,6 +368,35 @@ def _kill_tree(process: Process) -> None:
         process.kill()
 
 
+class _SignalToInterrupt:
+    """Turn SIGTERM into ``KeyboardInterrupt`` while a detached suite is running.
+
+    POSIX terminates on SIGTERM without raising, so a cancelled CI job (or ``kill``) would take
+    the harness down and leave the new-session pytest tree running after the advisory lock is
+    released. Routing SIGTERM through the same ``BaseException`` path as Ctrl-C means the child
+    is killed first. Only the main thread may install a handler, and Windows has no SIGTERM to
+    catch, so in both cases this is a no-op.
+    """
+
+    def __init__(self) -> None:
+        self._previous: Any = None
+
+    def __enter__(self) -> None:
+        if sys.platform == "win32" or threading.current_thread() is not threading.main_thread():
+            return
+        self._previous = signal.getsignal(signal.SIGTERM)
+
+        def _interrupt(signum: int, frame: Any) -> None:
+            raise KeyboardInterrupt
+
+        signal.signal(signal.SIGTERM, _interrupt)
+
+    def __exit__(self, *exc: object) -> None:
+        if self._previous is not None:
+            signal.signal(signal.SIGTERM, self._previous)
+            self._previous = None
+
+
 def _git_head(repo: Path) -> str | None:
     """The checkout's HEAD, or ``None`` for the CI tarball (no ``.git``, by design, #518)."""
     try:
@@ -409,7 +451,7 @@ def run_trial(
     before = cpu()
     started = time.monotonic()
     timed_out = False
-    with log_path.open("wb") as log:
+    with _SignalToInterrupt(), log_path.open("wb") as log:
         try:
             process = popen(
                 command,
@@ -436,8 +478,10 @@ def run_trial(
                 fingerprint=None,
                 log=str(log_path),
             )
-        with sampler(process.pid) as rss:
-            try:
+        # The handler covers the whole child lifetime, not just the wait: an interrupt while the
+        # sampler is starting would otherwise leave the detached suite running.
+        try:
+            with sampler(process.pid) as rss:
                 try:
                     exit_code = process.wait(timeout=timeout_s)
                 except subprocess.TimeoutExpired:
@@ -447,13 +491,13 @@ def run_trial(
                         exit_code = process.wait(timeout=30)
                     except subprocess.TimeoutExpired:
                         exit_code = -int(getattr(signal, "SIGKILL", signal.SIGTERM))
-            except BaseException:
-                # Ctrl-C or SIGTERM of the harness: the detached suite would otherwise outlive
-                # us and keep the machine busy after the advisory lock is released.
-                _kill_tree(process)
-                with contextlib.suppress(Exception):
-                    process.wait(timeout=30)
-                raise
+        except BaseException:
+            # Ctrl-C or SIGTERM of the harness: the detached suite would otherwise outlive us
+            # and keep the machine busy after the advisory lock is released.
+            _kill_tree(process)
+            with contextlib.suppress(Exception):
+                process.wait(timeout=30)
+            raise
         # Read the peak after the sampler has stopped: teardown is often the memory high point,
         # and the last sample must be part of the measurement.
         peak = rss.peak

@@ -56,6 +56,11 @@ jobs:
         # xdist is pinned here and installed for this run only, so no default environment and
         # no lockfile carries it. No `-e`: a failed trial must still publish its partial
         # summary below. The script itself exits nonzero when a run is untrustworthy.
+        # The dispatch input reaches the shell through the environment, never by template
+        # substitution into the script text, so a crafted value cannot break out of the
+        # quoting and run on the runner; argparse is what validates it as a number.
+        env:
+          REPETITIONS: ${{ inputs.repetitions }}
         run: |
           set -uo pipefail
           out="$RUNNER_TEMP/xdist-ab"
@@ -64,7 +69,7 @@ jobs:
             python scripts/ci_xdist_ab.py \
             --repo "$GITHUB_WORKSPACE" \
             --out "$out" \
-            --repetitions "${{ inputs.repetitions }}" \
+            --repetitions "$REPETITIONS" \
             --source-sha "$GITHUB_SHA" || status=$?
           {
             echo '### pytest xdist A/B (#814)'
