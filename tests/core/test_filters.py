@@ -194,6 +194,17 @@ async def test_screen_hands_an_event_on_only_when_a_filter_was_lifted_under_it()
     assert probe.asked == ["first"]
 
 
+@pytest.mark.anyio
+async def test_a_users_filter_holds_before_a_learned_filters_probe() -> None:
+    """Review F7: an older learned filter's probe never lets through what the user's holds."""
+    mail = _message("gmail", "gmail.message_received", {"headers": {"from": "a@shop.example"}})
+    learned = _filter("a-learned", f"{_BASE}|sender_domain=shop.example")
+    pinned = _filter("z-mine", "gmail:*").model_copy(update={"set_by": "user", "root": None})
+    core = _Core([learned, pinned], {"a-learned": "probe", "z-mine": "held"})
+    assert await IntakeFilters(core).screen("me", 1, mail, BACKGROUND.name) is True
+    assert core.asked == ["z-mine"]
+
+
 def test_an_exception_must_be_finer_and_an_install_is_once_per_answer() -> None:
     """Review F10 and F11."""
     shop = f"{_BASE}|sender=a@shop.example"

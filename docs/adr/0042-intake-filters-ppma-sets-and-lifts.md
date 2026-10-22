@@ -120,7 +120,9 @@ A user's standing request is better ground than any root, and it is theirs, not 
 2. **Pinned (invariant 11).** A lift of a user's filter is accepted only on a wake that carries
    the user's own words; on a `noise_pattern`, `filter_probe` or any other wake it is unmet with
    the reason. It has no probe (point 6): the user asked not to hear of those events, so none goes
-   to the gate, and the gate's verdicts never wake the Commander over it.
+   to the gate, and the gate's verdicts never wake the Commander over it. The Runtime consults a
+   user's filter before any learned one, so an overlapping learned filter's probe never lets
+   such an event through.
 3. **The Core says what it set.** When a user's filter is installed or lifted, the Core adds its
    own `ui.notify` to the app the request came in (the inbox otherwise): what PPMA will no longer
    tell the user about, what it still will, the filter's id, and that asking lifts it. It goes out
