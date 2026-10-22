@@ -350,7 +350,8 @@ on `POST /v0/spaces/{space}/messages`, grouped by `correlation_id`. A new reserv
 
 The primitives enforce the only memory rules:
 - An entry stated by an app about its own record (`origin: app`) can be changed only by that app
-  or by the user.
+  or by the user, and retired only by that app; the Core lets go of it only once its `until` has
+  passed, and never brings that `until` forward (rule 10, ADR-0025 Amendment 1, #1122).
 - `origin` is derived from the event's real source, never from the model's answer: a model cannot
   claim user or app authority (as today, PPMA#139).
 - Ids must exist; a retired entry cannot be changed, only replaced by a new one.

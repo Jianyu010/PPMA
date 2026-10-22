@@ -49,7 +49,7 @@ async def test_trim_retires_moves_until_and_records_the_size() -> None:
     await seed(
         state,
         entry("s1", until=at(5), text="An old situation"),
-        entry("s2", until=at(40), text="A long one", origin=Origin.APP, source_app="diet"),
+        entry("s2", until=at(40), text="A long one"),
         entry("u1", tier=Tier.PROFILE, origin=Origin.USER, category="preference", text="Mine"),
     )
     proposal = await ingestor.trim(
@@ -287,3 +287,55 @@ async def test_a_sliced_trim_is_skipped_only_when_every_slice_failed(
     assert tasks(agent) == ["ingest.trim", "ingest.trim"]
     assert proposal.skipped == "ingest.trim slice 1/2: down; ingest.trim slice 2/2: down"
     assert proposal.deltas == ()
+
+
+TENNIS = {"event_id": "7A0F6AF9:BCDE3ED5", "start": "16:30", "end": "17:30"}
+
+
+def _retire_tennis(request: AskRequest) -> dict[str, Any]:
+    return {
+        "apply": [
+            {
+                "verb": "deactivate",
+                "args": {"entry": "tennis", "reason": "the user moved it; this entry is stale"},
+                "reason": "stale",
+            },
+            {
+                "verb": "reinforce",
+                "args": {"entry": "tennis", "until": at(-1).isoformat(), "summary": "over"},
+                "reason": "bring until forward",
+            },
+        ],
+        "deviations": [],
+    }
+
+
+async def test_a_trim_never_retires_an_app_event_still_in_its_time() -> None:
+    """#1122: the calendar still holds the event, so its entry (and its event id) stays."""
+    ingestor, _, state = build({"ingest.trim": _retire_tennis})
+    tennis = entry(
+        "tennis",
+        category="commitment",
+        text="Tennis match with friends 16:30-17:30",
+        data=TENNIS,
+        origin=Origin.APP,
+        source_app="eventkit",
+        until=at(3),
+    )
+    await seed(state, tennis)
+    proposal = await ingestor.trim(
+        SPACE, measured=70_000, threshold=64_000, decision_id=DECISION, caused_by=OVERSIZE
+    )
+    assert "tennis" not in entries_of(proposal)
+    assert "states what 'eventkit' holds" in proposal.rationale
+    assert "may not bring its until forward" in proposal.rationale
+
+
+async def test_a_trim_lets_go_of_an_app_event_whose_time_has_passed() -> None:
+    ingestor, _, state = build({"ingest.trim": _retire_tennis})
+    tennis = entry("tennis", data=TENNIS, origin=Origin.APP, source_app="eventkit", until=at(-2))
+    await seed(state, tennis)
+    proposal = await ingestor.trim(
+        SPACE, measured=70_000, threshold=64_000, decision_id=DECISION, caused_by=OVERSIZE
+    )
+    assert not entries_of(proposal)["tennis"].active

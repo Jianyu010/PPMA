@@ -284,3 +284,37 @@ def test_an_answered_request_episode_is_retired_by_the_core() -> None:
     assert [e.entry_id for e in retired] == ["req"]
     assert entries["req"].lifecycle.reason == "answered by decision d1"
     assert all(entries[key].active for key in ("told", "planned", "other", "fact"))
+
+
+async def test_the_users_intent_never_retires_what_an_app_still_holds() -> None:
+    """#1122: "move tennis to 17:30" is a wish to change the calendar, not the calendar's fact."""
+    tennis = entry(
+        "tennis",
+        category="commitment",
+        text="Tennis match with friends 16:30-17:30",
+        data={"event_id": "7A0F6AF9:BCDE3ED5"},
+        origin=Origin.APP,
+        source_app="eventkit",
+        until=at(3),
+    )
+    ingestor, _, state = build(
+        {
+            "ingest.intake": intake(
+                record("commitment", "Tennis moved to 17:30-18:30"),
+                apply=(
+                    observe(0, 1.0),
+                    {
+                        "verb": "deactivate",
+                        "args": {"entry": "tennis", "reason": "the user moved tennis"},
+                        "reason": "stale",
+                    },
+                ),
+            )
+        }
+    )
+    await seed(state, tennis)
+    proposal = await ingestor.ingest(
+        SPACE, user_request("Move tennis to 17:30-18:30"), skip_gate=True, decision_id=DECISION
+    )
+    assert "tennis" not in entries_of(proposal)
+    assert "states what 'eventkit' holds" in proposal.rationale

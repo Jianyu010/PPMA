@@ -6,7 +6,7 @@ Whether the ``ingest.trim`` asks failed or answered (a large surface is asked in
 much as it can. There is no size to reach (#953: no limit, not even an implied one), so the Core
 never retires a situation still in its time, nor anything lasting, to make the surface fit.
 
-It retires only what a trim may (primitives rules 4 and 9), and less: never held work, never an
+It retires only what a trim may (primitives rules 4, 9 and 10), and less: never held work, never an
 entry with open work on it. Retiring keeps the entry in history: it lets go of attention, not
 truth. The choice depends on the entries alone, so a re-apply on fresh entries makes the same one.
 """

@@ -351,7 +351,8 @@ def test_supersede_of_another_apps_entry_is_dropped_whole() -> None:
     assert "retire" in result.reason
     assert "own record" in result.reason
     assert entries == before  # the created successor did not persist
-    applied(
+    # Rule 10 (#1122): not even the user retires what the app still holds.
+    result = dropped(
         apply(
             entries,
             "supersede",
@@ -359,8 +360,8 @@ def test_supersede_of_another_apps_entry_is_dropped_whole() -> None:
             actor=user_actor(),
         )
     )
-    assert not entries["g1"].active
-    assert entries["n0001"].origin is Origin.INFERRED
+    assert "states what 'health' holds" in result.reason
+    assert entries == before
 
 
 # ---------------------------------------------------------------- contradict
