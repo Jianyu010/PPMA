@@ -28,6 +28,7 @@ export function renderOrbit(root, { onCount, openApps }) {
   let frame = null;
   let last = null;
   let shown = null;
+  let seq = 0; // refreshes started; only the newest answer may draw (PR review F2)
   let svg = null;
   let field = null;
   let caption = null;
@@ -250,6 +251,7 @@ export function renderOrbit(root, { onCount, openApps }) {
   };
 
   const refresh = async () => {
+    const mine = ++seq;
     let next;
     try {
       next = await apps.list();
@@ -262,6 +264,10 @@ export function renderOrbit(root, { onCount, openApps }) {
       }
       return;
     }
+    // An older poll answered after a newer one: its list is stale, so it draws nothing. Regressed
+    // stamps would fire dots for messages already shown, then duplicates when the next poll
+    // re-advances them (#1137 review F2).
+    if (mine !== seq) return;
     // The traffic stamps belong in the key: a poll that cannot see them cannot fire dots.
     const json = JSON.stringify(
       next.map((l) => [l.app_id, l.name, l.status, l.status_detail, l.last_event_at ?? null, l.last_command_at ?? null]),

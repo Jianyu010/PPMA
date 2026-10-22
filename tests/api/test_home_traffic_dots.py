@@ -21,6 +21,19 @@ def test_the_poll_key_carries_the_traffic_stamps() -> None:
     assert "l.last_event_at ?? null, l.last_command_at ?? null" in source
 
 
+def test_a_stale_refresh_cannot_draw() -> None:
+    """Only the newest poll's answer may draw (#1137 review F2).
+
+    ``refresh`` runs on a timer and on ``ppma:apps-changed`` with no lock, so two can be in
+    flight at once; an older answer landing after a newer one would regress the stamps (a dot
+    for a message already shown, then a second when the next poll re-advances them) and could
+    briefly mark a just-linked app leaving. A sequence token makes the stale answer a no-op.
+    """
+    source = (ASSETS / "js" / "orbit.js").read_text(encoding="utf-8")
+    assert "const mine = ++seq;" in source
+    assert "if (mine !== seq) return;" in source
+
+
 SCRIPT = """
 globalThis.window = { location: { search: "" } };
 const { traffic, travel, knownStamps } = await import(__ORBIT__);

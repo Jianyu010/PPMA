@@ -12,4 +12,6 @@
   only, and a preview or sample home shows no fake traffic. A degraded ledger read serves the
   bridge's stamp-less card, which the orbit treats as "unknown", not "no traffic": it fires
   nothing and the last known stamps stand, so a hiccup or its recovery never animates a quiet
-  link (PR review F1).
+  link (PR review F1). Only the newest poll's answer may draw — a refresh is in flight on the
+  timer and on ``ppma:apps-changed`` at once, and an older answer landing late would regress
+  the stamps into duplicate dots, so a sequence token makes it a no-op (PR review F2).
