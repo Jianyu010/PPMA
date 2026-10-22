@@ -115,7 +115,7 @@ export function renderOrbit(root, { onCount, openApps }) {
       // command stamp one out to it, and a poll that reports nothing new leaves the line still.
       const stamps = { event: link.last_event_at ?? null, command: link.last_command_at ?? null };
       if (!still) for (const direction of traffic(node.stamps, stamps)) firePulse(node, direction);
-      node.stamps = knownStamps(stamps) ?? node.stamps;
+      node.stamps = knownStamps(link, node.stamps);
     });
     for (const [id, node] of nodes) if (!seen.has(id)) node.leaving = true;
     const first = count === null;
@@ -257,7 +257,9 @@ export function renderOrbit(root, { onCount, openApps }) {
       next = await apps.list();
       if (!Array.isArray(next)) throw new TypeError("the app list is not a list");
     } catch {
-      // The first read failed: say "no apps" so the home shows its empty state, not a blank.
+      // The first read failed: say "no apps" so the home shows its empty state, not a blank —
+      // but a stale failure must not, while a newer refresh is still in flight (F4).
+      if (mine !== seq) return;
       if (shown === null) {
         shown = "[]";
         onCount(0);
@@ -268,9 +270,10 @@ export function renderOrbit(root, { onCount, openApps }) {
     // stamps would fire dots for messages already shown, then duplicates when the next poll
     // re-advances them (#1137 review F2).
     if (mine !== seq) return;
-    // The traffic stamps belong in the key: a poll that cannot see them cannot fire dots.
+    // The traffic stamps belong in the key: a poll that cannot see them cannot fire dots. The
+    // known flag travels too, so a recovered read re-seeds a baseline a degraded poll missed.
     const json = JSON.stringify(
-      next.map((l) => [l.app_id, l.name, l.status, l.status_detail, l.last_event_at ?? null, l.last_command_at ?? null]),
+      next.map((l) => [l.app_id, l.name, l.status, l.status_detail, l.last_event_at ?? null, l.last_command_at ?? null, l.traffic_known ?? false]),
     );
     if (json === shown) return;
     shown = json;
@@ -309,12 +312,16 @@ export function traffic(before, after) {
 }
 
 /**
- * A poll's stamps, unless it has none. A degraded ledger read serves the bridge's card, which
- * carries no stamps: that poll means "unknown", not "no traffic since", so it is not what the
- * page remembers — the last known stamps stand and the recovered read stays quiet (F1).
+ * The stamps to keep as the baseline after a poll. A card the ledger's projection never
+ * touched — a degraded read serves the bridge's metadata-only card — says nothing about
+ * traffic, so the last known stamps stand and the recovered read stays quiet (F1). A known
+ * card's stamps are the truth even when null: null then means "no traffic yet", which seeds
+ * the baseline so a quiet app's first message still fires its dot (F3).
  */
-export function knownStamps(stamps) {
-  return stamps.event === null && stamps.command === null ? null : stamps;
+export function knownStamps(link, before) {
+  return link.traffic_known
+    ? { event: link.last_event_at ?? null, command: link.last_command_at ?? null }
+    : before;
 }
 
 /**

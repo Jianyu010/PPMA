@@ -228,10 +228,14 @@ async def test_snapshot_reports_each_directions_latest_traffic(tmp_path: Path) -
     card = await observer.snapshot("me", "notes")
     assert card["last_event_at"] == received.recorded_at
     assert card["last_command_at"] == commanded.recorded_at
+    # The snapshot says the stamps are the ledger's truth, so null below means "no traffic",
+    # not "unknown" — the orbit needs the difference to seed a quiet app's baseline (F3).
+    assert card["traffic_known"] is True
     # An app the space never heard from has neither stamp.
     stranger = await observer.snapshot("me", "calendar")
     assert stranger["last_event_at"] is None
     assert stranger["last_command_at"] is None
+    assert stranger["traffic_known"] is True
     # Newer traffic moves the stamp, and a restarted observer rebuilds the same answer.
     now += timedelta(seconds=30)
     again = (await built.ledger.append("me", event("me", "notes.page_saved"))).entry

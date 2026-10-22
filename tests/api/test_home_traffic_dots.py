@@ -22,16 +22,18 @@ def test_the_poll_key_carries_the_traffic_stamps() -> None:
 
 
 def test_a_stale_refresh_cannot_draw() -> None:
-    """Only the newest poll's answer may draw (#1137 review F2).
+    """Only the newest poll's answer may draw (#1137 review F2, F4).
 
     ``refresh`` runs on a timer and on ``ppma:apps-changed`` with no lock, so two can be in
     flight at once; an older answer landing after a newer one would regress the stamps (a dot
     for a message already shown, then a second when the next poll re-advances them) and could
-    briefly mark a just-linked app leaving. A sequence token makes the stale answer a no-op.
+    briefly mark a just-linked app leaving. A sequence token makes the stale answer a no-op —
+    on the success path and on the failure path alike, where a stale rejection would otherwise
+    flip a still-loading home to its empty state.
     """
     source = (ASSETS / "js" / "orbit.js").read_text(encoding="utf-8")
     assert "const mine = ++seq;" in source
-    assert "if (mine !== seq) return;" in source
+    assert source.count("if (mine !== seq) return;") == 2
 
 
 SCRIPT = """
@@ -44,8 +46,13 @@ console.log(JSON.stringify([
   traffic({ event: "e1", command: "c1" }, { event: "e1", command: "c2" }),
   traffic({ event: "e1", command: "c1" }, { event: null, command: null }),
   traffic({ event: "e1", command: "c1" }, { event: "e2", command: "c2" }),
-  knownStamps({ event: null, command: null }),
-  knownStamps({ event: "e1", command: null }),
+  traffic({ event: null, command: null }, { event: "e1", command: null }),
+  knownStamps(
+    { traffic_known: false, last_event_at: null, last_command_at: null },
+    { event: "e1", command: "c1" },
+  ),
+  knownStamps({ traffic_known: true, last_event_at: null, last_command_at: null }, undefined),
+  knownStamps({ traffic_known: true, last_event_at: "e1", last_command_at: null }, undefined),
   [travel(0.1, 0.9, 0, "out"), travel(0.1, 0.9, 1, "out")],
   [travel(0.1, 0.9, 0, "in"), travel(0.1, 0.9, 1, "in")],
 ]));
@@ -65,17 +72,20 @@ def test_a_dot_fires_once_per_new_stamp_and_travels_its_direction() -> None:
     )
     assert result.returncode == 0, result.stderr
     parsed = json.loads(result.stdout)
-    assert parsed[:6] == [
+    assert parsed[:7] == [
         [],  # first sight is history: no dot, whenever it happened
         [],  # nothing new: the line stays still
         ["in"],  # a newer event from the app: the dot travels app -> PPMA
         ["out"],  # a newer command to it: the dot travels PPMA -> app
         [],  # a degraded poll lost the stamps: it stands for no traffic (F1)
         ["in", "out"],  # both directions moved
+        ["in"],  # a quiet app's first message is a delta, not first sight (F3)
     ]
-    # A stamp-less poll is "unknown", not "no traffic": the last known stamps stand, so the
-    # recovered read is a quiet no-op instead of a burst of dots for history (F1).
-    assert parsed[6] is None
-    assert parsed[7] == {"event": "e1", "command": None}
-    assert parsed[8] == pytest.approx([0.1, 0.9])  # "out": PPMA (startAt) -> the app (endAt)
-    assert parsed[9] == pytest.approx([0.9, 0.1])  # "in": the app -> PPMA
+    # A card the projection never touched is "unknown", not "no traffic": the last known
+    # stamps stand. A known card's stamps are the truth even when null, which seeds the
+    # baseline so a quiet app's first message still fires its dot (F1, F3).
+    assert parsed[7] == {"event": "e1", "command": "c1"}
+    assert parsed[8] == {"event": None, "command": None}
+    assert parsed[9] == {"event": "e1", "command": None}
+    assert parsed[10] == pytest.approx([0.1, 0.9])  # "out": PPMA (startAt) -> the app (endAt)
+    assert parsed[11] == pytest.approx([0.9, 0.1])  # "in": the app -> PPMA

@@ -355,6 +355,8 @@ async def test_listed_cards_report_each_directions_real_traffic(tmp_path: Path) 
         assert listed.json()[0]["last_command_at"] == commanded.recorded_at.isoformat().replace(
             "+00:00", "Z"
         )
+        # The overlay read the projection: the stamps are known, not merely absent.
+        assert listed.json()[0]["traffic_known"] is True
     finally:
         await runtime.stop()
 

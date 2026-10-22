@@ -212,4 +212,7 @@ class Liveness:
                 "last_seen_at": last_seen,
                 "last_event_at": self._last_event.get((space, app)),
                 "last_command_at": self._last_command.get((space, app)),
+                # A snapshot that answers has read the ledger, so its stamps are the truth even
+                # when null ("no traffic"), not "unknown" like a degraded card's (#1137 F3).
+                "traffic_known": True,
             }

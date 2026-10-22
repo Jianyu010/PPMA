@@ -53,6 +53,9 @@ class AppLink(BridgeModel):
     # so a card straight from it has neither.
     last_event_at: datetime | None = None
     last_command_at: datetime | None = None
+    # Whether those stamps are the ledger's truth (null then means "no traffic") or merely
+    # absent because a degraded read served the bridge's metadata-only card (#1137 review F3).
+    traffic_known: bool = False
 
 
 class FolderRequest(BridgeModel):
