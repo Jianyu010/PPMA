@@ -144,11 +144,13 @@ bug and could auto-execute).
 **An owner setting in PPMA, enforced by the Core, not a memory entry and not per app.**
 
 - **Where.** One record per space, `settings/interruptions`: quiet hours (start and end, in the
-  user's zone, `core/user_zone.py`) and a daily cap on interruptions. Like the dial
-  (`settings/proactivity`) and the pinned zone, only an owner action writes it; learning never
-  moves it (invariant 11). Quiet hours have a *detected* value and a *pinned* one, as the zone
-  does: a sleep/wake pattern an app reports (S2's "usual 07:00 wake") sets the detected window; the
-  owner's choice pins it and wins.
+  user's zone, `core/user_zone.py`) and a daily cap on interruptions. It has two kinds of field,
+  as the zone record (`{detected, pinned}`) does:
+  - `detected_quiet_hours`: the only field PPMA writes on its own, from a sleep/wake pattern an
+    app reports (S2's "usual 07:00 wake"). It applies only while nothing is pinned.
+  - `pinned_quiet_hours`, `pinned_cap`: written only by an owner action, like the dial
+    (`settings/proactivity`). Detection and learning never write or clear them (invariant 11),
+    and a pinned value always wins over a detected one.
 - **What it governs.** What reaches the user *with a sound or a window*: Notification Center
   banners and question windows from `ui.notify`, `ui.ask` and briefs. During quiet hours, or once
   the cap is reached, PPMA still decides and the feed still lists the item at once (ADR-0038
