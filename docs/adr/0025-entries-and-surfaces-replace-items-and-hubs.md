@@ -1,8 +1,8 @@
 # ADR-0025: Entries and surfaces replace memory items and hubs
 
 - Status: Accepted (2026-10-16, owner, #305)
-- Amended: 2026-10-22 (Amendment 1, proposed, #1032: a correction that names its statement is
-  applied by the Core; `about_me` statements are editable)
+- Amended: 2026-10-22 (Amendment 1, accepted by the owner 2026-10-22, #1032: a correction that
+  names its statement is applied by the Core; `about_me` statements are editable)
 - Date: 2026-10-16
 - Supersedes: ADR-0016 (memory model: items, tiers, fixed shape), ADR-0018 (the
   surface: hubs and attention); amends ADR-0013 and ADR-0017's scope rule (categories and verbs
@@ -53,7 +53,9 @@ is the default since #307; the pipeline and its memory kernel go with #278.
   as stated and everything else to `inferred` (ADR-0024's tolerant reader covers the values).
 - ARCHITECTURE.md §4–§5 (memory, surface) are rewritten around entries and surfaces (#278 S5).
 
-## Amendment 1 (Proposed 2026-10-22, #1032)
+## Amendment 1 (Accepted 2026-10-22, owner, #1032)
+
+Accepted by the owner: "Accept ADR-0025 Amendment 1 as proposed in #1109."
 
 **Context.** Decision 1 says "no pins: a `user.correction` is user input at confidence 1", and the
 consequences keep `editable` always false. The owner now corrects memory from *What PPMA knows*

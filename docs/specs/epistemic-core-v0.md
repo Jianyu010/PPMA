@@ -95,9 +95,10 @@ evidence        replicas: event id, when, a one-line summary   ← never rendere
 - **No pins in v0.** The user does not edit memory directly. A `user.correction` is user input
   at confidence 1, and the model weighs it like any input. The one exception is a correction
   that names its statement and an `action` (*What PPMA knows*, #1032): the Core applies it
-  itself (§14 rule 18, ADR-0025 Amendment 1), and the user entry it leaves is protected by rule
-  5's user half. That is the thin "review and edit the surfaces" layer over the user-input /
-  PPMA-inferred split the UIs already show. Invariant 11 (the apps' execution-policy entries) is unchanged.
+  itself (§14 rule 18, ADR-0025 Amendment 1, accepted), and the user entry it leaves is
+  protected by rule 5's user half. That is the thin "review and edit the surfaces" layer over
+  the user-input / PPMA-inferred split the UIs already show. Invariant 11 (the apps'
+  execution-policy entries) is unchanged.
 - **Abnormal things surface.** Jurisdiction's task explicitly asks what in the input deviates from
   what PPMA holds (goals, patterns, preferences). An over-target meal becomes a situation entry
   because it is abnormal, not because meals are tracked.

@@ -761,8 +761,9 @@ Three levels, raw to meaning:
    replicas. There are no hubs, no importance score and no pins: a `user.correction` is user input
    at confidence 1. One that names its statement and an `action` (*What PPMA knows*' Edit,
    That's wrong, Forget this, #1032) the Core applies itself after the model's verbs
-   (`core/ingestor/corrections.py`, spec §14 rule 18): the entry is retired, replaced by a user
-   entry (or by nothing, for `forget`), which no app changes after.
+   (`core/ingestor/corrections.py`, spec §14 rule 18, ADR-0025 Amendment 1, accepted): the
+   entry is retired, replaced by a user entry (or by nothing, for `forget`), which no app
+   changes after.
 3. **Skeleton** — the permanent record of what PPMA did and why: a node per event, entry,
    decision, command, outcome, mission, plan and plug-in version, with typed links and a one-line
    summary, written in the same commit as the change. `explain` reads it.
