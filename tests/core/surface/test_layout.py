@@ -459,3 +459,15 @@ def test_answerless_open_work_settling_keeps_the_base() -> None:
     base, changes = _changes_of(ended)
     assert base == first
     assert entry_line(entries["e02"]) in changes
+
+
+def test_the_registry_drops_idle_layouts_and_keeps_a_cap() -> None:
+    # #1056 F10: an idle layout would rebase anyway, so dropping it costs nothing; a cap bounds
+    # the rest, least recently rendered first.
+    layouts = SurfaceLayouts(max_layouts=2)
+    sides = _sides(_entries())[0]
+    for space in ("s1", "s2", "s3"):
+        layouts.render(space, SURFACE_EXTERNAL, sides, {}, _at(0), task=J)
+    assert len(layouts) == 2
+    layouts.render("s9", SURFACE_EXTERNAL, sides, {}, _at(0) + IDLE_REBASE * 2, task=J)
+    assert len(layouts) == 1

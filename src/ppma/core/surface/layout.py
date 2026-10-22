@@ -43,6 +43,10 @@ SURFACE_INTERNAL = "SURFACE_INTERNAL"
 IDLE_REBASE = timedelta(minutes=10)
 """After this long between renders the base rebases: the provider's cache is cold anyway."""
 
+MAX_LAYOUTS = 256
+"""The most layouts one registry keeps; past it the least recently rendered is dropped (#1056
+F10). Two surfaces times a handful of full-surface tasks is about a dozen per space."""
+
 PRICE_RATIO = 10.0
 """A provider's price of an uncached input token over a cached one: about 10 for OpenAI
 (GPT-6 Luna $0.10 / $0.01 per million), about 50 for DeepSeek ($0.15 / $0.003)."""
@@ -183,6 +187,10 @@ class SurfaceLayouts:
     log (the Commander's open work carries plans, the Ingestor's does not; #1056 F1). One
     instance is held by a Core. A restart starts empty: each task's first ask rebases. Rendering
     is synchronous, so concurrent asks cannot interleave inside a render.
+
+    Bounded (#1056 F10): a layout idle longer than ``idle_rebase`` would rebase on its next
+    render anyway, so it is dropped at no cost whenever a render comes in; past ``max_layouts``
+    the least recently rendered goes too.
     """
 
     def __init__(
@@ -190,19 +198,34 @@ class SurfaceLayouts:
         *,
         idle_rebase: timedelta = IDLE_REBASE,
         price_ratio: float = PRICE_RATIO,
+        max_layouts: int = MAX_LAYOUTS,
     ) -> None:
+        # Insertion order is recency: a render moves its key to the end.
         self._surfaces: dict[tuple[str, str, str], StableSurface] = {}
         self._idle_rebase = idle_rebase
         self._price_ratio = price_ratio
+        self._max_layouts = max_layouts
 
     def surface(self, space: str, label: str, task: str) -> StableSurface:
         """The layout of ``(space, label, task)``, created on first use."""
         key = (space, label, task)
-        found = self._surfaces.get(key)
+        found = self._surfaces.pop(key, None)
         if found is None:
             found = StableSurface(idle_rebase=self._idle_rebase, price_ratio=self._price_ratio)
-            self._surfaces[key] = found
+        self._surfaces[key] = found
+        while len(self._surfaces) > self._max_layouts:
+            del self._surfaces[next(iter(self._surfaces))]
         return found
+
+    def __len__(self) -> int:
+        return len(self._surfaces)
+
+    def _evict(self, now: datetime) -> None:
+        """Drop every layout idle past ``idle_rebase`` (the cap is kept in ``surface``)."""
+        for key, layout in list(self._surfaces.items()):
+            last = layout.last_render_at
+            if last is not None and now - last > self._idle_rebase:
+                del self._surfaces[key]
 
     def render(
         self,
@@ -215,4 +238,5 @@ class SurfaceLayouts:
         task: str,
     ) -> str:
         """``StableSurface.render`` of ``(space, label, task)``."""
+        self._evict(now)
         return self.surface(space, label, task).render(entries, open_work, now)
