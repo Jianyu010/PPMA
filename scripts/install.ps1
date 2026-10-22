@@ -306,8 +306,8 @@ try {
             -SourceDir $sourceDir -WheelDir $wheelDir -UvExecutable $uv -ToolBin $toolBin
         if ($LASTEXITCODE -ne 0) { throw 'The standalone connector installer failed.' }
     } catch {
-        if ('code' -in $requestedConnectors) { throw }
-        Write-Warning "Git & GitHub connector setup did not finish: $_"
+        if ('code' -in $requestedConnectors -or 'obsidian' -in $requestedConnectors) { throw }
+        Write-Warning "Standalone connector setup did not finish: $_"
     }
 
     $electronArch = switch -Regex ($arch) { 'ARM64' { 'arm64'; break } 'AMD64' { 'x64'; break } default { throw "Unsupported Windows architecture: $arch" } }
