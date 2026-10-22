@@ -51,7 +51,7 @@ def test_ref_chain_preserves_sibling_constraints_and_cycles_fail_closed() -> Non
     assert validate(cyclic, "abc") == ["$: unresolved JSON Schema $ref"]
 
 
-@pytest.mark.parametrize("constant,value", [(1, True), (True, 1), (0, False), (False, 0)])
+@pytest.mark.parametrize(("constant", "value"), [(1, True), (True, 1), (0, False), (False, 0)])
 def test_const_rejects_boolean_number_aliases(constant: object, value: object) -> None:
     assert validate({"const": constant}, value) == [
         f"$: {value!r} is not the constant {constant!r}"
