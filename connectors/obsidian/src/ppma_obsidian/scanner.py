@@ -229,7 +229,7 @@ class Scanner:
             same_pending = (
                 pending is not None and tuple(pending.get("signature", ())) == meta.signature
             )
-            seen = int(pending.get("seen", 0)) + 1 if same_pending else 1
+            seen = int(pending.get("seen", 0)) + 1 if same_pending and pending is not None else 1
             if seen < 2:
                 new_pending[relative] = {"signature": list(meta.signature), "seen": seen}
                 if old is not None:
