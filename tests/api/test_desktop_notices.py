@@ -193,6 +193,91 @@ def test_a_question_without_a_snooze_wording_shows_no_snooze_button() -> None:
     assert 'data-later="1"' not in html
 
 
+# Runs the question window's own script against a fake page: the close mark (and the Escape
+# key) dismiss the question at once through ppmaAsk.dismiss, and a second try while one is
+# under way is ignored (#1043).
+DISMISS_SCRIPT = r"""
+const html = p.askPage(n.parseAsk(__ASK__));
+const code = html.slice(html.lastIndexOf("<script>") + 8, html.lastIndexOf("</script>"));
+const page = () => {
+  const el = (props = {}) => ({
+    dataset: {}, disabled: false, innerHTML: "", textContent: "", className: "", attrs: {}, on: {},
+    addEventListener(k, fn) { this.on[k] = fn; },
+    setAttribute(k, v) { this.attrs[k] = v; }, removeAttribute(k) { delete this.attrs[k]; },
+    ...props,
+  });
+  const effect = el();
+  const mark = el({ dataset: { effect: "Dismisses it." }, innerHTML: "\\u00d7" });
+  let keydown;
+  const document = {
+    getElementById: (id) => (id === "effect" ? effect : id === "dismiss" ? mark : null),
+    querySelector: () => null,
+    querySelectorAll: (q) => (q === "button, textarea" || q === "[data-effect]" ? [mark] : []),
+    addEventListener: (k, fn) => { if (k === "keydown") keydown = fn; },
+  };
+  let calls = 0;
+  const dismissed = () => { calls += 1; return Promise.resolve({ ok: true }); };
+  const window = { ppmaAsk: { dismiss: dismissed } };
+  new Function("document", "window", code)(document, window);
+  return { mark, keydown, calls: () => calls };
+};
+(async () => {
+  const clicked = page();
+  clicked.mark.on.click();                 // the close mark dismisses…
+  const closing = clicked.mark.innerHTML.includes("Closing…"); // shown at once
+  clicked.keydown({ key: "Escape" });      // …and a second try while it closes is ignored
+  const escaped = page();
+  escaped.keydown({ key: "Escape" });      // so does the Escape key
+  const other = page();
+  other.keydown({ key: "Enter" });         // no other key does
+  await new Promise((r) => setImmediate(r));
+  console.log(JSON.stringify([
+    clicked.calls(), closing,
+    escaped.calls(), other.calls(),
+  ]));
+})();
+"""
+
+
+def test_the_close_mark_is_labelled_and_dismisses_the_question() -> None:
+    """#1043: every question window has a visible close mark (top right), labelled "Dismiss this
+    question", whose tooltip says PPMA will not ask it again; clicking it and pressing Escape
+    both dismiss at once, and neither does anything more once one is under way."""
+    html = _node(f"console.log(JSON.stringify(p.askPage(n.parseAsk({json.dumps(ASK)}))));")
+    assert 'id="dismiss"' in html
+    assert 'aria-label="Dismiss this question"' in html
+    assert "Dismiss this question. PPMA will not ask it again." in html  # tooltip and hover text
+    assert "&times;" in html
+    out = _node(DISMISS_SCRIPT.replace("__ASK__", json.dumps(ASK)))
+    assert out == [1, True, 1, 0]
+
+
+def test_typed_text_reports_activity_so_an_idle_window_stays_open() -> None:
+    """#1043: typing into the free-text field tells the shell (``ppmaAsk.activity``), so the
+    desktop watcher does not close an unattended window an answer is being written in; blank
+    text is no draft, so the idle clock runs again (#1077 review F1)."""
+    out = _node(
+        r"""
+        const html = p.askPage(n.parseAsk(__ASK__));
+        const code = html.slice(html.lastIndexOf("<script>") + 8, html.lastIndexOf("</script>"));
+        let input;
+        const answer = { value: "", addEventListener(k, fn) { if (k === "input") input = fn; } };
+        const document = {
+          getElementById: (id) => (id === "answer" ? answer : null),
+          querySelectorAll: () => [],
+          querySelector: () => null,
+        };
+        const called = [];
+        const window = { ppmaAsk: { activity: (draft) => { called.push(draft); } } };
+        new Function("document", "window", code)(document, window);
+        answer.value = "  "; input();
+        answer.value = "Not before lunch"; input(); input();
+        console.log(JSON.stringify(called));
+        """.replace("__ASK__", json.dumps(dict(ASK, free_text=True)))
+    )
+    assert out == [False, True, True]
+
+
 def test_why_reads_the_explanation_then_the_rationale() -> None:
     out = _node(
         """

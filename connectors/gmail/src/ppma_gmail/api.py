@@ -7,10 +7,13 @@ from ppma_bridge.google.http import GoogleHTTP
 
 # The first snapshot reads only this recent mail; history brings everything after it (#749).
 WINDOW_DAYS = 30
+HISTORY_TYPES = ("messageAdded", "labelAdded", "labelRemoved", "messageDeleted")
+"""What the history sync asks for: new mail, and the label and delete changes that say a thread
+was archived, read or trashed (ADR-0041 point 8)."""
 
 
 class GmailAPI:
-    """Only GET profile, message listing, message reads and incremental history."""
+    """Only GET profile, message listing, message and thread reads and incremental history."""
 
     def __init__(self, http: GoogleHTTP, *, window_days: int = WINDOW_DAYS) -> None:
         if type(window_days) is not int or not 1 <= window_days <= 3650:
@@ -40,10 +43,20 @@ class GmailAPI:
             "GET", "/users/me/messages/" + identifier, params={"format": "full"}
         )
 
+    async def thread(self, identifier: str) -> dict[str, Any]:
+        """Every message of one thread with its labels and subject, never a body (#1007)."""
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", identifier):
+            raise ValueError("invalid Gmail thread id")
+        return await self.http.request(
+            "GET",
+            "/users/me/threads/" + identifier,
+            params={"format": "metadata", "metadataHeaders": ["Subject"]},
+        )
+
     async def history(self, cursor: str, page: str | None) -> dict[str, Any]:
-        params: dict[str, str | int] = {
+        params: dict[str, str | int | list[str]] = {
             "startHistoryId": cursor,
-            "historyTypes": "messageAdded",
+            "historyTypes": list(HISTORY_TYPES),
             "maxResults": 100,
         }
         if page:

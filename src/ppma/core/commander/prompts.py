@@ -1,19 +1,24 @@
 """The Commander's task framings (prompts doc §5 and §6, verbatim) and its context blocks.
 
 Blocks: ``SURFACE_EXTERNAL`` (``render.split`` + ``render_surface`` with each entry's open
-work), ``WOKE_BY``, ``OPEN_WORK`` (the open ``surface/work/*`` records plus the active plans),
-``ASKED`` (the asks of the last two weeks and how each ended, #690), ``TOOLS``, ``GUIDE`` and,
-for the exit check, ``ENTRY``. ``NOW`` comes from ``core.asking``.
+work; through the stable, append-only layout when a registry is wired, #677), ``WOKE_BY``,
+``OPEN_WORK`` (the open ``surface/work/*`` records plus the active plans), ``ASKED`` (the asks
+of the last two weeks and how each ended, #690), ``RECENT_FAILURES`` (the commands and
+dispatches of the last two weeks that failed or were rejected, #1046), ``TOOLS``, ``GUIDE``
+and, for the exit check, ``ENTRY``. ``NOW`` comes from ``core.asking``.
 """
 
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 
 from ppma.core.asking import json_block, text_block
 from ppma.core.commander.asked import PastAsk
+from ppma.core.commander.failures import PastOutcome
 from ppma.core.commander.plans import Plan
 from ppma.core.commander.wakes import WokeBy, render_woke_by
 from ppma.core.commander.work import WorkRecord, render_work
 from ppma.core.surface.entry import Entry
+from ppma.core.surface.layout import SURFACE_EXTERNAL, SurfaceLayouts
 from ppma.core.surface.render import OpenWorkItem, render_entry, render_surface
 from ppma.hyper_agent.ports.ask import AskBudget, ContextBlock
 from ppma.hyper_agent.ports.tasks import Task
@@ -53,6 +58,14 @@ user, hand a larger piece of work to a mission, install or change a plan, or do 
   have, explain the concrete capability to add and offer a useful next step; do not imply that
   collecting preferences alone will make the request executable.
 - Ask the user (`ui.ask`) when the decision is theirs or you lack something only they know.
+  Before asking, name to yourself the tool in `TOOLS` or the dispatch that will act on the
+  answer; if none can, or the surface, `ASKED` or `RECENT_FAILURES` shows PPMA cannot do it
+  (the user said so, or the same kind of command or dispatch failed or was rejected recently),
+  do not ask: stay silent, or notify once if the user should know. Never ask the user to supply
+  material PPMA could not use with the tools it has.
+- Write what the user reads (every `ui.ask` and `ui.notify` text) in plain words: no internal
+  code names, ids, entry wording or project jargon. When you refer to an issue or another item,
+  say what it is (its repository and title), never just a number or a nickname.
 - A `user_request` in `WOKE_BY` is answered in this decision, unless `answered_in_feed`
   already answers it: do what it asks, or `ui.ask` for the one input only the user can give.
   When a value a tool needs follows from the request or the surface ("something light"), use
@@ -66,6 +79,9 @@ user, hand a larger piece of work to a mission, install or change a plan, or do 
   too. When an answer puts a matter off or waves it away ("later", "don't worry about it"), the
   question is closed: leave it until the user raises it again. PPMA withholds an ask that repeats
   one the user left unanswered.
+- When you ask a question similar to one the user answered before (`ASKED` shows each answer),
+  offer their past answers as `options`, keeping `allow_free_text` true, so the user can choose
+  instead of retyping. Drop the answers that no longer fit and put the most likely first.
 - `target` is always an app id, never a command name. Every app accepts the standard `ui.*`
   commands, except an app that lists `ui_commands`: it takes only those. Send them to
   the app the event came in (`came_in`) when the matter is that app's own. Send them to
@@ -150,7 +166,24 @@ def surface_block(
     external: Sequence[Entry], open_work: Mapping[str, Sequence[OpenWorkItem]]
 ) -> ContextBlock:
     """``SURFACE_EXTERNAL``: the external surface with each entry's open work."""
-    return ContextBlock(label="SURFACE_EXTERNAL", content=render_surface(external, open_work))
+    return ContextBlock(label=SURFACE_EXTERNAL, content=render_surface(external, open_work))
+
+
+def stable_surface_block(
+    space: str,
+    external: Sequence[Entry],
+    open_work: Mapping[str, Sequence[OpenWorkItem]],
+    layouts: SurfaceLayouts,
+    now: datetime,
+    *,
+    task: str,
+) -> ContextBlock:
+    """The same block through the stable, append-only layout (#677), keyed by the space and the
+    task, so this task's next ask extends the base its last ask built."""
+    return ContextBlock(
+        label=SURFACE_EXTERNAL,
+        content=layouts.render(space, SURFACE_EXTERNAL, external, open_work, now, task=task),
+    )
 
 
 def woke_by_block(
@@ -177,6 +210,12 @@ def open_work_block(work: Mapping[str, WorkRecord], plans: Mapping[str, Plan]) -
 def asked_block(asks: Sequence[PastAsk]) -> ContextBlock:
     """``ASKED``: the recent asks, newest first, with how each ended."""
     return json_block("ASKED", [ask.rendered() for ask in asks])
+
+
+def failures_block(rows: Sequence[PastOutcome]) -> ContextBlock:
+    """``RECENT_FAILURES``: the recent failed or rejected commands and dispatches, newest
+    first (#1046)."""
+    return json_block("RECENT_FAILURES", [failure.rendered() for failure in rows])
 
 
 def tools_block(rendered: str) -> ContextBlock:

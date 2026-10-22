@@ -48,3 +48,4 @@ Format: copy `template.md`, next number, kebab-case title.
 | [0040](0040-the-request-box-answers-first-from-memory.md) | The request box answers first from memory; the request is taken in beside it | Accepted |
 | [0041](0041-workers-are-checkpoints-with-a-layered-delta-track.md) | Workers are checkpoints with a layered delta track, not live sessions | Accepted |
 | [0042](0042-intake-filters-ppma-sets-and-lifts.md) | Intake filters PPMA sets and lifts from what it knows | Accepted |
+| [0044](0044-missions-scoped-routes-and-confirmed-lifecycle.md) | Missions scoped routes, state ownership and confirmed lifecycle | Proposed |

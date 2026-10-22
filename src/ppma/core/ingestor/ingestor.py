@@ -39,6 +39,7 @@ from ppma.core.ingestor.surfaces import Surfaces
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.categories import Category
 from ppma.core.surface.entry import Entries, EventSource, JsonValue
+from ppma.core.surface.layout import SurfaceLayouts
 from ppma.core.surface.render import DEFAULT_THRESHOLD
 from ppma.core.surface.size import DEFAULT_TRIM_THRESHOLD
 from ppma.core.surface.verb_types import ExtractRecord, VerbApplication
@@ -134,9 +135,17 @@ class Ingestor:
         ids: Callable[[], str],
         threshold: float = DEFAULT_THRESHOLD,
         size_base: int = DEFAULT_TRIM_THRESHOLD,
+        layouts: SurfaceLayouts | None = None,
     ) -> None:
         self._runner = Runner(
-            state, agent, registry, clock=clock, ids=ids, threshold=threshold, size_base=size_base
+            state,
+            agent,
+            registry,
+            clock=clock,
+            ids=ids,
+            threshold=threshold,
+            size_base=size_base,
+            layouts=layouts,
         )
 
     async def ingest(

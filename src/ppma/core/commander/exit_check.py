@@ -18,6 +18,7 @@ from ppma.core.commander.work import answer_sources
 from ppma.core.decisions import BasisRef
 from ppma.core.flow.labels import entry_sources
 from ppma.core.plugins.registry import PluginRegistry
+from ppma.core.surface.layout import SurfaceLayouts
 from ppma.hyper_agent.ports.errors import TransientInferenceError
 from ppma.storage.ports.read import StateReader
 
@@ -45,16 +46,24 @@ async def check(
     entry_id: str,
     *,
     now: datetime,
+    layouts: SurfaceLayouts | None = None,
 ) -> ExitVerdict:
     """Ask whether ``entry_id`` still matters; ``ValueError`` when the space has no such entry."""
     space_view = await call.view(state, registry, space)
     entry = space_view.entries.get(entry_id)
     if entry is None:
         raise ValueError(f"no entry {entry_id!r} in space {space!r}")
+    surface = (
+        prompts.stable_surface_block(
+            space, space_view.external, space_view.open_work, layouts, now, task=prompts.EXIT_TASK
+        )
+        if layouts is not None
+        else prompts.surface_block(space_view.external, space_view.open_work)
+    )
     blocks = (
         now_block(now),
         prompts.entry_block(entry, space_view.open_work.get(entry_id, ())),
-        prompts.surface_block(space_view.external, space_view.open_work),
+        surface,
     )
     basis: list[BasisRef] = [BasisRef("memory", entry_id)]
     basis.extend(BasisRef("plugin", ref) for ref in space_view.plugin_refs)

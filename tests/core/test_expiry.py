@@ -40,3 +40,15 @@ def test_per_type_override_wins_over_defaults() -> None:
 def test_custom_default_applies_to_unknown_types() -> None:
     policy = ExpiryPolicy(default=timedelta(minutes=30))
     assert policy.deadline(_draft("notes.add_note"), _NOW) == _NOW + timedelta(minutes=30)
+
+
+def test_lifetime_names_the_ttl_each_type_gets_by_default() -> None:
+    """#1043: the Commander's ``ui.ask`` deadline is capped at this lifetime, so it must be
+    readable on its own, per type, honouring a deployment's override."""
+    policy = ExpiryPolicy(per_type={"ui.notify": timedelta(minutes=5)})
+    assert policy.lifetime("ui.notify") == timedelta(minutes=5)
+    assert policy.lifetime("ui.ask") == timedelta(hours=24)
+    assert policy.lifetime("notes.add_note") == timedelta(hours=24)
+    assert ExpiryPolicy(default=timedelta(minutes=30)).lifetime("notes.add_note") == timedelta(
+        minutes=30
+    )

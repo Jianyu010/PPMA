@@ -19,8 +19,17 @@
 // (`answer`, POST /_local/feed/{id}/answer as the owner). A question that stops being open in the
 // feed (answered there, dismissed, expired) closes its window. *Ask me later* closes the window,
 // keeps the item open in the feed, and opens the window again after ten minutes. An answer the
-// feed did not take (PPMA restarting) opens the window again on the next look. Closing the window
-// is silence, as for a connector's question.
+// feed did not take (PPMA restarting) opens the window again on the next look. The window's ×,
+// the Escape key or the OS close button dismisses the question at once (`dismiss`, POST
+// /_local/feed/{id}/dismiss as the owner): PPMA takes it as the person's ignore signal and never
+// asks that question again, and its window never opens again for that id — even when the feed
+// could not be told, in which case the question stays pending there, dismissable in PPMA (#1043).
+//
+// A window nobody touches goes away by itself (#1043): after IDLE_MS it closes — not a dismissal
+// and not *Ask me later* (nothing is posted; the question stays pending in the feed, answerable
+// there) and its window is never opened again for that id. Typed-but-unsent text keeps it open:
+// the window reports the typing through `ask`'s activity callback. A window also closes at the
+// question's `expires_at` (the item carries it), even while the feed cannot be read at all.
 //
 // Plain node: no Electron here, so it is tested by tests/api/test_desktop_inbox.py. main.js
 // passes the function that reads the feed and the one that shows a notification. The shell's own
@@ -39,6 +48,7 @@ const POLL_MS = 5000; // the page's own fallback poll (ppma-app.md §3.3)
 const MAX_SEEN = 1000; // ids of items no longer listed kept per space (every listed one is kept)
 const MAX_ANNOUNCED = 3; // more new items at once (PPMA was busy while the app was closed) get one summary
 const LATER_MS = 10 * 60 * 1000; // *Ask me later* opens the window again after this
+const IDLE_MS = Number(process.env.PPMA_ASK_IDLE_MS) > 0 ? Number(process.env.PPMA_ASK_IDLE_MS) : 3 * 60 * 1000; // an untouched window closes after this (#1043)
 
 /** The feed's order (`core/feed.py`): created_at, then id. */
 const key = (item) => [String(item.created_at ?? ""), String(item.id ?? "")];
@@ -107,10 +117,12 @@ function noticesFor(fresh) {
  * The question window for one open feed question (notices.parseAsk's shape), or null. It keeps
  * the feed's own options and, per button, the option's index there: a blank option is no button
  * and a long one is clipped, but the answer is still the feed's option at the feed's index.
+ * `expiresAt` is the question's `expires_at` in ms, or null: the window closes at it (#1043).
  */
 function questionFor(item, space) {
   const options = Array.isArray(item.options) ? item.options.map(String) : [];
   const kept = options.map((label, index) => ({ label, index })).filter((option) => option.label.trim());
+  const when = Date.parse(String(item.expires_at ?? ""));
   const question = parseAsk({
     heading: clip(item.title, 4000).trim() || t("PPMA has a question"),
     prompt: clip(item.body, 20000),
@@ -119,7 +131,12 @@ function questionFor(item, space) {
     later: { label: t("Ask me later"), effect: t("It stays open in PPMA. The window comes back in 10 minutes.") },
     why: { space, decision_id: item.decision_id ?? null },
   });
-  return question && { ...question, options, optionIndexes: kept.map(({ index }) => index) };
+  return question && {
+    ...question,
+    options,
+    optionIndexes: kept.map(({ index }) => index),
+    expiresAt: Number.isFinite(when) ? when : null,
+  };
 }
 
 /** The feed answer for what the person did in the window, or null when it is no answer. */
@@ -157,8 +174,12 @@ function writeSeen(file, marks) {
  * Watch the feed. `read(space)` resolves to the space's FeedItem list or null (could not read it:
  * try again next time, nothing is marked seen); `announce(notice)` shows one notification;
  * `claim(id)` is true the first time an id is shown on this computer (shared with notices.js);
- * `ask(question, signal)` opens the question window and resolves to {status, answer?}; `answer(
- * space, id, {answer, option_index})` gives the feed its answer. Without `ask`, no window opens.
+ * `ask(question, signal, deliver, activity)` opens the question window and resolves to
+ * {status, answer?}, calling `activity(draft)` when the person types (draft: unsent text is
+ * there); the idle clock restarts at each call and holds while there is a draft; `answer(
+ * space, id, {answer, option_index})` gives the feed its answer; `dismiss(space, id)` dismisses
+ * the question (the person closed its window on purpose: ×, Escape or the OS close button,
+ * #1043). Without `ask`, no window opens.
  * Returns {tick(), stop()}; `tick` is one look at every space (the timer calls it too).
  */
 function watchInbox({
@@ -167,25 +188,36 @@ function watchInbox({
   claim = () => true,
   ask = null,
   answer = async () => false,
+  dismiss = async () => false,
   now = Date.now,
   spaces = ["me"],
   seen = DEFAULT_SEEN,
   intervalMs = POLL_MS,
+  idleMs = IDLE_MS,
   timers = true,
 }) {
   const marks = readSeen(seen);
-  const windows = new Map(); // `${space}\n${id}` -> AbortController of its open question window
+  const windows = new Map(); // `${space}\n${id}` -> {controller, at, expires, draft} of its open question window
   const later = new Map(); // `${space}\n${id}` -> when *Ask me later* shows the window again
+  const ignored = new Set(); // `${space}\n${id}` keys whose window never opens again: idle-closed or dismissed (#1043)
   let timer = null;
   let running = null;
   let stopped = false;
   const open = (space, item) => {
     const key = `${space}\n${item.id}`;
+    if (ignored.has(key)) return; // an idle-closed or dismissed question's window is not opened again
     const question = ask && !windows.has(key) ? questionFor(item, space) : null;
     if (!question) return;
     later.delete(key);
     const controller = new AbortController();
-    windows.set(key, controller);
+    windows.set(key, { controller, at: now(), expires: question.expiresAt, draft: false });
+    // The idle clock runs from the last interaction; unsent text holds it (#1077 review F1).
+    const touch = (draft = true) => {
+      const win = windows.get(key);
+      if (!win) return;
+      win.at = now();
+      win.draft = draft !== false;
+    };
     const deliver = async (result) => {
       const body = answerFor(question, result);
       if (!body) return false;
@@ -197,10 +229,23 @@ function watchInbox({
     };
     Promise.resolve()
       // The window may deliver the answer itself, to show "Received" or why not (#739).
-      .then(() => ask(question, controller.signal, deliver))
+      .then(() => ask(question, controller.signal, deliver, touch))
       .then(async (result) => {
-        if (windows.get(key) === controller) windows.delete(key);
+        if (windows.get(key)?.controller === controller) windows.delete(key);
         if (result?.status === "later" && !stopped) later.set(key, now() + LATER_MS);
+        // #1043: the person dismissed the question in the window (×, Escape or the OS close
+        // button): tell the feed at once — its immediate ignore signal — and never open this id's
+        // window again. A dismissal the feed did not take (PPMA restarting) stays simple: the
+        // question is pending in the feed, dismissable there, and nothing reopens here.
+        if (result?.status === "dismissed") {
+          ignored.add(key);
+          try {
+            await dismiss(space, item.id);
+          } catch {
+            /* the feed has the question; that is where it can be dismissed */
+          }
+          return;
+        }
         if (result?.delivered || !answerFor(question, result)) return;
         const taken = await deliver(result);
         // Not taken (PPMA restarting, or the feed answered first): while the question is still
@@ -208,18 +253,31 @@ function watchInbox({
         if (!taken && !stopped) later.set(key, now());
       })
       .catch(() => {
-        if (windows.get(key) === controller) windows.delete(key);
+        if (windows.get(key)?.controller === controller) windows.delete(key);
       });
+  };
+  // #1043: an unattended window goes away by itself, reads or no reads. One with no interaction
+  // closes after idleMs (the question stays pending in the feed; its id is never opened again);
+  // one whose question expired closes at its expiresAt. Typed text holds the idle close.
+  const sweep = () => {
+    const at = now();
+    for (const [key, win] of windows) {
+      const expired = win.expires !== null && win.expires <= at;
+      if (!expired && (win.draft || at - win.at < idleMs)) continue;
+      windows.delete(key);
+      if (!expired) ignored.add(key);
+      win.controller.abort();
+    }
   };
   const sync = (space, items, fresh) => {
     const pending = new Map(
       items.filter((item) => item?.kind === "question" && item.status === "pending").map((item) => [item.id, item]),
     );
-    for (const [key, controller] of windows) {
+    for (const [key, win] of windows) {
       const [where, id] = key.split("\n");
       if (where === space && !pending.has(id)) {
         windows.delete(key);
-        controller.abort(); // answered in the feed, dismissed or expired: close the window
+        win.controller.abort(); // answered in the feed, dismissed or expired: close the window
       }
     }
     for (const key of later.keys()) {
@@ -234,6 +292,7 @@ function watchInbox({
   };
   const look = async () => {
     let changed = false;
+    sweep();
     for (const space of spaces) {
       let items;
       try {
@@ -287,7 +346,7 @@ function watchInbox({
     stop: () => {
       stopped = true;
       if (timer) clearTimeout(timer);
-      for (const controller of windows.values()) controller.abort();
+      for (const { controller } of windows.values()) controller.abort();
       windows.clear();
     },
   };
@@ -295,6 +354,7 @@ function watchInbox({
 
 module.exports = {
   DEFAULT_SEEN,
+  IDLE_MS,
   LATER_MS,
   MAX_ANNOUNCED,
   MAX_SEEN,

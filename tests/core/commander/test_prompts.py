@@ -37,6 +37,14 @@ def test_the_decide_framing_keeps_answered_and_silent_asks_closed() -> None:
     assert "don't worry about it" in framing
 
 
+def test_the_decide_framing_offers_past_answers_as_choices() -> None:
+    # #1045: the owner kept answering "me" into an empty text box
+    framing = " ".join(prompts.DECIDE_FRAMING.split())
+    assert "offer their past answers as `options`" in framing
+    assert "keeping `allow_free_text` true" in framing
+    assert "Drop the answers that no longer fit" in framing
+
+
 def test_actionable_work_requests_move_items_forward() -> None:
     # #685: reporting actionable items should also advance work that can safely proceed.
     framing = prompts.DECIDE_FRAMING
@@ -67,3 +75,25 @@ def test_the_decide_framing_answers_a_request_with_the_action_or_an_ask() -> Non
     assert "A `user_request` in `WOKE_BY` is answered in this decision" in framing
     assert "do what it asks, or `ui.ask` for the one input only the user can give" in framing
     assert "`review` is PPMA's own record of why; the user never reads it" in framing
+
+
+def test_the_decide_framing_asks_only_what_ppma_can_act_on() -> None:
+    # #1046: an ask whose answer no tool or dispatch can act on is not asked at all.
+    framing = " ".join(prompts.DECIDE_FRAMING.split())
+    assert "name to yourself the tool in `TOOLS` or the dispatch that will act on the" in framing
+    assert "or the surface, `ASKED` or `RECENT_FAILURES` shows PPMA cannot do it" in framing
+    assert "stay silent, or notify once if the user should know" in framing
+    assert "Never ask the user to supply material PPMA could not use" in framing
+
+
+def test_the_decide_framing_writes_user_text_in_plain_words() -> None:
+    # #1048: a question window said "the v0 memory model review on PPMA issue #350", internal
+    # wording and a bare number the owner did not know.
+    framing = " ".join(prompts.DECIDE_FRAMING.split())
+    assert "Write what the user reads (every `ui.ask` and `ui.notify` text) in plain words" in (
+        framing
+    )
+    assert "no internal code names, ids, entry wording or project jargon" in framing
+    assert "say what it is (its repository and title), never just a number or a nickname" in (
+        framing
+    )

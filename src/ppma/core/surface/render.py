@@ -132,15 +132,17 @@ def hold_note(holder: str, strength: str, handed_over: bool) -> str:
     )
 
 
+def entry_line(entry: Entry, open_work: Sequence[OpenWorkItem] = ()) -> str:
+    """One entry's rendered line: exactly the line ``render_surface`` writes for it."""
+    return json.dumps(render_entry(entry, open_work), ensure_ascii=False)
+
+
 def render_surface(
     entries: Sequence[Entry], open_work: Mapping[str, Sequence[OpenWorkItem]]
 ) -> str:
     """JSON lines in creation order: an added entry does not reorder earlier entries."""
     ordered = sorted(entries, key=lambda entry: (entry.times.first_seen, entry.entry_id))
-    lines = [
-        json.dumps(render_entry(entry, open_work.get(entry.entry_id, ())), ensure_ascii=False)
-        for entry in ordered
-    ]
+    lines = [entry_line(entry, open_work.get(entry.entry_id, ())) for entry in ordered]
     if not lines:
         return "[]"
     return "[\n" + ",\n".join(lines) + "\n]"

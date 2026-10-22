@@ -113,5 +113,7 @@ module.exports = {
   "{version} · local checkout @ {commit}": "{version} · 本地源码 @ {commit}",
   "{version} · stable": "{version} · 稳定版",
   "{version} · stable (no release yet: main @ {commit})": "{version} · 稳定版（还没有正式发布：main @ {commit}）",
-  "{version} · stable (no release yet: main)": "{version} · 稳定版（还没有正式发布：main）"
+  "{version} · stable (no release yet: main)": "{version} · 稳定版（还没有正式发布：main）",
+  "Dismiss this question": "不再提这个问题",
+  "Dismiss this question. PPMA will not ask it again.": "不再提这个问题，PPMA 不会再问。"
 };

@@ -4,7 +4,15 @@ from datetime import UTC, datetime
 
 import pytest
 
-from ppma.core.commander.holding import Rule15, Wanted, can_tell, fire_hold, names
+from ppma.core.commander.holding import (
+    Rule15,
+    Wanted,
+    ask_question,
+    can_tell,
+    fire_hold,
+    names,
+    work_in_words,
+)
 from ppma.core.commander.work import WorkRecord
 from ppma.core.surface.entry import Claim, Entry, Hold, Origin, Tier, Times
 from ppma_contracts.manifest import AppManifest, ToolDecl
@@ -125,3 +133,42 @@ def test_a_firing_step_is_held_unless_ppma_holds_the_work() -> None:
     assert held is not None
     assert "claimed first" in held
     assert fire_hold(_rule(_entry("user")), (), "code", "ui.notify", {}) is None
+
+
+def test_the_ask_is_phrased_from_the_apps_own_title_not_the_claim_text() -> None:
+    # #1048: the claim text is PPMA's internal wording and may be jargon; the app's own title
+    # for the work is what the user reads.
+    entry = _entry("user").model_copy(
+        update={
+            "claim": Claim(
+                text="The v0 memory model review (internal jargon)",
+                data={"work": WORK, "what": "Core review: surface, plug-ins and the skeleton"},
+            ),
+            "hold": _soft(),
+        }
+    )
+    assert work_in_words(entry) == "Core review: surface, plug-ins and the skeleton"
+    assert ask_question(entry, "Code") == (
+        "You seem to be working on Core review: surface, plug-ins and the skeleton. "
+        "Shall PPMA take it?"
+    )
+    rule = _rule(entry, space="me")
+    assert rule.check(["c1"], confidence=0.9) is not None
+    (wanted,) = rule.wanted.values()
+    assert wanted.args["question"] == ask_question(entry, "Code")
+    assert "v0 memory model" not in wanted.args["question"], "no internal wording"
+
+
+def test_the_ask_stays_generic_without_the_apps_own_title() -> None:
+    # no `what` the app reported: a short generic phrasing, never the claim text or the URI
+    bare = _entry("user").model_copy(
+        update={"claim": Claim(text="v0 memory model", data={"work": WORK}), "hold": _soft()}
+    )
+    assert work_in_words(bare) == ""
+    assert ask_question(bare, "Code") == (
+        "You seem to be working on something in Code. Shall PPMA take it?"
+    )
+    as_uri = _entry("user").model_copy(
+        update={"claim": Claim(text="whatever", data={"work": WORK, "what": WORK}), "hold": _soft()}
+    )
+    assert work_in_words(as_uri) == "", "the work URI is an identifier, not words"

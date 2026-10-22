@@ -16,9 +16,10 @@ and three question shapes. There are three askers:
 
 A question returns the chosen label (or typed text), the marker :data:`LATER` when the person
 chose *Ask me later* (keep it pending and show it again after :data:`LATER_SECONDS`;
-:class:`Snooze` keeps that), ``None`` when the person closed it, or raises :class:`NoAnswer` when
-it timed out or could not be shown, so a caller never mistakes silence for a refusal. Tests use a
-``FakeAsker``; none of this touches the network beyond loopback.
+:class:`Snooze` keeps that), ``None`` when the person closed or dismissed it (the desktop
+window's close mark, Escape or close button: ``dismissed``, ADR-0038 Amendment 3), or raises
+:class:`NoAnswer` when it timed out or could not be shown, so a caller never mistakes silence
+for a refusal. Tests use a ``FakeAsker``; none of this touches the network beyond loopback.
 """
 
 from __future__ import annotations
@@ -338,7 +339,7 @@ class DesktopAsker:
             return LATER
         if status == "timeout":
             raise NoAnswer("the question timed out")
-        return None  # closed
+        return None  # closed, or dismissed by the person (#1043)
 
     async def _post(
         self, path: str, body: dict[str, Any], timeout_s: float

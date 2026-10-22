@@ -31,8 +31,8 @@ async def run_jurisdiction(
     categories: Mapping[str, Category],
 ) -> tuple[JurisdictionAnswer, Cost]:
     """One ``ingest.jurisdiction`` ask over the event's records and both surfaces."""
-    external, internal = surfaces.blocks()
-    level = surfaces.resistance(external, internal)
+    external, internal = surfaces.blocks(now=now, task=prompts.JURISDICTION)
+    level = surfaces.resistance()
     answer, raw = await asks.json(
         prompts.JURISDICTION,
         prompts.resisted(prompts.jurisdiction_framing(message), level),
@@ -103,8 +103,8 @@ async def run_burst_jurisdiction(
     ``unplaced`` is per event too. A permanent failure propagates to the facade, which judges
     each member alone on today's path.
     """
-    external, internal = surfaces.blocks()
-    level = surfaces.resistance(external, internal)
+    external, internal = surfaces.blocks(now=now, task=prompts.BURST_JURISDICTION)
+    level = surfaces.resistance()
     answer, raw = await asks.json(
         prompts.BURST_JURISDICTION,
         prompts.resisted(prompts.BURST_JURISDICTION_FRAMING, level),
@@ -135,8 +135,8 @@ async def run_batch_jurisdiction(
     categories: Mapping[str, Category],
 ) -> tuple[JurisdictionAnswer, Cost]:
     """One ``ingest.batch_jurisdiction`` ask over the chunk's records and both surfaces."""
-    external, internal = surfaces.blocks()
-    level = surfaces.resistance(external, internal)
+    external, internal = surfaces.blocks(now=now, task=prompts.BATCH_JURISDICTION)
+    level = surfaces.resistance()
     answer, raw = await asks.json(
         prompts.BATCH_JURISDICTION,
         prompts.resisted(prompts.BATCH_JURISDICTION_FRAMING, level),
@@ -170,7 +170,7 @@ async def run_trim(
     ``part`` is ``(part, of)`` when ``surfaces`` is one slice of a larger surface: the ask is
     told so and gets a ``SLICE`` block; ``measured`` stays the whole surface's size.
     """
-    external, internal = surfaces.blocks()
+    external, internal = surfaces.blocks(now=now, task=prompts.TRIM)
     answer, raw = await asks.json(
         prompts.TRIM,
         prompts.trim_framing(part is not None),

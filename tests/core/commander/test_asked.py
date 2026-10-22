@@ -1,13 +1,25 @@
-"""``asked``: how a ``ui.ask`` ended and which new ask repeats one left unanswered (#690)."""
+"""``asked``: how a ``ui.ask`` ended, which new ask repeats one left unanswered (#690), and
+which past answers a similar question offers as quick choices (#1045)."""
 
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from ppma.core.commander.asked import ASKED_LIMIT, past_asks, recent, repeated, similar
+from ppma.core.commander.asked import (
+    ANSWER_CHARS,
+    ASKED_LIMIT,
+    past_asks,
+    recent,
+    repeated,
+    similar,
+    suggested_answers,
+)
 from ppma.core.commander.work import WorkRecord
 from ppma_contracts.standard import UI_ASK, UI_NOTIFY
 
 NOW = datetime(2026, 10, 18, 12, tzinfo=UTC)
+
+WHO = "Who should I assign to review issue 685?"
+WHO_NEXT = "Who should I assign to review issue 701?"
 
 
 def _ask(work_id: str, status: str, answer: Any = None, **fields: Any) -> WorkRecord:
@@ -17,6 +29,7 @@ def _ask(work_id: str, status: str, answer: Any = None, **fields: Any) -> WorkRe
         target="inbox",
         type=fields.pop("type", UI_ASK),
         issued_at=fields.pop("issued_at", NOW - timedelta(hours=1)),
+        answered_at=fields.pop("answered_at", NOW - timedelta(minutes=10) if answer else None),
         status=status,
         answer=answer,
         question=fields.pop("question", "Which dispatch did issue 685 mean?"),
@@ -24,7 +37,22 @@ def _ask(work_id: str, status: str, answer: Any = None, **fields: Any) -> WorkRe
     )
 
 
+def _answered(
+    work_id: str, question: str, answer: str, *, days: float = 1.0, about: tuple[str, ...] = ()
+) -> WorkRecord:
+    """A settled, answered ``ui.ask`` of ``days`` ago."""
+    return _ask(
+        work_id,
+        "settled",
+        {"status": "executed", "result": {"answer": answer}},
+        question=question,
+        issued_at=NOW - timedelta(days=days),
+        about=about,
+    )
+
+
 def test_how_an_ask_ended() -> None:
+    answered_at = NOW - timedelta(minutes=10)
     asks = past_asks(
         [
             _ask("a", "open"),
@@ -43,6 +71,17 @@ def test_how_an_ask_ended() -> None:
         "e": "expired",
         "f": "answered",
     }
+    # the answer text is kept only on an ask that ended answered (#1045)
+    assert {ask.id: ask.answer for ask in asks} == {
+        "b": None,
+        "c": None,
+        "d": None,
+        "e": None,
+        "f": "later",
+    }
+    by_id = {ask.id: ask for ask in asks}
+    assert by_id["f"].answered_at == answered_at, "when the answer came in (#1046, rule 17)"
+    assert by_id["b"].answered_at is None
 
 
 def test_recent_keeps_the_window_and_the_limit_newest_first() -> None:
@@ -86,3 +125,168 @@ def test_short_different_questions_are_not_repeats() -> None:
         "Which dispatch does issue 685 refer to? I have no record of it.",
     )
     assert not similar("", "anything")
+
+
+def test_suggested_answers_rank_recency_over_old_frequency() -> None:
+    """#1045: an answer used once this week beats one used often half a year ago, and one prior
+    similar answer is enough."""
+    older = [
+        _answered(
+            f"old{i}",
+            f"Who should I assign to review issue {issue}?",
+            "Sam",
+            days=181 - i,
+        )
+        for i, issue in enumerate((600, 601, 602))
+    ]
+    past = past_asks([_answered("new", WHO, "me", days=2), *older])
+    assert suggested_answers(past, WHO_NEXT, (), NOW) == ("me", "Sam")
+
+
+def test_only_a_similar_answered_ask_suggests() -> None:
+    past = past_asks(
+        [
+            _answered("elsewhere", "What heart rate is too high?", "92 bpm", days=1),
+            _ask(
+                "dismissed",
+                "settled",
+                {"status": "dismissed", "result": None},
+                question=WHO,
+            ),
+            _ask("silent", "silent", question=WHO),
+        ]
+    )
+    assert suggested_answers(past, WHO_NEXT, (), NOW) == ()
+
+
+def test_a_shared_entry_loosens_the_similarity_a_suggested_answer_needs() -> None:
+    on_entry = _answered("on_entry", "Who should take over issue 685?", "me", about=("e1",))
+    past = past_asks([on_entry])
+    # shares "issue" and "685" but not its shape: similar only on the shared entry
+    looser = "Is issue 685 ready for review?"
+    assert suggested_answers(past, looser, (), NOW) == ()
+    assert suggested_answers(past, looser, ("e1",), NOW) == ("me",)
+
+
+def test_suggested_answers_group_by_wording_and_keep_the_latest() -> None:
+    past = past_asks(
+        [
+            _answered("lower", WHO, "me", days=10),
+            _answered("upper", WHO, "Me", days=1),
+            _answered("other", WHO, " Sam ", days=5),
+        ]
+    )
+    # "me" twice sums above "Sam" once, and the latest original wording is the one shown
+    assert suggested_answers(past, WHO_NEXT, (), NOW) == ("Me", "Sam")
+
+
+def test_suggested_answers_stop_at_the_limit_and_drop_decayed_away_ones() -> None:
+    past = past_asks(
+        [
+            _answered(f"l{i}", WHO, answer, days=i + 1)
+            for i, answer in enumerate(("me", "Sam", "Alex", "Kim"))
+        ]
+        + [_answered("ancient", WHO, "Robin", days=730)]
+    )
+    assert suggested_answers(past, WHO, (), NOW) == ("me", "Sam", "Alex")
+
+
+def test_the_same_question_about_different_items_suggests() -> None:
+    """#1045's own case: "who should I assign …" about two issues with different titles and
+    numbers shares only the question's shape, which is what makes a past answer fit."""
+    past = past_asks(
+        [_answered("gmail", 'Who should I assign issue #1012 "Gmail import stalls" to?', "me")]
+    )
+    question = "Who should I assign issue #1020 “Calendar sync drops recurring events” to?"
+    assert suggested_answers(past, question, (), NOW) == ("me",)
+    unrelated = 'Should I close issue #1020 "Calendar sync drops recurring events"?'
+    assert suggested_answers(past, unrelated, (), NOW) == ()
+
+
+def test_a_different_verb_or_a_negation_is_not_the_same_shape() -> None:
+    """#1066 review F2: shapes must contain each other, and agree on negation."""
+    past = past_asks([_answered("book", "Should I book the flight to Paris?", "yes")])
+    assert suggested_answers(past, "Should I cancel the flight to Paris?", (), NOW) == ()
+    assert suggested_answers(past, "Should I not book the flight to Paris?", (), NOW) == ()
+    assert suggested_answers(past, "Should I book the flight to Paris on 3 May?", (), NOW) == (
+        "yes",
+    )
+
+
+def test_a_long_answer_is_no_quick_choice_and_asked_shows_it_short() -> None:
+    """#1066 review F3: a pasted paragraph is not offered, and ``ASKED`` clips it."""
+    long = "me, " + "and some reasons why " * 20
+    past = past_asks([_answered("long", WHO, long), _answered("two", WHO, "first\nsecond")])
+    assert suggested_answers(past, WHO_NEXT, (), NOW) == ()
+    shown = next(ask for ask in past if ask.id == "long").rendered()["answer"]
+    assert shown.endswith("…"), "the long answer itself is clipped (#1066 F6)"
+    assert "\n" not in shown
+    assert len(shown) <= ANSWER_CHARS
+
+
+def test_a_negation_inside_an_items_title_is_not_a_negated_question() -> None:
+    """#1066 review F4: negation is read on the shape, not the item's title."""
+    past = past_asks(
+        [_answered("n", 'Who should I assign issue #1012 "Notifications not delivered" to?', "me")]
+    )
+    question = 'Who should I assign issue #1020 "Calendar sync drops" to?'
+    assert suggested_answers(past, question, (), NOW) == ("me",)
+
+
+def test_the_filter_runs_before_the_cap() -> None:
+    """#1066 review F7: an answer left out (e.g. not cleared) makes room for the next one."""
+    past = past_asks(
+        [
+            _answered(f"l{i}", WHO, answer, days=i + 1)
+            for i, answer in enumerate(("me", "Sam", "Alex", "Kim"))
+        ]
+    )
+    kept = suggested_answers(past, WHO, (), NOW, allowed=lambda answer: answer != "Sam")
+    assert kept == ("me", "Alex", "Kim")
+
+
+def test_single_quoted_parenthesised_or_bracketed_titles_are_items_too() -> None:
+    """#1066 review F8."""
+    asked = "Who should I assign issue #1012 'Gmail import stalls' to?"
+    past = past_asks([_answered("q", asked, "me")])
+    titles = ("'Calendar sync drops recurring events'", "(Calendar sync drops)", "[Calendar sync]")
+    for title in titles:
+        assert suggested_answers(past, f"Who should I assign issue #1020 {title} to?", (), NOW) == (
+            "me",
+        ), title
+    # an apostrophe inside a word is not a quote
+    assert suggested_answers(past, "Who should I assign the team's issue to?", (), NOW) == ("me",)
+
+
+def test_a_quoted_title_with_an_apostrophe_is_one_item() -> None:
+    """#1066 review F9: the possessive's apostrophe does not close the quote."""
+    past = past_asks(
+        [_answered("q", "Who should I assign issue #1012 'Alex's onboarding guide' to?", "me")]
+    )
+    for title in ("'Bob's quarterly report'", "\u2018Bob\u2019s quarterly report\u2019"):
+        question = f"Who should I assign issue #1020 {title} to?"
+        assert suggested_answers(past, question, (), NOW) == ("me",), title
+
+
+def test_a_plural_possessive_title_is_one_item() -> None:
+    """#1066 review F10: "'students' rights'" ends at its last quote."""
+    asked = "Who should I assign issue #1012 'students' rights' to?"
+    past = past_asks([_answered("q", asked, "me")])
+    question = "Who should I assign issue #1020 'workers' obligations' to?"
+    assert suggested_answers(past, question, (), NOW) == ("me",)
+
+
+def test_whether_or_not_negates_nothing() -> None:
+    """#1066 review F11: "whether or not" asks both ways."""
+    past = past_asks([_answered("q", "Should I book the flight to Paris?", "yes")])
+    question = "Should I book the flight to Paris, whether or not it rains?"
+    assert suggested_answers(past, question, (), NOW) == ("yes",)
+
+
+def test_an_or_not_before_a_verb_still_negates() -> None:
+    """#1066 review F12: only a both-ways "or not" (ending a clause) is set aside."""
+    past = past_asks([_answered("q", "Should I include the invoice in the email?", "yes")])
+    negated = "Should I include the invoice in the email, or not send it yet?"
+    assert suggested_answers(past, negated, (), NOW) == ()
+    both_ways = "Should I include the invoice in the email or not?"
+    assert suggested_answers(past, both_ways, (), NOW) == ("yes",)

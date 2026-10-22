@@ -4,6 +4,8 @@ The App SDK applies the execution policy (a command below its tool's threshold i
 the dialog loop, `dialogs.py`) and reports the one outcome, so this module only validates the
 arguments, calls the store and adopts the change. EventKit calls are synchronous, so the write
 tools are ``runtime.local_tool`` handlers: the change and the command's outcome commit together.
+A domain refusal (an item outside PPMA's own calendar or list, a missing item) raises the SDK's
+``Refused``, which the runtime reports as ``rejected`` — the assertion that nothing was applied.
 """
 
 import asyncio
@@ -11,14 +13,14 @@ import sqlite3
 from datetime import datetime, timedelta
 from typing import Any, Self
 
-from ppma_bridge.sdk import AppRuntime, ToolCall
+from ppma_bridge.sdk import AppRuntime, Refused, ToolCall
 from ppma_bridge.sdk.dialogs import Asker, severity_kind
 from pydantic import Field, model_validator
 
 from ppma_contracts.base import ContractModel, NonEmptyStr, UtcDatetime
 from ppma_eventkit import local_state
 from ppma_eventkit.manifest import APP
-from ppma_eventkit.store import Event, Reminder, Store
+from ppma_eventkit.store import Event, NotFound, NotPpmaItem, Reminder, Store
 from ppma_eventkit.sync import event_payload, reminder_payload
 
 
@@ -104,9 +106,6 @@ def register(
 ) -> None:
     """Register this connector's tools and its ``ui.notify`` command on ``runtime``."""
 
-    # TODO(#551): rejected once the SDK supports it; until then a domain refusal raises
-    # (NotPpmaItem / NotFound) and the runtime reports it as `failed` with the message.
-
     @runtime.local_tool("eventkit.add_block")
     def add_block(call: ToolCall, conn: sqlite3.Connection) -> dict[str, Any]:
         args = AddBlock.model_validate(call.args)
@@ -117,14 +116,20 @@ def register(
     @runtime.local_tool("eventkit.move_block")
     def move_block(call: ToolCall, conn: sqlite3.Connection) -> dict[str, Any]:
         args = MoveBlock.model_validate(call.args)
-        event = store.move_event(args.id, args.start, args.end)
+        try:
+            event = store.move_event(args.id, args.start, args.end)
+        except (NotPpmaItem, NotFound) as exc:
+            raise Refused(str(exc)) from exc
         adopt(conn, state, call.command_id, item=event)
         return event_payload(event)
 
     @runtime.local_tool("eventkit.remove_block")
     def remove_block(call: ToolCall, conn: sqlite3.Connection) -> dict[str, Any]:
         item_id = ById.model_validate(call.args).id
-        store.remove_event(item_id)
+        try:
+            store.remove_event(item_id)
+        except (NotPpmaItem, NotFound) as exc:
+            raise Refused(str(exc)) from exc
         adopt(conn, state, call.command_id, removed=item_id)
         return {"id": item_id}
 
@@ -137,14 +142,20 @@ def register(
 
     @runtime.local_tool("eventkit.complete_reminder")
     def complete_reminder(call: ToolCall, conn: sqlite3.Connection) -> dict[str, Any]:
-        reminder = store.complete_reminder(ById.model_validate(call.args).id)
+        try:
+            reminder = store.complete_reminder(ById.model_validate(call.args).id)
+        except (NotPpmaItem, NotFound) as exc:
+            raise Refused(str(exc)) from exc
         adopt(conn, state, call.command_id, item=reminder)
         return reminder_payload(reminder)
 
     @runtime.local_tool("eventkit.remove_reminder")
     def remove_reminder(call: ToolCall, conn: sqlite3.Connection) -> dict[str, Any]:
         item_id = ById.model_validate(call.args).id
-        store.remove_reminder(item_id)
+        try:
+            store.remove_reminder(item_id)
+        except (NotPpmaItem, NotFound) as exc:
+            raise Refused(str(exc)) from exc
         adopt(conn, state, call.command_id, removed=item_id)
         return {"id": item_id}
 

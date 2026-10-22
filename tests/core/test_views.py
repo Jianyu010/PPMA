@@ -8,7 +8,7 @@ manifests round-trip, and unknown views, dispatches, decisions and manifests are
 
 import asyncio
 import itertools
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -20,9 +20,10 @@ from ppma.core.decisions import (
     DecisionKind,
     DispatchRequest,
 )
+from ppma.core.ingestor.proposal import WakeNote
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.surface.entry import Claim, Entry, Evidence, Lifecycle, Origin, Tier, Times
-from ppma.core.views import Views
+from ppma.core.views import WAKE_PREFIX, Views
 from ppma.hyper_agent.ports.harness import Budget
 from ppma.storage.adapters.memory import InMemoryEventLedger, InMemoryStateStore
 from ppma.storage.ports.read import CommitProvenance, StateRecord
@@ -366,6 +367,44 @@ def test_a_pending_wake_is_traced_to_its_event_once() -> None:
     assert read.count("decisions/d1") == 1
 
 
+def test_an_intake_commit_landing_between_the_reads_leaves_the_request_undone() -> None:
+    """#1040: a node and its wake land in one commit, but ``decided_on`` read the wake records
+    first and the node second, so a poll whose reads straddled that commit saw the node with no
+    wake and called the request ``done`` before the Commander had even been asked. The nodes are
+    read first: a node the poll saw was already committed when the poll read the wakes after it,
+    so an absent wake means the Commander consumed it, never that it was not written yet."""
+
+    async def run() -> set[str]:
+        state = InMemoryStateStore()
+        at = datetime(2026, 10, 21, tzinfo=UTC)
+        event, made = "req1", "d1"
+        provenance = CommitProvenance(actor="t", trigger="t", decision_id=None, basis=(), at=at)
+        listed = state.list
+
+        async def straddled(space: str, *, prefix: str = "") -> Sequence[StateRecord]:
+            found = await listed(space, prefix=prefix)
+            if prefix == WAKE_PREFIX:
+                # The intake commit lands right after the poll read the wake records.
+                await state.commit(
+                    "me",
+                    [
+                        StateChange(f"skeleton/nodes/{event}", {"node_id": event}),
+                        StateChange(records.decision_key(made), {"trigger": event}),
+                        StateChange(f"surface/wake/{made}", {"kinds": ["user_request"]}),
+                    ],
+                    provenance,
+                )
+            return found
+
+        state.list = straddled  # type: ignore[method-assign]  # land the commit between the reads
+        done = await Views(state).decided_on("me", ["req1"])
+        # The wake is pending now: the next poll, on the committed state, still says undone.
+        plain = await Views(state).decided_on("me", ["req1"])
+        return done | plain
+
+    assert asyncio.run(run()) == set()
+
+
 def test_the_latest_requests_are_read_back_from_near_the_head() -> None:
     """Review of #725 (F4): an install's ledger only grows; reading the newest requests back on a
     start reads back from the head, not the whole history."""
@@ -396,3 +435,32 @@ def test_the_latest_requests_are_read_back_from_near_the_head() -> None:
     texts, starts = asyncio.run(run())
     assert texts == ["q1", "q2"]
     assert min(starts) > 0, "the first 2000+ events were never read"
+
+
+def test_every_event_of_a_batch_waits_for_the_wake_its_intake_left() -> None:
+    """#1040 review: a batch intake's decision names only its first event as ``trigger``, so the
+    others read as done while the wake was still pending. The wake's ``events`` names them all."""
+
+    async def run() -> set[str]:
+        state = InMemoryStateStore()
+        at = datetime(2026, 10, 21, tzinfo=UTC)
+        provenance = CommitProvenance(actor="t", trigger="t", decision_id=None, basis=(), at=at)
+        await state.commit(
+            "me",
+            [
+                StateChange("skeleton/nodes/req1", {"node_id": "req1"}),
+                StateChange("skeleton/nodes/req2", {"node_id": "req2"}),
+                StateChange(records.decision_key("d1"), {"trigger": "req1"}),
+                # The intake's own writer: the wake names every event its commit recorded.
+                StateChange(
+                    f"{WAKE_PREFIX}d1",
+                    WakeNote(
+                        kinds=("user_request",), refs=(), at=at, events=("req1", "req2")
+                    ).model_dump(mode="json"),
+                ),
+            ],
+            provenance,
+        )
+        return await Views(state).decided_on("me", ["req1", "req2"])
+
+    assert asyncio.run(run()) == set()

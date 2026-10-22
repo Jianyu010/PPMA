@@ -31,7 +31,13 @@ class ExpiryPolicy:
     """How long after ``expires_at`` app silence is called (ADR-0011): an outcome may still
     arrive in this window, so the expiry timer is due at ``expires_at + grace``."""
 
+    def lifetime(self, type_: str) -> timedelta:
+        """The lifetime a command of ``type_`` gets when nothing set one: its per-type ttl, or
+        the default. A handler may set a shorter ``expires_at`` of its own, never a longer one
+        than this (#1043 caps a Commander-set ``ui.ask`` deadline at it)."""
+        per_type = _DEFAULT_PER_TYPE if self.per_type is None else self.per_type
+        return per_type.get(type_, self.default)
+
     def deadline(self, draft: CommandDraft, now: datetime) -> datetime:
         """The deadline for ``draft``: ``now`` plus its type's ttl, or the default."""
-        per_type = _DEFAULT_PER_TYPE if self.per_type is None else self.per_type
-        return now + per_type.get(draft.type, self.default)
+        return now + self.lifetime(draft.type)

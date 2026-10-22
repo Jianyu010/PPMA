@@ -9,6 +9,7 @@ sees of memory and the few rules that hold whatever a model answers:
 - ``verbs``: verbs as data over the primitives, the built-in nine, and ``apply_verb``.
 - ``categories``: the ten built-in categories and their rendering for the model.
 - ``render``: the external/internal split and the surface blocks (never the evidence).
+- ``layout``: the stable, append-only layout of a full surface (base plus changes, #677).
 - ``chunking``: packing a batch of events into chunks for batch intake.
 - ``size``: the surface size estimate behind the trim threshold.
 """
@@ -28,6 +29,15 @@ from ppma.core.surface.entry import (
     Origin,
     Tier,
     Times,
+)
+from ppma.core.surface.layout import (
+    IDLE_REBASE,
+    PRICE_RATIO,
+    SEPARATOR,
+    SURFACE_EXTERNAL,
+    SURFACE_INTERNAL,
+    StableSurface,
+    SurfaceLayouts,
 )
 from ppma.core.surface.primitives import (
     Actor,
@@ -50,6 +60,7 @@ from ppma.core.surface.primitives import (
 from ppma.core.surface.render import (
     DEFAULT_THRESHOLD,
     OpenWorkItem,
+    entry_line,
     estimate_tokens,
     render_entry,
     render_surface,
@@ -74,6 +85,11 @@ __all__ = [
     "BUILTIN_VERBS",
     "DEFAULT_THRESHOLD",
     "DEFAULT_TRIM_THRESHOLD",
+    "IDLE_REBASE",
+    "PRICE_RATIO",
+    "SEPARATOR",
+    "SURFACE_EXTERNAL",
+    "SURFACE_INTERNAL",
     "Actor",
     "Applied",
     "ArgSpec",
@@ -95,7 +111,9 @@ __all__ = [
     "OpenWorkItem",
     "Origin",
     "RetiredEntry",
+    "StableSurface",
     "SurfaceError",
+    "SurfaceLayouts",
     "Tier",
     "Times",
     "UnknownEntry",
@@ -108,6 +126,7 @@ __all__ = [
     "chunk",
     "create_entry",
     "derive_origin",
+    "entry_line",
     "estimate_tokens",
     "measure",
     "remove_link",

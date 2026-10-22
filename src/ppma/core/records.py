@@ -65,6 +65,18 @@ def stream_key(app: str) -> str:
     return f"{STREAMS_PREFIX}{app}"
 
 
+OUTAGES_PREFIX = "outages/"
+"""Prefix of the per-space stream outage records (``outages/<app>``), the Core's list of the
+entries a confirmed disconnect of ``app``'s command stream shaped, retired when the stream is
+ok again (#603). Not under ``streams/``: that prefix is app -> stream state the Commander
+reads (``core/commander/call.py``), where an outage record would pose as a fake app."""
+
+
+def outage_key(app: str) -> str:
+    """``outages/<app>``: the entries ``app``'s last confirmed disconnect surfaced."""
+    return f"{OUTAGES_PREFIX}{app}"
+
+
 def manifest_key(app: str) -> str:
     """``apps/<app>/manifest`` in ``SYSTEM_SPACE``."""
     return f"apps/{app}/manifest"

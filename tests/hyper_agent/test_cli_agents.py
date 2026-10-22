@@ -115,6 +115,45 @@ async def test_cli_prompt_uses_shared_text_attachment_cap() -> None:
 
 
 @pytest.mark.anyio
+async def test_missing_stored_attachment_does_not_spend_a_capped_take_call() -> None:
+    """#1085: a stored-file refusal happens before egress, so it must not consume the cap."""
+    from dataclasses import replace
+
+    from ppma.hyper_agent.adapters.agents.tally import CallCap, CappedAgent
+    from ppma.hyper_agent.ports import Attachment, AttachmentError
+
+    invocations: list[Invocation] = []
+
+    async def runner(call: Invocation) -> CompletedRun:
+        invocations.append(call)
+        return _streamed(call, b'{"type":"text","part":{"text":"OK"}}')
+
+    agent = CliAgent(
+        "opencode",
+        clock=lambda: datetime.now(UTC),
+        hidden=(),
+        run=runner,
+        sandbox=lambda argv, hidden, *, environ: tuple(argv),
+        files=lambda uri: None,
+    )
+    cap = CallCap(1)
+    capped = CappedAgent(agent, cap)
+    missing = replace(
+        _request(),
+        attachments=(Attachment("gone.png", "image/png", uri="files://sha256/" + "0" * 64),),
+    )
+    with pytest.raises(AttachmentError) as info:
+        await capped.ask(missing)
+    assert info.value.calls == 0
+    assert cap.render() == {"max_calls": 1, "sent": 0, "refused": 0}
+    assert invocations == []
+
+    answer = await capped.ask(_request())
+    assert answer.text == "OK"
+    assert cap.render() == {"max_calls": 1, "sent": 1, "refused": 0}
+
+
+@pytest.mark.anyio
 async def test_cli_reask_uses_remaining_budget_not_the_original_timeout() -> None:
     from dataclasses import replace
 

@@ -14,8 +14,9 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from ppma.core.ingestor.prompts import surface_blocks
+from ppma.core.ingestor.prompts import stable_surface_blocks, surface_blocks
 from ppma.core.surface.entry import Entries, Entry, ensure_utc
+from ppma.core.surface.layout import SurfaceLayouts
 from ppma.core.surface.render import OpenWorkItem, render_surface, split
 from ppma.core.surface.size import DEFAULT_TRIM_THRESHOLD, measure, resistance_level
 from ppma.hyper_agent.ports.ask import ContextBlock
@@ -122,6 +123,10 @@ class Surfaces:
     thresholds: Thresholds
     size_base: int = DEFAULT_TRIM_THRESHOLD
     """The base trim threshold: the unit of the resistance levels (#953)."""
+    space: str = ""
+    """The space the copy was loaded from; keys its stable-layout base (#677)."""
+    layouts: SurfaceLayouts | None = None
+    """The Core's layout registry: a full surface renders through it, a slice does not (#677)."""
     before: Entries = field(init=False)
     asked: tuple[int, int] | None = field(init=False, default=None)
     """The size and resistance level the last creating framing was given (#953), or None."""
@@ -133,10 +138,22 @@ class Surfaces:
         """The active entries by surface, ``(external, internal)``."""
         return split(self.entries.values(), self.thresholds)
 
-    def blocks(self) -> tuple[ContextBlock, ContextBlock]:
-        """``SURFACE_EXTERNAL`` and ``SURFACE_INTERNAL`` as they stand now."""
+    def blocks(
+        self, now: datetime | None = None, *, task: str = ""
+    ) -> tuple[ContextBlock, ContextBlock]:
+        """``SURFACE_EXTERNAL`` and ``SURFACE_INTERNAL`` as they stand now.
+
+        A full surface with a layout registry renders through the stable, append-only layout
+        (#677), so the base one ask carried is the prefix the next ask carries too. A view
+        without one — a trim slice (``only``), a bare working copy — renders plain; ``now`` is
+        the Core's clock and ``task`` the ask's, which keys the base (#1056 F1).
+        """
         external, internal = self.split()
-        return surface_blocks(external, internal, self.open_work)
+        if self.layouts is None or now is None:
+            return surface_blocks(external, internal, self.open_work)
+        return stable_surface_blocks(
+            self.space, external, internal, self.open_work, self.layouts, now, task=task
+        )
 
     def size(self) -> int:
         """The rendered size of both surfaces, in estimated tokens."""
@@ -145,16 +162,20 @@ class Surfaces:
             render_surface(external, self.open_work), render_surface(internal, self.open_work)
         )
 
-    def resistance(self, external: ContextBlock, internal: ContextBlock) -> int:
-        """How firmly jurisdiction is told to update rather than add (#953), measured on the
-        blocks the ask carries (no second render), and kept in ``asked`` for the proposal."""
-        size = measure(external.content, internal.content)
+    def resistance(self) -> int:
+        """How firmly jurisdiction is told to update rather than add (#953), kept in ``asked``
+        for the proposal. Measured on the plain surface, like the trim trigger: an ask may carry
+        the stable layout's base plus its changes log, which is not the surface's size (#1056
+        F2)."""
+        size = self.size()
         level = resistance_level(size, self.size_base)
         self.asked = (size, level)
         return level
 
     def only(self, ids: Sequence[str]) -> "Surfaces":
-        """A view of just the entries ``ids`` name, for a sliced trim's ask (#953)."""
+        """A view of just the entries ``ids`` name, for a sliced trim's ask (#953).
+
+        No layout registry: a slice is a partial view, never a base (#677)."""
         entries = {entry_id: self.entries[entry_id] for entry_id in ids}
         return Surfaces(entries, self.open_work, self.thresholds, self.size_base)
 
@@ -178,8 +199,16 @@ async def load(
     thresholds: Mapping[str, float],
     default: float,
     size_base: int = DEFAULT_TRIM_THRESHOLD,
+    layouts: SurfaceLayouts | None = None,
 ) -> Surfaces:
     """The space's surfaces: its entries and open work, with the thresholds in force."""
     entries = await load_entries(state, space)
     open_work = await load_open_work(state, space)
-    return Surfaces(entries, open_work, Thresholds(thresholds, default), size_base)
+    return Surfaces(
+        entries,
+        open_work,
+        Thresholds(thresholds, default),
+        size_base,
+        space=space,
+        layouts=layouts,
+    )

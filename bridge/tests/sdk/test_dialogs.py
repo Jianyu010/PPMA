@@ -308,7 +308,9 @@ async def test_a_question_carries_every_choice_its_effect_and_why(tmp_path: Path
     assert body["timeout_s"] == 30
 
 
-@pytest.mark.parametrize(("status", "expected"), [("later", LATER), ("closed", None)])
+@pytest.mark.parametrize(
+    ("status", "expected"), [("later", LATER), ("closed", None), ("dismissed", None)]
+)
 async def test_later_and_closed_are_told_apart(
     tmp_path: Path, status: str, expected: str | None
 ) -> None:
