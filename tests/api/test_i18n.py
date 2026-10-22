@@ -25,6 +25,16 @@ def test_zh_catalog_is_strict_json_and_invents_no_placeholder() -> None:
         assert chinese.strip(), english
 
 
+def test_zh_catalog_names_each_key_once() -> None:
+    """A repeated key is silent in JS and JSON (the last wins), so a later edit of one is lost."""
+    text = (ASSETS / "js" / "i18n" / "zh.js").read_text(encoding="utf-8")
+    body = text[text.index("export default") + len("export default") : text.rindex(";")]
+    seen: list[str] = []
+    json.loads(body, object_pairs_hook=lambda pairs: seen.extend(k for k, _ in pairs) or {})
+    repeated = sorted({key for key in seen if seen.count(key) > 1})
+    assert repeated == []
+
+
 def test_report_finds_t_tx_and_tn_keys() -> None:
     keys = i18n_report.keys()
     assert {"Language", "Settings", "{n} min ago"} <= keys

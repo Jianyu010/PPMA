@@ -639,6 +639,5 @@ export default {
   "PPMA reads {what} again, starting with {n} held event.": "PPMA 会重新读取{what}，先从被挡下的 {n} 条开始。",
   "PPMA reads {what} again, starting with {n} held events.": "PPMA 会重新读取{what}，先从被挡下的 {n} 条开始。",
   "PPMA reads {what} again from now on.": "从现在起 PPMA 会重新读取{what}。",
-  "Nothing from {name} is held back.": "{name} 的事件都没有被挡下。",
   "Nothing from {name} is held back.": "{name} 的事件都没有被挡下。"
 };
