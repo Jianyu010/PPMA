@@ -84,8 +84,9 @@ class SqliteStoreBase:
     per-instance in-memory database; pass a file path (the same one to several adapters) for
     durability. An injected ``connection`` is caller-owned and is **not** closed here.
 
-    Constructing a store may block for up to about ``busy_timeout`` seconds: the busy handler
-    waits under it and the WAL-switch retry sleeps are capped by it (#1216).
+    Constructing a store may block for up to about ``busy_timeout`` seconds in total: the
+    WAL-switch retry sleeps are capped by it and the schema's lock wait gets only what they left
+    (#1216).
     """
 
     _SCHEMA_SQL: str = ""
@@ -114,11 +115,19 @@ class SqliteStoreBase:
         self._close_task: asyncio.Task[None] | None = None
         self._inflight: set[asyncio.Future[Any]] = set()
         self._closed = False
+        # One deadline for the whole open (#1216): the schema's BEGIN IMMEDIATE waits only
+        # what the WAL-switch retries left, then later statements get the full timeout back.
+        deadline = time.monotonic() + busy_timeout
         with self._db_lock:
             self._conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout * 1000)}")
             self._conn.execute("PRAGMA foreign_keys = ON")
             self._switch_to_wal(busy_timeout)
-            self._create_schema()
+            remaining = max(0.0, deadline - time.monotonic())
+            self._conn.execute(f"PRAGMA busy_timeout = {int(remaining * 1000)}")
+            try:
+                self._create_schema()
+            finally:
+                self._conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout * 1000)}")
 
     def _switch_to_wal(self, busy_timeout: float) -> None:
         """Switch to WAL, retrying BUSY with a backoff bounded by ``busy_timeout`` (#1133, #1216).

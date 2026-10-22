@@ -356,6 +356,34 @@ def test_open_wal_retry_sleep_stays_within_busy_timeout(
     assert sum(sleeps) <= 0.05
 
 
+def test_contended_open_waits_about_busy_timeout_in_total(tmp_path: Path) -> None:
+    """A contended open gives up after about busy_timeout, not retries plus a second wait (#1216).
+
+    The WAL-switch retries spend part of the budget; the schema's ``BEGIN IMMEDIATE`` used to
+    wait a full ``busy_timeout`` of its own after them, so the open blocked about twice as long.
+    With a 0.4s timeout that was ~0.38s of retries plus ~0.4s; one deadline keeps it near 0.4s.
+    """
+    path = str(tmp_path / "ppma.db")
+    holder = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    start = time.monotonic()
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            SqliteStateStore(path, busy_timeout=0.4)
+        elapsed = time.monotonic() - start
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+    assert elapsed < 0.6
+
+
+def test_open_restores_the_configured_busy_timeout(tmp_path: Path) -> None:
+    """The schema phase's shortened wait does not stick: later statements wait the full timeout."""
+    store = SqliteStateStore(str(tmp_path / "ppma.db"), busy_timeout=2.0)
+    assert store._conn.execute("PRAGMA busy_timeout").fetchone()[0] == 2000
+    store._conn.close()
+
+
 class _CommitLockedConnection(sqlite3.Connection):
     """Injected connection whose COMMIT fails like a lock that outlived the busy handler (#1216)."""
 
