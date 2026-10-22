@@ -491,6 +491,68 @@ def test_render_names_urgent_changes_the_also_cap_left_out() -> None:
     assert f"{APP}.assignees_changed" in line
 
 
+def test_render_gives_an_omitted_type_that_never_came_in_a_row() -> None:
+    settled = fold(
+        [
+            pr(
+                "review_submitted",
+                i,
+                reviewer=f"r{i}",
+                review="COMMENTED",
+                review_id=i,
+                body="note",
+                truncated=False,
+            )
+            for i in range(26)
+        ]
+    ).report
+    assert settled.payload["also_omitted"] == 5
+    assert settled.payload["also_omitted_types"] == {f"{APP}.review_submitted": 5}
+    report = Change(
+        f"{APP}.checks_passed",
+        {
+            **pr("checks_passed", 0, checks="passing").payload,
+            "also_omitted": settled.payload["also_omitted"],
+            "also_omitted_types": settled.payload["also_omitted_types"],
+        },
+        T0,
+    )
+    result = replay.replay([report])
+    assert result.before == {f"{APP}.checks_passed": 1}
+    assert result.omitted == {f"{APP}.review_submitted": 5}
+    text = replay.render(result, asks_per_event=2.62, entries_per_event=0.56)
+    assert f"| `{APP}.checks_passed` | 1 | 1 | 0 | 0 | 0 | 0 |" in text
+    assert f"| `{APP}.review_submitted` | 0 | 0 | 0 | 5 | 0 | 0 |" in text
+    assert f"Left out of `also`: `{APP}.review_submitted` 5" in text
+    urgent = next(row for row in text.splitlines() if row.startswith("Urgent changes"))
+    assert urgent == "Urgent changes dropped: none; left out of `also`: none."
+    table = [
+        [cell.strip() for cell in row.split("|")[1:-1]]
+        for row in text.splitlines()
+        if row.startswith("|") and not row.startswith("|---")
+    ]
+    head, *types, all_ = table
+    assert head[0] == "type"
+    assert all_[0] == "**all**"
+    column = head.index("left out of `also`")
+    assert sum(int(row[column]) for row in types) == int(all_[column].strip("*"))
+
+
+def test_render_shows_an_old_reports_untyped_omissions() -> None:
+    settled = fold([local("commit_made", i, f"a{i}", f"subject {i}") for i in range(26)]).report
+    old = Change(
+        settled.type,
+        {k: v for k, v in settled.payload.items() if k != "also_omitted_types"},
+        settled.occurred_at,
+    )
+    result = replay.replay([old])
+    assert result.omitted == {"unknown": 5}
+    text = replay.render(result, asks_per_event=2.62, entries_per_event=0.56)
+    assert f"| `{APP}.commit_made` | 1 | 1 | {MAX_ALSO} | 0 | 0 | 0 |" in text
+    assert "| type not recorded | 0 | 0 | 0 | 5 | 0 | 0 |" in text
+    assert "Left out of `also`: type not recorded 5" in text
+
+
 def test_a_failure_on_an_older_head_does_not_name_the_report() -> None:
     folded = fold(
         [
