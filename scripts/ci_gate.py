@@ -105,7 +105,9 @@ CODEX_BLOCKING = re.compile(r"!\[P[01] Badge\]")
 MAINTAINER_ROLES = frozenset({"admin", "maintain"})
 API = os.environ.get("GITHUB_API_URL", "https://api.github.com")
 RETRY_5XX = frozenset({500, 502, 503, 504})  # a transient server error, worth one more read
-RETRY_DELAYS_S = (1.0, 2.0, 4.0)  # 4 tries in all for a read GitHub keeps answering with a 5xx
+RETRY_DELAYS_S = (1.0, 2.0, 4.0)  # 4 tries in all for a read GitHub keeps failing
+REVIEW_LOOKUPS = 2  # extra lookups of the review run when GitHub lists none for a reviewed head
+NOT_FROM_MAIN = "the OpenCode review of this commit did not come from main's review workflow"
 
 
 class BudgetSpent(Exception):
@@ -126,7 +128,8 @@ class GitHub:
         A read GitHub answers with a transient 5xx is retried with a short backoff: reads are
         idempotent (every ``GET``, and a GraphQL ``query``, never a ``mutation``), so another
         try cannot double an effect. A write is never retried — it may have landed — and nor is
-        a 4xx: GitHub answered, and the answer stands.
+        a 4xx: GitHub answered, and the answer stands. A read that times out or cannot connect
+        with time left is retried the same way (#1220).
         """
         url = path if path.startswith("http") else f"{API}/repos/{self.repo}{path}"
         data = json.dumps(body).encode() if body is not None else None
@@ -171,6 +174,9 @@ class GitHub:
                 # A call clipped to the time left that runs out is the budget, not a GitHub failure.
                 if deadline is not None and time.monotonic() >= deadline - 1:
                     raise BudgetSpent(f"{method} {path}") from exc
+                if attempt < len(backoffs):
+                    attempt += 1
+                    continue
                 raise
             return json.loads(raw) if raw else None
 
@@ -575,7 +581,7 @@ def review_problems(
         for run in runs
     )
     if not produced:
-        return ["the OpenCode review of this commit did not come from main's review workflow"]
+        return [NOT_FROM_MAIN]
     if since and str(latest.get("submitted_at") or "") < since:
         return ["the OpenCode review of this commit predates the PR's base change"]
     return []
@@ -771,6 +777,16 @@ def auto_problems(
     problems = tier1_problems(runs, required)
     reviews = gh.reviews(number)
     review_issues = review_problems(sha, reviews, gh.review_runs(sha), since)
+    for delay in RETRY_DELAYS_S[:REVIEW_LOOKUPS]:
+        # GitHub sometimes lists no run for a head that has one (#1220): look again a few times
+        # before saying so. Still not found, it stays a problem: the gate never passes on a guess.
+        if review_issues != [NOT_FROM_MAIN]:
+            break
+        if gh.deadline is not None and time.monotonic() + delay >= gh.deadline:
+            break  # the sweep's budget: the problem stands
+        print(f"auto: #{number}: no run of main's review workflow listed for it; looking again")
+        time.sleep(delay)
+        review_issues = review_problems(sha, reviews, gh.review_runs(sha), since)
     problems += review_issues
     threads = gh.threads(number)
     if not review_issues:

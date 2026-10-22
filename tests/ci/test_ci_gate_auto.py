@@ -929,6 +929,61 @@ def test_a_clipped_call_that_times_out_is_the_budget(monkeypatch: pytest.MonkeyP
         gh.call("GET", "/pulls/7")
 
 
+def test_a_read_that_times_out_once_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[str] = []
+
+    def flaky(request: urllib.request.Request, timeout: float) -> Any:
+        asked.append(request.get_method())
+        if len(asked) == 1:
+            raise TimeoutError("timed out")
+        return _Answer(b'{"number": 7}')
+
+    monkeypatch.setattr(urllib.request, "urlopen", flaky)
+    assert GitHub("o/r", "t").call("GET", "/pulls/7") == {"number": 7}
+    assert asked == ["GET", "GET"]
+
+
+def test_a_write_that_times_out_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[str] = []
+
+    def slow(request: urllib.request.Request, timeout: float) -> Any:
+        asked.append(request.get_method())
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(urllib.request, "urlopen", slow)
+    with pytest.raises(TimeoutError):
+        GitHub("o/r", "t").call("POST", "/issues/7/comments", {"body": "x"})
+    assert asked == ["POST"]
+
+
+def test_a_review_run_github_lists_late_still_clears_the_review(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gh = FakeGitHub()
+    answers: list[list[dict[str, Any]]] = [[], [dict(RUN)]]  # first answer spuriously empty
+
+    def review_runs(sha: str) -> list[dict[str, Any]]:
+        return answers.pop(0) if answers else [dict(RUN)]
+
+    monkeypatch.setattr(gh, "review_runs", review_runs)
+    assert _state(gh) == "success"
+
+
+def test_a_review_run_github_never_lists_keeps_it_pending(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gh = FakeGitHub()
+    looked: list[str] = []
+
+    def review_runs(sha: str) -> list[dict[str, Any]]:
+        looked.append(sha)
+        return []
+
+    monkeypatch.setattr(gh, "review_runs", review_runs)
+    assert "did not come from main's review workflow" in _reason(gh)
+    assert len(looked) == ci_gate.REVIEW_LOOKUPS + 1
+
+
 def test_the_sweep_stops_when_its_budget_is_spent() -> None:
     gh = FakeGitHub()
     gh.gates[SHA] = "automatic route: 1 unresolved Codex P0/P1 thread(s)"
