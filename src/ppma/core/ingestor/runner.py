@@ -31,6 +31,7 @@ from ppma.core.ingestor.applying import (
     user_request_fallback,
 )
 from ppma.core.ingestor.holding import apply_holding
+from ppma.core.ingestor.liveness import apply_stream_liveness
 from ppma.core.ingestor.proposal import Replay, SurfaceProposal, build
 from ppma.core.ingestor.shrink import shrink
 from ppma.core.ingestor.surfaces import Surfaces, Thresholds, load, load_open_work
@@ -207,6 +208,12 @@ class Runner:
                 now=now,
             )
         )
+        # #603: a reconnect retires what a confirmed disconnect surfaced, keyed on the stream
+        # state PPMA itself observed, never on the model's judgment.
+        stream_lines, stream_deltas = await apply_stream_liveness(
+            self.state, replay.space, replay.events, surfaces, now=now
+        )
+        lines.extend(stream_lines)
         for actor in user_actors([item.actor for item in replay.pending]):
             # Rule 14 (#691): the user's newer word replaces what it contradicts, once.
             lines.extend(supersede_contradicted(surfaces.entries, surfaces.before, actor))
@@ -234,6 +241,7 @@ class Runner:
             rationale="; ".join(lines) if lines else "nothing changed",
             used=registered.versions,
             relied_on=applications.relied_on,
+            extra_deltas=stream_deltas,
         )
 
 

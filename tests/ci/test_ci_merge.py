@@ -106,6 +106,8 @@ class FakeGitHub(GitHub):
             return list(self.pulls.values()) if "page=1" in path else []
         if path.startswith("/pulls?state=closed"):
             return []  # no newly merged PRs in these otherwise unrelated merge fixtures
+        if path.startswith("/actions/workflows/"):
+            return {"workflow_runs": []}  # no AI relevance verdict in these merge fixtures
         if path.startswith("/commits/") and "/check-runs" in path:
             sha = path.split("/")[2]
             pull = next(p for p in self.pulls.values() if p["head"]["sha"] == sha)
@@ -128,6 +130,8 @@ class FakeGitHub(GitHub):
             number = int(path.split("/")[2])
             return [{"filename": f} for f in self.pulls[number].get("files", ["src/x.py"])]
         if path.startswith("/pulls/") and "/files" in path:
+            return []
+        if path.startswith("/pulls/") and "/reviews" in path:
             return []
         if path.startswith("/pulls/"):
             pull = self.pulls[int(path.split("/")[2])]

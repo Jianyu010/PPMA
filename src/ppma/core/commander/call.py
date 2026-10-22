@@ -15,8 +15,9 @@ from datetime import datetime
 from pydantic import ValidationError
 
 from ppma.core.asking import now_block
-from ppma.core.commander import filter_ops, prompts
+from ppma.core.commander import failures, filter_ops, prompts
 from ppma.core.commander.asked import PastAsk, past_asks, recent
+from ppma.core.commander.failures import PastOutcome
 from ppma.core.commander.holding import TAKE_OPEN_PREFIX
 from ppma.core.commander.plan_ops import load_plans
 from ppma.core.commander.plans import Plan
@@ -42,6 +43,7 @@ from ppma.core.surface.render import OpenWorkItem, split
 from ppma.hyper_agent.ports.ask import ContextBlock
 from ppma.storage.ports.read import StateReader, StateRecord
 from ppma_contracts.manifest import AppManifest
+from ppma_contracts.standard import COMMAND_OUTCOME
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +95,9 @@ class SpaceView:
     ``None`` when the stream records were not read, so TOOLS marks no app."""
     asked: tuple[PastAsk, ...] = ()
     """Every finished ``ui.ask`` of the space, newest first (#690); ``recent`` picks the window."""
+    outcomes: tuple[PastOutcome, ...] = ()
+    """Every finished command and dispatch of the space that ended as issued or badly, newest
+    first (#1046); ``failures.recent`` picks the window."""
     take_open: dict[str, bool] = field(default_factory=dict)
     """Per app, the owner's pinned ``take_open`` (ADR-0039 point 7); unpinned apps default."""
     proactivity: Level = BALANCED
@@ -155,6 +160,7 @@ async def view(state: StateReader, registry: PluginRegistry, space: str) -> Spac
             for row in await state.list(space, prefix=STREAMS_PREFIX)
         },
         asked=past_asks(every.values()),
+        outcomes=failures.past_outcomes(every.values()),
         take_open=await load_take_open(state, space),
         proactivity=await load_proactivity(state, space),
         filters=await filter_ops.load(state, space),
@@ -209,6 +215,9 @@ def decide_blocks(
     asked = recent(space_view.asked, now)
     if asked:
         blocks.append(prompts.asked_block(asked))
+    recent_failures = failures.recent_failures(space_view.outcomes, now)
+    if recent_failures:
+        blocks.append(prompts.failures_block(recent_failures))
     blocks += [
         prompts.tools_block(
             render_tools(
@@ -235,18 +244,30 @@ def decide_labels(
     space_view: SpaceView, woke_by: WokeBy, *, now: datetime | None = None, fast: bool = False
 ) -> frozenset[str]:
     """What a ``command.decide`` ask carries (ADR-0033): the external surface, the entries the
-    wake names, the entries the open work and the recent asks (``now`` given) hang on, and the
-    answers on that work (an answered command's app replied with its own information)."""
+    wake names, the entries the open work and the recent asks and failures (``now`` given) hang
+    on, and the answers on that work (an answered command's app replied with its own
+    information)."""
     refs = [entry.entry_id for entry in space_view.external]
     refs.extend((*woke_by.plain_refs, *woke_by.newly_unplaced))
     refs.extend(entry_id for record in space_view.work.values() for entry_id in record.about)
+    shown_failures: tuple[PastOutcome, ...] = ()
     if now is not None:
         refs.extend(entry_id for ask in recent(space_view.asked, now) for entry_id in ask.about)
+        shown_failures = failures.recent_failures(space_view.outcomes, now)
+        refs.extend(entry_id for failure in shown_failures for entry_id in failure.about)
     shown = [ref for ref in dict.fromkeys(refs) if ref in space_view.entries]
     sources = (
         *entry_sources(space_view.entries, shown),
         *answer_sources(space_view.work.values(), about=woke_by.plain_refs),
         *space_view.event_sources,
+        # A listed failure's reason is the answering app's own words about its own tool (a
+        # settled record's answer, which answer_sources no longer counts), so the app counts
+        # as a source of this ask (#1046).
+        *(
+            EventSource(app=failure.app, type=COMMAND_OUTCOME)
+            for failure in shown_failures
+            if failure.app
+        ),
         # The filter blocks name senders, lists and labels of those apps' events (ADR-0042).
         # Only when the blocks are shown: an early (fast) ask never shows them.
         *(space_view.filters.sources() if space_view.filters.shown and not fast else ()),

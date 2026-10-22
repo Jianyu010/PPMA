@@ -17,6 +17,7 @@ def _ask(work_id: str, status: str, answer: Any = None, **fields: Any) -> WorkRe
         target="inbox",
         type=fields.pop("type", UI_ASK),
         issued_at=fields.pop("issued_at", NOW - timedelta(hours=1)),
+        answered_at=fields.pop("answered_at", NOW - timedelta(minutes=10) if answer else None),
         status=status,
         answer=answer,
         question=fields.pop("question", "Which dispatch did issue 685 mean?"),
@@ -25,6 +26,7 @@ def _ask(work_id: str, status: str, answer: Any = None, **fields: Any) -> WorkRe
 
 
 def test_how_an_ask_ended() -> None:
+    answered_at = NOW - timedelta(minutes=10)
     asks = past_asks(
         [
             _ask("a", "open"),
@@ -43,6 +45,9 @@ def test_how_an_ask_ended() -> None:
         "e": "expired",
         "f": "answered",
     }
+    by_id = {ask.id: ask for ask in asks}
+    assert by_id["f"].answered_at == answered_at, "when the answer came in (#1046, rule 17)"
+    assert by_id["b"].answered_at is None
 
 
 def test_recent_keeps_the_window_and_the_limit_newest_first() -> None:

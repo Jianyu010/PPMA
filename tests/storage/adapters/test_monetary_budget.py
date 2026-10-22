@@ -2,9 +2,10 @@
 
 import asyncio
 from collections.abc import Coroutine
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -631,5 +632,141 @@ def test_sqlite_implicit_rollback_preserves_original_error(tmp_path: Path) -> No
 
     try:
         asyncio.run(scenario())
+    finally:
+        connection.close()
+
+
+def test_revision_does_not_change_on_idempotent_or_refused_admission(tmp_path: Path) -> None:
+    """An uncommitted/refused request does not cause spurious periodic backups."""
+    import sqlite3
+
+    path = tmp_path / "ppma.sqlite"
+
+    async def scenario() -> None:
+        async with SqliteMonetaryBudget(path) as budget:
+            first = await _reserve(budget, "a")
+            with closing(sqlite3.connect(path)) as reader:
+                initial = reader.execute(
+                    "SELECT revision FROM budget_revision WHERE id = 1"
+                ).fetchone()
+                assert initial is not None
+                assert initial[0] == 3
+            assert await _reserve(budget, "a") == first
+            with pytest.raises(MonetaryBudgetExhausted):
+                await _reserve(budget, "rejected", amount=101)
+            with closing(sqlite3.connect(path)) as reader:
+                unchanged = reader.execute(
+                    "SELECT revision FROM budget_revision WHERE id = 1"
+                ).fetchone()
+                assert unchanged == initial
+            await budget.mark_unknown("a")
+            with closing(sqlite3.connect(path)) as reader:
+                changed = reader.execute(
+                    "SELECT revision FROM budget_revision WHERE id = 1"
+                ).fetchone()
+                assert changed is not None
+                assert changed[0] == initial[0] + 1
+
+    asyncio.run(scenario())
+
+
+def test_revision_setup_failure_closes_owned_connection_but_not_injected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F11: rejected revision migration cannot leak owned SQLite handles."""
+    import sqlite3
+
+    path = tmp_path / "budget.sqlite"
+    with closing(sqlite3.connect(path)) as connection:
+        connection.execute("CREATE TABLE budget_revision (id INTEGER PRIMARY KEY)")
+        connection.commit()
+
+    original = sqlite3.connect
+    opened: list[sqlite3.Connection] = []
+
+    def tracked_connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        connection = cast(sqlite3.Connection, original(*args, **kwargs))
+        opened.append(connection)
+        return connection
+
+    monkeypatch.setattr(sqlite3, "connect", tracked_connect)
+    with pytest.raises(ValueError, match="incompatible budget_revision schema"):
+        SqliteMonetaryBudget(path)
+    assert len(opened) == 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        opened[0].execute("SELECT 1")
+
+    external = original(path, check_same_thread=False, isolation_level=None)
+    try:
+        with pytest.raises(ValueError, match="incompatible budget_revision schema"):
+            SqliteMonetaryBudget(connection=external)
+        assert external.execute("SELECT 1").fetchone() == (1,)
+    finally:
+        external.close()
+
+
+def test_savepoint_begin_failure_closes_owned_budget_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """F12: the initial SAVEPOINT failure must not leak the owned SQLite handle."""
+    import sqlite3
+
+    original = sqlite3.connect
+    opened: list[sqlite3.Connection] = []
+
+    def deny_begin(
+        action: int,
+        operation: str | None,
+        _name: str | None,
+        _database: str | None,
+        _source: str | None,
+    ) -> int:
+        if action == sqlite3.SQLITE_SAVEPOINT and operation == "BEGIN":
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    def tracked_connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        connection = cast(sqlite3.Connection, original(*args, **kwargs))
+        connection.set_authorizer(deny_begin)
+        opened.append(connection)
+        return connection
+
+    monkeypatch.setattr(sqlite3, "connect", tracked_connect)
+    with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+        SqliteMonetaryBudget(tmp_path / "savepoint_denied.sqlite")
+    assert len(opened) == 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        opened[0].execute("SELECT 1")
+
+
+def test_rollback_failure_keeps_original_migration_error_on_injected_connection(
+    tmp_path: Path,
+) -> None:
+    """F13: failed cleanup cannot obscure schema rejection or close an injected handle."""
+    import sqlite3
+
+    path = tmp_path / "incompatible.sqlite"
+    with closing(sqlite3.connect(path)) as setup:
+        setup.execute("CREATE TABLE budget_revision (id INTEGER PRIMARY KEY)")
+        setup.commit()
+
+    connection = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+
+    def deny_rollback(
+        action: int,
+        operation: str | None,
+        _name: str | None,
+        _database: str | None,
+        _source: str | None,
+    ) -> int:
+        if action == sqlite3.SQLITE_SAVEPOINT and operation == "ROLLBACK":
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    connection.set_authorizer(deny_rollback)
+    try:
+        with pytest.raises(ValueError, match="incompatible budget_revision schema"):
+            SqliteMonetaryBudget(connection=connection)
+        assert connection.execute("SELECT 1").fetchone() == (1,)
     finally:
         connection.close()
