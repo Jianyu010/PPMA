@@ -444,6 +444,95 @@ def test_failed_schema_commit_rolls_back_and_raises(tmp_path: Path) -> None:
     conn.close()
 
 
+# ---------------------------------------------------------------- failed open cleanup (#1232)
+
+
+def test_failed_open_closes_the_connection_it_opened(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A store whose open fails closes the connection it opened itself (#1232).
+
+    The constructor's setup (pragmas, WAL switch, schema) used to propagate its error
+    leaving the connection the store had opened still holding its file descriptor.
+    The store must close what it opened itself, then re-raise.
+    """
+    path = str(tmp_path / "ppma.db")
+    holder = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    real_connect = sqlite3.connect
+    opened: list[sqlite3.Connection] = []
+
+    def capture_connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        connection: sqlite3.Connection = real_connect(*args, **kwargs)
+        opened.append(connection)
+        return connection
+
+    monkeypatch.setattr("ppma.storage.adapters._sqlite_common.sqlite3.connect", capture_connect)
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            SqliteStateStore(path, busy_timeout=0.05)
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+    assert len(opened) == 1
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        opened[0].execute("SELECT 1")
+
+
+def test_failed_open_leaves_an_injected_connection_open(tmp_path: Path) -> None:
+    """A failed open never closes an injected connection: it stays the caller's (#1232)."""
+    path = str(tmp_path / "ppma.db")
+    conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+    holder = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            SqliteStateStore(connection=conn, busy_timeout=0.05)
+    finally:
+        holder.execute("ROLLBACK")
+        holder.close()
+    assert conn.execute("SELECT 1").fetchone() == (1,)
+    assert conn.in_transaction is False
+    conn.close()
+
+
+class _RollbackRecordingConnection(sqlite3.Connection):
+    """Injected connection whose COMMIT fails and which records the wait ROLLBACK runs under."""
+
+    timeouts: dict[str, int]
+
+    def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
+        statement = sql.strip().upper()
+        if statement == "COMMIT":
+            raise sqlite3.OperationalError("database is locked")
+        if statement == "ROLLBACK":
+            self.timeouts["ROLLBACK"] = super().execute("PRAGMA busy_timeout").fetchone()[0]
+        return super().execute(sql, parameters)
+
+
+def test_rollback_after_a_failed_commit_runs_at_the_configured_busy_timeout(
+    tmp_path: Path,
+) -> None:
+    """The ROLLBACK after a failed schema COMMIT runs under the configured busy_timeout (#1232).
+
+    The rollback used to inherit the deadline-shortened wait installed for the COMMIT,
+    so a rollback that needed the busy handler was starved by whatever the open's
+    budget had left. The configured ``busy_timeout`` must be restored first.
+    """
+    conn = sqlite3.connect(
+        str(tmp_path / "ppma.db"),
+        check_same_thread=False,
+        isolation_level=None,
+        factory=_RollbackRecordingConnection,
+    )
+    conn.timeouts = {}
+    with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+        SqliteStateStore(connection=conn, busy_timeout=2.0)
+    assert conn.timeouts["ROLLBACK"] == 2000
+    assert conn.in_transaction is False
+    conn.close()
+
+
 # ---------------------------------------------------------------- follow across connections
 
 
