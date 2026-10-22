@@ -58,6 +58,7 @@ def _answered(
         "settled",
         {"status": "executed", "result": {"answer": answer, "option_index": option}},
         question=question,
+        options=() if option is None else (*(f"other {i}" for i in range(option)), answer),
         issued_at=NOW - timedelta(days=days),
         about=about,
     )
@@ -402,3 +403,42 @@ def test_free_text_never_accounts(answer: str) -> None:
     """Only a picked option can be a go-ahead; a typed reply fails closed (#1119 F12)."""
     (ask,) = past_asks([_answered("a1", "Book the 2pm slot?", answer, about=("e1",), option=None)])
     assert not accounts_for(ask)
+
+
+def test_a_later_typed_answer_that_does_not_refuse_keeps_the_pick() -> None:
+    """Free text cannot place, so it does not take back either; a typed refusal does (#1119
+    F14)."""
+    pick = _answered("a1", "Book the 2pm slot?", "Yes, book it", days=2, about=("e1",))
+    typed = _answered("a2", "Which room?", "the big one", days=1, about=("e1",), option=None)
+    assert accounted_entries(past_asks([typed, pick])) == {"e1"}
+    refusal = _answered("a3", "Sure?", "No, leave it", days=0.5, about=("e1",), option=None)
+    assert accounted_entries(past_asks([refusal, typed, pick])) == frozenset()
+
+
+def test_an_index_that_names_no_offered_option_is_no_pick() -> None:
+    """An index on an ask that offered no options, out of range, or with other text is free
+    text (#1119 F15)."""
+    no_options = _ask(
+        "a1",
+        "settled",
+        {"status": "executed", "result": {"answer": "Yes", "option_index": 0}},
+        about=("e1",),
+    )
+    wrong_text = _ask(
+        "a2",
+        "settled",
+        {"status": "executed", "result": {"answer": "Yes, and more", "option_index": 0}},
+        about=("e1",),
+        options=("Yes", "No"),
+    )
+    out_of_range = _ask(
+        "a3",
+        "settled",
+        {"status": "executed", "result": {"answer": "Yes", "option_index": 5}},
+        about=("e1",),
+        options=("Yes", "No"),
+    )
+    for record in (no_options, wrong_text, out_of_range):
+        (ask,) = past_asks([record])
+        assert ask.option is None
+        assert not accounts_for(ask)

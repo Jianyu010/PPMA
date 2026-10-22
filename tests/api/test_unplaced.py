@@ -23,6 +23,9 @@ from tests.api import system_helpers as v0
 ADD_BLOCK = "notes.add_block"
 PRESUPPOSES = "an invitation PPMA sent on the user's behalf"
 REPLY = "notes.reply_received"
+QUESTION = "Should I book the 2pm slot Alex accepted?"
+OPTIONS = ["yes, book it", "No, I never sent that", "don't book it"]
+"""The options PPMA's asks offer; an answer is picked by its index (#1119 F12, F15)."""
 
 
 def _unplaced_jurisdiction(*apply: dict[str, Any]) -> dict[str, Any]:
@@ -248,7 +251,7 @@ async def test_the_users_answer_to_an_ask_about_it_lets_ppma_act(tmp_path: Path)
                     {
                         "target": "notes",
                         "type": UI_ASK,
-                        "args": {"question": "Should I book the 2pm slot Alex accepted?"},
+                        "args": {"question": QUESTION, "options": OPTIONS},
                         "about": unplaced,
                         "confidence": 0.8,
                         "reason": "only the user knows",
@@ -290,7 +293,7 @@ async def test_an_ask_naming_the_entry_only_as_a_premise_also_places_it(tmp_path
             ask = {
                 "target": "notes",
                 "type": UI_ASK,
-                "args": {"question": "Should I book the 2pm slot Alex accepted?"},
+                "args": {"question": QUESTION, "options": OPTIONS},
                 "about": [],
                 "premises": unplaced,
                 "confidence": 0.8,
@@ -385,7 +388,7 @@ async def test_an_unanswered_or_denied_ask_does_not_place_the_entry(
                     {
                         "target": "notes",
                         "type": UI_ASK,
-                        "args": {"question": "Should I book the 2pm slot Alex accepted?"},
+                        "args": {"question": QUESTION, "options": OPTIONS},
                         "about": unplaced,
                         "confidence": 0.8,
                         "reason": "only the user knows",
@@ -410,7 +413,8 @@ async def test_an_unanswered_or_denied_ask_does_not_place_the_entry(
         await v0.register(app, v0.manifest())
         await v0.post(app, v0.event(REPLY, payload={"text": "2pm works"}))
         ask = (await v0.stream_until(app, lambda m: m.type == UI_ASK))[-1]
-        result = {"answer": answer, "option_index": 0} if answer is not None else None
+        picked = None if answer is None else OPTIONS.index(answer)
+        result = None if answer is None else {"answer": answer, "option_index": picked}
         await v0.post(app, v0.outcome(ask, status=status, result=result))
         notice = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY))[-1]
         assert ADD_BLOCK not in [m.type for m in await _commands(app)]

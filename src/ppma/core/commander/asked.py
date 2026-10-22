@@ -158,11 +158,18 @@ def _answer_text(record: WorkRecord) -> str | None:
 
 
 def _picked_option(record: WorkRecord) -> int | None:
-    """The offered option the user picked on an answered ``ui.ask`` record, if any."""
+    """The offered option the user picked on an answered ``ui.ask`` record: an ``option_index``
+    that names one of the options the ask offered, with the answer text of that option (#1119
+    F15). Any other index (no options offered, out of range, text that differs) is no pick."""
     answer = record.answer
     result = answer.get("result") if isinstance(answer, Mapping) else None
     index = result.get("option_index") if isinstance(result, Mapping) else None
-    return index if isinstance(index, int) and not isinstance(index, bool) else None
+    if not isinstance(index, int) or isinstance(index, bool):
+        return None
+    if not 0 <= index < len(record.options):
+        return None
+    text = _answer_text(record)
+    return index if text == record.options[index].strip() else None
 
 
 def past_asks(records: Iterable[WorkRecord]) -> tuple[PastAsk, ...]:
@@ -318,11 +325,14 @@ def accounted_entries(asks: Iterable[PastAsk]) -> frozenset[str]:
     """The entries the user's latest answer about each accounts for (#1119 F7). Answers are
     read in the order they came in, newest first (#1119 F9): the latest answered ask naming an
     entry decides it, so a later denial takes back what an earlier go-ahead placed. An answer
-    that carries no text decides nothing (#1119 F10)."""
+    that carries no text decides nothing (#1119 F10), nor does free text that does not refuse:
+    it cannot place, so it does not take back either; a typed refusal does (#1119 F14)."""
     answered = [ask for ask in asks if ask.ended == "answered" and ask.answer]
     answered.sort(key=lambda ask: (ask.answered_at or ask.asked_at, ask.id), reverse=True)
     decided: dict[str, bool] = {}
     for ask in answered:
+        if ask.option is None and not denies(ask.answer or ""):
+            continue  # free text that does not refuse decides nothing (#1119 F14)
         verdict = accounts_for(ask)
         for entry_id in ask.about:
             decided.setdefault(entry_id, verdict)

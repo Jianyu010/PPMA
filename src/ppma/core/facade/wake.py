@@ -733,6 +733,7 @@ class Wake:
                             event_sources=tuple(dict.fromkeys(event_sources)),
                             phase=phase,
                             question=ask_question(draft),
+                            options=ask_options(draft),
                         )
                     )
                 )
@@ -1095,6 +1096,14 @@ def ask_question(draft: CommandDraft) -> str:
     if draft.type != UI_ASK:
         return ""
     return str(draft.args.get("question", ""))
+
+
+def ask_options(draft: CommandDraft) -> tuple[str, ...]:
+    """The options a ``ui.ask`` offered, kept on its work record (#1119 F15); ``()`` otherwise."""
+    options = draft.args.get("options") if draft.type == UI_ASK else None
+    if not isinstance(options, list):
+        return ()
+    return tuple(str(option) for option in options)
 
 
 @dataclass(frozen=True, slots=True)
