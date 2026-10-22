@@ -56,6 +56,10 @@ night they are folded into one summary in AGENTS.md §2 and moved here
 - 2026-10-12 — **Demo take stability**: the Core never issues a command already past its deadline
   (in the demo: past a clock move's destination); the demo doorbell holds concurrent app messages
   and records each batch in a canonical order, so two takes record the same ledger.
+- 2026-10-12 — **Since the last nightly** (3 changes, in `docs/status-log.md`): The fixture-backed
+  health demo profile (#54) was built: SQLite stores, committed timers with restart reconciliation,
+  deterministic takes. The demo profile and its fixtures are gone since #278 and #113; the SQLite
+  stores and committed timers remain.
 - 2026-10-13 — **Demo notification severity**: built-in demo `ui.notify` commands now set
   `severity` explicitly rather than encoding it in the title. The S2 wake alert and the Friday
   training watch are `warning`; routine reminders and info notices are `info`. Titles no longer

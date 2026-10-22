@@ -91,6 +91,17 @@ def test_fold_keeps_the_newest_summaries() -> None:
     assert "summary 1." not in section
 
 
+def test_trimmed_summaries_move_to_the_log() -> None:
+    old = [summary(f"2026-10-{d:02d}", f"summary {d}.") for d in range(12, 0, -1)]
+    text = agents(entry("2026-10-18", "New (#9)"), *old)
+    result = fold(text, None, DAY, "New.", keep=10)
+    section = status(result.agents)
+    for d in range(1, 4):
+        assert f"summary {d}." not in section
+        assert f"summary {d}." in result.log  # trimmed, not deleted
+    assert result.log.index("summary 1.") < result.log.index("summary 2.")
+
+
 def test_fold_adds_to_the_log_in_date_order() -> None:
     first = fold(agents(entry("2026-10-15", "Early (#1)")), None, DAY, "One.")
     later = fold(
