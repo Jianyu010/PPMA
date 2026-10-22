@@ -12,9 +12,10 @@ from typing import Any
 
 import pytest
 
+from ppma.core.commander import exit_slice
 from ppma.core.commander.exit_slice import EXIT_SLICE_TOKENS
 from ppma.core.surface.entry import Entry, EventSource, Link, LinkKind
-from ppma.core.surface.render import estimate_tokens
+from ppma.core.surface.render import estimate_tokens, render_surface
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskRequest
 from ppma.storage.adapters.memory import InMemoryStateStore
@@ -121,6 +122,23 @@ def test_a_large_surface_is_sliced_under_the_budget_with_the_entrys_neighbourhoo
     shown = {row["id"]: row for row in json.loads(content)}
     # c1 is about s1 as well, so ENTRY already shows it: w1's line does not repeat it (#1187 F1).
     assert "open_work" not in shown["w1"]
+
+
+def test_a_sliced_check_renders_the_whole_surface_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#1228: the check asked ``fits`` and then ``select`` asked it again at its top, so every
+    sliced exit check rendered the whole external surface twice — huge on real spaces. The fit
+    is computed once now; only the slice itself is rendered after it."""
+    sizes: list[int] = []
+    real = render_surface
+
+    def counting(entries: Any, open_work: Any) -> str:
+        sizes.append(len(entries))
+        return real(entries, open_work)
+
+    monkeypatch.setattr(exit_slice, "render_surface", counting)
+    asyncio.run(_ask(filler=1500))
+    whole = 5 + 1500  # s1, t1, b1, w1, x1 and the filler: every seeded entry is external
+    assert sizes.count(whole) == 1
 
 
 def test_the_labels_count_only_what_the_slice_shows() -> None:

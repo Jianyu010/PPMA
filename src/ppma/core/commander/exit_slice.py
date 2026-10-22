@@ -103,15 +103,27 @@ def fits(external: Iterable[Entry], open_work: Work) -> bool:
 def select(entry: Entry, external: Iterable[Entry], open_work: Work) -> list[Entry]:
     """The external entries closest to ``entry``, rendered size within ``EXIT_SLICE_TOKENS``.
 
-    ``external`` is the external surface as split (bare holds already left out, #1112). The
-    entry itself is not among them: ``ENTRY`` shows it with its open work, so the slice carries
-    its neighbourhood only and an oversize line cannot blow the budget twice over (#1187).
-    The closest neighbour always stays, even alone over the budget: the check never reads
-    nothing but the entry.
+    ``external`` is the external surface as split (bare holds already left out, #1112). A
+    surface that fits is returned whole, so a caller that has not asked ``fits`` yet gets the
+    same answer both ways; otherwise ``slice_neighbours`` picks the neighbourhood.
     """
     external = list(external)
     if fits(external, open_work):
         return external  # the whole surface fits: nothing to choose
+    return slice_neighbours(entry, external, open_work)
+
+
+def slice_neighbours(entry: Entry, external: Iterable[Entry], open_work: Work) -> list[Entry]:
+    """The external entries closest to ``entry``, for a surface ``fits`` already rejected.
+
+    The caller has measured the whole surface against ``EXIT_SLICE_TOKENS`` (``fits``):
+    rendering it again just to choose the same slice would double the check's biggest cost
+    (#1228), so this helper assumes the answer was ``False``. The entry itself is not among
+    the neighbours: ``ENTRY`` shows it with its open work, so the slice carries its
+    neighbourhood only and an oversize line cannot blow the budget twice over (#1187). The
+    closest neighbour always stays, even alone over the budget: the check never reads nothing
+    but the entry.
+    """
     # The slice renders without the entry's own work (``ENTRY`` shows it, #1187 F1); scoring
     # below still reads the whole mapping, shared work included.
     work = slice_work(entry, open_work)
