@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import sqlite3
 from collections.abc import Sequence
+from datetime import UTC, datetime
 
 from ppma_bridge.sdk import AppRuntime
 
@@ -33,6 +33,10 @@ class Connector:
             raise ValueError("the same canonical vault was selected more than once")
         self.poll_seconds = poll_seconds
         self.states: dict[str, VaultState] = {}
+        self.last_attempt_at: str | None = None
+        self.last_success_at: str | None = None
+        self.last_error: str | None = None
+        self.last_counts: dict[str, dict[str, int]] = {}
         with runtime.transaction() as conn:
             conn.execute(
                 f"CREATE TABLE IF NOT EXISTS {_STATE_TABLE} "
@@ -46,25 +50,38 @@ class Connector:
 
     async def sync_once(self) -> int:
         """Poll each vault and commit its events and new cursor in the same SQLite transaction."""
+        self.last_attempt_at = datetime.now(UTC).isoformat()
         queued = 0
-        for vault_id, scanner in self.scanners.items():
-            previous = self.states[vault_id]
-            result = await asyncio.to_thread(scanner.observe, previous)
-            with self.runtime.transaction() as conn:
-                for change in result.changes:
-                    self.runtime.queue_event(
-                        conn,
-                        change.type,
-                        change.payload,
-                        occurred_at=change.occurred_at,
+        try:
+            for vault_id, scanner in self.scanners.items():
+                previous = self.states[vault_id]
+                result = await asyncio.to_thread(scanner.observe, previous)
+                with self.runtime.transaction() as conn:
+                    for change in result.changes:
+                        self.runtime.queue_event(
+                            conn,
+                            change.type,
+                            change.payload,
+                            occurred_at=change.occurred_at,
+                        )
+                    conn.execute(
+                        f"INSERT INTO {_STATE_TABLE} (vault_id, payload) VALUES (?, ?) "
+                        "ON CONFLICT(vault_id) DO UPDATE SET payload = excluded.payload",
+                        (vault_id, result.state.dump()),
                     )
-                conn.execute(
-                    f"INSERT INTO {_STATE_TABLE} (vault_id, payload) VALUES (?, ?) "
-                    "ON CONFLICT(vault_id) DO UPDATE SET payload = excluded.payload",
-                    (vault_id, result.state.dump()),
-                )
-            self.states[vault_id] = result.state
-            queued += len(result.changes)
+                self.states[vault_id] = result.state
+                self.last_counts[vault_id] = {
+                    "files": result.files,
+                    "tracked_notes": len(result.state.notes),
+                    "pending_files": len(result.state.pending),
+                    "missing_files": len(result.state.missing),
+                }
+                queued += len(result.changes)
+        except Exception as exc:
+            self.last_error = type(exc).__name__
+            raise
+        self.last_success_at = datetime.now(UTC).isoformat()
+        self.last_error = None
         return queued
 
     async def run(self) -> None:
