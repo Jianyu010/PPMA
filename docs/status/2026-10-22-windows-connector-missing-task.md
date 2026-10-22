@@ -1,0 +1,1 @@
+- 2026-10-22 — **Windows connector installs tolerate a missing scheduled task (#1074)**: The connector installer checks for the Task Scheduler executable and treats an absent per-user task as a normal first-install case, suppressing localized stderr through `cmd` while relying on the process exit code.
