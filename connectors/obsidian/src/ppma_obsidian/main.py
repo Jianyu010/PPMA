@@ -65,9 +65,7 @@ def build(
     )
     runtime = AppRuntime(MANIFEST, placeholder, data_dir / "app.db")
     connector = Connector(runtime, scanners, poll_seconds=poll_seconds)
-    pairing = NativePairing(
-        runtime, MANIFEST, data_dir / "app.db", address, kind="connector"
-    )
+    pairing = NativePairing(runtime, MANIFEST, data_dir / "app.db", address, kind="connector")
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
