@@ -1,0 +1,209 @@
+// Configure app → What PPMA holds back (#1149): the intake filters (ADR-0042) that keep app events
+// from PPMA before any model reads them, the ones the owner set and the ones PPMA learned. The app
+// grid lists every filter under the app it belongs to (the app part of its match); an app's
+// details list its own. Read from GET /_local/filters; Stop filtering is
+// POST /_local/filters/{id}/lift, which the Core commits as one decision (ADR-0042 Amendment 2).
+// The page never edits a filter itself.
+
+import { intakeFilters, PpmaError } from "./client.js";
+import { ago, fill, h } from "./dom.js";
+import { t, tn } from "./i18n.js";
+import { busyLabel } from "./pending.js";
+
+export const MAX_REREAD = 50; // ppma.core.filters.MAX_REREAD
+
+/** The app a filter belongs to: the part of its match before the colon (`code:*` → `code`). */
+export const appOf = (row) => String(row.match ?? "").split(":")[0];
+
+/**
+ * Render the filters into ``root`` and keep them current. With ``app``, only that app's filters;
+ * without, every filter grouped by app, each group named by ``appName(app)``. Returns ``redraw``,
+ * for when the names change, and ``reload``, which reads the filters again (skipped while a lift
+ * is on its way: the lift reloads when it answers).
+ */
+export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
+  const state = {
+    loaded: false,
+    rows: [],
+    error: null,
+    busy: null,
+    reread: {},
+    message: null,
+    // Whether the owner opened the stopped filters (#1156 F3): a redraw keeps it open.
+    openLifted: false,
+    // The newest read (#1156 F4): an older read that answers later is dropped.
+    reads: 0,
+    seen: null,
+  };
+
+  // Reads the filters; draws only when they changed, so a poll never rebuilds what the owner is
+  // using (F3). ``force`` draws anyway: a lift's answer is shown with the rows it changed.
+  const load = async ({ force = false } = {}) => {
+    const read = ++state.reads;
+    let rows = state.rows;
+    let error = null;
+    try {
+      const found = (await intakeFilters.list())?.filters ?? [];
+      rows = app === null ? found : found.filter((row) => appOf(row) === app);
+    } catch (failure) {
+      error = describe(failure);
+    }
+    if (read !== state.reads) return;
+    const seen = JSON.stringify([rows, error]);
+    if (!force && state.loaded && seen === state.seen) return;
+    state.rows = rows;
+    state.error = error;
+    state.seen = seen;
+    state.loaded = true;
+    draw();
+  };
+
+  const intro = (active) => {
+    if (!state.loaded) return t("Reading the filters…");
+    if (state.error) return t("PPMA could not show its filters: {reason}", { reason: state.error });
+    if (active.length > 0) return t("PPMA does not read these events when they come in. Stop a filter to have PPMA read them again.");
+    return app === null
+      ? t("Nothing is held back. PPMA reads every event your apps send.")
+      : t("Nothing from {name} is held back.", { name: appName(app) });
+  };
+
+  const draw = () => {
+    const active = state.rows.filter((row) => row.status === "active");
+    const lifted = state.rows.filter((row) => row.status !== "active");
+    const groups = [...new Set(active.map(appOf))].sort();
+    fill(
+      root,
+      h("h3", { class: "slot-title" }, t("What PPMA holds back")),
+      h("p", { class: "slot-sub" }, intro(active)),
+      app !== null
+        ? active.map(activeRow)
+        : groups.map((group) =>
+            h(
+              "div",
+              { "data-filters-app": group },
+              h("p", { class: "menu-label" }, appName(group)),
+              active.filter((row) => appOf(row) === group).map(activeRow),
+            ),
+          ),
+      message(),
+      lifted.length > 0 &&
+        h(
+          "details",
+          {
+            class: "pick-group",
+            "data-filters": "lifted",
+            open: state.openLifted,
+            ontoggle: (event) => {
+              state.openLifted = event.target.open;
+            },
+          },
+          h("summary", {}, tn(lifted.length, "{n} stopped filter", "{n} stopped filters")),
+          lifted.map(liftedRow),
+        ),
+    );
+  };
+
+  const heldCount = (row) => row.held?.held ?? 0;
+
+  const activeRow = (row) => {
+    const held = heldCount(row);
+    const busy = state.busy !== null;
+    const mine = state.busy === row.filter_id;
+    return h(
+      "div",
+      { class: "ask-row", "data-filter": row.filter_id },
+      h("p", { class: "ask-title" }, t("Holding back {what}", { what: row.holds ?? row.match })),
+      row.except?.length > 0 && h("p", { class: "hint" }, t("Still reads {what}", { what: row.except.join(t(", ")) })),
+      row.reason && h("p", { class: "hint" }, t("Why: {reason}", { reason: row.reason })),
+      h(
+        "p",
+        { class: "hint" },
+        row.set_by === "user" ? t("Set by you") : t("Learned by PPMA"),
+        " · ",
+        t("set {when}", { when: ago(row.installed_at) }),
+        " · ",
+        tn(held, "held {n} event", "held {n} events"),
+      ),
+      held > 0 &&
+        h(
+          "label",
+          { class: "check" },
+          h("input", {
+            type: "checkbox",
+            checked: Boolean(state.reread[row.filter_id]),
+            disabled: busy,
+            onchange: (event) => {
+              state.reread[row.filter_id] = event.target.checked;
+            },
+          }),
+          h("span", {}, tn(Math.min(held, MAX_REREAD), "Read the held event again", "Read the newest {n} held events again")),
+        ),
+      h(
+        "div",
+        { class: "row" },
+        h(
+          "button",
+          {
+            class: "btn",
+            type: "button",
+            "aria-label": t("Stop holding back {what}", { what: row.holds ?? row.match }),
+            disabled: busy,
+            onclick: () => lift(row),
+          },
+          busyLabel(mine, t("Stop filtering"), t("Stopping…")),
+        ),
+      ),
+    );
+  };
+
+  const liftedRow = (row) =>
+    h(
+      "div",
+      { class: "row", "data-filter": row.filter_id },
+      h(
+        "span",
+        {},
+        t("{what}: stopped {when}", { what: row.holds ?? row.match, when: row.lifted_at ? ago(row.lifted_at) : "" }),
+        row.lifted_reason ? ` (${row.lifted_reason})` : "",
+      ),
+    );
+
+  const message = () =>
+    state.message ? h("p", { class: `message ${state.message.tone}` }, state.message.text) : null;
+
+  const lift = async (row) => {
+    const reread = state.reread[row.filter_id] ? Math.min(heldCount(row), MAX_REREAD) : 0;
+    state.busy = row.filter_id;
+    state.message = null;
+    draw();
+    try {
+      const result = await intakeFilters.lift(row.filter_id, reread);
+      const what = row.holds ?? row.match;
+      state.message = {
+        tone: "ok",
+        text: result.released
+          ? tn(result.released, "PPMA reads {what} again, starting with {n} held event.", "PPMA reads {what} again, starting with {n} held events.", { what })
+          : t("PPMA reads {what} again from now on.", { what }),
+      };
+      delete state.reread[row.filter_id];
+    } catch (error) {
+      state.message = { tone: "error", text: describe(error) };
+    }
+    state.busy = null;
+    await load({ force: true });
+  };
+
+  draw();
+  load();
+  return {
+    redraw: draw,
+    reload: () => {
+      if (state.busy === null) load();
+    },
+  };
+}
+
+function describe(error) {
+  if (error instanceof PpmaError) return error.message;
+  return String(error?.message ?? error);
+}

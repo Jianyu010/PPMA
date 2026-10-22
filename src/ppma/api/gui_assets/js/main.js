@@ -28,7 +28,7 @@ const LANGUAGES_SUB = "English · 简体中文";
 const PAGES = {
   knows: { title: t("What PPMA knows"), eyebrow: t("About you"), render: renderKnows },
   model: { title: t("Configure your model"), render: renderModel },
-  apps: { title: t("Link your apps"), render: renderApps },
+  apps: { title: t("Configure app"), render: renderApps },
   privacy: { title: t("Privacy"), render: renderPrivacy },
   import: { title: t("Import"), render: renderImport },
   backup: { title: t("Backup and export"), render: renderBackup },
@@ -101,7 +101,7 @@ async function boot() {
 
   menu.append(
     menuItem("cpu", t("Configure your model"), t("Main agent and System-1"), () => openSheet("model")),
-    menuItem("link", t("Link your apps"), t("Connect apps through the bridge"), () => openSheet("apps")),
+    menuItem("link", t("Configure app"), t("Connect apps through the bridge"), () => openSheet("apps")),
     menuItem("shield", t("Privacy"), t("What apps and engines may see"), () => openSheet("privacy")),
     menuItem("import", t("Import"), t("Bring in what you already have"), () => openSheet("import")),
     menuItem("archive", t("Backup and export"), t("Keep a copy, take your data out"), () => openSheet("backup")),

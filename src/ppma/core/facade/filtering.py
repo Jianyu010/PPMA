@@ -10,6 +10,11 @@ with a NOOP-like decision naming the filter (so ``explain`` and recovery read th
 handled) and the filter's held tally. Every :data:`filters.PROBE_EVERY`-th match is let through
 instead, its count committed under a trigger that is not the event, so recovery still owes it. A
 filter the user set has no probe: they asked not to hear of those events (#1116).
+
+``Filtering.lift`` is the owner's *Stop filtering* (ADR-0042 Amendment 2, #1149): one decision,
+no model call, that applies the same lift op a Commander answer does, so the filter keeps one
+copy and only the Committer changes it. The decision names the owner; its released events are
+read again like a Commander lift's (recovery owes them until they are).
 """
 
 import asyncio
@@ -18,7 +23,10 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from ppma.core import filters
+from ppma.core.commander.filter_ops import FilterOp, FilterResult
+from ppma.core.commander.filter_ops import apply as apply_filters
 from ppma.core.commander.wakes import WAKE_PREFIX
+from ppma.core.core import FilterLift
 from ppma.core.decisions import ActivationDecision, BasisRef, Delta
 from ppma.core.facade.commits import Commit, decision
 from ppma.core.ingestor.progress import INGEST_PREFIX
@@ -29,6 +37,9 @@ from ppma.storage.ports.read import EventLedgerReader, StateReader
 from ppma_contracts.envelope import Message
 
 NOISE_WAKE_EVERY = timedelta(days=1)
+
+OWNER_LIFT_REASON = "the owner stopped this filter in Configure app"
+"""``lifted_reason`` of a filter the owner lifted (ADR-0042 Amendment 2)."""
 
 
 async def gate_tally(
@@ -219,9 +230,53 @@ class Filtering:
             return "gone"
         return "probe" if probe else "held"
 
+    async def lift(self, space: str, filter_id: str, *, reread: int = 0) -> FilterLift | None:
+        """Lift ``filter_id`` on the owner's word and read its newest ``reread`` held events
+        again (at most :data:`filters.MAX_REREAD`); ``None`` when it is not active.
+
+        No model call: the owner's own word needs no Commander, and a user's pinned filter is
+        lifted this way too (invariant 11 keeps learning from lifting it, not its owner)."""
+        state = self._commit.state
+        decision_id = self._ids()
+        op = FilterOp(
+            op="lift",
+            filter_id=filter_id,
+            reason=OWNER_LIFT_REASON,
+            reread=max(0, min(reread, filters.MAX_REREAD)),
+        )
+        lifted = FilterResult()
+
+        async def build(version: int) -> ActivationDecision:
+            nonlocal lifted
+            record = await state.get(space, filters.active_key(filter_id))
+            found = filters.parse_filter(record.value) if record is not None else None
+            if found is None or not found.active:
+                raise _FilterGone
+            lifted = await apply_filters(
+                state, space, (op,), decision_id=decision_id, now=self._commit.clock()
+            )
+            again = len(lifted.released)
+            return decision(
+                decision_id,
+                rationale=(
+                    f"the owner stopped intake filter {filter_id} ({found.match}) in Configure app"
+                    + (f", reading {again} held event(s) again" if again else "")
+                ),
+                basis=(BasisRef("owner", f"filter:{filter_id}"), BasisRef("filter", filter_id)),
+                deltas=lifted.deltas,
+                expected_version=version,
+            )
+
+        try:
+            await self._commit.apply(space, build, trigger=f"filter-lift:{filter_id}")
+        except _FilterGone:
+            return None
+        return FilterLift(decision_id, await self.released(space, lifted.released))
+
     async def report(self, space: str) -> list[dict[str, Any]]:
         """Every filter of ``space``, active first, with what it held: the owner's answer to
-        "why did PPMA not read X?" (``GET /_local/filters``)."""
+        "why did PPMA not read X?" (``GET /_local/filters``). ``holds`` and ``except`` are its
+        match and exceptions in the user's words, as Configure app shows them (#1149)."""
         state = self._commit.state
         found = await filters.load_filters(state, space)
         held = await filters.load_held(state, space)
@@ -231,6 +286,8 @@ class Filtering:
             rows.append(
                 {
                     **item.model_dump(mode="json"),
+                    "holds": filters.describe(item.match),
+                    "except": [filters.describe(pattern) for pattern in item.exceptions],
                     "held": tally.model_dump(mode="json") if tally is not None else None,
                 }
             )

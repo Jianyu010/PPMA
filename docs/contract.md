@@ -424,7 +424,8 @@ next to the GUI's local routes (docs/specs/ppma-app.md). They are **outside the 
 contract**: not in the route table, not versioned, not part of the published spec.
 They serve loopback clients only and the owner only (the contract's owner bearer token;
 any token under `--auth dev`). The observation routes are read-only; the explicit
-`POST /_local/events/read-again` operation below commits an owner-requested recovery.
+`POST /_local/events/read-again` and `POST /_local/filters/{filter_id}/lift` operations below
+commit an owner's request.
 The space defaults to `me`, the PPMA app's space.
 
 - `GET /_local/ledger?space=me&after=0&limit=200` → `{space, head, first, now, entries}`. A
@@ -493,6 +494,16 @@ The space defaults to `me`, the PPMA app's space.
   not bypass the engine's trust check and does not append a duplicate inbound event.
   Other permanent failures do not qualify. This is an **owner-triggered mutation**,
   not a read-only observation or a north contract extension.
+- `GET /_local/filters?space=me` → `{space, filters}`: every intake filter (ADR-0042), active
+  first: its record (`filter_id`, `match`, `exceptions`, `reason`, `status`, `set_by`,
+  `installed_at`, `lifted_at`, `lifted_by`, `lifted_reason`, `released`, …), `holds` and `except`
+  (the match and exceptions in the user's words) and `held` (what it held back, or `null`).
+- `POST /_local/filters/{filter_id}/lift?space=me` (optional body `{reread}`, 0–50, default 0) →
+  `{space, filter_id, decision_id, released}`: the owner's *Stop filtering* (ADR-0042 Amendment
+  2). The Core commits one decision, with no model call, that lifts the filter and names the
+  owner; the newest `reread` held events are queued again as ordinary background events.
+  `409` when the filter is already lifted, `404` when there is none, `422` for `reread` outside
+  0–50. An **owner-triggered mutation**, like the re-read above.
 - `GET /_local/export?space=me` → `application/zip` (`Content-Disposition: attachment`,
   `X-PPMA-Export-Version`): the owner's readable, plaintext copy of the space, versioned by
   `export_version` and laid out as `docs/specs/export-format.md` says (#462). `ppma export <path>`

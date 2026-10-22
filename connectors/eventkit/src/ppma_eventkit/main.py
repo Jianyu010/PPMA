@@ -1,4 +1,4 @@
-"""``ppma-eventkit``: run the connector on this Mac, then link it from PPMA's *Link your apps*.
+"""``ppma-eventkit``: run the connector on this Mac, then link it from PPMA's *Configure app*.
 
 It serves the standard local pairing routes (the App SDK's ``NativePairing``) and senses Calendar
 and Reminders on a poll. ``--fake`` runs on an in-memory store (for development and tests without

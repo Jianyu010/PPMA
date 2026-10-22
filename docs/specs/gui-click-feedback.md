@@ -56,7 +56,7 @@ call, the network, an OAuth sign-in, a backend restart, or a file transfer.
 | **Dismiss** | `POST /_local/feed/{id}/dismiss` | fast | spinner, "Dismissing this question…" | as above | "Dismissed. Waiting for PPMA to close it…"; then as above. |
 | **Why?** | `GET /_local/feed/{id}/why` | fast read | the panel opens and spins "Loading the reasons…" | read returns | the reasons are shown, or the error. |
 | **Details / Show less** | none | instant | the text expands or collapses | — | — |
-| **Link your apps** (empty state) | opens the panel | instant | the panel opens | — | — |
+| **Configure app** (empty state) | opens the panel | instant | the panel opens | — | — |
 
 ### Home screen: other cards
 
@@ -65,11 +65,11 @@ call, the network, an OAuth sign-in, a backend restart, or a file transfer.
 | Set-aside card **Choose what it may see** (`blocks.js`) | opens Privacy | instant | the panel opens and scrolls to the engines | — |
 | **Read again**, missed app events (`blocks.js`) | `POST /_local/events/read-again` | moderate | spins "Reading again…" and ignores a second click (it used to send two POSTs) | "Queued N app event(s)…" for 8 s / the error |
 | **Read again**, import (`blocks.js`) | `POST /_local/imports/{id}/again` | moderate | optimistic: the row goes and "Reading X again." shows (already so) | the row comes back with the error |
-| Orbit app bubble (`orbit.js`) | opens Link your apps | instant | — | — |
+| Orbit app bubble (`orbit.js`) | opens Configure app | instant | — | — |
 | Usage warning **×** (`usage.js`) | localStorage | instant | hides | — |
-| Home strip **Open / Link it / ×** (`pending.js`) | opens the panel / clears | instant | — | *Link it* opens Link your apps on the app picker |
+| Home strip **Open / Link it / ×** (`pending.js`) | opens the panel / clears | instant | — | *Link it* opens Configure app on the app picker |
 
-### Link your apps (`js/apps.js`): the model the owner pointed to
+### Configure app (`js/apps.js`): the model the owner pointed to
 
 | Control | Calls | Speed | Right away | Done when | Success / failure |
 |---|---|---|---|---|---|

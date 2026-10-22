@@ -246,7 +246,7 @@ reads.account.push(waiting, { app: "gmail", state: "connected", account: "person
 reads.available.push([], [{ candidate_id: "bridge:gmail", name: "Gmail" }]);
 for (let i = 0; i < 4 && tick; i++) await tick();
 const ended = tick === null;
-// "Link it" opens Link your apps on the picker and clears the strip.
+// "Link it" opens Configure app on the picker and clears the strip.
 activity("signin:gmail").action.run();
 const left = activity("signin:gmail");
 console.log(JSON.stringify({ seen, ended, hash: window.location.hash, left }));

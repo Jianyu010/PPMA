@@ -140,3 +140,36 @@ A user's standing request is better ground than any root, and it is theirs, not 
 
 Point 8's "an owner pin on a filter is not part of v0" is superseded for filters the user asks for;
 a learned filter is still lifted by the Commander on its own wakes.
+
+## Amendment 2 (2026-10-22, PPMA#1149)
+
+- Status: Accepted (owner, 2026-10-22, #1149: chose "Accept it" when asked)
+
+**Why.** #1116 asks that the owner can see and undo a filter they set. Point 8 and Amendment 1
+leave one way to undo a filter: ask PPMA, so a request wakes the Commander, which reads `FILTERS`
+and answers a lift. That costs a model call, is slower, and can be refused or misread. And no
+screen shows a filter PPMA learned, so a learned filter is invisible unless the owner reads
+`GET /_local/filters`.
+
+1. **The owner sees every filter.** The GUI's *Configure app* (formerly *Link your apps*) lists
+   the active filters from `GET /_local/filters`, each under the app it belongs to (the app part
+   of its `match`: `code:*` under the code app); an app's details list its own. It shows what
+   each holds and still reads, in the user's words (`describe` of the match and the exceptions,
+   served as `holds` and `except`), the reason, *Set by you* (`set_by: user`) or *Learned by
+   PPMA*, when it was set, and how many events it held. Lifted filters show
+   collapsed, with when and why. The owner placed it there, beside the app, not on Privacy.
+2. **The owner lifts one directly.** *Stop filtering* is `POST /_local/filters/{id}/lift`
+   `{reread}` (loopback and owner only, like every `/_local` route). The Core
+   (`Filtering.lift`, beside `Filtering.hold`) commits one decision with no model call: the
+   Commander's own `lift` op, applied through the Committer, so the record keeps one copy
+   (Amendment 1 point 4). The decision's rationale says the owner stopped the filter in
+   Configure app and its basis names `owner` `filter:<id>` and the filter, so `explain` reads the
+   owner's action; the record carries `lifted_by` (that decision) and `lifted_reason`.
+3. **Read again, bounded as before.** `reread` is at most 50 (point 7). The lift names the
+   released events and the Runtime queues them as ordinary background events once it commits, the
+   same as a Commander lift; recovery owes every released event not yet read.
+4. **Invariant 11 holds.** A user's pinned filter is lifted this way too: the owner's direct
+   action is their own word, not learning. A learned filter may be lifted the same way; the
+   Commander can learn it again only from new noise verdicts (point 3).
+
+Point 8's "lifts one by saying so" stays true; this adds a direct path that skips the Commander.

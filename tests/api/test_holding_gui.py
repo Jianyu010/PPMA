@@ -1,4 +1,4 @@
-"""Link your apps shows how PPMA appears in each app and pins take_open as the owner (#735)."""
+"""Configure app shows how PPMA appears in each app and pins take_open as the owner (#735)."""
 
 import json
 import shutil

@@ -138,7 +138,7 @@ def test_configured_runtime_preserves_the_original_gui(tmp_path: Path) -> None:
         main = client.get("/app/js/main.js").text
         for existing_view in (
             "Configure your model",
-            "Link your apps",
+            "Configure app",
             "Privacy",
             "Import",
             "renderFeed(feedRoot",

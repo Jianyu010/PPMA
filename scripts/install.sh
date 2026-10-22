@@ -269,7 +269,7 @@ PPMA_BIN="$(uv tool dir --bin)/ppma"
 [ -x "$PPMA_BIN" ] || die "ppma was not installed where expected ($PPMA_BIN)"
 
 # Connectors are offered, not installed (#543): their wheels go into the tool environment, and the
-# owner adds one from Link your apps, which installs it in the bridge. Core ppma depends on none.
+# owner adds one from Configure app, which installs it in the bridge. Core ppma depends on none.
 OFFER="$(uv tool dir)/ppma/share/ppma/connectors"
 rm -rf "$OFFER"
 mkdir -p "$OFFER"

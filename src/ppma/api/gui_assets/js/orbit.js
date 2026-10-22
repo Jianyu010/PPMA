@@ -103,7 +103,7 @@ export function renderOrbit(root, { onCount, openApps }) {
       node.cross.style.display = node.ok ? "none" : "";
       node.pulse.style.display = node.ok && !still ? "" : "none";
       node.el.title = t("{name}: {status}", { name: link.name, status: node.ok ? t("connected") : link.status_detail ?? link.status.replace("_", " ") });
-      node.el.setAttribute("aria-label", t("{name}, {status}. Open Link your apps.", { name: link.name, status: node.ok ? t("connected") : t("not connected") }));
+      node.el.setAttribute("aria-label", t("{name}, {status}. Open Configure app.", { name: link.name, status: node.ok ? t("connected") : t("not connected") }));
       fill(node.name, link.name);
     });
     for (const [id, node] of nodes) if (!seen.has(id)) node.leaving = true;

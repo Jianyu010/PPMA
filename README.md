@@ -63,7 +63,7 @@ What it does:
 
 Open PPMA like any other app. It starts its own PPMA in the background on `127.0.0.1:8765` and shows
 the feed; closing the window keeps PPMA running, and you quit from the menu bar / tray. The gear in the
-bottom-left corner opens *Configure your model*, *Link your apps* and *Import*. The screens and their
+bottom-left corner opens *Configure your model*, *Configure app* and *Import*. The screens and their
 backend seams are described in [`docs/specs/ppma-app.md`](docs/specs/ppma-app.md).
 
 **What works today:** the install, the app, and PPMA's core running behind it on the real path:
