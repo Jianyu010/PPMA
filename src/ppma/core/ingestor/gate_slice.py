@@ -57,12 +57,23 @@ _MIN_WORD = 3
 """Shorter words carry too little to be a closeness signal (the, a, id, …)."""
 
 _FILLER_WORDS = (
-    "a about an and as at be by for from i in is it its me my of on or our please ppma said says "
-    "so that the their they this to told user was we with you your"
+    "a about after against all always an and any are as at be because been before being between "
+    "both but by could did does during each every few for from had has have her him his how i in "
+    "into is it its just many me might more most much must my never not now of often on or other "
+    "our over per please ppma said says shall she should since so some still than that the their "
+    "them then there these they this those through to told too under until upon user via was we "
+    "were what when where which while who whom whose why will with within without would you your"
 )
 _FILLER = frozenset(_FILLER_WORDS.split())
+"""Words that carry grammar, not a claim (#1187): articles, pronouns, auxiliaries, modals,
+negations, prepositions, conjunctions, determiners, degree and time adverbs. A word shared
+between an event and an entry must name a thing, or it admits unrelated entries ("has" matched
+"Package has not arrived" to every "Note has no deadline")."""
 
 _WORD = re.compile(r"[\w']+", re.UNICODE)
+
+_CONTRACTION = re.compile(r"n't$|'s$|'m$|'re$|'ve$|'ll$|'d$|'$")
+"""The ending a contraction or possessive carries: ``don't`` → ``do``, ``john's`` → ``john``."""
 
 Work = Mapping[str, Sequence[OpenWorkItem]]
 
@@ -84,12 +95,17 @@ def _strings(value: object) -> Iterable[str]:
 def content_words(texts: Iterable[str]) -> frozenset[str]:
     """Content words and ids of ``texts``: case/width folded, filler and short words dropped.
 
-    Shared with the exit check's slice (``commander.exit_slice``, #1177)."""
+    A contraction or possessive counts as its stem (``it's`` → ``it``, ``john's`` → ``john``;
+    a typographic apostrophe reads as a plain one), so a shared ``don't`` is the filler ``do``,
+    not a content word, while ``john's`` still matches ``john``. Shared with the exit check's
+    slice (``commander.exit_slice``, #1177)."""
     found: set[str] = set()
     for text in texts:
-        for word in _WORD.findall(unicodedata.normalize("NFKC", text).casefold()):
-            if len(word) >= _MIN_WORD and word not in _FILLER:
-                found.add(word)
+        folded = unicodedata.normalize("NFKC", text).replace("\u2019", "'").casefold()
+        for word in _WORD.findall(folded):
+            stem = _CONTRACTION.sub("", word)
+            if len(stem) >= _MIN_WORD and stem not in _FILLER:
+                found.add(stem)
     return frozenset(found)
 
 

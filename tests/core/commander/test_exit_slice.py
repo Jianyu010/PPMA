@@ -11,13 +11,14 @@ import json
 from typing import Any
 
 from ppma.core.commander.exit_slice import EXIT_SLICE_TOKENS
-from ppma.core.surface.entry import Entry, Link, LinkKind
+from ppma.core.surface.entry import Entry, EventSource, Link, LinkKind
 from ppma.core.surface.render import estimate_tokens
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskRequest
 from ppma.storage.adapters.memory import InMemoryStateStore
 from ppma_contracts.manifest import EventTypeDecl
 from tests.core.commander.helpers import (
+    HEALTH,
     SPACE,
     clock,
     commander,
@@ -55,6 +56,7 @@ async def _ask(
     *,
     answered: bool = False,
     claim: str = "Resting heart rate 92 bpm",
+    claim_type: str = "health.reading",
     filler_text: str = UNRELATED,
     work_title: str = "ECG",
 ) -> AskRequest:
@@ -62,9 +64,16 @@ async def _ask(
     reading = EventTypeDecl(
         type="health.reading", description="r", payload_schema={}, sensitivity="general"
     )
-    await seed_system(state, (health_manifest().model_copy(update={"emits": (reading,)}),))
+    symptom = EventTypeDecl(
+        type="health.symptom", description="s", payload_schema={}, sensitivity="health"
+    )
+    await seed_system(state, (health_manifest().model_copy(update={"emits": (reading, symptom)}),))
     deltas: list[Any] = [
-        entry_delta(_linked("s1", claim, to="t1")),
+        entry_delta(
+            _linked("s1", claim, to="t1").model_copy(
+                update={"shaped_by": (EventSource(app=HEALTH, type=claim_type),)}
+            )
+        ),
         entry_delta(entry("t1", "Cardiology referral sent")),
         entry_delta(_linked("b1", "Cardiologist asked for a week of readings", to="s1")),
         entry_delta(entry("w1", "Wearable strap needs charging")),
@@ -98,10 +107,13 @@ def test_a_large_surface_is_sliced_under_the_budget_with_the_entrys_neighbourhoo
     request = asyncio.run(_ask(filler=1500))
     content, ids = _surface(request)
     assert estimate_tokens(content) <= EXIT_SLICE_TOKENS
-    # The entry itself, what it links to, what links to it, its open work's other entry.
-    assert {"s1", "t1", "b1", "w1"} <= set(ids)
+    # What it links to, what links to it, its open work's other entry; the entry itself is in
+    # ENTRY only (#1187), not repeated in SURFACE_EXTERNAL.
+    assert {"t1", "b1", "w1"} <= set(ids)
+    assert "s1" not in ids
     assert len(ids) < 1500
     entry_block = json.loads(next(b for b in request.context if b.label == "ENTRY").content)
+    assert entry_block["id"] == "s1"
     assert entry_block["open_work"][0]["id"] == "c1"
     shown = {row["id"]: row for row in json.loads(content)}
     assert shown["w1"]["open_work"][0]["id"] == "c1"
@@ -144,15 +156,39 @@ def test_common_words_alone_do_not_pull_unrelated_entries_in() -> None:
         )
     )
     _, ids = _surface(request)
-    assert {"s1", "t1", "b1", "w1"} <= set(ids)
+    assert {"t1", "b1", "w1"} <= set(ids)
     assert not any(entry_id.startswith("f") for entry_id in ids)
     assert request.sensitivity == frozenset({"general"})
 
 
-def test_the_expiring_entry_stays_even_alone_over_the_budget() -> None:
-    """#1177 F2: its line (with a huge open work item) is over the budget, smaller ones fit."""
-    request = asyncio.run(_ask(filler=0, work_title="step " * 8000))
+def test_one_shared_common_word_does_not_admit_unrelated_entries() -> None:
+    """#1187 F1: "has" is a common word, not a claim; sharing only it with the claim ("Package
+    has not arrived" vs "Note … has no deadline") is not closeness."""
+    request = asyncio.run(
+        _ask(
+            filler=1500,
+            claim="Package has not arrived",
+            filler_text="Note {index} has no deadline",
+        )
+    )
     _, ids = _surface(request)
-    assert "s1" in ids
+    assert {"t1", "b1", "w1"} <= set(ids)
+    assert not any(entry_id.startswith("f") for entry_id in ids)
+    assert request.sensitivity == frozenset({"general"})
+
+
+def test_an_over_budget_expiring_entry_is_sent_once_only_in_entry() -> None:
+    """#1187 F2: its line (with a huge open work item) is over the budget and ENTRY already
+    shows it, so SURFACE_EXTERNAL stays within budget without repeating it, and the entry's
+    own labels still stamp the ask (rule 13)."""
+    request = asyncio.run(_ask(filler=0, work_title="step " * 8000, claim_type="health.symptom"))
+    content, ids = _surface(request)
+    assert "s1" not in ids
+    assert estimate_tokens(content) <= EXIT_SLICE_TOKENS
     entry_block = json.loads(next(b for b in request.context if b.label == "ENTRY").content)
     assert entry_block["id"] == "s1"
+    assert entry_block["open_work"][0]["id"] == "c1"
+    # The huge open work title is sent once: in ENTRY, not again in SURFACE_EXTERNAL.
+    assert sum(block.content.count("step ") for block in request.context) == 8000
+    # Rule 13: the entry's own labels count though the slice leaves it to ENTRY.
+    assert request.sensitivity == frozenset({"general", "health"})

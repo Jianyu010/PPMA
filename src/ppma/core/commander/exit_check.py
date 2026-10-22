@@ -1,7 +1,8 @@
 """The exit check: one short ask when an entry's ``until`` passed (spec §9, prompts doc §6).
 
 Context: ``NOW``, the entry with its links and open work (``ENTRY``), and ``SURFACE_EXTERNAL``:
-the whole external surface when it is small, else the entry's neighbourhood (``exit_slice``, #1169).
+the whole external surface when it is small, else the entry's neighbourhood without the entry
+itself, which ``ENTRY`` already shows (``exit_slice``, #1169, #1187).
 The verdict is ``keep`` (with a new ``until``), ``act`` (a full decision follows) or ``let_go``.
 A permanent failure of the ask is contained here like a failed wake: the verdict is ``keep``
 for another 24 hours with ``skipped`` set, so the facade records the failure and the entry is
@@ -74,6 +75,8 @@ async def check(
     basis.extend(BasisRef("plugin", ref) for ref in space_view.plugin_refs)
     try:
         shown = {entry_id, *(e.entry_id for e in shown_entries)}
+        # The entry itself is named first, so its labels still count for rule 13 though the
+        # slice leaves it to ``ENTRY`` (#1187).
         # The open work it shows carries its answers: an answering app's own information. Only
         # work hanging on a shown entry is rendered, so only its answers count (#1169).
         sources = (

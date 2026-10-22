@@ -7,7 +7,7 @@ keeps the external/internal split and never varies between two calls for the sam
 
 import pytest
 
-from ppma.core.ingestor.gate_slice import GATE_SLICE_TOKENS, blocks
+from ppma.core.ingestor.gate_slice import GATE_SLICE_TOKENS, blocks, content_words
 from ppma.core.ingestor.surfaces import Surfaces, Thresholds
 from ppma.core.surface.entry import Entry, Link, LinkKind
 from ppma.core.surface.size import measure
@@ -135,3 +135,13 @@ def test_the_closest_entry_stays_even_when_every_entry_is_over_the_budget() -> N
     ]
     external, internal = select(_surface(*big), message())
     assert len(external) + len(internal) == 1
+
+
+def test_common_words_and_contractions_are_not_content_words() -> None:
+    """#1187: ``has``, ``not`` and the like carry grammar, not a claim, and a contraction
+    counts as its stem (``it's`` → ``it``, ``don't`` → ``do``), so a shared ``don't`` is
+    filler; a possessive stem ("john's" → "john") still matches its plain form."""
+    assert content_words(("Package has not arrived",)) == frozenset({"package", "arrived"})
+    contraction = "It's the parcel\u2019s fault, don't blame me; she can\u2019t, won\u2019t"
+    assert content_words((contraction,)) == frozenset({"parcel", "fault", "blame"})
+    assert content_words(("John's car", "john")) == frozenset({"john", "car"})
