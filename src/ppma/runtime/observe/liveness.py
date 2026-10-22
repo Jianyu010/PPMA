@@ -112,8 +112,12 @@ class Liveness:
         """Record transitions only, including loss of streams remembered across a restart."""
         async with self._poll_lock:
             behind = await self._read_behind()
+            # Sorted: a set's iteration order is unspecified and varies with the process's
+            # hash seed, so streams observed in one poll would otherwise take their first
+            # status events' order — and the ULIDs minted for them — in an arbitrary order.
+            # Simultaneous transitions keep one ledger order (#1047).
             keys = set(self._stream) | set(self.delivery.listening)
-            for space, app in keys:
+            for space, app in sorted(keys):
                 if space in behind:
                     # Composing from a projection that may lag the ledger would append a
                     # transition the ledger already holds.
