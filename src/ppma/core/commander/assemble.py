@@ -220,6 +220,8 @@ class _Assembly:
             if entry.active and entry.unplaced is not None
         }
         self.woken_unplaced = tuple(ref for ref in woke_by.plain_refs if ref in self.unplaced)
+        self.model_drafts: list[CommandDraft] = []
+        """The drafts issued from the model's own commands (rule 18, the failure dedupe)."""
         self.told: set[str] = set()
         """Unplaced entries an issued ``ui.*`` command names in ``about`` or ``premises``."""
         self.told_for: set[str] = set()
@@ -452,6 +454,7 @@ class _Assembly:
             self.told.update(entry_id for entry_id in named if entry_id in self.unplaced)
             if meant_for != answered.target:
                 self.told_for.add(meant_for)
+        bound_about = self.bind(answered.about)
         self.commands.append(
             CommandDraft(
                 target=answered.target,
@@ -461,9 +464,9 @@ class _Assembly:
                 calibrated=False,
                 rationale=rationale if rationale is not None else answered.reason,
                 expires_at=self._capped(answered),
-                about=self.bind(answered.about),
+                about=bound_about,
                 asks_in_row=asks_in_row,
-                answers_to=self._answered_asks(self.bind(answered.about)),
+                answers_to=self._answered_asks(bound_about),
             )
         )
         index = len(self.commands) - 1
@@ -521,7 +524,7 @@ class _Assembly:
         ]
         for index, answered in enumerate(answers):
             if index not in later:
-                self.command(answered)
+                self._issue_model(answered)
         for index in later:
             answered = answers[index]
             went_out = [
@@ -533,7 +536,13 @@ class _Assembly:
             if went_out:
                 self.miss(f"{answered.target}.{answered.type}", WAITING_FOR_EFFECT)
             else:
-                self.command(answered)
+                self._issue_model(answered)
+
+    def _issue_model(self, answered: CommandAnswer) -> None:
+        """Issue one of the model's commands and remember its draft."""
+        before = len(self.commands)
+        if self.command(answered) and len(self.commands) > before:
+            self.model_drafts.append(self.commands[-1])
 
     def _same_work(self, notice: CommandAnswer, effect: CommandAnswer | CommandDraft) -> bool:
         """Whether a notice and an effect concern the same work.
@@ -546,8 +555,10 @@ class _Assembly:
         telling that app its own information is not claiming the effect (the flow-policy tests).
         """
         target = user_target(notice.target, notice.type, self._view.manifests, self._view.space)
-        shared = set(notice.about) & set(effect.about)
-        unbound = not notice.about or not effect.about
+        about = [entry_id for entry_id in notice.about if entry_id in self._view.entries]
+        effect_about = [entry_id for entry_id in effect.about if entry_id in self._view.entries]
+        shared = set(about) & set(effect_about)
+        unbound = not about or not effect_about
         if target == effect.target:
             return bool(shared) or unbound
         return target == INBOX_APP and (bool(shared) or unbound)
@@ -569,8 +580,9 @@ class _Assembly:
             if ask is None:
                 continue
             if any(
-                draft.type in NOTICE_TYPES and set(draft.about) & set(outcome.about)
-                for draft in self.commands
+                draft.type in NOTICE_TYPES
+                and (not draft.about or set(draft.about) & set(outcome.about))
+                for draft in self.model_drafts
             ):
                 continue  # the model already tells the user about this work (#1099 review F8)
             target = tell_target(self._view.space, ask.target)

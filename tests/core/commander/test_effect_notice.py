@@ -252,3 +252,21 @@ def test_the_core_does_not_repeat_a_failure_the_model_already_tells() -> None:
     proposal = asyncio.run(_assemble(decide(commands=[telling]), _answered_ask(), _failed()))
     assert [draft.type for draft in proposal.commands] == [UI_NOTIFY]
     assert proposal.commands[0].args["title"] == "Did not work"
+
+
+def test_a_notice_naming_no_surface_entry_is_held_like_an_unbound_one() -> None:
+    """#1099 review F12: an `about` that keeps nothing counts as unbound, not as other work."""
+    claim = command(HEALTH, UI_NOTIFY, {"title": "Done", "body": "ECG recorded."}, about=("nope",))
+    proposal = asyncio.run(
+        _assemble(
+            decide(commands=[command(HEALTH, RECORD_ECG, {"lead": "I"}, about=("s1",)), claim])
+        )
+    )
+    assert [draft.type for draft in proposal.commands] == [RECORD_ECG]
+
+
+def test_a_model_notice_without_an_entry_also_spares_the_core_failure_notice() -> None:
+    """#1099 review F8: the dedupe uses the same reading of `about` as rule 18."""
+    telling = command(HEALTH, UI_NOTIFY, {"title": "Did not work", "body": "No ECG."}, about=())
+    proposal = asyncio.run(_assemble(decide(commands=[telling]), _answered_ask(), _failed()))
+    assert [draft.args["title"] for draft in proposal.commands] == ["Did not work"]
