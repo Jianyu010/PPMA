@@ -12,15 +12,18 @@
   edit, and the move holds the sync lock across its read, write and receipt so no sync can see
   the new revision before it is recorded. A block with no etag has no conditional write and is
   refused rather than patched unconditionally, and a block deleted before the write can be
-  verified is an explained no-write refusal instead of the provider's bare 404. Recovery
+  verified — or before it was even read — is an explained no-write refusal instead of the
+  provider's bare 404. Recovery
   serializes the same way, and neither a read-back after a lost response nor crash recovery
   records a revision as the move's write when the block also changed beyond its instants since
   the write was prepared (the record the move read is kept as its baseline) or since sensing
   last saw it (title, status, recurrence) — a time zone changed without changing the instant
   counts too — so such an edit still becomes `gcal.event_changed`. The baseline outlives its
   handler until the SDK has committed that move's outcome, which is what makes it unnecessary,
-  so a crash in that window cannot fall back to the weaker sensed fact; a startup sweep drops
-  the decided ones. A 410 from the recovery read is the same explained failed outcome as a 404.
+  so a crash in that window cannot fall back to the weaker sensed fact; a sweep at startup and at
+  the start of each move drops the decided ones, so a long-lived process does not accumulate
+  them. A 410 from a recovery read — the move's or the add's — is the same explained failed
+  outcome as a 404.
   A later user edit still becomes `gcal.event_changed`.
   The offline `FakeCalendar` accepts `PATCH` (honouring `If-Match`) over both its transport and
   loopback modes and can drop its response or crash after applying it. Tests cover the move, the

@@ -1033,6 +1033,93 @@ async def test_recovery_reports_a_deleted_block_the_provider_answered_with_410(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("status", [404, 410])
+async def test_move_refuses_a_block_that_no_longer_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    """A block deleted before the move is explained, not a bare provider error (#1001 F17)."""
+    north, upstream = North(), FakeCalendar()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        identifier = await _add(upstream, runtime, connector)
+
+        async def gone(_upstream_id: str) -> dict[str, Any]:
+            raise ProviderError(status, "gone")
+
+        monkeypatch.setattr(connector.api, "get", gone)
+        request = move_command(identifier)
+        await runtime._handle_command(request)
+        outcome = runtime.recorded_outcome(request.id)
+        assert outcome is not None
+        assert outcome.payload["status"] == "rejected"
+        assert "no longer exists" in outcome.payload["detail"]
+        assert not any(method == "PATCH" for method, _ in upstream.requests)
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_successful_move_sweeps_earlier_decided_baselines(tmp_path: Path) -> None:
+    """A long-lived process drops decided baselines on the next move, not only at startup (F16)."""
+    north, upstream = North(), FakeCalendar()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        identifier = await _add(upstream, runtime, connector)
+        first = move_command(identifier)
+        await runtime._handle_command(first)
+        assert runtime.recorded_outcome(first.id) is not None
+        with runtime.transaction() as conn:
+            # The handler cannot drop its own row; the outcome only became visible afterwards.
+            assert [row[0] for row in conn.execute("SELECT command_id FROM gcal_moves")] == [
+                first.id
+            ]
+        second = move_command(identifier, start="2026-10-18T12:00:00Z", end="2026-10-18T13:00:00Z")
+        await runtime._handle_command(second)
+        with runtime.transaction() as conn:
+            # The sweep at the start of the second move dropped the decided row.
+            assert [row[0] for row in conn.execute("SELECT command_id FROM gcal_moves")] == [
+                second.id
+            ]
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_recovery_reports_an_added_block_the_provider_answered_with_410(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An interrupted add's 410 is the explained failed outcome, like the move's (#1001 F18)."""
+    north, upstream = North(), FakeCalendar()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    request = command()
+    try:
+        upstream.crash_after_insert = True
+        with pytest.raises(asyncio.CancelledError):
+            await runtime._handle_command(request)
+    finally:
+        runtime.close()
+        await client.aclose()
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+
+    async def gone(_identifier: str) -> dict[str, Any]:
+        raise ProviderError(410, "gone")
+
+    try:
+        monkeypatch.setattr(connector.api, "get", gone)
+        await runtime._recover()
+        outcome = runtime.recorded_outcome(request.id)
+        assert outcome is not None
+        assert outcome.payload["status"] == "failed"
+        assert "was not found" in outcome.payload["detail"]
+        assert len(upstream.inserts) == 1
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
 async def test_recovery_does_not_execute_a_move_of_an_event_ppma_did_not_create(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -185,7 +185,18 @@ class CalendarConnector:
         # One mover at a time with syncs: a sync that read the PATCH before the receipt committed
         # would report PPMA's own move as a user edit (#1001 F1).
         async with self._sync_lock:
-            current = await self.api.get(move.upstream_id)
+            # A move that succeeded keeps its baseline until the SDK commits its outcome, so
+            # decided rows are swept here too, not only at startup or on recovery (#1001 F16).
+            self._purge_decided_moves()
+            try:
+                current = await self.api.get(move.upstream_id)
+            except ProviderError as exc:
+                # A block deleted before the move starts answers 404 or 410 depending on the
+                # provider; that is an explained no-write outcome, not a bare provider error
+                # (#1001 F17).
+                if exc.status not in {404, 410}:
+                    raise
+                raise Refused("The Calendar block no longer exists; nothing was moved.") from exc
             if not self.owned(current):
                 raise Refused("Only a block PPMA created can be moved.")
             etag = current.get("etag")
@@ -377,7 +388,9 @@ class CalendarConnector:
             try:
                 record = await self.api.get(self.upstream_id(command.id))
             except ProviderError as exc:
-                if exc.status != 404:
+                # A deleted event answers 404 or 410 depending on the provider, as it does for
+                # an interrupted move (#1001 F15, F18).
+                if exc.status not in {404, 410}:
                     raise
                 return CommandOutcomePayload(
                     status=OutcomeStatus.FAILED,
