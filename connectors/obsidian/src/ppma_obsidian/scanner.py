@@ -24,6 +24,7 @@ DEFAULT_MAX_FILES = 5000
 DEFAULT_MAX_NOTE_BYTES = 1_000_000
 MAX_EXCERPT_CHARS = 800
 MAX_LINKS = 100
+MAX_LINK_TARGET_CHARS = 240
 MAX_TAGS = 100
 MAX_IGNORE_BYTES = 64 * 1024
 _ALWAYS_SKIP = frozenset({".obsidian", ".trash", ".git", "node_modules", "__pycache__"})
@@ -545,7 +546,7 @@ class Scanner:
                     targets.append((target, match.group(0)))
             for target, evidence in targets:
                 target = target.split("#", 1)[0].strip()
-                if not target or target in links:
+                if not target or len(target) > MAX_LINK_TARGET_CHARS or target in links:
                     continue
                 links.append(target)
                 relations.append(
