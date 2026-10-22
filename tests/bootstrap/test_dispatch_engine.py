@@ -32,8 +32,10 @@ def test_the_fallback_engine_is_the_main_slot_or_none_at_all() -> None:
     assert _fallback_engine_from(_Views()) == FallbackEngine()  # type: ignore[arg-type]
     unconfigured = EngineView(slot="main", kind=None, status="not_configured")
     assert _fallback_engine_from(_Views(unconfigured)) == FallbackEngine()  # type: ignore[arg-type]
-    named = _fallback_engine_from(  # type: ignore[arg-type]
-        _Views(EngineView(slot="main", kind="openai", model="llama", status="works"))
+    named = _fallback_engine_from(
+        _Views(  # type: ignore[arg-type]
+            EngineView(slot="main", kind="openai", model="llama", status="works")
+        )
     )
     assert (named.kind, named.slot, named.model) == ("openai", "main", "llama")
 
