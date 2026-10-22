@@ -1709,3 +1709,7 @@ night they are folded into one summary in AGENTS.md §2 and moved here
   with `calls = 0`, like the `data:` preflight failures in the same module. A capped take keeps
   the call it never sent, and a failed mission records no `sent_input` for a body the engine
   never received.
+- 2026-10-22 — **Obsidian has a read-only local-vault connector (#1000)**: the standalone App SDK
+  app watches only explicitly selected Markdown roots, emits debounced and deduplicated changes
+  with link provenance, and persists the cursor with its outbox events. Excerpts are opt-in and
+  personal-flow labelled; Windows real-vault acceptance remains required.
