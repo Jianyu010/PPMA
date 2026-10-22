@@ -50,3 +50,27 @@ is the default since #307; the pipeline and its memory kernel go with #278.
   surface, `editable` is always false (there is nothing to pin), origins map `user`/`app`
   as stated and everything else to `inferred` (ADR-0024's tolerant reader covers the values).
 - ARCHITECTURE.md §4–§5 (memory, surface) are rewritten around entries and surfaces (#278 S5).
+
+## Amendment 1 (Proposed 2026-10-22; #1122): an app's record stays until its app changes it
+
+Context: on 2026-10-22 EventKit reported "Tennis match with friends" 16:30–17:30 (`origin: app`,
+with its `event_id`). The user chose to move it to 17:30–18:30. Two `ingest.trim` passes then
+retired the app's entry as "stale" hours before its `until`, although the calendar still held the
+event and EventKit had reported no change. Point 5 let the Core retire any situation ("the Core
+may retire attention"), so the trim's model could. The Commander, left with an extracted entry
+and no `event_id`, could not issue `eventkit.move_block`.
+
+1. **An app's record states what the app holds** (primitives rule 10). Neither the user nor
+   another app retires an `origin: app` entry; only its own app does (or a typed rule acting on
+   that app's report, such as rule 15's `closed`). The user's wish to change what the app holds
+   is a request for a command to that app, not a retirement of the app's fact: a user's
+   `supersede` of an app's record is applied as a `contradict`, so the user's words are kept as
+   a new entry linked to the record, and the record stays.
+2. **The Core lets go of an app's situation only after its `until`.** The exit check's let-go
+   and a trim (the model's or `shrink`) may retire it once its `until` has passed, never
+   earlier. Only the app gives its record an `until` it did not have, or brings its `until`
+   forward or into the past (neither the Core nor the user's words may, or the next let-go would
+   retire it early); a user's correction that carries such an `until` applies without it. The model's verbs that would are
+   dropped and named in the rationale, as every refused primitive is.
+3. User-stated and inferred situations are unchanged: the Core may still retire their attention
+   at any time with a reason.

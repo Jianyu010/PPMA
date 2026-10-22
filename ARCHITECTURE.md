@@ -786,7 +786,9 @@ sliced trim are partial views and always render plain.
 `create_entry`, `set_claim`, `set_confidence`, `set_tier`, `set_until`, `add_evidence`,
 `add_link`, `remove_link`, `retire`. Ids must exist; a retired entry is read-only; an app's own
 record (`origin: app`) and the user's (`origin: user`) change only by that app or the user, while
-the Core may retire a situation's attention; `until` exists only on situations. **Verbs are data**
+the Core may retire a situation's attention, an app's only once its `until` has passed (an app's
+record is retired only by its app until then: rule 10, ADR-0025 Amendment 1, #1122); `until`
+exists only on situations. **Verbs are data**
 over the primitives (the built-in nine: `observe`, `reinforce`, `replace`, `supersede`,
 `contradict`, `promote`, `link`, `resolve`, `deactivate`), and **categories are data** the model
 reads (the built-in ten: `fact`, `goal`, `preference`, `pattern`, `relation`, `commitment`,

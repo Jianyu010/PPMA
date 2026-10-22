@@ -284,3 +284,115 @@ def test_an_answered_request_episode_is_retired_by_the_core() -> None:
     assert [e.entry_id for e in retired] == ["req"]
     assert entries["req"].lifecycle.reason == "answered by decision d1"
     assert all(entries[key].active for key in ("told", "planned", "other", "fact"))
+
+
+async def test_the_users_intent_never_retires_what_an_app_still_holds() -> None:
+    """#1122: "move tennis to 17:30" is a wish to change the calendar, not the calendar's fact."""
+    tennis = entry(
+        "tennis",
+        category="commitment",
+        text="Tennis match with friends 16:30-17:30",
+        data={"event_id": "7A0F6AF9:BCDE3ED5"},
+        origin=Origin.APP,
+        source_app="eventkit",
+        until=at(3),
+    )
+    ingestor, _, state = build(
+        {
+            "ingest.intake": intake(
+                record("commitment", "Tennis moved to 17:30-18:30"),
+                apply=(
+                    observe(0, 1.0),
+                    {
+                        "verb": "deactivate",
+                        "args": {"entry": "tennis", "reason": "the user moved tennis"},
+                        "reason": "stale",
+                    },
+                ),
+            )
+        }
+    )
+    await seed(state, tennis)
+    proposal = await ingestor.ingest(
+        SPACE, user_request("Move tennis to 17:30-18:30"), skip_gate=True, decision_id=DECISION
+    )
+    assert "tennis" not in entries_of(proposal)
+    assert "states what 'eventkit' holds" in proposal.rationale
+
+
+async def test_a_users_supersede_of_an_app_record_keeps_both_as_a_contradiction() -> None:
+    """#1122: the user's words are kept as a new entry; the app's record stays active."""
+    tennis = entry(
+        "tennis",
+        category="commitment",
+        text="Tennis match with friends 16:30-17:30",
+        data={"event_id": "7A0F6AF9:BCDE3ED5"},
+        origin=Origin.APP,
+        source_app="eventkit",
+        until=at(3),
+    )
+    supersede = {
+        "verb": "supersede",
+        "args": {"entry": "tennis", "text": "Tennis moved to 17:30-18:30", "confidence": 1.0},
+        "reason": "the user moved tennis",
+    }
+    ingestor, _, state = build({"ingest.intake": intake(apply=(supersede,))})
+    await seed(state, tennis)
+    proposal = await ingestor.ingest(
+        SPACE, user_request("Move tennis to 17:30-18:30"), skip_gate=True, decision_id=DECISION
+    )
+    made = entries_of(proposal)
+    new = next(e for entry_id, e in made.items() if entry_id != "tennis")
+    assert new.claim.text == "Tennis moved to 17:30-18:30"
+    assert new.active
+    assert [(link.kind.value, link.to) for link in new.links] == [("contradicts", "tennis")]
+    assert made["tennis"].active
+    assert made["tennis"].claim.data["event_id"] == "7A0F6AF9:BCDE3ED5"
+    assert "rule 10: kept eventkit's record, contradicted" in proposal.rationale
+
+
+async def test_a_users_correction_of_an_app_record_keeps_the_apps_until() -> None:
+    """#1122: an earlier ``until`` is left out; the user's correction of the claim still applies."""
+    tennis = entry(
+        "tennis",
+        category="commitment",
+        text="Tennis match with friends 16:30-17:30",
+        origin=Origin.APP,
+        source_app="eventkit",
+        until=at(3),
+    )
+    correct = {
+        "verb": "replace",
+        "args": {"entry": "tennis", "text": "Tennis at 17:00", "until": at(1).isoformat()},
+        "reason": "the user corrected the time",
+    }
+    ingestor, _, state = build({"ingest.intake": intake(apply=(correct,))})
+    await seed(state, tennis)
+    proposal = await ingestor.ingest(
+        SPACE, user_request("Tennis is at 17:00"), skip_gate=True, decision_id=DECISION
+    )
+    made = entries_of(proposal)["tennis"]
+    assert made.claim.text == "Tennis at 17:00"
+    assert made.until == at(3)
+    assert made.active
+    assert "rule 10: kept eventkit's until" in proposal.rationale
+
+
+async def test_the_users_words_never_give_an_app_record_without_an_end_one() -> None:
+    """F5 (#1122): an ``until`` on an app record with none is the app's to set."""
+    tennis = entry(
+        "tennis", category="commitment", text="Tennis", origin=Origin.APP, source_app="eventkit"
+    )
+    correct = {
+        "verb": "replace",
+        "args": {"entry": "tennis", "text": "Tennis at 17:00", "until": at(5).isoformat()},
+        "reason": "the user corrected the time",
+    }
+    ingestor, _, state = build({"ingest.intake": intake(apply=(correct,))})
+    await seed(state, tennis)
+    proposal = await ingestor.ingest(
+        SPACE, user_request("Tennis is at 17:00"), skip_gate=True, decision_id=DECISION
+    )
+    made = entries_of(proposal)["tennis"]
+    assert (made.claim.text, made.until) == ("Tennis at 17:00", None)
+    assert "rule 10: kept eventkit's until" in proposal.rationale

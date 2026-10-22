@@ -197,7 +197,11 @@ def test_rule4_an_app_entry_changes_only_by_its_app_or_the_user(name: str) -> No
         with pytest.raises(NotAuthorized):
             PROTECTED[name](entries, actor, "g1")
         assert entries["g1"] == before
-    for actor in (app_actor("health"), user_actor()):
+    # Rule 10: the user corrects an app's record but never retires it, nor gives it an end
+    # (#1122).
+    only_app = name in ("retire", "set_until")
+    owners = (app_actor("health"),) if only_app else (app_actor("health"), user_actor())
+    for actor in owners:
         entries = {}
         add(entries, core_actor(), entry_id="other")
         app_entry(entries, "health")
@@ -253,16 +257,46 @@ def test_rule4_the_core_actor_may_retire_a_situation_and_move_its_until() -> Non
     _app_episode(entries)
     moved = set_until(entries, core_actor(when=at(1)), "ep1", at(72))
     assert (moved.until, moved.times.last_changed) == (at(72), at(1))
-    assert set_until(entries, core_actor(), "ep1", None).until is None
-    retired = retire(entries, core_actor(when=at(2)), "ep1", "let go: nothing followed")
+    retired = retire(entries, core_actor(when=at(72)), "ep1", "let go: nothing followed")
     assert not retired.active
     assert retired.lifecycle.reason == "let go: nothing followed"
-    assert retired.times.last_changed == at(2)
+    assert retired.times.last_changed == at(72)
     # The same on what the user stated, once it is a situation.
     user_entry(entries)
     set_tier(entries, core_actor(), "u1", Tier.SITUATION, "for the test")
     assert set_until(entries, core_actor(), "u1", at(48)).until == at(48)
     assert not retire(entries, core_actor(), "u1", "trimmed").active
+
+
+def test_rule10_an_app_situation_stays_until_its_app_changes_it_or_its_time_passes() -> None:
+    """#1122: the user's wish or a trim never retires what the app still holds."""
+    entries: Entries = {}
+    _app_episode(entries)
+    set_until(entries, core_actor(), "ep1", at(72))
+    before = entries["ep1"]
+    for actor in (user_actor(), core_actor(when=at(2))):
+        with pytest.raises(NotAuthorized, match="states what 'health' holds"):
+            retire(entries, actor, "ep1", "the user moved it")
+    # Nor does the Core or the user bring its until forward, or set a past one, to get there.
+    for actor in (core_actor(), user_actor()):
+        for until in (at(48), at(-1)):
+            with pytest.raises(NotAuthorized, match="bring its until forward"):
+                set_until(entries, actor, "ep1", until)
+    assert entries["ep1"] == before
+    assert set_until(entries, user_actor(), "ep1", at(96)).until == at(96)
+    assert set_until(entries, core_actor(), "ep1", None).until is None
+    # With no end, only the app gives it one (F5): the next let-go would retire it.
+    for actor in (core_actor(), user_actor()):
+        with pytest.raises(NotAuthorized, match="give it an until"):
+            set_until(entries, actor, "ep1", at(200))
+    assert set_until(entries, app_actor("health"), "ep1", at(200)).until == at(200)
+    # An actor with no app is never an entry's own app (F6), even an app entry stored with no
+    # app (only a legacy or hand-built record: create_entry refuses one).
+    nobody = Actor(event_id="m1", at=at(300), source_app=None, user=False)
+    legacy: Entries = {"ep1": entries["ep1"].model_copy(update={"source_app": None})}
+    with pytest.raises(NotAuthorized, match="states what None holds"):
+        retire(legacy, nobody, "ep1", "a mission said so")
+    assert not retire(entries, app_actor("health"), "ep1", "deleted in the app").active
 
 
 def test_rule4_the_core_actor_may_not_change_an_app_situations_claim_or_confidence() -> None:
