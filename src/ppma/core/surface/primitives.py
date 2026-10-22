@@ -26,8 +26,8 @@ from the event, never from a model's arguments (spec §14 rules 4-6; plan §4.2 
 10. an APP entry states what its app holds, so it stays active until that app changes it
    (#1122): neither the user nor another app retires it, and the Core actor retires it only
    once its ``until`` has passed (a let-go, a trim letting go of what has run its course),
-   never earlier, nor brings its ``until`` forward to get there. The user's wish to change what
-   the app holds is a request for a command, not a retirement of the app's fact.
+   never earlier; only its app brings that ``until`` forward or into the past. The user's wish
+   to change what the app holds is a request for a command, not a retirement of the app's fact.
 """
 
 import math
@@ -157,11 +157,14 @@ def _not_held(entry: Entry, actor: Actor) -> None:
     )
 
 
+def _own_app(entry: Entry, actor: Actor) -> bool:
+    """Whether ``actor`` is the app whose own record ``entry`` is."""
+    return not actor.user and not actor.core and actor.source_app == entry.source_app
+
+
 def _app_record_stands(entry: Entry, actor: Actor) -> None:
     """Rule 10: an APP entry is retired by its own app, or by the Core once its time is past."""
-    if entry.origin is not Origin.APP:
-        return
-    if not actor.user and not actor.core and actor.source_app == entry.source_app:
+    if entry.origin is not Origin.APP or _own_app(entry, actor):
         return
     if actor.core and entry.until is not None and entry.until <= actor.at:
         return
@@ -325,15 +328,15 @@ def set_until(entries: Entries, actor: Actor, entry_id: str, until: datetime | N
     _not_held(entry, actor)
     _check_until(entry.tier, until)
     if (
-        actor.core
-        and entry.origin is Origin.APP
+        entry.origin is Origin.APP
+        and not _own_app(entry, actor)
         and until is not None
         and (until <= actor.at or (entry.until is not None and until < entry.until))
     ):
-        # Rule 10: the Core never brings an app's situation forward to let it go early.
+        # Rule 10: only its app brings an app's situation forward, so none lets it go early.
         raise NotAuthorized(
-            f"entry {entry.entry_id!r} is {entry.source_app!r}'s own record: the Core may not "
-            "bring its until forward"
+            f"entry {entry.entry_id!r} is {entry.source_app!r}'s own record: only "
+            f"{entry.source_app!r} may bring its until forward"
         )
     return _changed(entries, entry, actor, until=until)
 

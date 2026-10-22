@@ -447,7 +447,7 @@ async def test_rule_5_an_apps_record_changes_only_by_that_app_or_the_user(tmp_pa
         changed = (await v0.records(app, "surface/entries/"))[
             f"surface/entries/{entry['entry_id']}"
         ]
-        # Rule 10 (#1122): the user corrects the app's record but never retires it.
+        # Primitives rule 10 (#1122): the user corrects the app's record but never retires it.
         assert changed["lifecycle"]["state"] == "active"
         assert changed["origin"] == "app"
         assert changed["source_app"] == "notes"

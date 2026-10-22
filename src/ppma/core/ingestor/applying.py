@@ -14,7 +14,9 @@ is applied: an ``observe`` whose record names an existing entry's identity is re
 ``reinforce`` (#389), so the same thing is never observed twice; one naming held work (ADR-0039)
 always is, so the work keeps one entry and its holder (#792). An entry id that is a near miss of
 exactly one existing entry (a stripped ``:n`` suffix, case, or edit distance at most two) is
-repaired before the verb applies and the repair is named in the rationale (#961).
+repaired before the verb applies and the repair is named in the rationale (#961). A user's
+``supersede`` of an app's own record becomes a ``contradict`` (primitives rule 10, #1122): the
+user's words are kept as a new entry, and the app's record stays until the app changes it.
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -201,6 +203,10 @@ def apply_all(
                 # The redirect keeps only the record, so no repaired id reaches the verb.
                 application, repairs = redirect, ()
                 verb = verbs["reinforce"]
+        if application.verb == "supersede" and "contradict" in verbs:
+            kept = _user_contradicts_app(application, item.actor, entries, verbs["contradict"])
+            if kept is not None:
+                application, verb = kept, verbs["contradict"]
         for spec in verb.args:
             if spec.type != "entry_id":
                 continue
@@ -222,6 +228,23 @@ def apply_all(
             result = Dropped(result.verb, f"{result.reason} ({'; '.join(repairs)})")
         results.append(result)
     return Applications(tuple(results), tuple(relied))
+
+
+def _user_contradicts_app(
+    application: VerbApplication, actor: Actor, entries: Entries, contradict: Verb
+) -> VerbApplication | None:
+    """A user's ``supersede`` of an app's own record, as the ``contradict`` that keeps both.
+
+    Rule 10 forbids the retirement, which would drop the whole application and the user's words
+    with it; ``contradict`` keeps the arguments it takes and links the two entries instead.
+    """
+    target = entries.get(str(application.args.get("entry")))
+    if not actor.user or target is None or target.origin is not Origin.APP:
+        return None
+    names = {spec.name for spec in contradict.args}
+    args = {name: value for name, value in application.args.items() if name in names}
+    reason = f"{application.reason}; rule 10: kept {target.source_app}'s record, contradicted"
+    return VerbApplication(verb=contradict.name, args=args, reason=reason)
 
 
 _ORIGIN_RANK = {Origin.INFERRED: 0, Origin.EXTRACTED: 1, Origin.APP: 2, Origin.USER: 3}

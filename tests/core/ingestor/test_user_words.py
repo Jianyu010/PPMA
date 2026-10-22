@@ -318,3 +318,34 @@ async def test_the_users_intent_never_retires_what_an_app_still_holds() -> None:
     )
     assert "tennis" not in entries_of(proposal)
     assert "states what 'eventkit' holds" in proposal.rationale
+
+
+async def test_a_users_supersede_of_an_app_record_keeps_both_as_a_contradiction() -> None:
+    """#1122: the user's words are kept as a new entry; the app's record stays active."""
+    tennis = entry(
+        "tennis",
+        category="commitment",
+        text="Tennis match with friends 16:30-17:30",
+        data={"event_id": "7A0F6AF9:BCDE3ED5"},
+        origin=Origin.APP,
+        source_app="eventkit",
+        until=at(3),
+    )
+    supersede = {
+        "verb": "supersede",
+        "args": {"entry": "tennis", "text": "Tennis moved to 17:30-18:30", "confidence": 1.0},
+        "reason": "the user moved tennis",
+    }
+    ingestor, _, state = build({"ingest.intake": intake(apply=(supersede,))})
+    await seed(state, tennis)
+    proposal = await ingestor.ingest(
+        SPACE, user_request("Move tennis to 17:30-18:30"), skip_gate=True, decision_id=DECISION
+    )
+    made = entries_of(proposal)
+    new = next(e for entry_id, e in made.items() if entry_id != "tennis")
+    assert new.claim.text == "Tennis moved to 17:30-18:30"
+    assert new.active
+    assert [(link.kind.value, link.to) for link in new.links] == [("contradicts", "tennis")]
+    assert made["tennis"].active
+    assert made["tennis"].claim.data["event_id"] == "7A0F6AF9:BCDE3ED5"
+    assert "rule 10: kept eventkit's record, contradicted" in proposal.rationale

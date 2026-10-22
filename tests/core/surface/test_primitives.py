@@ -275,11 +275,13 @@ def test_rule10_an_app_situation_stays_until_its_app_changes_it_or_its_time_pass
     for actor in (user_actor(), core_actor(when=at(2))):
         with pytest.raises(NotAuthorized, match="states what 'health' holds"):
             retire(entries, actor, "ep1", "the user moved it")
-    # Nor does the Core bring its until forward, or set a past one, to get there.
-    for until in (at(48), at(-1)):
-        with pytest.raises(NotAuthorized, match="bring its until forward"):
-            set_until(entries, core_actor(), "ep1", until)
+    # Nor does the Core or the user bring its until forward, or set a past one, to get there.
+    for actor in (core_actor(), user_actor()):
+        for until in (at(48), at(-1)):
+            with pytest.raises(NotAuthorized, match="bring its until forward"):
+                set_until(entries, actor, "ep1", until)
     assert entries["ep1"] == before
+    assert set_until(entries, user_actor(), "ep1", at(96)).until == at(96)
     assert set_until(entries, core_actor(), "ep1", None).until is None
     with pytest.raises(NotAuthorized):
         set_until(entries, core_actor(when=at(3)), "ep1", at(2))
