@@ -733,13 +733,150 @@ def test_the_human_route_taking_over_during_a_write_gets_its_result_back() -> No
 
 def test_an_http_error_near_the_deadline_stays_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
     def refused(*args: Any, **kwargs: Any) -> Any:
-        raise urllib.error.HTTPError("u", 502, "bad gateway", Message(), None)
+        # A 4xx is GitHub answering for good; a retryable 5xx this near the deadline is the
+        # budget instead (test_a_backoff_that_would_pass_the_deadline_is_the_budget).
+        raise urllib.error.HTTPError("u", 403, "forbidden", Message(), None)
 
     monkeypatch.setattr(urllib.request, "urlopen", refused)
     gh = GitHub("o/r", "t")
     gh.deadline = time.monotonic() + 0.5
     with pytest.raises(urllib.error.HTTPError):
         gh.call("GET", "/pulls/7")
+
+
+class _Answer:
+    """What ``urlopen`` hands back: a context manager over one body."""
+
+    def __init__(self, raw: bytes) -> None:
+        self._raw = raw
+
+    def __enter__(self) -> _Answer:
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        return None
+
+    def read(self) -> bytes:
+        return self._raw
+
+
+def _serving(*replies: int | bytes) -> tuple[list[urllib.request.Request], Any]:
+    """A ``urlopen`` answering ``replies`` in order (an ``int`` raises that status code)."""
+    left: list[int | bytes] = list(replies)
+    asked: list[urllib.request.Request] = []
+
+    def urlopen(request: urllib.request.Request, timeout: float) -> Any:
+        asked.append(request)
+        reply = left.pop(0) if left else b"{}"
+        if isinstance(reply, int):
+            raise urllib.error.HTTPError(request.full_url, reply, "serving", Message(), None)
+        return _Answer(reply)
+
+    return asked, urlopen
+
+
+def test_a_transient_5xx_on_a_read_is_retried_until_it_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked, urlopen = _serving(500, b'{"number": 7}')
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    gh = GitHub("o/r", "t")
+    assert gh.call("GET", "/pulls/7") == {"number": 7}
+    assert [request.get_method() for request in asked] == ["GET", "GET"]
+
+
+def test_a_read_that_keeps_getting_5xx_raises_after_four_tries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr(time, "sleep", sleeps.append)  # the backoff takes no time in the test
+    asked, urlopen = _serving(*([500] * 5))
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    gh = GitHub("o/r", "t")
+    with pytest.raises(urllib.error.HTTPError) as raised:
+        gh.call("GET", f"/commits/{SHA}/pulls?per_page=100")  # the call #1208 failed on
+    assert raised.value.code == 500
+    assert len(asked) == 4
+    assert sleeps == [1.0, 2.0, 4.0]
+
+
+def test_open_pulls_fall_back_to_the_open_list_when_the_commit_route_keeps_failing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+    pulls = json.dumps(
+        [
+            {"number": 7, "state": "open", "head": {"sha": SHA}},
+            {"number": 8, "state": "open", "head": {"sha": "f" * 40}},
+        ]
+    ).encode()
+    asked, urlopen = _serving(*([500] * 4), pulls)
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    gh = GitHub("o/r", "t")
+    assert gh.open_pulls_with_head(SHA) == [7]
+    assert "/pulls?state=open" in asked[-1].full_url
+
+
+def test_open_pulls_do_not_hide_a_4xx(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked, urlopen = _serving(404)
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    gh = GitHub("o/r", "t")
+    with pytest.raises(urllib.error.HTTPError):
+        gh.open_pulls_with_head(SHA)
+    assert len(asked) == 1
+
+
+def test_a_5xx_on_a_graphql_query_is_retried_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked, urlopen = _serving(503, b'{"data": {}}')
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    gh = GitHub("o/r", "t")
+    body = {"query": "query($n:Int!){repository{pullRequest(number:$n){id}}}", "variables": {}}
+    assert gh.call("POST", "https://api.github.com/graphql", body) == {"data": {}}
+    assert [request.get_method() for request in asked] == ["POST", "POST"]
+
+
+def test_a_5xx_on_a_graphql_mutation_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked, urlopen = _serving(*([500] * 5))
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    gh = GitHub("o/r", "t")
+    body = {"query": "mutation($n:Int!){updatePullRequest(input:$n){clientMutationId}}"}
+    with pytest.raises(urllib.error.HTTPError):
+        gh.call("POST", "https://api.github.com/graphql", body)
+    assert len(asked) == 1
+
+
+def test_a_5xx_on_a_status_write_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked, urlopen = _serving(*([500] * 5))
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    gh = GitHub("o/r", "t")
+    with pytest.raises(urllib.error.HTTPError):
+        gh.status(SHA, "failure", "the gate failed")
+    assert [request.get_method() for request in asked] == ["POST"]
+
+
+def test_a_4xx_read_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked, urlopen = _serving(*([404] * 5))
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    gh = GitHub("o/r", "t")
+    with pytest.raises(urllib.error.HTTPError) as raised:
+        gh.call("GET", "/pulls/7")
+    assert raised.value.code == 404
+    assert len(asked) == 1
+
+
+def test_a_backoff_that_would_pass_the_deadline_is_the_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sleeps: list[float] = []
+    monkeypatch.setattr(time, "sleep", sleeps.append)  # a correct gate never reaches the sleep
+    asked, urlopen = _serving(*([500] * 5))
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    gh = GitHub("o/r", "t")
+    gh.deadline = time.monotonic() + 0.5  # less than the first backoff's 1 s
+    with pytest.raises(BudgetSpent):
+        gh.call("GET", "/pulls/7")
+    assert len(asked) == 1
+    assert sleeps == []
 
 
 def test_a_graphql_read_is_bounded_by_the_deadline() -> None:
