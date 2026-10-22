@@ -14,6 +14,7 @@ crash can lose a notification but never
 deliver a command whose decision is unrecorded.
 """
 
+import asyncio
 import copy
 import hashlib
 import logging
@@ -24,7 +25,7 @@ from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 from urllib.parse import unquote
 
-from ppma.core import records
+from ppma.core import changeability, records
 from ppma.core.calibration import tally_deltas
 from ppma.core.decisions import (
     ActivationDecision,
@@ -233,6 +234,8 @@ class Committer:
         self._observe = observe
         self._marked: set[str] = set()
         self._failure_runs = FailureRuns()
+        self._reports = asyncio.Lock()
+        """Serialises the newest-report check-then-write (#1123 review F4): one process commits."""
 
     @property
     def workers(self) -> bool:
@@ -269,7 +272,38 @@ class Committer:
         result = await self._ledger.append(message.space, message)
         if not result.duplicate:
             self._observed(LedgerObserved(entry=result.entry))
+        # A duplicate is noted too: a retry repairs a record a failed first attempt left out.
+        # The ledger's own copy is noted, never a re-sent payload it refused (review F10).
+        await self.note_changeability(result.entry.message)
         return result
+
+    async def note_changeability(self, message: Message) -> None:
+        """Keep the newest changeability report of the event's item, before any lane takes the
+        event in, so the newest report wins however far intake lags behind (#1123).
+
+        The event is already on the ledger, so a failure here never fails its ingress: it is
+        logged, and intake notes the event again before it takes it in, so a record a failed
+        write left out is repaired there (review F14). Noting an event twice changes nothing.
+        """
+        report = changeability.report_of(message)
+        if report is None:
+            return
+        key = changeability.record_key(message.space, report.app, report.item_id)
+        try:
+            async with self._reports:
+                existing = await self._state.get(records.SYSTEM_SPACE, key)
+                stored = changeability.parse(existing.value) if existing is not None else None
+                if stored is not None and (
+                    stored.event_id == report.event_id or not changeability.newer(report, stored)
+                ):
+                    return
+                await self.commit_system(
+                    (Delta(key=key, value=changeability.record_value(report)),),
+                    trigger=f"event:{message.id}",
+                    basis=(message.id,),
+                )
+        except Exception:
+            logger.exception("could not keep the changeability report of %s", message.id)
 
     async def store_file(
         self, space: str, data: bytes, *, mime_type: str, origin_uri: str | None = None

@@ -14,6 +14,7 @@ from datetime import datetime
 
 from pydantic import ValidationError
 
+from ppma.core import changeability
 from ppma.core.asking import now_block
 from ppma.core.commander import failures, filter_ops, prompts
 from ppma.core.commander.asked import PastAsk, past_asks, recent
@@ -32,11 +33,12 @@ from ppma.core.commander.work import (
 )
 from ppma.core.flow import state as flow_state
 from ppma.core.flow.labels import Labeller, entry_sources
+from ppma.core.ingestor.changeability import apply_newest
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.proactivity import DEFAULT as BALANCED
 from ppma.core.proactivity import Level
 from ppma.core.proactivity import load as load_proactivity
-from ppma.core.records import STREAMS_PREFIX
+from ppma.core.records import STREAMS_PREFIX, SYSTEM_SPACE
 from ppma.core.surface.entry import Entry, EventSource
 from ppma.core.surface.layout import SurfaceLayouts
 from ppma.core.surface.render import OpenWorkItem, split
@@ -136,8 +138,13 @@ def plan_items(plans: Iterable[Plan]) -> dict[str, list[OpenWorkItem]]:
 
 
 async def view(state: StateReader, registry: PluginRegistry, space: str) -> SpaceView:
-    """Read the space and the plug-ins: entries split by the thresholds, work, plans, tools."""
+    """Read the space and the plug-ins: entries split by the thresholds, work, plans, tools.
+
+    Entries read as the newest changeability report recorded for their item, however far
+    intake lags behind (#1123); intake commits that when it reaches the report.
+    """
     entries = await load_entries(state, space)
+    apply_newest(entries, await newest_reports(state, space))
     every = parse_all(await state.list(space, prefix=WORK_PREFIX))
     work = {work_id: record for work_id, record in every.items() if record.open}
     plans = await load_plans(state, space)
@@ -166,6 +173,12 @@ async def view(state: StateReader, registry: PluginRegistry, space: str) -> Spac
         proactivity=await load_proactivity(state, space),
         filters=await filter_ops.load(state, space),
     )
+
+
+async def newest_reports(state: StateReader, space: str) -> list[changeability.Report]:
+    """The newest changeability report per item of ``space`` (``ppma.core.changeability``)."""
+    rows = await state.list(SYSTEM_SPACE, prefix=changeability.space_prefix(space))
+    return [report for row in rows if (report := changeability.parse(row.value)) is not None]
 
 
 async def load_take_open(state: StateReader, space: str) -> dict[str, bool]:

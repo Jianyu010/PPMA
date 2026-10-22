@@ -9,7 +9,7 @@ from ppma.core.ingestor import prompts
 from ppma.core.surface.entry import Claim, Origin, Tier
 from ppma.hyper_agent.ports.ask import JsonShape
 from ppma.hyper_agent.ports.errors import PermanentInferenceError, TransientInferenceError
-from ppma_contracts.envelope import ResourceRef
+from ppma_contracts.envelope import Message, ResourceRef
 from tests.core.ingestor.helpers import (
     DECISION,
     EVENT,
@@ -1076,6 +1076,58 @@ async def test_a_calendar_switched_on_later_takes_the_mark_off() -> None:
     assert notes
     assert "changeable" not in entries["e0001"].claim.data
     assert "not change it" not in entries["e0001"].claim.text
+
+
+async def test_an_older_report_taken_in_late_never_overrides_a_newer_one() -> None:
+    """#1123: intake can reach reports out of order (a lagging lane, a re-read); the newest
+    report recorded for the item wins in both directions."""
+    from datetime import timedelta
+
+    from ppma.core.changeability import Report, item_key, report_of
+    from ppma.core.ingestor.changeability import mark_unchangeable
+
+    def report(writable: bool, minutes: int) -> Message:
+        return message(
+            message_id=f"01M5H41XSV1C2Z1400000000{minutes:02d}",
+            kind="eventkit.event_changed",
+            app="eventkit",
+            payload={"id": "ev-1", "calendar": "Gmail", "ppma": False, "writable": writable},
+            occurred_at=NOW + timedelta(minutes=minutes),
+        )
+
+    def newest(event: Message) -> dict[tuple[str, str], Report]:
+        found = report_of(event)
+        assert found is not None
+        return {(found.app, item_key(found.item_id)): found}
+
+    tennis = entry("e0001", text="Tennis with Alex.", data={"id": "ev-1"})
+    switched_on = report(True, 1)
+
+    # The read-only report reached after the switch went back on: the switch stays on.
+    entries = {"e0001": tennis}
+    notes = mark_unchangeable(
+        entries, [report(False, 0)], before=frozenset(entries), newest=newest(switched_on)
+    )
+    assert notes == ()
+    assert entries["e0001"] == tennis
+
+    # A mark an older read-only report set comes off when intake reaches it late, too.
+    marked = {"e0001": tennis}
+    assert mark_unchangeable(marked, [report(False, 0)], before=frozenset(marked))
+    mark_unchangeable(
+        marked, [report(False, 0)], before=frozenset(marked), newest=newest(switched_on)
+    )
+    assert marked["e0001"].claim.data.get("changeable") is not False
+    assert "not change it" not in marked["e0001"].claim.text
+
+    # The newest report is read-only: an older switch-on report does not clear the mark.
+    later_off = report(False, 2)
+    assert mark_unchangeable(marked, [later_off], before=frozenset(marked))
+    assert (
+        mark_unchangeable(marked, [switched_on], before=frozenset(marked), newest=newest(later_off))
+        == ()
+    )
+    assert marked["e0001"].claim.data["changeable"] is False
 
 
 async def test_an_item_moved_into_ppmas_own_calendar_loses_the_mark() -> None:

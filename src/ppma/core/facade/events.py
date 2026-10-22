@@ -292,6 +292,8 @@ class Events:
         this commit records the verdict and the early wake, and the extract and jurisdiction it
         left undone come back as the ``ContinuationTrigger`` on the returned ``Handled`` (#405).
         """
+        # #1123 review F14: repair the newest-report record a failed receipt write left out.
+        await self._commit.committer.note_changeability(message)
         previous = await self._commit.state.get(space, ingest_progress.progress_key(message.id))
         progress = ingest_progress.parse(previous.value) if previous is not None else None
         marker = await self._commit.state.get(space, f"{REFUSALS_PREFIX}{message.id}")
@@ -379,6 +381,10 @@ class Events:
         # one, so the ledger order holds over the checks below too, not only over prepare.
         await self._bursts.register(space, message.id, seq)
         try:
+            # #1123 review F14: repair the newest-report record a failed receipt write left out,
+            # after the registration (review F16) and inside the region that discards the
+            # member on any exception, a cancellation included (review F15).
+            await self._commit.committer.note_changeability(message)
             previous = await self._commit.state.get(space, ingest_progress.progress_key(message.id))
             progress = ingest_progress.parse(previous.value) if previous is not None else None
             status = stream_status(message)
