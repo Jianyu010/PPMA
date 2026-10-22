@@ -614,6 +614,8 @@ export default {
   "Sent. PPMA is letting this go…": "已发送。PPMA 正在忘掉这条…",
   "Sent. PPMA is taking in your correction…": "已发送。PPMA 正在采纳你的更正…",
   "PPMA will no longer hold this.": "PPMA 将不再保留这条。",
+  "PPMA will stop relying on this. The app itself keeps it.": "PPMA 将不再依据这条。应用里仍会保留它。",
+  "You corrected an app's record. PPMA goes by your word; the app itself is unchanged until PPMA changes it there.": "你更正了一条应用里的记录。PPMA 以你的说法为准；在 PPMA 去应用里改之前，应用本身不变。",
   "PPMA hasn't taken this in yet. Try again, or reopen this panel later.": "PPMA 还没采纳这条更正。请重试，或稍后重新打开这个面板。",
   "What PPMA holds back": "PPMA 暂不读取的内容",
   "Reading the filters…": "正在读取过滤规则…",

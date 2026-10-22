@@ -783,10 +783,11 @@ def test_manual_perf_job_is_not_a_required_check_and_cannot_alter_defaults() -> 
     assert '"$REPETITIONS"' in source
     run_script = source.split("- name: Perf measure 1 vs 2 xdist workers", 1)[1]
     assert "${{ inputs.repetitions }}" not in run_script.split("run: |", 1)[1]
-    # It is manual-only and outside `make check`, so the required check keeps its meaning.
+    # It is manual-only: no Makefile target runs the harness, so the required check keeps its
+    # meaning. The suite's own two-worker count is the separate adoption below.
     makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
     assert "perf-xdist-ab" not in makefile
-    assert "xdist" not in makefile
+    assert "ci_xdist_ab" not in makefile
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert "perf-xdist-ab" not in ci
     assert "  check:\n" in ci
@@ -801,6 +802,45 @@ def test_the_script_never_selects_two_workers_by_default() -> None:
     assert "WORKERS = (1, 2)" in source
     # Both counts always run; the report is evidence, not a switch.
     assert "no default worker count was changed" in source
+
+
+def _check_job(source: str) -> str:
+    """The required `check` job only, up to the next two-space YAML key."""
+    rest = source.split("\n  check:\n", 1)[1]
+    lines = rest.splitlines(keepends=True)
+    end = next(
+        (
+            index
+            for index, line in enumerate(lines)
+            if line.startswith("  ") and not line.startswith("   ") and line.strip()
+        ),
+        len(lines),
+    )
+    return "".join(lines[:end])
+
+
+def test_the_suite_runs_the_tested_worker_count_and_never_auto() -> None:
+    """The trial's result is adopted once, in the target CI also runs."""
+    makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+    # The default is the trial's count on the platform it measured (Linux); every other host
+    # stays single-process (see the plan's decision).
+    assert "XDIST_ARGS ?= $(if $(filter Linux,$(shell uname -s)),-n 2)" in makefile
+    assert "$(RUN) pytest --durations=30 $(XDIST_ARGS)" in makefile
+    assert "-n auto" not in makefile
+    # The required `check` job runs that target and adds no worker flag of its own, so the
+    # count cannot drift between local `make check` and CI (ADR-0010).
+    job = _check_job((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    assert "run: make test" in job
+    assert 'PYTEST_ADDOPTS: "--capture=tee-sys"' in job
+    # Two workers keep #660's fail-closed guarantee only while the job arms the watchdog; a
+    # refactor that drops this variable would otherwise leave the suite hanging to the job limit.
+    assert 'PPMA_TEST_TIMEOUT_SECONDS: "180"' in job
+    for flag in ("--numprocesses", "--dist", "-n "):
+        assert flag not in job, f"the check job must not set {flag!r}; make test owns the count"
+    # The pin must stay the wheel the trial measured.
+    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert '"pytest-xdist==3.8.0"' in pyproject
+    assert "--with pytest-xdist==3.8.0" in WORKFLOW.read_text(encoding="utf-8")
 
 
 def test_windows_cpu_counter_is_absent_rather_than_zero() -> None:

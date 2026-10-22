@@ -35,6 +35,7 @@ from ppma.core.ingestor.changeability import mark_unchangeable
 from ppma.core.ingestor.corrections import apply_correction
 from ppma.core.ingestor.holding import apply_holding
 from ppma.core.ingestor.liveness import apply_stream_liveness
+from ppma.core.ingestor.prevailing import yield_to_app
 from ppma.core.ingestor.proposal import Replay, SurfaceProposal, build
 from ppma.core.ingestor.shrink import shrink
 from ppma.core.ingestor.surfaces import Surfaces, Thresholds, load, load_open_work
@@ -259,6 +260,8 @@ class Runner:
             lines.extend(
                 apply_correction(surfaces.entries, surfaces.before, message, actor, ids=self.ids)
             )
+            # Rule 19 (#1143): an app's changed report takes back what the user said against it.
+            lines.extend(yield_to_app(surfaces.entries, surfaces.before, actor))
         if replay.fallback is not None:
             message, actor = replay.fallback
             entry = user_request_fallback(surfaces.entries, message, actor, ids=self.ids, now=now)

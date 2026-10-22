@@ -1,9 +1,9 @@
 """The surfaces: the external/internal split and the rendered blocks a model sees (spec §5).
 
 The split is a derived view, never stored. An entry renders as its id, category, claim, origin,
-confidence, tier, ``until``, links, ``unplaced`` (#262), ``holder`` (ADR-0039), open work,
-evidence count and times: never the evidence list (spec §14 rule 6). The rendering is JSON
-text, one entry per line, in ascending creation order (then id).
+confidence, tier, ``until``, links, ``challenged`` (#1143), ``unplaced`` (#262), ``holder``
+(ADR-0039), open work, evidence count and times: never the evidence list (spec §14 rule 6). The
+rendering is JSON text, one entry per line, in ascending creation order (then id).
 """
 
 import json
@@ -13,6 +13,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from ppma.core.surface.challenges import Challenge, challenges
 from ppma.core.surface.entry import AwareUtc, Entry, JsonValue
 
 DEFAULT_THRESHOLD = 0.5
@@ -104,8 +105,11 @@ def _render_open_work(item: OpenWorkItem) -> JsonValue:
     }
 
 
-def render_entry(entry: Entry, open_work: Sequence[OpenWorkItem] = ()) -> dict[str, JsonValue]:
-    """One entry as the model sees it: never the evidence, only its count."""
+def render_entry(
+    entry: Entry, open_work: Sequence[OpenWorkItem] = (), challenge: Challenge | None = None
+) -> dict[str, JsonValue]:
+    """One entry as the model sees it: never the evidence, only its count. ``challenge`` is the
+    entry that prevails over it (``challenges`` over the entries shown with it)."""
     rendered: dict[str, JsonValue] = {
         "id": entry.entry_id,
         "category": entry.category,
@@ -122,6 +126,8 @@ def render_entry(entry: Entry, open_work: Sequence[OpenWorkItem] = ()) -> dict[s
     if entry.until is not None:
         rendered["until"] = entry.until.isoformat()
     rendered["links"] = [{"kind": link.kind.value, "to": link.to} for link in entry.links]
+    if challenge is not None:
+        rendered["challenged"] = challenge.rendered(entry)
     if entry.unplaced is not None:
         rendered["unplaced"] = {
             "presupposes": entry.unplaced.presupposes,
@@ -179,9 +185,11 @@ def hold_note(holder: str, strength: str, handed_over: bool) -> str:
     )
 
 
-def entry_line(entry: Entry, open_work: Sequence[OpenWorkItem] = ()) -> str:
+def entry_line(
+    entry: Entry, open_work: Sequence[OpenWorkItem] = (), challenge: Challenge | None = None
+) -> str:
     """One entry's rendered line: exactly the line ``render_surface`` writes for it."""
-    return json.dumps(render_entry(entry, open_work), ensure_ascii=False)
+    return json.dumps(render_entry(entry, open_work, challenge), ensure_ascii=False)
 
 
 def render_surface(
@@ -189,7 +197,11 @@ def render_surface(
 ) -> str:
     """JSON lines in creation order: an added entry does not reorder earlier entries."""
     ordered = sorted(entries, key=lambda entry: (entry.times.first_seen, entry.entry_id))
-    lines = [entry_line(entry, open_work.get(entry.entry_id, ())) for entry in ordered]
+    marks = challenges(ordered)
+    lines = [
+        entry_line(entry, open_work.get(entry.entry_id, ()), marks.get(entry.entry_id))
+        for entry in ordered
+    ]
     if not lines:
         return "[]"
     return "[\n" + ",\n".join(lines) + "\n]"

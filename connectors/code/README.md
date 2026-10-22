@@ -112,6 +112,14 @@ Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma
   (#717). Comments that cannot be read hold the item back for up to five polls, then it goes out
   as `commented` with `unread` and the conversation's count. The user's own open pull requests also get their checks refreshed each poll,
   since CI results do not move `updated_at`.
+- **Reports a round of activity once (#1147):** after the history import, each item's changes (a
+  GitHub issue or pull request, a local worktree) are held until it has been quiet for 15
+  minutes, or for an hour at most, and go out as one event: an older update, check result,
+  review by the same reviewer or branch switch is dropped as superseded, new comments become one
+  `commented`, and the rest ride in the report's `also` list under the most telling change's
+  type. An item opened, merged, closed or reopened, an assignment and a review request go out at
+  once with whatever the item held. `python -m ppma_code.replay EVENTS.json` replays a day of
+  ledger events through this and prints what PPMA would have heard.
 - **Searches public repositories on request:** `code.search_repositories` accepts a GitHub search
   query, optional minimum stars, and a sort order, and returns at most 30 repository candidates
   with metadata. Existing PPMA plans can call it on a cadence; the connector does not schedule
@@ -188,7 +196,9 @@ Other flags: `--port` (default 8791), `--data-dir` (default `~/.local/share/ppma
 | `claiming.py` | claim and release an issue, and settle the race |
 | `sensor.py` | `observe(first)` → changes + `adopt`, the connector's own sensing contract |
 | `tools.py` | the tools, the own-review rule and PPMA's own claims |
-| `app.py` | `CodeApp`: register the tools, poll and queue events, show confirmations |
+| `settle.py` | hold each item's changes until it is quiet and fold them into one report (pure) |
+| `replay.py` | replay a day of ledger events through settling: events, asks and entries before/after |
+| `app.py` | `CodeApp`: register the tools, poll, settle and queue events, show confirmations |
 | `repos.py` | the watched repositories as `/_ppma/folders` on the pairing port, and reloading them |
 | `credentials.py`, `config.py` | the keyring token, the saved repos, `main.py`'s CLI |
 

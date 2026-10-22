@@ -35,6 +35,7 @@ from ppma_code.github import GitHub, GitHubError
 from ppma_code.manifest import APP, VERSION, manifest
 from ppma_code.repos import RepoList, folders_router
 from ppma_code.sensor import HISTORY, Sensor
+from ppma_code.settle import Settler
 from ppma_code.tools import Tools
 from ppma_contracts.manifest import ActsAs
 
@@ -136,7 +137,9 @@ def build(
     clock = SystemClock()
     sensor = Sensor(repos, github, clock.now)
     tools = Tools(github, acting, acting_as) if github is not None else None
-    codeapp = CodeApp(runtime, sensor, tools, asker, clock, poll_seconds=poll_seconds)
+    codeapp = CodeApp(
+        runtime, sensor, tools, asker, clock, poll_seconds=poll_seconds, settler=Settler()
+    )
     address = f"http://127.0.0.1:{port}"
     pairing = NativePairing(runtime, declared, data_dir / "app.db", address)
     repos_list = RepoList(data_dir, codeapp)

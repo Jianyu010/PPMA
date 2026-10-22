@@ -3,7 +3,8 @@
 // Electron. A click on an inbox notification (#629) tells the page which feed item to show. The
 // page can send a test notification and record whether the owner saw it (#908); the tray's
 // "Check that PPMA can notify you…" sends the page to that check. The page reports the language
-// the owner picked (#1042), so the shell's tray, notifications and windows speak it too.
+// the owner picked (#1042), so the shell's tray, notifications and windows speak it too. The page
+// says when its first paint has settled, so the startup screen gives way to it then (#1146).
 
 "use strict";
 
@@ -34,6 +35,8 @@ contextBridge.exposeInMainWorld("ppmaShell", {
   moveBackup: () => ipcRenderer.invoke("ppma:move-backup"),
   /** Folder picker for a linked app's folders (#663): the chosen path, or null when cancelled. */
   pickFolder: () => ipcRenderer.invoke("ppma:pick-folder"),
+  /** The first paint has settled: the startup screen may give way to this window. */
+  pageReady: () => ipcRenderer.send("ppma:page-ready"),
   /** `callback(itemId)` when the person clicked the notification of that feed item. */
   onOpenItem: (callback) => {
     openItem = callback;

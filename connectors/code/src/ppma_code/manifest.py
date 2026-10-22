@@ -67,6 +67,17 @@ COMMENT = _object(
     ["id", "kind", "author", "created_at", "body"],
 )
 
+ALSO = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "properties": {"type": _S, "occurred_at": _S},
+        "required": ["type", "occurred_at"],
+    },
+    "description": "Other changes of the same item settled into this report (#1147), oldest "
+    "first, at most 20: each change's type, time and own fields; the item's view is this "
+    "event's.",
+}
 LOCAL = _object(
     {
         "repo": _REPO,
@@ -76,6 +87,7 @@ LOCAL = _object(
         "subject": {"type": "string", "description": "What the reflog says (commit subject)."},
         "from": _SN,
         "to": _SN,
+        "also": ALSO,
     },
     ["repo", "worktree", "sha", "subject"],
 )
@@ -114,6 +126,7 @@ ITEM = _object(
             "items": COMMENT,
             "description": "The new comments, oldest first (at most 20, the newest).",
         },
+        "also": ALSO,
     },
     ["repo", "number", "kind", "title", "url", "state"],
 )

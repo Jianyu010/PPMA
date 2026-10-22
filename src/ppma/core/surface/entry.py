@@ -119,11 +119,27 @@ class Lifecycle(_Frozen):
 
 
 class Times(_Frozen):
-    """When the entry was first seen, last seen (evidence) and last changed."""
+    """When the entry was first seen, last seen (evidence), last changed and last stated."""
 
     first_seen: AwareUtc
     last_seen: AwareUtc
     last_changed: AwareUtc
+    stated: AwareUtc | None = None
+    """When its claim was made or last changed to something else (#1143): a link, an ``until``
+    or evidence moves ``last_changed``, never this. ``None`` on a record stored before it."""
+
+    @model_serializer(mode="wrap")
+    def serialize_times(self, handler: SerializerFunctionWrapHandler) -> dict[str, JsonValue]:
+        """No ``stated`` key on a record stored before it: records keep their old shape."""
+        value: dict[str, JsonValue] = handler(self)
+        if self.stated is None:
+            value.pop("stated", None)
+        return value
+
+    @property
+    def stated_at(self) -> datetime:
+        """When the claim was last stated; ``first_seen`` for a record stored before."""
+        return self.stated if self.stated is not None else self.first_seen
 
 
 class Claim(_Frozen):

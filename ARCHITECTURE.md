@@ -770,8 +770,10 @@ Three levels, raw to meaning:
    That's wrong, Forget this, #1032) the Core applies itself after the model's verbs
    (`core/ingestor/corrections.py`, spec §14 rule 18, ADR-0025 Amendment 2, accepted): the
    entry is retired, replaced by a user entry (or by nothing, for `forget`), which no app
-   changes after. An app's own record stays (rule 10): the user's entry stands beside it,
-   linked `contradicts`, and *Forget this* is not offered on it.
+   changes after. An app's own record stays (rule 10): the user's entry (for *Forget this*, "the
+   user asked PPMA not to rely on this") stands beside it, linked `contradicts`, prevails as the
+   newer claim and marks the record `challenged` on every surface (`core/surface/challenges.py`,
+   #1143) until that app reports a change, which takes the user's entry back (spec §14 rule 19).
 3. **Skeleton** — the permanent record of what PPMA did and why: a node per event, entry,
    decision, command, outcome, mission, plan and plug-in version, with typed links and a one-line
    summary, written in the same commit as the change. `explain` reads it.
@@ -799,8 +801,9 @@ sliced trim are partial views and always render plain.
 `add_link`, `remove_link`, `retire`. Ids must exist; a retired entry is read-only; an app's own
 record (`origin: app`) and the user's (`origin: user`) change only by that app or the user, while
 the Core may retire a situation's attention, an app's only once its `until` has passed (an app's
-record is retired only by its app until then: rule 10, ADR-0025 Amendment 1, #1122); `until`
-exists only on situations. **Verbs are data**
+record is retired only by its app until then: rule 10, ADR-0025 Amendment 1, #1122); of a
+contradiction between the user's correction and apps' records the claim stated last prevails
+and the other is marked `challenged` (rule 11, #1143); `until` exists only on situations. **Verbs are data**
 over the primitives (the built-in nine: `observe`, `reinforce`, `replace`, `supersede`,
 `contradict`, `promote`, `link`, `resolve`, `deactivate`), and **categories are data** the model
 reads (the built-in ten: `fact`, `goal`, `preference`, `pattern`, `relation`, `commitment`,
