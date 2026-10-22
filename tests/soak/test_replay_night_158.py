@@ -13,6 +13,7 @@ import re
 import socket
 import ssl
 import sys
+import weakref
 from collections import Counter
 from datetime import UTC, datetime
 from functools import partial
@@ -1143,6 +1144,24 @@ async def _between_wakes(core: _WakeGate, space: str, run: Any, *, surface: str)
         await asyncio.sleep(0.01)
 
 
+class _SurfaceVersions:
+    """The last surface version each core named.
+
+    Keyed by core, not by space: the record take and the replay take use the same space names,
+    and a replay that borrowed the record's last version would attribute its fold to a surface
+    change it never made (#1083).
+    """
+
+    def __init__(self) -> None:
+        self._seen: weakref.WeakKeyDictionary[Any, dict[str, int]] = weakref.WeakKeyDictionary()
+
+    def record(self, core: Any, space: str, version: int) -> None:
+        self._seen.setdefault(core, {})[space] = version
+
+    def name(self, core: Any, space: str) -> str:
+        return f"surface:{self._seen.setdefault(core, {}).get(space, 0)}"
+
+
 def _pin_wake_quiescence(monkeypatch: pytest.MonkeyPatch) -> None:
     """Let the report land before the answer on both takes (#1083).
 
@@ -1157,20 +1176,22 @@ def _pin_wake_quiescence(monkeypatch: pytest.MonkeyPatch) -> None:
     the report is already folded alone when the answer's own wake asks its question alone.
 
     The scheduler, the wake loop and the cassette's strict matching are left unchanged; only
-    the order of these commits is fixed. ``versions`` remembers the last surface version the
-    runtime named, so a fold asked for here is named the way a surface change would be.
+    the order of these commits is fixed. ``versions`` remembers the last surface version *each
+    core* named, so a fold asked for here is named the way that take's next surface change
+    would be: the replay must never borrow a version only the record take reached.
     """
     original_route = EpistemicCore._route
-    versions: dict[str, int] = {}
+    versions = _SurfaceVersions()
 
     async def pinned_route(self: Any, trigger: Any, profile: Any, *, on_delta: Any = None) -> Any:
         run = partial(original_route, self, trigger, profile, on_delta=on_delta)
         if isinstance(trigger, SurfaceChangedTrigger):
-            versions[trigger.space] = trigger.version
+            versions.record(self, trigger.space, trigger.version)
             return await run()
         if isinstance(trigger, EventTrigger) and trigger.message.type == COMMAND_OUTCOME:
-            surface = f"surface:{versions.get(trigger.space, 0)}"
-            return await _between_wakes(self, trigger.space, run, surface=surface)
+            return await _between_wakes(
+                self, trigger.space, run, surface=versions.name(self, trigger.space)
+            )
         return await run()
 
     monkeypatch.setattr(EpistemicCore, "_route", pinned_route)
@@ -1231,6 +1252,15 @@ def _dispatch(finished: bool) -> Any:
 def _due(key: str) -> Any:
     """A wake record committed but not yet folded into a wake."""
     return SimpleNamespace(key=f"surface/wake/{key}", value={"kinds": ["mission_report"]})
+
+
+def test_surface_versions_stay_with_the_core_that_named_them() -> None:
+    """The replay never folds under a surface version only the record take reached (#1083)."""
+    versions = _SurfaceVersions()
+    record, replay = _GateCore(), _GateCore()
+    versions.record(record, "me", 7)
+    assert versions.name(record, "me") == "surface:7"
+    assert versions.name(replay, "me") == "surface:0"
 
 
 @pytest.mark.anyio
