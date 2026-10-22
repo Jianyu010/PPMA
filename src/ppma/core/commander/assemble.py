@@ -459,8 +459,9 @@ class _Assembly:
     def _asked_before(self, answered: CommandAnswer) -> str | None:
         """Why a new ``ui.ask`` repeats one the user left unanswered, or ``None`` (#690)."""
         question = str(answered.args.get("question", ""))
-        recent = asked.recent(self._view.asked, self._settings.now)
-        earlier = asked.repeated(question, answered.about, recent)
+        # every ask of the window, not the ASKED block's ten (#1067 review F6)
+        window = asked.within(self._view.asked, self._settings.now)
+        earlier = asked.repeated(question, answered.about, window)
         if earlier is None:
             return None
         return (

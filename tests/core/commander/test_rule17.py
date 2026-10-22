@@ -96,3 +96,23 @@ def test_newer_asks_never_push_the_answered_one_out() -> None:
     proposal = asyncio.run(_wake(_failed(RECORD_ECG), ("s1",), *newer))
     assert proposal.commands == ()
     assert _withheld(proposal)
+
+
+def test_an_older_unanswered_ask_still_stops_a_repeat() -> None:
+    """#1067 review F6: the #690 asked-before check reads the whole window too."""
+    silent = _at(
+        work_delta("old", about=("s1",), status="silent", type_=UI_ASK), -8, -7, question=QUESTION
+    )
+    newer = [
+        _at(
+            work_delta(f"n{i:02d}", about=("s2",), status="silent", type_=UI_ASK),
+            -2,
+            -1,
+            question=f"Unrelated question number {i} about sleep?",
+        )
+        for i in range(12)
+    ]
+    ok = _at(work_delta("f1", about=("s9",), status="settled", answer={"status": "executed"}), -4, -3)
+    proposal = asyncio.run(_wake(ok, ("s1",), silent, *newer))
+    assert proposal.commands == ()
+    assert any("left silent" in (ref.note or "") for ref in proposal.basis)
