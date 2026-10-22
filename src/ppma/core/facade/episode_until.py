@@ -33,13 +33,27 @@ CUTOFF = datetime(2026, 10, 23, tzinfo=UTC)
 jurisdiction to give every situation an ``until``. It keeps the backfill one-time by construction:
 a later episode without an ``until`` is never given one by it."""
 
+EXPIRES = CUTOFF + timedelta(days=38)
+"""After this the migration does nothing at all, not even read: an install it found nothing in
+never pays for it again (#1178 F2)."""
+
 MIN_DELAY = timedelta(hours=1)
-"""The earliest end the backfill gives, so a burst of exit checks never fires at start."""
+"""The earliest end the backfill gives, so no exit check fires at start."""
+
+STAGGER = timedelta(minutes=1)
+"""The gap between clamped ends: episodes already past their natural end leave one a minute,
+in ``first_seen`` order, not all at ``now + MIN_DELAY`` (#1178 F1)."""
+
+ACTOR = f"migration:{MIGRATION}"
+"""The event ref of the migration's Core actor: the only actor the rule-10 exemption accepts."""
 
 
-def due(entry: Entry, now: datetime) -> datetime:
-    """The ``until`` the backfill gives ``entry``."""
-    return max(entry.times.first_seen + LIFETIME, now + MIN_DELAY)
+def due(entry: Entry, now: datetime, clamped: int = 0) -> datetime:
+    """The ``until`` the backfill gives ``entry``: first seen + ``LIFETIME``, or, when that has
+    already passed, ``now + MIN_DELAY`` plus ``clamped`` staggers (#1178 F1)."""
+    natural = entry.times.first_seen + LIFETIME
+    floor = now + MIN_DELAY
+    return natural if natural >= floor else floor + clamped * STAGGER
 
 
 def eligible(entry: Entry) -> bool:
@@ -60,14 +74,17 @@ async def backfill(state: StateReader, space: str, entries: Entries, now: dateti
     any other store commits nothing)."""
     if await state.get(space, MIGRATION) is not None:
         return []
-    actor = Actor(event_id=f"migration:{MIGRATION}", at=now, source_app=None, user=False, core=True)
+    actor = Actor(event_id=ACTOR, at=now, source_app=None, user=False, core=True)
     working = dict(entries)
     deltas: list[Delta] = []
+    clamped = 0
     for entry in sorted(working.values(), key=lambda e: (e.times.first_seen, e.entry_id)):
         if not eligible(entry):
             continue
-        until = due(entry, now)
-        changed = owner_backfill_until(working, actor, entry.entry_id, until)
+        until = due(entry, now, clamped)
+        if until > entry.times.first_seen + LIFETIME:
+            clamped += 1
+        changed = owner_backfill_until(working, actor, entry.entry_id, until, migration=ACTOR)
         deltas.append(Delta(key=entry_key(changed.entry_id), value=changed.model_dump(mode="json")))
         deltas.append(
             Delta(

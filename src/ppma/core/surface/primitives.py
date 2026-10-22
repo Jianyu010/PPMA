@@ -354,7 +354,9 @@ def set_until(entries: Entries, actor: Actor, entry_id: str, until: datetime | N
     return _changed(entries, entry, actor, until=until)
 
 
-def owner_backfill_until(entries: Entries, actor: Actor, entry_id: str, until: datetime) -> Entry:
+def owner_backfill_until(
+    entries: Entries, actor: Actor, entry_id: str, until: datetime, *, migration: str
+) -> Entry:
     """The owner's one-time exemption from rule 10 (#1148, decided 2026-10-22): give an app's
     ``episode`` that has no ``until`` one, as a situation, so it can leave the surfaces.
 
@@ -362,12 +364,15 @@ def owner_backfill_until(entries: Entries, actor: Actor, entry_id: str, until: d
     jurisdiction was told to give every situation an ``until`` (#1158) never got one, so nothing
     could let them go. The owner decided that the Core gives those existing episodes one end, once.
     Only the startup migration ``core.facade.episode_until`` calls this. It acts as the Core and
-    touches only an active app episode with no ``until`` that nobody holds; anything else stays
-    under rule 10.
+    touches only an active app episode with no ``until`` that nobody holds, and only for an end
+    still ahead; anything else stays under rule 10. ``migration`` is the migration's own actor
+    ref, which ``actor`` must carry (#1178 F3).
     """
     entry = _changeable(entries, entry_id)
-    if not actor.core:
+    if not actor.core or actor.event_id != migration or not migration.startswith("migration:"):
         raise NotAuthorized("only the Core's one-time migration backfills an until")
+    if until <= actor.at:
+        raise InvalidValue("the backfilled until must be ahead: it may not let an app record go")
     if entry.category != "episode" or entry.origin is not Origin.APP or entry.until is not None:
         raise InvalidValue(f"entry {entry_id!r} is not an app episode without an until")
     _not_held(entry, actor)

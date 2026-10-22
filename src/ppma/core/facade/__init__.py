@@ -34,6 +34,7 @@ from ppma.core.facade.bursts import Bursts
 from ppma.core.facade.catch_up import CatchUp
 from ppma.core.facade.commits import Commit, decision
 from ppma.core.facade.episode_until import DECISION as EPISODE_DECISION
+from ppma.core.facade.episode_until import EXPIRES as EPISODE_EXPIRES
 from ppma.core.facade.episode_until import MIGRATION as EPISODE_MIGRATION
 from ppma.core.facade.episode_until import backfill as backfill_episode_until
 from ppma.core.facade.events import PPMA_MISSION_REPORTED, REFUSALS_PREFIX, Events, mission_message
@@ -298,7 +299,11 @@ class EpistemicCore:
     async def _backfill_episode_until(self, space: str) -> None:
         """Give each app episode with no ``until`` one, once (``facade.episode_until``): the
         owner's one-time exemption from rule 10, decided on #1148."""
+        # Expiry and marker first, so a done store, or any store after the migration's window,
+        # never lists its entries for it again (#1178 F2).
         now = self._commit.clock()
+        if now > EPISODE_EXPIRES or await self._state.get(space, EPISODE_MIGRATION) is not None:
+            return
         # The tolerant reader: an unparseable record is skipped and logged, never a failed start.
         deltas = await backfill_episode_until(
             self._state, space, await load_entries(self._state, space), now
