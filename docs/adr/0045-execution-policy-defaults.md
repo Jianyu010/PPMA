@@ -1,6 +1,6 @@
 # ADR-0045: Execution-policy defaults, how thresholds move, and the interruption budget
 
-- Status: Proposed
+- Status: Accepted (owner, 2026-10-22: "Accept ADR-0045 as proposed in #1106.")
 - Date: 2026-10-22
 
 ## Context
@@ -47,7 +47,8 @@ take the user's attention at all (PPMA-side). The dial (#820) is a fourth: how m
 
 ## Decision
 
-Each point is a recommendation for the owner to accept or change; alternatives follow it.
+Each point was a recommendation; the owner accepted all of them as proposed. Alternatives follow
+each.
 
 ### 1. Defaults for a new user, per effect
 
@@ -192,7 +193,7 @@ system's Focus modes stay the user's outer switch.
 - The feed and Notification Center stop being the same stream at night: the feed is complete,
   the banners are budgeted. ADR-0038 Amendment 1's "reaches every place" becomes "reaches the
   feed at once, the other places within the budget".
-- Follow-ups (each waits for this ADR to be accepted):
+- Follow-ups (unblocked by acceptance):
   - #1102 — effect-based default table in `ppma_contracts`, `seed_policy` refreshing
     `origin: default` rows, connectors re-checked, contract §6 text (points 1, 2, 4).
   - #1103 — the threshold learner in the Core (point 2).
