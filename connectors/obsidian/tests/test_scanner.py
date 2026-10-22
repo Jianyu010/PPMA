@@ -133,6 +133,21 @@ def test_private_notes_and_observable_notes_becoming_private_are_excluded(tmp_pa
     assert all(change.payload.get("path") != "hidden.md" for change in changes)
 
 
+def test_private_yaml_tag_lists_are_excluded(tmp_path: Path) -> None:
+    root = tmp_path / "vault"
+    root.mkdir()
+    (root / "private.md").write_text(
+        "---\ntags:\n  - private\n---\n# Do not send\n", encoding="utf-8"
+    )
+    (root / "public.md").write_text(
+        "---\ntags: [study, research]\n---\n# Public\n", encoding="utf-8"
+    )
+    scanner = Scanner(root)
+    state, changes = _stable(scanner, VaultState())
+    assert [change.payload["path"] for change in changes] == ["public.md"]
+    assert state.notes["public.md"].tags == ("study", "research")
+
+
 def test_obvious_private_and_configuration_paths_are_never_indexed(tmp_path: Path) -> None:
     root = tmp_path / "vault"
     (root / ".obsidian").mkdir(parents=True)
