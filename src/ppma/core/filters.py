@@ -381,6 +381,25 @@ def holds_all(match: str, exceptions: Iterable[str], pattern: str) -> bool:
     return hit(match, (pattern,)) or ("|" in pattern and hit(match, (base_of(pattern),)))
 
 
+def holds_nothing(match: str, exceptions: Sequence[str], declared: Iterable[str]) -> bool:
+    """Whether the ``exceptions`` together keep every event an ``app:*`` ``match`` could hold,
+    given the app's ``declared`` event types (#1138). Decided per declared type: ``code:*`` minus
+    one exception per type holds nothing. Without declared types, or for a match naming one type
+    (field values are open-ended), it is not decidable: ``False``."""
+    app, _, rest = match.partition(":")
+    type_, bar, field = rest.partition("|")
+    if type_ != ANY_TYPE:
+        return False
+    held = [
+        f"{app}:{name}{bar}{field}"
+        for name in dict.fromkeys(declared)
+        if name not in STANDARD_TYPES and name.partition(".")[0] != "user"
+    ]
+    return bool(held) and all(
+        any(holds_all(exception, (), pattern) for exception in exceptions) for pattern in held
+    )
+
+
 def covered(pattern: str, filters: Iterable[IntakeFilter]) -> bool:
     """Whether an active filter already holds the events of ``pattern``."""
     return any(item.active and holds_all(item.match, item.exceptions, pattern) for item in filters)

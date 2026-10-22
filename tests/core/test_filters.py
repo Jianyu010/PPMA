@@ -426,3 +426,57 @@ def test_an_app_wide_source_carries_what_the_app_declares() -> None:
     assert labeller.labels(filters.source_of("code:*")) == frozenset({"general"})
     unknown = Labeller(manifests={}, owner_labels={})
     assert unknown.labels(EventSource(app="code", type="*")) == SENSITIVE
+
+
+_CODE_TYPES = (
+    "code.pr_updated",
+    "code.issue_opened",
+    "code.check_finished",
+    "code.review_submitted",
+)
+
+
+def _code_manifest(*types: str) -> AppManifest:
+    return AppManifest.model_validate(
+        {
+            "app": "code",
+            "version": "1",
+            "display_name": "Code",
+            "emits": [{"type": name, **_DECLARED} for name in types],
+        }
+    )
+
+
+def test_exceptions_that_together_cover_a_requested_match_are_refused() -> None:
+    """#1138: one narrow exception per declared type leaves `code:*` holding nothing."""
+    manifests = {"code": _code_manifest(*_CODE_TYPES)}
+    every = [f"code:{name}" for name in _CODE_TYPES]
+    answer = CommanderAnswer.model_validate({"filters": [_requested(_ALL_CODE, *every)]})
+    ops, unmet = validate(
+        answer.filters, FilterView(), ids=lambda: "generated", by_user=True, manifests=manifests
+    )
+    assert ops == ()
+    assert "the exceptions together cover every event of 'code:*'" in str(unmet[0].note)
+    # One type left over still has something to hold, and so does a field exception.
+    for kept in (every[:-1], [_NIGHTLY]):
+        answer = CommanderAnswer.model_validate({"filters": [_requested(_ALL_CODE, *kept)]})
+        ops, unmet = validate(
+            answer.filters, FilterView(), ids=lambda: "generated", by_user=True, manifests=manifests
+        )
+        assert unmet == ()
+        assert [op.match for op in ops] == [_ALL_CODE]
+
+
+def test_holds_nothing_reads_only_what_is_decidable() -> None:
+    """A field-grouped `app:*` match expands per type; one type, or no manifest, stays open."""
+    labelled = [f"code:{name}|label=x" for name in _CODE_TYPES]
+    assert filters.holds_nothing("code:*|label=x", labelled, _CODE_TYPES)
+    assert not filters.holds_nothing("code:*|label=x", labelled[:-1], _CODE_TYPES)
+    assert not filters.holds_nothing("code:*", [f"code:{n}" for n in _CODE_TYPES], ())
+    assert not filters.holds_nothing(
+        "code:code.pr_updated", ["code:code.pr_updated|label=x"], _CODE_TYPES
+    )
+    # Standard and `user.*` types always reach PPMA: a filter never held them anyway.
+    assert filters.holds_nothing(
+        "code:*", ["code:code.pr_updated"], ("code.pr_updated", "user.request")
+    )
