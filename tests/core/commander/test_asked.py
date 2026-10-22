@@ -364,3 +364,25 @@ def test_the_latest_answer_about_an_entry_decides_it() -> None:
     assert accounted_entries(past_asks([no, yes])) == {"e2"}
     again = _answered("a3", "Book it now?", "Yes", days=0.5, about=("e1",))
     assert accounted_entries(past_asks([again, no, yes])) == {"e1", "e2"}
+
+
+def test_answers_decide_in_the_order_they_came_in() -> None:
+    """The ask issued later but answered first loses to the older ask answered last (#1119 F9)."""
+    older = _answered("a1", "Book the 2pm slot?", "No, leave it", days=2, about=("e1",))
+    older = older.model_copy(update={"answered_at": NOW - timedelta(minutes=1)})
+    newer = _answered("a2", "Book it after all?", "Yes, book it", days=1, about=("e1",))
+    newer = newer.model_copy(update={"answered_at": NOW - timedelta(hours=1)})
+    assert accounted_entries(past_asks([newer, older])) == frozenset()
+
+
+def test_an_answer_without_text_decides_nothing() -> None:
+    """A click reported without an answer string neither places nor takes back (#1119 F10)."""
+    yes = _answered("a1", "Book the 2pm slot?", "Yes, book it", days=2, about=("e1",))
+    textless = _ask(
+        "a2",
+        "settled",
+        {"status": "executed", "result": {"option_index": 0}},
+        issued_at=NOW - timedelta(days=1),
+        about=("e1",),
+    )
+    assert accounted_entries(past_asks([textless, yes])) == {"e1"}

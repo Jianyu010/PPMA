@@ -296,13 +296,14 @@ def accounts_for(ask: PastAsk) -> bool:
 
 
 def accounted_entries(asks: Iterable[PastAsk]) -> frozenset[str]:
-    """The entries the user's latest answer about each accounts for (#1119 F7). ``asks`` come
-    newest first, as ``SpaceView.asked`` holds them: the newest answered ask naming an entry
-    decides it, so a later denial takes back what an earlier go-ahead placed."""
+    """The entries the user's latest answer about each accounts for (#1119 F7). Answers are
+    read in the order they came in, newest first (#1119 F9): the latest answered ask naming an
+    entry decides it, so a later denial takes back what an earlier go-ahead placed. An answer
+    that carries no text decides nothing (#1119 F10)."""
+    answered = [ask for ask in asks if ask.ended == "answered" and ask.answer]
+    answered.sort(key=lambda ask: (ask.answered_at or ask.asked_at, ask.id), reverse=True)
     decided: dict[str, bool] = {}
-    for ask in asks:
-        if ask.ended != "answered":
-            continue
+    for ask in answered:
         verdict = accounts_for(ask)
         for entry_id in ask.about:
             decided.setdefault(entry_id, verdict)

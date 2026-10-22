@@ -103,8 +103,9 @@ the answered ask, retired once answered (rule 14), was not a premise on record e
    negated clause denies, except a reassuring idiom ("No problem, book it") and a contrast after a
    clause that goes ahead ("Move it to 5:30, not 4:30"); a mixed answer denies, so PPMA holds back
    rather than act on a refusal (#1119 F2-F5); a contraction typed without its apostrophe or a
-   bare "Nope" denies too (#1119 F6). The latest answered ask about an entry decides it, so a
-   later denial takes back an earlier go-ahead (#1119 F7). A dismissed, expired, silent or
+   bare "Nope" denies too (#1119 F6). The latest answer about an entry, in the order answers
+   came in, decides it, so a later denial takes back an earlier go-ahead (#1119 F7, F9); an
+   answer with no text decides nothing (#1119 F10). A dismissed, expired, silent or
    rejected ask places nothing.
 2. **An answered ask is a premise on record.** A command may name such an answered ask's id in
    `premises`; a denied one resolves to nothing.
