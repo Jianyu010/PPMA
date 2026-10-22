@@ -26,13 +26,13 @@ from ppma_bridge.client import ContractClient
 from ppma_bridge.local import DEFAULT_SPACE
 from ppma_bridge.sdk import AppRuntime, SystemClock
 from ppma_bridge.sdk.dialogs import Asker, NullAsker, mac_asker
+from ppma_bridge.sdk.pairing import NativePairing
 from ppma_bridge.sdk.paths import app_data_dir
 
 from ppma_code import config, credentials, reflog
 from ppma_code.app import CodeApp
 from ppma_code.github import GitHub, GitHubError
 from ppma_code.manifest import APP, VERSION, manifest
-from ppma_code.pairing import Pairing
 from ppma_code.repos import RepoList, folders_router
 from ppma_code.sensor import HISTORY, Sensor
 from ppma_code.tools import Tools
@@ -138,7 +138,7 @@ def build(
     tools = Tools(github, acting, acting_as) if github is not None else None
     codeapp = CodeApp(runtime, sensor, tools, asker, clock, poll_seconds=poll_seconds)
     address = f"http://127.0.0.1:{port}"
-    pairing = Pairing(runtime, declared, data_dir / "app.db", address)
+    pairing = NativePairing(runtime, declared, data_dir / "app.db", address)
     repos_list = RepoList(data_dir, codeapp)
 
     @asynccontextmanager
