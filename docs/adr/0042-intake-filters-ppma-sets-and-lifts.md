@@ -143,8 +143,7 @@ a learned filter is still lifted by the Commander on its own wakes.
 
 ## Amendment 2 (2026-10-22, PPMA#1149)
 
-- Status: Accepted (owner, 2026-10-22, #1149: "I accept ADR-0042 Amendment 2 (the owner's direct
-  lift in Configure app)")
+- Status: Accepted (owner, 2026-10-22, #1149: chose "Accept it" when asked)
 
 **Why.** #1116 asks that the owner can see and undo a filter they set. Point 8 and Amendment 1
 leave one way to undo a filter: ask PPMA, so a request wakes the Commander, which reads `FILTERS`
