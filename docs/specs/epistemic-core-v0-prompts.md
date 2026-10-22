@@ -652,8 +652,10 @@ Context: `SURFACE_EXTERNAL`, the entry whose `until` passed (`ENTRY`, with its l
 work), then `NOW`. `SURFACE_EXTERNAL` is a **relevant slice** of the external surface, not all of
 it (#1169), picked with no model like the gate's (#950, `core/commander/exit_slice.py`): the entry
 itself when it is external, the entries it links to and that link to it, the entries its open or
-held work is also about, the same app's entries, then entries sharing words with its claim. An
-entry with none of these is left out even when there is room. The ranked entries are added while
+held work is also about, the same app's entries, then entries sharing content words with its claim
+(filler words such as "the" or "from" do not count, the gate's stoplist; #1177). An entry with none
+of these is left out even when there is room, and the closest entry (the expiring one, when it is
+external) always stays, even alone over the budget. The ranked entries are added while
 the rendered slice stays within `EXIT_SLICE_TOKENS` (about 6k, counted as the surface-size check
 counts); a surface that fits is sent whole, through the stable layout (#677) as before. A slice
 skips the stable layout: each check's slice is another entry's neighbourhood, so a layout keyed by
