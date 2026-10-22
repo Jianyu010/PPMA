@@ -196,6 +196,15 @@ def _summary(result: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _nights(row: dict[str, Any]) -> int | None:
+    """How many nights a row's ratio rests on; a report before F2 has only the asked count."""
+    for key in ("runs_repeated", "runs_asked", "runs"):
+        value = row.get(key)
+        if isinstance(value, int):
+            return value
+    return None
+
+
 def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
     """How the repeat-ask prefix share moved from one ref to the other, per task and overall."""
     previous = _summary(before)["tasks"]
@@ -214,11 +223,13 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
             else None,
             # How many nights the median on each side rests on: a ratio from one repeated night
             # is not the same evidence as one from three.
-            "before_nights": first_row.get("runs_repeated"),
-            "after_nights": second_row.get("runs_repeated"),
+            "before_nights": _nights(first_row),
+            "after_nights": _nights(second_row),
         }
-    first_total = _summary(before)["totals"].get("repeat_ratio")
-    second_total = _summary(after)["totals"].get("repeat_ratio")
+    previous_totals = _summary(before)["totals"]
+    current_totals = _summary(after)["totals"]
+    first_total = previous_totals.get("repeat_ratio")
+    second_total = current_totals.get("repeat_ratio")
     return {
         "tasks": rows,
         "totals": {
@@ -227,8 +238,8 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
             "delta": round(second_total - first_total, 4)
             if isinstance(first_total, (int, float)) and isinstance(second_total, (int, float))
             else None,
-            "before_nights": _summary(before)["totals"].get("runs_repeated"),
-            "after_nights": _summary(after)["totals"].get("runs_repeated"),
+            "before_nights": _nights(previous_totals),
+            "after_nights": _nights(current_totals),
         },
     }
 

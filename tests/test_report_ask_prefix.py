@@ -101,6 +101,23 @@ def test_compare_reports_the_delta_and_how_many_nights_each_side_used() -> None:
     assert compared["totals"]["after_nights"] == 1
 
 
+def test_compare_reads_the_night_count_of_a_report_written_before_it_was_reported() -> None:
+    # A report from an earlier revision has the ratios but not `runs_repeated`: fall back to the
+    # asked count rather than reporting no evidence at all.
+    legacy = {
+        "median": {
+            "tasks": {"ingest.gate": {"repeat_ratio": 0.1, "runs_asked": 2}},
+            "totals": {"repeat_ratio": 0.1, "runs": 2},
+        }
+    }
+    current = medians([report([("ingest.gate", "aaaa"), ("ingest.gate", "aabb")])])
+    compared = compare(legacy, current)
+    assert compared["tasks"]["ingest.gate"]["before_nights"] == 2
+    assert compared["tasks"]["ingest.gate"]["after_nights"] == 1
+    assert compared["totals"]["before_nights"] == 2
+    assert compared["totals"]["after_nights"] == 1
+
+
 def test_a_captured_night_reports_every_task_without_calling_a_model() -> None:
     asks = asyncio.run(capture(**FAST))
     assert asks  # the night asks something
