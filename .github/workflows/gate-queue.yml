@@ -14,9 +14,10 @@
 #   the OpenCode review finishes, `merge-gate` goes green with no label if tier 1 passed and main's
 #   review of that head is clean, every open OpenCode finding is answered or resolved, and
 #   no Codex P0/P1 is open; otherwise it stays pending (#670). gate.yml
-#   re-evaluates it on a `pr/hold` change or a draft conversion. A PR conversation reply wakes it
-#   directly; a manual dispatch from main does too. The sweep for inline review replies and thread
-#   resolution (whose Actions events do not run trusted main code) is dispatched every 15 minutes
+#   re-evaluates it on a `pr/hold` change or a draft conversion. A PR conversation reply — including
+#   the answer to a finding that has an inline thread (#943) — wakes it directly; a manual dispatch
+#   from main does too. The sweep for inline review replies and thread resolution (whose Actions
+#   events do not run trusted main code) is dispatched every 15 minutes
 #   by hp-laptop's own timer (`tools/ci/gate-sweep.timer`, #943); GitHub's `schedule` is the
 #   fallback while that timer is not installed, because GitHub runs it only best-effort.
 #   A newer auto run for the same head replaces an older one.
