@@ -61,10 +61,10 @@ PRIORITY = {
     "low": "priority/low",
 }
 CONCRETE = re.compile(
-    r"\b(?:fail(?:ed|s|ure)?|error|exception|traceback|crash(?:ed|es)?|refus(?:ed|es)?|denied"
-    r"|timeout|wrong|unsafe|destructive|dangerous|leak(?:ed|s)?|privacy|private|personal data|pii"
-    r"|disclos(?:ed|ure)|lost|data loss|dropped|deleted|overwr(?:ote|itten)|missing|corrupt(?:ed"
-    r"|ion)?|invalid|mismatch|hard[- ]?coded)\b",
+    r"\b(?:fail\w*|error\w*|exception\w*|traceback\w*|crash\w*|refus\w*|deni(?:ed|es|al)"
+    r"|timeout\w*|wrong\w*|unsafe|destructive|dangerous|leak\w*|privacy|private|personal data|pii"
+    r"|disclos\w*|los\w*|data loss|drop\w*|delet\w*|overwrit\w*|missing|corrupt\w*|invalid"
+    r"|mismatch\w*|hard[- ]?cod\w*)\b",
     re.IGNORECASE,
 )
 """The concrete symptoms #594 point 4 names; ``critical``/``high`` evidence must carry one."""
@@ -242,8 +242,21 @@ def build_messages(evidence: str, run_url: str, sha: str) -> list[dict[str, str]
     ]
 
 
+def _attempt(path: Path) -> int:
+    """The run attempt in an artifact directory (``soak-<run id>-<attempt>``), else 0."""
+    for part in path.parts:
+        match = re.search(r"-\d+-(\d+)$", part)
+        if match:
+            return int(match.group(1))
+    return 0
+
+
 def _newest(directory: Path, pattern: str, *, exclude: str = "") -> Path | None:
-    """The newest file matching ``pattern`` under ``directory`` (name and modification time)."""
+    """A file matching ``pattern`` from the newest artifact attempt that published one.
+
+    A re-run of only the report job downloads an earlier attempt's soak/live artifacts beside
+    its own, so the attempt number, not the modification time, decides which night is read.
+    """
     if not directory.is_dir():
         return None
     paths = [
@@ -251,7 +264,9 @@ def _newest(directory: Path, pattern: str, *, exclude: str = "") -> Path | None:
         for path in directory.rglob(pattern)
         if path.is_file() and not (exclude and path.name.endswith(exclude))
     ]
-    return max(paths, key=lambda path: (path.stat().st_mtime, path.name), default=None)
+    return max(
+        paths, key=lambda path: (_attempt(path), path.stat().st_mtime, path.name), default=None
+    )
 
 
 def _read(path: Path | None, limit: int = ARTIFACT_LIMIT, *, tail: bool = True) -> str:

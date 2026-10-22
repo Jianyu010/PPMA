@@ -411,13 +411,13 @@ jobs:
     needs: [check, soak, live]
     if: ${{ always() && github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, ppma-gate] # hp-laptop bridge (#342): runners that never run PR code
-    timeout-minutes: 14
+    timeout-minutes: 21
     permissions:
       actions: read
       contents: read
       issues: write
     steps:
-      - name: Fetch main's nightly scripts (contents API, not git)
+      - name: Fetch main's nightly script (contents API, not git)
         # As the gate fetches ci_gate.py (#510): a checkout hung for 2x 136 s and the job timed out
         # with no issue filed (#892). Bounded so the last step below still has time to run.
         timeout-minutes: 2
@@ -426,21 +426,27 @@ jobs:
           REF: ${{ github.sha }}
         run: |
           mkdir -p "$RUNNER_TEMP/nightly/scripts"
-          for f in ci_nightly.py ci_nightly_findings.py; do
-            if curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
-              -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
-              -o "$RUNNER_TEMP/nightly/scripts/$f" \
-              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/$f?ref=$REF"; then
-              continue
-            fi
-            # Only ci_nightly.py gates: it files the night's failures, so without it this step must
-            # fail and the last step says so. The findings script never gates (#594), so a failed
-            # fetch here is a warning and the findings step merely skips.
-            if [ "$f" = ci_nightly.py ]; then
-              exit 1
-            fi
-            echo "::warning::could not fetch scripts/$f; the findings step will skip"
-          done
+          curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
+            -o "$RUNNER_TEMP/nightly/scripts/ci_nightly.py" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/ci_nightly.py?ref=$REF"
+
+      - name: Fetch the findings script (never gates)
+        # A second bounded fetch, in its own step: its failure must not fail this one, and it must
+        # not eat the shared step's time or skip the report (#594 review).
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.sha }}
+        run: |
+          if curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 --retry-delay 2 --retry-max-time 55 --retry-all-errors \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
+            -o "$RUNNER_TEMP/nightly/scripts/ci_nightly_findings.py" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/scripts/ci_nightly_findings.py?ref=$REF"; then
+            exit 0
+          fi
+          echo "::warning::could not fetch scripts/ci_nightly_findings.py; the findings step will skip"
 
       - name: Open, update or close the nightly issue
         id: report
@@ -464,29 +470,38 @@ jobs:
           python3 "$RUNNER_TEMP"/nightly/scripts/ci_nightly.py --needs "$NEEDS" --summaries "$summaries"
 
       # Findings never gate a release (#594): off unless the owner sets FINDINGS_NIGHTLY=true, and
-      # `continue-on-error` plus the script's own fail-soft keep every failure a warning. The
-      # artifacts come from the soak and live jobs of this same run (#900, ADR-0035 Amendment 1).
+      # `continue-on-error` plus the script's own fail-soft keep every failure a warning. They run
+      # only on a green night: a failed job already reaches its own issue through the report, and
+      # the prompt would otherwise call a failed night passed (#594 review). The artifacts come
+      # from the soak and live jobs of this run (#900, ADR-0035 Amendment 1).
       - name: Download the night's artifacts for findings
-        if: ${{ always() && vars.FINDINGS_NIGHTLY == 'true' }}
+        if: ${{ always() && vars.FINDINGS_NIGHTLY == 'true' && needs.check.result == 'success' && needs.soak.result == 'success' && needs.live.result == 'success' }}
         continue-on-error: true
         timeout-minutes: 2
         uses: actions/download-artifact@v4
         with:
           path: ${{ runner.temp }}/findings
-          pattern: "*-${{ github.run_id }}-${{ github.run_attempt }}"
-          merge-multiple: true
+          # Every attempt of this run, kept in its own directory: a re-run of only this report
+          # job must still read the night's soak/live artifacts from the earlier attempt, and the
+          # script reads the newest attempt of each (never a mix of two).
+          pattern: "*-${{ github.run_id }}-*"
 
       - name: File what the night still found wrong (never gates)
         # One model call through the soak's gateway; no PPMA_LLM_API_KEY is set here, the job
-        # inherits the runner's (as the soak does).
-        if: ${{ always() && vars.FINDINGS_NIGHTLY == 'true' }}
+        # inherits the runner's (as the soak does). The timeout covers the script's worst case:
+        # 2 x 120 s model attempts and ten 30 s API calls (#594 review).
+        if: ${{ always() && vars.FINDINGS_NIGHTLY == 'true' && needs.check.result == 'success' && needs.soak.result == 'success' && needs.live.result == 'success' }}
         continue-on-error: true
-        timeout-minutes: 5
+        timeout-minutes: 10
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PPMA_LLM_BASE_URL: ${{ vars.SOAK_LLM_BASE_URL || 'http://127.0.0.1:18081/v1' }}
           PPMA_LLM_MODEL: ${{ vars.FINDINGS_MODEL || vars.SOAK_MODEL }}
         run: |
+          if [ ! -f "$RUNNER_TEMP/nightly/scripts/ci_nightly_findings.py" ]; then
+            echo "::warning::the findings script was not fetched; skipping the findings step"
+            exit 0
+          fi
           python3 "$RUNNER_TEMP"/nightly/scripts/ci_nightly_findings.py \
             --artifacts "$RUNNER_TEMP/findings"
 

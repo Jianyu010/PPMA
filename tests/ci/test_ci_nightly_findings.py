@@ -91,9 +91,10 @@ def test_critical_or_high_without_a_concrete_symptom_is_medium() -> None:
     # Length is not concreteness: vague prose that fills 20 characters is lowered ...
     vague = raw(severity="high", evidence="the night looks suspicious to me in several ways")
     assert parse_findings({"findings": [vague]})[0].severity == "medium"
-    # ... while a short citation of a concrete symptom keeps its severity.
-    terse = raw(severity="high", evidence="lost data")
-    assert parse_findings({"findings": [terse]})[0].severity == "high"
+    # ... while a short citation of a concrete symptom keeps its severity, inflected or not.
+    for evidence in ("lost data", "the notice is leaking the model's reasoning"):
+        terse = raw(severity="high", evidence=evidence)
+        assert parse_findings({"findings": [terse]})[0].severity == "high"
 
 
 def test_an_unknown_type_becomes_ci() -> None:
@@ -244,6 +245,25 @@ def test_evidence_reads_the_report_logs_and_explain_texts(tmp_path: Path) -> Non
     assert collect_evidence(tmp_path / "missing") == ""
 
 
+def test_only_the_newest_artifact_attempt_is_read(tmp_path: Path) -> None:
+    first = tmp_path / "soak-1-1"
+    first.mkdir()
+    (first / "soak-1.json").write_text('{"attempt": 1}')
+    (first / "soak.log").write_text("soak attempt 1\n")
+    assert "attempt 1" in collect_evidence(tmp_path)  # a re-run of only the report job keeps this
+
+    second = tmp_path / "soak-1-2"
+    second.mkdir()
+    (second / "soak-1.json").write_text('{"attempt": 2}')
+    (second / "soak.log").write_text("soak attempt 2\n")
+    # Make attempt 1 look newer: the attempt number, not the modification time, decides.
+    (first / "soak.log").touch()
+    (first / "soak-1.json").touch()
+    text = collect_evidence(tmp_path)
+    assert "soak attempt 2" in text
+    assert "soak attempt 1" not in text
+
+
 def test_a_failed_model_call_is_a_warning_never_an_exception(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
@@ -265,12 +285,24 @@ def test_the_workflow_gates_findings_and_files_them_after_the_report() -> None:
     report = source.split("\n  report:\n", 1)[1]
     assert "FINDINGS_NIGHTLY == 'true'" in report
     assert "ci_nightly_findings.py" in report
-    # A failed findings-script fetch never reddens the night; the report's own script still does.
-    fetch = report.split("Fetch main's nightly scripts", 1)[1].split("- name:", 1)[0]
-    assert 'if [ "$f" = ci_nightly.py ]' in fetch
-    assert "could not fetch scripts/$f" in fetch
-    # Only this run's attempt of the artifacts is read, never an earlier re-run's (#594 review).
-    assert "${{ github.run_attempt }}" in report
+    # The findings script is fetched in its own continue-on-error step: its failure cannot redden
+    # the night or starve the report's fetch of time (#594 reviews F1, F11).
+    findings_fetch = report.split("Fetch the findings script (never gates)", 1)[1].split(
+        "- name:", 1
+    )[0]
+    assert "continue-on-error: true" in findings_fetch
+    assert "ci_nightly_findings.py" in findings_fetch
+    assert "the findings step will skip" in findings_fetch
+    # Every attempt is downloaded unmerged, and the script reads only the newest attempt, so a
+    # partial re-run still finds the night and two attempts are never mixed (#594 reviews F2, F6).
+    assert "${{ github.run_attempt }}" not in report
+    assert "merge-multiple" not in report
+    # Findings run only on a green night; a failed job files its own issue through the report.
+    assert "needs.check.result == 'success'" in report
+    assert "needs.soak.result == 'success'" in report
+    assert "needs.live.result == 'success'" in report
+    # A script that was not fetched is a warning and a skip, never python3 on a missing file.
+    assert "the findings script was not fetched" in report
     assert report.index("File what the night still found wrong") > report.index(
         "Open, update or close the nightly issue"
     )
