@@ -666,7 +666,11 @@ VLM → text → LLM.
 
 The bytes travel once, as the attachment: the `EVENT` and `CHUNK` blocks name an inline `data:`
 resource by media type and size (`data:image/jpeg (144525 bytes, attached)`), never its base64
-(#370). An agent that can see an attached picture is asked, in words that know no domain, to look at
+(#370). **Only the asks that look at the media carry it** (#601): the gate (§6.1), extract
+(§6.2), the one intake ask for the user's own words (§6.2a) and batch extract (§6.5).
+Jurisdiction (§6.3) and the burst ask (§6.3a) read the records extract wrote, never the raw
+event, so they carry no attachments; neither do trimming or the Commander. An attachment never
+lengthens an ask's budget (§15). An agent that can see an attached picture is asked, in words that know no domain, to look at
 it and say what is in it (`_render.PICTURE_INSTRUCTION`). The app digests a photo into its own
 record (a diet app's kcal and items); PPMA records what the picture shows and estimates no numbers
 the event does not give. Claude Code reports which attachments it opened (`ModelProvenance.opened`,
@@ -846,6 +850,18 @@ These hold whatever the model answers. They are the guarantee tests (§17).
   *Done 2026-10-17 (#331, part of #157):* `CallPolicyAgent` retries a transient failure of one
   call up to five attempts (waits of 2, 4, 8, 16 s, never past the request's deadline);
   `LLMClient` no longer retries; `LLM_LANE_RETRY` is two attempts, 60 s apart.
+- **One wall budget per ask, not per event** (#601). An ask is bounded by one wall budget: its
+  `AskBudget.max_seconds` (120 s unless the request sets one), or its `deadline` when that is
+  earlier. Retries, backoff and a shape re-ask inside `ask` spend from that budget and never
+  multiply it (ADR-0028 §6). Running out of it raises `BudgetExhaustedError`, which is permanent:
+  the lane's two attempts 60 s apart (`LLM_LANE_RETRY`) cover a transient failure, never a spent
+  budget, so no ask exceeds its own budget. What adds up is the number of asks: a photo's gate,
+  extract and jurisdiction are each up to 120 s (a user's own words are one `ingest.intake` ask),
+  and the Commander's asks follow. The budget bounds one ask, not the wait a user sees for one
+  meal; `Profile.latency_budget_s` is not applied to asks today. An attachment never lengthens the
+  budget, and the asks that do not read the media carry none (§13.3). *Decided 2026-10-22
+  (#601): the rules stand as written; the 120 s timeout and the attachment boundary are
+  intentional, and a live re-run decides whether any stage needs a tighter budget.*
 - No failure inside one stage, event, chunk or wake may stop the lanes, the scheduler or the server.
 - **Cost:** each decision records its calls and tokens in its basis (#225).
 

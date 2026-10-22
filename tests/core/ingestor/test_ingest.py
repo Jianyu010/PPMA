@@ -471,6 +471,25 @@ async def test_resources_reach_gate_and_extract_as_attachments() -> None:
     assert "mail://1/body.pdf" in event.content
 
 
+async def test_a_photo_reaches_only_the_asks_that_look_at_it() -> None:
+    """#601, §13.3: gate and extract carry the bytes; jurisdiction reads their records and gets
+    none. The attachment never lengthens an ask's one wall budget (§15)."""
+    ingestor, agent, _ = build(
+        {"ingest.gate": gate(), "ingest.extract": extract(), "ingest.jurisdiction": jurisdiction()}
+    )
+    photo = "data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8" + b"x" * 16).decode()
+    resource = ResourceRef(uri=photo, mime_type="image/jpeg", title="lunch.jpg")
+    await ingestor.ingest(
+        SPACE, message(resources=[resource]), skip_gate=False, decision_id=DECISION
+    )
+    assert tasks(agent) == ["ingest.gate", "ingest.extract", "ingest.jurisdiction"]
+    gate_asked, extract_asked, jurisdiction_asked = agent.requests
+    assert [attachment.uri for attachment in gate_asked.attachments] == [photo]
+    assert [attachment.uri for attachment in extract_asked.attachments] == [photo]
+    assert jurisdiction_asked.attachments == ()
+    assert [request.budget.max_seconds for request in agent.requests] == [120.0, 120.0, 120.0]
+
+
 async def test_jurisdiction_sees_records_verbs_and_the_event_summary() -> None:
     ingestor, agent, _ = build(
         {
