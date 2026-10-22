@@ -18,7 +18,8 @@ export const appOf = (row) => String(row.match ?? "").split(":")[0];
 /**
  * Render the filters into ``root`` and keep them current. With ``app``, only that app's filters;
  * without, every filter grouped by app, each group named by ``appName(app)``. Returns ``redraw``,
- * for when the names change.
+ * for when the names change, and ``reload``, which reads the filters again (skipped while a lift
+ * is on its way: the lift reloads when it answers).
  */
 export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
   const state = { loaded: false, rows: [], error: null, busy: null, reread: {}, message: null };
@@ -165,7 +166,12 @@ export function renderFilters(root, { app = null, appName = (id) => id } = {}) {
 
   draw();
   load();
-  return draw;
+  return {
+    redraw: draw,
+    reload: () => {
+      if (state.busy === null) load();
+    },
+  };
 }
 
 function describe(error) {

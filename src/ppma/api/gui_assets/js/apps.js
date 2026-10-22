@@ -214,8 +214,14 @@ export function renderApps(root) {
     }
   };
 
+  // The view the last draw showed: coming back to the grid by any way (back, unlink, an app that
+  // went away) reads the filters again, so a lift made in an app's details shows there (#1156 F2).
+  let shownView = null;
+
   const draw = () => {
     if (disposed) return;
+    if (state.view === "grid" && shownView !== "grid") state.filtersAll?.reload();
+    shownView = state.view;
     const content =
       state.view === "pick" ? picker() : state.view === "detail" ? detail() : grid();
     fill(root, 
@@ -275,7 +281,7 @@ export function renderApps(root) {
   const allFilters = () => {
     if (!state.filtersAll) {
       const section = h("section", { class: "slot", "data-apps": "filters" });
-      state.filtersAll = { section, redraw: renderFilters(section, { appName: linkName }) };
+      state.filtersAll = { section, ...renderFilters(section, { appName: linkName }) };
     } else {
       state.filtersAll.redraw(); // the app names may have changed
     }
@@ -285,8 +291,8 @@ export function renderApps(root) {
   const appFilters = (link) => {
     if (state.filtersApp?.app !== link.app_id) {
       const section = h("section", { class: "slot", "data-apps": "app-filters" });
-      renderFilters(section, { app: link.app_id, appName: () => link.name });
-      state.filtersApp = { app: link.app_id, section };
+      const shown = renderFilters(section, { app: link.app_id, appName: () => link.name });
+      state.filtersApp = { app: link.app_id, section, ...shown };
     }
     return state.filtersApp.section;
   };
@@ -1119,7 +1125,6 @@ export function renderApps(root) {
         onclick: () => {
           state.view = "grid";
           state.message = null;
-          state.filtersAll = null; // a filter stopped in the details shows stopped here too
           draw();
         },
       },
@@ -1146,6 +1151,8 @@ export function renderApps(root) {
         mutationRevision !== startRevision
       ) return;
       syncLinks(links);
+      // A filter PPMA installs or lifts meanwhile shows without reopening the sheet.
+      (state.view === "detail" ? state.filtersApp : state.filtersAll)?.reload();
     } catch (error) {
       if (!disposed && !state.busy && mutationRevision === startRevision) {
         state.message = describe(error);

@@ -146,7 +146,14 @@ const tile = root.flatten()
 await tile.events.click();
 for (let i = 0; i < 5; i++) await settle();
 const own = root.flatten().find((n) => n.attrs["data-apps"] === "app-filters");
-console.log(JSON.stringify({ grid, groups, detail: own ? own.textContent : null }));
+const detail = own ? own.textContent : null;
+// The code filter is stopped meanwhile; Unlink lands back on the grid, which reads them again.
+rows[0].status = "lifted"; rows[0].lifted_at = new Date().toISOString();
+const unlink = root.flatten().find((n) => n.tag === "button" && n.textContent === "Unlink");
+await unlink.events.click();
+for (let i = 0; i < 5; i++) await settle();
+const back = root.flatten().find((n) => n.attrs["data-apps"] === "filters");
+console.log(JSON.stringify({ grid, groups, detail, regrid: back ? back.textContent : null }));
 if (typeof stop === "function") stop();
 process.exit(0);
 """
@@ -174,3 +181,6 @@ def test_configure_app_lists_filters_under_their_app_and_in_its_details() -> Non
     assert seen["detail"] is not None, "an app's details show what PPMA holds back from it"
     assert "Holding back code events" in seen["detail"]
     assert "shop.example" not in seen["detail"], "only the app's own filters"
+    # Review F2: the grid reached without the back link reads the filters again.
+    assert "Holding back code events" not in seen["regrid"]
+    assert "2 stopped filters" in seen["regrid"]
