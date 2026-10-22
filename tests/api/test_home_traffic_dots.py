@@ -21,6 +21,19 @@ def test_the_poll_key_carries_the_traffic_stamps() -> None:
     assert "l.last_event_at ?? null, l.last_command_at ?? null" in source
 
 
+def test_a_refresh_in_flight_is_not_started_again() -> None:
+    """A poll slower than the interval must not starve the orbit (#1137 review F7).
+
+    The 2.5s timer starts a refresh whether or not one is already running; since an answer is
+    discarded whenever a newer refresh started, a ``/_local/apps`` slower than the interval
+    would always answer stale and the orbit would never draw at all. The guard skips the
+    start instead; the sequence guard stays for genuinely superseded answers.
+    """
+    source = (ASSETS / "js" / "orbit.js").read_text(encoding="utf-8")
+    assert "if (inflight) return;" in source
+    assert "inflight = false;" in source
+
+
 def test_a_card_without_known_traffic_fires_no_dots() -> None:
     """Dots fire only from a card whose stamps the ledger vouches for (#1137 review F5).
 

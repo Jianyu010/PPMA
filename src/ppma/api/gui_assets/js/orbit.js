@@ -29,6 +29,7 @@ export function renderOrbit(root, { onCount, openApps }) {
   let last = null;
   let shown = null;
   let seq = 0; // refreshes started; only the newest answer may draw (PR review F2)
+  let inflight = false; // the refresh now running, if any (PR review F7)
   let svg = null;
   let field = null;
   let caption = null;
@@ -253,33 +254,42 @@ export function renderOrbit(root, { onCount, openApps }) {
   };
 
   const refresh = async () => {
+    // The timer must not stack a refresh on top of one still running: with answers discarded
+    // whenever a newer refresh started, a request slower than the poll interval would always
+    // answer stale and the orbit would never draw. The tick is skipped instead (PR review F7).
+    if (inflight) return;
+    inflight = true;
     const mine = ++seq;
-    let next;
     try {
-      next = await apps.list();
-      if (!Array.isArray(next)) throw new TypeError("the app list is not a list");
-    } catch {
-      // The first read failed: say "no apps" so the home shows its empty state, not a blank —
-      // but a stale failure must not, while a newer refresh is still in flight (F4).
-      if (mine !== seq) return;
-      if (shown === null) {
-        shown = "[]";
-        onCount(0);
+      let next;
+      try {
+        next = await apps.list();
+        if (!Array.isArray(next)) throw new TypeError("the app list is not a list");
+      } catch {
+        // The first read failed: say "no apps" so the home shows its empty state, not a blank —
+        // but a stale failure must not, while a newer refresh is still in flight (F4).
+        if (mine !== seq) return;
+        if (shown === null) {
+          shown = "[]";
+          onCount(0);
+        }
+        return;
       }
-      return;
+      // An older poll answered after a newer one: its list is stale, so it draws nothing. Regressed
+      // stamps would fire dots for messages already shown, then duplicates when the next poll
+      // re-advances them (#1137 review F2).
+      if (mine !== seq) return;
+      // The traffic stamps belong in the key: a poll that cannot see them cannot fire dots. The
+      // known flag travels too, so a recovered read re-seeds a baseline a degraded poll missed.
+      const json = JSON.stringify(
+        next.map((l) => [l.app_id, l.name, l.status, l.status_detail, l.last_event_at ?? null, l.last_command_at ?? null, l.traffic_known ?? false]),
+      );
+      if (json === shown) return;
+      shown = json;
+      update(next);
+    } finally {
+      inflight = false;
     }
-    // An older poll answered after a newer one: its list is stale, so it draws nothing. Regressed
-    // stamps would fire dots for messages already shown, then duplicates when the next poll
-    // re-advances them (#1137 review F2).
-    if (mine !== seq) return;
-    // The traffic stamps belong in the key: a poll that cannot see them cannot fire dots. The
-    // known flag travels too, so a recovered read re-seeds a baseline a degraded poll missed.
-    const json = JSON.stringify(
-      next.map((l) => [l.app_id, l.name, l.status, l.status_detail, l.last_event_at ?? null, l.last_command_at ?? null, l.traffic_known ?? false]),
-    );
-    if (json === shown) return;
-    shown = json;
-    update(next);
   };
 
   refresh();

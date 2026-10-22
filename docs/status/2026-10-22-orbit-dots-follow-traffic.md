@@ -21,4 +21,6 @@
   delta and fires a dot, where before it was swallowed as first sight (PR review F3). Only a
   card the ledger vouches for may fire a dot at all, and only a command PPMA itself issued
   counts as outbound traffic — another source's command record is not PPMA sending (PR review
-  F5, F6).
+  F5, F6). A refresh already in flight is not started again: a /_local/apps slower than the
+  poll interval would otherwise always answer stale and the orbit would never draw (PR review
+  F7).
