@@ -9,9 +9,10 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import APIRouter, Depends, FastAPI
 from ppma_bridge.client import ContractClient
 from ppma_bridge.local import DEFAULT_SPACE
 from ppma_bridge.sdk import AppRuntime, app_data_dir
@@ -87,6 +88,26 @@ def build(
 
     app = FastAPI(title="PPMA connector: Obsidian (read-only)", lifespan=lifespan)
     app.include_router(pairing.router())
+    status_router = APIRouter(dependencies=[Depends(pairing.guard)])
+
+    @status_router.get("/_obsidian/status")
+    async def status() -> dict[str, Any]:
+        """Local, pairing-key-protected liveness and freshness; never returns note content."""
+        return {
+            "app": APP,
+            "version": __version__,
+            "linked": pairing.connection is not None,
+            "connected": pairing.client is not None and pairing.client.stream_connected,
+            "last_attempt_at": connector.last_attempt_at,
+            "last_success_at": connector.last_success_at,
+            "last_error": connector.last_error,
+            "vaults": [
+                {"vault_id": vault_id, **counts}
+                for vault_id, counts in sorted(connector.last_counts.items())
+            ],
+        }
+
+    app.include_router(status_router)
     app.state.pairing = pairing
     app.state.connector = connector
     return app
