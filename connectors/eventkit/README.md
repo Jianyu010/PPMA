@@ -64,7 +64,11 @@ so macOS keeps its grant.
 - **Changes only its own space**: a calendar and a Reminders list named **PPMA**, created on first
   run (not by `--check`). Put things there to let PPMA manage them. It can add, move and remove its blocks, add,
   tick off and remove its reminders (a due time makes the reminder alert, also on your phone and
-  watch), and look up free time. It never sends invitations or touches your own items.
+  watch), and look up free time. It never sends invitations. It touches your own calendars only where
+  you allow it: **Settings → Privacy → What PPMA may change** lists your calendars by account,
+  each off until you switch it on (ADR-0037 Amendment 1). In a switched-on calendar PPMA may move
+  and add events; removing one still asks you first. Each event PPMA hears about carries
+  `writable`, so it can plan around what it cannot change.
 - **Thresholds** (ADR-0006): adding and moving run at confidence 0.5 or more, the value an
   uncalibrated PPMA gives every command; removing needs 0.7. Below the threshold the App SDK holds
   the command and this connector asks you in PPMA's question window when the PPMA app is running (ADR-0038: the whole request, *Why?*, what each button does), else a macOS dialog (**Allow** / **Don't allow** /

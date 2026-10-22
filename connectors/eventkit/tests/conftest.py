@@ -64,6 +64,16 @@ class FakePpma:
         self.manifests: list[dict[str, Any]] = []
         self.stream_body = b""
         self.stream_headers: list[dict[str, str]] = []
+        self.reported_targets: list[dict[str, Any]] = []
+        self.switched_on: set[str] = set()
+        """Calendars the (fake) owner switched on in PPMA's Privacy panel."""
+        self.scope_down = False
+
+    def _scope(self) -> httpx.Response:
+        targets = [{**t, "allowed": t["id"] in self.switched_on} for t in self.reported_targets]
+        return httpx.Response(
+            200, json={"space": "me", "apps": [{"app": "eventkit", "targets": targets}]}
+        )
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -78,6 +88,12 @@ class FakePpma:
                     "registered_at": NOW.isoformat(),
                 },
             )
+        if "/write-scope" in path:
+            if self.scope_down:
+                return httpx.Response(503)
+            if request.method == "PUT":
+                self.reported_targets = json.loads(request.content)["targets"]
+            return self._scope()
         if request.method == "POST" and path.endswith("/messages"):
             messages = json.loads(request.content)["messages"]
             self.attempted.extend(m["id"] for m in messages)

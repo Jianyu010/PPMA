@@ -49,7 +49,17 @@ def event_payload(item: Event) -> dict[str, Any]:
         "calendar": item.calendar,
         "location": item.location,
         "ppma": item.ppma,
+        "writable": item.writable,
     }
+
+
+def _same_fact(before: Event, after: Event) -> bool:
+    """Whether two reads of an event say the same, ignoring ``writable``.
+
+    The owner's switch changes ``writable`` on every event of a calendar at once; that is a
+    setting, not news, so it is not reported as a change of each event.
+    """
+    return {**event_payload(before), "writable": None} == {**event_payload(after), "writable": None}
 
 
 def reminder_payload(item: Reminder) -> dict[str, Any]:
@@ -96,7 +106,7 @@ def diff(
         before = previous.events.get(item_id)
         if before is None:
             add("event", "added", event_payload(event))
-        elif event_payload(before) != event_payload(event):
+        elif not _same_fact(before, event):
             add("event", "changed", event_payload(event))
     for item_id, event in previous.events.items():
         if item_id not in current.events and not still_exists("event", item_id):

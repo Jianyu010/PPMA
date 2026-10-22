@@ -1,0 +1,88 @@
+{
+  "$defs": {
+    "WriteTarget": {
+      "description": "A reported target and whether the owner allows PPMA to change items in it.",
+      "properties": {
+        "allowed": {
+          "default": false,
+          "description": "Off unless the owner switched it on.",
+          "title": "Allowed",
+          "type": "boolean"
+        },
+        "group": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What it belongs to, such as the account a calendar is synced from.",
+          "title": "Group"
+        },
+        "id": {
+          "description": "The app's stable identifier for it.",
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "pinned": {
+          "default": false,
+          "description": "True once the owner has set it.",
+          "title": "Pinned",
+          "type": "boolean"
+        },
+        "set_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Set At"
+        },
+        "title": {
+          "description": "The name the owner reads.",
+          "maxLength": 200,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "title": "WriteTarget",
+      "type": "object"
+    }
+  },
+  "description": "One app's targets in a space.",
+  "properties": {
+    "app": {
+      "pattern": "^[a-z][a-z0-9]*$",
+      "title": "App",
+      "type": "string"
+    },
+    "targets": {
+      "items": {
+        "$ref": "#/$defs/WriteTarget"
+      },
+      "title": "Targets",
+      "type": "array"
+    }
+  },
+  "required": [
+    "app"
+  ],
+  "title": "AppWriteScope",
+  "type": "object"
+}

@@ -29,6 +29,7 @@ from ppma_contracts.standard import (
     OutcomePath,
     OutcomeStatus,
 )
+from ppma_contracts.write_scope import WriteScope, WriteTargetInfo, WriteTargetsReport
 
 LOG = logging.getLogger(__name__)
 
@@ -127,6 +128,21 @@ class ContractClient:
         )
         response.raise_for_status()
         return ManifestReceipt.model_validate(response.json())
+
+    async def report_write_targets(self, targets: Sequence[WriteTargetInfo]) -> WriteScope:
+        """Tell PPMA which targets this app's writes could reach, and read their state."""
+        response = await self._client.put(
+            f"/v0/spaces/{self._space}/write-scope/{self._app}/targets",
+            json=WriteTargetsReport(targets=list(targets)).model_dump(mode="json"),
+        )
+        response.raise_for_status()
+        return WriteScope.model_validate(response.json())
+
+    async def write_scope(self) -> WriteScope:
+        """Read this app's targets and the owner's switches (``GET /write-scope``)."""
+        response = await self._client.get(f"/v0/spaces/{self._space}/write-scope")
+        response.raise_for_status()
+        return WriteScope.model_validate(response.json())
 
     async def explain(self, decision_id: str) -> Explanation:
         """Fetch a decision's full basis (``GET /decisions/{decision_id}/explain``)."""

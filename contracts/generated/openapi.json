@@ -164,6 +164,28 @@
         "title": "AppTokenRevocation",
         "type": "object"
       },
+      "AppWriteScope": {
+        "description": "One app's targets in a space.",
+        "properties": {
+          "app": {
+            "pattern": "^[a-z][a-z0-9]*$",
+            "title": "App",
+            "type": "string"
+          },
+          "targets": {
+            "items": {
+              "$ref": "#/components/schemas/WriteTarget"
+            },
+            "title": "Targets",
+            "type": "array"
+          }
+        },
+        "required": [
+          "app"
+        ],
+        "title": "AppWriteScope",
+        "type": "object"
+      },
       "BasisItem": {
         "description": "One piece of evidence behind a decision.",
         "properties": {
@@ -1569,6 +1591,157 @@
         ],
         "title": "ToolHolding",
         "type": "string"
+      },
+      "WriteScope": {
+        "description": "``GET /v0/spaces/{space}/write-scope``: the owner sees every app, an app only its own.",
+        "properties": {
+          "apps": {
+            "items": {
+              "$ref": "#/components/schemas/AppWriteScope"
+            },
+            "title": "Apps",
+            "type": "array"
+          },
+          "space": {
+            "title": "Space",
+            "type": "string"
+          }
+        },
+        "required": [
+          "space"
+        ],
+        "title": "WriteScope",
+        "type": "object"
+      },
+      "WriteTarget": {
+        "description": "A reported target and whether the owner allows PPMA to change items in it.",
+        "properties": {
+          "allowed": {
+            "default": false,
+            "description": "Off unless the owner switched it on.",
+            "title": "Allowed",
+            "type": "boolean"
+          },
+          "group": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What it belongs to, such as the account a calendar is synced from.",
+            "title": "Group"
+          },
+          "id": {
+            "description": "The app's stable identifier for it.",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "pinned": {
+            "default": false,
+            "description": "True once the owner has set it.",
+            "title": "Pinned",
+            "type": "boolean"
+          },
+          "set_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Set At"
+          },
+          "title": {
+            "description": "The name the owner reads.",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title"
+        ],
+        "title": "WriteTarget",
+        "type": "object"
+      },
+      "WriteTargetInfo": {
+        "description": "One target an app reports: where a write could land.",
+        "properties": {
+          "group": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What it belongs to, such as the account a calendar is synced from.",
+            "title": "Group"
+          },
+          "id": {
+            "description": "The app's stable identifier for it.",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "title": {
+            "description": "The name the owner reads.",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title"
+        ],
+        "title": "WriteTargetInfo",
+        "type": "object"
+      },
+      "WriteTargetRequest": {
+        "description": "Body of ``PUT /v0/spaces/{space}/write-scope/{app}/targets/{target}`` (owner only).",
+        "properties": {
+          "allowed": {
+            "description": "``true``: PPMA may change items in the target.",
+            "title": "Allowed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "allowed"
+        ],
+        "title": "WriteTargetRequest",
+        "type": "object"
+      },
+      "WriteTargetsReport": {
+        "description": "Body of ``PUT /v0/spaces/{space}/write-scope/{app}/targets``: the app's full list.",
+        "properties": {
+          "targets": {
+            "items": {
+              "$ref": "#/components/schemas/WriteTargetInfo"
+            },
+            "maxItems": 500,
+            "title": "Targets",
+            "type": "array"
+          }
+        },
+        "title": "WriteTargetsReport",
+        "type": "object"
       }
     },
     "securitySchemes": {
@@ -2782,6 +2955,235 @@
           }
         ],
         "summary": "PPMA → App events + commands over SSE."
+      }
+    },
+    "/v0/spaces/{space}/write-scope": {
+      "get": {
+        "operationId": "get_write_scope",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space",
+            "required": true,
+            "schema": {
+              "title": "Space",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteScope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Read which targets PPMA may change per app: the owner all, an app its own."
+      }
+    },
+    "/v0/spaces/{space}/write-scope/{app}/targets": {
+      "put": {
+        "operationId": "report_write_targets",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space",
+            "required": true,
+            "schema": {
+              "title": "Space",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "app",
+            "required": true,
+            "schema": {
+              "title": "App",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WriteTargetsReport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteScope"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "An app reports the targets its writes could reach (its own token only)."
+      }
+    },
+    "/v0/spaces/{space}/write-scope/{app}/targets/{target}": {
+      "put": {
+        "operationId": "set_write_target",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "space",
+            "required": true,
+            "schema": {
+              "title": "Space",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "app",
+            "required": true,
+            "schema": {
+              "title": "App",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "title": "Target",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WriteTargetRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteTarget"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Pin whether PPMA may change items in one target of an app; owner only."
       }
     }
   }

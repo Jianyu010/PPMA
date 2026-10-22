@@ -1,0 +1,39 @@
+{
+  "description": "One target an app reports: where a write could land.",
+  "properties": {
+    "group": {
+      "anyOf": [
+        {
+          "maxLength": 200,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "What it belongs to, such as the account a calendar is synced from.",
+      "title": "Group"
+    },
+    "id": {
+      "description": "The app's stable identifier for it.",
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Id",
+      "type": "string"
+    },
+    "title": {
+      "description": "The name the owner reads.",
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Title",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "title"
+  ],
+  "title": "WriteTargetInfo",
+  "type": "object"
+}

@@ -3,7 +3,7 @@
 // here. Clearances and labels are the owner's routes of the north contract; engine trust is
 // HyperAgent's local settings (/_local/engines/{slot}/trust). The page is the owner (ADR-0030).
 
-import { engines, flow, PpmaError, sources } from "./client.js";
+import { engines, flow, PpmaError, sources, writeScope } from "./client.js";
 import { ago, fill, h } from "./dom.js";
 import { listOf, t, tn, tx } from "./i18n.js";
 import { busyLabel, spinner } from "./pending.js";
@@ -73,6 +73,7 @@ export function renderPrivacy(root) {
     policy: { clearances: [], labels: [], pending: [] },
     types: [],
     engines: [],
+    scope: { apps: [] },
     busy: null,
     // The choice on its way (#739): its select shows it, with a spinner, until the save answers.
     choosing: null,
@@ -96,6 +97,7 @@ export function renderPrivacy(root) {
     } catch (error) {
       state.message = { area: "flow", tone: "error", text: describe(error) };
     }
+    state.scope = (await writeScope.get().catch(() => null)) ?? { apps: [] };
     try {
       state.engines = (await engines.list()).filter((view) => view.kind);
     } catch {
@@ -123,6 +125,7 @@ export function renderPrivacy(root) {
       warningsSection(),
       pendingSection(),
       clearancesSection(),
+      changesSection(),
       labelsSection(),
       enginesSection(),
     );
@@ -348,6 +351,84 @@ export function renderPrivacy(root) {
           ? t("PPMA may use your {what} information when acting in {app}.", { what: infoText(label), app: appName(target) })
           : t("PPMA will never use your {what} information when acting in {app}.", { what: infoText(label), app: appName(target) }),
     { choosing: { key: `clearance:${label}/${target}`, value: level } });
+
+  // --------------------------------------------------------------- what PPMA may change (ADR-0037 A2)
+
+  // The targets an app reports (a calendar app: each calendar), grouped by what they belong to
+  // (the account). Every one is off until the owner switches it on; PPMA's own is always on.
+  const changesSection = () => {
+    const apps = (state.scope.apps ?? []).filter((row) => row.targets.length > 0);
+    return h(
+      "section",
+      { class: "slot", "data-privacy": "changes" },
+      h("h3", { class: "slot-title" }, t("What PPMA may change")),
+      h(
+        "p",
+        { class: "slot-sub" },
+        t("PPMA can always change what it made itself, such as its own calendar. Switch a calendar on and PPMA may also move and add events there; deleting one still asks you first. Everything is off until you switch it on."),
+      ),
+      apps.length === 0
+        ? h("p", { class: "hint" }, t("No linked app has anything PPMA could be allowed to change yet."))
+        : apps.map((row) => {
+            const groups = new Map();
+            for (const target of row.targets) {
+              const key = target.group || "";
+              if (!groups.has(key)) groups.set(key, []);
+              groups.get(key).push(target);
+            }
+            return h(
+              "div",
+              { class: "rule-group", "data-changes": row.app },
+              h("h4", { class: "rule-group-title" }, appName(row.app)),
+              [...groups].map(([group, targets]) =>
+                h(
+                  "div",
+                  { class: "rule-group", "data-changes-group": group },
+                  h("p", { class: "rule-sub" }, group || t("Other")),
+                  targets.map((target) => changeRow(row.app, target)),
+                ),
+              ),
+            );
+          }),
+      messageFor("changes"),
+    );
+  };
+
+  const changeRow = (app, target) => {
+    const key = `change:${app}/${target.id}`;
+    const choosing = state.choosing?.key === key;
+    const on = choosing ? state.choosing.value : target.allowed;
+    return h(
+      "label",
+      { class: "check rule", "data-change": target.id },
+      h("input", {
+        type: "checkbox",
+        checked: on,
+        disabled: state.busy !== null,
+        "aria-label": t("Let PPMA change events in {calendar}", { calendar: target.title }),
+        onchange: (event) => setChange(app, target, event.target.checked),
+      }),
+      h("span", {}, target.title, h("span", { class: "rule-sub" }, on ? t("PPMA may change events here") : t("PPMA only looks"))),
+      choosing && spinner(),
+    );
+  };
+
+  const setChange = (app, target, allowed) =>
+    run(
+      "changes",
+      async () => {
+        try {
+          await writeScope.set(app, target.id, allowed);
+        } finally {
+          state.scope = (await writeScope.get().catch(() => null)) ?? state.scope;
+        }
+      },
+      () =>
+        allowed
+          ? t("PPMA may now change events in {calendar}.", { calendar: target.title })
+          : t("PPMA will only look at {calendar}.", { calendar: target.title }),
+      { reload: false, choosing: { key: `change:${app}/${target.id}`, value: allowed } },
+    );
 
   // --------------------------------------------------------------- event-type labels
 

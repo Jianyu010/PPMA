@@ -33,6 +33,7 @@ from ppma_bridge.sdk.dialogs import (
 from ppma_bridge.sdk.pairing import NativePairing
 
 from ppma_contracts.envelope import Kind, Message, Source
+from ppma_contracts.write_scope import WriteTargetInfo
 from ppma_eventkit import tools
 from ppma_eventkit.local_state import (
     Legacy,
@@ -54,6 +55,11 @@ FUTURE = timedelta(days=60)
 """Sensing window into the future."""
 CONFIRM_INTERVAL = 2.0
 """Seconds between passes of the confirmation dialog loop."""
+SCOPE_INTERVAL = 5.0
+"""Seconds between reads of the owner's write switches: switching a calendar off takes effect
+within a few seconds."""
+SCOPE_STALE = 120.0
+"""After this long without reading PPMA's switches, every calendar but PPMA's own is closed."""
 MAX_DIALOG = 3600.0
 """Longest a confirmation dialog waits: an hour, however far off the deadline."""
 
@@ -122,6 +128,8 @@ class Connector:
         self._generation = 0
         """Bumped by a move to another PPMA install; a poll that overlapped one is dropped and
         redone (#630)."""
+        self._reported: list[WriteTargetInfo] | None = None
+        self._scope_read_at: datetime | None = None
         self._pending_reset = False
         """Set by the reset hook; the next poll takes the reset into memory only if the
         install switch committed, by re-reading the saved state (#630)."""
@@ -326,6 +334,48 @@ class Connector:
             await self.poll_once()
             await asyncio.sleep(self.poll_seconds)
 
+    # ---------------------------------------------------------------- write scope
+
+    async def refresh_scope(self) -> None:
+        """Learn which calendars the owner switched on, from PPMA (ADR-0037 Amendment 1).
+
+        The switches live in PPMA, set only by the owner; nothing on this machine can open a
+        calendar. The calendars are reported when they change and the switches read every few
+        seconds. Without a read for ``SCOPE_STALE`` seconds every calendar but PPMA's own closes.
+        """
+        now = self.clock()
+        client = self.pairing.client
+        try:
+            if client is None:
+                raise ConnectionError("not linked")
+            calendars = await asyncio.to_thread(self.store.calendars)
+            infos = [
+                WriteTargetInfo(id=c.id, title=c.title, group=c.account or None)
+                for c in calendars
+                if c.id and c.title and len(c.id) <= 128
+            ]
+            if infos != self._reported:
+                scope = await client.report_write_targets(infos)
+                self._reported = infos
+            else:
+                scope = await client.write_scope()
+        except Exception:
+            if self._scope_read_at is None or (now - self._scope_read_at).total_seconds() > (
+                SCOPE_STALE
+            ):
+                self.store.set_allowed(())
+            logger.info("Could not read PPMA's calendar switches; keeping the last ones.")
+            return
+        allowed = {t.id for a in scope.apps if a.app == APP for t in a.targets if t.allowed}
+        self.store.set_allowed(allowed)
+        self._scope_read_at = now
+
+    async def scope_loop(self) -> None:
+        """Read the owner's switches until cancelled."""
+        while True:
+            await self.refresh_scope()
+            await asyncio.sleep(SCOPE_INTERVAL)
+
     # ---------------------------------------------------------------- dialogs
 
     async def confirm_pending(self) -> None:
@@ -393,4 +443,4 @@ class Connector:
 
     async def run(self) -> None:
         """Poll and ask until cancelled."""
-        await asyncio.gather(self.poll_loop(), self.confirm_loop())
+        await asyncio.gather(self.poll_loop(), self.confirm_loop(), self.scope_loop())

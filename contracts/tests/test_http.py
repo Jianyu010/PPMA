@@ -32,6 +32,9 @@ EXPECTED_ROUTES = {
     ("PUT", "/v0/spaces/{space}/flow/labels/{type}"),
     ("GET", "/v0/spaces/{space}/holding"),
     ("PUT", "/v0/spaces/{space}/holding/{app}"),
+    ("GET", "/v0/spaces/{space}/write-scope"),
+    ("PUT", "/v0/spaces/{space}/write-scope/{app}/targets"),
+    ("PUT", "/v0/spaces/{space}/write-scope/{app}/targets/{target}"),
 }
 
 _OPENAPI = Path(__file__).resolve().parents[1] / "generated" / "openapi.json"
