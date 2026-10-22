@@ -595,8 +595,9 @@ filters:
 
 > - When the user asks to stop hearing about a kind of app event ("stop telling me about PR
 >   updates"), install an intake filter for them: `filters[]` op `install` with `requested: true`.
->   `match` is `app:type`, `app:*` for every type of the app, or a finer `app:type|field=value`
->   (fields: sender, sender_domain, list, label, repo, kind); `except` keeps what they still want
+>   `match` is `app:type` with the event's full type (`code:code.pr_updated`), `app:*` for every
+>   type of the app, or one field more, `app:type|field=value` or `app:*|field=value` (fields:
+>   sender, sender_domain, list, label, repo, kind); `except` keeps what they still want
 >   (`app:*|label=nightly-failure`). It holds those events back before anything reads them, and
 >   the Core tells the user exactly what it set. A filter in `FILTERS` with `set_by: user` is
 >   theirs: lift it only when they ask. If you cannot tell which events they mean, or how what

@@ -517,3 +517,40 @@ async def test_a_users_request_installs_a_pinned_filter_that_holds_routine_code_
         ), "the Commander reads the user's filter on later wakes"
     finally:
         await built.runtime.stop()
+
+
+class _Changing(_Standing):
+    """On a second request, changes the user's filter: a lift and an install in one answer."""
+
+    def __call__(self, request: AskRequest) -> dict[str, Any]:
+        answer = super().__call__(request)
+        active = block_value(request, "FILTERS") or []
+        if answer.get("filters") and any(row.get("filter_id") == "routine-code" for row in active):
+            answer["commands"] = []
+            answer["filters"] = [
+                {"op": "lift", "filter_id": "routine-code", "reason": "the user changed it"},
+                {**answer["filters"][0], "filter_id": "routine-code-2", "except": []},
+            ]
+        return answer
+
+
+@pytest.mark.anyio
+async def test_a_changed_user_filter_is_told_as_what_holds_now(tmp_path: Path) -> None:
+    """Review F1: a lift and an install of the same match never say "I will tell you again"."""
+    agent = helpers.fake_agent({"ingest.gate": _digest, "command.decide": _Changing()})
+    built = helpers.build_runtime(tmp_path, agent=agent, parking=True)
+    for app in (_CODE, records.INBOX_APP):
+        await built.core.register_manifest(AppManifest(app=app, version="1.0.0", display_name=app))
+    await built.runtime.start()
+    try:
+        for text in ("only nightly failures", "not even those"):
+            await _send(
+                built,
+                helpers.event(_ME, "user.request", app=records.INBOX_APP, payload={"text": text}),
+            )
+        told = [row["body"] for row in await _notices(built) if row.get("title") == "Intake filter"]
+        assert len(told) == 2
+        assert "lifted" not in told[1]
+        assert "no longer tell you about code events (filter routine-code-2)" in told[1]
+    finally:
+        await built.runtime.stop()

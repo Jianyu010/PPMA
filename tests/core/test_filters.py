@@ -7,7 +7,7 @@ import pytest
 
 from ppma.core import filters
 from ppma.core.commander.answers import CommanderAnswer
-from ppma.core.commander.filter_ops import FilterView, validate
+from ppma.core.commander.filter_ops import FilterView, render_filters, validate
 from ppma.core.triggers import BACKGROUND
 from ppma.runtime.filter import IntakeFilters
 from ppma_contracts.envelope import Kind, Message, Source
@@ -333,3 +333,42 @@ def test_a_users_filter_is_lifted_only_on_their_word() -> None:
     ops, _ = validate(answer.filters, view, ids=lambda: "generated", by_user=True)
     assert [(op.op, op.filter_id) for op in ops] == [("lift", "mine")]
     assert filters.gate_block_rows((pinned,), {}, _NOW)[0]["set_by"] == "user"
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "code:code.*",  # a wildcard inside a type
+        "code:pr_updated",  # the type without its app's namespace
+        " code:*",
+        "code:*|repo=o/r|label=x",  # two fields
+        "code:*|label= nightly-failure",
+    ],
+)
+def test_a_requested_pattern_that_could_never_match_is_refused(pattern: str) -> None:
+    """Review F2: `patterns_of` yields only full types with one field, so these hold nothing."""
+    assert filters.user_pattern_problem(pattern) is not None
+    assert filters.user_pattern_problem("code:code.pr_updated|label=good first issue") is None
+
+
+def test_covered_reads_wildcards_in_the_match_and_the_exceptions() -> None:
+    """Review F3: a field wildcard covers its finer patterns, a wildcard exception keeps them."""
+    item = _filter("mine", "code:*|label=dependabot").model_copy(
+        update={"set_by": "user", "root": None}
+    )
+    assert filters.covered("code:code.pr_updated|label=dependabot", (item,))
+    assert not filters.covered("code:code.pr_updated|label=other", (item,))
+    kept = _filter("all", _ALL_CODE).model_copy(
+        update={"set_by": "user", "root": None, "exceptions": (_NIGHTLY,)}
+    )
+    assert filters.covered("code:code.pr_updated|repo=o/r", (kept,))
+    assert not filters.covered("code:code.issue_opened|label=nightly-failure", (kept,))
+
+
+def test_a_users_filter_reports_no_verdicts_since_install() -> None:
+    """Review F4: no root and no probe, so a lifetime tally is not "since install"."""
+    pattern = "code:code.pr_updated"
+    pinned = _filter("mine", pattern).model_copy(update={"set_by": "user", "root": None})
+    view = FilterView(filters={"mine": pinned}, patterns={pattern: _tally(pattern, 30, 4)})
+    (row,) = render_filters(view)
+    assert row["since_install"] == {"noise": 0, "digest": 0}

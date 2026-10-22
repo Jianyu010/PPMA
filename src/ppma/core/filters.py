@@ -160,14 +160,22 @@ def user_pattern_problem(pattern: str) -> str | None:
     app, colon, rest = pattern.partition(":")
     type_, bar, field = rest.partition("|")
     name, equals, value = field.partition("=")
-    if not colon or not app or not type_:
-        return f"{pattern!r} is not a pattern: write `app:type`, `app:*` or `app:type|field=value`"
+    shape = f"{pattern!r} is not a pattern: write `app:type`, `app:*` or `app:type|field=value`"
+    if not colon or not app or not type_ or any(char.isspace() for char in f"{app}{type_}{name}"):
+        return shape
+    if "|" in field:
+        return f"{pattern!r} groups by more than one field: a pattern carries one at most"
     if bar and (not equals or name not in GROUPING_FIELDS or not value):
         return f"{pattern!r} groups by an unknown field: use one of {sorted(GROUPING_FIELDS)}"
+    if value != value.strip():
+        return f"{pattern!r} has spaces around its value: events never carry them"
     if app in (_PPMA_APP, INBOX_APP, *NO_USER_APPS):
         return f"events of {app!r} always reach PPMA"
     if type_ != ANY_TYPE and (type_ in STANDARD_TYPES or type_.partition(".")[0] == "user"):
         return f"{type_!r} events always reach PPMA"
+    if type_ != ANY_TYPE and ("*" in type_ or not type_.startswith(f"{app}.")):
+        # `patterns_of` yields the event's full type, namespaced by its app (`code.pr_updated`).
+        return f"{pattern!r} names no event type: write the full type (`{app}.<name>`) or `*`"
     return None
 
 
@@ -368,11 +376,11 @@ def root_of(
 def covered(pattern: str, filters: Iterable[IntakeFilter]) -> bool:
     """Whether an active filter already holds the events of ``pattern``."""
     for item in filters:
-        if not item.active or pattern in item.exceptions:
+        if not item.active or any(hit(exception, (pattern,)) for exception in item.exceptions):
             continue
-        if item.match == pattern or (item.match == base_of(pattern) and "|" in pattern):
-            return True
-        if base_of(item.match).endswith(f":{ANY_TYPE}") and hit(item.match, (base_of(pattern),)):
+        # The pattern itself, or a finer one of what the filter holds (`app:type`, `app:*`, or
+        # `app:*|field=value` over `app:type|field=value`).
+        if hit(item.match, (pattern,)) or ("|" in pattern and hit(item.match, (base_of(pattern),))):
             return True
     return False
 

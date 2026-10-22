@@ -90,7 +90,6 @@ def render_filters(view: FilterView) -> list[dict[str, Any]]:
     for item in view.active():
         tally = view.held.get(item.filter_id)
         now = view.patterns.get(item.match)
-        root = item.root
         rows.append(
             {
                 "filter_id": item.filter_id,
@@ -102,13 +101,21 @@ def render_filters(view: FilterView) -> list[dict[str, Any]]:
                 **({"set_by": "user", "pinned": True} if item.pinned else {}),
                 "held": tally.held if tally is not None else 0,
                 "probes": tally.probes if tally is not None else 0,
-                "since_install": {
-                    "noise": max((now.noise if now else 0) - (root.noise if root else 0), 0),
-                    "digest": max((now.digest if now else 0) - (root.digest if root else 0), 0),
-                },
+                "since_install": _since_install(item, now),
             }
         )
     return rows
+
+
+def _since_install(item: intake.IntakeFilter, now: intake.PatternTally | None) -> dict[str, int]:
+    """The gate's verdicts on a filter's pattern since its install: its probes and anything a
+    lift let through. A user's filter has no root to count from and no probe: none."""
+    if item.root is None or now is None:
+        return {"noise": 0, "digest": 0}
+    return {
+        "noise": max(now.noise - item.root.noise, 0),
+        "digest": max(now.digest - item.root.digest, 0),
+    }
 
 
 def render_patterns(view: FilterView) -> list[dict[str, Any]]:
@@ -143,8 +150,10 @@ FRAMING_LINE = (
 REQUEST_LINE = (
     '- When the user asks to stop hearing about a kind of app event ("stop telling me about '
     'PR updates"), install an intake filter for them: `filters[]` op `install` with '
-    "`requested: true`. `match` is `app:type`, `app:*` for every type of the app, or a finer "
-    "`app:type|field=value` (fields: sender, sender_domain, list, label, repo, kind); `except` "
+    "`requested: true`. `match` is `app:type` with the event's full type "
+    "(`code:code.pr_updated`), `app:*` for every type of the app, or one field more, "
+    "`app:type|field=value` or `app:*|field=value` (fields: sender, sender_domain, list, label, "
+    "repo, kind); `except` "
     "keeps what they still want (`app:*|label=nightly-failure`). It holds those events back "
     "before anything reads them, and the Core tells the user exactly what it set. A filter in "
     "`FILTERS` with `set_by: user` is theirs: lift it only when they ask. If you cannot tell "
