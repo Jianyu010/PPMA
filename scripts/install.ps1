@@ -187,6 +187,11 @@ if ($Uninstall) {
     $uv = Get-UvPath
     if ($uv) {
         $toolBin = Invoke-UvCapture -UvExecutable $uv -Arguments @('tool','dir','--bin')
+        $obsidianExe = Join-Path $toolBin 'ppma-obsidian.exe'
+        if (Test-Path $obsidianExe) {
+            & $uv tool uninstall ppma-connector-obsidian
+            if ($LASTEXITCODE -ne 0) { throw "uv could not remove the Obsidian connector (exit $LASTEXITCODE)." }
+        }
         $codeExe = Join-Path $toolBin 'ppma-code.exe'
         if (Test-Path $codeExe) {
             & $codeExe --login off
