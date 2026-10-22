@@ -37,7 +37,7 @@ from ppma.core.flow.labels import SENSITIVE
 from ppma.core.ingestor import progress as ingest_progress
 from ppma.core.ingestor.ingestor import Ingestor, Prepared, event_summary
 from ppma.core.ingestor.proposal import SurfaceProposal, WakeNote, event_app_refs
-from ppma.core.ingestor.surfaces import wake_key
+from ppma.core.ingestor.surfaces import load_open_work, wake_key
 from ppma.core.liveness import StreamStatus, stream_status
 from ppma.core.records import (
     COULD_NOT_ANSWER,
@@ -992,7 +992,8 @@ class Events:
         reply is also the decision's ``reply``.
         """
         entries = await self._commit.entries(space)
-        external, _ = split(entries.values(), await self._commit.registry.thresholds())
+        work = await load_open_work(self._commit.state, space)
+        external, _ = split(entries.values(), await self._commit.registry.thresholds(), work)
         basis = [BasisRef("converse", turn_id)]
         rationale = "Answered in conversation"
         framing = REQUEST_BOX_FRAMING if request.app == INBOX_APP else CONVERSE_FRAMING

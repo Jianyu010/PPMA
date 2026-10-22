@@ -20,6 +20,7 @@ from ppma.core.commander.tools import load_manifests
 from ppma.core.commit import CONVERSE_TURN
 from ppma.core.feed import feed_items
 from ppma.core.flow.import_labels import import_label
+from ppma.core.ingestor.surfaces import load_open_work
 from ppma.core.plugins.registry import PluginRegistry
 from ppma.core.skeleton.explain import explain
 from ppma.core.surface.entry import Entry, Origin
@@ -76,7 +77,9 @@ class Views:
             Entry.model_validate(record.value)
             for record in await self._state.list(space, prefix=ENTRIES_PREFIX)
         ]
-        external, _ = split(entries, await self._registry.thresholds())
+        # Open work keeps an otherwise bare hold on the surface, as for the Commander (#1112 F9).
+        work = await load_open_work(self._state, space)
+        external, _ = split(entries, await self._registry.thresholds(), work)
         return external
 
     async def memory_views(self, space: str) -> MemoryViewList:

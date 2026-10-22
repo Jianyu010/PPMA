@@ -413,6 +413,7 @@ class Timers:
         external, _ = split(
             entries.values(),
             Thresholds(await self._commit.registry.thresholds(), self._commit.threshold),
+            {},
         )
         surface = [entry.entry_id for entry in external]
         flow = flow_of(
