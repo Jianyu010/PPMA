@@ -19,7 +19,7 @@ from ppma.core import records
 from ppma.core.decisions import Delta, DispatchRequest
 from ppma.core.flow.labels import Labeller
 from ppma.core.surface import Entries
-from ppma.core.workers.compact import ENGINE, compacted, due, repartition, reset, reset_reason
+from ppma.core.workers.compact import compacted, due, repartition, reset, reset_reason
 from ppma.core.workers.keys import parse_worker, worker_delta, worker_record_key
 from ppma.core.workers.lifecycle import retire
 from ppma.core.workers.model import OwedReason, PendingInput, WorkerStatus
@@ -28,6 +28,7 @@ from ppma.core.workers.route import (
     begin,
     bound_of,
     partition_for,
+    preference,
     prepared,
     render_base,
     render_input,
@@ -204,6 +205,7 @@ async def settle(
         version=version,
         at=at,
     )
+    preferred_engine, preferred_generation = preference(partition)
     return Settled(
         key=key,
         deltas=(worker_delta(started), *((stats,) if stats is not None else ())),
@@ -211,7 +213,8 @@ async def settle(
         request=replace(
             run,
             work=key,
-            preferred_engine=None if partition.engine == ENGINE else partition.engine,
+            preferred_engine=preferred_engine,
+            preferred_trust_generation=preferred_generation,
         ),
         decisions=tuple(
             dict.fromkeys(item.decision_id for item in sorted(pending, key=lambda p: p.at))

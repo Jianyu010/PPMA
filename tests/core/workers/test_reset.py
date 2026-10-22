@@ -4,7 +4,7 @@ import asyncio
 from typing import Any
 
 from ppma.core.workers import OwedReason, Partition, TranscriptMessage
-from ppma.core.workers.compact import reset, reset_reason
+from ppma.core.workers.compact import repartition, reset, reset_reason
 from ppma.core.workers.model import MessageKind
 from ppma.core.workers.review import Review, Verdict
 from ppma.core.workers.stats import STATS_KEY
@@ -22,7 +22,7 @@ async def _resets(state: InMemoryStateStore) -> Any:
 
 
 async def _fill(
-    state: InMemoryStateStore, dispatch_id: str, engine: str, model: str, gen: int
+    state: InMemoryStateStore, dispatch_id: str, engine: str, model: str | None, gen: int
 ) -> None:
     await h.dispatch(state, dispatch_id)
     await h.review(
@@ -35,13 +35,13 @@ async def _fill(
 def test_the_first_write_back_fills_the_partition_without_a_reset() -> None:
     async def scenario() -> None:
         state = h.store()
-        await _fill(state, "d1", "claude-code:sonnet trust=3", "sonnet", 3)
+        await _fill(state, "d1", "claude-code:sonnet", "sonnet", 3)
         worker = await h.worker(state)
         assert (
             worker.partition.engine,
             worker.partition.model,
             worker.partition.trust_generation,
-        ) == ("claude-code:sonnet trust=3", "sonnet", 3)
+        ) == ("claude-code:sonnet", "sonnet", 3)
         assert await _resets(state) is None, "filling in is not a reset"
 
     asyncio.run(scenario())
@@ -50,18 +50,19 @@ def test_the_first_write_back_fills_the_partition_without_a_reset() -> None:
 def test_a_model_change_at_review_resets_the_worker_and_the_next_dispatch_prefers_it() -> None:
     async def scenario() -> None:
         state = h.store()
-        await _fill(state, "d1", "claude-code:sonnet trust=3", "sonnet", 3)
+        await _fill(state, "d1", "claude-code:sonnet", "sonnet", 3)
         routed = await h.dispatch(state, "d2")
         assert routed.request is not None
-        assert routed.request.preferred_engine == "claude-code:sonnet trust=3"
+        assert routed.request.preferred_engine == "claude-code:sonnet"
+        assert routed.request.preferred_trust_generation == 3
         settled = await h.review(
             state,
             "d2",
-            h.result("d2", engine="claude-code:opus trust=3", model="opus", trust_generation=3),
+            h.result("d2", engine="claude-code:opus", model="opus", trust_generation=3),
         )
         assert settled is not None
         assert settled.applied == ("reset (model)",)
-        assert (await h.worker(state)).partition.engine == "claude-code:opus trust=3"
+        assert (await h.worker(state)).partition.engine == "claude-code:opus"
         assert await _resets(state) == {"model": 1}
 
     asyncio.run(scenario())
@@ -70,12 +71,12 @@ def test_a_model_change_at_review_resets_the_worker_and_the_next_dispatch_prefer
 def test_an_unchanged_engine_at_review_does_not_reset_the_worker() -> None:
     async def scenario() -> None:
         state = h.store()
-        await _fill(state, "d1", "claude-code:sonnet trust=3", "sonnet", 3)
+        await _fill(state, "d1", "claude-code:sonnet", "sonnet", 3)
         await h.dispatch(state, "d2")
         settled = await h.review(
             state,
             "d2",
-            h.result("d2", engine="claude-code:sonnet trust=3", model="sonnet", trust_generation=3),
+            h.result("d2", engine="claude-code:sonnet", model="sonnet", trust_generation=3),
         )
         assert settled is not None
         assert settled.applied == ()
@@ -87,12 +88,12 @@ def test_an_unchanged_engine_at_review_does_not_reset_the_worker() -> None:
 def test_a_trust_generation_change_at_review_resets_with_reason_trust() -> None:
     async def scenario() -> None:
         state = h.store()
-        await _fill(state, "d1", "claude-code:sonnet trust=3", "sonnet", 3)
+        await _fill(state, "d1", "claude-code:sonnet", "sonnet", 3)
         await h.dispatch(state, "d2")
         settled = await h.review(
             state,
             "d2",
-            h.result("d2", engine="claude-code:sonnet trust=9", model="sonnet", trust_generation=9),
+            h.result("d2", engine="claude-code:sonnet", model="sonnet", trust_generation=9),
         )
         assert settled is not None
         assert settled.applied == ("reset (trust)",)
@@ -109,7 +110,7 @@ def test_a_pending_input_starts_on_the_engine_just_written_back_without_a_reset(
         state = h.store()
         await h.dispatch(state, "d1")
         await h.dispatch(state, "d2", minutes=1)
-        engine = "codex:cfg trust=5"
+        engine = "codex:cfg"
         settled = await h.review(
             state,
             "d1",
@@ -120,9 +121,10 @@ def test_a_pending_input_starts_on_the_engine_just_written_back_without_a_reset(
         assert settled.applied == ()
         assert settled.request is not None
         assert settled.request.preferred_engine == engine
+        assert settled.request.preferred_trust_generation == 5
         assert await _resets(state) is None
         # A later model change, after the first fill, is a real reset.
-        changed = h.result("d3", engine="codex:other trust=5", model="other", trust_generation=5)
+        changed = h.result("d3", engine="codex:other", model="other", trust_generation=5)
         later = await h.review(state, "d3", changed)
         assert later is not None
         assert later.applied == ("reset (model)",)
@@ -134,12 +136,76 @@ def test_a_pending_input_starts_on_the_engine_just_written_back_without_a_reset(
 def test_a_fallback_run_without_an_engine_leaves_the_partition() -> None:
     async def scenario() -> None:
         state = h.store()
-        await _fill(state, "d1", "claude-code:sonnet trust=3", "sonnet", 3)
+        await _fill(state, "d1", "claude-code:sonnet", "sonnet", 3)
         await h.dispatch(state, "d2")
         settled = await h.review(state, "d2", h.result("d2"))
         assert settled is not None
         assert settled.applied == ()
-        assert (await h.worker(state)).partition.engine == "claude-code:sonnet trust=3"
+        assert (await h.worker(state)).partition.engine == "claude-code:sonnet"
+
+    asyncio.run(scenario())
+
+
+def test_a_switch_from_the_fallback_to_a_roster_engine_resets_with_reason_model() -> None:
+    """#1054: the fallback names its engine, so the switch away from it is a model reset."""
+
+    async def scenario() -> None:
+        state = h.store()
+        await _fill(state, "d1", "fallback", None, 0)
+        routed = await h.dispatch(state, "d2")
+        assert routed.request is not None
+        assert (routed.request.preferred_engine, routed.request.preferred_trust_generation) == (
+            "fallback",
+            0,
+        )
+        settled = await h.review(
+            state,
+            "d2",
+            h.result("d2", engine="codex:cfg", model="cfg", trust_generation=5),
+        )
+        assert settled is not None
+        assert settled.applied == ("reset (model)",)
+        assert (await h.worker(state)).partition.engine == "codex:cfg"
+        assert await _resets(state) == {"model": 1}
+
+    asyncio.run(scenario())
+
+
+def test_a_switch_from_a_roster_engine_to_the_fallback_resets_with_reason_model() -> None:
+    """#1054: and the other way round, a fallback run after a roster engine resets it."""
+
+    async def scenario() -> None:
+        state = h.store()
+        await _fill(state, "d1", "codex:cfg", "cfg", 5)
+        await h.dispatch(state, "d2")
+        settled = await h.review(
+            state,
+            "d2",
+            h.result("d2", engine="fallback", model=None, trust_generation=0),
+        )
+        assert settled is not None
+        assert settled.applied == ("reset (model)",)
+        assert (await h.worker(state)).partition.engine == "fallback"
+        assert await _resets(state) == {"model": 1}
+
+    asyncio.run(scenario())
+
+
+def test_two_fallback_runs_at_one_generation_do_not_reset_the_worker() -> None:
+    """The fallback names one engine, so a repeated fallback run keeps the partition."""
+
+    async def scenario() -> None:
+        state = h.store()
+        await _fill(state, "d1", "fallback", None, 0)
+        await h.dispatch(state, "d2")
+        settled = await h.review(
+            state,
+            "d2",
+            h.result("d2", engine="fallback", model=None, trust_generation=0),
+        )
+        assert settled is not None
+        assert settled.applied == ()
+        assert await _resets(state) is None
 
     asyncio.run(scenario())
 
@@ -218,11 +284,41 @@ def test_an_idle_worker_with_narrower_clearance_resets_and_drops_an_uncovered_no
     asyncio.run(scenario())
 
 
+def test_a_legacy_trust_suffix_is_not_a_model_reset() -> None:
+    legacy = GENERAL.model_copy(
+        update={
+            "engine": "claude-code:sonnet trust=3",
+            "model": "sonnet",
+            "trust_generation": 3,
+        }
+    )
+    filled, reason = repartition(
+        legacy, engine="claude-code:sonnet", model="sonnet", trust_generation=3
+    )
+    assert reason is None
+    assert filled.engine == "claude-code:sonnet"
+    assert filled.trust_generation == 3
+    # The suffix is an older spelling of the same engine: only the generation moving is trust.
+    renamed = legacy.model_copy(update={"engine": "claude-code:sonnet"})
+    assert reset_reason(legacy, renamed) is OwedReason.PARTITION
+    assert (
+        reset_reason(legacy, renamed.model_copy(update={"trust_generation": 4})) is OwedReason.TRUST
+    )
+
+
 def test_reset_reasons_and_which_keep_the_note() -> None:
     assert reset_reason(GENERAL, GENERAL.model_copy(update={"model": "opus"})) is OwedReason.MODEL
     assert (
         reset_reason(GENERAL, GENERAL.model_copy(update={"trust_generation": 1}))
         is OwedReason.TRUST
+    )
+    # A different engine is a model reset even when its generation differs too (#1054).
+    assert (
+        reset_reason(
+            GENERAL.model_copy(update={"engine": "fallback", "trust_generation": 0}),
+            GENERAL.model_copy(update={"engine": "codex", "model": "cfg", "trust_generation": 5}),
+        )
+        is OwedReason.MODEL
     )
     assert reset_reason(GENERAL, GENERAL.model_copy(update={"labels": ()})) is OwedReason.CLEARANCE
     assert (

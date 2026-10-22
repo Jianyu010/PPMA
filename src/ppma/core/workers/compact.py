@@ -99,16 +99,29 @@ def reset(
     return rebuilt.model_copy(update={"partition": partition, "rejected_in_row": 0})
 
 
+def _identity(engine: str) -> str:
+    """``engine`` without the `` trust=<n>`` suffix older builds stored (#1054).
+
+    The generation travels in ``Partition.trust_generation`` now. A Worker persisted before that
+    change still names the same engine, so comparing its raw string with a new identity would
+    report a spurious ``model`` reset on its first review after the upgrade.
+    """
+    head, sep, tail = engine.rpartition(" trust=")
+    return head if sep and tail.isdigit() else engine
+
+
 def reset_reason(old: Partition, new: Partition) -> OwedReason:
     """Why a Worker in ``old`` must reset to run in ``new`` (point 7).
 
-    Trust generation is checked before engine and model, because the engine string carries the
-    generation too: a trust change is reported as ``trust``, not as a model change.
+    The engine and model come first because the trust generation is meaningless across engines:
+    a switch from one engine to another (the fallback included, #1054) is a ``model`` reset even
+    when both engines' pins differ. ``trust`` is reported only when the engine and model are the
+    same and the pin moved: the same engine re-pinned, so its transcript must be re-checked.
     """
+    if (_identity(old.engine), old.model) != (_identity(new.engine), new.model):
+        return OwedReason.MODEL
     if old.trust_generation != new.trust_generation:
         return OwedReason.TRUST
-    if (old.engine, old.model) != (new.engine, new.model):
-        return OwedReason.MODEL
     if not set(old.labels) <= set(new.labels):
         return OwedReason.CLEARANCE
     return OwedReason.PARTITION
@@ -119,23 +132,27 @@ def repartition(
 ) -> tuple[Partition, OwedReason | None]:
     """The partition after a mission ran on ``engine``, and the reset reason it asks for.
 
-    ``engine`` is the opaque string the roster recorded (ADR-0041 point 7); ``None`` (no roster,
-    a fallback engine) leaves the partition as it is. A partition that has never carried a real
-    engine — the ``ENGINE`` placeholder, no model, generation zero — is filled in without a
-    reset: the first write-back records, it does not reset. Otherwise a different engine, model
-    or trust generation is a reset, in ``reset_reason``'s order.
+    ``engine`` is the opaque identity the roster recorded, with ``trust_generation`` beside it
+    (ADR-0041 point 7); ``None`` (no engine named the run) leaves the partition as it is. A
+    partition that has never carried a real engine — the ``ENGINE`` placeholder, no model,
+    generation zero — is filled in without a reset: the first write-back records, it does not
+    reset. Otherwise a different engine, model or trust generation is a reset, in
+    ``reset_reason``'s order.
     """
     if engine is None:
         return partition, None
-    filled = partition.model_copy(
+    # Compare identities, not raw strings: a partition stored before #1054 still carries a
+    # `` trust=<n>`` suffix that the roster has already dropped from ``engine``.
+    current = partition.model_copy(update={"engine": _identity(partition.engine)})
+    filled = current.model_copy(
         update={"engine": engine, "model": model, "trust_generation": trust_generation}
     )
-    if filled == partition:
-        return partition, None
-    placeholder = partition.engine == ENGINE and partition.model is None
-    if placeholder and partition.trust_generation == 0:
+    if filled == current:
+        return current, None
+    placeholder = current.engine == ENGINE and current.model is None
+    if placeholder and current.trust_generation == 0:
         return filled, None
-    return filled, reset_reason(partition, filled)
+    return filled, reset_reason(current, filled)
 
 
 @dataclass(frozen=True, slots=True)

@@ -128,9 +128,16 @@ def same_scope(one: Partition, other: Partition) -> bool:
     )
 
 
-def _preferred_engine(partition: Partition) -> str | None:
-    """The opaque engine string to hand the roster, or ``None`` for the placeholder (point 7)."""
-    return None if partition.engine == ENGINE else partition.engine
+def preference(partition: Partition) -> tuple[str | None, int | None]:
+    """The opaque engine identity and trust generation to hand the roster (point 7).
+
+    Both are ``None`` for the placeholder: no mission has run on this partition yet. The
+    generation travels beside the engine, never inside it, so the Core can report a re-pin of
+    the same engine as ``trust`` and a switch of engine as ``model`` (#1054).
+    """
+    if partition.engine == ENGINE:
+        return None, None
+    return partition.engine, partition.trust_generation
 
 
 def _labels(labeller: Labeller, sources: Iterable[EventSource]) -> tuple[Sensitivity, ...]:
@@ -433,7 +440,13 @@ async def _route(
     # The Worker's engine, model and trust generation carry over as the roster's preference
     # (point 7): a dispatch to a new Worker keeps the placeholder, filled in by its first review.
     target = scope if worker is None else partition_for(space, request, preferred=worker.partition)
-    running = replace(request, work=key, preferred_engine=_preferred_engine(target))
+    preferred_engine, preferred_generation = preference(target)
+    running = replace(
+        request,
+        work=key,
+        preferred_engine=preferred_engine,
+        preferred_trust_generation=preferred_generation,
+    )
     if worker is not None and worker.status is not WorkerStatus.IDLE:
         owed = worker.owed
         if worker.partition != target:

@@ -81,6 +81,9 @@ class Partition(_Frozen):
     labels: Labels = ()
     """The clearance and sensitivity labels the Worker's messages may carry."""
     engine: str
+    """The identity of the engine the last mission ran on, in the roster's own opaque form
+    (``<kind>[@<slot>][:<model>]``): the trust generation is kept apart, so a switch of engine is
+    a ``model`` reset and only a re-pin of the same engine is ``trust`` (ADR-0041 Amendment 2)."""
     model: str | None = None
     tool_scope: tuple[str, ...] = ()
     trust_generation: int = Field(default=0, ge=0)

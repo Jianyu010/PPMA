@@ -269,10 +269,12 @@ dispatch. Otherwise the roster picks as it does today and the Worker resets with
 The preference travels as an opaque `DispatchEnvelope.preferred_engine`, copied from the
 Worker's partition, read by `choose(..., preferred_engine)` in
 `hyper_agent/adapters/harnesses/roster.py`; no engine name enters `ppma.core`. The string names
-the engine kind, its model and the engine's trust generation, never the effort; the generation
-is a stable fingerprint of the pinned `EngineTrust` (`hyper_agent/ports/trust.py`), so it changes
-exactly when the level or the cleared labels do. The Core writes back what the roster ran
-(`DispatchResult.engine`, `model`, `trust_generation`, #1006).
+the engine kind and its model, never the effort (Amendment 2 moved the trust generation out of
+it); the generation is a stable fingerprint of the pinned `EngineTrust`
+(`hyper_agent/ports/trust.py`), so it changes exactly when the level or the cleared labels do.
+It travels beside the identity as `DispatchEnvelope.preferred_trust_generation`, and the Core
+writes back what the roster ran (`DispatchResult.engine`, `model`, `trust_generation`, #1006,
+#1054).
 
 **Staleness is not a reset.** A commit that supersedes what an earlier message said reaches the
 Worker as a delta that states the change (point 3), which #871 found the model reads correctly; a
@@ -414,3 +416,35 @@ and the body closes with a short pointer to it, so the kept input is only the mi
 GOAL/CONTEXT/COMPLETION/DEADLINE/NOW and question. The schema is the same ~500 tokens for every
 mission, which would otherwise be re-sent as fresh input each time and push the Worker toward
 compaction (point 6), whose rewrite of the prefix loses the cache.
+
+## Amendment 2 (2026-10-22, #1054): the fallback names its engine, and trust travels beside it
+
+When nothing is checked in, the fallback harness answers (point 7, #855). That run recorded no
+engine, so the Worker's partition stayed as it was and no `model` reset was counted — even though
+the fallback is a different engine from whichever roster engine ran last, which point 7 says must
+reset. The fallback now names itself on the result (`FallbackEngine` in `roster.py`): `fallback`
+for the main agent, or the one engine bootstrap knows it runs (its kind, its pinned model and its
+trust generation). A Worker records it like any roster engine, so a switch between the fallback
+and a roster engine resets with reason `model`, in either direction, and two fallback runs at the
+same generation do not reset.
+
+For that reset to be reported as `model` rather than `trust`, the trust generation no longer rides
+inside the engine string. `DispatchResult.engine` and the Worker partition's engine are the
+identity alone, `<kind>[@<slot>][:<model>]`; the generation is its own field, written back from
+`DispatchResult.trust_generation` and passed to the roster as
+`DispatchEnvelope.preferred_trust_generation` (records, runtime and `DispatchRequest` carry it
+beside `preferred_engine`). `reset_reason` compares engine and model first and the generation
+only when both agree: a pin is meaningless across engines, and the fallback's zero against a
+roster engine's fingerprint would otherwise always land on the trust branch. The roster still
+accepts a partition stored by the earlier form, dropping a trailing ` trust=<n>` when it parses
+the identity; the Core's write-back drops it too, before comparing, so a Worker written before
+this amendment keeps its engine and is not reset by a spelling difference on its first review.
+
+Where bootstrap has the engine manager, the fallback's identity is read from the configured main
+engine before each fallback run — before the mission starts, so a settings change during a long
+mission cannot rename the engine that answered — rather than fixed at construction. That engine's
+model and trust can change at runtime (settings update the proxy without a restart), so a run
+names the engine it actually ran; an `openai` slot keeps its slot in the identity
+(`openai@main:<model>`). A dispatch record written before this amendment carries the generation
+only inside `preferred_engine`; when `preferred_trust_generation` is absent the roster reads it
+from the old suffix, so the keep is still gated by the pin the record was built under.

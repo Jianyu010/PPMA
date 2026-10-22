@@ -80,10 +80,11 @@ from ppma.hyper_agent.adapters.agents.replay import ReplayAgent
 from ppma.hyper_agent.adapters.agents.tally import CallCap, CappedAgent, TallyAgent
 from ppma.hyper_agent.adapters.agents.trust import ClearedAgent
 from ppma.hyper_agent.adapters.harnesses.ask import AskHarness
-from ppma.hyper_agent.adapters.harnesses.roster import RosterHarness
+from ppma.hyper_agent.adapters.harnesses.roster import FallbackEngine, RosterHarness
 from ppma.hyper_agent.adapters.replay.cassette import CassetteStore
 from ppma.hyper_agent.ports.ask import Agent
 from ppma.hyper_agent.ports.harness import Harness
+from ppma.hyper_agent.ports.trust import EngineTrust, TrustLevel
 from ppma.missions.sandbox import Sandbox
 from ppma.runtime.lanes import DEFAULT_RETRY, RetryPolicy
 from ppma.runtime.observe.activity import ActivityBoard
@@ -718,9 +719,17 @@ def build(
             except ValueError as exc:
                 logger.warning("dispatch: workspace missions unavailable: %s", exc)
                 manager.set_mission_sandbox_problem("The mission sandbox does not run on this host")
+
+            def main_fallback_engine() -> FallbackEngine:
+                # The configured main engine is the fallback, and its model or trust can change
+                # at runtime (the proxy updates without a restart). Read it per run so a Worker
+                # records the engine it actually ran, not the one it was built with (#1054 F2).
+                return _fallback_engine_from(manager)
+
             missions = RosterHarness(
                 manager,
                 fallback=AskHarness(built_agent, clock=_utcnow),
+                fallback_engine=main_fallback_engine,
                 clock=_utcnow,
                 claude=roster_claude,
                 cli_sandbox=cli_mission_sandbox,
@@ -731,11 +740,9 @@ def build(
         elif agent == "claude-code" and agent_instance is None:
             # ``--agent claude-code``: the CLI is the one dispatch agent, checked in implicitly
             # and never persisted; the fallback is the harness today's flag built (#164).
+            claude_trust = engine_trust(agent, level=agent_trust, cleared=agent_clear)
             missions = RosterHarness(
-                CheckedInClaude(
-                    engine_trust(agent, level=agent_trust, cleared=agent_clear),
-                    model=agent_model,
-                ),
+                CheckedInClaude(claude_trust, model=agent_model),
                 fallback=mission_harness(
                     clock=_utcnow,
                     hidden=hidden,
@@ -743,7 +750,14 @@ def build(
                     model=agent_model,
                     files=files.resolve,
                     wrap=built_agent.over,
-                    trust=engine_trust(agent, level=agent_trust, cleared=agent_clear),
+                    trust=claude_trust,
+                ),
+                # The fallback runs this same CLI, so a run it answers names that engine and a
+                # Worker that switches between it and the roster keeps one partition (#1054).
+                fallback_engine=FallbackEngine(
+                    kind="claude-code",
+                    model=agent_model,
+                    trust_generation=claude_trust.generation,
                 ),
                 clock=_utcnow,
                 claude=roster_claude,
@@ -792,6 +806,25 @@ def _with_cassette(agent: Agent, store: CassetteStore | None, inference: str) ->
 def _tally(agent: Agent) -> Callable[[], Any] | None:
     """The agent's call tally for ``/_local/status`` (PPMA#324)."""
     return agent.snapshot if isinstance(agent, TallyAgent) else None
+
+
+def _fallback_engine_from(manager: EngineManager) -> FallbackEngine:
+    """The configured main engine as a fallback identity (#1054).
+
+    A manager with no ``main`` view -- before the slot is materialised, or a state that keys
+    slots otherwise -- reads like an unconfigured slot: the fallback run goes on and records the
+    bare identity, never a ``StopIteration`` that fails the mission on an identity lookup (F5).
+    """
+    view = next((item for item in manager.views() if item.slot == "main"), None)
+    if view is None or view.kind is None:
+        return FallbackEngine()
+    trust = EngineTrust.of(TrustLevel(view.trust), view.cleared)
+    return FallbackEngine(
+        kind=view.kind,
+        slot="main" if view.kind == "openai" else None,
+        model=view.model,
+        trust_generation=trust.generation,
+    )
 
 
 def _refusal_engines(
