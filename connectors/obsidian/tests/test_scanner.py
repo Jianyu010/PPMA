@@ -7,11 +7,13 @@ from pathlib import Path
 
 import pytest
 
-from ppma_obsidian.scanner import ScanError, Scanner, VaultState
+from ppma_obsidian.scanner import Change, ScanError, Scanner, VaultState
 
 
-def _stable(scanner: Scanner, state: VaultState, passes: int = 2):
-    changes = []
+def _stable(
+    scanner: Scanner, state: VaultState, passes: int = 2
+) -> tuple[VaultState, list[Change]]:
+    changes: list[Change] = []
     for _ in range(passes):
         result = scanner.observe(state)
         state = result.state
@@ -19,7 +21,7 @@ def _stable(scanner: Scanner, state: VaultState, passes: int = 2):
     return state, changes
 
 
-def _types(changes) -> list[str]:
+def _types(changes: list[Change] | tuple[Change, ...]) -> list[str]:
     return [change.type for change in changes]
 
 
@@ -34,6 +36,7 @@ def test_initial_scan_unicode_tags_and_link_provenance(tmp_path: Path) -> None:
     assert _types(changes) == ["obsidian.note_observed"]
     payload = changes[0].payload
     assert payload["path"] == "机器学习.md"
+    assert changes[0].occurred_at.isoformat() == payload["modified_at"]
     assert payload["title"] == "机器学习"
     assert payload["tags"] == ["study"]
     assert payload["links"] == ["线性代数", "概率.md"]
@@ -118,7 +121,7 @@ def test_private_notes_and_observable_notes_becoming_private_are_excluded(tmp_pa
     note = root / "note.md"
     note.write_text("# Public\n", encoding="utf-8")
     scanner = Scanner(root)
-    state, initial = _stable(scanner, VaultState())
+    state, _ = _stable(scanner, VaultState())
     note.write_text("---\nprivate: true\n---\n# Secret\n", encoding="utf-8")
     first = scanner.observe(state)
     assert first.changes == ()
@@ -159,7 +162,7 @@ def test_obvious_private_and_configuration_paths_are_never_indexed(tmp_path: Pat
     (root / "note.draft.md").write_text("draft", encoding="utf-8")
     scanner = Scanner(root)
 
-    state, changes = _stable(scanner, VaultState())
+    _state, changes = _stable(scanner, VaultState())
     assert [change.payload["path"] for change in changes] == ["visible.md"]
     assert set(state.notes) == {"visible.md"}
 
