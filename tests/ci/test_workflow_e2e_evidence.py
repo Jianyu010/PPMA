@@ -44,7 +44,7 @@ def test_workflow_requires_confirmation_and_bounds_the_real_run() -> None:
     assert "make soak" not in source  # the fixed command lives in the trusted coordinator
     assert "scripts.ci_e2e_evidence" in source
     assert "--confirm '${{ inputs.confirm_live_spend }}'" not in source
-    assert 'CONFIRM_INPUT: ${{ inputs.confirm_live_spend }}' in source
+    assert "CONFIRM_INPUT: ${{ inputs.confirm_live_spend }}" in source
 
 
 def test_workflow_publishes_only_redacted_evidence_not_the_cassette() -> None:
