@@ -389,3 +389,81 @@ async def test_retained_event_rate_limit_still_stops_further_provider_requests(
 
 def test_every_emitted_event_is_labelled_so_it_is_not_unknown_to_the_flow_policy() -> None:
     assert all(declared.sensitivity == "personal" for declared in manifest().emits)
+
+
+@pytest.mark.anyio
+async def test_another_install_imports_the_calendar_again(tmp_path: Path) -> None:
+    """A move to another PPMA install forgets what the old one was told (#1060)."""
+    north, upstream = North(), FakeCalendar()
+    upstream.edit("a", summary="Test event a")
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        assert connector.runtime.prepare_install("http://127.0.0.1:8765") is False
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert [message["type"] for message in north.messages.values()] == ["gcal.event_changed"]
+        north.messages.clear()
+        north.attempts.clear()
+        assert connector.runtime.prepare_install("http://127.0.0.1:9999") is True
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert [message["type"] for message in north.messages.values()] == ["gcal.event_changed"]
+        assert next(iter(north.messages.values()))["payload"]["upstream_id"] == "a"
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_same_install_relink_resets_nothing(tmp_path: Path) -> None:
+    north, upstream = North(), FakeCalendar()
+    upstream.edit("a", summary="Test event a")
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        assert connector.runtime.prepare_install("http://127.0.0.1:8765") is False
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert len(north.messages) == 1
+        north.messages.clear()
+        north.attempts.clear()
+        assert connector.runtime.prepare_install("http://127.0.0.1:8765") is False
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert north.messages == {}
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_relink_during_a_sync_does_not_commit_over_the_reset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    north, upstream = North(), FakeCalendar()
+    upstream.edit("a", summary="Test event a")
+    runtime, client, connector = build(tmp_path / "app.db", north, upstream)
+    try:
+        assert connector.runtime.prepare_install("http://127.0.0.1:8765") is False
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert len(north.messages) == 1
+        north.messages.clear()
+        north.attempts.clear()
+        changes = connector.api.changes
+
+        async def changes_then_relink(cursor: str | None, page: str | None) -> dict[str, Any]:
+            answer = await changes(cursor, page)
+            assert connector.runtime.prepare_install("http://127.0.0.1:9999") is True
+            return answer
+
+        monkeypatch.setattr(connector.api, "changes", changes_then_relink)
+        assert await connector.sync() is False
+        monkeypatch.setattr(connector.api, "changes", changes)
+        await runtime.deliver_outbox()
+        assert north.messages == {}
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert [message["type"] for message in north.messages.values()] == ["gcal.event_changed"]
+    finally:
+        runtime.close()
+        await client.aclose()
