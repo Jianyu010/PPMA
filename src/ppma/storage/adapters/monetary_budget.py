@@ -212,7 +212,15 @@ class SqliteMonetaryBudget(SqliteStoreBase):
         # instead; this also upgrades stores created before revision tracking.
         with self._db_lock:
             savepoint_started = False
+            began = False
             try:
+                # A deferred transaction that reads, then upgrades to a write, fails
+                # at once with "database is locked" when another process holds the
+                # write lock: SQLite skips the busy timeout to avoid a deadlock.
+                # Take the write lock up front so the timeout applies.
+                if not self._conn.in_transaction:
+                    self._conn.execute("BEGIN IMMEDIATE")
+                    began = True
                 self._conn.execute("SAVEPOINT ppma_budget_revision_setup")
                 savepoint_started = True
                 self._conn.execute(
@@ -295,6 +303,8 @@ class SqliteMonetaryBudget(SqliteStoreBase):
                         "generation = lower(hex(randomblob(16))) WHERE id = 1"
                     )
                 self._conn.execute("RELEASE SAVEPOINT ppma_budget_revision_setup")
+                if began:
+                    self._conn.execute("COMMIT")
             except BaseException:
                 # The SAVEPOINT itself can fail; no rollback is possible then.
                 # Failed cleanup must never hide the original migration error.
@@ -303,6 +313,9 @@ class SqliteMonetaryBudget(SqliteStoreBase):
                         self._conn.execute("ROLLBACK TO SAVEPOINT ppma_budget_revision_setup")
                     with contextlib.suppress(sqlite3.Error):
                         self._conn.execute("RELEASE SAVEPOINT ppma_budget_revision_setup")
+                if began:
+                    with contextlib.suppress(sqlite3.Error):
+                        self._conn.execute("ROLLBACK")
                 # __init__ cannot return an owned connection to its caller.
                 # Never close caller-injected SQLite connections.
                 if self._owns_connection:
