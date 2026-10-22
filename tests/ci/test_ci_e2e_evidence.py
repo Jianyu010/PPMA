@@ -155,9 +155,7 @@ def test_changed_sha_or_inputs_make_an_old_pass_stale() -> None:
         "acceptance_fingerprint": FINGERPRINT,
     }
     assert verify_current(receipt, sha=SHA, source="one", fingerprint=FINGERPRINT) == "PASS"
-    assert (
-        verify_current(receipt, sha="b" * 40, source="one", fingerprint=FINGERPRINT) == "STALE"
-    )
+    assert verify_current(receipt, sha="b" * 40, source="one", fingerprint=FINGERPRINT) == "STALE"
     assert verify_current(receipt, sha=SHA, source="two", fingerprint=FINGERPRINT) == "STALE"
     assert verify_current(receipt, sha=SHA, source="one", fingerprint="e" * 64) == "STALE"
     assert (
