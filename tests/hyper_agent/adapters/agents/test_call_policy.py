@@ -292,6 +292,10 @@ class _VirtualTimeLoop(asyncio.SelectorEventLoop):
     def __init__(self) -> None:
         self._virtual = _VirtualTimeSelector()
         super().__init__(self._virtual)
+        # A jump lands exactly on the next timer, so only that one is due; a platform's real timer
+        # resolution (64 Hz on Windows: 15.6 ms) would make a later handle look due in the same
+        # step and fire the budget's timeout early.
+        self._clock_resolution = 1e-9
 
     def time(self) -> float:
         return self._virtual.now

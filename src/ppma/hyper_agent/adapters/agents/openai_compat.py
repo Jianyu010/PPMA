@@ -37,6 +37,7 @@ from ppma.hyper_agent.adapters.agents._render import (
 )
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient, LLMError, LLMTransientError
 from ppma.hyper_agent.ports import (
+    DEFAULT_ASK_SECONDS,
     AskAnswer,
     AskRequest,
     Attachment,
@@ -163,9 +164,14 @@ class OpenAIAgent:
             if reask is not None:
                 messages.append({"role": "assistant", "content": reask.previous})
                 messages.append({"role": "user", "content": reask.text})
-            # ``None``: the ask leaves its wall bound to the deployment, which the call policy
-            # applies; the client's own transport timeout bounds a direct call (spec §15, #564).
-            timeout = request.budget.max_seconds
+            # An unset bound is the deployment's default ask limit: the call policy applies it
+            # when this agent sits under one, and a direct call keeps the same wall bound rather
+            # than only the client's transport timeout (spec §15, #564).
+            timeout = (
+                request.budget.max_seconds
+                if request.budget.max_seconds is not None
+                else DEFAULT_ASK_SECONDS
+            )
             if request.deadline is not None:
                 remaining = (request.deadline - self._clock()).total_seconds()
                 if remaining <= 0:
@@ -174,7 +180,7 @@ class OpenAIAgent:
                     )
                     error.calls = 0  # Preflight, including a shape re-ask, sent no POST.
                     raise error
-                timeout = min(timeout, remaining) if timeout is not None else remaining
+                timeout = min(timeout, remaining)
             try:
                 completion = await self._client.complete(
                     request.task,

@@ -7,7 +7,7 @@ import asyncio
 import email.message
 import urllib.error
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -16,6 +16,7 @@ from ppma.hyper_agent.adapters.agents._render import PICTURE_INSTRUCTION
 from ppma.hyper_agent.adapters.agents.llm_client import LLMClient, LLMTransientError
 from ppma.hyper_agent.adapters.agents.openai_compat import IMAGE_BUDGET, OpenAIAgent
 from ppma.hyper_agent.ports import (
+    DEFAULT_ASK_SECONDS,
     AnswerShapeError,
     AskBudget,
     AskRequest,
@@ -224,6 +225,18 @@ def test_json_shape_uses_json_mode_and_splits_system_from_body() -> None:
     assert user["content"].startswith("### NOW\n")
     assert "Preamble." not in user["content"]
     assert "Answer with JSON matching this schema" in user["content"]
+
+
+def test_an_unset_wall_bound_is_the_default_even_for_a_direct_ask() -> None:
+    """#564 F8: the transport timeout is not the only bound an ask without a policy gets."""
+    transport = FakeTransport([_response("ok")])
+    asyncio.run(_agent(transport).ask(_request(TextShape())))
+    assert transport.calls[0][3] == DEFAULT_ASK_SECONDS
+
+    transport = FakeTransport([_response("ok")])
+    request = replace(_request(TextShape()), deadline=FIXED_TIME + timedelta(seconds=5))
+    asyncio.run(_agent(transport).ask(request))
+    assert transport.calls[0][3] == 5.0
 
 
 def test_shape_failure_is_reasked_once_with_the_previous_answer() -> None:
