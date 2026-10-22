@@ -48,10 +48,13 @@ _SECRET = re.compile(
     # No leading boundary and a whole-line value: openai_api_key, db_password and other
     # underscore-prefixed names are matched, and a multi-word value is dropped whole
     # (#1000 review F15). A bare ``key`` is only redacted when it is quoted: unquoted
-    # prose such as "the key: it matters" must survive (#1000 review F18).
-    r"(?i)([\"']?(?:api[_ -]?key|access[_ -]?token|client[_ -]?secret"
-    r"|[a-z0-9]+[_-]key|[a-z0-9]+[_-]token|[a-z0-9]+[_-]secret"
-    r"|token|secret|passw(?:or)?d)[\"']?|[\"']key[\"'])"
+    # prose such as "the key: it matters" must survive (#1000 review F18). A plural is
+    # part of the field name (#1000 review F22), and the prefix run is bounded so a long
+    # unbroken alphanumeric line costs a constant per start position instead of
+    # backtracking over itself on every offset (#1000 review F23).
+    r"(?i)([\"']?(?:api[_ -]?keys?|access[_ -]?tokens?|client[_ -]?secrets?"
+    r"|[a-z0-9]{1,32}[_-]keys?|[a-z0-9]{1,32}[_-]tokens?|[a-z0-9]{1,32}[_-]secrets?"
+    r"|tokens?|secrets?|passw(?:or)?ds?)[\"']?|[\"']keys?[\"'])"
     r"(\s*[:=]\s*)[^\r\n]*"
 )
 _BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+")

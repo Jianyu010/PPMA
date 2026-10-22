@@ -40,8 +40,9 @@ cursor, rather than producing mass false deletions.
 - Note bodies are read locally to compute a content hash and parse explicit tags and links. Full
   bodies and hashes stay local. Event excerpts are off by default; --include-excerpts opts in to a
   redacted excerpt of at most 800 characters, with fenced code omitted. Common key/token/secret/
-  password fields — including underscore-prefixed names such as openai_api_key or db_password and
-  quoted JSON/config names such as `"api_key"` or `{"key": ...}` — and whole authorization headers
+  password fields — including plurals, underscore-prefixed names such as openai_api_key or
+  db_password and quoted JSON/config names such as `"api_key"` or `{"key": ...}` — and whole
+  authorization headers
   (Bearer and every other scheme, quoted or not) are redacted, value to end of line, before an
   excerpt is emitted.
 - Events carry the relative path, stable note identity, modification time, explicit tags and

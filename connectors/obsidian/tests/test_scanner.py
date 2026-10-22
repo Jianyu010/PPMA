@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -515,6 +516,47 @@ def test_quoted_json_style_credential_fields_are_redacted(tmp_path: Path) -> Non
         assert credential not in excerpt
     assert "ordinary prose stays" in excerpt
     assert "[redacted]" in excerpt
+
+
+def test_plural_credential_field_names_are_redacted(tmp_path: Path) -> None:
+    """A trailing plural is part of the field name, so api_keys:, tokens:, secrets: and
+    passwords: are redacted as well (#1000 review F22)."""
+    root = tmp_path / "vault"
+    root.mkdir()
+    (root / "note.md").write_text(
+        "# Heading\n"
+        "api_keys: sk-live-abc\n"
+        "tokens: ghp_example\n"
+        "secrets: opaque-secret\n"
+        "passwords: hunter two words\n"
+        'JSON: {"api_keys": "sk-json-abc"}\n'
+        "KEEP: ordinary prose stays\n",
+        encoding="utf-8",
+    )
+    _, changes = _stable(Scanner(root, include_excerpts=True), VaultState())
+    excerpt = changes[0].payload["excerpt"]
+    for credential in ("sk-live-abc", "ghp_example", "opaque-secret", "hunter", "sk-json-abc"):
+        assert credential not in excerpt
+    assert "ordinary prose stays" in excerpt
+
+
+def test_a_long_unbroken_line_does_not_stall_redaction(tmp_path: Path) -> None:
+    """The field-name prefix is bounded, so one long alphanumeric line costs a constant per
+    offset instead of backtracking over the whole run at every offset
+    (#1000 review F23)."""
+    root = tmp_path / "vault"
+    root.mkdir()
+    (root / "note.md").write_text(
+        "# Heading\n" + "abcdef0123456789" * 50_000 + "\napi_key: sk-live-abc\n",
+        encoding="utf-8",
+    )
+    started = time.perf_counter()
+    _, changes = _stable(Scanner(root, include_excerpts=True), VaultState())
+    elapsed = time.perf_counter() - started
+    assert "sk-live-abc" not in changes[0].payload["excerpt"]
+    # Quadratic backtracking over an 800 kB run takes many minutes; a linear scan is well
+    # under a second, so this bound separates the two without being timing-sensitive.
+    assert elapsed < 10, f"redaction took {elapsed:.1f}s on an 800 kB single line"
 
 
 def test_a_carried_rename_rewrites_relation_provenance(tmp_path: Path) -> None:
