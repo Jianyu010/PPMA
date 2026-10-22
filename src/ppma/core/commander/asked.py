@@ -1,10 +1,10 @@
-"""What PPMA asked the user lately, and how each ask ended (#690).
+"""What PPMA asked the user lately, how each ask ended (#690) and what it brought back (#1045).
 
 A ``ui.ask``'s work record stays in state after it is settled, so the Commander can see, across
 wakes, what it already asked: the ``ASKED`` block lists the asks of the last ``ASKED_WINDOW``
 (at most ``ASKED_LIMIT``, newest first) with how each ended: ``answered``, ``dismissed``,
-``expired`` or ``silent`` (no outcome by its deadline). The answer's content is not repeated
-here: it reached the Ingestor as the user's own words, and its entries are on the surface.
+``expired`` or ``silent`` (no outcome by its deadline), and, when it ended ``answered``, the
+user's answer — so a similar question can offer it as a quick choice (#1045).
 
 An ask the user left unanswered (dismissed, expired or silent) is an answer too. A new ``ui.ask``
 that repeats one of those is withheld as unmet by the Core (:func:`repeated`), so silence never
@@ -15,9 +15,10 @@ may still be asked. Pure functions over work records; the facade writes the reco
 """
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from itertools import islice
 from typing import Any
 
 from ppma.core.commander.work import WorkRecord
@@ -28,6 +29,23 @@ ASKED_WINDOW = timedelta(days=14)
 
 ASKED_LIMIT = 10
 """The most past asks the ``ASKED`` block lists."""
+
+ANSWER_HALF_LIFE = timedelta(days=30)
+"""How fast a past answer's weight halves with age (#1045): one month old counts half."""
+
+SUGGESTION_LIMIT = 3
+"""The most quick-choice answers a question similar to past ones offers (#1045)."""
+
+SUGGESTION_FLOOR = 0.001
+"""The smallest summed score a past answer needs to become a quick choice (#1045): roughly ten
+half-lives, so an answer from the last months still shows and one from years ago has decayed
+away (ranked below recent ones long before that)."""
+
+SUGGESTION_CHARS = 80
+"""The longest past answer offered as a quick choice: a pasted paragraph is no button (#1066 F3)."""
+
+ANSWER_CHARS = 200
+"""The most characters of a past answer the ``ASKED`` block shows (#1066 F3)."""
 
 UNANSWERED = ("dismissed", "expired", "silent")
 """How an ask ends when the user gave no answer: a new ask may not repeat it."""
@@ -43,6 +61,19 @@ ENTRY_WORDS = 2
 question's) to repeat each other."""
 
 _WORD = re.compile(r"[a-z0-9#]+")
+
+_NEGATION = re.compile(r"\b(?:not|never|no|cannot|\w+n['\u2019]t)\b")
+"""A word that turns a question around: two questions apart on it never share answers."""
+
+_ITEM = re.compile(
+    r"\"[^\"]*\"|“[^”]*”|\u2018[^\n\u2018]*\u2019(?!\w)|(?<!\w)'[^\n]*'(?!\w)"
+    r"|`[^`]*`|\([^)]*\)|\[[^\]]*\]"
+    r"|https?://\S+|\S*#\S+|\b\d+\b"
+)
+"""What names the item a question is about: a quoted, parenthesised or bracketed title, a link,
+a ``#ref`` or a number (#1066 F8). A quote runs to the line's last closing quote that no letter
+follows, so an apostrophe inside the title ("'Alex's guide'", "'students' rights'") does not end
+it (#1066 F9, F10); two quoted titles in one question are set aside together."""
 
 _STOP_WORDS = (
     "about and are can could did does for from has have how into its may might not our please "
@@ -64,6 +95,8 @@ class PastAsk:
     asked_at: datetime
     ended: str
     """``answered``, ``dismissed``, ``expired``, ``silent``, or the outcome's status."""
+    answer: str | None = None
+    """What the user answered, kept only when the ask ended ``answered`` (#1045)."""
     answered_at: datetime | None = None
     """When the user's answer came in; ``None`` when none did. Rule 17 reads it (#1046)."""
 
@@ -81,6 +114,7 @@ class PastAsk:
             "about": list(self.about),
             "asked_at": self.asked_at.isoformat(),
             "ended": self.ended,
+            "answer": _clipped(self.answer),
         }
 
 
@@ -95,6 +129,29 @@ def ended(record: WorkRecord) -> str | None:
     if status in ("executed", "modified", None):
         return "answered"
     return str(status)
+
+
+def _clipped(answer: str | None) -> str | None:
+    """``answer`` as ``ASKED`` shows it: one line, at most ``ANSWER_CHARS`` (#1066 F3)."""
+    if answer is None:
+        return None
+    line = " ".join(answer.split())
+    return line if len(line) <= ANSWER_CHARS else line[: ANSWER_CHARS - 1] + "…"
+
+
+def _answer_text(record: WorkRecord) -> str | None:
+    """The user's answer text on an answered ``ui.ask`` record: the outcome's result
+    (``{"answer": …, "option_index": …}``), if it carries one."""
+    answer = record.answer
+    if not isinstance(answer, Mapping):
+        return None
+    result = answer.get("result")
+    if not isinstance(result, Mapping):
+        return None
+    text = result.get("answer")
+    if not isinstance(text, str) or not text.strip():
+        return None
+    return text.strip()
 
 
 def past_asks(records: Iterable[WorkRecord]) -> tuple[PastAsk, ...]:
@@ -114,6 +171,7 @@ def past_asks(records: Iterable[WorkRecord]) -> tuple[PastAsk, ...]:
                 about=record.about,
                 asked_at=record.issued_at,
                 ended=how,
+                answer=_answer_text(record) if how == "answered" else None,
                 answered_at=record.answered_at,
             )
         )
@@ -149,6 +207,110 @@ def similar(one: str, other: str, *, shared: int = SAME_WORDS, overlap: float = 
     return common / min(len(a), len(b)) >= overlap
 
 
+def _overlap(one: str, other: str) -> float:
+    """The share of the shorter question's content words the two share: :func:`similar`'s
+    measure, as a grade (0 when they share nothing)."""
+    a, b = _words(one), _words(other)
+    if not a or not b:
+        return 0.0
+    return len(a & b) / min(len(a), len(b))
+
+
+def _shape(text: str) -> str:
+    """``text`` without what names its item (:obj:`_ITEM`): the question's shape, so "who should
+    I assign issue #1012 "…" to?" and the same about another issue read alike (#1045)."""
+    return _ITEM.sub(" ", text)
+
+
+def _fits(question: str, ask: PastAsk, serves: set[str]) -> bool:
+    """Whether ``ask``'s answer may fit ``question``: :func:`repeated`'s similarity, or the same
+    question shape about another item (:func:`_shape`); never across a negation (#1066 F2)."""
+    if _negated(_shape(question)) != _negated(_shape(ask.question)):
+        return False
+    if similar(question, ask.question):
+        return True
+    if serves & set(ask.about) and similar(question, ask.question, shared=ENTRY_WORDS, overlap=0.5):
+        return True
+    return _same_shape(question, ask.question)
+
+
+def _same_shape(one: str, other: str) -> bool:
+    """Whether two questions ask the same about different items (#1045): every content word of
+    the shorter shape is in the longer one (at least ``ENTRY_WORDS``), so "book the flight" and
+    "cancel the flight" differ (#1066 F2)."""
+    a, b = _words(_shape(one)), _words(_shape(other))
+    return len(a & b) >= ENTRY_WORDS and (a <= b or b <= a)
+
+
+_NOT_NEGATING = re.compile(r"\bwhether\s+or\s+not\b|\bor\s+not\b(?=\s*(?:[?.!,;]|$))")
+"""Idioms with "not" that ask both ways, so they negate nothing (#1066 F11): "whether or not",
+or an "or not" that ends a clause. "..., or not send it yet?" still negates (#1066 F12)."""
+
+
+def _negated(question: str) -> bool:
+    """Whether ``question`` asks the negative ("should I not …", "don't you …"). Read on the
+    question's shape: a title "Notifications not delivered" negates nothing (#1066 F4)."""
+    return _NEGATION.search(_NOT_NEGATING.sub(" ", question.lower())) is not None
+
+
+def _offerable(answer: str) -> bool:
+    """Whether ``answer`` makes a quick choice: one short line (#1066 F3)."""
+    return "\n" not in answer and len(answer) <= SUGGESTION_CHARS
+
+
+def _normalized(answer: str) -> str:
+    """``answer`` as it groups: case and whitespace insensitive."""
+    return " ".join(answer.casefold().split())
+
+
+def suggested_answers(
+    past: Sequence[PastAsk],
+    question: str,
+    about: Iterable[str],
+    now: datetime,
+    limit: int = SUGGESTION_LIMIT,
+    allowed: Callable[[str], bool] = lambda _answer: True,
+) -> tuple[str, ...]:
+    """The user's past answers to questions similar to ``question``, best first (#1045).
+
+    A similar answered ask is one :func:`repeated` would match (nearly the same question, or a
+    looser overlap on an ``about`` entry the new question serves too), or one with the same
+    question shape about another item (:func:`_shape`). Each scores its question :func:`_overlap`
+    (on the whole question or its shape, the higher) times an exponential recency decay
+    (:obj:`ANSWER_HALF_LIFE`), so an answer used often long ago loses to a rarer one from this
+    year. Scores sum per answer — grouped
+    case- and whitespace-insensitively, the latest original wording kept — and the best
+    ``limit`` above :obj:`SUGGESTION_FLOOR` that ``allowed`` keeps come back (the filter before
+    the cap, #1066 F7). One prior similar answer is enough.
+    """
+    serves = set(about)
+    scores: dict[str, float] = {}
+    wording: dict[str, str] = {}
+    latest: dict[str, tuple[datetime, str]] = {}
+    for ask in past:
+        if not ask.answer or ask.unanswered or not _offerable(ask.answer):
+            continue
+        if not _fits(question, ask, serves):
+            continue
+        age = max((now - ask.asked_at).total_seconds(), 0.0)
+        relevance = max(
+            _overlap(question, ask.question), _overlap(_shape(question), _shape(ask.question))
+        )
+        score = relevance * 2.0 ** (-age / ANSWER_HALF_LIFE.total_seconds())
+        key = _normalized(ask.answer)
+        scores[key] = scores.get(key, 0.0) + score
+        mark = (ask.asked_at, ask.id)
+        if key not in wording or mark > latest[key]:
+            wording[key] = ask.answer
+            latest[key] = mark
+    ranked = sorted(
+        (key for key in scores if scores[key] > SUGGESTION_FLOOR),
+        key=lambda key: (-scores[key], -latest[key][0].timestamp(), key),
+    )
+    kept = (wording[key] for key in ranked if allowed(wording[key]))
+    return tuple(islice(kept, limit))
+
+
 def repeated(question: str, about: Iterable[str], asks: Sequence[PastAsk]) -> PastAsk | None:
     """The unanswered past ask a new ``ui.ask`` repeats, or ``None``.
 
@@ -171,8 +333,13 @@ def repeated(question: str, about: Iterable[str], asks: Sequence[PastAsk]) -> Pa
 
 
 __all__ = [
+    "ANSWER_CHARS",
+    "ANSWER_HALF_LIFE",
     "ASKED_LIMIT",
     "ASKED_WINDOW",
+    "SUGGESTION_CHARS",
+    "SUGGESTION_FLOOR",
+    "SUGGESTION_LIMIT",
     "UNANSWERED",
     "PastAsk",
     "ended",
@@ -180,5 +347,6 @@ __all__ = [
     "recent",
     "repeated",
     "similar",
+    "suggested_answers",
     "within",
 ]

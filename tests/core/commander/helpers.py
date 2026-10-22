@@ -126,6 +126,7 @@ def work_delta(
     target: str = HEALTH,
     type_: str = RECORD_ECG,
     title: str = "ECG",
+    question: str | None = None,
 ) -> Delta:
     value: dict[str, Any] = {
         "kind": kind,
@@ -144,6 +145,8 @@ def work_delta(
         value["type"] = type_
     else:
         value["goal"] = title
+    if question is not None:
+        value["question"] = question
     return Delta(key=work_key(work_id), value=value)
 
 

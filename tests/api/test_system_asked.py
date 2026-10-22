@@ -4,6 +4,9 @@ PPMA asked about an issue, the owner answered "don't worry, will handle later", 
 again, the owner let it expire, and the same question came a third time. Now every decide sees
 ``ASKED`` (the asks of the last two weeks and how each ended, across wakes, settled ones too),
 and the Core withholds a ``ui.ask`` that repeats one the user dismissed or left silent.
+
+#1045: an answered ask shows the user's answer, and a similar question asked again offers that
+answer as a quick choice, so the owner stops retyping "me" into an empty text box.
 """
 
 from datetime import UTC, datetime
@@ -23,6 +26,8 @@ from tests.api.system_helpers import SPACE
 DECIDE = "command.decide"
 QUESTION = "Issue 685 names a dispatch I have no record of. Which dispatch did you mean?"
 REWORDED = "Which dispatch does issue 685 refer to? I have no record of it."
+WHO = "Who should I assign to review issue 685?"
+WHO_NEXT = "Who should I assign to review issue 701?"
 
 
 def _always_asks(*questions: str) -> Any:
@@ -177,5 +182,44 @@ async def test_an_answered_ask_stays_in_view_on_later_wakes(tmp_path: Path) -> N
                 "about": [],
                 "asked_at": _asked(later)[0]["asked_at"],
                 "ended": "answered",
+                "answer": "don't worry about it, will handle later",
             }
         ]
+
+
+@pytest.mark.anyio
+async def test_a_similar_ask_comes_with_the_users_past_answer_as_a_choice(tmp_path: Path) -> None:
+    """#1045: the owner answered "me" once; the next similar question carries that answer as a
+    quick choice, and the model sees the earlier answer in ``ASKED``."""
+    calls = 0
+
+    def decide(request: AskRequest) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        ask = {
+            "target": "notes",
+            "type": UI_ASK,
+            "args": {"question": WHO if calls == 1 else WHO_NEXT},
+            "about": [],
+            "confidence": 0.9,
+            "reason": "only the user knows",
+            "expires_at": None,
+        }
+        return v0.decide([ask], review="Ask who takes it.")
+
+    agent = FakeAgent({"ingest.extract": v0.extract_title, DECIDE: decide}, clock=v0.utcnow)
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event("notes.page_saved", payload={"title": "Issue 685"}))
+        first: Message = await v0.wait_for(lambda: _first_ask(app))
+        assert "options" not in first.payload, "the first ask has nothing to suggest yet"
+
+        await v0.post(app, v0.outcome(first, result={"answer": "me"}))
+        await v0.wait_for(lambda: len(v0.requests_for(agent, DECIDE)) >= 2)
+        assert await app.state.runtime.settle(10.0)
+
+        woken = v0.requests_for(agent, DECIDE)[1]
+        assert [(a["question"], a["answer"]) for a in _asked(woken)] == [(WHO, "me")]
+        second = (await _issued_asks(app))[1]
+        assert second.payload["options"] == ["me"]
+        assert second.payload["allow_free_text"] is True

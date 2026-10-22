@@ -13,6 +13,7 @@ from ppma.core.commander.assemble import (
 )
 from ppma.core.commander.proposal import CommandProposal
 from ppma.core.commander.wakes import APP_REF_PREFIX
+from ppma.core.decisions import Delta
 from ppma.core.records import INBOX_APP, OWNER_SPACE
 from ppma.core.skeleton.nodes import NodeKind
 from ppma.core.surface.entry import EventSource, Unplaced
@@ -103,6 +104,92 @@ def test_standard_command_with_bad_args_is_unmet() -> None:
     assert ref[0] == "health.ui.ask"
     assert ref[1] is not None
     assert "question" in ref[1]
+
+
+async def _wake_with_asked(
+    answer: Any, asked_work: Delta | None = None, *more: Delta
+) -> CommandProposal:
+    """A decide over a space where the user answered "me" to a similar question yesterday
+    (#1045); ``asked_work`` replaces that seeded record."""
+    state = InMemoryStateStore(clock=clock)
+    await seed_system(state, (health_manifest(), shell_manifest()), usage={HEALTH: "Health app."})
+    record = asked_work or work_delta(
+        "a1",
+        about=("s1",),
+        status="settled",
+        answer={"status": "executed", "result": {"answer": "me"}},
+        target=HEALTH,
+        type_=UI_ASK,
+        title="Assign",
+        question="Who should I assign to review issue 685?",
+    )
+    await seed(state, SPACE, [entry_delta(entry("s1")), record, *more])
+    agent = FakeAgent({"command.decide": answer}, clock=clock)
+    return await commander(state, agent).wake(SPACE, woke())
+
+
+def test_a_similar_ask_without_options_gains_the_users_past_answers() -> None:
+    """#1045: the second similar question offers the first one's answer as a quick choice."""
+    ask = command(HEALTH, UI_ASK, {"question": "Who should I assign to review issue 701?"})
+    proposal = asyncio.run(_wake_with_asked(decide(commands=[ask])))
+    (draft,) = proposal.commands
+    assert draft.args["options"] == ["me"]
+    assert draft.args["allow_free_text"] is True
+
+
+def test_an_ask_without_a_similar_answered_one_stays_free_text() -> None:
+    unrelated = work_delta(
+        "a1",
+        about=("s1",),
+        status="settled",
+        answer={"status": "executed", "result": {"answer": "92 bpm"}},
+        target=HEALTH,
+        type_=UI_ASK,
+        title="Heart",
+        question="What heart rate is too high?",
+    )
+    ask = command(HEALTH, UI_ASK, {"question": "Who should I assign to review issue 701?"})
+    proposal = asyncio.run(_wake_with_asked(decide(commands=[ask]), unrelated))
+    (draft,) = proposal.commands
+    assert "options" not in draft.args
+
+
+def test_model_given_options_are_left_alone() -> None:
+    ask = command(
+        HEALTH,
+        UI_ASK,
+        {"question": "Who should I assign to review issue 701?", "options": ["Alice", "Bob"]},
+    )
+    proposal = asyncio.run(_wake_with_asked(decide(commands=[ask])))
+    (draft,) = proposal.commands
+    assert draft.args == {
+        "question": "Who should I assign to review issue 701?",
+        "options": ["Alice", "Bob"],
+    }
+
+
+def test_a_suggested_answer_passes_the_copied_content_record() -> None:
+    """#1066 review F1: the fill comes before the checks, so a past answer that copies an
+    entry's content is recorded as a dependency of the decision (provenance, revocation)."""
+    copying = work_delta(
+        "a1",
+        about=("s1",),
+        status="settled",
+        answer={
+            "status": "executed",
+            "result": {"answer": "Blood pressure 150/95 mmHg"},
+        },
+        target=HEALTH,
+        type_=UI_ASK,
+        title="Assign",
+        question="Who should I assign to review issue 685?",
+    )
+    ask = command(HEALTH, UI_ASK, {"question": "Who should I assign to review issue 701?"})
+    other = entry_delta(entry("s2", "Blood pressure 150/95 mmHg"))
+    proposal = asyncio.run(_wake_with_asked(decide(commands=[ask]), copying, other))
+    (draft,) = proposal.commands
+    assert draft.args["options"] == ["Blood pressure 150/95 mmHg"]
+    assert any(key.endswith("s2") for key in proposal.relied_on)
 
 
 def test_about_binding_gives_memory_refs_and_drops_unknown_ids() -> None:

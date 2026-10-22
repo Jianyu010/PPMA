@@ -37,6 +37,14 @@ def test_the_decide_framing_keeps_answered_and_silent_asks_closed() -> None:
     assert "don't worry about it" in framing
 
 
+def test_the_decide_framing_offers_past_answers_as_choices() -> None:
+    # #1045: the owner kept answering "me" into an empty text box
+    framing = " ".join(prompts.DECIDE_FRAMING.split())
+    assert "offer their past answers as `options`" in framing
+    assert "keeping `allow_free_text` true" in framing
+    assert "Drop the answers that no longer fit" in framing
+
+
 def test_actionable_work_requests_move_items_forward() -> None:
     # #685: reporting actionable items should also advance work that can safely proceed.
     framing = prompts.DECIDE_FRAMING

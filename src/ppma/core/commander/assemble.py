@@ -67,6 +67,13 @@ expired or silent; ``asked.repeated``: it serves an entry that ask served, or as
 same) is withheld as unmet with the earlier ask named. Silence is an answer: it never brings the
 same question back.
 
+Suggested answers (#1045): a ``ui.ask`` the model sends with no ``options`` gains the user's past
+answers to similar questions as quick choices (``asked.suggested_answers``: relevance times a
+recency decay, at most three, one prior answer enough) and keeps ``allow_free_text`` true. The
+strings are the user's own earlier words, so the Core invents no text; the fill comes before the
+checks, so they pass the copied-content record and rule 13 like any text, and one an app is not
+cleared for is left out. Options the model gave are left alone, in their order.
+
 Asked but not actionable (#1046, rule 17): a ``ui.ask`` that repeats a recent ask the user
 *answered* is withheld when the answer was followed, within the window, by a command or dispatch
 that failed or was rejected on an entry that ask served, and no newer successful outcome of the
@@ -350,6 +357,10 @@ class _Assembly:
         """
         meant_for = answered.target
         answered = self._for_user(answered)
+        if not fixed_text:
+            # the Core's own asks (rule 15) carry their fixed options and skip the content
+            # record, so past answers are no part of them (#1066 review F5)
+            answered = self._suggested(answered)
         reason = check_command(
             answered.target,
             answered.type,
@@ -469,6 +480,40 @@ class _Assembly:
             f"{earlier.ended} on {earlier.asked_at.date().isoformat()}; silence or a dismissal "
             "is an answer, do not ask it again"
         )
+
+    def _suggested(self, answered: CommandAnswer) -> CommandAnswer:
+        """``answered``; a ``ui.ask`` without ``options`` gains the user's past answers to similar
+        questions as quick choices (#1045).
+
+        Filled before the checks, so the final args go through ``check_command``, the
+        copied-content record (provenance, ``relied_on``) and rule 13 like any other text (#1066
+        review F1). A past answer that copies an entry the target is not cleared for is left out
+        rather than withholding the ask. ``allow_free_text`` is kept true; options the model gave
+        are left alone.
+        """
+        if answered.type != UI_ASK or answered.args.get("options"):
+            return answered
+        suggested = list(
+            asked.suggested_answers(
+                self._view.asked,
+                str(answered.args.get("question", "")),
+                answered.about,
+                self._settings.now,
+                allowed=lambda option: self._may_carry(answered.target, option),
+            )
+        )
+        if not suggested:
+            return answered
+        args = {**answered.args, "options": suggested, "allow_free_text": True}
+        return answered.model_copy(update={"args": args})
+
+    def _may_carry(self, target: str, text: str) -> bool:
+        """Whether ``text`` copies no entry ``target`` is not cleared for (rule 13)."""
+        if flow_check.to_owner(target, UI_ASK, self._view.space):
+            return True
+        copied = self.content.copied_from({"options": [text]})
+        pairs = self._view.labeller.pairs(entry_sources(self._view.entries, copied))
+        return not copied or not flow_check.holds(target, pairs, self._view.flow)
 
     def _cannot_act_on(self, answered: CommandAnswer) -> str | None:
         """Why a new ``ui.ask``'s answer cannot be acted on, or ``None`` (rule 17, #1046).
