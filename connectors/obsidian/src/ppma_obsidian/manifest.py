@@ -15,11 +15,12 @@ VERSION = "0.1.0"
 _STRING = {"type": "string"}
 _TIME = {"type": "string", "format": "date-time"}
 _STRINGS = {"type": "array", "items": _STRING, "maxItems": 100}
+_LINKS = {"type": "array", "items": {"type": "string", "maxLength": 240}, "maxItems": 100}
 _RELATION = {
     "type": "object",
     "properties": {
         "kind": {"enum": ["links_to", "tagged_with"]},
-        "target": _STRING,
+        "target": {"type": "string", "maxLength": 240},
         "source_path": _STRING,
         "line": {"type": "integer", "minimum": 1},
         "evidence": {"type": "string", "maxLength": 160},
@@ -34,7 +35,7 @@ _NOTE_FIELDS: dict[str, Any] = {
     "title": _STRING,
     "modified_at": _TIME,
     "tags": _STRINGS,
-    "links": _STRINGS,
+    "links": _LINKS,
     "relations": {"type": "array", "items": _RELATION, "maxItems": 100},
     "excerpt": {"type": "string", "maxLength": 800},
 }
