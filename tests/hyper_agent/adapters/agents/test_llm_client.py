@@ -3,7 +3,10 @@
 import asyncio
 import email.message
 import io
+import json
 import urllib.error
+import urllib.request
+import urllib.response
 from typing import Any
 from unittest.mock import Mock, patch
 
@@ -53,10 +56,160 @@ def _http_post(data: bytes, content_length: str | None = None) -> tuple[FakeHTTP
     opener = Mock(return_value=response)
 
     def call() -> dict[str, Any]:
-        with patch("urllib.request.urlopen", opener):
+        with patch("urllib.request.build_opener", return_value=Mock(open=opener)):
             return post_json("https://example.invalid/v1/chat/completions", {}, {}, 3.0)
 
     return response, (call, opener)
+
+
+class _OfflineResponse(urllib.response.addinfourl):
+    """Mock status-bearing response exposing the stdlib error processor's msg."""
+
+    msg: str = "fixture"
+
+
+class _OfflineHTTP(urllib.request.BaseHandler):
+    """Serve mock HTTP(S) responses entirely in memory; any second request is a test failure."""
+
+    handler_order = 100  # Before the standard proxy/HTTPS handlers: never open a socket.
+
+    def __init__(self, status: int, location: str | None = None) -> None:
+        self.status = status
+        self.location = location
+        self.requests: list[urllib.request.Request] = []
+        self.responses: list[_OfflineResponse] = []
+
+    def _respond(self, request: urllib.request.Request) -> Any:
+        self.requests.append(request)
+        if len(self.requests) != 1:
+            raise AssertionError("redirect target received an HTTP request")
+        headers = email.message.Message()
+        if self.location is not None:
+            headers["Location"] = self.location
+        body = json.dumps(_response()).encode() if self.status == 200 else b""
+        response = _OfflineResponse(io.BytesIO(body), headers, request.full_url, code=self.status)
+        self.responses.append(response)
+        return response
+
+    def http_open(self, request: urllib.request.Request) -> Any:
+        return self._respond(request)
+
+    def https_open(self, request: urllib.request.Request) -> Any:
+        return self._respond(request)
+
+
+def _offline_http(monkeypatch: pytest.MonkeyPatch, transport: _OfflineHTTP) -> None:
+    """Patch both old urlopen and new build_opener to prevent any actual network egress."""
+    real_build = urllib.request.build_opener
+
+    def builder(*handlers: Any) -> urllib.request.OpenerDirector:
+        return real_build(urllib.request.ProxyHandler({}), transport, *handlers)
+
+    def old_urlopen(request: urllib.request.Request, *, timeout: float) -> Any:
+        # If code regresses to urlopen, its original redirects hit our second-request guard.
+        return real_build(urllib.request.ProxyHandler({}), transport).open(request, timeout=timeout)
+
+    monkeypatch.setattr(urllib.request, "build_opener", builder)
+    monkeypatch.setattr(urllib.request, "urlopen", old_urlopen)
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+@pytest.mark.parametrize(
+    "location",
+    [
+        "https://other.invalid/collect",  # cross-origin host
+        "https://provider.invalid:9443/collect",  # cross-origin port
+        "http://provider.invalid/collect",  # TLS downgrade
+        "https://provider.invalid/second",  # even same-origin hops are disallowed
+        "https://provider.invalid@other.invalid/collect",  # misleading URL userinfo
+        "https://other.invalid/%0d%0aAuthorization",  # hostile Location bytes
+        "http://[::1",  # malformed IPv6 host: urlparse() would raise before the refusal
+        "//]",  # malformed relative reference
+    ],
+)
+def test_authorized_post_never_follows_http_redirects(
+    monkeypatch: pytest.MonkeyPatch, status: int, location: str
+) -> None:
+    """#1062: a redirect must never copy Authorization or the POST body elsewhere."""
+    transport = _OfflineHTTP(status, location)
+    _offline_http(monkeypatch, transport)
+    with pytest.raises(urllib.error.HTTPError) as failure:
+        post_json(
+            "https://provider.invalid/v1/chat/completions",
+            {"Authorization": "Bearer test-sentinel"},
+            {"max_tokens": 16},
+            3.0,
+        )
+    assert failure.value.code == status
+    assert len(transport.requests) == 1
+    # The refused response's handle is closed with the error, not left to garbage collection.
+    assert transport.responses[0].closed
+    only = transport.requests[0]
+    assert only.full_url == "https://provider.invalid/v1/chat/completions"
+    assert only.get_method() == "POST"
+    assert only.get_header("Authorization") == "Bearer test-sentinel"
+    assert isinstance(only.data, bytes)
+    assert json.loads(only.data) == {"max_tokens": 16}
+
+
+def test_authorized_direct_post_still_succeeds_without_redirect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport = _OfflineHTTP(200)
+    _offline_http(monkeypatch, transport)
+    client = LLMClient(
+        base_url="https://provider.invalid/v1",
+        model="test-model",
+        api_key="test-sentinel",
+    )
+    answer = asyncio.run(
+        client.complete(
+            "ingest.gate",
+            [{"role": "user", "content": "hi"}],
+            json_mode=False,
+            max_tokens=16,
+        )
+    )
+    assert answer.text == "ok"
+    assert answer.calls == 1
+    assert len(transport.requests) == 1
+    assert transport.requests[0].get_header("Authorization") == "Bearer test-sentinel"
+    data = transport.requests[0].data
+    assert isinstance(data, bytes)
+    assert json.loads(data)["max_tokens"] == 16
+
+
+@pytest.mark.parametrize(
+    "location",
+    ["https://other.invalid/steal", "http://[::1"],  # the second is unparseable
+)
+def test_redirect_is_permanent_and_never_triggers_budget_fallback(
+    monkeypatch: pytest.MonkeyPatch, location: str
+) -> None:
+    """A 302 is one refused physical POST, not an HTTP 400 compatibility resend."""
+    transport = _OfflineHTTP(302, location)
+    _offline_http(monkeypatch, transport)
+    client = LLMClient(
+        base_url="https://provider.invalid/v1",
+        model="test-model",
+        api_key="test-sentinel",
+    )
+    with pytest.raises(LLMError, match="HTTP 302") as failure:
+        asyncio.run(
+            client.complete(
+                "ingest.gate",
+                [{"role": "user", "content": "hi"}],
+                json_mode=False,
+                max_tokens=16,
+            )
+        )
+    assert not isinstance(failure.value, LLMTransientError)
+    assert failure.value.calls == 1
+    assert "test-sentinel" not in str(failure.value)
+    assert "other.invalid" not in str(failure.value)
+    assert "::1" not in str(failure.value)
+    assert len(transport.requests) == 1
+    assert transport.responses[0].closed
 
 
 @pytest.mark.parametrize("size", [MAX_RESPONSE_BYTES - 1, MAX_RESPONSE_BYTES])
@@ -156,7 +309,10 @@ class ChunkedHTTPResponse(FakeHTTPResponse):
 def test_chunked_response_without_content_length_obeys_actual_byte_limit() -> None:
     response = ChunkedHTTPResponse(b"{" + b"x" * (MAX_RESPONSE_BYTES + 100))
     opener = Mock(return_value=response)
-    with patch("urllib.request.urlopen", opener), pytest.raises(LLMError, match="exceeds 8 MiB"):
+    with (
+        patch("urllib.request.build_opener", return_value=Mock(open=opener)),
+        pytest.raises(LLMError, match="exceeds 8 MiB"),
+    ):
         post_json("https://example.invalid/v1/chat/completions", {}, {}, 3.0)
     assert response.bytes_read == MAX_RESPONSE_BYTES + 1
     assert response.closed
