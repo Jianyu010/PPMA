@@ -273,7 +273,8 @@ class Committer:
         if not result.duplicate:
             self._observed(LedgerObserved(entry=result.entry))
         # A duplicate is noted too: a retry repairs a record a failed first attempt left out.
-        await self._note_changeability(message)
+        # The ledger's own copy is noted, never a re-sent payload it refused (review F10).
+        await self._note_changeability(result.entry.message)
         return result
 
     async def _note_changeability(self, message: Message) -> None:

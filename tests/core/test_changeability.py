@@ -127,3 +127,38 @@ def test_an_item_id_with_a_slash_stays_inside_its_own_key() -> None:
     """Review F8: every key part is quoted."""
     key = changeability.record_key(SPACE, "eventkit", "a/b")
     assert key == f"{changeability.space_prefix(SPACE)}eventkit/a%2Fb"
+
+
+async def test_a_resent_duplicate_with_another_payload_never_replaces_the_record() -> None:
+    """Review F10: the ledger's copy is what is noted, not a refused re-sent payload."""
+    committer, state = _built()
+    first = _report(True, 1)
+    await committer.record_inbound(first)
+    resent = first.model_copy(
+        update={
+            "payload": {**first.payload, "writable": False},
+            "occurred_at": NOW + timedelta(minutes=5),
+        }
+    )
+    assert (await committer.record_inbound(resent)).duplicate
+    stored = await _stored(state)
+    assert stored is not None
+    assert stored.writable is True
+
+
+def test_an_older_read_only_event_still_names_its_item_on_its_new_entry() -> None:
+    """Review F9: a newer writable report skips the read-only fact, never the item id."""
+    from ppma.core.ingestor.changeability import mark_unchangeable
+    from ppma.core.surface.entry import Evidence
+
+    older = _report(False, 0)
+    newest = changeability.report_of(_report(True, 1))
+    assert newest is not None
+    shaped = _entry("e1", {}).model_copy(
+        update={"evidence": (Evidence(event_id=older.id, at=NOW, summary="tennis"),)}
+    )
+    entries = {"e1": shaped}
+    key = (newest.app, changeability.item_key(newest.item_id))
+    assert mark_unchangeable(entries, [older], before=frozenset(), newest={key: newest}) == ()
+    assert entries["e1"].claim.data == {"id": "ev-1"}
+    assert "not change it" not in entries["e1"].claim.text

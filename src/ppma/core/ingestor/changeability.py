@@ -125,13 +125,19 @@ def mark_unchangeable(
             if not entry.active:
                 continue
             known = _names_item(entry, report.item_id)
-            if report.writable:
-                if known:
-                    _clear(entries, entry_id, entry, notes)
-                continue
             shaped = entry_id not in before and any(
                 replica.event_id == message.id for replica in entry.evidence
             )
+            if report.writable:
+                if known:
+                    _clear(entries, entry_id, entry, notes)
+                elif shaped and entry.claim.data.get("id") is None:
+                    # The event's own new entry still names its item, so a move can (review F9).
+                    data: dict[str, JsonValue] = {**entry.claim.data, "id": report.item_id}
+                    entries[entry_id] = entry.model_copy(
+                        update={"claim": Claim(text=entry.claim.text, data=data)}
+                    )
+                continue
             other = entry.claim.data.get("id") not in (None, report.item_id)
             if (shaped or known) and not (other and not known):
                 _stamp(entries, entry_id, entry, report, notes)
