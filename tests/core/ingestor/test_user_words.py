@@ -349,3 +349,30 @@ async def test_a_users_supersede_of_an_app_record_keeps_both_as_a_contradiction(
     assert made["tennis"].active
     assert made["tennis"].claim.data["event_id"] == "7A0F6AF9:BCDE3ED5"
     assert "rule 10: kept eventkit's record, contradicted" in proposal.rationale
+
+
+async def test_a_users_correction_of_an_app_record_keeps_the_apps_until() -> None:
+    """#1122: an earlier ``until`` is left out; the user's correction of the claim still applies."""
+    tennis = entry(
+        "tennis",
+        category="commitment",
+        text="Tennis match with friends 16:30-17:30",
+        origin=Origin.APP,
+        source_app="eventkit",
+        until=at(3),
+    )
+    correct = {
+        "verb": "replace",
+        "args": {"entry": "tennis", "text": "Tennis at 17:00", "until": at(1).isoformat()},
+        "reason": "the user corrected the time",
+    }
+    ingestor, _, state = build({"ingest.intake": intake(apply=(correct,))})
+    await seed(state, tennis)
+    proposal = await ingestor.ingest(
+        SPACE, user_request("Tennis is at 17:00"), skip_gate=True, decision_id=DECISION
+    )
+    made = entries_of(proposal)["tennis"]
+    assert made.claim.text == "Tennis at 17:00"
+    assert made.until == at(3)
+    assert made.active
+    assert "rule 10: kept eventkit's until" in proposal.rationale
