@@ -30,6 +30,7 @@ from ppma.core.ingestor.applying import (
     mark_unplaced,
     user_request_fallback,
 )
+from ppma.core.ingestor.changeability import mark_unchangeable
 from ppma.core.ingestor.corrections import apply_correction
 from ppma.core.ingestor.holding import apply_holding
 from ppma.core.ingestor.liveness import apply_stream_liveness
@@ -190,6 +191,7 @@ class Runner:
     ) -> SurfaceProposal:
         """Run a replay's applications on ``surfaces`` and build its proposal."""
         now = self.clock()
+        before = frozenset(surfaces.entries)
         applications = apply_all(
             surfaces.entries,
             replay.pending,
@@ -198,6 +200,8 @@ class Runner:
             ids=self.ids,
         )
         lines = [*replay.notes, *applications.lines()]
+        # #1092: an item the app can read but not change says so on the entry it shaped.
+        lines.extend(mark_unchangeable(surfaces.entries, replay.events, before))
         # ADR-0039: who holds a piece of work, from the events' typed facts alone.
         lines.extend(
             apply_holding(
