@@ -7,7 +7,15 @@ shows no clear language falls back to the most recent clear turn, then English.
 
 import pytest
 
-from ppma.core.reply_language import ENGLISH, HANS, HANT, Selection, instruction, select
+from ppma.core.reply_language import (
+    ENGLISH,
+    HANS,
+    HANT,
+    Selection,
+    instruction,
+    needs_recent,
+    select,
+)
 
 
 def test_a_simplified_chinese_turn_selects_simplified_chinese() -> None:
@@ -62,9 +70,28 @@ def test_a_request_for_chinese_without_a_script_inherits_the_turns_script() -> N
 
 
 def test_a_negated_request_is_not_an_override() -> None:
-    # "不要用英文" asks the opposite; without the negation guard this reads as an English override.
-    assert select("不要用英文") == Selection(HANS, "turn")
+    # "不要用英文回答" asks the opposite; without the negation guard this reads as an
+    # English override (the request itself matches: the guard is what drops it).
+    assert select("不要用英文回答") == Selection(HANS, "turn")
     assert select("Don't answer in English tomorrow") == Selection(ENGLISH, "turn")
+
+
+def test_a_negation_in_an_earlier_comma_clause_does_not_void_a_later_request() -> None:
+    """#931 review F1: the comma ends a clause for the negation check, so the later,
+    non-negated request still wins — "the latest non-negated request wins"."""
+    assert select("不要用中文回答，用英文回答") == Selection(ENGLISH, "explicit")  # noqa: RUF001
+    assert select("Don't answer in English, answer in Chinese") == Selection(HANS, "explicit")
+
+
+def test_negation_tokens_inside_unrelated_words_do_not_void_a_request() -> None:
+    """#931 review F2: 别 inside 特别, a 不用 about something else, an English "not" in an
+    earlier clause — none of them touch the request that follows. A Chinese negation must
+    stand directly before the request, and the English one must share its clause."""
+    assert select("特别是这个，请用英文回答") == Selection(ENGLISH, "explicit")  # noqa: RUF001
+    assert select("不用总结，请用英文回答") == Selection(ENGLISH, "explicit")  # noqa: RUF001
+    assert select("This is not urgent, please respond in Chinese") == Selection(HANS, "explicit")
+    # 别 further up the same clause (特别要求 in between) is not the request's negation.
+    assert select("这个特别要求用英文回答") == Selection(ENGLISH, "explicit")
 
 
 def test_a_mixed_turn_uses_the_dominant_language() -> None:
@@ -108,6 +135,15 @@ def test_an_ambiguous_turn_skips_unclear_earlier_turns() -> None:
 
 def test_a_clear_turn_ignores_the_recent_history() -> None:
     assert select("What do I need to do tomorrow?", recent=["你好"]) == Selection(ENGLISH, "turn")
+
+
+def test_the_earlier_turns_are_needed_only_when_the_turn_shows_no_language() -> None:
+    """#931 review F3: the caller reads the space's ledger only when the fallback can decide
+    the reply's language — a turn with its own language, or an explicit request, never does."""
+    assert needs_recent("OK")
+    assert not needs_recent("我平时运动多吗？")  # noqa: RUF001
+    assert not needs_recent("What about my sleep?")
+    assert not needs_recent("请用英文回答：我今天有哪些任务？")  # noqa: RUF001
 
 
 def test_an_explicit_earlier_turn_is_a_valid_fallback() -> None:

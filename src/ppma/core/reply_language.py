@@ -164,10 +164,17 @@ _NAMED: dict[str, str | None] = {
     "traditional chinese": HANT,
 }
 
-_CLAUSE = re.compile("[。！？；\n.!?;]")  # noqa: RUF001  (fullwidth clause ends, verbatim)
-"""Where a clause ends: a negation before the request, in the same clause, voids it."""
+_CLAUSE = re.compile("[。！？；，、：…\n.!?,;:]")  # noqa: RUF001  (fullwidth clause ends, verbatim)
+"""Where a clause ends for the negation check: a comma is enough — ``不要用中文回答`` then
+``用英文回答`` is two requests, the second its own. An English negation earlier in the
+request's clause voids it; one before the comma is about something else and never reaches
+it."""
 
-_CHINESE_NEGATED = re.compile("不要|別|别|不用|無須|无须|莫|勿")
+_CHINESE_NEGATED = ("不要", "不用", "無須", "无须", "請勿", "请勿", "別", "别", "莫", "勿", "不")
+"""A Chinese negation counts only directly before the request (``不要用英文回答``,
+``不用中文回答``): one further up the clause (``这个特别要求用英文回答``) is not the
+request's own, and the single characters appear inside ordinary words (``特别``, ``别人``)."""
+
 _ENGLISH_NEGATED = re.compile(
     r"\b(?:don't|don’t|do not|never|stop|not)\b",  # noqa: RUF001  (the curly apostrophe)
     re.IGNORECASE,
@@ -175,10 +182,12 @@ _ENGLISH_NEGATED = re.compile(
 
 
 def _negated(text: str, start: int) -> bool:
-    """Whether the clause holding the request at ``start`` negates it: ``不要用英文回答``,
-    ``please do not reply in English``."""
+    """Whether the request at ``start`` is negated: a Chinese negation directly before it,
+    or an English one earlier in its own clause (``please do not reply in English``)."""
+    if text[:start].endswith(_CHINESE_NEGATED):
+        return True
     clause = _CLAUSE.split(text[:start])[-1]
-    return bool(_CHINESE_NEGATED.search(clause) or _ENGLISH_NEGATED.search(clause))
+    return bool(_ENGLISH_NEGATED.search(clause))
 
 
 def _explicit(text: str) -> str | None:
@@ -219,6 +228,13 @@ def select(text: str, recent: Sequence[str] = ()) -> Selection:
         if language is not None:
             return Selection(language, "recent")
     return Selection(ENGLISH, "default")
+
+
+def needs_recent(text: str) -> bool:
+    """Whether selecting ``text``'s language can still need the earlier turns: no explicit
+    request and no language of its own. The caller reads the ledger only when this is true,
+    so a clear turn never pays the read (#931 review F3)."""
+    return _explicit(text) is None and _own_language(text) is None
 
 
 _NAMES = {ENGLISH: "English", HANS: "Simplified Chinese", HANT: "Traditional Chinese"}

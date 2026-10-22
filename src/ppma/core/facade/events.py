@@ -46,7 +46,7 @@ from ppma.core.records import (
     decision_delta,
     flow_sources,
 )
-from ppma.core.reply_language import instruction, select
+from ppma.core.reply_language import instruction, needs_recent, select
 from ppma.core.surface.entry import UNKNOWN_SOURCE, JsonValue
 from ppma.core.surface.render import render_surface, split
 from ppma.core.surface.size import SIZE_KEY, next_trigger
@@ -981,7 +981,11 @@ class Events:
         framing = REQUEST_BOX_FRAMING if request.app == INBOX_APP else CONVERSE_FRAMING
         # The reply follows the turn's language (#931): an explicit request wins, else the
         # turn itself, else the conversation's last clear turn — never the surface's English.
-        chosen = select(request.text, recent=await self._recent_turns(space, turn_id))
+        # The ledger is read only for a turn that shows no language of its own (review F3).
+        chosen = select(
+            request.text,
+            recent=await self._recent_turns(space, turn_id) if needs_recent(request.text) else (),
+        )
         try:
             # The turn is the user's own words, unlabelled: it carries every sensitive label.
             text, answer = await self._asks.labelled(SENSITIVE).text(
