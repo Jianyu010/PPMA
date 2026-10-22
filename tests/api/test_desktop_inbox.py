@@ -31,7 +31,9 @@ def _node(script: str, env: dict[str, str] | None = None) -> Any:
         text=True,
         check=False,
         timeout=30,
-        env={**os.environ, **env} if env else None,
+        # PPMA_ASK_IDLE_MS only as a test sets it: the ambient value never leaks into inbox.js's
+        # idle timeout (#1077 review F7)
+        env={**{k: v for k, v in os.environ.items() if k != "PPMA_ASK_IDLE_MS"}, **(env or {})},
     )
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout) if result.stdout.strip() else None
@@ -424,9 +426,7 @@ IDLE = 3 * 60 * 1000
 
 
 def test_the_unattended_timeout_is_three_minutes_and_env_overridable() -> None:
-    # blank, not inherited: a PPMA_ASK_IDLE_MS in the test's own environment must not leak in
-    # (#1077 review F7)
-    assert _node("console.log(i.IDLE_MS)", env={"PPMA_ASK_IDLE_MS": ""}) == IDLE
+    assert _node("console.log(i.IDLE_MS)") == IDLE
     assert _node("console.log(i.IDLE_MS)", env={"PPMA_ASK_IDLE_MS": "12000"}) == 12000
 
 
