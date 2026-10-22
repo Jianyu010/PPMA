@@ -234,6 +234,93 @@ async def test_a_superseded_unplaced_entry_can_be_acted_on(tmp_path: Path) -> No
 
 
 @pytest.mark.anyio
+async def test_the_users_answer_to_an_ask_about_it_lets_ppma_act(tmp_path: Path) -> None:
+    """The user answered PPMA's question about the unplaced entry: that answer accounts for it
+    (ADR-0032 point 1), so an effect bound to the entry, citing the answered ask as its premise,
+    goes out. Live 2026-10-22: the user chose "move tennis" and every move was withheld."""
+
+    def decide(request: AskRequest) -> dict[str, Any]:
+        unplaced = _unplaced_ids(request)
+        answered = [a for a in v0.block(request, "ASKED") or [] if a["ended"] == "answered"]
+        if not answered:
+            return v0.decide(
+                [
+                    {
+                        "target": "notes",
+                        "type": UI_ASK,
+                        "args": {"question": "Should I book the 2pm slot Alex accepted?"},
+                        "about": unplaced,
+                        "confidence": 0.8,
+                        "reason": "only the user knows",
+                        "expires_at": None,
+                    }
+                ]
+            )
+        about = [entry for entry in answered[0]["about"] if entry in unplaced] or unplaced
+        return v0.decide([_add_block(about, premises=[*about, answered[0]["id"]])])
+
+    agent = FakeAgent(
+        {
+            "ingest.extract": v0.extract(v0.record("Alex: 2pm works")),
+            "ingest.jurisdiction": _unplaced_jurisdiction(v0.observe(0, confidence=0.8)),
+            "command.decide": decide,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event(REPLY, payload={"text": "2pm works"}))
+        ask = (await v0.stream_until(app, lambda m: m.type == UI_ASK))[-1]
+        await v0.post(app, v0.outcome(ask, result={"answer": "yes, book it"}))
+        effect = (await v0.stream_until(app, lambda m: m.type == ADD_BLOCK))[-1]
+        assert effect.target == "notes"
+        assert effect.decision_id is not None
+        assert not await _unmet_notes(app, effect.decision_id)
+
+
+@pytest.mark.anyio
+async def test_an_unanswered_ask_does_not_place_the_entry(tmp_path: Path) -> None:
+    """Dismissing the question is no answer: the effect stays withheld by rule 12."""
+
+    def decide(request: AskRequest) -> dict[str, Any]:
+        unplaced = _unplaced_ids(request)
+        if not v0.block(request, "ASKED"):
+            return v0.decide(
+                [
+                    {
+                        "target": "notes",
+                        "type": UI_ASK,
+                        "args": {"question": "Should I book the 2pm slot Alex accepted?"},
+                        "about": unplaced,
+                        "confidence": 0.8,
+                        "reason": "only the user knows",
+                        "expires_at": None,
+                    }
+                ]
+            )
+        return v0.decide([_add_block(unplaced), v0.notify([], title="Tried")])
+
+    agent = FakeAgent(
+        {
+            "ingest.extract": v0.extract(v0.record("Alex: 2pm works")),
+            "ingest.jurisdiction": _unplaced_jurisdiction(v0.observe(0, confidence=0.8)),
+            "command.decide": decide,
+        },
+        clock=v0.utcnow,
+    )
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        await v0.post(app, v0.event(REPLY, payload={"text": "2pm works"}))
+        ask = (await v0.stream_until(app, lambda m: m.type == UI_ASK))[-1]
+        await v0.post(app, v0.outcome(ask, status="rejected"))
+        notice = (await v0.stream_until(app, lambda m: m.type == UI_NOTIFY))[-1]
+        assert ADD_BLOCK not in [m.type for m in await _commands(app)]
+        assert notice.decision_id is not None
+        notes = await _unmet_notes(app, notice.decision_id)
+        assert any("core rule 12" in note for note in notes)
+
+
+@pytest.mark.anyio
 async def test_a_command_whose_premise_does_not_resolve_is_withheld(tmp_path: Path) -> None:
     """No unplaced entry at all: a command declares a premise PPMA has no record of and is
     withheld with the premise named; one whose premise is a live entry goes out."""

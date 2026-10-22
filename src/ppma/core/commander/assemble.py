@@ -335,10 +335,22 @@ class _Assembly:
         self.unmet_refs: list[BasisRef] = []
         self.about: list[str] = []
         self.notes: list[str] = []
+        self.answered_asks = frozenset(
+            ask.id for ask in space_view.asked if ask.ended == "answered"
+        )
+        """Asks the user answered: a premise naming one resolves (the user's word is on record)."""
+        self.accounted = frozenset(
+            entry_id
+            for ask in space_view.asked
+            if ask.ended == "answered"
+            for entry_id in ask.about
+        )
+        """Entries the user answered an ask about: the user accounted for them (ADR-0032 point
+        1), so an unplaced one among them no longer holds back an effect."""
         self.unplaced: dict[str, Unplaced] = {
             entry_id: entry.unplaced
             for entry_id, entry in space_view.entries.items()
-            if entry.active and entry.unplaced is not None
+            if entry.active and entry.unplaced is not None and entry_id not in self.accounted
         }
         self.woken_unplaced = tuple(ref for ref in woke_by.plain_refs if ref in self.unplaced)
         self.model_drafts: list[CommandDraft] = []
@@ -455,7 +467,11 @@ class _Assembly:
 
     def _placed(self, entry_id: str) -> bool:
         entry = self._view.entries.get(entry_id)
-        return entry is not None and entry.active and not entry.is_unplaced
+        return (
+            entry is not None
+            and entry.active
+            and (not entry.is_unplaced or entry_id in self.accounted)
+        )
 
     def _unplaced_note(self, ids: Iterable[str]) -> str | None:
         """Rule 12's reason when ``ids`` name an unplaced entry, else ``None``."""
@@ -496,6 +512,7 @@ class _Assembly:
             for premise in dict.fromkeys(premises)
             if not self._placed(premise)
             and premise not in self._view.work
+            and premise not in self.answered_asks
             and not (to_user and premise in self.unplaced)
         ]
         if missing:

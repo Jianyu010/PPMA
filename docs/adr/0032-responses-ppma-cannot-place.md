@@ -88,3 +88,19 @@ decide answers did), so the user got the Core fallback instead of the model's qu
    does not merge across wakes, so two responses ingested as two wakes may give two notices.
    Batching across events (batched processing and batched notices) is later work, to be
    decided from real use.
+
+## Amendment 2 (2026-10-22, live calendar showcase)
+
+Point 1 says an entry that supersedes the unplaced one starts placed when "the user … accounted
+for it". Live, the user was asked about an unplaced meeting invitation, answered "move the tennis
+match", and every move was still withheld by point 3: an answer creates no superseding entry, and
+the answered ask, retired once answered (rule 14), was not a premise on record either.
+
+1. **A user's answer accounts for what was asked.** An unplaced entry named in the `about` of a
+   `ui.ask` the user answered (it ended `answered`) counts as placed for point 2 and point 3. A
+   dismissed, expired, silent or rejected ask places nothing.
+2. **An answered ask is a premise on record.** A command may name the answered ask's id in
+   `premises`.
+
+The mark itself stays on the entry (point 1: never cleared in place); only the Commander's checks
+read it as accounted for. Enforced by `core/commander/assemble.py` and `tests/api/test_unplaced.py`.
