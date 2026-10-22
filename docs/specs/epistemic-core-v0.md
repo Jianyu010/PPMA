@@ -862,9 +862,9 @@ These hold whatever the model answers. They are the guarantee tests (§17).
   wall budget, so it is not cut at the default. Running out raises `BudgetExhaustedError`, which is
   permanent, so the lane's two attempts 60 s apart (`LLM_LANE_RETRY`) are for an engine that is
   unavailable (`EngineUnavailableError`, an outage that outlasts one call's budget), never for a
-  spent budget. What adds up is the number of asks: a photo's gate, extract and jurisdiction are
-  each bounded separately (a user's own words are one `ingest.intake` ask), and the Commander's
-  asks follow. The bound covers one ask, not the wait a user sees for one meal;
+  spent budget. What adds up is the number of asks: a photo's gate, each extract pass (one or two when
+  extract names additional categories), and jurisdiction are each bounded separately (a user's
+  own words are one `ingest.intake` ask), and the Commander's asks follow. The bound covers one ask, not the wait a user sees for one meal;
   `Profile.latency_budget_s` is not applied to asks today. An attachment never lengthens the
   bound, and the asks that do not read the media carry none (§13.3). *Decided 2026-10-22
   (#601): the rules stand as written; the 120 s timeout and the attachment boundary are
