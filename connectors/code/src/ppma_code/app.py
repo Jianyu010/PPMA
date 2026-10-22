@@ -7,7 +7,9 @@ watched repositories while it runs (#663). After each poll it reports who holds 
 (``app.holder``, ADR-0039), with PPMA's claim command as ``causation_id`` on the holds its claims
 made. It registers the tools on the App SDK's runtime, which owns policy, expiry, the outbox and
 the single ``command.outcome`` per command; a domain refusal raises the SDK's ``Refused``, which
-the runtime reports as ``rejected``. The SDK's reset-on-other-PPMA hook makes the next report a
+the runtime reports as ``rejected``. With a :class:`~ppma_code.settle.Settler`, live changes are
+held per item until it is quiet and go out as one report each (#1147); the history import is
+never held. The SDK's reset-on-other-PPMA hook makes the next report a
 history import again when the connector is linked to another PPMA install (#554).
 """
 
@@ -44,6 +46,7 @@ from ppma_bridge.sdk.dialogs import (
 from ppma_code.changes import Change
 from ppma_code.manifest import APP, MANIFEST
 from ppma_code.sensor import Sensor
+from ppma_code.settle import Settler
 from ppma_code.tools import Tools
 from ppma_contracts.standard import UiNotifyArgs
 
@@ -52,6 +55,7 @@ logger = logging.getLogger(__name__)
 SENSOR_KEY = "sensor"
 TOOLS_KEY = "tools"
 FIRST_KEY = "first"
+SETTLE_KEY = "settle"
 DIALOG_POLL = 2.0
 """Seconds between checks for a new pending confirmation."""
 MAX_DIALOG_TIMEOUT = 3600.0
@@ -83,6 +87,7 @@ class CodeApp:
         clock: Clock | None = None,
         *,
         poll_seconds: float = 60.0,
+        settler: Settler | None = None,
     ) -> None:
         self.runtime = runtime
         self.sensor = sensor
@@ -90,6 +95,8 @@ class CodeApp:
         self.asker = asker
         self.clock = clock or SystemClock()
         self.poll_seconds = poll_seconds
+        self.settler = settler
+        """Holds live changes per item until it is quiet (#1147); ``None`` reports each at once."""
         self._shown: set[str] = set()
         self._later = Snooze()
         self._generation = 0
@@ -127,6 +134,11 @@ class CodeApp:
             tools_raw = _read(conn, TOOLS_KEY)
             if tools_raw is not None and self.tools is not None:
                 self.tools.load(json.loads(tools_raw))
+            self._load_settler(_read(conn, SETTLE_KEY))
+
+    def _load_settler(self, raw: str | None) -> None:
+        if self.settler is not None:
+            self.settler.load(json.loads(raw) if raw is not None else {})
 
     def _reset_sensing(self, conn: Any) -> None:
         """Linked to another PPMA install: its memory has none of this history (#554).
@@ -145,6 +157,7 @@ class CodeApp:
         reset = {"roots": self.sensor.dump().get("roots")}
         _write(conn, FIRST_KEY, "true")
         _write(conn, SENSOR_KEY, json.dumps(reset))
+        _write(conn, SETTLE_KEY, "{}")  # the new install hears the history import instead
         self._pending_reset = True
 
     def _adopt_pending_reset(self) -> None:
@@ -165,8 +178,10 @@ class CodeApp:
         with self.runtime.transaction() as conn:
             self.first = _read(conn, FIRST_KEY) != "false"
             raw = _read(conn, SENSOR_KEY)
+            held = _read(conn, SETTLE_KEY)
         if raw is not None:
             self.sensor.load(json.loads(raw))
+        self._load_settler(held)
 
     def _save_repos(self, repos: list[Path] | None = None) -> None:
         """Track ``repos`` (the sensor's own by default) and save its state."""
@@ -260,21 +275,25 @@ class CodeApp:
             self._reload_saved_state()
             return 0
         before = self.sensor.dump()
+        held = self.settler.dump() if self.settler is not None else None
         try:
-            holders = self._commit(first, now, changes, adopt)
+            reported, holders = self._commit(first, now, changes, adopt)
         except BaseException:
             # The transaction rolled back, so nothing was queued: put the sensor back where the
             # saved state is, or the next poll would start after changes PPMA never received.
             self.sensor.load(before)
+            if self.settler is not None and held is not None:
+                self.settler.load(held)
             raise
         self.first = False
-        return len(changes) + holders
+        return reported + holders
 
     def _commit(
         self, first: bool, now: datetime, changes: list[Change], adopt: Callable[[], None]
-    ) -> int:
-        """Queue the changes (one import session when ``first``), then the holder changes as
-        plain events, and save the sensor state; return how many holder changes there were."""
+    ) -> tuple[int, int]:
+        """Queue the changes (one import session when ``first``; else the settled reports, when
+        settling), then the holder changes as plain events, and save the sensor and settling
+        state; return how many reports and holder changes were queued."""
         with self.runtime.transaction() as conn:
             if first:
                 items = [
@@ -287,6 +306,9 @@ class CodeApp:
                     conn, "Git and GitHub history", items, import_id=self.runtime.new_id(now)
                 )
             else:
+                if self.settler is not None:
+                    self.settler.add(changes, now)
+                    changes = [folded.report for folded in self.settler.due(now)]
                 for change in changes:
                     self.runtime.queue_event(
                         conn, change.type, change.payload, occurred_at=change.occurred_at
@@ -302,8 +324,10 @@ class CodeApp:
                     causation_id=change.causation_id,
                 )
             _write(conn, SENSOR_KEY, json.dumps(self.sensor.dump()))
+            if self.settler is not None:
+                _write(conn, SETTLE_KEY, json.dumps(self.settler.dump()))
             _write(conn, FIRST_KEY, "false")
-        return len(holders)
+        return len(changes), len(holders)
 
     async def poll_loop(self, pairing: Any) -> None:
         """Poll on the world clock until cancelled; a failure never loses the saved state."""
