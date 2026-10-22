@@ -218,8 +218,9 @@ work says nothing PPMA knows or has to do, only that the work is open. So:
 
 - The commitment a `holder: none` (or `unknown`) report creates is a **bare hold** as long as
   nothing else is true of it. Nothing else is true when no event other than `app.holder` shaped
-  it, nobody holds it, it was not offered or handed over, PPMA has no claim on it, and it has no
-  links. A bare hold stays **active**, so rule 15 (point 5) still binds and gates any effect that
+  it, nobody holds it, it was not offered or handed over, PPMA has no claim on it, it has no
+  links, and no command or dispatch is open on it (a plan alone does not count, since the
+  Ingestor and the Commander must agree). A bare hold stays **active**, so rule 15 (point 5) still binds and gates any effect that
   names the work, and claims it first. But it is on **no surface**: no ask renders it, it wakes
   no one, and trimming never sees it.
 - It comes to the surface as soon as anything else is true. Usually that is an ordinary event

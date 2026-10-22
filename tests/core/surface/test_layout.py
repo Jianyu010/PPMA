@@ -72,7 +72,7 @@ def _at(minute: float) -> datetime:
 
 def _sides(entries: Entries) -> tuple[list[Entry], list[Entry]]:
     """The entries by surface side, as ``Surfaces.split`` divides them."""
-    return split(entries.values(), {})
+    return split(entries.values(), {}, {})
 
 
 def _render(layout: StableSurface, entries: Entries, *, minute: float) -> str:

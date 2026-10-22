@@ -76,7 +76,7 @@ class Views:
             Entry.model_validate(record.value)
             for record in await self._state.list(space, prefix=ENTRIES_PREFIX)
         ]
-        external, _ = split(entries, await self._registry.thresholds())
+        external, _ = split(entries, await self._registry.thresholds(), {})
         return external
 
     async def memory_views(self, space: str) -> MemoryViewList:

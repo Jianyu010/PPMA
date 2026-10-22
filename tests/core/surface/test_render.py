@@ -49,14 +49,14 @@ def _space() -> Entries:
 
 
 def test_split_by_default_threshold_keeps_only_active_entries() -> None:
-    external, internal = split(_space().values(), {})
+    external, internal = split(_space().values(), {}, {})
     assert [e.entry_id for e in external] == ["hi", "edge", "goal"]
     assert [e.entry_id for e in internal] == ["low"]
     assert DEFAULT_THRESHOLD == 0.5
 
 
 def test_split_honours_a_per_category_threshold() -> None:
-    external, internal = split(_space().values(), {"fact": 0.95, "goal": 0.2})
+    external, internal = split(_space().values(), {"fact": 0.95, "goal": 0.2}, {})
     assert [e.entry_id for e in external] == ["goal"]
     assert [e.entry_id for e in internal] == ["hi", "edge", "low"]
 
@@ -122,7 +122,7 @@ def test_render_entry_lists_open_work() -> None:
 
 def test_render_surface_is_creation_ordered_without_any_replica() -> None:
     entries = _space()
-    external, internal = split(entries.values(), {})
+    external, internal = split(entries.values(), {}, {})
     work = {"low": [OpenWorkItem(kind="dispatch", id="d1", title="look", status="open", since=T0)]}
     for surface in (external, internal, list(reversed(external))):
         text = render_surface(surface, work)
@@ -141,12 +141,12 @@ def test_render_surface_is_creation_ordered_without_any_replica() -> None:
 def test_later_surface_entry_keeps_existing_serialized_prefix() -> None:
     """Creation time beats an earlier-sorting id, preserving the useful cache prefix (#783)."""
     entries = _space()
-    original, _ = split(entries.values(), {})
+    original, _ = split(entries.values(), {}, {})
     before = render_surface(list(reversed(original)), {})
 
     # This id sorts before older ids alphabetically, but is created later.
     add(entries, core_actor(when=at(10)), entry_id="aaa", confidence=0.9)
-    updated, _ = split(entries.values(), {})
+    updated, _ = split(entries.values(), {}, {})
     after = render_surface(list(reversed(updated)), {})
 
     assert after.startswith(before[:-2] + ",\n")
@@ -188,10 +188,10 @@ def test_a_bare_hold_is_on_no_surface_until_something_else_is_true() -> None:
     bare = created.model_copy(
         update={"hold": hold, "shaped_by": (EventSource(app="gmail", type="app.holder"),)}
     )
-    assert is_bare_hold(bare)
+    assert is_bare_hold(bare, ())
     assert bare.active
-    assert not on_surface(bare)
-    assert split([bare], {}) == ([], [])
+    assert not on_surface(bare, ())
+    assert split([bare], {}, {}) == ([], [])
 
     shaped = bare.model_copy(
         update={
@@ -206,8 +206,8 @@ def test_a_bare_hold_is_on_no_surface_until_something_else_is_true() -> None:
     claimed = bare.model_copy(update={"hold": hold.model_copy(update={"claim": "c1"})})
     unknown_source = bare.model_copy(update={"shaped_by": None})
     for visible in (shaped, held, offered, claimed, unknown_source):
-        assert not is_bare_hold(visible)
-        assert split([visible], {}) == ([visible], [])
+        assert not is_bare_hold(visible, ())
+        assert split([visible], {}, {}) == ([visible], [])
 
     # #1112 F3: open work hanging on it (a question about the thread) keeps it shown.
     from ppma.core.surface.render import OpenWorkItem
@@ -215,3 +215,6 @@ def test_a_bare_hold_is_on_no_surface_until_something_else_is_true() -> None:
     asked = OpenWorkItem(kind="command", id="c1", title="Ask", status="sent", since=T0)
     assert not is_bare_hold(bare, [asked])
     assert split([bare], {}, {"m1": [asked]}) == ([bare], [])
+    # #1112 F4: a plan alone does not count; the Ingestor's open work holds no plans.
+    plan = OpenWorkItem(kind="plan", id="p1", title="Plan", status="active", since=T0)
+    assert is_bare_hold(bare, [plan])

@@ -214,7 +214,7 @@ class Exporter:
             for record in commands
         ]
 
-        external, internal = split(entries, thresholds)
+        external, internal = split(entries, thresholds, {})
         about_me = self._views.about_me(external, snapshot.version).model_dump(mode="json")
         internal_statements = [
             statement.model_dump(mode="json") for statement in self._views.statements(internal)

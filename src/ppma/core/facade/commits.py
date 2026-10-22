@@ -278,7 +278,7 @@ class Commit:
         """The rendered size of both surfaces, in estimated tokens (plan §9.1 rule 6)."""
         entries = await self.entries(space)
         thresholds = await self.registry.thresholds()
-        external, internal = split(entries.values(), Thresholds(thresholds, self.threshold))
+        external, internal = split(entries.values(), Thresholds(thresholds, self.threshold), {})
         return measure(render_surface(external, {}), render_surface(internal, {}))
 
     async def nodes_deltas(self, space: str, nodes: Sequence[Node]) -> tuple[Delta, ...]:

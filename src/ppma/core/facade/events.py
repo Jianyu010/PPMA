@@ -975,7 +975,7 @@ class Events:
         reply is also the decision's ``reply``.
         """
         entries = await self._commit.entries(space)
-        external, _ = split(entries.values(), await self._commit.registry.thresholds())
+        external, _ = split(entries.values(), await self._commit.registry.thresholds(), {})
         basis = [BasisRef("converse", turn_id)]
         rationale = "Answered in conversation"
         try:
