@@ -251,3 +251,17 @@ def test_a_poll_keeps_the_section_and_a_late_read_never_undoes_a_lift() -> None:
     assert seen["open"], "the stopped filters stay open across redraws"
     assert "Holding back code events" not in seen["text"], "the late read did not undo the lift"
     assert "2 stopped filters" in seen["text"]
+
+
+def test_a_long_filter_wraps_inside_the_panel() -> None:
+    """#1172: a stopped filter's text sits in a flex row; without min-width 0 and a wrap
+    anywhere, a long unbroken match (a sender domain, a query) runs past the panel."""
+    styles = (ASSETS / "styles.css").read_text(encoding="utf-8")
+    filters = (ASSETS / "js" / "filters.js").read_text(encoding="utf-8")
+    rule = styles.split(".filter-text {", 1)[1].split("}", 1)[0]
+    assert "min-width: 0" in rule
+    assert "overflow-wrap: anywhere" in rule
+    lifted = filters.split("const liftedRow", 1)[1].split("const message", 1)[0]
+    assert '"span",\n        { class: "filter-text" }' in lifted
+    active = filters.split("const activeRow", 1)[1].split("const liftedRow", 1)[0]
+    assert '{ class: "ask-row filter-text", "data-filter": row.filter_id }' in active
