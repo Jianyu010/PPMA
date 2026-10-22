@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# hp-laptop's own dispatch of the Gate queue's sweep (#943). GitHub's `schedule` is best-effort:
+# the `*/15` cron of gate-queue.yml fired every few hours, so an inline review reply or a resolved
+# thread could leave `merge-gate` pending long after it was answered. A systemd user timer runs
+# this every 15 minutes instead (gate-sweep.timer, installed next to the job-started hook); the
+# workflow's `schedule` stays as the fallback on a host without the timer.
+#
+# Each run re-evaluates every PR the automatic route posted (`scripts/ci_gate.py auto --all`). The
+# `auto` job cancels an older sweep for the same work, so a late tick costs no extra evaluation.
+# One unfinished dispatch at a time: when it is still queued or running, the ppma-gate runner is
+# down or busy, and firing another every 15 minutes would only pile up runs.
+set -euo pipefail
+repo=${PPMA_REPO:-Jianyu010/PPMA}
+workflow=gate-queue.yml
+gh_bin=${GH:-gh}
+command -v "$gh_bin" >/dev/null || { echo "gate-sweep: gh is not on PATH" >&2; exit 1; }
+
+status=$("$gh_bin" run list --repo "$repo" --workflow "$workflow" --event workflow_dispatch \
+  --limit 1 --json status --jq '.[0].status // "none"')
+case $status in
+  queued | pending | requested | waiting | in_progress)
+    echo "gate-sweep: the previous dispatch is still $status; not queueing another" >&2
+    exit 0 ;;
+esac
+"$gh_bin" workflow run "$workflow" --repo "$repo" --ref main -f sweep=true
+echo "gate-sweep: dispatched $workflow's sweep from main"

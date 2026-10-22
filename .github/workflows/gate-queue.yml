@@ -15,8 +15,10 @@
 #   review of that head is clean, every open OpenCode finding is answered or resolved, and
 #   no Codex P0/P1 is open; otherwise it stays pending (#670). gate.yml
 #   re-evaluates it on a `pr/hold` change or a draft conversion. A PR conversation reply wakes it
-#   directly; a manual dispatch from main does too. The scheduled sweep remains a fallback for
-#   inline review replies and thread resolution, whose Actions events do not run trusted main code.
+#   directly; a manual dispatch from main does too. The sweep for inline review replies and thread
+#   resolution (whose Actions events do not run trusted main code) is dispatched every 15 minutes
+#   by hp-laptop's own timer (`tools/ci/gate-sweep.timer`, #943); GitHub's `schedule` is the
+#   fallback while that timer is not installed, because GitHub runs it only best-effort.
 #   A newer auto run for the same head replaces an older one.
 # - merge: the merger (ADR-0021 Amendment 5, #523; scripts/ci_merge.py). After any run that can
 #   turn a gate green (a successful tier-1 run or a finished review of a PR, a Gate run such as a
@@ -35,9 +37,13 @@ on:
   workflow_dispatch:
     inputs:
       pr:
-        description: Pull request number to re-evaluate by the automatic route
-        required: true
+        description: Pull request number to re-evaluate by the automatic route (empty for a sweep)
+        required: false
         type: number
+      sweep:
+        description: Re-evaluate every PR the automatic route posted (a manual run's default)
+        type: boolean
+        default: true
       merge_dry_run:
         description: The merger only prints what it would do
         type: boolean
@@ -45,7 +51,7 @@ on:
   issue_comment:
     types: [created, edited, deleted]
   schedule:
-    - cron: "*/15 * * * *" # fallback: review threads opened or resolved without an Actions event
+    - cron: "*/15 * * * *" # fallback only: GitHub runs schedules best-effort; the runner timer dispatches the sweep (#943)
 
 permissions: {}
 
@@ -92,7 +98,8 @@ jobs:
           && github.event.comment.user.type != 'Bot'
           && !contains(github.event.comment.body, '<!-- ci-merge:'))
       || (github.event_name == 'workflow_dispatch'
-          && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+          && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+          && (inputs.sweep || inputs.pr))
       || (github.event_name == 'workflow_run'
       && github.event.action == 'completed'
       && contains(fromJSON('["pull_request","pull_request_target"]'), github.event.workflow_run.event)
@@ -138,7 +145,7 @@ jobs:
           REQUIRED_CHECKS: check,hygiene
           PR: ${{ inputs.pr || github.event.issue.number }}
           SHA: ${{ github.event.workflow_run.head_sha }}
-          SWEEP: ${{ github.event_name == 'schedule' }}
+          SWEEP: ${{ github.event_name == 'schedule' || inputs.sweep }}
         run: |
           export PYTHONPATH="$RUNNER_TEMP/gate"
           if [ "$SWEEP" = "true" ]; then
@@ -157,7 +164,8 @@ jobs:
           && github.event.comment.user.type != 'Bot'
           && !contains(github.event.comment.body, '<!-- ci-merge:'))
       || (github.event_name == 'workflow_dispatch'
-          && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+          && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+          && (inputs.sweep || inputs.pr))
       || (github.event_name == 'workflow_run' && github.event.action == 'completed'
           && ((github.event.workflow_run.name == 'Gate' && github.event.workflow_run.conclusion != 'skipped')
               || (github.event.workflow_run.name == 'CI' && github.event.workflow_run.event == 'push')

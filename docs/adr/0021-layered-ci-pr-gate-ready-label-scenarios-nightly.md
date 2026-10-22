@@ -554,8 +554,9 @@ their severity classification.
    evidence when the review reports findings is fail-closed.
 2. **No timer and no silent dismissal.** A suggestion can be declined with a reason; it does
    not require a new code commit. Pushing a fix requires review of the new head. Replies and
-   thread resolutions are picked up by the existing 15-minute sweep or an explicit Gate queue
-   dispatch; do not open a follow-up PR merely because the reviewer called it a suggestion.
+   thread resolutions are picked up by the 15-minute sweep (dispatched by the runner's host since
+   Amendment 8) or an explicit Gate queue dispatch; do not open a follow-up PR merely because the
+   reviewer called it a suggestion.
 3. **Security and operational boundaries.** Review provenance is still tied to main's
    successful reviewer workflow and exact head; arbitrary PR text does not clear it. Thread
    root comments must be from the review bot, and replies must come from the PR author or
@@ -566,3 +567,30 @@ their severity classification.
 **Verification.** Regression tests cover clean-but-unanswered suggestions, multiple IDs,
 inline resolution or eligible reply, review-body-only comments, forged replies, stale comments,
 malformed ledgers, and the sweep's transition from pending to success.
+
+## Amendment 8 (Accepted 2026-10-22, #943): the sweep is dispatched by the runner's host
+
+**Why.** Amendment 7 point 2 promised that a reply or a resolved thread is re-evaluated within
+15 minutes, but the sweep was GitHub's `schedule` of `gate-queue.yml` (`*/15 * * * *`), and GitHub
+runs scheduled workflows best-effort. The observed runs were 23:11, 01:17, 06:32, 13:58, 19:45,
+23:18, 01:59 and 07:24 — hours apart. On PR #921 an answer posted at 08:03 UTC left `merge-gate`
+pending until a manual dispatch at 09:21. No comment event can wake this route instead:
+`pull_request_review_thread` is not an Actions event, and `pull_request_review_comment` loads
+workflow code from the PR merge ref, which the `ppma-gate` hook refuses. #986 already added the
+safe `issue_comment` path for PR conversation comments.
+
+1. **hp-laptop dispatches the sweep every 15 minutes.** A systemd user timer
+   (`tools/ci/gate-sweep.timer`, running `tools/ci/gate-sweep`) issues
+   `gh workflow run gate-queue.yml -f sweep=true` from `main`, and the workflow's `auto` job maps
+   that input to `ci_gate.py auto --all`. The dispatch still runs main's trusted code at
+   `refs/heads/main`, so the `ppma-gate` boundary is unchanged.
+2. **One unfinished dispatch at a time.** The script skips a tick while the previous dispatch is
+   still queued or running, so a stopped or busy runner cannot accumulate runs; the `auto` job's
+   concurrency still cancels an older sweep.
+3. **GitHub's `schedule` remains a fallback** for a host without the timer. It is no longer what
+   §11 promises: the 15 minutes come from the runner's host.
+
+**Verification.** `tests/ci/test_gate_sweep_timer.py` covers the dispatch command and the units,
+`tests/ci/test_workflow_gate_split.py` the `sweep` input and the dispatch conditions; the
+acceptance test is a reply on a pending finding turning `merge-gate` green within 15 minutes
+without a manual dispatch (issue #943).

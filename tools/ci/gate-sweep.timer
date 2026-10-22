@@ -1,0 +1,13 @@
+# The 15 minutes AGENTS.md §11 promises (#943): GitHub's own `schedule` of gate-queue.yml runs
+# best-effort, so the sweep comes from the runner's host instead. Install with gate-sweep.service.
+[Unit]
+Description=Dispatch the PPMA merge-gate sweep every 15 minutes (#943)
+
+[Timer]
+OnCalendar=*:0/15
+AccuracySec=1min
+Persistent=true
+Unit=gate-sweep.service
+
+[Install]
+WantedBy=timers.target
