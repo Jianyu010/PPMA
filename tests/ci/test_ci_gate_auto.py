@@ -170,7 +170,7 @@ class FakeGitHub(GitHub):
     def issue_comments(self, number: int, since: str) -> list[dict[str, Any]]:
         return self.discussion_list
 
-    def open_pulls_with_head(self, sha: str) -> list[int]:
+    def open_pulls_with_head(self, sha: str, fresh: bool = False) -> list[int]:
         return self.heads
 
     def base_changed_at(self, number: int) -> str:
@@ -670,7 +670,7 @@ def test_a_success_whose_check_fails_is_set_back_and_the_error_raised() -> None:
 class _SecondPrOpensDuringWrite(FakeGitHub):
     """Another PR with the same head opens between the judged reads and the success write."""
 
-    def open_pulls_with_head(self, sha: str) -> list[int]:
+    def open_pulls_with_head(self, sha: str, fresh: bool = False) -> list[int]:
         return [7, 9] if self.posted else [7]
 
 
@@ -691,7 +691,7 @@ def test_a_shared_head_is_repaired_even_when_this_pr_moved_on() -> None:
 class _HeadsReadFails(FakeGitHub):
     """GitHub fails the shared-head read that checks a success write."""
 
-    def open_pulls_with_head(self, sha: str) -> list[int]:
+    def open_pulls_with_head(self, sha: str, fresh: bool = False) -> list[int]:
         if self.posted:
             raise urllib.error.URLError("connection reset")
         return [7]
@@ -832,6 +832,43 @@ def test_the_open_list_fallback_is_made_once_per_run(monkeypatch: pytest.MonkeyP
     assert gh.open_pulls_with_head("f" * 40) == [8]
     listings = [request.full_url for request in asked if "/pulls?state=open" in request.full_url]
     assert len(listings) == 1  # the second fallback reuses the run's one listing
+
+
+def test_a_fresh_read_lists_again_past_the_runs_listing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(time, "sleep", lambda _s: None)
+    before = json.dumps([{"number": 7, "state": "open", "head": {"sha": SHA}}]).encode()
+    after = json.dumps(
+        [
+            {"number": 7, "state": "open", "head": {"sha": SHA}},
+            {"number": 9, "state": "open", "head": {"sha": SHA}},
+        ]
+    ).encode()
+    _asked, urlopen = _serving(*([500] * 4), before, *([500] * 4), after, *([500] * 4))
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    gh = GitHub("o/r", "t")
+    assert gh.open_pulls_with_head(SHA) == [7]
+    # The check after a write must see a PR opened since the run's listing (#1218).
+    assert gh.open_pulls_with_head(SHA, fresh=True) == [7, 9]
+    assert gh.open_pulls_with_head(SHA) == [7, 9]  # and later fallbacks reuse the newer listing
+
+
+class _FreshAfterWrite(FakeGitHub):
+    """Records whether each shared-head read may reuse the run's listing."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.fresh_reads: list[bool] = []
+
+    def open_pulls_with_head(self, sha: str, fresh: bool = False) -> list[int]:
+        self.fresh_reads.append(fresh)
+        return [7]
+
+
+def test_the_check_after_a_success_write_reads_the_open_prs_fresh() -> None:
+    gh = _FreshAfterWrite()
+    auto(gh, 7, REQUIRED, "run")
+    assert [state for _, state, _ in gh.posted] == ["success"]
+    assert gh.fresh_reads == [False, True]
 
 
 def test_open_pulls_do_not_hide_a_4xx(monkeypatch: pytest.MonkeyPatch) -> None:
