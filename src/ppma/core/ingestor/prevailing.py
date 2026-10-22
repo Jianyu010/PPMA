@@ -38,7 +38,15 @@ def _replaced_into(entries: Entries, entry: Entry, record_id: str) -> bool:
 def _contradicting(entries: Entries, record_id: str) -> list[str]:
     """The active user entries joined by ``contradicts`` to ``record_id`` or a record it
     replaced, whichever side holds the link (#1162 F5), in id order."""
-    chain = {e.entry_id for e in entries.values() if _replaced_into(entries, e, record_id)}
+    record = entries[record_id]
+    # Only the app's records are its lineage, never a user entry retired into it (#1168 F1).
+    chain = {
+        e.entry_id
+        for e in entries.values()
+        if e.origin is Origin.APP
+        and e.source_app == record.source_app
+        and _replaced_into(entries, e, record_id)
+    }
     found: set[str] = set()
     for entry in entries.values():
         for link in entry.links:

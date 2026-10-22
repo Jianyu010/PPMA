@@ -2,9 +2,29 @@
 
 from collections.abc import Mapping
 
+import pytest
+
 from ppma.core.ingestor.prevailing import yield_to_app
-from ppma.core.surface.entry import Claim, Entries, Entry, EventSource, Link, LinkKind, Origin
-from ppma.core.surface.primitives import APP_CHANGED, Actor, add_evidence, retire, set_claim
+from ppma.core.surface.entry import (
+    Claim,
+    Entries,
+    Entry,
+    EventSource,
+    Link,
+    LinkKind,
+    Origin,
+    Tier,
+)
+from ppma.core.surface.primitives import (
+    APP_CHANGED,
+    Actor,
+    NotAuthorized,
+    add_evidence,
+    add_link,
+    give_way,
+    retire,
+    set_claim,
+)
 from tests.core.surface.helpers import add, at
 
 
@@ -108,3 +128,33 @@ def test_only_what_this_run_changed_is_read_for_a_changed_report() -> None:
     set_claim(entries, report, "cal1", Claim(text="Tennis 17:30", data={"event_id": "EK-42"}))
     assert yield_to_app(entries, before, report, ()) == []
     assert entries["mine"].active
+
+
+def test_a_correction_that_already_gave_way_takes_no_other_user_entry_with_it() -> None:
+    """#1168 review F1: only the app's records are a record's lineage. A correction retired
+    into the record by rule 19 is not, so what it contradicted (the user's standing preference)
+    never gives way to the app's later reports."""
+    entries = _held()
+    add(
+        entries,
+        _actor(None, when=0, event_id="u0"),
+        entry_id="pref",
+        text="I play tennis on weekday evenings",
+        confidence=1.0,
+        tier=Tier.PROFILE,
+        origin=Origin.USER,
+    )
+    add_link(entries, _actor(None, when=1, event_id="u1"), "mine", LinkKind.CONTRADICTS, "pref")
+    before = dict(entries)
+    first = _actor("eventkit", when=2, event_id="ev2")
+    set_claim(entries, first, "cal1", Claim(text="Tennis 17:30", data={"event_id": "EK-42"}))
+    assert yield_to_app(entries, before, first, _changed(entries, before)) == [
+        "rule 19: mine gave way to cal1: eventkit reported a change since"
+    ]
+    before = dict(entries)
+    again = _actor("eventkit", when=5, event_id="ev3")
+    set_claim(entries, again, "cal1", Claim(text="Tennis 18:00", data={"event_id": "EK-42"}))
+    assert yield_to_app(entries, before, again, _changed(entries, before)) == []
+    with pytest.raises(NotAuthorized, match="does not contradict"):
+        give_way(entries, again, "pref", "cal1")
+    assert entries["pref"].active

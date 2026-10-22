@@ -425,7 +425,7 @@ def give_way(entries: Entries, actor: Actor, entry_id: str, record_id: str) -> E
         raise NotAuthorized(f"{entry_id!r} gives way only as a user's entry to an app's record")
     if not _own_app(record, actor):
         raise NotAuthorized(f"only {record.source_app!r} makes {entry_id!r} give way")
-    if not _contradicts(entries, entry, record_id):
+    if not _contradicts(entries, entry, record):
         raise NotAuthorized(f"{entry_id!r} does not contradict {record_id!r}")
     if record.times.stated_at <= entry.times.stated_at:
         raise NotAuthorized(f"{record_id!r} was not stated after {entry_id!r}")
@@ -433,17 +433,28 @@ def give_way(entries: Entries, actor: Actor, entry_id: str, record_id: str) -> E
     return _changed(entries, entry, actor, lifecycle=lifecycle)
 
 
-def _contradicts(entries: Entries, entry: Entry, record_id: str) -> bool:
-    """Whether ``entry`` and ``record_id`` (or a record it replaced) are joined by
-    ``contradicts``, whichever side holds the link (as ``challenges`` reads it, #1162)."""
+def _contradicts(entries: Entries, entry: Entry, record: Entry) -> bool:
+    """Whether ``entry`` and ``record`` (or a record of its app it replaced) are joined by
+    ``contradicts``, whichever side holds the link (as ``challenges`` reads it, #1162).
+
+    Only the app's records are its lineage: a user entry retired into it (a correction that
+    already gave way) is not, nor is what that entry contradicted (#1168 review F1).
+    """
+
+    def lineage(other: Entry | None) -> bool:
+        return (
+            other is not None
+            and other.origin is Origin.APP
+            and other.source_app == record.source_app
+            and _leads_to(entries, other.entry_id, record.entry_id)
+        )
+
     if any(
-        link.kind is LinkKind.CONTRADICTS and _leads_to(entries, link.to, record_id)
-        for link in entry.links
+        link.kind is LinkKind.CONTRADICTS and lineage(entries.get(link.to)) for link in entry.links
     ):
         return True
     return any(
-        other.has_link(LinkKind.CONTRADICTS, entry.entry_id)
-        and _leads_to(entries, other.entry_id, record_id)
+        other.has_link(LinkKind.CONTRADICTS, entry.entry_id) and lineage(other)
         for other in entries.values()
     )
 
