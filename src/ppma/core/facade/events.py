@@ -89,17 +89,24 @@ EXPIRY_PREFIX = "scheduler/timers/expiry:"
 REFUSALS_PREFIX = "refusals/"
 """An event's re-readable clearance failure, persisted with the failing decision (#560)."""
 
+HEALTH_WORDING = (
+    "Health: say what was observed and suggest the user talk to a doctor; never diagnose, name no "
+    'condition or disease, and never write "diagnose" or "diagnosis".'
+)
+"""What a reply about the user's health may say (#1033); the decide framing says the same."""
+
 CONVERSE_FRAMING = (
     "The user is talking to PPMA. Answer in a few sentences from what the surface and the open "
     "work show. Do not promise actions: PPMA acts through its own decisions, not through this "
-    "reply. Say what you do not know."
+    "reply. Say what you do not know.\n\n" + HEALTH_WORDING
 )
 
 REQUEST_BOX_FRAMING = (
     "The user typed this into PPMA's own app. It also went to PPMA as a request, which PPMA takes "
     "in and may act on separately. If it asks something, answer in a few sentences from what the "
     "surface shows. If it asks PPMA to do something, say in one or two sentences what you know "
-    "that bears on it; never say it is done or promise it. Say what you do not know."
+    "that bears on it; never say it is done or promise it. Say what you do not know.\n\n"
+    + HEALTH_WORDING
 )
 """The converse framing for the PPMA app's request box (ADR-0040): the answer comes first, the
 request's intake and the Commander run beside it."""

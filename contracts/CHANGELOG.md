@@ -4,6 +4,14 @@ Semver. While on 0.x, a breaking change bumps the minor version. Consumers must 
 fields and message types (tolerant reader), so additive changes are non-breaking.
 
 ## Unreleased
+Additive (PPMA#1033, ADR-0006 Amendment 1): `ToolEffect.send`, a message delivered to other
+people in the user's name.
+- `ToolDecl.effect` may be `send`; MCP `openWorldHint` covers it as it covers `external`.
+- `should_auto_execute` never auto-executes a `send` tool: it is a hard floor like
+  `requires_confirmation`, whatever the confidence or the policy entry (learned or pinned).
+  `external` stays threshold-routed.
+- `ToolEffect`'s ADR-0024 fallback is `send`: an unknown effect is read as `send` and asked.
+
 Additive (ADR-0037 Amendment 1, PPMA#1094): what PPMA may change, per app target.
 - `GET /v0/spaces/{space}/write-scope` → `WriteScope{space, apps[AppWriteScope{app,
   targets[WriteTarget{id, title, group?, allowed, pinned, set_at?}]}]}`: the owner sees every

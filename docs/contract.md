@@ -70,7 +70,8 @@ referenced, and PPMA reads them on demand (§5).
 **Tolerant reader rule:** consumers MUST ignore unknown fields and unknown `type`s, and MUST accept
 an unknown enum value, reading it as that enum's documented fallback (an enum without one reads as
 if the field were absent). This is what makes additive changes, including a new enum value,
-non-breaking (ADR-0024). Removing or renaming a value stays breaking.
+non-breaking (ADR-0024). Removing or renaming a value stays breaking. Documented fallbacks:
+`StatementOrigin` → `inferred`; `ToolEffect` → `send` (§5).
 
 PPMA-generated identifiers — `decision_id` (also on `converse.done`, `Explanation`), `dispatch_id` and
 `DispatchView.dispatch_id` — are ULIDs. `Statement.id` stays a plain string: apps may supply it.
@@ -136,7 +137,7 @@ AppManifest {
   app, version, display_name,
   emits:     [ { type, description, payload_schema, sensitivity? } ],
   tools:     [ { name, description, input_schema, output_schema?,
-                 effect: none|create|update|delete|external,
+                 effect: none|create|update|delete|external|send,
                  reversible, requires_confirmation, default_threshold,
                  holding?: claim|release } ],
   resources: [ { uri_template, name, description, mime_type? } ],
@@ -148,7 +149,12 @@ AppManifest {
 - `effect`, `reversible`, `requires_confirmation`, `default_threshold` are PPMA extensions.
   The MCP bridge derives tool annotations from them: `readOnlyHint = (effect == none)`;
   `destructiveHint = (effect == delete) or (effect == update and not reversible)`;
-  `openWorldHint = (effect == external)`; `idempotentHint` is not derived.
+  `openWorldHint = (effect in (external, send))`; `idempotentHint` is not derived.
+- `effect: send` is a message delivered to other people in the user's name (mail, a chat
+  message). `external` is any other effect outside the app's own store (an upstream write, a
+  private draft). Fallback (ADR-0024): an unknown, well-formed `effect` (lowercase letters and
+  `_`) is read as `send`, so it is always asked; a malformed one fails validation. A reader from
+  before `send` (contracts ≤ 0.6.0) rejects the tool rather than reading it as `external`.
 - `sensitivity` (`health | financial | personal | general`, optional) labels the information an
   event type carries, for flow policy (§6a). An event type without one is unlabelled, which PPMA
   treats as `health`, `financial` and `personal` at once: a connector or app that wants its
@@ -178,6 +184,11 @@ PPMA emits instructions + confidence. **The app decides auto-execute vs ask** (A
 - Rule: auto-execute iff `confidence ≥ threshold` and not `always_ask` and not the tool's
   `requires_confirmation`. Otherwise render as a suggestion (with `rationale`) and ask.
 - Tools with `effect: none` (e.g. `resources.read`) are always auto-executed.
+- Tools with `effect: send` are **always asked**, whatever the confidence, a learned threshold or
+  a user-pinned entry (PPMA#1033, ADR-0006 Amendment 1: PPMA never sends in the user's name
+  without asking). Like
+  `requires_confirmation`, it is a hard floor no `policy.set_threshold` can lower. The threshold
+  rule applies only to `create`, `update`, `delete` and `external`: any other effect is asked.
 - Always report a `command.outcome`, including `path: auto|asked`. Outcomes are the labels
   PPMA calibrates confidence and learns thresholds from.
 - Defaults come from the manifest. PPMA updates learned entries with `policy.set_threshold`.

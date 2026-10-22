@@ -884,6 +884,12 @@ an ingestion commit is two calls, one commit each, and never a second commit per
   command on an item its app can read but not change (entry data `changeable: false`, #1092),
   and a `ui.ask` offering PPMA moving or deleting it, is withheld the same way: the new event
   goes to PPMA's calendar and the user changes the original.
+- **Health copy** (#1033): every text the user reads is the model's words, so the rule lives in
+  the framings: the decide framing (prompts doc §5) and the converse and request-box framings
+  (§10, `HEALTH_WORDING`) say that text about the user's health describes what was observed and
+  suggests a doctor, and never diagnoses or names a condition. `tests/api/test_system_health_copy.py`
+  checks the framings reach the model; `tests/live` checks a real model's copy. It is an
+  instruction, not a fixed rule (spec §14): no Core post-check rewrites the model's text.
 - **Confidence** (invariant 10): every command passes the calibrator before it is emitted; the
   model's own number never leaves PPMA unchanged. `issue` gives it a configured prior (the suite's
   per command type, `--calibration`, ADR-0013; the `fast` prior on an early wake). For a normal
