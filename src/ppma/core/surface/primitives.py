@@ -9,9 +9,10 @@ from the event, never from a model's arguments (spec §14 rules 4-6; plan §4.2 
 2. ``origin``/``source_app`` are consistent with the actor (``derive_origin``);
 3. USER and APP entries have confidence 1 whatever was asked;
 4. an APP entry's claim and confidence change only by that app or the user; a USER entry's only
-   by the user (it gives way to an app's newer record only by rule 11); the Core actor (``core=True``: an ``until`` timer, a trimming pass) may retire a
-   situation with a reason and move its ``until`` whatever its origin, because letting go retires
-   attention, not truth (spec §9, plan §12 deviation 2); links and evidence may be added by anyone;
+   by the user (it gives way to an app's newer record only by rule 11); the Core actor
+   (``core=True``: an ``until`` timer, a trimming pass) may retire a situation with a reason and
+   move its ``until`` whatever its origin, because letting go retires attention, not truth
+   (spec §9, plan §12 deviation 2); links and evidence may be added by anyone;
 5. ``until`` only on situations; confidence in [0, 1];
 6. a link's target must exist and a link is never duplicated;
 7. every change stamps ``times.last_changed``; evidence stamps ``times.last_seen``;
