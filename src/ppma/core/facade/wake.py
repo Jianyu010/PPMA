@@ -723,6 +723,7 @@ class Wake:
                             decision_id=decision_id,
                             expires_at=draft.expires_at,
                             asks_in_row=draft.asks_in_row,
+                            answers_to=draft.answers_to,
                             event_ids=tuple(events),
                             # This record's own events (``event_ids`` above), and no one else's:
                             # ``events`` already carries those of the work the wake is about, while

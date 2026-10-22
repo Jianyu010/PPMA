@@ -229,7 +229,13 @@ async def test_a_meal_over_target_becomes_an_entry_and_a_decision(tmp_path: Path
         ), "about_me should hold the lunch"
 
         tasks = [request.task for request in agent.requests]
-        assert tasks[:3] == ["ingest.gate", "ingest.extract", "ingest.jurisdiction"]
+        # A second extract pass is asked when the first names other categories (#1110).
+        extracts = 2 if tasks[1:3] == ["ingest.extract", "ingest.extract"] else 1
+        assert tasks[: 2 + extracts] == [
+            "ingest.gate",
+            *["ingest.extract"] * extracts,
+            "ingest.jurisdiction",
+        ], tasks
         assert "command.decide" in tasks, tasks
 
         state = app.state.views._state

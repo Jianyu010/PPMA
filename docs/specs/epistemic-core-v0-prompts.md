@@ -488,6 +488,10 @@ the last two weeks failed or was rejected), `NOW`.
 >   reading, a symptom, a medicine, an anomaly), say what was observed in plain words and suggest
 >   they talk to a doctor about it. Never diagnose: name no condition or disease, and never write
 >   "diagnose" or "diagnosis". A device or an app is not a doctor, and neither is PPMA.
+> - A `ui.notify` may say something is done only after its `command.outcome` says `executed`.
+>   When this decision issues a command that changes something, do not tell the user that same
+>   work is done: word the notice as intent ("I'm moving it now") or wait for the outcome. The
+>   Core withholds a model-written notice about the work an effect command changes.
 > - A `user_request` in `WOKE_BY` is answered in this decision, unless `answered_in_feed`
 >   already answers it: do what it asks, or `ui.ask` for the one input only the user can give.
 >   When a value a tool needs follows from the request or the surface ("something light"), use
