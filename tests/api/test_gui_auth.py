@@ -583,6 +583,11 @@ def test_desktop_shows_the_startup_screen_while_ppma_loads_behind_it() -> None:
     assert 'win.loadURL("data:text/html;charset=utf-8,"' in main
     assert "}).catch((error) => {" in main
     assert "showStartError({ reason: String(error) });" in main
+    # #1180: a feed notification clicked with no window (start failed, quit began) opens nothing.
+    feed = main[main.index("function openFeedItem(id) {") :]
+    assert feed.index("if (!win || win.isDestroyed()) return;") < feed.index(
+        "win.webContents.isLoading()"
+    )
     # #1146: no Skip; the home window loads hidden behind the animation and shows once settled.
     assert "skip" not in main.lower()
     assert not (DESKTOP / "startuppreload.js").exists()
