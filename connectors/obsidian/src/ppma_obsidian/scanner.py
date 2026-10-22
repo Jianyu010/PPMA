@@ -152,7 +152,9 @@ class VaultState:
                 missing={str(path): int(count) for path, count in value.get("missing", {}).items()},
             )
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
-            raise ScanError("saved Obsidian state is invalid; refusing to reset the cursor") from exc
+            raise ScanError(
+                "saved Obsidian state is invalid; refusing to reset the cursor"
+            ) from exc
 
 
 @dataclass(frozen=True)
@@ -224,7 +226,10 @@ class Scanner:
                 continue
 
             pending = previous.pending.get(relative)
-            same_pending = pending is not None and tuple(pending.get("signature", ())) == meta.signature
+            same_pending = (
+                pending is not None
+                and tuple(pending.get("signature", ())) == meta.signature
+            )
             seen = int(pending.get("seen", 0)) + 1 if same_pending else 1
             if seen < 2:
                 new_pending[relative] = {"signature": list(meta.signature), "seen": seen}
@@ -325,7 +330,11 @@ class Scanner:
                     )
                 )
             elif relative in new_paths:
-                type_ = "obsidian.note_observed" if not previous.initialized else "obsidian.note_created"
+                type_ = (
+                    "obsidian.note_observed"
+                    if not previous.initialized
+                    else "obsidian.note_created"
+                )
                 changes.append(Change(type_, self._payload(note), _as_time(note.modified_at)))
 
         now = datetime.now(UTC)
@@ -386,11 +395,15 @@ class Scanner:
                 if is_dir:
                     visit(Path(entry.path), relative, rules)
                     continue
-                if not entry.is_file(follow_symlinks=False) or Path(name).suffix.casefold() != ".md":
+                if (
+                    not entry.is_file(follow_symlinks=False)
+                    or Path(name).suffix.casefold() != ".md"
+                ):
                     continue
                 if len(result) >= self.max_files:
                     raise ScanError(
-                        f"vault exceeds the {self.max_files} Markdown-file limit; no cursor advanced"
+                        f"vault exceeds the {self.max_files} Markdown-file limit; "
+                        "no cursor advanced"
                     )
                 path = Path(entry.path)
                 try:
@@ -446,7 +459,9 @@ class Scanner:
                     return True
                 continue
             if "/" in pattern:
-                if fnmatch.fnmatchcase(local, pattern) or local.startswith(pattern.rstrip("*") + "/"):
+                if fnmatch.fnmatchcase(local, pattern) or local.startswith(
+                    pattern.rstrip("*") + "/"
+                ):
                     return True
             elif any(fnmatch.fnmatchcase(part, pattern) for part in local.split("/")):
                 return True
@@ -477,9 +492,11 @@ class Scanner:
         text = raw.decode("utf-8-sig", errors="replace")
         frontmatter = _FRONTMATTER.match(text)
         metadata = frontmatter.group(1) if frontmatter else ""
-        if _PRIVATE_FRONTMATTER.search(metadata) or _frontmatter_is_private(metadata) or "private" in {
-            tag.casefold() for tag in _TAG.findall(text)
-        }:
+        if (
+            _PRIVATE_FRONTMATTER.search(metadata)
+            or _frontmatter_is_private(metadata)
+            or "private" in {tag.casefold() for tag in _TAG.findall(text)}
+        ):
             return None, "private", True
 
         body = text[frontmatter.end() :] if frontmatter else text
@@ -501,7 +518,9 @@ class Scanner:
             targets = [match.group(1).strip() for match in _WIKI_LINK.finditer(line)]
             for match in _MD_LINK.finditer(line):
                 target = match.group(2).strip()
-                if target and not target.startswith(("#", "http://", "https://", "mailto:", "data:")):
+                if target and not target.startswith(
+                    ("#", "http://", "https://", "mailto:", "data:")
+                ):
                     targets.append(target)
             for target in targets:
                 target = target.split("#", 1)[0].strip()
