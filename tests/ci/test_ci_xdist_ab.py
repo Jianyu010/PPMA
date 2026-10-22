@@ -470,8 +470,8 @@ def test_a_handler_unknown_to_python_is_still_restored(monkeypatch: pytest.Monke
     if threading.current_thread() is not threading.main_thread():
         pytest.skip("only the main thread can install a signal handler")
     installed: list[Any] = []
-    monkeypatch.setattr(subject.signal, "getsignal", lambda signum: None)
-    monkeypatch.setattr(subject.signal, "signal", lambda signum, handler: installed.append(handler))
+    monkeypatch.setattr(signal, "getsignal", lambda signum: None)
+    monkeypatch.setattr(signal, "signal", lambda signum, handler: installed.append(handler))
     with subject._SignalToInterrupt():
         pass
     # First our interrupt handler, then the default restored in __exit__.
