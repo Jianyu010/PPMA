@@ -236,6 +236,12 @@ class Commit:
         outcome labels. The phase is the decision's own (``BasisRef("phase", FAST)`` on an early
         wake). A count mismatch is left to the Committer, which refuses it.
         """
+        if (
+            not priors
+            and built.commands
+            and all(draft.origin == "policy" for draft in built.commands)
+        ):
+            priors = tuple(self._calibrator.calibrate(draft) for draft in built.commands)
         if not built.commands or len(priors) != len(built.commands):
             return built, priors
         phase = (
