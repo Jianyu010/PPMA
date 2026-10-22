@@ -354,7 +354,10 @@ on `POST /v0/spaces/{space}/messages`, grouped by `correlation_id`. A new reserv
 The primitives enforce the only memory rules:
 - An entry stated by an app about its own record (`origin: app`) can be changed only by that app
   or by the user, and retired only by that app; the Core lets go of it only once its `until` has
-  passed, and never brings that `until` forward (rule 10, ADR-0025 Amendment 1, #1122).
+  passed, and never brings that `until` forward (rule 10, ADR-0025 Amendment 1, #1122). One
+  exception, once, by the owner's decision on #1148: the startup migration
+  `core/facade/episode_until.py` gives each existing app `episode` with no `until` one, as a
+  situation, at first seen + 7 days (`primitives.owner_backfill_until`).
 - A contradicted entry is not removed: of the user's explicit correction (an entry a
   `user.correction` shaped) and apps' records joined by an active `contradicts` link, the claim
   stated last (`times.stated`: made, or changed to something else; evidence never moves it)
