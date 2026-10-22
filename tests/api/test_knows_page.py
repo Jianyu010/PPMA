@@ -453,3 +453,21 @@ assert.equal(root.flatten().filter((n) => n.textContent === "Edit").length, 0);
         live=False,
     )
     assert sent == []
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_a_correction_that_never_shows_up_gives_the_actions_back() -> None:
+    """Review F3: once the re-reads run out the item says so and offers the actions again."""
+    sent = _correct_run(
+        """
+const later = globalThis.setTimeout;
+globalThis.setTimeout = (fn) => later(fn, 0); // the re-reads, without the wait
+buttonIn(itemOf("Runs at 07:00."), "That's wrong").events.click();
+for (let i = 0; i < 400; i++) await settle();
+const item = itemOf("Runs at 07:00.");
+assert.ok(!item.textContent.includes("taking in"), "no longer Sent");
+assert.ok(item.textContent.includes("hasn't taken this in yet"));
+assert.deepEqual(labels(item), ["Edit", "That's wrong", "Forget this"]);
+"""
+    )
+    assert len(sent) == 1

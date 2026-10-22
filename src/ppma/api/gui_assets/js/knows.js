@@ -62,7 +62,14 @@ export function renderKnows(root) {
   let rereading = null;
   const reread = (left = REREADS) => {
     clearTimeout(rereading);
-    if (left <= 0 || ![...fixing.values()].some((fix) => fix.mode === "sent")) return;
+    if (![...fixing.values()].some((fix) => fix.mode === "sent")) return;
+    if (left <= 0) {
+      // Never "Sent…" forever: give the actions back, saying the change hasn't shown up yet.
+      for (const [id, fix] of fixing)
+        if (fix.mode === "sent") fixing.set(id, { mode: null, error: t("PPMA hasn't taken this in yet. Try again, or reopen this panel later.") });
+      draw();
+      return;
+    }
     rereading = setTimeout(async () => {
       await load();
       reread(left - 1);

@@ -613,5 +613,6 @@ export default {
   "Sending your correction…": "正在发送你的更正…",
   "Sent. PPMA is letting this go…": "已发送。PPMA 正在忘掉这条…",
   "Sent. PPMA is taking in your correction…": "已发送。PPMA 正在采纳你的更正…",
-  "PPMA will no longer hold this.": "PPMA 将不再保留这条。"
+  "PPMA will no longer hold this.": "PPMA 将不再保留这条。",
+  "PPMA hasn't taken this in yet. Try again, or reopen this panel later.": "PPMA 还没采纳这条更正。请重试，或稍后重新打开这个面板。"
 };

@@ -8,12 +8,14 @@ forgotten one, and no later app event changes the user's statement (rule 4).
 """
 
 import json
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from ppma.api.local import LOCAL_SPACE
+from ppma.core.ingestor.corrections import CORRECTED_TTL
 from ppma.core.records import INBOX_APP
 from ppma.hyper_agent.adapters.agents.fake import FakeAgent
 from ppma.hyper_agent.ports.ask import AskRequest
@@ -226,3 +228,123 @@ async def test_a_correction_without_its_statement_or_action_is_refused(
         assert response.status == 422, response.body
         messages = await v0.ledger_messages(app, space=LOCAL_SPACE)
         assert [m for m in messages if m.type == USER_CORRECTION] == []
+
+
+def _supersedes_with(text: str) -> Any:
+    """A live-like intake that supersedes the statement with ``text`` itself (review F1)."""
+
+    def answer(request: AskRequest) -> dict[str, Any]:
+        (target,) = v0.external_ids(request)
+        supersede = {
+            "verb": "supersede",
+            "args": {"entry": target, "text": text, "record": 0, "confidence": 1.0},
+        }
+        return v0.intake(v0.record(text), apply=({**supersede, "reason": "the user says"},))
+
+    return answer
+
+
+@pytest.mark.anyio
+async def test_a_paraphrase_the_model_put_in_place_gives_way_to_the_users_words(
+    tmp_path: Path,
+) -> None:
+    """Review F1: the model superseded the statement with its own wording; the user's exact
+    text is what lands, and the paraphrase is retired into it."""
+    said = "Runs Mon-Sat at 06:00"
+    async with v0.v0_backend(tmp_path, _agent(_supersedes_with("Runs at about six"))) as app:
+        await v0.register(app, v0.manifest())
+        statement_id = await _learned(app)
+        await v0.post(app, _correction(statement_id, "replace", said))
+
+        async def corrected() -> bool:
+            return (await _statements(app)) == {said: "user"}
+
+        await v0.wait_for(corrected)
+        entries = {
+            e["claim"]["text"]: e for e in (await v0.records(app, "surface/entries/")).values()
+        }
+        paraphrase = entries["Runs at about six"]
+        assert paraphrase["lifecycle"]["state"] == "retired"
+        assert paraphrase["lifecycle"]["replaced_by"] == entries[said]["entry_id"]
+
+
+@pytest.mark.anyio
+async def test_wrong_reuses_the_models_exact_entry_and_links_it_contradicts(
+    tmp_path: Path,
+) -> None:
+    said = f"Not true: {RUNS}"
+    async with v0.v0_backend(tmp_path, _agent(_supersedes_with(said))) as app:
+        await v0.register(app, v0.manifest())
+        statement_id = await _learned(app)
+        await v0.post(app, _correction(statement_id, "wrong", said))
+
+        async def corrected() -> bool:
+            return (await _statements(app)) == {said: "user"}
+
+        await v0.wait_for(corrected)
+        mine = [
+            e
+            for e in (await v0.records(app, "surface/entries/")).values()
+            if e["claim"]["text"] == said
+        ]
+        assert len(mine) == 1, "the model's entry is reused, not duplicated"
+        assert {"kind": "contradicts", "to": statement_id} in mine[0]["links"]
+
+
+@pytest.mark.anyio
+async def test_forget_also_retires_what_the_model_made_from_the_correction(
+    tmp_path: Path,
+) -> None:
+    """Review F2: nothing the forget itself produced stands in the statement's place."""
+    intake = v0.intake(v0.record(f"Forget: {RUNS}"), apply=(v0.observe(0),))
+    async with v0.v0_backend(tmp_path, _agent(intake)) as app:
+        await v0.register(app, v0.manifest())
+        statement_id = await _learned(app)
+        forget = _correction(statement_id, "forget", f"Forget: {RUNS}")
+        await v0.post(app, forget)
+
+        async def done() -> bool:
+            return f"skeleton/nodes/{forget.id}" in await v0.records(app, "skeleton/nodes/")
+
+        await v0.wait_for(done)
+        assert await _statements(app) == {}
+        made = [
+            e
+            for e in (await v0.records(app, "surface/entries/")).values()
+            if e["claim"]["text"] == f"Forget: {RUNS}"
+        ]
+        assert made, "the model made an entry from the forget"
+        assert all(e["lifecycle"]["state"] == "retired" for e in made)
+
+
+@pytest.mark.anyio
+async def test_a_corrected_situation_does_not_inherit_a_due_until(tmp_path: Path) -> None:
+    """Review F4: the replacement of a situation gets at least ``CORRECTED_TTL``."""
+    soon = (v0.utcnow() + timedelta(minutes=30)).isoformat()
+    agent = FakeAgent(
+        {
+            "ingest.extract": v0.extract_title,
+            "ingest.jurisdiction": v0.jurisdiction(v0.observe(0, tier="situation", until=soon)),
+            "ingest.intake": v0.intake(),
+            "command.decide": v0.SILENT_DECIDE,
+        },
+        clock=v0.utcnow,
+    )
+    said = "Runs at 06:00 this week"
+    async with v0.v0_backend(tmp_path, agent) as app:
+        await v0.register(app, v0.manifest())
+        statement_id = await _learned(app)
+        await v0.post(app, _correction(statement_id, "replace", said))
+
+        async def corrected() -> bool:
+            return (await _statements(app)) == {said: "user"}
+
+        await v0.wait_for(corrected)
+        mine = next(
+            e
+            for e in (await v0.records(app, "surface/entries/")).values()
+            if e["claim"]["text"] == said
+        )
+        assert mine["tier"] == "situation"
+        until = datetime.fromisoformat(mine["until"])
+        assert until >= v0.utcnow() + CORRECTED_TTL - timedelta(minutes=1)
