@@ -165,16 +165,15 @@ def test_fingerprint_ignores_outcomes_but_counts_them(tmp_path: Path) -> None:
     assert (green.failures, red.failures) == (0, 1)
 
 
-def test_fingerprint_counts_skips(tmp_path: Path) -> None:
-    parsed = subject.fingerprint_junit(
-        junit(
-            tmp_path,
-            [("a.TestA", "test_one"), ("a.TestA", "test_two")],
-            skipping=(("a.TestA", "test_two"),),
-        )
-    )
-    assert parsed is not None
-    assert (parsed.cases, parsed.failures, parsed.skipped) == (2, 0, 1)
+def test_fingerprint_counts_skips_and_covers_which_test_was_skipped(tmp_path: Path) -> None:
+    cases = [("a.TestA", "test_one"), ("a.TestA", "test_two")]
+    one = subject.fingerprint_junit(junit(tmp_path, cases, skipping=(("a.TestA", "test_one"),)))
+    two = subject.fingerprint_junit(junit(tmp_path, cases, skipping=(("a.TestA", "test_two"),)))
+    assert one is not None
+    assert two is not None
+    assert (one.cases, one.failures, one.skipped) == (2, 0, 1)
+    assert one.skipped == two.skipped
+    assert one.fingerprint != two.fingerprint, "a skip moving to another test is different work"
 
 
 def test_missing_or_empty_junit_is_not_a_pass(tmp_path: Path) -> None:
@@ -205,9 +204,10 @@ def test_different_case_sets_fail_closed_despite_equal_counts(tmp_path: Path) ->
     assert len(runner.calls) == 6
 
 
-def test_different_skip_counts_fail_closed(tmp_path: Path) -> None:
+def test_a_skip_moving_between_tests_fails_closed(tmp_path: Path) -> None:
+    """Equal counts and equal identities are not enough if the skipped case changed."""
     results = six({1: "same", 2: "same"})
-    results[1] = trial("r1-b-2w", 2, fingerprint="same", skipped=3)
+    results[1] = trial("r1-b-2w", 2, fingerprint="other", skipped=3)
     runner = FakeRunner(results)
     assert (
         subject.run(
@@ -221,7 +221,7 @@ def test_different_skip_counts_fail_closed(tmp_path: Path) -> None:
         == 1
     )
     summary = json.loads((tmp_path / "out/summary.json").read_text(encoding="utf-8"))
-    assert "skipped different numbers" in "; ".join(summary["problems"])
+    assert "different test cases" in "; ".join(summary["problems"])
 
 
 def test_a_test_failure_is_reported_without_discarding_the_other_runs(tmp_path: Path) -> None:
@@ -263,6 +263,27 @@ def test_a_timeout_stops_the_trial_instead_of_measuring_into_a_broken_suite(tmp_
     assert len(runner.calls) == 1
     summary = json.loads((tmp_path / "out/summary.json").read_text(encoding="utf-8"))
     assert "timed out and was killed" in "; ".join(summary["problems"])
+    assert summary["complete"] is False
+    assert "only 1 of 6 planned runs finished" in "; ".join(summary["problems"])
+
+
+def test_an_empty_junit_report_stops_the_trial(tmp_path: Path) -> None:
+    """A run that wrote a JUnit file but collected nothing cannot become comparable later."""
+    runner = FakeRunner([trial("r1-a-1w", 1, cases=0)])
+    assert (
+        subject.run(
+            repo=tmp_path,
+            out=tmp_path / "out",
+            repetitions=3,
+            timeout_s=1,
+            trial_runner=runner,
+            lock=False,
+        )
+        == 1
+    )
+    assert len(runner.calls) == 1
+    summary = json.loads((tmp_path / "out/summary.json").read_text(encoding="utf-8"))
+    assert "no JUnit cases were written" in "; ".join(summary["problems"])
 
 
 def test_an_infrastructure_exit_stops_the_trial(tmp_path: Path) -> None:
@@ -383,6 +404,7 @@ def test_valid_runs_report_medians_and_true_ratios(tmp_path: Path) -> None:
     )
     summary = json.loads((tmp_path / "out/summary.json").read_text(encoding="utf-8"))
     assert summary["valid"] is True
+    assert summary["complete"] is True
     assert summary["aggregate"]["1"]["wall_s"] == 170.0
     assert summary["aggregate"]["2"]["wall_s"] == 110.0
     assert summary["aggregate"]["2"]["cpu_s"] == 160.0
@@ -407,15 +429,39 @@ def test_require_sha_mismatch_stops_before_measuring(tmp_path: Path) -> None:
     assert runner.calls == []
 
 
+def test_a_relative_out_is_resolved_before_the_harness_and_child_use_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    runner = FakeRunner(six({1: "same", 2: "same"}))
+    assert (
+        subject.run(
+            repo=tmp_path,
+            out=Path("out"),
+            repetitions=3,
+            timeout_s=1,
+            trial_runner=runner,
+            lock=False,
+        )
+        == 0
+    )
+    assert all(call[1]["out"].is_absolute() for call in runner.calls)
+    assert (tmp_path / "out" / "summary.json").is_file()
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX advisory lock; the CI runner is Linux")
 def test_a_second_concurrent_trial_is_refused(tmp_path: Path) -> None:
-    first = subject.TrialLock(tmp_path, directory=tmp_path)
     with (
-        first,
+        subject.TrialLock(directory=tmp_path),
         pytest.raises(subject.MeasurementBusy),
-        subject.TrialLock(tmp_path, directory=tmp_path),
+        subject.TrialLock(directory=tmp_path),
     ):
         pass
+
+
+def test_the_lock_is_machine_wide_not_per_checkout(tmp_path: Path) -> None:
+    """Two different checkouts still share the CPU and memory being measured."""
+    assert subject.TrialLock(directory=tmp_path).path == tmp_path / "ppma-xdist-ab.lock"
 
 
 def test_cli_rejects_a_short_trial(tmp_path: Path) -> None:
@@ -435,6 +481,8 @@ def test_manual_perf_job_is_not_a_required_check_and_cannot_alter_defaults() -> 
     assert "schedule:" not in source
     assert "  measure:\n" in source
     assert "self-hosted, ppma-ci" in source
+    # Six runs at up to 600 s must fit inside the job, or a cancellation loses the last run.
+    assert "timeout-minutes: 90" in source
     assert "scripts/ci_xdist_ab.py" in source
     assert "--with pytest-xdist==3.8.0" in source
     assert "continue-on-error" not in source

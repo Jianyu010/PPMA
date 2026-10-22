@@ -29,7 +29,10 @@ permissions:
 jobs:
   measure:
     runs-on: [self-hosted, ppma-ci] # Linux, so CPU seconds and /proc peak RSS are measured
-    timeout-minutes: 45
+    # Six runs at up to 600 s each plus install. The job must outlast the trial, or it would be
+    # cancelled mid-run; the script rewrites summary.json after every run, so even that keeps
+    # the completed measurements.
+    timeout-minutes: 90
     steps:
       - name: Perf fetch the tree (API tarball, no git)
         timeout-minutes: 5

@@ -29,6 +29,7 @@ self-hosted runner is Linux, where both are measured.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -156,25 +157,31 @@ class JunitReport:
 def fingerprint_junit(path: Path) -> JunitReport | None:
     """Return the case identities, failure/skip counts and their digest, or ``None``.
 
-    The digest covers identities only. A flaky pass/fail flip must not make two runs look like
-    different coverage; the exit status and the failure count carry that signal instead.
+    The digest covers identities and whether each ran or was skipped. A flaky pass/fail flip
+    must not make two runs look like different coverage; the exit status and the failure count
+    carry that signal instead. A skip moving from one test to another must, though: the two
+    runs then did different work even though the case set and the skip count match.
     """
     try:
         root = ET.parse(path).getroot()
     except (OSError, ET.ParseError):
         return None
-    identities: list[tuple[str, str]] = []
+    identities: list[tuple[str, str, bool]] = []
     failures = 0
     skipped = 0
     for case in root.iter("testcase"):
-        identities.append((case.get("classname", ""), case.get("name", "")))
+        failure = False
+        skip = False
         for child in case:
             if child.tag in {"failure", "error"}:
-                failures += 1
+                failure = True
                 break
             if child.tag == "skipped":
-                skipped += 1
+                skip = True
                 break
+        failures += failure
+        skipped += skip
+        identities.append((case.get("classname", ""), case.get("name", ""), skip))
     identities.sort()
     canonical = json.dumps(identities, ensure_ascii=True, separators=(",", ":"))
     return JunitReport(
@@ -209,18 +216,25 @@ def _read_children(pid: int) -> list[int]:
 
 
 def _process_rss(pid: int) -> int | None:
-    """Resident bytes of one process from Linux procfs, or ``None`` when it is gone."""
-    try:
-        status = Path(f"/proc/{pid}/status").read_text(encoding="ascii", errors="replace")
-    except OSError:
-        return None
-    for line in status.splitlines():
-        if line.startswith("VmRSS:"):
-            fields = line.split()
-            try:
-                return int(fields[1]) * 1024
-            except (IndexError, ValueError):
-                return None
+    """Resident bytes of one process from Linux procfs, or ``None`` when it is gone.
+
+    Prefer ``smaps_rollup``'s PSS: summing VmRSS across a tree counts every shared library and
+    copy-on-write page once per process, which inflates the two-worker tree over the one-worker
+    tree by roughly one interpreter's worth of shared memory. Where the kernel does not expose
+    ``smaps_rollup``, fall back to VmRSS and accept that bias.
+    """
+    for name, field in (("smaps_rollup", "Pss:"), ("status", "VmRSS:")):
+        try:
+            text = Path(f"/proc/{pid}/{name}").read_text(encoding="ascii", errors="replace")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            if line.startswith(field):
+                fields = line.split()
+                try:
+                    return int(fields[1]) * 1024
+                except (IndexError, ValueError):
+                    return None
     return None
 
 
@@ -282,7 +296,19 @@ def _kill_tree(process: Process) -> None:
     killpg = getattr(os, "killpg", None)
     getpgid = getattr(os, "getpgid", None)
     sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
-    if os.name == "nt" or killpg is None or getpgid is None:  # pragma: no cover - Windows
+    if os.name == "nt":  # pragma: no cover - exercised on Windows only
+        # Popen.kill stops the pytest master only; xdist workers would keep running the suite.
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            subprocess.run(
+                ["taskkill", "/T", "/F", "/PID", str(process.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=30,
+            )
+        process.kill()
+        return
+    if killpg is None or getpgid is None:  # pragma: no cover - every POSIX Python has both
         process.kill()
         return
     try:
@@ -424,11 +450,9 @@ def trial_problems(trials: Sequence[Trial]) -> list[str]:
             problems.append(f"{trial.label}: pytest exited {trial.exit_code}")
     fingerprints = {trial.fingerprint for trial in trials if trial.fingerprint is not None}
     if len(fingerprints) > 1:
-        problems.append("the trials ran different test cases: the worker counts are not comparable")
-    skipped = {trial.junit_skipped for trial in trials if trial.fingerprint is not None}
-    if len(skipped) > 1:
         problems.append(
-            "the trials skipped different numbers of test cases, so they ran different work"
+            "the trials ran different test cases (or skipped different ones): "
+            "the worker counts are not comparable"
         )
     return problems
 
@@ -441,7 +465,12 @@ def stops_trial(trial: Trial) -> bool:
     exit (anything but 0 or 1) or a run with no report means the rest would only repeat the
     breakage, so the trial stops and keeps what it has.
     """
-    return trial.timed_out or trial.exit_code not in (0, 1) or trial.fingerprint is None
+    return (
+        trial.timed_out
+        or trial.exit_code not in (0, 1)
+        or trial.junit_cases == 0
+        or trial.fingerprint is None
+    )
 
 
 def _median(values: Sequence[float | None]) -> float | None:
@@ -544,12 +573,15 @@ def _fmt(value: float | int | None, *, digits: int = 1, signed: bool = False) ->
 
 
 class TrialLock:
-    """An advisory machine-wide lock: two concurrent trials would measure each other."""
+    """An advisory machine-wide lock: two concurrent trials would measure each other.
 
-    def __init__(self, repo: Path, *, directory: Path | None = None) -> None:
-        key = hashlib.sha256(str(repo.resolve()).encode("utf-8")).hexdigest()[:16]
+    One lock per machine, not per checkout: two checkouts of any repository still contend for
+    the same CPU and memory, so keying the file by repo path would let them distort each other.
+    """
+
+    def __init__(self, *, directory: Path | None = None) -> None:
         base = directory if directory is not None else Path(tempfile.gettempdir())
-        self.path = base / f"ppma-xdist-ab-{key}.lock"
+        self.path = base / "ppma-xdist-ab.lock"
         self._file: BinaryIO | None = None
 
     def __enter__(self) -> TrialLock:
@@ -588,6 +620,42 @@ class TrialLock:
             self._file = None
 
 
+def summary_payload(
+    *,
+    repo: Path,
+    head: str | None,
+    source_sha: str | None,
+    started: str,
+    trials: Sequence[Trial],
+    planned: int,
+) -> dict[str, Any]:
+    """The evidence so far, honest about whether the trial actually finished."""
+    complete = len(trials) == planned
+    problems = trial_problems(trials)
+    if not complete:
+        problems.insert(0, f"only {len(trials)} of {planned} planned runs finished")
+    problems = list(dict.fromkeys(problems))
+    summary = aggregate(trials)
+    return {
+        "schema": SCHEMA,
+        "issue": ISSUE,
+        "repo": str(repo),
+        "head": head,
+        "source_sha": source_sha,
+        "started": started,
+        "complete": complete,
+        "valid": complete and not problems,
+        "problems": problems,
+        "trials": [asdict(trial) for trial in trials],
+        "aggregate": summary,
+        "delta_percent": deltas(summary),
+    }
+
+
+def _write_summary(out: Path, payload: Mapping[str, Any]) -> None:
+    (out / "summary.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
 def run(
     *,
     repo: Path,
@@ -602,15 +670,29 @@ def run(
 ) -> int:
     """Run the trial, write ``summary.json``, print the report, and fail closed on doubt."""
     specs = plan(repetitions)
+    # Resolve both once: the harness and the child (cwd=repo) must agree on where JUnit, HOME
+    # and temp live, and a relative --out would otherwise mean two different directories.
+    repo = repo.resolve()
+    out = out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     head = _git_head(repo)
     if require_sha is not None and head != require_sha:
         print(f"INVALID: HEAD {head or 'unknown'} does not match --require-sha {require_sha}")
         return 1
-    problems: list[str] = []
     trials: list[Trial] = []
     started = datetime.now(UTC).isoformat(timespec="seconds")
-    context = TrialLock(repo) if lock else _NullContext()
+    context = TrialLock() if lock else _NullContext()
+
+    def payload() -> dict[str, Any]:
+        return summary_payload(
+            repo=repo,
+            head=head,
+            source_sha=source_sha,
+            started=started,
+            trials=trials,
+            planned=len(specs),
+        )
+
     try:
         with context:
             for spec in specs:
@@ -623,34 +705,20 @@ def run(
                 )
                 trials.append(trial)
                 print(f"{trial.label}: {trial.wall_s:.1f}s exit {trial.exit_code}", flush=True)
+                # Rewrite after every run: a cancelled job must still keep what it measured.
+                _write_summary(out, payload())
                 # A completed run is kept even when tests failed in it: the cost numbers are the
-                # point, and the failure is reported against `valid` below.
+                # point, and the failure is reported against `valid`.
                 if stops_trial(trial):
                     break
     except MeasurementBusy as exc:
         print(f"INVALID: {exc}")
         return 1
-    problems.extend(trial_problems(trials))
-    problems = list(dict.fromkeys(problems))
-    summary = aggregate(trials)
-    changes = deltas(summary)
-    payload = {
-        "schema": SCHEMA,
-        "issue": ISSUE,
-        "repo": str(repo.resolve()),
-        "head": head,
-        "source_sha": source_sha,
-        "started": started,
-        "valid": not problems,
-        "problems": problems,
-        "trials": [asdict(trial) for trial in trials],
-        "aggregate": summary,
-        "delta_percent": changes,
-    }
-    (out / "summary.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    _print_report(trials, summary, changes, problems)
+    result = payload()
+    _write_summary(out, result)
+    _print_report(trials, result["aggregate"], result["delta_percent"], result["problems"])
     print(f"summary: {out / 'summary.json'}")
-    return 0 if not problems else 1
+    return 0 if result["valid"] else 1
 
 
 class _NullContext:
