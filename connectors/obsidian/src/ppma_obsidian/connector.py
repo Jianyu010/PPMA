@@ -34,6 +34,7 @@ class Connector:
             raise ValueError("the same canonical vault was selected more than once")
         self.poll_seconds = poll_seconds
         self.states: dict[str, VaultState] = {}
+        self.saved_payloads: dict[str, str | None] = {}
         self.last_attempt_at: str | None = None
         self.last_success_at: str | None = None
         self.last_error: str | None = None
@@ -47,7 +48,9 @@ class Connector:
                 row = conn.execute(
                     f"SELECT payload FROM {_STATE_TABLE} WHERE vault_id = ?", (vault_id,)
                 ).fetchone()
-                self.states[vault_id] = VaultState.load(None if row is None else str(row[0]))
+                raw = None if row is None else str(row[0])
+                self.saved_payloads[vault_id] = raw
+                self.states[vault_id] = VaultState.load(raw)
         # A move to a different PPMA installation must re-report the history to that install.
         # This callback commits its reset with AppRuntime's outbox/command isolation.
         runtime.on_new_install(self._reset_for_new_install)
@@ -56,6 +59,7 @@ class Connector:
         """Forget only this connector's cursors on a real PPMA install switch."""
         conn.execute(f"DELETE FROM {_STATE_TABLE}")
         self.states = {vault_id: VaultState() for vault_id in self.scanners}
+        self.saved_payloads = {vault_id: None for vault_id in self.scanners}
         self.last_counts.clear()
         self.last_success_at = None
 
@@ -67,7 +71,22 @@ class Connector:
             for vault_id, scanner in self.scanners.items():
                 previous = self.states[vault_id]
                 result = await asyncio.to_thread(scanner.observe, previous)
+                # A reset during the threaded scan invalidates this snapshot.
+                if self.states[vault_id] is not previous:
+                    continue
+                counts = {
+                    "files": result.files,
+                    "tracked_notes": len(result.state.notes),
+                    "pending_files": len(result.state.pending),
+                    "missing_files": len(result.state.missing),
+                }
+                if result.state == previous:
+                    self.last_counts[vault_id] = counts
+                    continue
+                new_payload = await asyncio.to_thread(result.state.dump)
                 with self.runtime.transaction() as conn:
+                    if self.states[vault_id] is not previous:
+                        continue
                     # A reset can happen while the filesystem scanner runs in a thread.
                     # Never commit an old-install snapshot into the new install's outbox.
                     row = conn.execute(
@@ -75,7 +94,7 @@ class Connector:
                         (vault_id,),
                     ).fetchone()
                     saved = None if row is None else str(row[0])
-                    expected = None if previous == VaultState() else previous.dump()
+                    expected = self.saved_payloads[vault_id]
                     if saved != expected:
                         continue
                     for change in result.changes:
@@ -88,15 +107,11 @@ class Connector:
                     conn.execute(
                         f"INSERT INTO {_STATE_TABLE} (vault_id, payload) VALUES (?, ?) "
                         "ON CONFLICT(vault_id) DO UPDATE SET payload = excluded.payload",
-                        (vault_id, result.state.dump()),
+                        (vault_id, new_payload),
                     )
                 self.states[vault_id] = result.state
-                self.last_counts[vault_id] = {
-                    "files": result.files,
-                    "tracked_notes": len(result.state.notes),
-                    "pending_files": len(result.state.pending),
-                    "missing_files": len(result.state.missing),
-                }
+                self.saved_payloads[vault_id] = new_payload
+                self.last_counts[vault_id] = counts
                 queued += len(result.changes)
         except Exception as exc:
             self.last_error = type(exc).__name__
@@ -106,12 +121,22 @@ class Connector:
         return queued
 
     async def run(self) -> None:
-        """Poll until cancelled; a scan error preserves the last cursor and retries next time."""
+        """Poll until cancelled; repeated errors back off and log only at sparse intervals."""
+        failures = 0
         while True:
+            delay = self.poll_seconds
             try:
                 count = await self.sync_once()
+                failures = 0
                 if count:
                     logger.info("queued %d Obsidian knowledge-change events", count)
             except Exception:
-                logger.exception("Obsidian scan failed; the cursor is unchanged and will retry.")
-            await asyncio.sleep(self.poll_seconds)
+                failures += 1
+                delay = min(self.poll_seconds * (2 ** min(failures, 5)), 60.0)
+                if failures == 1 or failures & (failures - 1) == 0:
+                    logger.exception(
+                        "Obsidian scan failed (%s attempts); next attempt in %.1fs",
+                        failures,
+                        delay,
+                    )
+            await asyncio.sleep(delay)
