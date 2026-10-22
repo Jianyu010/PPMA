@@ -108,6 +108,11 @@ export function renderKnows(root) {
   };
 
   const draw = () => {
+    // A redraw (the re-reads after a correction, #1109 review F7) rebuilds an open editor: keep
+    // the user's place in it, caret and selection included.
+    const editing = typeof document !== "undefined" ? document.activeElement : null;
+    const editId = editing?.dataset?.knowsEdit ?? null;
+    const caret = editId ? [editing.selectionStart, editing.selectionEnd] : null;
     if (!state.loaded) {
       fill(root, h("p", { class: "panel-intro" }, t("Reading what PPMA knows…")));
       return;
@@ -170,6 +175,11 @@ export function renderKnows(root) {
     const target = state.focus === "back" ? ".knows-back" : state.focus && `[data-knows-card="${state.focus}"]`;
     state.focus = null;
     if (target) root.querySelector?.(target)?.focus?.();
+    else if (editId) {
+      const field = root.querySelector?.(`[data-knows-edit="${editId}"]`);
+      field?.focus?.();
+      if (caret && field?.setSelectionRange) field.setSelectionRange(...caret);
+    }
   };
 
   draw();

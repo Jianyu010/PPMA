@@ -6,13 +6,14 @@ send a ``user.correction`` with ``statement_id`` and ``action`` ``replace`` or `
 verbs, this deterministic rule makes sure the named entry ends the way the user said, whatever
 the model answered (no model call):
 
-- ``replace`` / ``wrong``: the entry is retired, ``replaced_by`` a user entry holding exactly the
-  correction's text (confidence 1, same category and tier; ``wrong`` links it ``contradicts`` the
-  old one). A user entry this event made with that very text is that replacement; otherwise the
-  rule creates one, and a different entry the model put in the statement's place (a paraphrase)
-  is retired into it, so the user's own words are what lands. A corrected situation gets an
-  ``until`` at least ``CORRECTED_TTL`` away, so a statement already due does not take the
-  correction with it. Rule 4 then keeps every later app event from changing it.
+- ``replace`` / ``wrong``: the rule always creates the replacement itself, a user entry holding
+  exactly the correction's text (confidence 1, same category and tier; ``wrong`` links it
+  ``contradicts`` the old one), and retires the entry ``replaced_by`` it. Whatever the model made
+  in its place from the same event (an entry with the same text, or the one it superseded the
+  statement with) is retired into the rule's entry, so the user's own words land once, with the
+  rule's confidence, tier and ``until``. A corrected situation gets an ``until`` at least
+  ``CORRECTED_TTL`` away, so a statement already due does not take the correction with it.
+  Rule 4 then keeps every later app event from changing it.
 - ``forget``: the entry is retired with nothing in its place, and so is every entry the model
   made from the correction itself.
 
@@ -28,7 +29,7 @@ from pydantic import ValidationError
 
 from ppma.core.ingestor.user_words import made_by
 from ppma.core.surface.entry import Claim, Entries, Entry, Link, LinkKind, Origin, Tier
-from ppma.core.surface.primitives import Actor, add_evidence, add_link, create_entry, retire
+from ppma.core.surface.primitives import Actor, add_evidence, create_entry, retire
 from ppma_contracts.envelope import Message
 from ppma_contracts.standard import USER_CORRECTION, CorrectionAction, UserCorrectionPayload
 
@@ -52,15 +53,6 @@ def correction_of(message: Message) -> UserCorrectionPayload | None:
     if payload.action is None or not payload.statement_id:
         return None
     return payload
-
-
-def _says(entry: Entry, text: str, data: Mapping[str, object]) -> bool:
-    """A user entry holding exactly the correction: its text and, when given, its data."""
-    return (
-        entry.origin is Origin.USER
-        and entry.claim.text.strip() == text
-        and (not data or dict(entry.claim.data) == dict(data))
-    )
 
 
 def _until(target: Entry, at: datetime) -> datetime | None:
@@ -96,38 +88,40 @@ def apply_correction(
             retire(entries, actor, statement_id, FORGOTTEN)
         lines = [f"rule 18: {statement_id} forgotten at the user's word"]
         for entry in made:
+            if not entries[entry.entry_id].active:
+                continue
             retire(entries, actor, entry.entry_id, MADE_FROM_FORGET)
             lines.append(f"rule 18: {entry.entry_id} was made from the forget; retired")
         return lines
     text = payload.text.strip()
     data = dict(payload.structured or {})
     wrong = payload.action is CorrectionAction.WRONG
-    new = next((entry for entry in made if _says(entry, text, data)), None)
-    if new is None:
-        new = create_entry(
-            entries,
-            actor,
-            entry_id=ids(),
-            category=target.category,
-            claim=Claim(text=text, data=data),
-            confidence=1.0,
-            tier=target.tier,
-            until=_until(target, actor.at),
-            origin=Origin.USER,
-            source_app=None,
-            links=(Link(kind=LinkKind.CONTRADICTS, to=statement_id),) if wrong else (),
-        )
-        new = add_evidence(entries, actor, new.entry_id, text)
-    elif wrong:
-        new = add_link(entries, actor, new.entry_id, LinkKind.CONTRADICTS, statement_id)
+    new = create_entry(
+        entries,
+        actor,
+        entry_id=ids(),
+        category=target.category,
+        claim=Claim(text=text, data=data),
+        confidence=1.0,
+        tier=target.tier,
+        until=_until(target, actor.at),
+        origin=Origin.USER,
+        source_app=None,
+        links=(Link(kind=LinkKind.CONTRADICTS, to=statement_id),) if wrong else (),
+    )
+    new = add_evidence(entries, actor, new.entry_id, text)
     lines = [f"rule 18: {new.entry_id} is the user's correction of {statement_id}"]
     if target.active:
         retire(entries, actor, statement_id, CORRECTED, replaced_by=new.entry_id)
-        return lines
-    # The model already put something else in the statement's place: the user's words win.
-    stand_in = entries.get(target.lifecycle.replaced_by or "")
-    made_ids = {entry.entry_id for entry in made}
-    if stand_in is not None and stand_in.active and stand_in.entry_id in made_ids - {new.entry_id}:
-        retire(entries, actor, stand_in.entry_id, RESTATED, replaced_by=new.entry_id)
-        lines.append(f"rule 18: {stand_in.entry_id} gave way to {new.entry_id}")
+    # What the model put in the statement's place, or said again in the user's words, gives way
+    # to the rule's own entry: one entry holds the correction, on the rule's terms.
+    stand_in = target.lifecycle.replaced_by
+    for entry in made:
+        current = entries[entry.entry_id]
+        if not current.active or not (
+            entry.entry_id == stand_in or current.claim.text.strip() == text
+        ):
+            continue
+        retire(entries, actor, entry.entry_id, RESTATED, replaced_by=new.entry_id)
+        lines.append(f"rule 18: {entry.entry_id} gave way to {new.entry_id}")
     return lines

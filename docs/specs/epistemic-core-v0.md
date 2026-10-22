@@ -831,10 +831,9 @@ These hold whatever the model answers. They are the guarantee tests (§17).
     `core/ingestor/corrections.py`). A `user.correction` with `statement_id` (an active entry)
     and `action` is applied by the Core after the model's verbs, whatever they were, and when
     the model failed for good too: `replace` and `wrong` retire the entry, `replaced_by` a user
-    entry holding exactly the correction's text (confidence 1, same category and tier; `wrong`
-    also links it `contradicts` the old one). A user entry this event made with that very text
-    is reused; a different one the model put in the statement's place is retired into the
-    user's. A corrected situation keeps its `until` only if it is at least `CORRECTED_TTL`
+    entry the rule itself creates, holding exactly the correction's text (confidence 1, same
+    category and tier; `wrong` also links it `contradicts` the old one). Whatever the model made
+    from the same event with that text, or put in the statement's place, is retired into it. A corrected situation keeps its `until` only if it is at least `CORRECTED_TTL`
     (7 days) away. `forget` retires the entry with nothing in its place, and every entry the
     model made from the forget itself. Rule 5's user half then keeps every later app event and
     the Core's own passes from changing the user's entry. A correction with no `action` (or an

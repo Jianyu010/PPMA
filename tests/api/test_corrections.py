@@ -269,11 +269,21 @@ async def test_a_paraphrase_the_model_put_in_place_gives_way_to_the_users_words(
 
 
 @pytest.mark.anyio
-async def test_wrong_reuses_the_models_exact_entry_and_links_it_contradicts(
-    tmp_path: Path,
-) -> None:
+async def test_the_models_own_copy_gives_way_to_the_rules_entry(tmp_path: Path) -> None:
+    """Review F5: the model wrote the user's very words, but at a low confidence with a due
+    ``until``; one entry holds the correction, on the rule's terms (confidence 1, the
+    statement's category and tier, a fresh ``until``), and ``wrong`` links ``contradicts``."""
     said = f"Not true: {RUNS}"
-    async with v0.v0_backend(tmp_path, _agent(_supersedes_with(said))) as app:
+    soon = (v0.utcnow() + timedelta(minutes=30)).isoformat()
+
+    def weak_copy(request: AskRequest) -> dict[str, Any]:
+        (target,) = v0.external_ids(request)
+        args = {"entry": target, "text": said, "record": 0, "confidence": 0.2}
+        args |= {"tier": "situation", "until": soon}
+        supersede = {"verb": "supersede", "args": args, "reason": "the user says"}
+        return v0.intake(v0.record(said), apply=(supersede,))
+
+    async with v0.v0_backend(tmp_path, _agent(weak_copy)) as app:
         await v0.register(app, v0.manifest())
         statement_id = await _learned(app)
         await v0.post(app, _correction(statement_id, "wrong", said))
@@ -282,13 +292,21 @@ async def test_wrong_reuses_the_models_exact_entry_and_links_it_contradicts(
             return (await _statements(app)) == {said: "user"}
 
         await v0.wait_for(corrected)
-        mine = [
+        copies = [
             e
             for e in (await v0.records(app, "surface/entries/")).values()
             if e["claim"]["text"] == said
         ]
-        assert len(mine) == 1, "the model's entry is reused, not duplicated"
-        assert {"kind": "contradicts", "to": statement_id} in mine[0]["links"]
+        (mine,) = [e for e in copies if e["lifecycle"]["state"] == "active"]
+        assert mine["confidence"] == 1.0
+        target = (await v0.records(app, "surface/entries/"))[f"surface/entries/{statement_id}"]
+        assert mine["tier"] == target["tier"]
+        if mine["tier"] == "situation":
+            until = datetime.fromisoformat(mine["until"])
+            assert until >= v0.utcnow() + CORRECTED_TTL - timedelta(minutes=1)
+        assert {"kind": "contradicts", "to": statement_id} in mine["links"]
+        (copy,) = [e for e in copies if e["lifecycle"]["state"] == "retired"]
+        assert copy["lifecycle"]["replaced_by"] == mine["entry_id"]
 
 
 @pytest.mark.anyio
