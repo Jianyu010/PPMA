@@ -1107,15 +1107,27 @@ async def _between_wakes(core: _WakeGate, space: str, run: Any, *, surface: str)
     lock = core._command_lock(space)
     loop = asyncio.get_running_loop()
     deadline = loop.time() + BARRIER_TIMEOUT
+
+    async def not_settled(*, lock_wait: bool = False) -> AssertionError:
+        waited = "the command lock" if lock_wait else "work that never settled"
+        awaiting = await _open_work(core, space) + await _due_wakes(core, space)
+        return AssertionError(f"an answer waited for {waited}: {awaiting}")
+
     while True:
         # Checked before every pass, including a fold that committed a record of its own:
         # work that never settles must name itself here, not hang until the driver's timeout.
-        if loop.time() >= deadline:
-            raise AssertionError(
-                f"an answer waited for work that never settled: "
-                f"{await _open_work(core, space) + await _due_wakes(core, space)}"
-            )
-        async with lock:
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            raise await not_settled()
+        try:
+            # The lock has a holder of its own (another outcome's ``run``, a plan step), so
+            # the wait for it is bounded by the same deadline as the wait for the space.
+            await asyncio.wait_for(lock.acquire(), timeout=remaining)
+        except TimeoutError as exc:
+            raise await not_settled(lock_wait=True) from exc
+        try:
+            if loop.time() >= deadline:
+                raise await not_settled()
             owed = await _open_work(core, space)
             if not owed:
                 due = await _due_wakes(core, space)
@@ -1126,6 +1138,8 @@ async def _between_wakes(core: _WakeGate, space: str, run: Any, *, surface: str)
                     handled.dispatches() or handled.released or handled.continuations()
                 ), f"the pin folded work only the Runtime can finish: {handled}"
                 continue
+        finally:
+            lock.release()
         await asyncio.sleep(0.01)
 
 
@@ -1309,6 +1323,31 @@ async def test_between_wakes_names_a_fold_that_never_settles(
         await asyncio.wait_for(_between_wakes(core, "me", run, surface="surface:7"), timeout=5.0)
     assert not ran.is_set()
     assert core._wake.folded
+
+
+@pytest.mark.anyio
+async def test_between_wakes_names_a_command_lock_that_never_comes_free(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A lock held past the barrier names itself, not the phase timeout (#1083)."""
+    monkeypatch.setattr(sys.modules[__name__], "BARRIER_TIMEOUT", 0.05)
+    core = _GateCore()
+    lock = core._command_lock("me")
+    await lock.acquire()
+    ran = asyncio.Event()
+
+    async def run() -> str:
+        ran.set()
+        return "committed"
+
+    try:
+        with pytest.raises(AssertionError, match="the command lock"):
+            await asyncio.wait_for(
+                _between_wakes(core, "me", run, surface="surface:1"), timeout=5.0
+            )
+    finally:
+        lock.release()
+    assert not ran.is_set()
 
 
 @pytest.mark.anyio
