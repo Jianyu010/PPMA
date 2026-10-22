@@ -37,6 +37,7 @@ export function renderKnows(root) {
 
   // Each read keeps its own result: one failing never hides what the other found.
   const load = async () => {
+    if (root.isConnected === false) return;
     const [view, dispatches, items, plans] = await Promise.allSettled([
       memory.aboutMe(), memory.dispatches(), feed.list(), memory.plans(),
     ]);
@@ -71,6 +72,8 @@ export function renderKnows(root) {
       return;
     }
     rereading = setTimeout(async () => {
+      // The panel was closed or replaced: stop reading and never draw into it (review F9).
+      if (root.isConnected === false) return;
       await load();
       reread(left - 1);
     }, REREAD_MS);

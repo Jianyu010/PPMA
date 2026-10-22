@@ -366,3 +366,25 @@ async def test_a_corrected_situation_does_not_inherit_a_due_until(tmp_path: Path
         assert mine["tier"] == "situation"
         until = datetime.fromisoformat(mine["until"])
         assert until >= v0.utcnow() + CORRECTED_TTL - timedelta(minutes=1)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("action", ["replace", "wrong"])
+async def test_a_blank_correction_leaves_the_statement_alone(tmp_path: Path, action: str) -> None:
+    """Review F8: the contract allows a blank text on ``/messages``; nothing replaces the
+    statement with an empty one."""
+    async with v0.v0_backend(tmp_path, _agent(v0.intake())) as app:
+        await v0.register(app, v0.manifest())
+        statement_id = await _learned(app)
+        blank = _correction(statement_id, action, "   ")
+        await v0.post(app, blank)
+
+        async def done() -> bool:
+            return f"skeleton/nodes/{blank.id}" in await v0.records(app, "skeleton/nodes/")
+
+        await v0.wait_for(done)
+        assert (await _statements(app)) == {RUNS: "inferred"}
+        decisions = await v0.records(app, "decisions/")
+        assert any(
+            "says nothing to put there" in str(d.get("rationale")) for d in decisions.values()
+        )

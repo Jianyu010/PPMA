@@ -18,8 +18,8 @@ the model answered (no model call):
   made from the correction itself.
 
 A correction with no ``action`` (or one PPMA does not know, ADR-0024) stays plain user input. A
-statement that is not an entry, is already gone, or is held work (rule 9) is left alone, with the
-reason on the decision's rationale.
+statement that is not an entry, is already gone, or is held work (rule 9), or a ``replace`` or
+``wrong`` with a blank text, is left alone, with the reason on the decision's rationale.
 """
 
 from collections.abc import Callable, Mapping
@@ -94,6 +94,9 @@ def apply_correction(
             lines.append(f"rule 18: {entry.entry_id} was made from the forget; retired")
         return lines
     text = payload.text.strip()
+    if not text:
+        # The contract allows a blank text; a replacement needs words (#1109 review F8).
+        return [f"rule 18: {statement_id} left alone; the correction says nothing to put there"]
     data = dict(payload.structured or {})
     wrong = payload.action is CorrectionAction.WRONG
     new = create_entry(

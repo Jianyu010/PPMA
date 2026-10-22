@@ -344,8 +344,10 @@ let statements = [
   st("l2", "Prefers tea.", "app"), st("l3", "Holds issue 718.", "app", false),
 ];
 const sent = [];
+let reads = 0;
 globalThis.fetch = async (path, init = {}) => {
   let body = null;
+  if (path === "/v0/spaces/me/memory/views/about_me") reads += 1;
   if (path === "/v0/spaces/me/memory/views") {
     if (!__LIVE__) return new Response("{}", { status: 404 });
     body = { views: [{ view: "about_me", version: 3 }] };
@@ -403,9 +405,12 @@ assert.ok(itemOf("Runs at 07:00.").textContent.includes("taking in your correcti
 // PPMA took it in: the next read no longer holds the statement, and the panel follows it.
 statements = statements.filter((s) => s.id !== "l1");
 statements.push(st("u2", "Not true: Runs at 07:00.", "user"));
-await new Promise((r) => setTimeout(r, 1100));
-for (let i = 0; i < 6; i++) await settle();
-assert.equal(itemOf("Runs at 07:00.")?.textContent.includes("taking in"), undefined);
+// The re-read runs once a second: wait for it with a deadline, not a fixed sleep (review F10).
+for (let i = 0; i < 200 && itemOf("Runs at 07:00."); i++) {
+  await new Promise((r) => setTimeout(r, 50));
+  await settle();
+}
+assert.equal(itemOf("Runs at 07:00."), undefined, "the corrected statement left the view");
 """
     )
     assert sent == [{"statement_id": "l1", "action": "wrong", "text": "Not true: Runs at 07:00."}]
@@ -468,6 +473,24 @@ const item = itemOf("Runs at 07:00.");
 assert.ok(!item.textContent.includes("taking in"), "no longer Sent");
 assert.ok(item.textContent.includes("hasn't taken this in yet"));
 assert.deepEqual(labels(item), ["Edit", "That's wrong", "Forget this"]);
+"""
+    )
+    assert len(sent) == 1
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_the_re_reads_stop_once_the_panel_is_gone() -> None:
+    """Review F9: a closed or replaced panel is neither read for nor drawn into."""
+    sent = _correct_run(
+        """
+const later = globalThis.setTimeout;
+globalThis.setTimeout = (fn) => later(fn, 0);
+buttonIn(itemOf("Runs at 07:00."), "That's wrong").events.click();
+for (let i = 0; i < 4; i++) await settle();
+root.isConnected = false; // the user closed the panel
+const before = reads;
+for (let i = 0; i < 200; i++) await settle();
+assert.equal(reads, before, "no read after the panel is gone");
 """
     )
     assert len(sent) == 1
