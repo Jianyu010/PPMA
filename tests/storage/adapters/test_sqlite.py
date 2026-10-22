@@ -377,6 +377,39 @@ def test_contended_open_waits_about_busy_timeout_in_total(tmp_path: Path) -> Non
     assert elapsed < 0.6
 
 
+class _SlowBeginConnection(sqlite3.Connection):
+    """Injected connection whose BEGIN IMMEDIATE takes 0.5s, like a lock wait; records timeouts."""
+
+    timeouts: dict[str, int]
+
+    def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
+        statement = sql.strip().upper()
+        if statement in ("BEGIN IMMEDIATE", "COMMIT"):
+            self.timeouts[statement] = super().execute("PRAGMA busy_timeout").fetchone()[0]
+        if statement == "BEGIN IMMEDIATE":
+            time.sleep(0.5)
+        return super().execute(sql, parameters)
+
+
+def test_schema_commit_waits_only_what_begin_left(tmp_path: Path) -> None:
+    """The COMMIT's lock wait is what is left of the open's deadline after BEGIN's (#1216).
+
+    A rollback-journal COMMIT needs an exclusive lock and waits under the busy handler too; the
+    remaining budget used to be installed once, so BEGIN and COMMIT could each spend all of it.
+    """
+    conn = sqlite3.connect(
+        str(tmp_path / "ppma.db"),
+        check_same_thread=False,
+        isolation_level=None,
+        factory=_SlowBeginConnection,
+    )
+    conn.timeouts = {}
+    SqliteStateStore(connection=conn, busy_timeout=1.0)
+    assert conn.timeouts["BEGIN IMMEDIATE"] > 900
+    assert conn.timeouts["COMMIT"] <= 520
+    conn.close()
+
+
 def test_open_restores_the_configured_busy_timeout(tmp_path: Path) -> None:
     """The schema phase's shortened wait does not stick: later statements wait the full timeout."""
     store = SqliteStateStore(str(tmp_path / "ppma.db"), busy_timeout=2.0)

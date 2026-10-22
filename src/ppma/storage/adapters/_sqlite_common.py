@@ -115,17 +115,15 @@ class SqliteStoreBase:
         self._close_task: asyncio.Task[None] | None = None
         self._inflight: set[asyncio.Future[Any]] = set()
         self._closed = False
-        # One deadline for the whole open (#1216): the schema's BEGIN IMMEDIATE waits only
-        # what the WAL-switch retries left, then later statements get the full timeout back.
+        # One deadline for the whole open (#1216): each schema statement waits only what is
+        # left of it, then later statements get the full timeout back.
         deadline = time.monotonic() + busy_timeout
         with self._db_lock:
             self._conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout * 1000)}")
             self._conn.execute("PRAGMA foreign_keys = ON")
             self._switch_to_wal(busy_timeout)
-            remaining = max(0.0, deadline - time.monotonic())
-            self._conn.execute(f"PRAGMA busy_timeout = {int(remaining * 1000)}")
             try:
-                self._create_schema()
+                self._create_schema(deadline)
             finally:
                 self._conn.execute(f"PRAGMA busy_timeout = {int(busy_timeout * 1000)}")
 
@@ -158,7 +156,12 @@ class SqliteStoreBase:
                 slept += delays[0]
                 delays = delays[1:]
 
-    def _create_schema(self) -> None:
+    def _wait_at_most(self, deadline: float) -> None:
+        """Let the next statement's busy handler wait only until ``deadline`` (#1216)."""
+        remaining = max(0.0, deadline - time.monotonic())
+        self._conn.execute(f"PRAGMA busy_timeout = {int(remaining * 1000)}")
+
+    def _create_schema(self, deadline: float) -> None:
         """Apply ``_SCHEMA_SQL`` inside one BEGIN IMMEDIATE transaction (#1133).
 
         Plain autocommit DDL reads the schema and only then upgrades each statement to
@@ -167,17 +170,22 @@ class SqliteStoreBase:
         burns its own wait. BEGIN IMMEDIATE takes the write lock up front — through the
         busy handler — before any schema read, and one wait covers the whole schema. An
         injected connection that is already inside a transaction keeps it: the DDL joins
-        the caller's transaction, which stays theirs to commit.
+        the caller's transaction, which stays theirs to commit. Each statement that can wait
+        for a lock (BEGIN, the DDL, a rollback-journal COMMIT) waits only what is left of
+        ``deadline``, so the waits together stay within the open's budget (#1216).
         """
         began = False
         if not self._conn.in_transaction:
+            self._wait_at_most(deadline)
             self._conn.execute("BEGIN IMMEDIATE")
             began = True
         try:
             for statement in self._SCHEMA_SQL.split(";"):
                 if statement.strip():
+                    self._wait_at_most(deadline)
                     self._conn.execute(statement)
             if began:
+                self._wait_at_most(deadline)
                 self._conn.execute("COMMIT")
         except BaseException:
             if began:
