@@ -46,9 +46,9 @@ def _timed(delta: Delta, issued: float, answered: float) -> Delta:
     return Delta(key=delta.key, value=value)
 
 
-def _answered_ask(answered: float = -5) -> Delta:
+def _answered_ask(answered: float = -5, work_id: str = "a1") -> Delta:
     ask = work_delta(
-        "a1",
+        work_id,
         about=("s1",),
         status="settled",
         answer={"status": "executed", "result": {"answer": "yes, clear it"}},
@@ -58,8 +58,14 @@ def _answered_ask(answered: float = -5) -> Delta:
     return _timed(ask, answered - 1, answered)
 
 
-def _failed(work_id: str = "f1", *, issued: float = -4, answered: float = -3) -> Delta:
-    return _timed(
+def _failed(
+    work_id: str = "f1",
+    *,
+    issued: float = -4,
+    answered: float = -3,
+    answers_to: tuple[str, ...] = ("a1",),
+) -> Delta:
+    delta = _timed(
         work_delta(
             work_id,
             about=("s1",),
@@ -70,6 +76,8 @@ def _failed(work_id: str = "f1", *, issued: float = -4, answered: float = -3) ->
         issued,
         answered,
     )
+    assert delta.value is not None
+    return Delta(key=delta.key, value={**delta.value, "answers_to": list(answers_to)})
 
 
 async def _assemble(answer: dict[str, object], *records: Delta) -> CommandProposal:
@@ -137,7 +145,10 @@ def test_a_failed_command_the_user_chose_gets_one_plain_notice() -> None:
     (draft,) = [c for c in proposal.commands if c.type == UI_NOTIFY]
     assert draft.target == HEALTH
     assert draft.args["title"] == FAILED_EFFECT_TITLE
-    assert draft.args["body"] == "PPMA could not do what you chose: the calendar refused it"
+    assert draft.args["body"] == (
+        "PPMA could not do what you chose (\u201cyes, clear it\u201d). Nothing was changed."
+    )
+    assert "refused" not in str(draft.args["body"])
     assert draft.args["severity"] == "warning"
     assert draft.about == ("s1",)
 
@@ -153,8 +164,9 @@ def test_the_second_failure_is_told_too() -> None:
             [
                 entry_delta(entry("s1")),
                 _answered_ask(),
+                _answered_ask(-2.5, "a2"),
                 _failed("f1", issued=-4, answered=-3),
-                _failed("f2", issued=-2, answered=-1),
+                _failed("f2", issued=-2, answered=-1, answers_to=("a2",)),
             ],
         )
         agent = FakeAgent({"command.decide": decide(silence="do not ask again")}, clock=clock)
@@ -174,7 +186,32 @@ def test_a_failure_of_a_command_issued_before_the_answer_is_not_told() -> None:
         _assemble(
             decide(silence="nothing to add"),
             _answered_ask(answered=-2),
-            _failed(issued=-5, answered=-1),
+            _failed(issued=-5, answered=-1, answers_to=()),
         )
     )
     assert proposal.commands == ()
+
+
+def test_a_later_command_on_the_same_work_is_not_told_as_the_users_choice() -> None:
+    """#1099 review F2: issued on another trigger, not on the answer, it is no choice of theirs."""
+    proposal = asyncio.run(
+        _assemble(
+            decide(silence="nothing to add"),
+            _answered_ask(),
+            _failed(issued=-2, answered=-1, answers_to=()),
+        )
+    )
+    assert proposal.commands == ()
+
+
+def test_an_inbox_notice_with_no_entry_cannot_claim_an_effect_either() -> None:
+    """#1099 review F4: the model left ``about`` out; the inbox notice is held like the rest."""
+    claim = command(
+        "inbox", UI_NOTIFY, {"title": "Done", "body": "I removed the tennis match."}, about=()
+    )
+    proposal = asyncio.run(
+        _assemble(
+            decide(commands=[command(HEALTH, RECORD_ECG, {"lead": "I"}, about=("s1",)), claim])
+        )
+    )
+    assert [draft.type for draft in proposal.commands] == [RECORD_ECG]

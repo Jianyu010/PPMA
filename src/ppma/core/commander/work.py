@@ -60,6 +60,9 @@ class WorkRecord(BaseModel):
     asks_in_row: int = 0
     """For a ``ui.ask``: its place in a chain of asks each decided on the previous one's answer
     (``CommandDraft.asks_in_row``, #494); ``0`` on records written before it."""
+    answers_to: tuple[str, ...] = ()
+    """The answered ``ui.ask`` work ids the issuing decision woke on (``CommandDraft.answers_to``,
+    #1091); ``()`` on records written before it, and for every decision no answer woke."""
     event_ids: tuple[str, ...] = ()
     event_sources: tuple[EventSource, ...] = ()
     phase: str = "normal"

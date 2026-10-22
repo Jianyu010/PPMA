@@ -475,11 +475,13 @@ entry and is not a deterministic merge rule. Promotion, TTL, salience and pin po
 - **Effect notices** (#1091): a notice may say something is done only after its
   `command.outcome` says `executed`. In a decision that issues an effect command, the Core
   withholds a model-written `ui.notify` or `ui.deliver_brief` about the same work (the same app,
-  or the PPMA inbox naming a shared `about` entry): the effect has not run yet. When a command
-  the user chose through an answered ask (the path ask -> answer -> command, read by issue time
-  and a shared entry) comes back `failed` or `rejected`, the Core sends one plain-words
-  `ui.notify` with the reason, even when `RECENT_FAILURES` keeps the model from asking again:
-  that rule is about asks, not notices.
+  or the PPMA inbox naming a shared `about` entry or none): the effect has not run yet, and the
+  notice is withheld before any rule 2 or rule 12 bookkeeping counts it as told. When a command
+  the user chose comes back `failed` or `rejected`, the Core sends one plain-words `ui.notify`
+  that names the user's own chosen answer and says nothing changed (never the app's error text).
+  "Chose" is read from the work record: the decision that issued the command woke on an
+  answered ask (`answers_to`); a later command on the same work, issued on another trigger, is
+  not told as their choice. `RECENT_FAILURES` is about asks, not notices.
 
 ### 8.3 Tool choice
 
