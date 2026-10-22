@@ -15,6 +15,7 @@ import re
 import time
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Any
 from uuid import uuid4
@@ -217,6 +218,27 @@ def _parse_ignore_pattern(raw: str) -> tuple[str, bool, bool] | None:
         return None
     stripped = pattern.rstrip("/")
     return stripped, line.rstrip().endswith("/"), pattern != negated or "/" in stripped
+
+
+@lru_cache(maxsize=256)
+def _match_candidates(pattern: str) -> tuple[str, ...]:
+    """Every spelling of a pattern whose `**/` segments match zero or more directories.
+
+    Git reads `**/` as zero or more directories, but fnmatch keeps the following slash
+    literal, so `docs/**/generated` would never match `docs/generated` (#1000 review F29).
+    """
+    candidates = {pattern}
+    pending = [pattern]
+    while pending and len(candidates) < 32:
+        current = pending.pop()
+        index = current.find("**/")
+        if index < 0:
+            continue
+        shorter = current[:index] + current[index + 3 :]
+        if shorter not in candidates:
+            candidates.add(shorter)
+            pending.append(shorter)
+    return tuple(candidates)
 
 
 def _rules_from(patterns: tuple[str, ...]) -> tuple[IgnoreRule, ...]:
@@ -656,9 +678,8 @@ class Scanner:
             if rule.anchored:
                 # Anchored patterns are relative to the rule's own directory and may still
                 # glob-match a whole path, such as `**/drafts/` or `docs/*/generated/`
-                # (#1000 review F27). A leading `**/` also matches the base level itself.
-                candidates = (pattern, pattern[3:]) if pattern.startswith("**/") else (pattern,)
-                for candidate in candidates:
+                # (#1000 review F27). Each `**/` also matches zero directories (F29).
+                for candidate in _match_candidates(pattern):
                     if fnmatch.fnmatchcase(local, candidate):
                         return True
                     prefix = candidate if rule.directory_only else candidate.rstrip("*")

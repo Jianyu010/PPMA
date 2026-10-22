@@ -453,6 +453,24 @@ def test_a_directory_pattern_with_a_slash_glob_matches(tmp_path: Path) -> None:
     ]
 
 
+def test_an_interior_double_star_matches_zero_directories(tmp_path: Path) -> None:
+    """`docs/**/generated/` excludes `docs/generated/` as well as `docs/v1/generated/`,
+    since Git reads `**/` as zero or more directories (#1000 review F29)."""
+    root = tmp_path / "vault"
+    for directory in ("docs/generated", "docs/v1/generated"):
+        (root / directory).mkdir(parents=True, exist_ok=True)
+        (root / directory / "hidden.md").write_text("# Hidden\n", encoding="utf-8")
+    (root / "docs" / "kept.md").write_text("# Kept\n", encoding="utf-8")
+    (root / ".gitignore").write_text("docs/**/generated/\n", encoding="utf-8")
+
+    _, changes = _stable(Scanner(root), VaultState())
+    assert [change.payload["path"] for change in changes] == ["docs/kept.md"]
+
+    (root / ".gitignore").unlink()
+    _, excluded = _stable(Scanner(root, excludes=("docs/**/generated/",)), VaultState())
+    assert [change.payload["path"] for change in excluded] == ["docs/kept.md"]
+
+
 def test_a_leading_slash_anchors_a_directory_pattern_to_its_own_directory(
     tmp_path: Path,
 ) -> None:
