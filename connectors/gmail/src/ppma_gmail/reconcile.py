@@ -10,6 +10,7 @@ work is done.
 """
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from ppma_bridge.google.http import ProviderError
@@ -32,6 +33,12 @@ under Gmail's 15,000 per user per minute). Threads past it wait, queued, for the
 logger = logging.getLogger(__name__)
 
 
+def _check(guard: Callable[[], None] | None) -> None:
+    """Run the caller's install-switch guard before a commit, if it gave one."""
+    if guard is not None:
+        guard()
+
+
 @dataclass
 class Round:
     """One sync's thread reads: how many more it may make, the threads it tried to read (failed
@@ -48,9 +55,12 @@ class Round:
         return taken
 
 
-async def backfill(runtime: AppRuntime, api: GmailAPI) -> None:
+async def backfill(
+    runtime: AppRuntime, api: GmailAPI, *, guard: Callable[[], None] | None = None
+) -> None:
     """List the import window and queue each listed thread for a refresh; the flag clears only
-    once every page was listed, so a failed listing is tried again on the next sync."""
+    once every page was listed, so a failed listing is tried again on the next sync. ``guard``
+    runs before the commit, so a sync that overlapped an install switch writes nothing."""
     with runtime.transaction() as conn:
         if not read_value(conn, BACKFILL):
             return
@@ -73,22 +83,31 @@ async def backfill(runtime: AppRuntime, api: GmailAPI) -> None:
             raise ProviderError(502, "Gmail returned an invalid or repeated page.")
         pages.add(following)
         page = following
+    _check(guard)
     with runtime.transaction() as conn:
         state.queue_refresh(conn, found)
         write_value(conn, BACKFILL, "")
 
 
-async def refresh(runtime: AppRuntime, api: GmailAPI, round_: Round) -> ProviderError | None:
+async def refresh(
+    runtime: AppRuntime,
+    api: GmailAPI,
+    round_: Round,
+    *,
+    guard: Callable[[], None] | None = None,
+) -> ProviderError | None:
     """Read every thread due for a refresh. A thread Gmail no longer has loses its messages; a
     thread that fails stays due, and the others go on, until it failed ``ATTEMPTS`` times. A
     rate limit counts no attempt: it is the mailbox's, not the thread's. At most the round's
-    reads are made; the threads past them stay due for a later sync."""
+    reads are made; the threads past them stay due for a later sync. ``guard`` runs before each
+    commit, so a sync that overlapped an install switch writes nothing."""
     with runtime.transaction() as conn:
         due = round_.take(state.due_refresh(conn))
     for batch in threads.batches(due):
         reads = await threads.read(api, batch)
         round_.tried.update(batch)
         round_.read.update([*reads.found, *reads.gone])
+        _check(guard)
         with runtime.transaction() as conn:
             for thread_id, listed in reads.found.items():
                 state.replace_thread(conn, thread_id, listed)
@@ -112,7 +131,12 @@ def _warn(given_up: list[str]) -> None:
 
 
 async def report(
-    runtime: AppRuntime, api: GmailAPI, clock: Clock, round_: Round
+    runtime: AppRuntime,
+    api: GmailAPI,
+    clock: Clock,
+    round_: Round,
+    *,
+    guard: Callable[[], None] | None = None,
 ) -> ProviderError | None:
     """Queue the ``app.holder`` changes of the threads changed since the last report.
 
@@ -124,7 +148,8 @@ async def report(
     A failed read (not a rate limit) counts an attempt in the refresh queue, as a refresh's does
     (F10): the thread waits there, the sync is degraded, and after ``ATTEMPTS`` it is given up.
     A thread the round already tried needs no second read: one it read whole is confirmed, and
-    one whose read failed waits in the refresh queue."""
+    one whose read failed waits in the refresh queue. ``guard`` runs before each commit, so a
+    sync that overlapped an install switch writes nothing."""
     with runtime.transaction() as conn:
         changed = state.dirty(conn)
         if not changed:
@@ -153,6 +178,7 @@ async def report(
         round_.tried.update(batch)
         round_.read.update([*reads.found, *reads.gone])
         done.update([*reads.found, *reads.gone])
+        _check(guard)
         with runtime.transaction() as conn:
             for thread_id, listed in reads.found.items():
                 state.replace_thread(conn, thread_id, listed)
@@ -162,6 +188,7 @@ async def report(
             break
         failed.extend(reads.failed)
     unconfirmed = {t for t in closing if t not in done and t not in failed}
+    _check(guard)
     with runtime.transaction() as conn:
         given_up = state.failed_refresh(conn, failed, ATTEMPTS)
         found = state.current(conn, changed, previous)

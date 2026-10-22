@@ -1062,3 +1062,89 @@ async def test_a_thread_whose_refresh_failed_is_not_read_again_in_the_same_sync(
     finally:
         runtime.close()
         await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_another_install_imports_the_window_again(tmp_path: Path) -> None:
+    """A move to another PPMA install forgets what the old one was told (#1060)."""
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    holders: list[dict[str, Any]] = []
+    upstream.receive("a", "Test a")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages, holders)
+    try:
+        assert connector.runtime.prepare_install("http://127.0.0.1:8765") is False
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert [message["payload"]["upstream_id"] for message in messages.values()] == ["a"]
+        assert len(holders) == 1
+        messages.clear()
+        holders.clear()
+        assert connector.runtime.prepare_install("http://127.0.0.1:9999") is True
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert [message["payload"]["upstream_id"] for message in messages.values()] == ["a"]
+        assert len(holders) == 1
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_same_install_relink_resets_nothing(tmp_path: Path) -> None:
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    holders: list[dict[str, Any]] = []
+    upstream.receive("a", "Test a")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages, holders)
+    try:
+        assert connector.runtime.prepare_install("http://127.0.0.1:8765") is False
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert len(messages) == 1
+        messages.clear()
+        holders.clear()
+        assert connector.runtime.prepare_install("http://127.0.0.1:8765") is False
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert messages == {}
+        assert holders == []
+    finally:
+        runtime.close()
+        await client.aclose()
+
+
+@pytest.mark.anyio
+async def test_a_relink_during_a_sync_does_not_commit_over_the_reset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    upstream = FakeGmail()
+    messages: dict[str, Any] = {}
+    holders: list[dict[str, Any]] = []
+    upstream.receive("a", "Test a")
+    runtime, client, connector = build(tmp_path / "app.db", upstream, messages, holders)
+    try:
+        assert connector.runtime.prepare_install("http://127.0.0.1:8765") is False
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert len(messages) == 1
+        messages.clear()
+        holders.clear()
+        listing = connector.api.history
+
+        async def listing_then_relink(cursor: str, page: str | None) -> dict[str, Any]:
+            answer = await listing(cursor, page)
+            assert connector.runtime.prepare_install("http://127.0.0.1:9999") is True
+            return answer
+
+        monkeypatch.setattr(connector.api, "history", listing_then_relink)
+        assert await connector.sync() is False
+        monkeypatch.setattr(connector.api, "history", listing)
+        await runtime.deliver_outbox()
+        assert messages == {}
+        assert await connector.sync()
+        await runtime.deliver_outbox()
+        assert [message["payload"]["upstream_id"] for message in messages.values()] == ["a"]
+    finally:
+        runtime.close()
+        await client.aclose()
