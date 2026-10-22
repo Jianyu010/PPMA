@@ -90,6 +90,16 @@ def slice_work(entry: Entry, open_work: Work) -> Work:
     }
 
 
+def fits(external: Iterable[Entry], open_work: Work) -> bool:
+    """Whether the whole external surface fits ``EXIT_SLICE_TOKENS``, so the ask shows it whole.
+
+    The caller asks this, not whether ``select`` returned every entry: an internal expiring
+    entry is not on the surface, so its slice can hold every external entry and still be a
+    slice, rendered without the entry's work (#1187 F1).
+    """
+    return estimate_tokens(render_surface(list(external), open_work)) <= EXIT_SLICE_TOKENS
+
+
 def select(entry: Entry, external: Iterable[Entry], open_work: Work) -> list[Entry]:
     """The external entries closest to ``entry``, rendered size within ``EXIT_SLICE_TOKENS``.
 
@@ -100,7 +110,7 @@ def select(entry: Entry, external: Iterable[Entry], open_work: Work) -> list[Ent
     nothing but the entry.
     """
     external = list(external)
-    if estimate_tokens(render_surface(external, open_work)) <= EXIT_SLICE_TOKENS:
+    if fits(external, open_work):
         return external  # the whole surface fits: nothing to choose
     # The slice renders without the entry's own work (``ENTRY`` shows it, #1187 F1); scoring
     # below still reads the whole mapping, shared work included.

@@ -10,6 +10,8 @@ import asyncio
 import json
 from typing import Any
 
+import pytest
+
 from ppma.core.commander.exit_slice import EXIT_SLICE_TOKENS
 from ppma.core.surface.entry import Entry, EventSource, Link, LinkKind
 from ppma.core.surface.render import estimate_tokens
@@ -196,8 +198,10 @@ def test_an_over_budget_expiring_entry_is_sent_once_only_in_entry() -> None:
     assert request.sensitivity == frozenset({"general", "health"})
 
 
-async def _shared_work_ask() -> AskRequest:
-    """s1 expiring with w1 its only neighbour: the two share one answered command c1 (#1187 F1)."""
+async def _shared_work_ask(confidence: float = 0.8) -> AskRequest:
+    """s1 expiring with w1 its only neighbour: the two share one answered command c1 (#1187 F1).
+
+    At ``confidence`` 0.2 s1 is internal, so w1 is the whole external surface."""
     state = InMemoryStateStore(clock=clock)
     reading = EventTypeDecl(
         type="health.reading", description="r", payload_schema={}, sensitivity="general"
@@ -207,7 +211,9 @@ async def _shared_work_ask() -> AskRequest:
         state,
         SPACE,
         [
-            entry_delta(entry("s1", "Resting heart rate 92 bpm", until=at(-1))),
+            entry_delta(
+                entry("s1", "Resting heart rate 92 bpm", confidence=confidence, until=at(-1))
+            ),
             entry_delta(entry("w1", "Wearable strap needs charging")),
             work_delta(
                 "c1",
@@ -222,13 +228,16 @@ async def _shared_work_ask() -> AskRequest:
     return agent.requests[0]
 
 
-def test_the_only_neighbour_does_not_re_render_the_entrys_work() -> None:
+@pytest.mark.parametrize("confidence", [0.8, 0.2], ids=["external", "internal"])
+def test_the_only_neighbour_does_not_re_render_the_entrys_work(confidence: float) -> None:
     """#1187 F1: ``open_work`` maps c1 to every entry it is about, so w1 — the only neighbour,
     close through that shared work — re-rendered the huge answer ENTRY already carries; kept
     even alone over the budget, it blew SURFACE_EXTERNAL and sent the answer twice. The slice
     renders without the entry's own work; w1 stays (the shared work still makes it close) and
-    c1's answer still stamps the ask, because ENTRY shows it (rule 13)."""
-    request = asyncio.run(_shared_work_ask())
+    c1's answer still stamps the ask, because ENTRY shows it (rule 13). An internal s1 is not on
+    the surface at all, so the slice picks every external entry: that is still a slice, not the
+    whole surface."""
+    request = asyncio.run(_shared_work_ask(confidence))
     content, ids = _surface(request)
     assert ids == ["w1"]
     assert estimate_tokens(content) <= EXIT_SLICE_TOKENS

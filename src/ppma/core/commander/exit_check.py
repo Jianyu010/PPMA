@@ -56,8 +56,12 @@ async def check(
     entry = space_view.entries.get(entry_id)
     if entry is None:
         raise ValueError(f"no entry {entry_id!r} in space {space!r}")
-    shown_entries = exit_slice.select(entry, space_view.external, space_view.open_work)
-    whole = len(shown_entries) == len(space_view.external)
+    whole = exit_slice.fits(space_view.external, space_view.open_work)
+    shown_entries = (
+        list(space_view.external)
+        if whole
+        else exit_slice.select(entry, space_view.external, space_view.open_work)
+    )
     if whole and layouts is not None:
         surface = prompts.stable_surface_block(
             space, shown_entries, space_view.open_work, layouts, now, task=prompts.EXIT_TASK
