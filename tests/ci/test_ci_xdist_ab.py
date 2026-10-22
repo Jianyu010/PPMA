@@ -804,15 +804,35 @@ def test_the_script_never_selects_two_workers_by_default() -> None:
     assert "no default worker count was changed" in source
 
 
+def _check_job(source: str) -> str:
+    """The required `check` job only, up to the next two-space YAML key."""
+    rest = source.split("\n  check:\n", 1)[1]
+    lines = rest.splitlines(keepends=True)
+    end = next(
+        (
+            index
+            for index, line in enumerate(lines)
+            if line.startswith("  ") and not line.startswith("   ") and line.strip()
+        ),
+        len(lines),
+    )
+    return "".join(lines[:end])
+
+
 def test_the_suite_runs_the_tested_worker_count_and_never_auto() -> None:
     """The trial's result is adopted once, in the target CI also runs."""
     makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
-    assert "pytest --durations=30 -n 2" in makefile
+    # The default is the trial's count; Windows stays single-process (see the plan's decision).
+    assert "XDIST_ARGS ?= $(if $(filter Windows_NT,$(OS)),,-n 2)" in makefile
+    assert "$(RUN) pytest --durations=30 $(XDIST_ARGS)" in makefile
     assert "-n auto" not in makefile
-    # CI runs the same target, so local `make check` and the required check cannot drift.
-    ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-    assert "run: make test" in ci
-    assert 'PYTEST_ADDOPTS: "--capture=tee-sys"' in ci
+    # The required `check` job runs that target and adds no worker flag of its own, so the
+    # count cannot drift between local `make check` and CI (ADR-0010).
+    job = _check_job((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    assert "run: make test" in job
+    assert 'PYTEST_ADDOPTS: "--capture=tee-sys"' in job
+    for flag in ("--numprocesses", "--dist", "-n "):
+        assert flag not in job, f"the check job must not set {flag!r}; make test owns the count"
     # The pin must stay the wheel the trial measured.
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert '"pytest-xdist==3.8.0"' in pyproject
