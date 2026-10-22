@@ -14,13 +14,16 @@ for ``MAX_HOLD`` since the first held change, and then reports them as one event
 - the new comments become one ``commented``;
 - the most telling change (``RANK``) is the report's type, with the item's newest view, and
   the rest go in its ``also`` list, oldest first: at most ``MAX_ALSO``, the newest kept, with
-  how many older ones were left out as ``also_omitted`` (#1160).
+  how many older ones were left out as ``also_omitted``, by type in ``also_omitted_types``
+  (#1160, #1234); a change that is itself a settled report adds the omissions it already
+  recorded (its own ``also`` items are not re-expanded).
 
 What a user acts on goes out at once, with whatever the item had held: an item opened, merged,
 closed or reopened, an assignment, a review request (``URGENT``). A single change is reported
 unchanged. Pure: the app saves the held changes with the sensor state (``dump``/``load``).
 """
 
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -102,6 +105,11 @@ COMMON = frozenset(
 )
 """The item's own view in a payload (manifest ``ITEM``/``LOCAL``); the rest is the change's."""
 
+REPORT_KEYS = frozenset({"also", "also_omitted", "also_omitted_types"})
+"""A settled report's bookkeeping, never a change's own fields: not copied into a parent
+report's ``also`` item, and recomputed on a re-fold, the omissions it recorded carried
+forward (#1234)."""
+
 _STATES = URGENT - {f"{APP}.assignees_changed", f"{APP}.review_requested"}
 """Changes that carry the item's new state (opened, merged, closed, reopened)."""
 
@@ -133,7 +141,8 @@ class Folded:
     merged: tuple[Change, ...] = ()
     """``commented`` changes merged into the report's one ``commented``, besides the last."""
     omitted: tuple[Change, ...] = ()
-    """Changes the ``also`` cap left out of the report, which ``also_omitted`` counts (#1160)."""
+    """Changes the ``also`` cap left out of the report, which ``also_omitted`` counts together
+    with the omissions settled changes already recorded (#1160, #1234)."""
 
 
 @dataclass
@@ -201,12 +210,36 @@ def fold(changes: Sequence[Change]) -> Folded:
     view = {k: v for k, v in newest.payload.items() if k in COMMON and _github(newest)}
     payload = {**{k: v for k, v in lead.payload.items() if k not in view}, **view}
     rest = [change for change in kept if change is not lead]
-    payload.pop("also_omitted", None)  # a re-folded settled report's count is stale (#1213)
+    for key in REPORT_KEYS:
+        payload.pop(key, None)  # a re-folded settled report's list and counts are redone (#1234)
     payload["also"] = [_also(change) for change in rest[-MAX_ALSO:]]
-    if len(rest) > MAX_ALSO:
-        payload["also_omitted"] = len(rest) - MAX_ALSO
+    omitted = _omitted_types(kept, rest)
+    if omitted:
+        payload["also_omitted"] = sum(omitted.values())
+        payload["also_omitted_types"] = dict(omitted)
     report = Change(lead.type, payload, newest.occurred_at, lead.causation_id)
     return Folded(report, tuple(dropped), tuple(merged), tuple(rest[:-MAX_ALSO]))
+
+
+def _omitted_types(kept: Sequence[Change], rest: Sequence[Change]) -> Counter[str]:
+    """The new report's omission counts by type: the cap's own left-outs from ``rest``, plus the
+    omissions every kept settled change (the lead or one of ``rest``) already recorded — its own
+    ``also`` items are not re-expanded, only its counts carry forward. A settled change without
+    ``also_omitted_types`` (an older report) carries its count under ``"unknown"`` (#1234)."""
+    omitted: Counter[str] = Counter()
+    for change in rest[:-MAX_ALSO]:
+        omitted[change.type] += 1
+    for change in kept:
+        recorded = change.payload.get("also_omitted", 0)
+        if not recorded:
+            continue
+        types = change.payload.get("also_omitted_types")
+        if isinstance(types, dict) and types:
+            for type_, count in types.items():
+                omitted[str(type_)] += int(count)
+        else:
+            omitted["unknown"] += int(recorded)
+    return omitted
 
 
 def _supersede(changes: list[Change]) -> tuple[list[Change], list[Change], list[Change]]:
@@ -273,12 +306,10 @@ def _merge_comments(comments: list[Change]) -> Change:
 
 
 def _also(change: Change) -> dict[str, Any]:
-    """A folded change: its type, time and own fields (the item's view is the report's)."""
-    own = (
-        {k: v for k, v in change.payload.items() if k not in COMMON}
-        if _github(change)
-        else {k: v for k, v in change.payload.items() if k not in ("repo", "worktree")}
-    )
+    """A folded change: its type, time and own fields (the item's view is the report's); a
+    settled report's ``also`` bookkeeping is not a field of the change it reports (#1234)."""
+    item = COMMON if _github(change) else {"repo", "worktree"}
+    own = {k: v for k, v in change.payload.items() if k not in item and k not in REPORT_KEYS}
     return {"type": change.type, "occurred_at": change.occurred_at.isoformat(), **own}
 
 
