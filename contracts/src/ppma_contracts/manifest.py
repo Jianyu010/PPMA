@@ -9,6 +9,8 @@ are produced by that bridge, not by these models: on the wire we stay snake_case
 with the envelope.
 """
 
+import logging
+import re
 from enum import StrEnum
 from typing import Any, Self
 
@@ -25,6 +27,9 @@ from ppma_contracts.base import (
 )
 from ppma_contracts.flow import Sensitivity
 
+logger = logging.getLogger(__name__)
+_EFFECT_VALUE = re.compile(r"[a-z][a-z_]*")
+
 JsonSchema = dict[str, Any]
 """A JSON Schema document. In v0 it is validated only as a JSON object, not schema-checked."""
 
@@ -37,6 +42,21 @@ class ToolEffect(StrEnum):
     UPDATE = "update"
     DELETE = "delete"
     EXTERNAL = "external"
+    SEND = "send"
+    """A message delivered to other people in the user's name: always asked (§6, PPMA#1033)."""
+
+    @classmethod
+    def _missing_(cls, value: object) -> "ToolEffect | None":
+        """ADR-0024 fallback: an effect this reader does not know is read as ``send``, the
+        strictest effect, so it is always asked and never more permissive than ``external``.
+
+        Only a well-formed value (lowercase letters and ``_``) falls back, and it is logged; a
+        wrong-case, empty or non-string value still fails validation (#1108 review F4).
+        """
+        if not isinstance(value, str) or _EFFECT_VALUE.fullmatch(value) is None:
+            return None
+        logger.warning("unknown tool effect %r read as 'send' (always asked)", value)
+        return cls.SEND
 
 
 class EventTypeDecl(ContractModel):
@@ -78,7 +98,7 @@ class ToolDecl(ContractModel):
     The MCP bridge derives tool annotations from ``effect`` and ``reversible``:
     ``readOnlyHint = (effect == none)``;
     ``destructiveHint = (effect == delete) or (effect == update and not reversible)``;
-    ``openWorldHint = (effect == external)``; ``idempotentHint`` is not derived.
+    ``openWorldHint = (effect in (external, send))``; ``idempotentHint`` is not derived.
     """
 
     name: MessageType = Field(description="Namespaced tool name; the command type.")
@@ -94,7 +114,8 @@ class ToolDecl(ContractModel):
             "PPMA extension: the tool's side effect. MCP bridge sets "
             "readOnlyHint = (effect == none); "
             "destructiveHint = (effect == delete) or (effect == update and not reversible); "
-            "openWorldHint = (effect == external); idempotentHint is not derived."
+            "openWorldHint = (effect in (external, send)); idempotentHint is not derived. "
+            "`send` (a message delivered to other people in the user's name) is always asked."
         )
     )
     reversible: bool = Field(
@@ -261,10 +282,21 @@ def should_auto_execute(confidence: float, entry: PolicyEntry, tool: ToolDecl) -
 
     True iff the tool has ``effect: none`` (e.g. ``resources.read``), OR the command's confidence
     meets the tool's threshold and neither ``always_ask`` nor ``requires_confirmation`` apply.
+    ``effect: send`` is a hard floor like ``requires_confirmation``: always asked, whatever the
+    confidence or the entry, learned or pinned (PPMA#1033: PPMA never sends in the user's name
+    without asking).
     """
     if tool.effect == ToolEffect.NONE:
         return True
+    if tool.effect not in _THRESHOLD_ROUTED:  # default-deny: `send`, and any effect added later
+        return False
     return confidence >= entry.threshold and not entry.always_ask and not tool.requires_confirmation
+
+
+_THRESHOLD_ROUTED = frozenset(
+    {ToolEffect.CREATE, ToolEffect.UPDATE, ToolEffect.DELETE, ToolEffect.EXTERNAL}
+)
+"""The effects confidence may auto-execute; every other effect but ``none`` is always asked."""
 
 
 def apply_learned_threshold(entry: PolicyEntry, threshold: float, always_ask: bool) -> PolicyEntry:

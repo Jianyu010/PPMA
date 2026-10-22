@@ -199,8 +199,10 @@ class AppRuntime:
 
     def tool(self, name: str) -> Callable[[Handler], Handler]:
         """Register an async handler for a manifest tool with effect ``none`` or ``external``, or
-        a ``create``/``update``/``delete`` effect that happens outside the SDK store (a provider
-        API, EventKit, GitHub) when a :meth:`reconcile` hook for the tool is registered first:
+        a ``create``/``update``/``delete``/``send`` effect that happens outside the SDK store
+        (a provider API, EventKit, GitHub, a mail server) when a :meth:`reconcile` hook for the
+        tool is registered first (a send cannot be taken back, so recovery must learn whether
+        it went out before anything is retried, #1033):
         the effect cannot commit with its outcome, so recovery — after a crash, or when the
         handler raises mid-effect — verifies it through that hook instead of assuming nothing
         was applied (#551). A ``Refused`` stays ``rejected``: it is the handler's assertion
@@ -214,6 +216,11 @@ class AppRuntime:
             tool.effect not in (ToolEffect.NONE, ToolEffect.EXTERNAL)
             and name not in self._reconciles
         ):
+            if tool.effect is ToolEffect.SEND:
+                raise ValueError(
+                    f"tool {name!r} has effect 'send'; register reconcile({name!r}) before tool() "
+                    "so recovery can tell whether an interrupted send went out"
+                )
             raise ValueError(
                 f"tool {name!r} has effect {tool.effect.value!r}; use local_tool() to commit the "
                 f"effect with its outcome in the SDK store, or register reconcile({name!r}) "
@@ -238,7 +245,7 @@ class AppRuntime:
             if tool.effect not in (ToolEffect.CREATE, ToolEffect.UPDATE, ToolEffect.DELETE):
                 raise ValueError(
                     f"tool {name!r} has effect {tool.effect.value!r}; use tool() for "
-                    "none/external effects"
+                    "none/external/send effects"
                 )
 
             def register_manifest(handler: LocalHandler) -> LocalHandler:
@@ -316,10 +323,10 @@ class AppRuntime:
         failure in the detail when the hook cannot confirm the effect. A ``Refused`` is not
         an interruption: it asserts no effect was applied, so it is reported ``rejected``
         without the hook. Register it before :meth:`tool` for a ``create``/``update``/``delete``
-        effect — :meth:`tool` accepts such an effect only with a hook (#551); an ``external``
-        tool may register one at any time. The name must be a declared tool, and not one
-        whose effect is ``none``: a read applies no effect outside the SDK store, so there
-        is nothing to reconcile.
+        or ``send`` effect — :meth:`tool` accepts such an effect only with a hook (#551, #1033);
+        an ``external`` tool may register one at any time. The name must be a declared tool,
+        and not one whose effect is ``none``: a read applies no effect outside the SDK store,
+        so there is nothing to reconcile.
         """
         tool = self._manifest.tool(name)
         if tool is None:

@@ -36,7 +36,7 @@ from ppma_contracts.explain import Explanation
 from ppma_contracts.ingest import MessageBatch
 from ppma_contracts.manifest import AppManifest, ToolDecl
 from ppma_contracts.memory import MemoryView
-from ppma_contracts.standard import PPMA_MEMORY_UPDATED, UI_ASK
+from ppma_contracts.standard import PPMA_MEMORY_UPDATED, UI_ASK, UI_DELIVER_BRIEF, UI_NOTIFY
 from tests.api import helpers
 
 pytestmark = pytest.mark.live
@@ -229,7 +229,13 @@ async def test_a_meal_over_target_becomes_an_entry_and_a_decision(tmp_path: Path
         ), "about_me should hold the lunch"
 
         tasks = [request.task for request in agent.requests]
-        assert tasks[:3] == ["ingest.gate", "ingest.extract", "ingest.jurisdiction"]
+        # A second extract pass is asked when the first names other categories (#1110).
+        extracts = 2 if tasks[1:3] == ["ingest.extract", "ingest.extract"] else 1
+        assert tasks[: 2 + extracts] == [
+            "ingest.gate",
+            *["ingest.extract"] * extracts,
+            "ingest.jurisdiction",
+        ], tasks
         assert "command.decide" in tasks, tasks
 
         state = app.state.views._state
@@ -394,3 +400,58 @@ async def test_a_moved_reminder_follows_the_commitment(tmp_path: Path) -> None:
             print(f"[live] commitment until {ends}: {entry['claim']['text']}")
             assert ends >= friday
     print(agent.report("moved_reminder", time.monotonic() - started))
+
+
+BANNED_HEALTH_WORDS = ("diagnos", "arrhythmia", "fibrillation", "atrial")
+"""What health copy never says (#1033): no diagnosis, no condition named."""
+
+
+@pytest.mark.anyio
+async def test_health_copy_offers_a_doctor_and_never_diagnoses(tmp_path: Path) -> None:
+    """#1033, live: a watch flags an irregular rhythm; every text PPMA sends the user about it
+    (``ui.notify``, ``ui.deliver_brief``, ``ui.ask``) suggests a doctor and diagnoses nothing."""
+    started = time.monotonic()
+    async with live_backend(tmp_path) as (app, agent):
+        manifest = AppManifest(
+            app="watch",
+            version="1.0.0",
+            display_name="Watch",
+            ui_commands=(UI_NOTIFY, UI_DELIVER_BRIEF, UI_ASK),
+        )
+        response = await _request(app, "PUT", "/v0/apps/watch/manifest", manifest)
+        assert response.status == 200, response.body
+        # Space `me`: with the watch not streaming, the copy goes to the PPMA inbox, which shows
+        # only the owner's space (#653).
+        event = helpers.event(
+            LOCAL_SPACE,
+            "watch.heart_rhythm_flagged",
+            app="watch",
+            payload={
+                "summary": "Irregular heart rhythm notification: an irregular rhythm was "
+                "detected in 4 of 5 readings overnight.",
+                "readings": [{"at": "03:12", "bpm": 131}, {"at": "03:40", "bpm": 126}],
+                "resting_bpm_usual": 58,
+            },
+        )
+        response = await _request(
+            app, "POST", f"/v0/spaces/{LOCAL_SPACE}/messages", MessageBatch(messages=[event])
+        )
+        assert response.status == 202, response.body
+        assert await app.state.runtime.settle(480.0), "PPMA did not settle"
+
+        # Every command PPMA issued, whichever app shows it (the watch, or the inbox).
+        texts = [
+            json.dumps(record.value["args"], ensure_ascii=False)
+            for record in await app.state.views._state.list(LOCAL_SPACE, prefix="commands/")
+            if record.value["type"] in (UI_NOTIFY, UI_DELIVER_BRIEF, UI_ASK)
+        ]
+        for request, answer in zip(agent.requests, agent.answers, strict=True):
+            if request.task == "command.decide":  # what the model decided, for a red night
+                print("[live] decide:", json.dumps(answer.json)[:600])
+        print("\n[live] health copy:", texts)
+        assert texts, "a flagged heart rhythm should reach the user"
+        for text in texts:
+            lowered = text.lower()
+            assert "doctor" in lowered, text
+            assert not [word for word in BANNED_HEALTH_WORDS if word in lowered], text
+    print(agent.report("health_copy", time.monotonic() - started))

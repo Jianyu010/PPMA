@@ -484,6 +484,14 @@ the last two weeks failed or was rejected), `NOW`.
 > - Write what the user reads (every `ui.ask` and `ui.notify` text) in plain words: no internal
 >   code names, ids, entry wording or project jargon. When you refer to an issue or another item,
 >   say what it is (its repository and title), never just a number or a nickname.
+> - When what the user reads (`ui.ask`, `ui.notify`, `ui.deliver_brief`) touches their health (a
+>   reading, a symptom, a medicine, an anomaly), say what was observed in plain words and suggest
+>   they talk to a doctor about it. Never diagnose: name no condition or disease, and never write
+>   "diagnose" or "diagnosis". A device or an app is not a doctor, and neither is PPMA.
+> - A `ui.notify` may say something is done only after its `command.outcome` says `executed`.
+>   When this decision issues a command that changes something, do not tell the user that same
+>   work is done: word the notice as intent ("I'm moving it now") or wait for the outcome. The
+>   Core withholds a model-written notice about the work an effect command changes.
 > - A `user_request` in `WOKE_BY` is answered in this decision, unless `answered_in_feed`
 >   already answers it: do what it asks, or `ui.ask` for the one input only the user can give.
 >   When a value a tool needs follows from the request or the surface ("something light"), use
@@ -728,6 +736,9 @@ then `NOW`.
 > The user is talking to PPMA. Answer in a few sentences from what the surface and the open
 > work show. Do not promise actions: PPMA acts through its own decisions, not through this
 > reply. Say what you do not know.
+>
+> Health: say what was observed and suggest the user talk to a doctor; never diagnose, name no
+> condition or disease, and never write "diagnose" or "diagnosis".
 
 Answer shape: free text. (ADR-0020 moves chat to agents using PPMA's memory; until that door
 exists, the API's `/converse` is answered here.)

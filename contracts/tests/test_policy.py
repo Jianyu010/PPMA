@@ -1,3 +1,6 @@
+import pytest
+from pydantic import ValidationError
+
 from ppma_contracts.manifest import (
     PolicyEntry,
     PolicyOrigin,
@@ -83,3 +86,70 @@ def test_apply_learned_threshold_leaves_pinned_entry_unchanged() -> None:
     assert updated is entry
     assert updated.threshold == 0.8
     assert updated.origin == PolicyOrigin.USER
+
+
+def test_send_always_asks_whatever_the_confidence_or_threshold() -> None:
+    # #1033: a message in the user's name (mail, chat) is never auto-executed, even when the tool
+    # forgot requires_confirmation and its entry sits at threshold 0.
+    tool = _tool(effect=ToolEffect.SEND, default_threshold=0.0)
+    entry = PolicyEntry.from_tool(tool)
+    assert should_auto_execute(1.0, entry, tool) is False
+
+
+def test_a_learned_threshold_cannot_make_a_send_auto() -> None:
+    tool = _tool(effect=ToolEffect.SEND, default_threshold=0.9)
+    learned = apply_learned_threshold(PolicyEntry.from_tool(tool), threshold=0.0, always_ask=False)
+    assert learned.origin == PolicyOrigin.LEARNED
+    assert should_auto_execute(1.0, learned, tool) is False
+
+
+def test_a_user_pinned_entry_cannot_make_a_send_auto() -> None:
+    tool = _tool(effect=ToolEffect.SEND)
+    entry = PolicyEntry(
+        tool=tool.name, threshold=0.0, always_ask=False, pinned=True, origin=PolicyOrigin.USER
+    )
+    assert should_auto_execute(1.0, entry, tool) is False
+
+
+def test_external_stays_threshold_routed() -> None:
+    # `external` (an upstream write such as a private draft) is not a send: confidence decides.
+    tool = _tool(effect=ToolEffect.EXTERNAL, default_threshold=0.5)
+    entry = PolicyEntry.from_tool(tool)
+    assert should_auto_execute(0.9, entry, tool) is True
+    assert should_auto_execute(0.4, entry, tool) is False
+
+
+def test_an_unknown_effect_reads_as_send_and_is_always_asked() -> None:
+    # ADR-0024: an effect this reader does not know falls back to `send`, the strictest effect.
+    tool = ToolDecl.model_validate_json(
+        '{"name": "calendar.broadcast", "description": "x", "input_schema": {},'
+        ' "effect": "broadcast", "reversible": false, "default_threshold": 0.0}'
+    )
+    assert tool.effect is ToolEffect.SEND
+    assert should_auto_execute(1.0, PolicyEntry.from_tool(tool), tool) is False
+
+
+@pytest.mark.parametrize("effect", ["None", "CREATE", "", None, 3])
+def test_a_malformed_effect_still_fails_validation(effect: object) -> None:
+    # #1108 review F4: only a well-formed unknown value falls back to `send`; a wrong-case,
+    # empty or non-string effect is a producer mistake and fails loudly.
+    with pytest.raises(ValidationError):
+        ToolDecl.model_validate(
+            {
+                "name": "calendar.x",
+                "description": "x",
+                "input_schema": {},
+                "effect": effect,
+                "reversible": True,
+            }
+        )
+
+
+def test_the_rule_is_default_deny_for_effects_it_does_not_route() -> None:
+    # #1033 review F2: only create/update/delete/external are threshold-routed; `none` always runs
+    # and anything else (today `send`) is always asked, so a later effect starts out asked.
+    routed = {ToolEffect.CREATE, ToolEffect.UPDATE, ToolEffect.DELETE, ToolEffect.EXTERNAL}
+    for effect in ToolEffect:
+        tool = _tool(effect=effect, default_threshold=0.0)
+        auto = should_auto_execute(1.0, PolicyEntry.from_tool(tool), tool)
+        assert auto is (effect is ToolEffect.NONE or effect in routed), effect

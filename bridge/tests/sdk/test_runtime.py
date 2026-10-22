@@ -905,6 +905,51 @@ async def test_pinned_policy_ignores_set_threshold(
     assert backend.outcome_posts()[-1]["payload"]["status"] == "rejected"
 
 
+async def test_a_send_is_asked_whatever_the_confidence_or_a_learned_threshold(
+    runtime: AppRuntime, backend: Any, command: CommandFactory
+) -> None:
+    """#1033: PPMA may push the send's threshold to 0, but a send never runs without the user."""
+    sent: list[ToolCall] = []
+
+    @runtime.reconcile("demo.mail_thing")
+    async def went_out(executed: Message) -> CommandOutcomePayload:
+        return CommandOutcomePayload(status=OutcomeStatus.EXECUTED, path=OutcomePath.ASKED)
+
+    @runtime.tool("demo.mail_thing")
+    async def handler(call: ToolCall) -> dict[str, Any]:
+        sent.append(call)
+        return {"sent": True}
+
+    learn = command(
+        "policy.set_threshold",
+        args={"tool": "demo.mail_thing", "threshold": 0.0, "always_ask": False},
+    )
+    await runtime._handle_command(learn)
+    entry = runtime._store.get_policy("demo.mail_thing")
+    assert entry is not None
+    assert (entry.threshold, entry.always_ask, entry.origin) == (0.0, False, PolicyOrigin.LEARNED)
+
+    cmd = command("demo.mail_thing", args={}, confidence=1.0)
+    await runtime._handle_command(cmd)
+    await runtime.deliver_outbox()
+
+    assert sent == []
+    assert [pending.command_id for pending in runtime.pending_confirmations()] == [cmd.id]
+    await runtime.confirm(cmd.id, accept)
+    await runtime.deliver_outbox()
+    assert len(sent) == 1
+    payload = backend.outcome_posts()[-1]["payload"]
+    assert (payload["status"], payload["path"]) == ("executed", "asked")
+
+
+async def test_a_send_handler_needs_a_reconcile_hook_first(runtime: AppRuntime) -> None:
+    """#1033 review F1: a send cannot be taken back, so recovery must be able to check it."""
+    with pytest.raises(ValueError, match=r"reconcile\('demo.mail_thing'\) before tool\(\)"):
+        runtime.tool("demo.mail_thing")
+    with pytest.raises(ValueError, match=r"tool\(\)"):
+        runtime.local_tool("demo.mail_thing")
+
+
 async def test_set_threshold_updates_unpinned_policy(
     runtime: AppRuntime, backend: Any, command: CommandFactory
 ) -> None:

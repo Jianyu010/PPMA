@@ -97,3 +97,11 @@ def test_the_decide_framing_writes_user_text_in_plain_words() -> None:
     assert "say what it is (its repository and title), never just a number or a nickname" in (
         framing
     )
+
+
+def test_the_decide_framing_offers_a_doctor_and_never_diagnoses() -> None:
+    # #1033: health copy the user reads suggests a doctor and names no condition.
+    framing = " ".join(prompts.DECIDE_FRAMING.split())
+    assert "(`ui.ask`, `ui.notify`, `ui.deliver_brief`) touches their health" in framing
+    assert "suggest they talk to a doctor about it" in framing
+    assert 'Never diagnose: name no condition or disease, and never write "diagnose"' in framing

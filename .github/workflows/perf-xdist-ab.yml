@@ -1,0 +1,80 @@
+# Manual perf measurement for #814: does a second pytest-xdist worker pay for itself?
+#
+# This is not a required check, is not part of `make check`, and changes no default worker count.
+# It runs the whole suite six times (AB/BA/AB) on the self-hosted runner and reports true wall
+# time, child CPU seconds and sampled peak RSS of the process tree, with a JUnit fingerprint so
+# a faster run cannot have quietly run fewer tests. Dispatch it from `main`; the result belongs
+# in the issue (#814), not in a gate.
+#
+# Why `main`: a `workflow_dispatch` of a new workflow is only available once it exists on the
+# default branch. The tarball is fetched at `$GITHUB_SHA` by API, like `ci.yml`, because the
+# runner cannot reach github.com for a git clone (#518).
+name: Perf xdist A/B
+
+on:
+  workflow_dispatch:
+    inputs:
+      repetitions:
+        description: AB/BA rounds, 3-4 (three rounds is six runs of 1 and 2 workers)
+        type: number
+        default: 3
+
+concurrency:
+  group: perf-xdist-ab
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: [self-hosted, ppma-ci] # Linux, so CPU seconds and /proc peak RSS are measured
+    # The maximum plan is 4 rounds = 8 runs at up to 600 s each, plus install and kill waits.
+    # The job must outlast the trial, or it would be cancelled mid-run; the script rewrites
+    # summary.json after every run, so even that keeps the completed measurements.
+    timeout-minutes: 120
+    steps:
+      - name: Perf fetch the tree (API tarball, no git)
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          curl -sSfL --connect-timeout 10 --max-time 120 --retry 5 --retry-all-errors \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            -o "$RUNNER_TEMP/tree.tar.gz" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/tarball/$GITHUB_SHA"
+          tar -xzf "$RUNNER_TEMP/tree.tar.gz" -C "$GITHUB_WORKSPACE" --strip-components=1 \
+            --no-same-owner
+          rm -f "$RUNNER_TEMP/tree.tar.gz"
+
+      - name: Perf install from uv.lock
+        run: uv sync ${PPMA_UV_LOCK:---locked}
+
+      - name: Perf measure 1 vs 2 xdist workers
+        # xdist is pinned here and installed for this run only, so no default environment and
+        # no lockfile carries it. No `-e`: a failed trial must still publish its partial
+        # summary below. The script itself exits nonzero when a run is untrustworthy.
+        # The dispatch input reaches the shell through the environment, never by template
+        # substitution into the script text, so a crafted value cannot break out of the
+        # quoting and run on the runner; argparse is what validates it as a number.
+        env:
+          REPETITIONS: ${{ inputs.repetitions }}
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/xdist-ab"
+          status=0
+          uv run ${PPMA_UV_LOCK:---locked} --with pytest-xdist==3.8.0 \
+            python scripts/ci_xdist_ab.py \
+            --repo "$GITHUB_WORKSPACE" \
+            --out "$out" \
+            --repetitions "$REPETITIONS" \
+            --source-sha "$GITHUB_SHA" || status=$?
+          {
+            echo '### pytest xdist A/B (#814)'
+            echo '```json'
+            cat "$out/summary.json" 2>/dev/null || echo '{"error": "no summary was written"}'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
