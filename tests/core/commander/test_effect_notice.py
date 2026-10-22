@@ -265,8 +265,11 @@ def test_a_notice_naming_no_surface_entry_is_held_like_an_unbound_one() -> None:
     assert [draft.type for draft in proposal.commands] == [RECORD_ECG]
 
 
-def test_a_model_notice_without_an_entry_also_spares_the_core_failure_notice() -> None:
-    """#1099 review F8: the dedupe uses the same reading of `about` as rule 18."""
-    telling = command(HEALTH, UI_NOTIFY, {"title": "Did not work", "body": "No ECG."}, about=())
-    proposal = asyncio.run(_assemble(decide(commands=[telling]), _answered_ask(), _failed()))
-    assert [draft.args["title"] for draft in proposal.commands] == ["Did not work"]
+def test_an_unrelated_unbound_notice_does_not_silence_the_failure_notice() -> None:
+    """#1099 review F14: only a notice about the failed work spares the Core's own."""
+    unrelated = command(
+        HEALTH, UI_NOTIFY, {"title": "Heads up", "body": "Sleep was short."}, about=()
+    )
+    proposal = asyncio.run(_assemble(decide(commands=[unrelated]), _answered_ask(), _failed()))
+    titles = [draft.args["title"] for draft in proposal.commands]
+    assert FAILED_EFFECT_TITLE in titles

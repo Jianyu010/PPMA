@@ -466,7 +466,7 @@ class _Assembly:
                 expires_at=self._capped(answered),
                 about=bound_about,
                 asks_in_row=asks_in_row,
-                answers_to=self._answered_asks(bound_about),
+                answers_to=self._answered_asks(bound_about, answered.premises),
             )
         )
         index = len(self.commands) - 1
@@ -580,8 +580,7 @@ class _Assembly:
             if ask is None:
                 continue
             if any(
-                draft.type in NOTICE_TYPES
-                and (not draft.about or set(draft.about) & set(outcome.about))
+                draft.type in NOTICE_TYPES and set(draft.about) & set(outcome.about)
                 for draft in self.model_drafts
             ):
                 continue  # the model already tells the user about this work (#1099 review F8)
@@ -760,18 +759,25 @@ class _Assembly:
                 )
         return None
 
-    def _answered_asks(self, about: Sequence[str]) -> tuple[str, ...]:
-        """The answered ``ui.ask`` work ids that woke this decision and serve a command's entries
-        (#1091): the asks whose answer the command follows, not every ask a coalesced wake held."""
-        return tuple(
-            ref
+    def _answered_asks(self, about: Sequence[str], premises: Sequence[str]) -> tuple[str, ...]:
+        """The answered ``ui.ask`` work ids this command follows (#1091).
+
+        Of the answered asks that woke this decision, those the command names in ``premises`` or
+        whose entries it serves; when it names none of them, the one answered ask there is (never
+        a guess among several): the decision woke on that answer and the command is its follow-up.
+        """
+        woke = [
+            record
             for ref in self._woke_by.plain_refs
             if (record := self._view.work.get(ref)) is not None
             and record.kind == "command"
             and record.type == UI_ASK
             and record.status == "answered"
-            and set(record.about) & set(about)
-        )
+        ]
+        named = [r for r in woke if r.id in premises or set(r.about) & set(about)]
+        if not named and len(woke) == 1:
+            named = woke
+        return tuple(record.id for record in named)
 
     def _asks_in_row(self) -> int:
         """A new ``ui.ask``'s place in its chain: one more than the longest chain of an answered
